@@ -237,6 +237,64 @@ function projectionSlot(): ScopedPluginSettingsProjection | null {
 }
 
 describe('useScopedPluginSettingsProjection', () => {
+    it('wakes an Agent values subscriber only when its requested field changes', async () => {
+        let endpoint = 'initial';
+        let enabled = false;
+        let revision = 1;
+        let invalidate: () => void = () => { throw new Error('Daemon watch was not registered'); };
+        const rpcAdapter = createScopedPluginSettingsAdapter({
+            daemonGet: async () => ({ supported: true, snapshot: { protocolVersion: 1, pluginId: 'acme.settings',
+                scope: { kind: 'daemon' }, revision: String(revision), values: { endpoint, enabled }, redactedKeys: [] } }),
+            daemonSet: async () => ({ supported: false, reason: 'error' }),
+            accountRead: async () => ({ status: 'unavailable', reason: 'transport' }),
+            accountWrite: async () => ({ status: 'unavailable', reason: 'transport' }),
+        });
+        const adapter: ScopedPluginSettingsAdapter = {
+            ...rpcAdapter,
+            watch(input) {
+                invalidate = input.onInvalidated;
+                return { dispose() {} };
+            },
+        };
+        const observedEndpoints: unknown[] = [];
+        let observedEditor: ScopedPluginSettingsProjectionState | undefined;
+        function AgentRuntimePrefs() {
+            const subscription = { observe: 'values' as const };
+            const { state } = useScopedPluginSettingsProjection({
+                ...subscription,
+                pluginId: 'acme.settings',
+                scope: { kind: 'daemon' },
+                target: TARGET,
+                accountLifetime: CURRENT_TEST_ACCOUNT_LIFETIME,
+                fields: DECLARATIVE_FIELDS,
+                perActiveServerIdentityId: TARGET.serverIdentityId,
+                enabled: true,
+                adapter,
+            });
+            observedEndpoints.push(state.values.endpoint);
+            return null;
+        }
+        await renderScreen(<>
+            <AgentRuntimePrefs />
+            <Harness fields={FIELDS} adapter={adapter} onProjection={({ state }) => { observedEditor = state; }} />
+        </>);
+        await flush();
+        expect(observedEndpoints.at(-1)).toBe('initial');
+        const baseline = observedEndpoints.length;
+
+        enabled = true;
+        revision = 2;
+        await act(async () => { invalidate(); });
+        expect(observedEditor?.values.enabled).toBe(true);
+        expect(observedEditor?.revision).toEqual({ kind: 'daemon', value: '2' });
+        expect(observedEndpoints).toHaveLength(baseline);
+
+        endpoint = 'changed';
+        revision = 3;
+        await act(async () => { invalidate(); });
+        expect(observedEndpoints.slice(baseline)).toEqual(['changed']);
+    });
+
     it('keeps an unchanged field inventory quiet across parent commits and reads newly consumed fields', async () => {
         let reads = 0;
         // Mock only the daemon RPC; keep record inventory, adapter and projection real.

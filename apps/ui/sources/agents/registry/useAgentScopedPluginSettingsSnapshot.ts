@@ -81,6 +81,7 @@ export function useAgentScopedPluginSettingsSnapshot(params: Readonly<{
             : [],
     }), [selectedAgentScopedSettingsDeclarations]);
     const selectedAgentAccountSettings = useScopedPluginSettingsProjection({
+        observe: 'values',
         pluginId: selectedAgentScopedSettingsDeclarations.account?.pluginId ?? '',
         scope: { kind: 'account' },
         target: selectedAgentSettingsTargets.account,
@@ -92,6 +93,7 @@ export function useAgentScopedPluginSettingsSnapshot(params: Readonly<{
         adapter: scopedPluginSettingsAdapter,
     });
     const selectedAgentDaemonSettings = useScopedPluginSettingsProjection({
+        observe: 'values',
         pluginId: selectedAgentScopedSettingsDeclarations.daemon?.pluginId ?? '',
         scope: { kind: 'daemon' },
         target: selectedAgentSettingsTargets.daemon,

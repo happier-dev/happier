@@ -158,6 +158,8 @@ export type UseScopedPluginSettingsProjectionParams = Readonly<{
      * normalized by this canonical scoped Settings projection.
      */
     declaredFields?: readonly PluginProjectionEditableSettingField[];
+    /** Observe only declared values and their read readiness. */
+    observe?: 'values';
     /**
      * Opaque declaration/source lifetime for this mounted consumer. A change
      * replaces the authority that supplied the same record fields, so the
@@ -200,7 +202,10 @@ type StoreSubscriber = Readonly<{
     /** Opaque declaration/source lifetime supplied by this record consumer. */
     sourceLifetimeIdentity: string | null;
     listener: () => void;
-}>;
+}> & {
+    /** Present for a values subscriber. This is the last state seen by its field filter. */
+    observedState?: SharedRecordState;
+};
 
 type ScopedPluginSettingsRecordStore = Readonly<{
     subscribe(input: StoreSubscriber): Readonly<{ id: number; unsubscribe(): void }>;
@@ -520,6 +525,23 @@ function projectSnapshotForFields(
     };
 }
 
+function didObservedPluginSettingsChange(
+    previous: SharedRecordState,
+    next: SharedRecordState,
+    fields: readonly ScopedPluginSettingsField[],
+): boolean {
+    if (previous.snapshot === null || next.snapshot === null) {
+        return previous.snapshot !== next.snapshot
+            || previous.settled !== next.settled
+            || previous.loading !== next.loading
+            || previous.error !== next.error;
+    }
+    return previous.snapshot !== next.snapshot && !sameValue(
+        projectSnapshotForFields(previous.snapshot, fields),
+        projectSnapshotForFields(next.snapshot, fields),
+    );
+}
+
 /**
  * A write response is authoritative for the storage field it mutated, but
  * may contain a full snapshot captured before a later refresh or sibling
@@ -602,7 +624,14 @@ function createScopedPluginSettingsRecordStore(params: Readonly<{
     let recordLifetimeRetired = false;
 
     const notify = () => {
-        for (const subscriber of subscribers.values()) subscriber.listener();
+        for (const subscriber of subscribers.values()) {
+            const previous = subscriber.observedState;
+            if (previous) {
+                subscriber.observedState = state;
+                if (!didObservedPluginSettingsChange(previous, state, subscriber.fields)) continue;
+            }
+            subscriber.listener();
+        }
     };
 
     const activeFields = () => unionSubscriberFields(subscribers);
@@ -871,7 +900,7 @@ function createScopedPluginSettingsRecordStore(params: Readonly<{
         subscribe(input) {
             const id = nextSubscriberId + 1;
             nextSubscriberId = id;
-            subscribers.set(id, input);
+            subscribers.set(id, { ...input });
             // Register before the first read so an AccountChange cannot land
             // between subscription and the record's initial snapshot.
             reconcileWatch();
@@ -899,7 +928,7 @@ function createScopedPluginSettingsRecordStore(params: Readonly<{
             const previous = subscribers.get(id);
             if (!previous) return;
             const hadCurrentConsumers = currentInventory().fields.length > 0;
-            subscribers.set(id, input);
+            subscribers.set(id, { ...input });
             if (hadCurrentConsumers && currentInventory().fields.length === 0) {
                 retireCurrentRecord();
             } else {
@@ -1569,19 +1598,23 @@ export function useScopedPluginSettingsProjection(
             : null,
         [params.accountLifetime, params.adapter, params.pluginId, params.scope.kind, recordKey],
     );
+    const shared = store?.state() ?? {
+        snapshot: null,
+        settled: params.fields.length === 0 || !params.enabled || !params.target,
+        loading: false,
+        writePending: false,
+        error: !params.enabled || !params.target ? 'unavailable' as const : null,
+    } satisfies SharedRecordState;
     const [, forceRender] = React.useReducer((count: number) => count + 1, 0);
-    const subscriberRef = React.useRef<StoreSubscriber>({
+    const subscriberInput: StoreSubscriber = {
         fields: params.fields,
         enabled: params.enabled,
         sourceLifetimeIdentity: params.sourceLifetimeIdentity ?? null,
         listener: forceRender,
-    });
-    subscriberRef.current = {
-        fields: params.fields,
-        enabled: params.enabled,
-        sourceLifetimeIdentity: params.sourceLifetimeIdentity ?? null,
-        listener: forceRender,
+        ...(params.observe === 'values' ? { observedState: shared } : {}),
     };
+    const subscriberRef = React.useRef(subscriberInput);
+    subscriberRef.current = subscriberInput;
     const subscriptionRef = React.useRef<Readonly<{
         store: ScopedPluginSettingsRecordStore;
         id: number;
@@ -1615,7 +1648,7 @@ export function useScopedPluginSettingsProjection(
         const subscription = subscriptionRef.current;
         if (!store || subscription?.store !== store) return;
         store.update(subscription.id, subscriberRef.current);
-    }, [fieldsKey, params.enabled, params.sourceLifetimeIdentity, store]);
+    }, [fieldsKey, params.enabled, params.observe, params.sourceLifetimeIdentity, store]);
 
     React.useLayoutEffect(() => {
         const previousFields = previousFieldsRef.current;
@@ -1633,13 +1666,6 @@ export function useScopedPluginSettingsProjection(
         setDirtyDrafts(retained);
     }, [fieldsKey, params.accountLifetime, recordKey]);
 
-    const shared = store?.state() ?? {
-        snapshot: null,
-        settled: params.fields.length === 0 || !params.enabled || !params.target,
-        loading: false,
-        writePending: false,
-        error: !params.enabled || !params.target ? 'unavailable' as const : null,
-    } satisfies SharedRecordState;
     // Consumers use the safe values as effect dependencies. Keep this view
     // referentially stable until the record snapshot, declaration inventory,
     // or local draft actually changes.
@@ -1653,19 +1679,22 @@ export function useScopedPluginSettingsProjection(
         () => projectDrafts({ fields: params.fields, values: projected.values, dirtyDrafts }),
         [dirtyDrafts, params.fields, projected.values],
     );
+    const observeValues = params.observe === 'values';
+    const showingValues = observeValues && shared.snapshot !== null;
     const state = React.useMemo<ScopedPluginSettingsProjectionState>(() => ({
         scopeKey,
         values: projected.values,
         secretStates: projected.secretStates,
         drafts,
-        revision: shared.snapshot?.revision ?? null,
+        revision: observeValues ? null : shared.snapshot?.revision ?? null,
         ready: shared.snapshot !== null && params.enabled,
         settled: params.fields.length === 0 || shared.settled,
-        loading: params.fields.length > 0 && params.enabled ? shared.loading : false,
-        writePending: shared.writePending,
-        error: params.fields.length === 0 ? null : shared.error,
+        loading: !showingValues && params.fields.length > 0 && params.enabled ? shared.loading : false,
+        writePending: !observeValues && shared.writePending,
+        error: showingValues || params.fields.length === 0 ? null : shared.error,
     }), [
         drafts,
+        observeValues,
         params.enabled,
         params.fields.length,
         projected.secretStates,
@@ -1676,6 +1705,7 @@ export function useScopedPluginSettingsProjection(
         shared.settled,
         shared.snapshot,
         shared.writePending,
+        showingValues,
     ]);
 
     const setDraft = React.useCallback((fieldId: string, value: unknown) => {
