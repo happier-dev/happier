@@ -13,7 +13,7 @@ import { bufferResponse } from '@/sync/http/bufferResponse';
 import { readAccountEncryptionObservationBinding, recordAccountEncryptionCurrentnessRefusal, recordAccountEncryptionCurrentnessObservation, type AccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
-import { admitReportedAccountMode, createAccountEncryptionCurrentnessObservation, projectAccountEncryptionIdentity, type AccountEncryptionIdentity } from '@happier-dev/sync-client';
+import { admitReportedAccountMode, createAccountEncryptionCurrentnessObservation, isAccountModeDowngradeUnverifiedError, projectAccountEncryptionIdentity, type AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import {
     getActiveServerSnapshot,
     getActiveServerHomeCarrier,
@@ -193,7 +193,7 @@ export function createSocketAccountEncryptionObservation(options: Readonly<{
     const observation = createAccountEncryptionCurrentnessObservation({
         accountId: parseToken(options.credentials.token),
         accountE2eeCustody: () => readAccountE2eeCustody(options.credentials),
-        readFresh: signal => readAccountEncryptionCurrentness(options.credentials, { request: options.request, signal }, 'identity'),
+        readFresh: signal => readPendingAccountEncryptionCurrentness(options.credentials, { request: options.request, signal }),
         unavailable,
     });
     const home = readAccountEncryptionHomeBinding(options.serverId);
@@ -701,6 +701,12 @@ export async function fetchAccountEncryptionMode(
     }> = {},
 ): Promise<AccountEncryptionModeResult> {
     throwIfAborted(opts.signal);
+    const project = (identity: AccountEncryptionIdentity | AccountEncryptionCurrentnessResponse): AccountEncryptionModeResult => ({
+        mode: identity.mode,
+        updatedAt: identity.updatedAt,
+        ...(opts.includeIdentity ? { identity: 'version' in identity ? projectAccountEncryptionIdentity(identity) : identity } : {}),
+        ...(identity.pqEnrollmentAvailable ? { pqEnrollmentAvailable: true as const } : {}),
+    });
     const binding = opts.usage !== 'fresh-authority' && (opts.usage === 'identity' || (!opts.request && opts.retry !== 'none'))
         ? opts.request ? readAccountEncryptionObservationBinding(opts.request, credentials)
             : sync?.getAccountEncryptionObservationBinding(credentials) ?? null
@@ -708,17 +714,13 @@ export async function fetchAccountEncryptionMode(
     const capturedIdentity = opts.usage === 'identity' && opts.request !== undefined && opts.readTransport !== undefined;
     const freshIdentity = opts.usage === 'fresh-authority' && opts.includeIdentity === true;
     if (binding || capturedIdentity || freshIdentity) {
-        const read = async () => {
-            const identity = binding ? await binding.read(opts.signal)
-                : freshIdentity ? await fetchAccountEncryptionCurrentness(credentials, opts)
-                    : await readPendingAccountEncryptionCurrentness(credentials, opts);
-            return { mode: identity.mode, updatedAt: identity.updatedAt,
-                ...(opts.includeIdentity ? { identity: 'version' in identity ? projectAccountEncryptionIdentity(identity) : identity } : {}),
-                ...(identity.pqEnrollmentAvailable ? { pqEnrollmentAvailable: true as const } : {}) };
-        };
+        const read = async () => project(binding
+            ? await binding.read(opts.signal)
+            : freshIdentity ? await fetchAccountEncryptionCurrentness(credentials, opts)
+                : await readPendingAccountEncryptionCurrentness(credentials, opts));
         try {
             return !freshIdentity && !opts.request && !opts.signal && opts.retry !== 'none'
-                ? await readSharedAccountEncryptionMode(credentials, read, opts.onUnavailable)
+                ? await readSharedAccountEncryptionMode(credentials, read, project, opts.onUnavailable, opts.includeIdentity)
                 : await read();
         } catch (error) {
             throwIfAborted(opts.signal);
@@ -796,7 +798,7 @@ export async function fetchAccountEncryptionMode(
         return await run();
     }
 
-    return await readSharedAccountEncryptionMode(credentials, run, opts.onUnavailable);
+    return await readSharedAccountEncryptionMode(credentials, run, project, opts.onUnavailable, opts.includeIdentity);
 }
 
 export type AccountEncryptionModeReadinessUnavailable = Readonly<{
@@ -842,7 +844,9 @@ export async function readAccountEncryptionModeReadiness<T extends AccountEncryp
 async function readSharedAccountEncryptionMode(
     credentials: AuthCredentials,
     run: () => Promise<AccountEncryptionModeResult>,
+    project: (identity: AccountEncryptionIdentity) => AccountEncryptionModeResult,
     onUnavailable?: (state: AccountEncryptionModeReadinessUnavailable) => void,
+    includeIdentity?: true,
 ): Promise<AccountEncryptionModeResult> {
     const target = getActiveServerSnapshot();
     const cacheKey = getAccountEncryptionModeScopeKey(credentials, target);
@@ -851,9 +855,9 @@ async function readSharedAccountEncryptionMode(
     // A shared mode read is readiness, not a finite user operation. Transient
     // outages must recover without another mount/event; retirement stops retry
     // before it can send captured credentials to a successor Home or Account.
-    const isCurrent = () => revision === getAccountEncryptionModeCacheRevision(target.serverId)
-        && cacheKey === getAccountEncryptionModeScopeKey(credentials);
-    const key = `${cacheKey}\u0000${revision}`;
+    const isScopeCurrent = () => cacheKey === getAccountEncryptionModeScopeKey(credentials);
+    const isCurrent = () => isScopeCurrent() && revision === getAccountEncryptionModeCacheRevision(target.serverId);
+    const key = `${cacheKey}\u0000${revision}${includeIdentity ? '\u0000identity' : ''}`;
     let failures = accountEncryptionModeReadFailures.get(key);
     if (!failures) {
         failures = { listeners: new Set() };
@@ -865,12 +869,36 @@ async function readSharedAccountEncryptionMode(
         if (publication.state) onUnavailable(publication.state);
     }
     try {
-        return await accountEncryptionModeReads.run(key,
-            () => readAccountEncryptionModeReadiness(run, isCurrent, state => {
+        return await accountEncryptionModeReads.run(key, async () => {
+            const currentness = captureAccountEncryptionCurrentness(target.serverId);
+            const publishUnavailable = (state: AccountEncryptionModeReadinessUnavailable) => {
                 publication.state = state;
                 for (const listener of publication.listeners) listener(state);
-            }),
-            { scope: home?.profileId ?? target.serverId });
+            };
+            const isSameAccount = () => isScopeCurrent() && currentness.isCurrent();
+            try {
+                return await readAccountEncryptionModeReadiness(run, isCurrent, publishUnavailable);
+            } catch (error) {
+                if (!(error instanceof HappyError && error.code === 'account-encryption-mode-read-retired')
+                    || !isSameAccount()) throw error;
+                // A Sync socket can take over while the focused HTTP read is in flight.
+                // Its observation owns the replacement witness for this same Account.
+                const successor = sync?.getAccountEncryptionObservationBinding(credentials, target.serverId);
+                if (!successor || !successor.isCurrent()) throw error;
+                let identity: AccountEncryptionIdentity;
+                try {
+                    identity = await successor.read();
+                } catch (successorError) {
+                    if (isAccountModeDowngradeUnverifiedError(successorError)) throw successorError;
+                    throw error;
+                }
+                if (!isSameAccount() || !successor.isCurrent()) throw error;
+                admitReportedAccountMode({ reported: identity.mode, custody: readAccountE2eeCustody(credentials) });
+                return project(identity);
+            } finally {
+                currentness.dispose();
+            }
+        }, { scope: home?.profileId ?? target.serverId });
     } finally {
         if (onUnavailable) publication.listeners.delete(onUnavailable);
         if (accountEncryptionModeReadFailures.get(key) === publication) accountEncryptionModeReadFailures.delete(key);

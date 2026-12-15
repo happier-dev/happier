@@ -763,4 +763,94 @@ describe('apiAccountEncryptionMode', () => {
     expect(calls).toBe(4);
     expect(fetchMock).toHaveBeenCalledTimes(4);
   });
+  it('collapses concurrent socket observation readFresh and identity reads for the same (scope, account, currentness) to 1 HTTP read while keeping fresh-authority and foreign accounts isolated (FO-2b v4)', async () => {
+    const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+    const { getActiveServerSnapshot, upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
+    const serverUrl = 'https://fo2b-v4-dedupe.example.test';
+    await upsertAndActivateServer({ serverUrl, scope: 'tab' });
+    const serverId = getActiveServerSnapshot().serverId;
+    const accountA: AuthCredentials = { token: createAccountTokenForTests('fo2b-v4-acct-a'), secret: 'secret-a', custody: 'historical' };
+    const accountB: AuthCredentials = { token: createAccountTokenForTests('fo2b-v4-acct-b'), secret: 'secret-b', custody: 'historical' };
+
+    const gates: Array<ReturnType<typeof createDeferred<Response>>> = [];
+    const firstIssued = createDeferred<void>();
+    const request = vi.fn(async (_path: string, init?: RequestInit) => {
+      const gate = createDeferred<Response>();
+      gates.push(gate);
+      firstIssued.resolve();
+      return await new Promise<Response>((resolve, reject) => {
+        const signal = init?.signal;
+        const abort = () => reject(signal?.reason);
+        signal?.addEventListener('abort', abort, { once: true });
+        void gate.promise.then(response => {
+          signal?.removeEventListener('abort', abort);
+          resolve(response.clone());
+        });
+        if (signal?.aborted) abort();
+      });
+    });
+
+    // Staged observations stay silent on connected() without advancing revision or emitting listeners.
+    const observedEvents: Array<{ reason?: string }> = [];
+    const beforeStagedRevision = accountEncryptionMode.getAccountEncryptionModeCacheRevision(serverId);
+    const staged = accountEncryptionMode.createSocketAccountEncryptionObservation({
+      credentials: accountA, serverId, endpointUrl: serverUrl, runtimeOrigin: serverUrl,
+      homeCarrierEndpointId: null, request, isCurrent: () => true, staged: true,
+    });
+    const observation = accountEncryptionMode.createSocketAccountEncryptionObservation({
+      credentials: accountA, serverId, endpointUrl: serverUrl, runtimeOrigin: serverUrl,
+      homeCarrierEndpointId: null, request, isCurrent: () => true,
+    });
+    const unsubscribe = accountEncryptionMode.subscribeAccountEncryptionModeCacheInvalidation(event => {
+      observedEvents.push({ reason: event.reason });
+    }, serverId);
+
+    const pendingPromises: Array<Promise<unknown>> = [];
+    try {
+      staged.connected();
+      expect(accountEncryptionMode.getAccountEncryptionModeCacheRevision(serverId)).toBe(beforeStagedRevision);
+      expect(observedEvents).toEqual([]);
+
+      observation.connected();
+      expect(observedEvents).toEqual([{ reason: 'transport-withdrawal' }]);
+
+      // Concurrent socket observation readFresh + identity read on the same (request, account, revision)
+      // MUST collapse onto 1 HTTP GET instead of 2.
+      const fromObservation = observation.binding.read();
+      const fromIdentity = accountEncryptionMode.fetchAccountEncryptionIdentity(accountA, { request, usage: 'identity' });
+      pendingPromises.push(fromObservation, fromIdentity);
+      for (const promise of pendingPromises) void promise.catch(() => {});
+
+      await firstIssued.promise;
+      await Promise.resolve();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(request).toHaveBeenCalledTimes(1);
+
+      // fresh-authority and foreign Account reads stay strictly independent while the identity read is in flight.
+      const freshAuthority = accountEncryptionMode.fetchAccountEncryptionCurrentness(accountA, { request });
+      const foreignAccount = accountEncryptionMode.fetchAccountEncryptionIdentity(accountB, { request, usage: 'identity' });
+      pendingPromises.push(freshAuthority, foreignAccount);
+      for (const promise of [freshAuthority, foreignAccount]) void promise.catch(() => {});
+      await vi.waitFor(() => expect(gates).toHaveLength(3));
+
+      gates[0]!.resolve(Response.json({ ...createPlainAccountEncryptionCurrentnessFixture(), version: 1, updatedAt: 101 }));
+      gates[1]!.resolve(Response.json({ ...createPlainAccountEncryptionCurrentnessFixture(), version: 2, updatedAt: 202 }));
+      gates[2]!.resolve(Response.json({ ...createPlainAccountEncryptionCurrentnessFixture(), version: 3, updatedAt: 303 }));
+
+      const [obsResult, idResult, freshResult, foreignResult] = await Promise.all([
+        fromObservation, fromIdentity, freshAuthority, foreignAccount,
+      ]);
+      expect(obsResult.updatedAt).toBe(101);
+      expect(idResult.updatedAt).toBe(101);
+      expect(freshResult.updatedAt).toBe(202);
+      expect(foreignResult.updatedAt).toBe(303);
+      expect(request).toHaveBeenCalledTimes(3);
+    } finally {
+      for (const gate of gates) gate.resolve(Response.json(createPlainAccountEncryptionCurrentnessFixture()));
+      unsubscribe();
+      staged.dispose();
+      observation.dispose();
+      await Promise.allSettled(pendingPromises);
+    }
+  });
 });

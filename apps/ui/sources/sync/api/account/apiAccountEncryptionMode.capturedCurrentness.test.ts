@@ -1205,7 +1205,8 @@ it('lets finite operations share demanded HTTP before a reconnect snapshot and r
         return failReads ? Response.json({ error: 'unavailable' }, { status: 503 }) : Response.json(currentness);
     });
     let socket: Socket | undefined;
-    installDisconnectedServerSocketBoundary(current => { socket = current; configureConnectedServerSocketBoundary(current); });
+    let configureSocket = configureConnectedServerSocketBoundary;
+    installDisconnectedServerSocketBoundary(current => { socket = current; configureSocket(current); });
     apiSocket.initialize({ endpoint: serverUrl, token: credentials.token, credentials, serverId,
         generation: getActiveServerSnapshot().generation,
         request: createServerFetchAtEndpoint({ endpointUrl: serverUrl, serverId, credentials }), isCurrent: () => true }, null);
@@ -1213,12 +1214,14 @@ it('lets finite operations share demanded HTTP before a reconnect snapshot and r
     const context = await captureLazyActionAccountContext(serverId);
     try {
         await context.resolveAccountMode();
-        socket!.disconnect();
+        const firstSocket = socket!;
         // A connected server may not publish a snapshot; demand must settle over HTTP.
-        configureConnectedServerSocketBoundaryWithoutInitialCurrentness(socket!);
+        // Product sockets use reconnection: false and are replaced by the supervisor after a drop.
+        configureSocket = configureConnectedServerSocketBoundaryWithoutInitialCurrentness;
         gate = held.promise;
         const before = reads;
-        socket!.connect();
+        firstSocket.disconnect();
+        await waitForHomeGovernance(() => expect(socket !== firstSocket && socket?.connected).toBe(true));
         await new Promise<void>(resolve => setImmediate(resolve));
         expect(reads - before).toBe(0);
         let settled = false;
@@ -1240,13 +1243,13 @@ it('lets finite operations share demanded HTTP before a reconnect snapshot and r
         expect(reads - before).toBe(1);
 
         // An unavailable snapshot never strands an operation: it re-admits over its own request.
-        socket!.disconnect();
-        configureConnectedServerSocketBoundary(socket!);
+        const secondSocket = socket!;
+        configureSocket = configureConnectedServerSocketBoundary;
         gate = Promise.resolve();
         setSocketInitialCurrentnessBoundary(() => null);
         failReads = true;
-        socket!.connect();
-        await waitForHomeGovernance(() => expect(socket?.connected).toBe(true));
+        secondSocket.disconnect();
+        await waitForHomeGovernance(() => expect(socket !== secondSocket && socket?.connected).toBe(true));
         await expect(fetchOperationAccountEncryptionIdentity(context.credentials, { request: context.request })).rejects.toBeDefined();
         failReads = false;
         await expect(fetchOperationAccountEncryptionIdentity(context.credentials, { request: context.request })).resolves.toMatchObject({ mode: 'plain' });
