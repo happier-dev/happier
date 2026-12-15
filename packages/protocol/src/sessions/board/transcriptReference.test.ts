@@ -112,3 +112,21 @@ describe('Claude ACP tool-result envelope', () => {
         })).toMatchObject({ itemId: 'chart', itemDestination: 'transcript' });
     });
 });
+
+describe('Action result with automation notices', () => {
+    it('still shows the visual when the Action result carries a second notices block', () => {
+        const address = { serverId: 'srv_home', sessionId: 'session' };
+        const item = { v: 1, title: 'Chart', frame: 'card', height: { mode: 'auto', fallback: 'regular' },
+            source: { kind: 'declarative', document: { version: 1, root: { kind: 'markdown', text: 'Chart' } } } };
+        const payload = { v: 1, serverId: 'srv_home', sessionId: 'session', itemDestination: 'transcript', destination: null,
+            result: { operation: 'upsert_item', itemId: 'chart', itemRevision: 'ssr1.AAAACHN5c3JlY18xAAAAAQ', outcome: 'created' } };
+        const notices = { automationNotices: [{ code: 'action_automations_not_checked', reason: 'matching_unavailable' }] };
+        const result = { content: [{ type: 'text', text: JSON.stringify(payload) }, { type: 'text', text: JSON.stringify(notices) }],
+            _mcp: { serverId: 'happier', toolId: 'action_execute' } };
+        expect(resolveTranscriptSessionBoardItemReferenceV1({
+            toolName: 'mcp__happier__action_execute', state: 'completed', address, resolveServerScopeId: (id: string) => id,
+            input: { actionId: 'session.board.item.upsert', input: { itemId: 'chart', expectedItemRevision: null, item } },
+            result,
+        })).toMatchObject({ itemId: 'chart', itemDestination: 'transcript' });
+    });
+});

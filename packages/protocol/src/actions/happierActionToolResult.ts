@@ -106,6 +106,8 @@ export function readHappierActionToolResultCandidates(result: unknown, input?: u
             texts.push(block.text);
         }
         candidates.push(maybeParseJson(texts.join('')));
+        // An Action result can carry its payload and its automation notices as separate blocks.
+        if (texts.length > 1) for (const text of texts) candidates.push(maybeParseJson(text));
     }
     const bridge = readShellBridgeCall(input, options?.includeCustomMcpShellResults);
     if (bridge?.json) {

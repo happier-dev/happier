@@ -106,6 +106,15 @@ function coerceTextFromContentBlocks(content: unknown): string | null {
     return parts.length > 0 ? parts.join('\n') : null;
 }
 
+function isFlattenedContent(flattened: string, blocks: unknown): boolean {
+    if (!Array.isArray(blocks)) return false;
+    const texts = blocks.flatMap(block => {
+        const text = asRecord(block)?.text;
+        return typeof text === 'string' ? [text] : [];
+    });
+    return texts.length > 0 && (texts.join('') === flattened || texts.join('\n') === flattened);
+}
+
 export function normalizeMcpResult(toolName: string, rawOutput: unknown): UnknownRecord {
     const parsed = parseMcpToolName(toolName);
     const record = asRecord(rawOutput) ?? { value: rawOutput };
@@ -113,10 +122,13 @@ export function normalizeMcpResult(toolName: string, rawOutput: unknown): Unknow
 
     const out: UnknownRecord = { ...record };
     const native = asRecord(record.tool_use_result);
-    // Claude may flatten MCP blocks into a string beside the original result.
+    // Claude may flatten MCP blocks into a string beside the original result,
+    // which it keeps either as the blocks themselves or as their wrapper.
     // Keep the original blocks in the canonical slot so annotations/media survive.
-    if (typeof out.content === 'string' && native && coerceTextFromContentBlocks(native.content) === out.content) {
-        out.content = native.content;
+    const nativeBlocks = Array.isArray(record.tool_use_result) ? record.tool_use_result : native?.content;
+    if (typeof out.content === 'string' && isFlattenedContent(out.content, nativeBlocks)) {
+        out.content = nativeBlocks;
+        if (nativeBlocks === record.tool_use_result) delete out.tool_use_result;
     }
     // Preserve the original MCP content, including annotations and non-text blocks.
     // Text previews are a reader projection, not another stored body.

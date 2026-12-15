@@ -41,6 +41,16 @@ describe('MCP transcript storage', () => {
         expect(readHappierActionToolResultCandidates(output)).toContainEqual(payload);
     });
 
+    it('keeps the payload of a flattened two-block Claude result readable beside its automation notices', () => {
+        const payload = { v: 1, result: { operation: 'upsert_item', itemId: 'chart' } };
+        const notices = { automationNotices: [{ code: 'action_automations_not_checked', reason: 'matching_unavailable' }] };
+        const blocks = [{ type: 'text', text: JSON.stringify(payload) }, { type: 'text', text: JSON.stringify(notices) }];
+        const output = normalize({ content: blocks.map(block => block.text).join(''), tool_use_result: blocks });
+        expect(output).toMatchObject({ content: blocks });
+        expect(output).not.toHaveProperty('tool_use_result');
+        expect(readHappierActionToolResultCandidates(output)).toContainEqual(payload);
+    });
+
     it('does not create a text mirror for content or stdout', () => {
         for (const raw of [{ content: [{ type: 'text', text: 'body' }] }, { stdout: 'body' }]) {
             const output = normalize(raw);
