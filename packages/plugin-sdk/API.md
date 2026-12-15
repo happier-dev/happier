@@ -3810,6 +3810,7 @@
 | `./scm/backend` | `runWithBackendRuntimeServices` | value | daemon |
 | `./scm/backend` | `supportedCapability` | value | any |
 | `./scm/backend` | `unsupportedCapability` | value | any |
+| `./scm/git` | `GIT_WORKTREE_CHANGES_STATUS_ARGS` | value | any |
 | `./scm/git` | `GitTemporaryIndex` | type | daemon |
 | `./scm/git` | `GitTemporaryIndexCommand` | type | daemon |
 | `./scm/git` | `GitTemporaryIndexCommandAdapter` | type | daemon |
@@ -5102,6 +5103,7 @@
 | `./webhooks` | `PluginWebhookEndpointSetupV1` | type | any |
 | `./webhooks` | `PluginWebhookEndpointSetupV1ProtocolSchema` | value | any |
 | `./webhooks` | `PluginWebhookEndpointSetupV1Schema` | value | any |
+| `./webhooks` | `PluginWebhookExecutionTargetV1ProtocolSchema` | value | any |
 | `./webhooks` | `PluginWebhookInstallationAuthorizationRefV1ProtocolSchema` | value | any |
 | `./webhooks` | `PluginWebhookTelegramStatusNoticeSecretV1ProtocolSchema` | value | any |
 | `./webhooks` | `PluginWebhookTestFixture` | type | any |
