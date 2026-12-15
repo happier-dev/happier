@@ -1449,7 +1449,7 @@ export function createAdmissionBroker({ root,
       // Credit a release only if its hard commitment alone would still block
       // the head after every other slot left. Keep all other grants, including
       // earlier surplus backfills, charged at their envelopes.
-      if (!requiredRelease && retainsCompilerMemoryFloor(slot) && remainingSlotTimeMs(slot, now) === undefined
+      if (!requiredRelease && retainsCompilerMemoryFloor(slot) && (remainingSlotTimeMs(slot, now) ?? 0) <= 0
         && (headFloorKiB + slot.floorKiB > sample.achievableMemoryKiB
           || !hostMemoryFloorFits(head, hostAchievableKiB - Math.min(slot.floorKiB, residentKiB), [slot]))) {
         requiredRelease = { residentKiB, unusedKiB, cpuCores: slot.cpuCores };

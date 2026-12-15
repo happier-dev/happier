@@ -5632,8 +5632,10 @@ test('named compiler placement uses the same hard capacity as acquire and keeps 
   await grant.release();
 });
 
-test('a protected compiler with an untimed holder lends only the surplus after its grant', { ...linux, timeout: 10_000 }, async t => {
+for (const elapsed of [false, true]) test(`a protected compiler lends only the surplus after its grant when the holder’s estimate is ${elapsed ? 'elapsed' : 'absent'}`, { ...linux, timeout: 10_000 }, async t => {
   const gib = 1024 * 1024;
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
   const clock = captureRecoveryClock(t);
   const holderPid = 23000;
   const followerPid = 23002;
@@ -5655,6 +5657,7 @@ test('a protected compiler with an untimed holder lends only the surplus after i
   });
   const compiler = (resourceClass, floorGiB, pid, cpuCost, queueFirst = false) => acquire(root, floorGiB * gib, t, {
     className: 'compilation', resourceClass, pid, cpuCost, queueFirst,
+    ...(elapsed && pid === holderPid ? { durationClass: 'compilation', p99DurationMs: 1_000 } : {}),
     compilerBudget: { reserveKiB: 25 * gib, scopeLimitKiB: floorGiB * gib },
   });
   const holder = await (await compiler('compilation', 18, holderPid, 1)).admit();
@@ -5662,13 +5665,18 @@ test('a protected compiler with an untimed holder lends only the surplus after i
   holderResident = 2.5 * gib;
   const head = await compiler('compilation-cli', 15, 23001, 3, true);
   const waiting = await requestAdmissionSample(root);
-  assert.equal(waiting.durationHistoryUnavailableCount, 1);
+  assert.equal(waiting.durationHistoryUnavailableCount, elapsed ? 0 : 1);
   assert.equal(waiting.achievableHostAvailableMemoryKiB, 42 * gib);
   assert.equal(waiting.head.minimumFloorKiB, 15 * gib);
   assert.equal(waiting.waitingCount, 1);
 
   const follower = (floorGiB, cpuCost = 1, pid = 23003) => acquire(root, floorGiB * gib, t,
-    { cpuCost, pid, queueFirst: true, noWait: true });
+    { cpuCost, pid, queueFirst: true, noWait: true,
+      ...(elapsed ? { durationClass: 'validation', p99DurationMs: 2_000 } : {}) });
+  if (elapsed) {
+    assert.equal((await (await follower(1)).next()).kind, 'refused', 'two seconds cannot fit the remaining second');
+    now += 1_001;
+  }
   assert.equal((await (await follower(3)).next()).kind, 'refused', '3 GiB would use the head’s 40 GiB host floor');
   assert.equal((await (await follower(1, 3)).next()).kind, 'refused', 'three cores would leave too few for the head');
   memoryFullPressureAvg10 = 91.8;
@@ -5679,7 +5687,10 @@ test('a protected compiler with an untimed holder lends only the surplus after i
   await clock.tick();
   assert.equal((await requestAdmissionSample(root)).memoryFullPressureAvg10, 0);
   const inside = await (await follower(1, 1, followerPid)).admit();
+  assert.equal(inside.reserved.backfill.headStartInMs, null, 'coexistence does not borrow a timed window');
   assert.equal((await requestAdmissionSample(root)).backfillCount, 1);
+  // Keep the follower running past its estimate so it cannot lend a timed window.
+  now += 2_001;
   assert.equal((await (await follower(2)).next()).kind, 'refused', 'an offered envelope is charged before it becomes resident');
 
   followerResident = gib;
