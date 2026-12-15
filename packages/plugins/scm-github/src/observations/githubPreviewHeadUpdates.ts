@@ -169,7 +169,7 @@ export async function readGithubPreviewHeadUpdates(input: Readonly<{
       const eligible = page.items.flatMap((child) => {
         const serving = servingByEnvironment.get(child.id);
         if (child.purpose !== 'preview' || child.deletedAtMs !== undefined || child.serverId !== template.serverId
-          || child.previewTemplateEnvironmentId !== template.environmentId || !serving || serving.state !== 'succeeded'
+          || child.previewTemplateEnvironmentId !== template.environmentId || !serving
           || serving.operation === 'teardown' || serving.targetLinkId !== child.runtimeTargetLinkId || !serving.contentArtifactId) {
           return [];
         }

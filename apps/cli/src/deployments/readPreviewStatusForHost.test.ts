@@ -295,7 +295,8 @@ describe('readDeploymentPreviewStatusForHost runtime facts', () => {
 describe('readDeploymentEnvironmentListPreviewHeadsForHost', () => {
     const context = {} as ActionExecutorContext;
 
-    it('W97B-7: batch-opens 10 preview environments and serving receipts in 1 openMany call with exact previewHead projection', async () => {
+    it.each(['succeeded', 'running_unverified'] as const)(
+        'batch-opens active %s preview receipts and skips a receipt without the active pointer', async (state) => {
         const base = makeOpenedEnvironment();
         const baseReceipt = makeReceiptDetail();
         if (!baseReceipt.ok) throw new Error('Expected ok receipt');
@@ -316,11 +317,12 @@ describe('readDeploymentEnvironmentListPreviewHeadsForHost', () => {
                 ...base.targetLinks[0]!,
                 id: `link-${i}`,
                 environmentId: `env-${i}`,
-                activeDeploymentId: `dep-${i}`,
+                activeDeploymentId: i === 9 ? 'another-deployment' : `dep-${i}`,
                 contentArtifactId: `link-art-${i}`,
             })),
             servingDeployments: indices.map((i) => ({
                 ...baseReceipt.deployment,
+                state,
                 id: `dep-${i}`,
                 environmentId: `env-${i}`,
                 targetLinkId: `link-${i}`,
@@ -370,10 +372,10 @@ describe('readDeploymentEnvironmentListPreviewHeadsForHost', () => {
 
         expect(open).not.toHaveBeenCalled();
         expect(openMany).toHaveBeenCalledTimes(1);
-        expect(openMany.mock.calls[0]?.[0]).toHaveLength(20);
+        expect(openMany.mock.calls[0]?.[0]).toHaveLength(18);
         expect(projected.ok).toBe(true);
         if (!projected.ok) throw new Error('Expected ok projected page');
-        expect(projected.servingDeployments?.map((d) => d.previewHead)).toEqual(indices.map((i) => ({
+        expect(projected.servingDeployments?.map((d) => d.previewHead)).toEqual(indices.map((i) => i === 9 ? undefined : ({
             templateEnvironmentId: 'env-template',
             repository: REPOSITORY,
             pullRequestId: String(1000 + i),

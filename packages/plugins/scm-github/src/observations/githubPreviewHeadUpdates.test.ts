@@ -230,7 +230,7 @@ describe('readGithubPreviewHeadUpdates concurrency contracts', () => {
           servingDeployments: indices.map((i) => ({
             id: `dep-${i}`,
             environmentId: `env-${i}`,
-            state: 'succeeded',
+            state: i < 2 ? 'running_unverified' : 'succeeded',
             operation: 'deploy',
             targetLinkId: `link-${i}`,
             contentArtifactId: `art-${i}`,

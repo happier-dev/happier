@@ -12,7 +12,6 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/deployment-protocol';
 import type { StoredCredentials } from '@/persistence';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
-import { openDeploymentReceiptForHost } from './readReceiptForHost';
 import { readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { readDeploymentTargetV1 } from './targets/deploymentTargetCatalog';
 import { resolvePreviewWorkflowForHost, type PreviewTemplateRefForHost, type PreviewWorkflowForHostInput } from './previewWorkflowForHost';
@@ -63,7 +62,7 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<
     let activeChildPage: ReturnType<typeof readEnvironments> | undefined;
     const childSelection = { previewRepository: input.event.baseRepository,
         previewPullRequestIds: [input.event.id], previewTemplateEnvironmentId: input.templateRef.environmentId };
-    const readActiveChildren = () => activeChildPage ??= readEnvironments(childSelection);
+    const readActiveChildren = () => activeChildPage ??= readEnvironments({ ...childSelection, projection: 'previewHead' });
     const readChildren = async (includeDeleted = false) => (await (includeDeleted
         ? readEnvironments({ ...childSelection, includeDeleted: true }) : readActiveChildren())).environments;
     const readCompanions = async (environmentId: string) =>
@@ -104,13 +103,8 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<
             const { environments, serving } = await readActiveChildren();
             const child = environments[0];
             const deployment = child && serving.find(receipt => receipt.environmentId === child.id
-                && receipt.targetLinkId === child.runtimeTargetLinkId && receipt.state === 'succeeded'
-                && receipt.operation !== 'teardown');
-            if (!deployment) return null;
-            const { content: { sourceIntent } } = await openDeploymentReceiptForHost(deployment, context, {
-                open, assertCurrent: async () => { input.signal?.throwIfAborted(); },
-            });
-            return sourceIntent?.kind === 'repository' ? sourceIntent.sha : null;
+                && receipt.targetLinkId === child.runtimeTargetLinkId);
+            return deployment?.previewHead?.deployedSha ?? null;
         },
         readExistingPreview: async () => {
             const existing = (await readChildren())[0];

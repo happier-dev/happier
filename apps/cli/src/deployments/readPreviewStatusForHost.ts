@@ -89,12 +89,11 @@ export async function readDeploymentPreviewHeadForHost(
     }>,
 ) {
     const serving = detail.deployment;
-    if (serving.state !== 'succeeded' || serving.operation === 'teardown' || !hasDeploymentReceiptContentV1(serving)) return detail;
+    if (serving.operation === 'teardown' || !hasDeploymentReceiptContentV1(serving)) return detail;
     const child = await host.readEnvironment(serving.environmentId);
     const preview = child.content.previewProvenance;
     if (!preview || child.environment.purpose !== 'preview' || child.environment.deletedAtMs !== undefined
-        || child.environment.runtimeTargetLinkId !== serving.targetLinkId
-        || !child.targetLinks.some(link => link.id === serving.targetLinkId && link.activeDeploymentId === serving.id)
+        || findDeploymentPreviewReceiptRuntimeLinkV1(child.environment, serving, child.targetLinks)?.activeDeploymentId !== serving.id
         || child.environment.previewTemplateEnvironmentId !== preview.templateEnvironmentId
         || child.environment.previewPullRequestId !== preview.pullRequestId) return detail;
     const { sourceIntent } = (await openDeploymentReceiptForHost(serving, context, host)).content;
@@ -124,7 +123,7 @@ export async function readDeploymentEnvironmentListPreviewHeadsForHost(
         serving: Omit<NonNullable<EnvironmentListPage['servingDeployments']>[number], 'contentArtifactId'> & { contentArtifactId: string };
     }>> = [];
     for (const [servingIndex, serving] of page.servingDeployments.entries()) {
-        if (serving.state !== 'succeeded' || serving.operation === 'teardown' || !hasDeploymentReceiptContentV1(serving)) continue;
+        if (serving.operation === 'teardown' || !hasDeploymentReceiptContentV1(serving)) continue;
         const child = environmentsById.get(serving.environmentId);
         if (!child || child.purpose !== 'preview' || child.deletedAtMs !== undefined || !child.capabilities.read
             || child.runtimeTargetLinkId !== serving.targetLinkId) continue;
