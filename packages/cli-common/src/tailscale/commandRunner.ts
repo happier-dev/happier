@@ -63,6 +63,7 @@ type RunTailscaleDeps = ResolveTailscaleBinDeps &
     resolveTailscaleBin?: (params: ResolveTailscaleBinParams) => Promise<string> | string;
     runCommand?: TailscaleCommandRunner;
     readNetworkInterfaces?: () => Parameters<typeof parseTailscaleStatusJson>[1];
+    readLocalProcessNames?: () => Promise<readonly string[] | null>;
   }>;
 
 type RunTailscaleParams = Readonly<{
@@ -429,15 +430,17 @@ export async function readTailscaleLocalApiContainment(
       signal?.throwIfAborted();
       if (!(error instanceof Error) || (error as NodeJS.ErrnoException).code !== 'ENOENT') return unavailable;
 
-      // An absent CLI and a positively diagnosed stopped daemon are the two
-      // ways to establish absence here. Keep lookup errors separate from spawn errors.
+      // The daemon can run outside the default socket directory and the CLI
+      // can be outside PATH. Check the host census before inferring absence.
       let tailscaleBin: string;
       try {
         tailscaleBin = await resolveCommand(params, deps);
       } catch (lookupError) {
         signal?.throwIfAborted();
-        return lookupError instanceof Error && (lookupError as NodeJS.ErrnoException).code === 'ENOENT'
-          ? 'absent' : unavailable;
+        if (!(lookupError instanceof Error) || (lookupError as NodeJS.ErrnoException).code !== 'ENOENT') return unavailable;
+        const names = await deps.readLocalProcessNames?.();
+        signal?.throwIfAborted();
+        return names && !names.includes('tailscaled') ? 'absent' : unavailable;
       }
       try {
         signal?.throwIfAborted();

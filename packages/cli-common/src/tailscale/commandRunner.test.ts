@@ -39,11 +39,16 @@ describe('Tailscale LocalAPI with no default socket', () => {
     expect(runCommand).toHaveBeenCalledWith(expect.objectContaining({ args: ['status', '--json'] }));
   });
 
-  it('reports an absent daemon and starts no native command if the CLI is missing', async () => {
+  it.each([
+    { names: ['tailscaled'], expected: 'local_admin_api_containment_unavailable' },
+    { names: ['tailscale', 'tailscaled-wrapper'], expected: 'absent' },
+    { names: null, expected: 'local_admin_api_containment_unavailable' },
+  ])('qualifies a missing CLI using the host process listing $names', async ({ names, expected }) => {
     const runCommand = vi.fn<TailscaleCommandRunner>();
+    const processListing = { readLocalProcessNames: async () => names };
     await expect(readTailscaleLocalApiContainment({ env: {} }, {
-      resolveCommandOnPath: () => null, runCommand,
-    }, true)).resolves.toBe('absent');
+      resolveCommandOnPath: () => null, runCommand, ...processListing,
+    }, true)).resolves.toBe(expected);
     expect(runCommand).not.toHaveBeenCalled();
   });
 

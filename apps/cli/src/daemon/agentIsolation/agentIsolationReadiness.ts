@@ -11,6 +11,7 @@ import { resolveMachineAgentExecutionPlacementV1 } from '@happier-dev/protocol/m
 import type { AgentIsolationEffectDependencies } from './agentIsolationProvisioner';
 import { isUnqualifiedSharedAgentIsolationStatus, type HostAgentIsolationLaunchContext } from './agentIsolationLaunchPolicy';
 import type { SessionMcpLocalTransport } from '@/mcp/runtime/sessionMcpLocalTransport';
+import { readProcessCensus } from '@/processes/census/processCensus';
 import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
 import { logger } from '@/ui/logger';
 import { createUnixAgentIdentityLaunch } from './unixAgentIdentityAdapter';
@@ -68,12 +69,19 @@ export async function readAgentIsolationTailscaleReadiness(input: Readonly<{
 }>) {
   if (process.platform !== 'linux') return;
   const run = input.system?.run;
-  const code = await readTailscaleLocalApiContainment({ signal: input.signal }, run ? {
-    runCommand: async ({ command, args, env, timeoutMs, signal }) => {
-      const { stdout, stderr } = await run(command, args, { env, timeout: timeoutMs, signal });
-      return { command, args, exitCode: 0, stdout: String(stdout), stderr: String(stderr) };
+  const code = await readTailscaleLocalApiContainment({ signal: input.signal }, {
+    readLocalProcessNames: async () => {
+      const census = await readProcessCensus({ freshness: 'fresh', scope: 'all', fields: [] });
+      if (census.status !== 'ok' || census.partial?.some(row => row.missing.includes('start'))) return null;
+      return census.rows.filter(row => row.state !== 'zombie').map(row => row.name);
     },
-  } : {}, true);
+    ...(run ? {
+      runCommand: async ({ command, args, env, timeoutMs, signal }) => {
+        const { stdout, stderr } = await run(command, args, { env, timeout: timeoutMs, signal });
+        return { command, args, exitCode: 0, stdout: String(stdout), stderr: String(stderr) };
+      },
+    } : {}),
+  }, true);
   if (code === 'absent' || code === 'protected') return;
   return { kind: 'unavailable', code, prerequisite: {
     reason: 'native_effect_pending', requiredFact: 'tailscale_local_admin_api', remedy: 'machines.agentIsolation.preview',
