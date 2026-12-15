@@ -26,6 +26,7 @@ import { DiscussionRecipientKeyEnvelopeCommitInputV1Schema, type DiscussionRecip
 import { DiscussionSecondOpinionPreviewV1Schema } from '@happier-dev/protocol/discussions/secondOpinion';
 import { CoordinationMessageRefV1Schema } from '@happier-dev/protocol/discussions/messageRefs';
 import { resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import type { ResourceCurrentAccountRecipientV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { computeAccountEncryptionMigrateKeyFingerprintV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import type { Credentials } from '@/persistence';
@@ -1538,6 +1539,7 @@ describe('Home Discussion resource transport', () => {
     const keyPair = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(9));
     const contentRoot = deriveAccountContentRootV2(credentials.encryption.secret);
     const fixture = await discussionCreateFixture('e2ee', contentRoot);
+    if (!fixture.caller.encryption) throw new Error('Expected keyed Discussion credentials');
     const caller: Credentials = variant === 'legacy' ? fixture.caller : { token: fixture.caller.token,
       encryption: { type: 'dataKey', publicKey: keyPair.publicKey, machineKey: keyPair.secretKey, contentRoot } };
     const publicKey = variant === 'legacy' ? libsodiumPublicKeyFromSecretKey(
@@ -1780,7 +1782,7 @@ describe('Home Discussion resource transport', () => {
     const key = await createResourceDataKey({ suite: 'legacy', purpose: 'discussion', credentials: owner.caller, mode: 'e2ee' });
     if (key.mode !== 'e2ee') throw new Error('Expected an encrypted Discussion');
     const crypto = { mode: 'e2ee' as const, ctx: { encryptionKey: key.dataKey, encryptionVariant: 'dataKey' as const } };
-    const censusRow = async (projection: typeof successor.projection, accountId: string) => {
+    const censusRow = async (projection: ResourceCurrentAccountRecipientV1, accountId: string) => {
       const verified = await resolveVerifiedResourceRecipientV1({ ...projection, accountId, homeId: owner.homeId });
       if (!verified) throw new Error('Expected the signed recipient');
       const envelope = await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient: verified },
