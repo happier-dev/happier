@@ -29,7 +29,9 @@ export type ReviewStartProjectSubject =
  * `project_association_unavailable` is the writer's own refusal: Start fails on it.
  */
 export type ReviewStartAudience =
-  | Readonly<{ kind: 'none' | 'resolving' | 'unavailable' }>
+  | Readonly<{ kind: 'none' }>
+  | Readonly<{ kind: 'resolving' }>
+  | Readonly<{ kind: 'unavailable' }>
   | Readonly<{ kind: 'refused'; code: ReviewCreationAudienceRefusal | 'project_association_unavailable' }>
   | Readonly<{ kind: 'teams'; teams: ReviewCreationAudienceV1['teams'] }>;
 

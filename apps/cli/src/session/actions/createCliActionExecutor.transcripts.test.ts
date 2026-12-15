@@ -74,7 +74,7 @@ function createTranscriptExecutor(params: Partial<TranscriptExecutorTestParams>)
 
 describe('createCliActionExecutor transcript actions', () => {
   // Each refusal is one of the Home's published answers: the transcript route's 403 and 503, and the Session detail route's.
-  it.each(['session.transcript.get', 'session.messages.recent.get', 'session.events.get', 'session.history.get'].flatMap(actionId => [
+  it.each((['session.transcript.get', 'session.messages.recent.get', 'session.events.get', 'session.history.get'] as const).flatMap(actionId => [
     { actionId, refusedRead: 'messages', status: 403, errorCode: 'team_authentication_required' },
     { actionId, refusedRead: 'messages', status: 503, errorCode: 'team_authentication_unavailable' },
     { actionId, refusedRead: 'session', status: 403, errorCode: 'team_authentication_required' },
