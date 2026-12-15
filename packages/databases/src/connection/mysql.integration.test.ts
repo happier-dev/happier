@@ -57,6 +57,13 @@ for (const fixture of workbenchFixtures) {
                     { name: 'id' }, { name: 'label' }, { name: 'status', allowedValues: ["z, 'quoted'", 'a', '', 'back\\slash'] }, { name: 'flags' },
                 ] } });
                 if (structure.ok && structure.operation === 'relation.structure') expect(structure.structure.columns[3]).not.toHaveProperty('allowedValues');
+                await sql(`CREATE TABLE ${database}.binary_fixture (id INT PRIMARY KEY, label TEXT, data BLOB);
+                    INSERT INTO ${database}.binary_fixture VALUES (1, '00ff', X'00FF')`);
+                expect(await connection.execute({ operation: 'rows.read', target, relation: { schema: database, name: 'binary_fixture' },
+                    columns: ['label', 'data'], order: [], page: { rows: 1 } })).toMatchObject({
+                    ok: true, result: { columns: [{ name: 'label', semanticType: 'text' }, { name: 'data', semanticType: 'binary' }],
+                        rows: [{ cells: [{ type: 'text', value: '00ff' }, { type: 'binary', encoding: 'base64', value: 'AP8=' }] }] },
+                });
                 expect(await connection.execute({ operation: 'statement.run', target, mode: 'read', statement: {
                     sql: "UPDATE items SET label='escaped'", parameters: [],
                 } })).toMatchObject({ ok: false, code: 'database_engine_error' });

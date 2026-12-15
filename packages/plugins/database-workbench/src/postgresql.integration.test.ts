@@ -40,6 +40,18 @@ describe('PostgreSQL demand connection against the real engine', () => {
         if (directory) await rm(directory, { recursive: true, force: true });
     });
 
+    it('pairs binary cells with bytea metadata on a real table', async () => {
+        expect(await connection.execute({ operation: 'statement.run', target, mode: 'write', executionMode: 'transaction', statements: [
+            { sql: 'CREATE TABLE binary_fixture (id bigint PRIMARY KEY, label text, data bytea)', parameters: [] },
+            { sql: "INSERT INTO binary_fixture VALUES (1, '00ff', decode('00ff', 'hex'))", parameters: [] },
+        ] })).toMatchObject({ ok: true });
+        expect(await connection.execute({ operation: 'rows.read', target, relation: { schema: 'public', name: 'binary_fixture' },
+            columns: ['label', 'data'], order: [], page: { rows: 1 } })).toMatchObject({
+            ok: true, result: { columns: [{ name: 'label', semanticType: 'text' }, { name: 'data', semanticType: 'binary' }],
+                rows: [{ cells: [{ type: 'text', value: '00ff' }, { type: 'binary', encoding: 'base64', value: 'AP8=' }] }] },
+        });
+    });
+
     it.each(['update', 'delete', 'insert'] as const)('handles an unknown %s committed after Review reloads the table', async kind => {
         expect(await connection.execute({ operation: 'statement.run', target, mode: 'write', executionMode: 'transaction', statements: [
             { sql: 'CREATE TABLE pending_apply (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, label text)', parameters: [] },
