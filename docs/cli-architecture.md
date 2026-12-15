@@ -11137,6 +11137,13 @@ From then on the launch is an attach to that exact Session:
   `replace_with_runtime_identity`;
 - the daemon-held create-or-rejoin outcome is carried on the tracked Session.
 
+A runner that holds the owner key writes its own start (running state, process
+identity and any replaced placement) while attaching. An encrypted Account's
+daemon-launched runner holds only the Session key, so it doesn't attempt that
+write. The daemon seals the same facts when the runner's Open commits, using
+its own Machine and process identity for the runner and only the paths, host and
+version of the runner's report.
+
 For an admitted foreign Restricted birth, the creator offers the pending
 accepted receipt once the Home confirms the commit and the launch owner records
 the Session ID. An opted-in requester uses that ID to publish installation

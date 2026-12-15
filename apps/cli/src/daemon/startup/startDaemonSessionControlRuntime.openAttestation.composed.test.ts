@@ -185,7 +185,9 @@ it('seals the admitted Provider binding at a protected reopen and protected runt
     credentials, writePolicy, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
     encryptionKey: admission.dataKey, encryptionVariant: 'dataKey', metadata, agentState: null,
   });
-  const fields = sealMetadata(createTestMetadata({ flavor: 'codex', codexSessionId: 'native-open' }));
+  // The person stopped this Session before reopening it, and the new launch runs in a moved checkout.
+  const fields = sealMetadata(createTestMetadata({ flavor: 'codex', codexSessionId: 'native-open',
+    lifecycleState: 'stopped', lifecycleStateSince: 5, permissionMode: 'read-only', permissionModeUpdatedAt: 5 }));
   row = createSessionRecordFixture({ id: sessionId, encryptionMode: 'e2ee', metadataLayoutVersion: 1,
     metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata,
     agentState: fields.agentState, dataEncryptionKey: admission.dataEncryptionKey, share: null });
@@ -214,6 +216,11 @@ it('seals the admitted Provider binding at a protected reopen and protected runt
     compatibilityFingerprint: 'compatible', bindingSecurityFingerprint: 'reopen-endpoint',
     displaySnapshot: { providerName: 'Provider', connectionName: 'Reopen', connectionRole: 'named' as const, connectionDisplayNameMode: 'custom' as const } };
   tracked.admittedProviderBindingMetadata = admittedBinding;
+  tracked.spawnOptions = { ...tracked.spawnOptions!, attachMetadataIdentityPolicy: 'replace_with_runtime_identity' };
+  tracked.happySessionMetadataFromLocalWebhook = createTestMetadata({ flavor: 'codex', path: '/moved/checkout',
+    machineId: 'reported-machine',
+    sessionWorkspaceLocationV1: { v: 1, machineId: 'reported-machine', agentPath: '/moved/checkout', machinePath: '/moved/checkout' },
+    permissionMode: 'yolo', permissionModeUpdatedAt: 99, sessionLogPath: '/reported-log-path' });
   expect(await fixture.dispatch({ ...opening, requestId: 'native-open' })).toMatchObject({ ok: true, result: { status: 'recorded' } });
   expect(JSON.stringify(tryOpenSessionOwnerMetadata({ credentials, accountEncryptionMode: 'e2ee', rawSession: row })))
     .toContain('reopen-endpoint');
@@ -221,6 +228,16 @@ it('seals the admitted Provider binding at a protected reopen and protected runt
     mode: 'e2ee', ctx: { encryptionVariant: 'dataKey', encryptionKey: admission.dataKey }, value: row.metadata as string,
   }))).not.toContain('reopen-endpoint');
   expect(tracked.admittedProviderBindingMetadata).toBeUndefined();
+  // The protected runner cannot write that it runs, so its daemon seals the start: this process and the replaced
+  // placement, and nothing else the runner reported.
+  const started = tryOpenSessionOwnerMetadata({ credentials, accountEncryptionMode: 'e2ee', rawSession: row })?.ownerMetadata;
+  expect(started).toMatchObject({ runtime: { lifecycleState: 'running', hostPid: runner.pid,
+    hostProcessStartTimeMs: runner.processStartTimeMs } });
+  expect(JSON.stringify(started)).toContain('/moved/checkout');
+  expect(JSON.stringify(started)).toContain('"machineId":"machine"');
+  expect(JSON.stringify(started)).not.toContain('reported-machine');
+  expect(JSON.stringify(started)).not.toContain('reported-log-path');
+  expect(JSON.stringify(started)).not.toContain('yolo');
   // A shared person reopening a Session they don't own has no owner metadata to seal; the Open still records.
   const ownerVersion = row.metadataVersion;
   const { ownerMetadata: ownerLeaf, ...sharedProjection } = row;

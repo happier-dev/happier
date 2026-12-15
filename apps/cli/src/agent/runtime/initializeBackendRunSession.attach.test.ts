@@ -17,6 +17,7 @@ describe('initializeBackendRunSession attachment', () => {
       getMetadataSnapshot: () => metadata,
       waitForMetadataUpdate: async () => undefined,
       updateMetadata: async (update: (current: Metadata) => Metadata) => { metadata = update(metadata); },
+      canWriteOwnerMetadata: () => true,
       close: async () => undefined,
     } as unknown as ApiSessionClient;
 
@@ -43,6 +44,47 @@ describe('initializeBackendRunSession attachment', () => {
       'entered', 'runner_ownership', 'attach_material', 'session_client',
       'attach_snapshot', 'attach_metadata', 'startup_side_effects',
     ].map(phase => expect.objectContaining({ phase, durationMs: expect.any(Number) })));
+  });
+
+  it.each(['present', 'missing'] as const)('leaves the start to the daemon when the runner holds only the Session key (snapshot %s)', async snapshot => {
+    const stored = { startedBy: 'daemon', path: '/repo', lifecycleState: 'stopped' } as Metadata;
+    const state = { controlledByUser: false } as AgentState;
+    const refused: string[] = [];
+    const session = {
+      sessionId: 'protected-session',
+      ensureMetadataSnapshot: async () => {
+        if (snapshot === 'missing') throw new Error('snapshot unavailable');
+        return stored;
+      },
+      getMetadataSnapshot: () => snapshot === 'missing' ? null : stored,
+      waitForMetadataUpdate: async () => undefined,
+      canWriteOwnerMetadata: () => false,
+      updateMetadata: async () => {
+        refused.push('metadata_privacy_upgrade_required');
+        throw Object.assign(new Error('Session-key writer cannot change owner metadata'), { code: 'metadata_privacy_upgrade_required' });
+      },
+      close: async () => undefined,
+    } as unknown as ApiSessionClient;
+    const reported: Metadata[] = [];
+
+    await initializeBackendRunSession({
+      api: { sessionSyncClient: () => session },
+      existingSessionId: session.sessionId,
+      sessionAttachSecret: { encryptionMode: 'plain', snapshot: {
+        metadata: stored, metadataVersion: 1, agentState: state, agentStateVersion: 1,
+        sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } },
+      } },
+      metadata: { startedBy: 'daemon', path: '/repo', hostPid: 4242, lifecycleState: 'running' } as Metadata,
+      state, uiLogPrefix: '[protected]',
+      startupMetadataOverrides: { permissionModeOverride: null },
+    }, {
+      reportSessionToDaemonIfRunningFn: async ({ metadata }) => { reported.push(metadata); },
+      persistTerminalAttachmentInfoIfNeededFn: async () => undefined,
+      sendTerminalFallbackMessageIfNeededFn: () => undefined,
+    });
+
+    expect(refused).toEqual([]);
+    expect(reported).toEqual([expect.objectContaining({ hostPid: 4242, lifecycleState: 'running' })]);
   });
 
   it('refuses startup when the daemon has not supplied a Session', async () => {

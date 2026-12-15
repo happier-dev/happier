@@ -9,6 +9,7 @@ import { readProviderSessionIdSessionState, writeProviderSessionIdSessionState }
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 
 import { applySessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
+import { applySessionRunnerStart, type SessionRunnerStart } from '@/agent/runtime/identity/metadata/runnerStart';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { Metadata } from '@/api/types';
 import type { RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
@@ -22,6 +23,7 @@ import { matchesRetainedSessionAgentId } from './runnerAgentSessionOpenAttestati
 type ProtectedRunnerOwnerPublication =
   | Readonly<{ kind: 'identity'; providerSessionId: string | null; openedRuntimeDescriptor?: RuntimeDescriptorV1 }>
   | Readonly<{ kind: 'runtimeFacts'; facts: SessionOwnerRuntimeFacts }>
+  | Readonly<{ kind: 'runnerStart'; start: SessionRunnerStart }>
   | Readonly<{ kind: 'providerBinding'; sessionBindingMetadata: SessionProviderBindingMetadataV1 }>;
 
 /** Publish the exact runner's owner fields through the daemon's Account credentials. */
@@ -74,6 +76,7 @@ export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
         if (publication.kind === 'providerBinding') {
           return applySessionProviderBindingMetadataV1(metadata, publication.sessionBindingMetadata) as typeof metadata;
         }
+        if (publication.kind === 'runnerStart') return applySessionRunnerStart(metadata, publication.start);
         if (publication.kind === 'runtimeFacts') {
           const { activeModel } = publication.facts;
           const model = activeModel?.sessionBindingMetadata?.model;

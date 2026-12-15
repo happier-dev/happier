@@ -427,7 +427,8 @@ export async function initializeBackendRunSession(
         stackSkillMigration,
         mode: 'attach',
       })
-      await applyAttachStartupMetadataUpdateWithRetry({
+      // Without the owner key this write can only be refused; the daemon seals the start at Open.
+      if (session.canWriteOwnerMetadata()) await applyAttachStartupMetadataUpdateWithRetry({
         session,
         runtimeMetadata: daemonReportMetadata,
         attachMetadataIdentityPolicy,
@@ -463,7 +464,7 @@ export async function initializeBackendRunSession(
       }
       opts.onAttachMetadataSnapshotMissing?.(snapshotError)
       throwIfAborted()
-      if (attachMetadataIdentityPolicy === 'replace_with_runtime_identity') {
+      if (attachMetadataIdentityPolicy === 'replace_with_runtime_identity' && session.canWriteOwnerMetadata()) {
         const startupNowMs = nowFn()
         await applyAttachStartupMetadataUpdateWithRetry({
           session,

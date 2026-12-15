@@ -14180,6 +14180,16 @@ export async function startDaemonSessionControlRuntime(
                 providerSessionId: operation.providerSessionId,
                 ...(operation.openedRuntimeDescriptor ? { openedRuntimeDescriptor: operation.openedRuntimeDescriptor } : {}),
                 onRecorded: (recorded, openedRuntimeDescriptor) => {
+                  // A protected runner cannot write that it runs; a later identity commit repeats no start.
+                  if (operation.phase === 'commit' && !operation.awaitProviderSessionIdPersistence
+                    && tracked.requesterSessionRuntimeContext?.bootstrap.accountEncryptionMode === 'e2ee') {
+                    void enqueueOwnerPublication({ kind: 'runnerStart', start: {
+                      machineId: params.machineId, hostPid: runner.pid,
+                      hostProcessStartTimeMs: runner.processStartTimeMs, startedAtMs: Date.now(),
+                      attachMetadataIdentityPolicy: tracked.spawnOptions?.attachMetadataIdentityPolicy ?? null,
+                      reportedMetadata: tracked.happySessionMetadataFromLocalWebhook,
+                    } });
+                  }
                   const providerSessionId = recorded.request.kind === 'create' ? recorded.providerSessionId : null;
                   if (operation.phase === 'commit' && tracked.hostedSession
                     && (openedRuntimeDescriptor || providerSessionId !== null)) {

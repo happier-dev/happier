@@ -19,6 +19,7 @@ function createSessionStub(overrides: Partial<ApiSessionClient> = {}): ApiSessio
     ensureMetadataSnapshot: async () => null,
     getMetadataSnapshot: () => ({} as Metadata),
     waitForMetadataUpdate: async () => false,
+    canWriteOwnerMetadata: () => true,
     ...overrides,
   } as unknown as ApiSessionClient
 }
