@@ -1567,7 +1567,7 @@ describe('provider spawn authorization resolver', () => {
       v: 1, connectionId, machineId: connectionInput.machineId, endpointSetFingerprint: connection.record.endpointSetFingerprint,
       connectionSecurityFingerprint: connection.record.connectionSecurityFingerprint, confirmedAt: 1,
     }] });
-    const managedProviderRuntime = await runtimeRegistry.acquireManagedProviderRuntime({ pluginId: 'happier.provider.ollama', localId: 'ollama' });
+    const managedProviderRuntime = await runtimeRegistry.acquireManagedProviderRuntime?.({ pluginId: 'happier.provider.ollama', localId: 'ollama' });
     if (!managedProviderRuntime) throw new Error('Expected the managed Ollama runtime');
     const managedPurposeBindingSnapshot = await resolveManagedProviderPurposeBindingSnapshot({
       implementationIdentity: connection.record.deployment.implementationIdentity,
