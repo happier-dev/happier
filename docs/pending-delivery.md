@@ -257,14 +257,13 @@ The relay orders the transcript by commit sequence. A runtime that queues its ow
 transcript rows passes that queue to the session client as its producer's
 `transcriptCommitOrder`. An accepted input's settlement takes its place in that queue
 when the input is accepted, so it commits after the rows the runtime produced before
-accepting the input. The runtime's later rows wait for its first attempt only; a retry
-runs outside the queue. While it waits, a re-offer after reconnection skips it. It
-reads its session and runtime authority when it starts; if the connection has dropped
-by then, it gives up its place and the next reconnection re-offers it. If the runtime
-is terminating by then, it does not start either, and close keeps the accepted
-delivery for exact reconciliation. Termination ends the client's authority over
-settlements; it does not cancel a settlement request already sent, which can still
-commit on the server while the client no longer acts on its result. The Agent SDK,
+accepting the input. The runtime's later rows wait through transient settlement
+failures and reconnection. A disconnect ends the old transport's retry wait. The
+queued settlement resumes on the new transport and the general re-offer skips
+that reserved local ID. Runtime replacement and termination end the old operation.
+Close keeps the accepted delivery for exact reconciliation. A request already
+sent may still commit on the server after the client stops processing the result.
+The Agent SDK,
 legacy remote runner, and Unified Terminal launched in remote mode share the
 launcher's message queue. Standalone Unified Terminal projects its own transcript.
 A producer without an order, and any other settlement re-offered after

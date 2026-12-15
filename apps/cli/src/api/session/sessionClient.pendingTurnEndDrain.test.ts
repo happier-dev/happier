@@ -2317,7 +2317,7 @@ describe('ApiSessionClient pending-queue turn-end drain', () => {
     expect((client as any).canonicalPendingDeliveryByLocalId.has('ordered-prompt')).toBe(false);
   });
 
-  it('holds the transcript queue for one settlement attempt and retries behind later output', async () => {
+  it.each(['same connection', 'reconnect'] as const)('keeps accepted settlement in order through a transaction retry on %s', async (connection) => {
     const client = await createClient({
       latestTurnStatus: 'completed',
       pendingCount: 1,
@@ -2335,7 +2335,11 @@ describe('ApiSessionClient pending-queue turn-end drain', () => {
     resolveAcceptedPendingDeliveryMock
       .mockImplementationOnce(async () => {
         relayOrder.push('settlement');
-        throw new PendingQueueAcceptedSettlementError('transaction-unavailable', 250, 'req-retried-prompt');
+        throw new PendingQueueAcceptedSettlementError(
+          'transaction-unavailable',
+          connection === 'reconnect' ? 15_000 : 250,
+          'req-retried-prompt',
+        );
       })
       .mockImplementationOnce(async () => {
         relayOrder.push('settlement-retry');
@@ -2354,11 +2358,15 @@ describe('ApiSessionClient pending-queue turn-end drain', () => {
     transcriptQueue.enqueue({ id: 'row-before' });
     observe({ kind: 'accepted', localId: 'retried-prompt' });
     transcriptQueue.enqueue({ id: 'row-after' });
+    if (connection === 'reconnect') {
+      await waitUntil(() => relayOrder.includes('settlement'));
+      if (!supervisorOnConnected) throw new Error('missing supervised reconnect callback');
+      await supervisorOnConnected();
+    }
     await waitUntil(() => !(client as any).canonicalPendingDeliveryByLocalId.has('retried-prompt'));
     await transcriptQueue.flush();
 
-    // A retryable failure releases the queue: later output does not wait for the retry.
-    expect(relayOrder).toEqual(['row-before', 'settlement', 'row-after', 'settlement-retry']);
+    expect(relayOrder).toEqual(['row-before', 'settlement', 'settlement-retry', 'row-after']);
   });
 
   it('keeps a queued accepted settlement in its place when the session reconnects before it starts', async () => {
@@ -2414,7 +2422,7 @@ describe('ApiSessionClient pending-queue turn-end drain', () => {
     expect(resolveAcceptedPendingDeliveryMock).toHaveBeenCalledTimes(1);
   });
 
-  it('leaves a queued settlement that starts while disconnected to the next reconnect', async () => {
+  it('keeps a queued settlement ahead of later rows while disconnected', async () => {
     const client = await createClient({
       latestTurnStatus: 'completed',
       pendingCount: 1,
@@ -2450,19 +2458,20 @@ describe('ApiSessionClient pending-queue turn-end drain', () => {
     transcriptQueue.enqueue({ id: 'row-after' });
     await waitUntil(() => relayOrder.length === 1);
 
-    // The connection drops before the settlement's turn comes, so it cannot settle and gives up its place.
+    // The exact settlement reaches the front while disconnected and cannot send until reconnect.
     if (!sessionSocketStub) throw new Error('missing session socket');
     sessionSocketStub.connected = false;
     earlierRowAck.resolve();
-    await transcriptQueue.flush();
-    expect(relayOrder).toEqual(['row-before', 'row-after']);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(relayOrder).toEqual(['row-before']);
     expect(resolveAcceptedPendingDeliveryMock).not.toHaveBeenCalled();
 
     if (!supervisorOnConnected) throw new Error('missing supervised reconnect callback');
     sessionSocketStub.connected = true;
     await supervisorOnConnected();
     await waitUntil(() => !(client as any).canonicalPendingDeliveryByLocalId.has('offline-prompt'));
-    expect(relayOrder).toEqual(['row-before', 'row-after', 'offline-prompt']);
+    await transcriptQueue.flush();
+    expect(relayOrder).toEqual(['row-before', 'offline-prompt', 'row-after']);
   });
 
   it('retries only the exact accepted settlement at typed 503 delay without changing socket health', async () => {

@@ -1,7 +1,7 @@
 import { logger } from '@/ui/logger'
 import { readSessionTranscriptStorage } from '@/agent/runtime/readSessionTranscriptStorage';
 import { buildSessionEventContent } from './sessionEventContent';
-import { EventEmitter } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import axios from 'axios';
 import { Socket } from 'socket.io-client'
 import { AgentState, ClientToServerEvents, MessageAckResponseSchema, MessageContent, Metadata, ServerToClientEvents, Session, SessionMessageContent, SessionMessageContentSchema, Update, UserMessage, UserMessageSchema, Usage } from '../types'
@@ -564,6 +564,7 @@ const SESSION_PRESENCE_RECONNECT_REASSERT_DELAY_MS = 2_000;
 const STUCK_THINKING_TERMINAL_KEEPALIVE_GUARD_MS = 15_000;
 const SESSION_CLIENT_RECEIVED_MESSAGE_ID_CACHE_MAX_ENTRIES = 1_000;
 const SESSION_CLIENT_TOOL_CALL_CACHE_MAX_ENTRIES = 1_000;
+const ACCEPTED_PENDING_SETTLEMENT_CONNECTED = Symbol('accepted-pending-settlement-connected');
 type SessionSocketAckWriteEvent = 'update-metadata' | 'update-state';
 type SessionAliveMode = 'local' | 'remote';
 type SessionAlivePayload = Readonly<{
@@ -687,10 +688,12 @@ export class ApiSessionClient extends EventEmitter {
     private readonly explicitUserRecoveryDecisionsByLocalId = new Map<string, Promise<ExplicitUserRecoveryDecision>>();
     private readonly acceptedProviderInputLocalIds = new Set<string>();
     private providerInputOutcomeProducerGeneration = 0;
+    private providerInputOutcomeProducerAbortController = new AbortController();
     private readonly providerInputTerminalOutcomeByLocalId = new Map<string, 'accepted' | 'rejected_before_effect'>();
     private readonly providerInputUncertainLocalIds = new Set<string>();
-    private readonly acceptedCanonicalPendingDeliveryResolutionWrites = new Set<Promise<void>>();
+    private readonly acceptedCanonicalPendingDeliveryResolutionWrites = new Map<Promise<void>, number>();
     private readonly acceptedCanonicalPendingDeliveryResolutionLocalIdsInFlight = new Set<string>();
+    private acceptedPendingSettlementConnectionAbortController = new AbortController();
     private readonly runtimeTerminationAbortController = new AbortController();
     private readonly committedLocalIdCleanupTimers = new Map<string, ReturnType<typeof setTimeout>>();
     private readonly agentQueueEchoSuppressedLocalIdCleanupTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -1502,6 +1505,11 @@ export class ApiSessionClient extends EventEmitter {
                 const isReconnect = this.hasConnectedOnce;
                 this.hasConnectedOnce = true;
                 this.sessionConnectionEpoch += 1;
+                this.acceptedPendingSettlementConnectionAbortController.abort();
+                this.acceptedPendingSettlementConnectionAbortController = new AbortController();
+                // This is transport readiness for an already accepted exact write. New Pending
+                // materialization still waits for the retained transcript replay below.
+                this.emit(ACCEPTED_PENDING_SETTLEMENT_CONNECTED);
                 if (!await this.convergePendingInputReadiness?.(() => {
                     if (this.shouldKeepUserSocketConnected()) {
                         this.kickUserSocketConnect();
@@ -1535,6 +1543,7 @@ export class ApiSessionClient extends EventEmitter {
             },
             onDisconnected: async ({ event }) => {
                 logger.debug('[API] Socket disconnected:', event.reason ?? 'unknown');
+                this.acceptedPendingSettlementConnectionAbortController.abort();
                 this.clearReconnectPresenceReassertTimer();
                 this.pendingInputReadinessAbortController?.abort();
                 this.pendingInputReadinessAbortController = null;
@@ -1549,6 +1558,7 @@ export class ApiSessionClient extends EventEmitter {
                 }
             },
             onAuthFailed: async () => {
+                this.acceptedPendingSettlementConnectionAbortController.abort();
                 this.clearReconnectPresenceReassertTimer();
                 this.pendingInputReadinessAbortController?.abort();
                 this.pendingInputReadinessAbortController = null;
@@ -1770,13 +1780,14 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     private captureAcceptedCanonicalPendingDeliveryOperationAuthority(
-        producerGeneration = this.providerInputOutcomeProducerGeneration,
+        producerGeneration: number,
+        producerSignal: AbortSignal,
     ): AcceptedCanonicalPendingDeliveryOperationAuthority | null {
         const authority: AcceptedCanonicalPendingDeliveryOperationAuthority = {
             producerGeneration,
             sessionConnectionEpoch: this.sessionConnectionEpoch,
             socket: this.socket,
-            abortSignal: this.runtimeTerminationAbortController.signal,
+            abortSignal: AbortSignal.any([producerSignal, this.acceptedPendingSettlementConnectionAbortController.signal]),
         };
         return this.isAcceptedCanonicalPendingDeliveryOperationCurrent(authority) ? authority : null;
     }
@@ -1784,38 +1795,34 @@ export class ApiSessionClient extends EventEmitter {
     private async resolveAcceptedCanonicalPendingDelivery(
         localId: string,
         authority: AcceptedCanonicalPendingDeliveryOperationAuthority,
-        onRetryScheduled?: () => void,
     ): Promise<void> {
-        if (this.acceptedCanonicalPendingDeliveryResolutionLocalIdsInFlight.has(localId)) return;
-        this.acceptedCanonicalPendingDeliveryResolutionLocalIdsInFlight.add(localId);
-        try {
-            const claim = this.canonicalPendingDeliveryByLocalId.get(localId);
-            if (!claim) return;
-            const terminalHandoff = claim.acceptedDeliveryKind === 'terminal_handoff';
-            if (claim.acceptedDeliveryKind === 'primary_turn') {
-                const publication = this.ensureCanonicalPendingTurnPublication(localId);
-                if (!publication) return;
-                if (publication.turnId === null) {
-                    logger.infoFile('[pendingQueue] accepted input awaits canonical turn correlation', {
-                        sessionId: this.sessionId, localId,
-                    });
-                }
-                while (!publication.published) {
-                    if (!this.isAcceptedCanonicalPendingDeliveryOperationCurrent(authority)
-                        || !this.canonicalPendingDeliveryByLocalId.has(localId)) return;
-                    if (!await this.waitForPendingEligibilityUpdate(authority.abortSignal)) return;
-                }
+        const claim = this.canonicalPendingDeliveryByLocalId.get(localId);
+        if (!claim) return;
+        const terminalHandoff = claim.acceptedDeliveryKind === 'terminal_handoff';
+        if (claim.acceptedDeliveryKind === 'primary_turn') {
+            const publication = this.ensureCanonicalPendingTurnPublication(localId);
+            if (!publication) return;
+            if (publication.turnId === null) {
+                logger.infoFile('[pendingQueue] accepted input awaits canonical turn correlation', {
+                    sessionId: this.sessionId, localId,
+                });
             }
-            // Retain one settlement operation for the accepted localId until it commits or its
-            // existing session/runtime authority ends. Retrying settlement never invokes input.
-            for (let attempt = 0; ; attempt += 1) {
-                if (
-                    !this.isAcceptedCanonicalPendingDeliveryOperationCurrent(authority)
-                    || !this.canonicalPendingDeliveryByLocalId.has(localId)
-                    || this.providerInputTerminalOutcomeByLocalId.get(localId) !== 'accepted'
-                ) {
-                    return;
-                }
+            while (!publication.published) {
+                if (!this.isAcceptedCanonicalPendingDeliveryOperationCurrent(authority)
+                    || !this.canonicalPendingDeliveryByLocalId.has(localId)) return;
+                if (!await this.waitForPendingEligibilityUpdate(authority.abortSignal)) return;
+            }
+        }
+        // Retain one settlement operation for the accepted localId until it commits or its
+        // existing session/runtime authority ends. Retrying settlement never invokes input.
+        for (let attempt = 0; ; attempt += 1) {
+            if (
+                !this.isAcceptedCanonicalPendingDeliveryOperationCurrent(authority)
+                || !this.canonicalPendingDeliveryByLocalId.has(localId)
+                || this.providerInputTerminalOutcomeByLocalId.get(localId) !== 'accepted'
+            ) {
+                return;
+            }
             try {
                 const result = await resolveAcceptedPendingQueueV2Delivery({
                     socket: authority.socket,
@@ -1897,30 +1904,74 @@ export class ApiSessionClient extends EventEmitter {
                         retryAfterMs,
                         error: serializedError,
                     });
-                    onRetryScheduled?.();
                     await delayUnrefAbortable(retryAfterMs, authority.abortSignal);
                 } else {
                     return;
                 }
             }
         }
-        } finally {
-            this.acceptedCanonicalPendingDeliveryResolutionLocalIdsInFlight.delete(localId);
-        }
     }
 
-    private trackAcceptedCanonicalPendingDeliveryResolution(
+    private scheduleAcceptedCanonicalPendingDeliveryResolution(
         localId: string,
-        resolution: Promise<void>,
+        producerGeneration: number,
+        order?: SessionTranscriptCommitOrder,
     ): void {
-        const tracked = resolution.catch((error) => {
+        if (this.acceptedCanonicalPendingDeliveryResolutionLocalIdsInFlight.has(localId)) return;
+        this.acceptedCanonicalPendingDeliveryResolutionLocalIdsInFlight.add(localId);
+        const producerSignal = AbortSignal.any([
+            this.runtimeTerminationAbortController.signal,
+            this.providerInputOutcomeProducerAbortController.signal,
+        ]);
+        const resolve = async () => {
+            while (
+                !producerSignal.aborted
+                && producerGeneration === this.providerInputOutcomeProducerGeneration
+                && this.canonicalPendingDeliveryByLocalId.has(localId)
+                && this.providerInputTerminalOutcomeByLocalId.get(localId) === 'accepted'
+            ) {
+                const authority = this.captureAcceptedCanonicalPendingDeliveryOperationAuthority(producerGeneration, producerSignal);
+                if (!authority) {
+                    if (!order) return;
+                    // Keep the reservation while disconnected. Waiting for Pending input
+                    // readiness would cycle with replay, which can depend on this same queue.
+                    await once(this, ACCEPTED_PENDING_SETTLEMENT_CONNECTED, { signal: producerSignal });
+                    continue;
+                }
+                const attempt = this.resolveAcceptedCanonicalPendingDelivery(localId, authority);
+                this.trackAcceptedCanonicalPendingDeliveryResolution(attempt, authority.sessionConnectionEpoch);
+                await attempt;
+                if (!order || this.isAcceptedCanonicalPendingDeliveryOperationCurrent(authority)) return;
+            }
+        };
+        // A provider with an ordered transcript reserves its position on acceptance. Only
+        // attempts on a specific transport are joined by the Session reconnect and close paths.
+        const run = async () => {
+            try {
+                await resolve();
+            } finally {
+                this.acceptedCanonicalPendingDeliveryResolutionLocalIdsInFlight.delete(localId);
+            }
+        };
+        const settlement = order ? order.runInOrder(run) : run();
+        void settlement.catch((error) => {
+            if (producerSignal.aborted) return;
             logger.infoFile('[pendingQueue] accepted provider delivery resolution crashed', {
                 sessionId: this.sessionId,
                 localId,
                 error: serializeAxiosErrorForLog(error),
             });
         });
-        this.acceptedCanonicalPendingDeliveryResolutionWrites.add(tracked);
+    }
+
+    private trackAcceptedCanonicalPendingDeliveryResolution(
+        resolution: Promise<void>,
+        sessionConnectionEpoch: number,
+    ): void {
+        // The scheduling owner reports errors. The transport drain joins all attempts
+        // even when an individual write fails.
+        const tracked = resolution.catch(() => undefined);
+        this.acceptedCanonicalPendingDeliveryResolutionWrites.set(tracked, sessionConnectionEpoch);
         void tracked.finally(() => {
             this.acceptedCanonicalPendingDeliveryResolutionWrites.delete(tracked);
         });
@@ -1929,7 +1980,9 @@ export class ApiSessionClient extends EventEmitter {
     private reofferAcceptedCanonicalPendingDeliveriesAfterConnection(): void {
         const producerGeneration = this.providerInputOutcomeProducerGeneration;
         const sessionConnectionEpoch = this.sessionConnectionEpoch;
-        const precedingResolutions = [...this.acceptedCanonicalPendingDeliveryResolutionWrites];
+        const precedingResolutions = Array.from(this.acceptedCanonicalPendingDeliveryResolutionWrites)
+            .filter(([, epoch]) => epoch < sessionConnectionEpoch)
+            .map(([resolution]) => resolution);
         const reoffer = async () => {
             await Promise.all(precedingResolutions);
             if (
@@ -1940,14 +1993,9 @@ export class ApiSessionClient extends EventEmitter {
             ) {
                 return;
             }
-            const authority = this.captureAcceptedCanonicalPendingDeliveryOperationAuthority(producerGeneration);
-            if (!authority) return;
             for (const localId of this.canonicalPendingDeliveryByLocalId.keys()) {
                 if (this.providerInputTerminalOutcomeByLocalId.get(localId) !== 'accepted') continue;
-                this.trackAcceptedCanonicalPendingDeliveryResolution(
-                    localId,
-                    this.resolveAcceptedCanonicalPendingDelivery(localId, authority),
-                );
+                this.scheduleAcceptedCanonicalPendingDeliveryResolution(localId, producerGeneration);
             }
         };
         void reoffer().catch((error) => {
@@ -1960,7 +2008,7 @@ export class ApiSessionClient extends EventEmitter {
 
     private async drainAcceptedCanonicalPendingDeliveryResolutionsBeforeClose(): Promise<void> {
         while (this.acceptedCanonicalPendingDeliveryResolutionWrites.size > 0) {
-            await Promise.all([...this.acceptedCanonicalPendingDeliveryResolutionWrites]);
+            await Promise.all(this.acceptedCanonicalPendingDeliveryResolutionWrites.keys());
         }
     }
 
@@ -5542,6 +5590,8 @@ export class ApiSessionClient extends EventEmitter {
 
         // Only a valid canonical producer may advance the generation. Invalid bind attempts must
         // not fence the currently active runtime observer.
+        this.providerInputOutcomeProducerAbortController.abort();
+        this.providerInputOutcomeProducerAbortController = new AbortController();
         const generation = ++this.providerInputOutcomeProducerGeneration;
 
         return (outcome) => {
@@ -5677,34 +5727,10 @@ export class ApiSessionClient extends EventEmitter {
             // Exact provider acceptance supersedes any earlier ambiguity/pre-effect block write
             // that failed and was parked for retry. A late failure must not resurrect that block.
             this.acceptedProviderInputLocalIds.add(localId);
-            const order = producer.transcriptCommitOrder;
-            if (order) {
-                // The settlement commits the input's transcript row, so it waits behind the output the
-                // runtime produced first. Reserving it keeps a reconnect re-offer from committing it
-                // ahead of that output; it reads authority when it starts. The order holds it for one
-                // attempt: a retry must not hold the runtime's later output.
-                this.acceptedCanonicalPendingDeliveryResolutionLocalIdsInFlight.add(localId);
-                void order.runInOrder(() => new Promise<void>((releaseOrder) => {
-                    this.acceptedCanonicalPendingDeliveryResolutionLocalIdsInFlight.delete(localId);
-                    const authority = this.captureAcceptedCanonicalPendingDeliveryOperationAuthority(producerGeneration);
-                    if (!authority) return releaseOrder();
-                    const settlement = this.resolveAcceptedCanonicalPendingDelivery(localId, authority, releaseOrder);
-                    void settlement.then(() => releaseOrder(), () => releaseOrder());
-                    this.trackAcceptedCanonicalPendingDeliveryResolution(localId, settlement);
-                })).catch((error) => {
-                    logger.infoFile('[pendingQueue] accepted provider delivery settlement could not start', {
-                        sessionId: this.sessionId,
-                        localId,
-                        error: serializeAxiosErrorForLog(error),
-                    });
-                });
-                return;
-            }
-            const authority = this.captureAcceptedCanonicalPendingDeliveryOperationAuthority(producerGeneration);
-            if (!authority) return;
-            this.trackAcceptedCanonicalPendingDeliveryResolution(
+            this.scheduleAcceptedCanonicalPendingDeliveryResolution(
                 localId,
-                this.resolveAcceptedCanonicalPendingDelivery(localId, authority),
+                producerGeneration,
+                producer.transcriptCommitOrder,
             );
             return;
         }
