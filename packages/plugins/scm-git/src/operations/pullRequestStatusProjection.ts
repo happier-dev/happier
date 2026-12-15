@@ -9,6 +9,12 @@ import { readCurrentHostingProviderRuntimeServices as readCurrentScmHostingProvi
 
 import type { WorkspaceIntegrationHandlers } from '@happier-dev/plugin-sdk/scm/backend';
 
+import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
+import { checkoutHasOwnGitBranchConfig } from '../checkoutIdentity.js';
+import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv.js';
+import { parseGitRemoteVerbose } from '../remoteListParser.js';
+import { runScmCommand } from '../runtime.js';
+import { DEFAULT_WORKTREE_STATUS_CONCURRENCY } from '../worktreeStatusEnricher.js';
 import { defaultPrStatusCache, readPrStatusProjectionScope, type PrStatusCache } from '../hostingProviders/prStatusCache.js';
 import type { ResolvedScmHostingProviderRegistry } from '../hostingProviders/types.js';
 
@@ -140,16 +146,33 @@ export function projectPullRequestStatus(input: Readonly<{
     };
 }
 
-/** Every worktree shares the repository's remotes; only its branch, upstream and observation key differ. */
+async function readCheckoutRemotes(cwd: string): Promise<ScmWorkingSnapshot['repo']['remotes'] | null> {
+    const result = await runScmCommand({ bin: 'git', cwd, args: ['remote', '-v'], timeoutMs: 10_000, env: buildScmNonInteractiveEnv() });
+    return result.success ? parseGitRemoteVerbose(result.stdout) : null;
+}
+
+/**
+ * Worktrees share the repository's remotes, except one whose own configuration can name others;
+ * otherwise only its branch, upstream and observation key differ.
+ */
 export const readGitWorktreePullRequestStatuses: ReadWorktreePullRequestStatuses = async ({ snapshot, worktrees }) => {
-    const registry = snapshot.repo.remotes.length > 0 ? await resolveDefaultPullRequestStatusProjectionRegistry() : undefined;
-    return worktrees.flatMap(worktree => {
+    const ownConfig = await Promise.all(worktrees.map(({ path }) => checkoutHasOwnGitBranchConfig(path)));
+    const sharedPath = worktrees.find((_, index) => !ownConfig[index])?.path;
+    // The snapshot's own checkout may be the one with different remotes.
+    const shared = sharedPath && snapshot.repo.rootPath && await checkoutHasOwnGitBranchConfig(snapshot.repo.rootPath)
+        ? await readCheckoutRemotes(sharedPath) : snapshot.repo.remotes;
+    const remotesByIndex = await mapWithConcurrency(worktrees, DEFAULT_WORKTREE_STATUS_CONCURRENCY,
+        async ({ path }, index) => (ownConfig[index] ? await readCheckoutRemotes(path) : shared));
+    const registry = remotesByIndex.some(remotes => remotes?.length) ? await resolveDefaultPullRequestStatusProjectionRegistry() : undefined;
+    return worktrees.flatMap((worktree, index) => {
+        const remotes = remotesByIndex[index];
+        if (!remotes) return [];
         const status = projectPullRequestStatus({
             ...(registry ? { registry } : {}),
             snapshot: {
                 ...snapshot,
                 projectKey: worktree.projectKey,
-                repo: { ...snapshot.repo, rootPath: worktree.path },
+                repo: { ...snapshot.repo, rootPath: worktree.path, remotes },
                 branch: { ...snapshot.branch, head: worktree.branch, upstream: worktree.upstream },
             },
         }).pullRequestStatus;

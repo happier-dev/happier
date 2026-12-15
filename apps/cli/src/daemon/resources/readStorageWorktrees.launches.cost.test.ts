@@ -46,6 +46,8 @@ async function fixture() {
     await mkdir(join(paths[3]!, 'fresh', 'deep'), { recursive: true });
     await writeFile(join(paths[3]!, 'fresh', 'one'), '1');
     await writeFile(join(paths[3]!, 'fresh', 'deep', 'two'), '2');
+    // w4 is sparse: Git gives it a configuration of its own that names no branch or remote.
+    git(paths[4]!, 'sparse-checkout', 'set', '--no-cone', '/*');
     // b0 landed on main with a different commit, so only its patch proves the merge.
     git(root, 'cherry-pick', 'b0');
     git(root, 'commit', '--amend', '-m', 'landed own 0');
@@ -74,7 +76,7 @@ async function fixture() {
         hostingProviderRuntimeServices: { resolveScmHostingProviderRegistry: async () => hosting },
     })]);
     const listPullRequests = (cwd: string) => runScmRoute({ request: { cwd }, workingDirectory: cwd, registry,
-        onNonRepository: (): ScmPullRequestListResponse => ({ success: false }),
+        onNonRepository: (): ScmPullRequestListResponse => ({ success: false, error: 'not a repository' }),
         runWithBackend: ({ context, selection }) => selection.backend.pullRequestList!({ context, request: { cwd, state: 'open' } }) });
     const find = <T extends { path: string }>(items: readonly T[], path: string) => items.find(item => canonicalAbsolutePathsEqual(item.path, path));
     return { root, paths, registry, listPullRequests, find };
@@ -130,6 +132,25 @@ describe('Storage worktree read launches', () => {
         expect(main?.facts?.retention?.losses?.unpushedBranches.find(branch => branch.name === 'b0')).toEqual({ name: 'b0', ahead: 1, mergedByPatchId: true });
         expect(main?.facts?.retention?.losses?.unpushedBranches.find(branch => branch.name === 'b1')).toEqual({ name: 'b1', ahead: 1 });
         expect(worktrees.every(worktree => worktree.fingerprint)).toBe(true);
+    }, 120_000);
+
+    it('finds the pull request of a worktree whose own configuration names the hosted remote', async () => {
+        const f = await fixture();
+        git(f.root, 'remote', 'set-url', 'origin', join(f.root, 'elsewhere.git'));
+        git(f.root, 'config', 'extensions.worktreeConfig', 'true');
+        git(f.paths[1]!, 'config', '--worktree', 'remote.forge.url', 'https://github.com/example/fixture.git');
+        expect(await f.listPullRequests(f.paths[1]!)).toMatchObject({ success: true });
+
+        const remoteReads: string[] = [];
+        const runner: ScmCommandRunner = command => {
+            if (command.args[0] === 'remote') remoteReads.push(command.cwd);
+            return host(command);
+        };
+        const worktrees = await runWithScmCommandRunner(runner, () => readStorageWorktrees({ cwds: [f.root], registry: f.registry }));
+        expect(f.find(worktrees, f.paths[1]!)?.pullRequestState).toBe('open');
+        // The others have no hosted remote, so they have no pull request.
+        expect(f.find(worktrees, f.paths[2]!)?.pullRequestState).toBeNull();
+        expect(remoteReads.map(cwd => [f.root, f.paths[1]!].findIndex(path => canonicalAbsolutePathsEqual(path, cwd)))).toEqual([0, 1]);
     }, 120_000);
 
     it('does not repeat the repository for Sessions in its other worktrees', async () => {

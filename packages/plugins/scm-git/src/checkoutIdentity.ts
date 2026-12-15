@@ -258,6 +258,26 @@ async function inspectGitCheckoutPathsFromAdminFiles(cwd: string): Promise<GitCh
     }
 }
 
+/** Sections that can give a checkout another upstream or remote. */
+const BRANCH_CONFIG_SECTION = /\[(?:branch|remote|url|include|includeif)[\s\].]/iu;
+
+/**
+ * Whether this checkout's `config.worktree` can change its branches or remotes (git-worktree
+ * "Configuration file"). Sparse checkouts keep one that holds only `core` settings, and they
+ * still read both as the rest of the repository does.
+ */
+export async function hasOwnGitBranchConfig(gitDirPath: string): Promise<boolean> {
+    try {
+        return BRANCH_CONFIG_SECTION.test(await readGitAdminFile(join(gitDirPath, 'config.worktree')));
+    } catch { return false; }
+}
+
+/** The same answer for a checkout known only by its path. */
+export async function checkoutHasOwnGitBranchConfig(cwd: string): Promise<boolean> {
+    const paths = await inspectGitCheckoutPathsFromAdminFiles(cwd);
+    return await hasOwnGitBranchConfig(paths?.gitDirPath ?? join(toGitCommandPath(cwd), '.git'));
+}
+
 async function inspectGitCheckoutIdentityFromAdminFiles(cwd: string): Promise<GitCheckoutIdentity | null> {
     try {
         const paths = await inspectGitCheckoutPathsFromAdminFiles(cwd);

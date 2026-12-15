@@ -4,7 +4,7 @@ import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { GIT_WORKTREE_CHANGES_STATUS_ARGS } from '@happier-dev/plugin-sdk/scm/git';
 import type { ScmWorktree, ScmWorktreeEnrichmentEntry } from '@happier-dev/plugin-sdk/scm';
 import { runScmCommand, type ScmExecResult } from './runtime.js';
-import { inspectGitCheckoutIdentity, type GitCheckoutIdentity } from './checkoutIdentity.js';
+import { hasOwnGitBranchConfig, inspectGitCheckoutIdentity, type GitCheckoutIdentity } from './checkoutIdentity.js';
 import { parseGitStatusPorcelainV2Z } from './statusParser.js';
 import { countGitStatusChanges, GIT_WORKTREE_OWN_CHANGES_STATUS_ARGS, listUntrackedParentDirectories } from './worktreeChangeCount.js';
 import { resolveGitDefaultRef } from './statusSnapshot.js';
@@ -232,21 +232,30 @@ async function readBranchFacts(
     const cwd = reads[0]!.facts.path;
     const run = (path: string, args: string[], limit?: number) => runScmCommand({ bin: 'git', cwd: path, args,
         timeoutMs: limit, env: buildScmNonInteractiveEnv() });
-    const branchRefs = [...new Set(reads.flatMap(({ identity }) => identity.branchName ? [`refs/heads/${identity.branchName}`] : []))];
-    const [upstreams, remoteHeads] = await Promise.all([
-        branchRefs.length > 0 ? run(cwd, ['for-each-ref', '--format=%(refname)%00%(upstream:short)%00%(upstream:track)', ...branchRefs]) : null,
+    // A checkout with its own branch configuration reads its branch from its own path; the others share
+    // one read from a checkout without any.
+    const ownConfig = await Promise.all(reads.map(({ identity }) => hasOwnGitBranchConfig(identity.gitDirPath)));
+    const sharedReads = reads.filter((_, index) => !ownConfig[index]);
+    const readUpstreams = (path: string, branchRefs: readonly string[]) => (branchRefs.length === 0 ? null
+        : run(path, ['for-each-ref', '--format=%(refname)%00%(upstream:short)%00%(upstream:track)', ...branchRefs]).then(result =>
+            (result.success ? new Map(result.stdout.split('\n').filter(Boolean).map(line => {
+                const [ref = '', upstream = '', track = ''] = line.split('\0');
+                return [ref, { upstream, track }] as const;
+            })) : null)));
+    const branchRefsOf = (group: readonly IdentifiedWorktreeRead[]) =>
+        [...new Set(group.flatMap(({ identity }) => identity.branchName ? [`refs/heads/${identity.branchName}`] : []))];
+    const [shared, own, remoteHeads] = await Promise.all([
+        sharedReads.length > 0 ? readUpstreams(sharedReads[0]!.facts.path, branchRefsOf(sharedReads)) : null,
+        Promise.all(reads.map((read, index) => (ownConfig[index] ? readUpstreams(read.facts.path, branchRefsOf([read])) : null))),
         run(cwd, ['for-each-ref', '--format=%(refname:short)%09%(symref:short)', 'refs/remotes/*/HEAD'], timeoutMs),
     ]);
-    const upstreamByRef = new Map((upstreams?.success ? upstreams.stdout.split('\n') : []).filter(Boolean).map(line => {
-        const [ref = '', upstream = '', track = ''] = line.split('\0');
-        return [ref, { upstream, track }] as const;
-    }));
     const withoutUpstream: IdentifiedWorktreeRead[] = [];
     const unknownTrack: IdentifiedWorktreeRead[] = [];
-    for (const read of reads) {
+    for (const [index, read] of reads.entries()) {
         const { facts, identity } = read;
-        if (identity.branchName && !upstreams?.success) continue;
-        const { upstream = '', track = '' } = (identity.branchName && upstreamByRef.get(`refs/heads/${identity.branchName}`)) || {};
+        const upstreamByRef = ownConfig[index] ? own[index] : shared;
+        if (identity.branchName && !upstreamByRef) continue;
+        const { upstream = '', track = '' } = (identity.branchName && upstreamByRef?.get(`refs/heads/${identity.branchName}`)) || {};
         facts.upstream = upstream || null;
         facts.upstreamGone = track.includes('[gone]');
         const ahead = upstream ? parseAheadFromUpstreamTrack(track) : null;

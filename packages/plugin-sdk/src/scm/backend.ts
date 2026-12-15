@@ -524,7 +524,8 @@ export type WorkspaceIntegrationHandlers = Readonly<{
     }>>;
     /**
      * Last observed pull request of each listed worktree, projected from this snapshot's
-     * repository facts and the backend's retained observations. Starts no SCM or network read.
+     * repository facts and the backend's retained observations. Starts no network read; only a
+     * checkout with its own remote configuration has its remotes read.
      */
     readWorktreePullRequestStatuses?: (input: Readonly<{
         context: BackendRuntimeContext;
