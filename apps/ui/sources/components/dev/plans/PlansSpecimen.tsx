@@ -9,7 +9,7 @@ import type {
 import { PlanSupporterBody } from '@/components/settings/plans/PlanSupporterScreen';
 import type { AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 
-export const PLANS_SPECIMEN_STATES = ['plus', 'free', 'selfhosted', 'lowering-one', 'lowering-several', 'yearly-offer', 'yearly-monthly', 'yearly', 'yearly-ending', 'yearly-no-estimate'] as const;
+export const PLANS_SPECIMEN_STATES = ['plus', 'free', 'selfhosted', 'lowering-one', 'lowering-several', 'yearly-offer', 'yearly-monthly', 'yearly', 'yearly-ending', 'yearly-no-estimate', 'full'] as const;
 export type PlansSpecimenState = (typeof PLANS_SPECIMEN_STATES)[number];
 
 const DAY_MS = 86_400_000;
@@ -119,8 +119,22 @@ function estimate(state: PlansSpecimenState, data: AccountPlanResponseV1) {
     };
 }
 
+/** A Free person on a Home whose Plus and Team seats take no new subscriptions (plan B "Beta full"). */
+function full(nowMs: number): AccountPlanResponseV1 {
+    const free = response('free', nowMs);
+    return {
+        ...free,
+        offers: free.offers && {
+            ...free.offers,
+            plans: free.offers.plans.map((plan) => ({ ...plan, full: true })),
+            teams: free.offers.teams && { ...free.offers.teams, full: true },
+        },
+    };
+}
+
 function response(state: PlansSpecimenState, nowMs: number): AccountPlanResponseV1 {
     if (state.startsWith('yearly')) return yearly(state, nowMs);
+    if (state === 'full') return full(nowMs);
     if (state === 'lowering-one' || state === 'lowering-several') {
         return lowering(state === 'lowering-several', nowMs, response('free', nowMs));
     }
