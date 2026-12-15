@@ -1077,25 +1077,24 @@ test(`remote exec ${signal} awaits cancellation without a subordinate deadline b
 });
 }
 
-test('JavaScript cancellation preserves real custody signal events on controller stderr', { skip: process.platform === 'win32' }, async t => {
+test('JavaScript cancellation acknowledges remote custody after a repeated controller signal', { skip: process.platform === 'win32' }, async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-cancel-events-' });
   // SSH is the OS transport boundary; its cancellation reply comes from the
   // real custody producer rather than a handwritten event fixture.
   writeFakeBin({ root, name: 'ssh', content: `#!/bin/sh
+# A controller wrapper can relay another signal while this SSH is waiting.
+kill -TERM "$PPID"
 exec /bin/bash "$CUSTODY_SOURCE" run "$CUSTODY_RECORD" js-cancel-events /bin/bash -c 'sleep 300 & exit 0'
 ` });
   const script = `
-    import { EventEmitter } from 'node:events';
     import { runDevTargetCommand } from ${JSON.stringify(new URL('./executor.mjs', import.meta.url).href)};
-    const signals = new EventEmitter();
     let complete;
     const child = { completion: new Promise(resolve => { complete = resolve; }) };
     await runDevTargetCommand({
       target: ${JSON.stringify(target)}, stackBaseDir: ${JSON.stringify(root)}, sourceDir: ${JSON.stringify(sourceFixtureDir)},
       commandArgs: ['long-test'], syncAlreadyVerified: true, provenance: 'skip', env: process.env,
     }, {
-      signalSource: signals,
-      spawnProcess: () => { setImmediate(() => signals.emit('SIGTERM')); return child; },
+      spawnProcess: () => { setImmediate(() => process.emit('SIGTERM')); return child; },
       stopProcess: async () => { complete({ code: null, signal: 'SIGTERM' }); },
     });
   `;

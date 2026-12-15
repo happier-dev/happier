@@ -495,7 +495,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === FO
 // Generic foreground calls retain their terminal session. Noninteractive
 // callers explicitly opt into owned groups; Windows retains taskkill custody.
 export function spawnForegroundCommand(cmd, args, options = {}) {
-  const { shell: shellOverride, ownedProcessGroup = false, followLauncher = false, signal: abortSignal, ...spawnOptions } = options;
+  const { shell: shellOverride, ownedProcessGroup = false, followLauncher = false,
+    forwardParentSignals = true, signal: abortSignal, ...spawnOptions } = options;
   const invocation = resolveProcSpawnInvocation(cmd, args, spawnOptions.env ?? process.env, shellOverride);
   const detached = process.platform !== 'win32' && (ownedProcessGroup || spawnOptions.detached === true);
   const ownsTree = detached || ownedProcessGroup;
@@ -565,10 +566,12 @@ export function spawnForegroundCommand(cmd, args, options = {}) {
     return true;
   };
   const handlers = new Map();
-  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-    const handler = () => cancel(signal);
-    handlers.set(signal, handler);
-    process.on(signal, handler);
+  if (forwardParentSignals) {
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+      const handler = () => cancel(signal);
+      handlers.set(signal, handler);
+      process.on(signal, handler);
+    }
   }
   const onAbort = () => {
     abortError = Object.assign(new Error('The operation was aborted', { cause: abortSignal.reason }), {

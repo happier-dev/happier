@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { createInterface } from 'node:readline';
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -857,6 +859,65 @@ test('critical-slice placement runs the requested flush in the protected slice',
     await readFile(scopeLog, 'utf8'),
     /(?:--nice=0 )?--slice=happier-critical\.slice .*-- mutagen sync flush happier-linux/,
   );
+});
+
+test('stopping a controller service joins cancellation across its critical scope', {
+  skip: process.platform !== 'linux' || !process.env.DBUS_SESSION_BUS_ADDRESS,
+}, async t => {
+  const critical = spawnSync('systemctl', ['--user', 'show', 'happier-critical.slice',
+    '--property=LoadState,MemoryLow'], { encoding: 'utf8' });
+  if (critical.status !== 0 || !critical.stdout.includes('LoadState=loaded')
+    || !critical.stdout.includes('MemoryLow=4294967296')) {
+    return t.skip('the controller critical slice is unavailable');
+  }
+
+  const root = await mkdtemp(join(tmpdir(), 'hstack-scope-cancel-'));
+  const unit = `${root.split('/').at(-1)}.service`;
+  const worker = `
+    import { readFileSync } from 'node:fs';
+    process.once('SIGTERM', () => {
+      console.log('awaiting-worker-ack');
+      process.stdin.once('data', data => process.exit(data.toString().trim() === 'cancelled' ? 130 : 1));
+    });
+    process.stdin.resume();
+    console.log(JSON.stringify({ pid: process.pid, scope: readFileSync('/proc/self/cgroup', 'utf8') }));
+  `;
+  const controller = spawn('systemd-run', [
+    '--user', '--pipe', '--wait', '--collect', '--quiet', '--expand-environment=no',
+    `--unit=${unit}`, '--property=KillMode=control-group',
+    `--setenv=DBUS_SESSION_BUS_ADDRESS=${process.env.DBUS_SESSION_BUS_ADDRESS}`,
+    '--', '/bin/sh', '-c', '"$@"; exit "$?"', 'controller',
+    controlExecutable, '--', process.execPath, '--input-type=module', '--eval', worker,
+  ], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const result = waitForExit(controller);
+  const output = createInterface({ input: controller.stdout });
+  let workerPid;
+  t.after(async () => {
+    // Cleanup only this fixture's scoped process if the service left it live.
+    if (workerPid) {
+      const own = await readFile(`/proc/${workerPid}/cmdline`, 'utf8').catch(() => '');
+      if (own.includes(worker)) process.kill(workerPid, 'SIGKILL');
+    }
+    await result;
+    await removeFixture(root);
+  });
+  const firstLine = Promise.race([once(output, 'line').then(([line]) => line),
+    result.then(outcome => assert.fail(`controller exited before dispatch: ${JSON.stringify(outcome)}`))]);
+  const ready = JSON.parse(await firstLine);
+  workerPid = ready.pid;
+  assert.match(ready.scope, /\/happier-critical\.slice\//);
+
+  const awaitingAck = once(output, 'line').then(([line]) => line);
+  const stopping = waitForExit(spawn('systemctl', ['--user', 'stop', unit], { stdio: 'ignore' }));
+  assert.equal(await Promise.race([awaitingAck, stopping.then(() => 'stop returned')]), 'awaiting-worker-ack',
+    'the controller must stay alive and forward cancellation to the scoped launcher');
+  const state = spawnSync('systemctl', ['--user', 'show', unit, '--property=ActiveState', '--value'], { encoding: 'utf8' });
+  assert.equal(state.stdout.trim(), 'deactivating', state.stderr);
+  controller.stdin.end('cancelled\n');
+  assert.deepEqual(await stopping, { code: 0, signal: null });
+  assert.equal(await readFile(`/proc/${workerPid}/cmdline`, 'utf8').catch(() => ''), '',
+    'the stop completed only after the scoped launcher exited');
+  await result;
 });
 
 test('falls back to direct execution when the inherited user bus is unavailable', {

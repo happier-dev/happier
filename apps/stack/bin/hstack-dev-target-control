@@ -56,10 +56,46 @@ sync_control_state_dir() {
   printf '/tmp/happier-sync-control-%s/%s/hstack-control\n' "$(id -u)" "${sync_namespace#/}"
 }
 
+run_control_scope() {
+  case "$control_cgroup" in
+    *'/user@'*.service/*.service) ;;
+    *) exec "$@" ;;
+  esac
+
+  # systemd-run --scope moves its own PID out of the parent unit before
+  # exec. Keep a waiter in that unit to relay Stop and join the scoped
+  # command's teardown, which can include a remote cancellation receipt.
+  scoped_command_pid=
+  scoped_command_signal=
+  cancel_scoped_command() {
+    if [ -z "$scoped_command_pid" ]; then
+      scoped_command_signal=$1
+      return
+    fi
+    trap '' HUP INT TERM
+    kill -s "$1" "$scoped_command_pid" 2>/dev/null || true
+    wait "$scoped_command_pid"
+    exit "$?"
+  }
+  trap 'cancel_scoped_command HUP' HUP
+  trap 'cancel_scoped_command INT' INT
+  trap 'cancel_scoped_command TERM' TERM
+  # An asynchronous shell command otherwise inherits /dev/null and SIGINT
+  # ignored. The foreground caller still owns both input and interruption.
+  exec 7<&0
+  env --default-signal=INT "$@" <&7 7<&- &
+  scoped_command_pid=$!
+  exec 7<&-
+  [ -z "$scoped_command_signal" ] || cancel_scoped_command "$scoped_command_signal"
+  wait "$scoped_command_pid"
+  exit "$?"
+}
+
 run_control_command() {
   [ "$#" -gt 0 ] || usage
 
-  case "$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)" in
+  control_cgroup=$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)
+  case "$control_cgroup" in
     *'/happier-critical.slice/'*) exec "$@" ;;
   esac
 
@@ -97,7 +133,7 @@ run_control_command() {
         *) control_nice_argument= ;;
       esac
       # Transport command operands literally, including nested shell programs.
-      exec systemd-run --expand-environment=no --user --scope --quiet \
+      run_control_scope systemd-run --expand-environment=no --user --scope --quiet \
         ${control_nice_argument:+"$control_nice_argument"} \
         --slice=happier-critical.slice \
         --property=MemoryLow=268435456 \

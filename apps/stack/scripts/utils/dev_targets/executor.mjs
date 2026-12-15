@@ -25,9 +25,10 @@ import { appendExecutionProvenance, readExecutionDurationP99 } from './execution
 import { buildDevTargetControlLaunch } from './sync_project.mjs';
 import { classifyDevTargetSshDiagnostic, runDevTargetSshProcess } from './ssh_transport.mjs';
 
-async function defaultRunCaptureResult({ command, args, env, streamLabel = '', stdoutDiagnosticStream, timeoutMs }) {
+async function defaultRunCaptureResult({ command, args, env, streamLabel = '', stdoutDiagnosticStream, timeoutMs, forwardParentSignals }) {
   return await runCaptureResult(command, args, {
     env,
+    forwardParentSignals,
     ...(streamLabel ? { streamLabel } : {}),
     ...(stdoutDiagnosticStream !== undefined ? { stdoutDiagnosticStream } : {}),
     ...(Number.isFinite(timeoutMs) ? { timeoutMs } : {}),
@@ -508,6 +509,8 @@ export async function runDevTargetCommand(
                 tty: false,
               }),
               env,
+              // The executor already owns signals until the cancellation is confirmed.
+              forwardParentSignals: false,
             });
             if (cancelResult?.err) process.stderr.write(cancelResult.err);
             if (!cancelResult?.ok) {
