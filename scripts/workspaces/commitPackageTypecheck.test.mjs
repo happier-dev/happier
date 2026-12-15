@@ -2268,6 +2268,45 @@ test('rolling transport failures try the next executor-ranked worker', async t =
   assert.deepEqual(rejected.rows.get(scope), []);
 });
 
+test('a manual replay changes workers only for a refused connection before compiler dispatch', async t => {
+  const { repo } = await workspace(t);
+  const tree = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: repo, encoding: 'utf8' }).trim();
+  const state = join(repo, 'state');
+  await mkdir(state);
+  const scope = 'apps/ui';
+  const reset = 'kex_exchange_identification: read: Connection reset by peer\r\n';
+  const closed = 'Connection closed by 192.0.2.1 port 22';
+  const run = async (before, after) => {
+    const pushed = [];
+    const dispatched = [];
+    const transport = {
+      ssh: alias => ({ alias, config: '/dev/null' }),
+      listRefs: () => '',
+      push: ({ alias }) => {
+        pushed.push(alias);
+        return alias === 'mac-host' && before ? before : { status: 0 };
+      },
+      dispatch: worker => {
+        dispatched.push(worker);
+        return after ?? { status: 0, stdout: `HAPPIER_ROLLING_ROWS ${JSON.stringify({ [tree]: { [scope]: [] } })}\n` };
+      },
+    };
+    const replay = workerTreeRows({ repo, state, scope, lane: 'replay', workers: ['mac-host', 'nl3'],
+      env: {}, transport, log: () => {} });
+    const rows = await replay(tree, [scope], 'replay');
+    return { pushed, dispatched, result: rows.get(scope) ?? rows.failures.get(scope) };
+  };
+  for (const refusal of [{ status: 255, stderr: reset }, { status: 128, stderr: closed + '\nfatal: Could not read from remote repository.' }]) {
+    assert.deepEqual(await run(refusal), { pushed: ['mac-host', 'nl3'], dispatched: ['nl3'], result: [] });
+  }
+  for (const stderr of ['Permission denied (publickey).', 'remote: write access denied', 'unexpected disconnect']) {
+    assert.deepEqual(await run({ status: 255, stderr }), { pushed: ['mac-host'], dispatched: [], result: 'worker-git-push-failed' });
+  }
+  assert.deepEqual(await run(null, { status: 255, stderr: reset }), {
+    pushed: ['mac-host'], dispatched: ['mac-host'], result: 'worker-no-rows',
+  });
+});
+
 test('a replaced app HEAD does not page on an old verdict and the next turn judges the latest HEAD', async t => {
   const { repo, commit } = await workspace(t);
   const state = await mkdtemp(join(tmpdir(), 'happier-rolling-age-'));

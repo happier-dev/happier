@@ -43,6 +43,7 @@ import { CompilerDiagnosticOutsideRepositoryError, compilerDiagnosticFromLine } 
 import { TEST_FILE_RE } from '../testing/lib/testFileNames.mjs';
 import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS as EXACT_GATE_WORKTREE_SLOTS } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { redactFailureDiagnostic, runCaptureResult } from '../../apps/stack/scripts/utils/proc/proc.mjs';
+import { classifyDevTargetSshDiagnostic } from '../../apps/stack/scripts/utils/dev_targets/ssh_transport.mjs';
 import { diagnosticHunks, newDiagnostics } from './commitTypeCoherenceDiagnostics.mjs';
 import { WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE, callerHoldsWorkspaceBundleLock,
   isWorkspaceBundleLockActive, withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
@@ -2519,6 +2520,12 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
           log(`[rolling-head-typecheck] worker ${worker} Git push failed for ${label}: ${stderr}`);
           lastFailure = unavailable('worker-git-push-failed', worker);
           if (retry) continue;
+          // A manual replay has no dispatch retry. SSH initialization (255) or
+          // Git transport (128) can fail before the worker receives its command.
+          if (lane === 'replay' && (push.status === 255 || push.status === 128)) {
+            const reason = stderr.split(/\r?\n/u).map(classifyDevTargetSshDiagnostic).find(Boolean);
+            if (reason === 'ssh-connect-unreachable' || reason === 'ssh-connect-timeout' || reason === 'ssh-multiplex-session-refused') continue;
+          }
           return lastFailure;
         }
         if (exactTests) log(`[exact-tree] worker=${worker} transfer=${((performance.now() - transferStarted) / 1000).toFixed(3)}s`);
