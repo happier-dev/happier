@@ -509,6 +509,7 @@ test('hotfix production smoke runs only builds whose inputs changed', async (t) 
       ['apps/ui/sources/sync/domains/settings/registry/account/accountKeyboardShortcutSettingDefinitions.ts', ['ui-web-build', 'docs-build']],
       ['apps/stack/scripts/utils/proc/pm.mjs', ['hstack-build', 'ui-web-build'], { native: true }],
       ['apps/stack/scripts/utils/proc/dependency_refresh.mjs', ['hstack-build', 'ui-web-build'], { native: true }],
+      ['apps/stack/scripts/utils/fs/atomic_dir_swap.mjs', ['hstack-build', 'ui-web-build'], { native: true }],
       ['apps/ui/src-tauri/tauri.conf.json', ['ui-web-build'], { native: false }],
       ['apps/stack/scripts/self_host.mjs', ['hstack-build']],
       ['apps/website/src/data/downloads.json', ['website-build', 'docs-build']],
