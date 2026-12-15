@@ -11,9 +11,12 @@ import {
 import { StyleSheet } from 'react-native-unistyles';
 
 import {
+    PET_ANIMATION_STATES_V1,
     type PetAnimationStateV1,
 } from '@happier-dev/protocol';
 import type { ImageProps } from 'expo-image';
+
+import { resolvePetCompanionAnimationSpeed } from '@/sync/domains/pets/companionAnimationSpeeds';
 
 import {
     PET_TAP_REACTION_DURATION_MS,
@@ -34,6 +37,7 @@ export type PetCompanionSurfaceProps = Readonly<{
     scale?: number;
     reducedMotion?: boolean;
     active?: boolean;
+    animationSpeeds?: Readonly<Record<string, unknown>>;
     stateStyle?: StyleProp<ViewStyle>;
     spriteTestID: string;
     hitboxTestID: string;
@@ -97,9 +101,13 @@ function useWebMascotDomDragBinding(params: Readonly<{
 function useAmbientPetState(params: Readonly<{
     baseState: PetAnimationStateV1;
     reducedMotion: boolean;
+    animationSpeeds?: Readonly<Record<string, unknown>>;
 }>): PetAnimationStateV1 | null {
     const [ambientState, setAmbientState] = React.useState<PetAnimationStateV1 | null>(null);
     const timeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+    const animationSpeedsKey = PET_ANIMATION_STATES_V1
+        .map((state) => resolvePetCompanionAnimationSpeed(params.animationSpeeds, state))
+        .join('|');
 
     React.useEffect(() => {
         const clearAmbientTimeout = () => {
@@ -123,7 +131,7 @@ function useAmbientPetState(params: Readonly<{
                     if (cancelled) return;
                     setAmbientState(null);
                     scheduleNextAmbientAction();
-                }, resolvePetAnimationStateDurationMs(nextState));
+                }, resolvePetAnimationStateDurationMs(nextState, params.animationSpeeds));
             }, resolveAmbientActionDelayMs());
         };
 
@@ -133,7 +141,7 @@ function useAmbientPetState(params: Readonly<{
             cancelled = true;
             clearAmbientTimeout();
         };
-    }, [params.baseState, params.reducedMotion]);
+    }, [animationSpeedsKey, params.baseState, params.reducedMotion]);
 
     return ambientState;
 }
@@ -148,12 +156,14 @@ export function PetCompanionSurface(props: PetCompanionSurfaceProps): React.Reac
     const ambientState = useAmbientPetState({
         baseState: props.state,
         reducedMotion: reducedMotion || !active,
+        animationSpeeds: props.animationSpeeds,
     });
     const effectiveState = reactionState ?? ambientState ?? props.state;
     const frame = usePetAnimatedFrame({
         state: effectiveState,
         reducedMotion,
         active,
+        animationSpeeds: props.animationSpeeds,
     });
     const webPointerHandlers =
         Platform.OS === 'web' && props.pointerHandlers

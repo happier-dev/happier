@@ -494,6 +494,7 @@ function DesktopPetOverlayRouteContent(props: DesktopPetOverlayRouteContentProps
                     state={drag.dragState ?? activity.state}
                     reducedMotion={reducedMotion}
                     active={runtimeActive}
+                    animationSpeeds={localSettings.petsAnimationSpeeds}
                     stateStyle={mascotStyle}
                     hitboxTestID="desktop-pet-overlay-hitbox"
                     spriteTestID="desktop-pet-overlay-sprite"

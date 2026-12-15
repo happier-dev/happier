@@ -15,6 +15,17 @@ describe('LOCAL_SETTING_DEFINITIONS pets', () => {
         });
         expect(LOCAL_SETTING_DEFINITIONS.petsDismissedCompanionTrayItemKeys.default).toEqual([]);
         expect(LOCAL_SETTING_DEFINITIONS.petsCompanionSizeScale.default).toBe(1);
+        expect(LOCAL_SETTING_DEFINITIONS.petsAnimationSpeeds.default).toEqual({
+            idle: 1,
+            'running-right': 1,
+            'running-left': 1,
+            waving: 1,
+            jumping: 1,
+            failed: 1,
+            waiting: 1,
+            running: 1,
+            review: 1,
+        });
         expect(LOCAL_SETTING_DEFINITIONS.petsDetectCodexPets.default).toBe(true);
         expect(LOCAL_SETTING_DEFINITIONS.desktopPetOverlayEnabledOverride.default).toBe('inherit');
         expect(LOCAL_SETTING_DEFINITIONS.desktopPetOverlayVisibilityModeOverride.default).toBe('inherit');
@@ -86,5 +97,20 @@ describe('LOCAL_SETTING_DEFINITIONS pets', () => {
         expect(schema.safeParse(1).success).toBe(true);
         expect(schema.safeParse(1.5).success).toBe(true);
         expect(schema.safeParse('large')).toMatchObject({ success: true, data: 1 });
+    });
+
+    it('stores independent animation speeds with safe defaults and bounds', () => {
+        const schema = LOCAL_SETTING_DEFINITIONS.petsAnimationSpeeds.schema;
+
+        expect(schema.parse({ idle: 0.25, jumping: 3 })).toMatchObject({
+            idle: 0.25,
+            jumping: 3,
+            waving: 1,
+        });
+        expect(schema.parse({ idle: 0.1, jumping: 4, waving: 'fast' })).toMatchObject({
+            idle: 1,
+            jumping: 1,
+            waving: 1,
+        });
     });
 });

@@ -122,6 +122,7 @@ function PetAppShellCompanionRuntime(props: Readonly<{
     source: SelectedPetPackageSource;
 }>): React.ReactElement {
     const petsCompanionSizeScale = useLocalSetting('petsCompanionSizeScale');
+    const petsAnimationSpeeds = useLocalSetting('petsAnimationSpeeds');
     const spritesheetSource = usePetSpritesheetSource(props.source, DEFAULT_BUILT_IN_PET_ID);
     const drag = useAppShellPetDrag();
     const geometry = React.useMemo(
@@ -183,6 +184,7 @@ function PetAppShellCompanionRuntime(props: Readonly<{
                 state={drag.dragState ?? activity.state}
                 reducedMotion={reducedMotion}
                 active={runtimeActive}
+                animationSpeeds={petsAnimationSpeeds}
                 stateStyle={[
                     hasTrayItems ? styles.petExpanded : styles.petCompact,
                     {

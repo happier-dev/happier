@@ -97,6 +97,7 @@ const NativePetCompanionSprite = React.memo(function NativePetCompanionSprite(pr
     reducedMotion: boolean;
     appActive: boolean;
     animate: boolean;
+    animationSpeeds?: Readonly<Record<string, unknown>>;
     spritesheetSource: ReturnType<typeof usePetSpritesheetSource>;
     scale: number;
 }>): React.ReactElement {
@@ -104,6 +105,7 @@ const NativePetCompanionSprite = React.memo(function NativePetCompanionSprite(pr
         state: props.state,
         reducedMotion: props.reducedMotion || !props.appActive,
         active: props.animate,
+        animationSpeeds: props.animationSpeeds,
     });
 
     return (
@@ -125,6 +127,7 @@ type NativePetCompanionInteractiveLayerProps = Readonly<{
     keyboardHeight: number;
     petsCompanionPosition: ReturnType<typeof useLocalSetting<'petsCompanionPosition'>>;
     petsCompanionSizeScale: ReturnType<typeof useLocalSetting<'petsCompanionSizeScale'>>;
+    petsAnimationSpeeds: ReturnType<typeof useLocalSetting<'petsAnimationSpeeds'>>;
     reducedMotion: boolean;
     safeAreaInsets: ReturnType<typeof useSafeAreaInsets>;
     spritesheetSource: ReturnType<typeof usePetSpritesheetSource>;
@@ -266,6 +269,7 @@ const NativePetCompanionInteractiveLayer = React.memo(function NativePetCompanio
                             reducedMotion={props.reducedMotion}
                             appActive={props.appActive}
                             animate={animateFrame}
+                            animationSpeeds={props.petsAnimationSpeeds}
                             spritesheetSource={props.spritesheetSource}
                             scale={metrics.scale}
                         />
@@ -293,6 +297,7 @@ function NativePetCompanionActivityLayer(props: Readonly<{
     const activity = usePetCompanionActivityModel({ dismissedTrayItemKeys });
     const petsCompanionPosition = useLocalSetting('petsCompanionPosition');
     const petsCompanionSizeScale = useLocalSetting('petsCompanionSizeScale');
+    const petsAnimationSpeeds = useLocalSetting('petsAnimationSpeeds');
     const applyLocalSettings = useApplyLocalSettings();
     const dimensions = useWindowDimensions();
     const safeAreaInsets = useSafeAreaInsets();
@@ -311,6 +316,7 @@ function NativePetCompanionActivityLayer(props: Readonly<{
             keyboardHeight={keyboardHeight}
             petsCompanionPosition={petsCompanionPosition}
             petsCompanionSizeScale={petsCompanionSizeScale}
+            petsAnimationSpeeds={petsAnimationSpeeds}
             reducedMotion={reducedMotion}
             safeAreaInsets={safeAreaInsets}
             spritesheetSource={spritesheetSource}

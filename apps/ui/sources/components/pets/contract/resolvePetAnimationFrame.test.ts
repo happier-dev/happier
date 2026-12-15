@@ -61,4 +61,21 @@ describe('resolvePetAnimationFrame', () => {
             frame: 0,
         });
     });
+
+    it('honors the configured speed for the selected animation state', () => {
+        const running = PET_ANIMATION_ROWS_V1.find((entry) => entry.state === 'running');
+        if (!running) throw new Error('expected running pet animation row');
+        const firstDurationMs = running.durationsMs[0] ?? 0;
+
+        expect(resolvePetAnimationFrame({
+            state: 'running',
+            elapsedMs: firstDurationMs / 2,
+            reducedMotion: false,
+            animationSpeeds: { running: 2 },
+        })).toMatchObject({
+            state: 'running',
+            row: 7,
+            frame: 1,
+        });
+    });
 });

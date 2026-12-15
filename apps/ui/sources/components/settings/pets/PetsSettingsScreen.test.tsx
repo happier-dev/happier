@@ -39,10 +39,22 @@ type TestPetsSelectedPetOverride =
     | { kind: 'inherit' }
     | { kind: 'detectedCodexHome'; sourceKey: string }
     | { kind: 'happierManagedLocal'; sourceKey: string };
+const defaultAnimationSpeeds = {
+    idle: 1,
+    'running-right': 1,
+    'running-left': 1,
+    waving: 1,
+    jumping: 1,
+    failed: 1,
+    waiting: 1,
+    running: 1,
+    review: 1,
+};
 const localSettingsState = vi.hoisted(() => ({
     petsDetectCodexPets: true,
     petsSelectedPetOverride: { kind: 'inherit' } as TestPetsSelectedPetOverride,
     petsCompanionSizeScale: 1,
+    petsAnimationSpeeds: { idle: 1, 'running-right': 1, 'running-left': 1, waving: 1, jumping: 1, failed: 1, waiting: 1, running: 1, review: 1 },
 }));
 const accountSettingsState = vi.hoisted(() => ({
     petsEnabled: false,
@@ -236,6 +248,14 @@ vi.mock('@/sync/http/client', () => ({
     serverFetch: serverFetchMock,
 }));
 
+vi.mock('@/components/pets/source/useSelectedPetPackage', () => ({
+    useSelectedPetPackage: () => ({
+        enabled: true,
+        source: { kind: 'builtIn', petId: 'blink' },
+        fallback: null,
+    }),
+}));
+
 vi.mock('@/utils/platform/tauri', () => ({
     isTauriDesktop: () => tauriDesktopState.current,
 }));
@@ -301,6 +321,7 @@ vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
                 petsEnabledOverride: 'inherit',
                 petsSelectedPetOverride: localSettingsState.petsSelectedPetOverride,
                 petsCompanionSizeScale: localSettingsState.petsCompanionSizeScale,
+                petsAnimationSpeeds: localSettingsState.petsAnimationSpeeds,
                 petsDetectCodexPets: localSettingsState.petsDetectCodexPets,
                 desktopPetOverlayEnabledOverride: 'inherit',
                 desktopPetOverlayVisibilityModeOverride: 'inherit',
@@ -369,6 +390,7 @@ describe('PetsSettingsScreen', () => {
         localSettingsState.petsDetectCodexPets = true;
         localSettingsState.petsSelectedPetOverride = { kind: 'inherit' };
         localSettingsState.petsCompanionSizeScale = 1;
+        localSettingsState.petsAnimationSpeeds = { ...defaultAnimationSpeeds };
         accountSettingsState.petsEnabled = false;
         applySettingsSpy.mockClear();
         applyLocalSettingsSpy.mockClear();
@@ -470,6 +492,37 @@ describe('PetsSettingsScreen', () => {
 
         expect(applyLocalSettingsSpy).toHaveBeenCalledWith({
             petsCompanionSizeScale: 1.5,
+        });
+    });
+
+    it('updates one animation speed independently from the pets settings screen', async () => {
+        const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
+        const screen = await renderScreen(<PetsSettingsScreen />);
+
+        expect(screen.findByTestId('settings-pets-animation-speed-jumping')).not.toBeNull();
+        expect(screen.findByTestId('settings-pets-animation-speed-running')).not.toBeNull();
+        const track = screen.findByTestId('settings-pets-animation-speed-jumping-track');
+
+        await act(async () => {
+            invokeTestInstanceHandler(track, 'onLayout', {
+                nativeEvent: {
+                    layout: { width: 200, height: 32, x: 0, y: 0 },
+                },
+            });
+        });
+        await act(async () => {
+            invokeTestInstanceHandler(track, 'onResponderGrant', {
+                nativeEvent: {
+                    locationX: 200,
+                },
+            });
+        });
+
+        expect(applyLocalSettingsSpy).toHaveBeenCalledWith({
+            petsAnimationSpeeds: {
+                ...defaultAnimationSpeeds,
+                jumping: 3,
+            },
         });
     });
 

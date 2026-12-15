@@ -78,6 +78,28 @@ describe('usePetAnimatedFrame', () => {
         expect(hook.getCurrent()).toMatchObject({ state: 'failed', row: 5, frame: 0 });
     });
 
+    it('advances and completes action playback using the state speed multiplier', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(0);
+        const runningDurationMs = totalDurationMs('running-right');
+
+        const hook = await renderHook(() => usePetAnimatedFrame({
+            state: 'running-right',
+            reducedMotion: false,
+            animationSpeeds: { 'running-right': 2 },
+        }));
+
+        await act(async () => {
+            vi.advanceTimersByTime(((runningDurationMs * 3) / 2) - 1);
+        });
+        expect(hook.getCurrent().state).toBe('running-right');
+
+        await act(async () => {
+            vi.advanceTimersByTime(PET_ANIMATION_TICK_MS + 1);
+        });
+        expect(hook.getCurrent()).toMatchObject({ state: 'idle', row: 0, frame: 0 });
+    });
+
     it('does not tick animation frames while inactive', async () => {
         vi.useFakeTimers();
         vi.setSystemTime(0);

@@ -4,6 +4,8 @@ import {
     type PetAnimationStateV1,
 } from '@happier-dev/protocol';
 
+import { resolvePetCompanionAnimationSpeed } from '@/sync/domains/pets/companionAnimationSpeeds';
+
 import {
     PET_ACTION_LOOP_COUNT,
     PET_IDLE_DURATION_MULTIPLIER,
@@ -21,6 +23,7 @@ export type ResolvePetAnimationTimelineInput = Readonly<{
     state: PetAnimationStateV1;
     elapsedMs: number;
     reducedMotion: boolean;
+    animationSpeeds?: Readonly<Record<string, unknown>>;
 }>;
 
 function resolveAnimationRow(state: PetAnimationStateV1) {
@@ -44,9 +47,21 @@ function resolveRowTotalDurationMs(durationsMs: readonly number[]): number {
     return durationsMs.reduce((sum, value) => sum + value, 0);
 }
 
-export function resolvePetAnimationStateDurationMs(state: PetAnimationStateV1): number {
+function scaleDurationsMs(
+    durationsMs: readonly number[],
+    multiplier: number,
+    speed: number,
+): number[] {
+    return durationsMs.map((durationMs) => (durationMs * multiplier) / speed);
+}
+
+export function resolvePetAnimationStateDurationMs(
+    state: PetAnimationStateV1,
+    animationSpeeds?: Readonly<Record<string, unknown>>,
+): number {
     const row = resolveAnimationRow(state);
-    const totalDurationMs = resolveRowTotalDurationMs(row.durationsMs);
+    const speed = resolvePetCompanionAnimationSpeed(animationSpeeds, row.state);
+    const totalDurationMs = resolveRowTotalDurationMs(row.durationsMs) / speed;
     if (row.state === 'idle') return totalDurationMs * PET_IDLE_DURATION_MULTIPLIER;
     return totalDurationMs * PET_ACTION_LOOP_COUNT;
 }
@@ -68,8 +83,14 @@ export function resolvePetAnimationTimeline(input: ResolvePetAnimationTimelineIn
         return withAtlasFrame(requestedRow.state, requestedRow.row, 0);
     }
 
+    const speed = resolvePetCompanionAnimationSpeed(input.animationSpeeds, requestedRow.state);
+
     if (requestedRow.state === 'idle') {
-        const idleDurationsMs = requestedRow.durationsMs.map((durationMs) => durationMs * PET_IDLE_DURATION_MULTIPLIER);
+        const idleDurationsMs = scaleDurationsMs(
+            requestedRow.durationsMs,
+            PET_IDLE_DURATION_MULTIPLIER,
+            speed,
+        );
         const totalDurationMs = resolveRowTotalDurationMs(idleDurationsMs);
         const loopElapsedMs = totalDurationMs > 0 ? elapsedMs % totalDurationMs : 0;
         return withAtlasFrame(
@@ -79,7 +100,8 @@ export function resolvePetAnimationTimeline(input: ResolvePetAnimationTimelineIn
         );
     }
 
-    const actionDurationMs = resolveRowTotalDurationMs(requestedRow.durationsMs);
+    const actionDurationsMs = scaleDurationsMs(requestedRow.durationsMs, 1, speed);
+    const actionDurationMs = resolveRowTotalDurationMs(actionDurationsMs);
     const actionWindowMs = actionDurationMs * PET_ACTION_LOOP_COUNT;
     if (actionDurationMs <= 0 || elapsedMs >= actionWindowMs) {
         const idle = resolveAnimationRow('idle');
@@ -90,6 +112,6 @@ export function resolvePetAnimationTimeline(input: ResolvePetAnimationTimelineIn
     return withAtlasFrame(
         requestedRow.state,
         requestedRow.row,
-        resolveFrameFromDurations(requestedRow.durationsMs, loopElapsedMs),
+        resolveFrameFromDurations(actionDurationsMs, loopElapsedMs),
     );
 }

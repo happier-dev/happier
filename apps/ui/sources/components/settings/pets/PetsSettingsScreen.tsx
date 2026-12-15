@@ -14,6 +14,7 @@ import {
     type DaemonPetImportLocalPackageRequestV1,
     type DiscoveredPetPackageV1,
     type ImportedLocalPetPackageV1,
+    type PetAnimationStateV1,
 } from '@happier-dev/protocol';
 
 import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -25,10 +26,12 @@ import {
     BUILT_IN_PET_IDS,
     resolveBuiltInPetPackage,
 } from '@/components/pets/builtIns/builtInPetRegistry';
+import { useSelectedPetPackage } from '@/components/pets/source/useSelectedPetPackage';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { t } from '@/text';
+import { PET_COMPANION_ANIMATION_SPEEDS_DEFAULT } from '@/sync/domains/pets/companionAnimationSpeeds';
 import { createLocalPetSourceMetadata } from '@/sync/domains/pets/localPetSourceMetadata';
 import { storage, useAllMachines, useLocalSettings, useSettings } from '@/sync/domains/state/storage';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
@@ -38,6 +41,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { PetsAccountLibrarySection } from './petsSettingsScreen/PetsAccountLibrarySection';
 import { PetsAccountSettingsSection } from './petsSettingsScreen/PetsAccountSettingsSection';
+import { PetsAnimationSettingsSection } from './petsSettingsScreen/PetsAnimationSettingsSection';
 import { PetsDesktopOverlaySettingsSection } from './petsSettingsScreen/PetsDesktopOverlaySettingsSection';
 import { PetsLocalLibrarySection } from './petsSettingsScreen/PetsLocalLibrarySection';
 import {
@@ -73,6 +77,7 @@ export function PetsSettingsScreen() {
     const localPetSourcesBySourceKey = storage((state) => state.localPetSourcesBySourceKey);
     const applySettings = useApplySettings();
     const applyLocalSettings = useApplyLocalSettings();
+    const selectedPetPackage = useSelectedPetPackage();
     const companionDecision = useFeatureDecision('pets.companion');
     const companionEnabled = companionDecision?.state === 'enabled';
     const companionDisabledByServer = companionDecision?.state === 'disabled'
@@ -332,6 +337,16 @@ export function PetsSettingsScreen() {
         }
     }, [applyLocalSettings, localSettings.petsSelectedPetOverride, targetMachineId, targetServerId]);
 
+    const handleAnimationSpeedChange = React.useCallback((state: PetAnimationStateV1, speed: number) => {
+        applyLocalSettings({
+            petsAnimationSpeeds: {
+                ...PET_COMPANION_ANIMATION_SPEEDS_DEFAULT,
+                ...localSettings.petsAnimationSpeeds,
+                [state]: speed,
+            },
+        });
+    }, [applyLocalSettings, localSettings.petsAnimationSpeeds]);
+
     const handleSelectBuiltInPet = React.useCallback((petId: string) => {
         applySettings({ petsSelectedPetRef: { kind: 'builtIn', petId } });
         if (localSettings.petsSelectedPetOverride.kind !== 'inherit') {
@@ -426,6 +441,12 @@ export function PetsSettingsScreen() {
                 importDiagnostic={localImportDiagnostic}
                 removalDiagnostic={localRemovalDiagnostic}
                 selectedBuiltInPetId={selectedBuiltInPetId}
+            />
+
+            <PetsAnimationSettingsSection
+                animationSpeeds={localSettings.petsAnimationSpeeds ?? PET_COMPANION_ANIMATION_SPEEDS_DEFAULT}
+                selectedPetSource={selectedPetPackage.source}
+                onAnimationSpeedChange={handleAnimationSpeedChange}
             />
 
             {syncEnabled ? (

@@ -11,6 +11,7 @@ export type ResolvePetAnimationFrameInput = Readonly<{
     state: PetAnimationStateV1;
     elapsedMs: number;
     reducedMotion: boolean;
+    animationSpeeds?: Readonly<Record<string, unknown>>;
 }>;
 
 export function resolvePetAnimationFrame(input: ResolvePetAnimationFrameInput): ResolvedPetAnimationFrame {

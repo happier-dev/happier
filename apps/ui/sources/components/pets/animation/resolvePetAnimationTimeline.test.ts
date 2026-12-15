@@ -61,4 +61,62 @@ describe('resolvePetAnimationTimeline', () => {
             reducedMotion: true,
         })).toMatchObject({ state: 'failed', row: 5, frame: 0 });
     });
+
+    it('scales each atlas row independently by its configured speed', () => {
+        for (const state of PET_ANIMATION_ROWS_V1.map((entry) => entry.state)) {
+            const row = PET_ANIMATION_ROWS_V1.find((entry) => entry.state === state);
+            if (!row) throw new Error(`Missing pet animation row for ${state}`);
+            const firstFrameMs = row.durationsMs[0] ?? 0;
+            const multiplier = state === 'idle' ? PET_IDLE_DURATION_MULTIPLIER : 1;
+            const scaledFirstFrameMs = (firstFrameMs * multiplier) / 2;
+
+            expect(resolvePetAnimationTimeline({
+                state,
+                elapsedMs: scaledFirstFrameMs - 1,
+                reducedMotion: false,
+                animationSpeeds: { [state]: 2 },
+            })).toMatchObject({ state, frame: 0 });
+            expect(resolvePetAnimationTimeline({
+                state,
+                elapsedMs: scaledFirstFrameMs,
+                reducedMotion: false,
+                animationSpeeds: { [state]: 2 },
+            })).toMatchObject({ state, frame: 1 });
+            expect(resolvePetAnimationTimeline({
+                state,
+                elapsedMs: firstFrameMs * multiplier,
+                reducedMotion: false,
+                animationSpeeds: { [state]: 2 },
+            })).toEqual(resolvePetAnimationTimeline({
+                state,
+                elapsedMs: firstFrameMs * multiplier * 2,
+                reducedMotion: false,
+            }));
+        }
+    });
+
+    it('scales the three-loop action window independently of other rows and keeps reduced motion still', () => {
+        const actionDurationMs = rowTotalDurationMs('jumping');
+        const scaledWindowMs = actionDurationMs * PET_ACTION_LOOP_COUNT / 2;
+
+        expect(resolvePetAnimationTimeline({
+            state: 'jumping',
+            elapsedMs: scaledWindowMs - 1,
+            reducedMotion: false,
+            animationSpeeds: { jumping: 2, idle: 0.25 },
+        }).state).toBe('jumping');
+        expect(resolvePetAnimationTimeline({
+            state: 'jumping',
+            elapsedMs: scaledWindowMs,
+            reducedMotion: false,
+            animationSpeeds: { jumping: 2, idle: 0.25 },
+        })).toMatchObject({ state: 'idle', row: 0, frame: 0 });
+
+        expect(resolvePetAnimationTimeline({
+            state: 'jumping',
+            elapsedMs: 100,
+            reducedMotion: true,
+            animationSpeeds: { jumping: 3 },
+        })).toMatchObject({ state: 'jumping', frame: 0 });
+    });
 });
