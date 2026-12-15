@@ -202,10 +202,18 @@ their exact submission hook as acceptance evidence.
 
 In development source, identical unresolved Claude terminal attempts remain
 ambiguous: transcript text and a new provider UUID cannot identify a Pending
-row. Already ambiguous evidence and delayed echoes of hook-confirmed prompts
-cannot settle a later attempt. Exact canonical retirement removes the retired
-attempt's correlation without reporting provider acceptance; new unique evidence
-can then settle a remaining attempt.
+row. The arbiter holds a second prompt with the same normalized text until the
+first attempt is accepted or retired. Distinct steers can still enter Claude's
+queue together. Already ambiguous evidence, confirmed transcript rows, and
+delayed echoes of hook-confirmed prompts cannot settle a later attempt. Rechecking
+recent transcript evidence preserves the original assignment of each native
+queue operation. Exact canonical retirement releases the retired attempt's
+correlation so new unique evidence can settle a remaining attempt.
+
+A standalone Claude `/compact` may create a foreground turn without a new
+`UserPromptSubmit` hook. Its live manual compaction boundary completes that
+turn through the existing lifecycle so the relay can release the next queued
+prompt. Automatic compaction continues the existing turn.
 
 The UI's canonical pending snapshot owns exact server-row reconciliation.
 Receiving a committed user message whose `localId` matches a displayed

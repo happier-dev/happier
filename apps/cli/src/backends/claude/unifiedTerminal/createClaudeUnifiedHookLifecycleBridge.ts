@@ -10,7 +10,7 @@ import {
   createClaudeLocalLifecycleTracker,
   isClaudeTaskNotificationUserPromptHook,
 } from '../localControl/claudeLocalLifecycleTracker';
-import { isClaudeMainChainCompactBoundary } from '../localControl/readClaudeTranscriptTurnSignal';
+import { isClaudeMainChainCompactBoundary, readCompactBoundaryTrigger } from '../localControl/readClaudeTranscriptTurnSignal';
 import {
   type createClaudeProviderActivityLedger,
 } from '../providerActivity/createClaudeProviderActivityLedger';
@@ -148,6 +148,7 @@ export function createClaudeUnifiedHookLifecycleBridge(opts: Readonly<{
   completionQuiescenceMs: number;
   onThinkingChange?: ((thinking: boolean) => void) | undefined;
   onReady?: (() => void | Promise<void>) | undefined;
+  isCanonicalTurnActive?: (() => boolean) | undefined;
   onUsageLimitDetails?: ((details: NormalizedProviderUsageLimitDetailsV1) => void | Promise<void>) | undefined;
   onQuotaEvidence?: ((windows: readonly NormalizedProviderUsageLimitDetailsV1[]) => void | Promise<void>) | undefined;
   onRuntimeAuthFailureEvent?: ((error: unknown) => void | Promise<void>) | undefined;
@@ -455,8 +456,15 @@ export function createClaudeUnifiedHookLifecycleBridge(opts: Readonly<{
     opts.arbiter.observeLifecycle({ type: 'compaction', phase: 'started' });
   };
 
-  const observeCompactionCompleted = (): void => {
+  const observeCompactionCompleted = (manual = false): void => {
     opts.arbiter.observeLifecycle({ type: 'compaction', phase: 'completed' });
+    // A standalone /compact can have a foreground turn from the terminal write but no new
+    // UserPromptSubmit. Its live manual boundary settles that turn even after the hook lifecycle
+    // became terminal on the previous prompt.
+    if (manual && lifecycle?.snapshot().terminal && opts.isCanonicalTurnActive?.()) {
+      void settleCompletedTurn();
+      return;
+    }
     opts.arbiter.observeLifecycle({ type: 'turn_state', state: 'idle' });
     opts.arbiter.observeLifecycle({ type: 'output' });
     drainWhenSafe();
@@ -742,7 +750,7 @@ export function createClaudeUnifiedHookLifecycleBridge(opts: Readonly<{
     observeTranscript(message) {
       noteTurnStallProgress();
       if (isClaudeMainChainCompactBoundary(message)) {
-        observeCompactionCompleted();
+        observeCompactionCompleted(readCompactBoundaryTrigger(message) === 'manual');
       }
       if (isClaudeRuntimeAuthFailureEvidence(message)) {
         chainTerminalSideEffect('runtime-auth', () => opts.onRuntimeAuthFailureEvent?.(message));

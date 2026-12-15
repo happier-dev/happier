@@ -734,6 +734,46 @@ describe('createClaudeUnifiedHookLifecycleBridge', () => {
     }
   });
 
+  it('releases the foreground turn for a standalone manual compaction after the previous turn ended', async () => {
+    let hook: ((data: SessionHookData) => void) | undefined;
+    let foregroundActive = true;
+    const arbiter = createClaudeUnifiedInputArbiter({
+      injectPrompt: async (batch) => ({ status: 'injected', at: Date.now(), bytesWritten: batch.message.length }),
+    });
+    const bridge = createClaudeUnifiedHookLifecycleBridge({
+      subscribeClaudeSessionHooks: (callback) => {
+        hook = callback;
+        return () => { hook = undefined; };
+      },
+      arbiter,
+      completionQuiescenceMs: 0,
+      isCanonicalTurnActive: () => foregroundActive,
+      onReady: () => { foregroundActive = false; },
+    });
+
+    try {
+      bridge.start({ abortSignal: new AbortController().signal });
+      hook?.({ hook_event_name: 'UserPromptSubmit', session_id: 'native-main', prompt: 'previous prompt' });
+      hook?.({ hook_event_name: 'Stop', session_id: 'native-main' });
+      await vi.waitFor(() => expect(foregroundActive).toBe(false));
+
+      // The write owns a foreground turn. Claude records the manual compact boundary without
+      // a UserPromptSubmit or a new conversation turn in the hook lifecycle.
+      foregroundActive = true;
+      const boundary = { type: 'system', subtype: 'compact_boundary', sessionId: 'native-main' } as const;
+      bridge.observeTranscript({ ...boundary, uuid: 'other-compact', isSidechain: true, compactMetadata: { trigger: 'manual' } });
+      bridge.observeTranscript({ ...boundary, uuid: 'auto-compact', compactMetadata: { trigger: 'auto' } });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(foregroundActive).toBe(true);
+
+      bridge.observeTranscript({ ...boundary, uuid: 'manual-compact', compactMetadata: { trigger: 'manual' } });
+      await vi.waitFor(() => expect(foregroundActive).toBe(false));
+    } finally {
+      bridge.dispose();
+      await arbiter.dispose();
+    }
+  });
+
   it('does not let sidechain compact boundary transcript rows complete the parent compaction lifecycle', () => {
     const observeLifecycle = vi.fn();
     const drainWhenSafe = vi.fn().mockResolvedValue(undefined);

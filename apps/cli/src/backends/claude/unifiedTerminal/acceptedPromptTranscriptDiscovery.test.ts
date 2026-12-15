@@ -281,6 +281,30 @@ describe('createClaudeUnifiedAcceptedPromptTranscriptDiscovery', () => {
     })).toBe(false);
   });
 
+  it('closes transcript evidence when the exact Pending callback removes the registration first', () => {
+    const discovery = createClaudeUnifiedAcceptedPromptTranscriptDiscovery({
+      acceptedPromptWindowMs: 5_000,
+      nowMs: () => 2_000,
+    });
+    const message = 'repeat this prompt';
+    discovery.recordAcceptedPrompt({ message, deliveryIdentity: { localIds: ['first-local'] } });
+    const firstEcho = {
+      type: 'user', uuid: 'first-echo', timestamp: new Date(2_050).toISOString(),
+      message: { role: 'user', content: message },
+    } satisfies RawJSONLines;
+    const match = discovery.findMatchingTranscript([firstEcho]);
+    expect(match?.deliveryIdentity).toEqual({ localIds: ['first-local'] });
+    expect(discovery.consumeAcceptedPromptByBatch({ message, userMessageLocalIds: ['first-local'] })).toBe(true);
+    if (!match) throw new Error('Expected the first transcript match');
+    discovery.consumeAcceptedPromptMatch(match);
+
+    discovery.recordAcceptedPrompt({ message, deliveryIdentity: { localIds: ['second-local'] } });
+    expect(discovery.findMatchingTranscript([firstEcho])).toBeNull();
+    expect(discovery.claimMatchingTranscript([{ ...firstEcho, uuid: 'second-echo' }])?.deliveryIdentity).toEqual({
+      localIds: ['second-local'],
+    });
+  });
+
   it('keeps an exact durable Pending attempt eligible after a long provider-owned resume compaction', () => {
     let nowMs = 10_000;
     const discovery = createClaudeUnifiedAcceptedPromptTranscriptDiscovery({
@@ -1502,6 +1526,44 @@ describe('createClaudeUnifiedAcceptedPromptTranscriptDiscovery', () => {
     });
     expect(consumeEpisode(2, 10_744)?.deliveryIdentity).toEqual({
       localIds: ['second-identical-episode'],
+    });
+  });
+
+  it('settles an identical replacement after replaying the retired native queue episode', () => {
+    const prompt = 'same queued text after cancellation';
+    const sessionId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const discovery = createClaudeUnifiedAcceptedPromptTranscriptDiscovery({
+      acceptedPromptWindowMs: 5_000,
+      nowMs: () => 10_000,
+    });
+    const operation = { type: 'queue-operation', sessionId, content: prompt };
+    const firstEnqueue = { ...operation, operation: 'enqueue', timestamp: new Date(10_050).toISOString() };
+    const firstRemove = {
+      ...operation, operation: 'remove', timestamp: new Date(10_100).toISOString(),
+      reason: 'cleared_on_cancel', commandUuid: 'canceled-command', deliveryId: 'canceled-delivery',
+    };
+    discovery.recordAcceptedPrompt({ message: prompt, deliveryIdentity: { localIds: ['canceled-input'] } });
+    expect(discovery.findMatchingTranscript([firstEnqueue, firstRemove])).toBeNull();
+    expect(discovery.consumeAcceptedPromptByBatch({ message: prompt, userMessageLocalIds: ['canceled-input'] })).toBe(true);
+
+    discovery.recordAcceptedPrompt({ message: prompt, deliveryIdentity: { localIds: ['replacement-input'] } });
+    expect(discovery.findMatchingTranscript([firstEnqueue, firstRemove])).toBeNull();
+    const secondEnqueue = { ...operation, operation: 'enqueue', timestamp: new Date(10_200).toISOString() };
+    const secondRemove = {
+      ...operation, operation: 'remove', timestamp: new Date(10_350).toISOString(),
+      reason: 'absorbed_mid_turn', commandUuid: 'replacement-command', deliveryId: 'replacement-delivery',
+    };
+    const secondAttachment = {
+      type: 'attachment', uuid: 'replacement-attachment', parentUuid: 'main-parent', isSidechain: false,
+      sessionId, timestamp: new Date(10_300).toISOString(),
+      attachment: {
+        type: 'queued_command', prompt, commandMode: 'prompt', origin: { kind: 'human' },
+        source_uuid: 'replacement-command', delivery_id: 'replacement-delivery',
+      },
+    };
+    expect(discovery.findMatchingTranscript([secondEnqueue, secondAttachment])).toBeNull();
+    expect(discovery.claimMatchingTranscript([secondRemove])).toMatchObject({
+      deliveryIdentity: { localIds: ['replacement-input'] }, transcriptUuid: 'replacement-attachment',
     });
   });
 

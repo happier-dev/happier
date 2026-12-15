@@ -254,17 +254,16 @@ describe('createClaudeUnifiedInputArbiter', () => {
     await arbiter.dispose();
   });
 
-  it('fails closed when prompt-only acceptance matches multiple terminal-custody rows', async () => {
+  it.each([false, true])('waits for exact consumption before submitting an identical steer (terminal custody: %s)', async (inTerminalCustody) => {
+    const injectedLocalIds: string[] = [];
     const acceptedLocalIds: string[] = [];
     const arbiter = createClaudeUnifiedInputArbiter({
       quietPeriodMs: 0,
       evaluateInFlightSteer: vi.fn(async () => ({ steer: true as const })),
-      injectPrompt: vi.fn(async (batch) => ({
-        status: 'injected' as const,
-        at: 10_000,
-        bytesWritten: batch.message.length,
-        inFlightSteer: true,
-      })),
+      injectPrompt: async (batch) => {
+        injectedLocalIds.push(...(batch.userMessageLocalIds ?? []));
+        return { status: 'injected', at: 10_000, bytesWritten: batch.message.length, inFlightSteer: true };
+      },
       onPromptAccepted: (batch) => {
         acceptedLocalIds.push(...(batch.userMessageLocalIds ?? []));
       },
@@ -272,29 +271,32 @@ describe('createClaudeUnifiedInputArbiter', () => {
     arbiter.observeLifecycle({ type: 'turn_state', state: 'running', observedAtMs: 10_000 });
 
     const first = {
-      message: 'identical accepted steer',
+      message: 'identical accepted steer\n\tindented detail',
       origin: { kind: 'ui_pending' as const },
       pendingProviderAction: 'steer' as const,
       userMessageLocalIds: ['first-local'],
     };
     const second = {
       ...first,
+      message: 'identical accepted steer\r\n    indented detail',
       userMessageLocalIds: ['second-local'],
     };
-    await arbiter.enqueueUiMessage(first);
-    await arbiter.drainWhenSafe();
-    await arbiter.observePromptCustodyByTerminal(first);
-    await arbiter.enqueueUiMessage(second);
-    await arbiter.drainWhenSafe();
-    await arbiter.observePromptCustodyByTerminal(second);
-
-    await expect(arbiter.confirmPromptAcceptedByProviderIf(
-      (batch) => batch.message === 'identical accepted steer',
-    )).resolves.toBe(false);
-    expect(acceptedLocalIds).toEqual([]);
-    expect(arbiter.snapshot()).toMatchObject({ terminalCustodyCount: 2 });
-
-    await arbiter.dispose();
+    try {
+      await arbiter.enqueueUiMessage(first);
+      await arbiter.drainWhenSafe();
+      if (inTerminalCustody) await arbiter.observePromptCustodyByTerminal(first);
+      await arbiter.enqueueUiMessage(second);
+      await arbiter.drainWhenSafe();
+      expect(injectedLocalIds).toEqual(['first-local']);
+      await expect(arbiter.confirmPromptAcceptedByProviderIf((batch) => batch === first, 'prompt_submit')).resolves.toBe(false);
+      await expect(arbiter.confirmPromptAcceptedByProviderIf((batch) => batch === first)).resolves.toBe(true);
+      await vi.waitFor(() => expect(injectedLocalIds).toEqual(['first-local', 'second-local']));
+      await arbiter.drainWhenSafe();
+      await expect(arbiter.confirmPromptAcceptedByProviderIf((batch) => batch === second)).resolves.toBe(true);
+      expect(acceptedLocalIds).toEqual(['first-local', 'second-local']);
+    } finally {
+      arbiter.dispose();
+    }
   });
 
   it('closes the pump snapshot-to-wait race with the arbiter state version', async () => {

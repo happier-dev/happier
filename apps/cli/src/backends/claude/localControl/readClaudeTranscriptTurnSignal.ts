@@ -42,7 +42,7 @@ function readNestedString(value: unknown, key: string): string {
   return typeof raw === 'string' ? raw.trim().toLowerCase() : '';
 }
 
-function readCompactBoundaryTrigger(message: RawJSONLines): string {
+export function readCompactBoundaryTrigger(message: RawJSONLines): string {
   const record = asRecord(message);
   return readNestedString(record?.compactMetadata, 'trigger')
     || readNestedString(record?.compact_metadata, 'trigger');

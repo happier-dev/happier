@@ -2481,6 +2481,7 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
             completionQuiescenceMs:
               opts.lifecycleCompletionQuiescenceMs ?? configuration.claudeLocalTurnCompletionQuiescenceMs,
             onThinkingChange: opts.onThinkingChange,
+            isCanonicalTurnActive: opts.isCanonicalTurnActive,
             onReady: async () => {
               await observeMetadataApplySafeBoundary();
               await opts.onReady?.();
