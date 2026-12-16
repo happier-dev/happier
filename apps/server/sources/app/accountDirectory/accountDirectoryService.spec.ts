@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { plainPrivateLabel, storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import tweetnacl from "tweetnacl";
 import * as privacyKit from "privacy-kit";
@@ -9,8 +10,10 @@ import {
     createHomeCredentialDestinationDigestV1,
     decodeBase64,
     encodeBase64,
-    openBoxBundle,
 } from "@happier-dev/protocol";
+import { ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES } from "@happier-dev/protocol/auth/accountDirectory";
+import { openHomeEnrollmentTokenOther } from "@happier-dev/protocol/crypto/homeEnrollmentTokenOther";
+import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProfile } from "@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient";
 import type { HomeConnectionDescriptorV1, HomeLoginAssertionV1 } from "./accountDirectorySchemas";
 import { readAccountDirectoryMe } from "./accountDirectoryService";
 
@@ -128,7 +131,7 @@ function entryRow(homeServerIdentityId: string, overrides: Row = {}): Row {
         accountId: "account-1",
         homeServerIdentityId,
         canonicalServerUrl: `https://${homeServerIdentityId}.example.test`,
-        label: `Home ${homeServerIdentityId}`,
+        label: storedPlainPrivateLabel(`Home ${homeServerIdentityId}`),
         connectionDescriptor: descriptor(homeServerIdentityId),
         createdAt: new Date(1_700_000_000_000),
         updatedAt: new Date(1_700_000_000_000),
@@ -171,9 +174,14 @@ function linkPutParams(keyPair: ReturnType<typeof signingKeyPair>, overrides: Ro
     };
 }
 
+const createClientRecipient = (seed: number) => createHomeEnrollmentTokenRecipient(
+    getHomeEnrollmentTokenRecipientProfile(), length => new Uint8Array(length).fill(seed));
+let clientRecipient: Awaited<ReturnType<typeof createClientRecipient>>;
+
 const MINT_ENV = { HANDY_MASTER_SECRET: "test-master-secret" } as unknown as NodeJS.ProcessEnv;
 
 describe("Account Directory service", () => {
+    beforeAll(async () => { clientRecipient = await createClientRecipient(1); });
     afterEach(() => { vi.unstubAllEnvs(); });
     beforeEach(() => {
         // This file substitutes Prisma, including its transaction boundary;
@@ -185,12 +193,14 @@ describe("Account Directory service", () => {
         mocks.txAccountFindUnique.mockImplementation(async () => ({
             id: "account-1",
             status: "active",
+            encryptionMode: "plain",
             preferredHomeServerIdentityId: state.preferredHomeServerIdentityId,
         }));
         mocks.txAccountFindUniqueOrThrow.mockResolvedValue({ id: "account-1", status: "active" });
         mocks.dbAccountFindUnique.mockImplementation(async () => ({
             id: "account-1",
             status: "active",
+            encryptionMode: "plain",
             preferredHomeServerIdentityId: state.preferredHomeServerIdentityId,
         }));
         mocks.dbAccountFindUniqueOrThrow.mockResolvedValue({ id: "account-1", status: "active" });
@@ -239,7 +249,7 @@ describe("Account Directory service", () => {
             const result = await upsertAccountHomeDirectoryEntry({
                 accountId: "account-1",
                 homeServerIdentityId: "srv_home_a",
-                label: "Home A",
+                label: plainPrivateLabel("Home A"),
                 connectionDescriptor: descriptor("srv_home_a"),
             });
 
@@ -270,14 +280,14 @@ describe("Account Directory service", () => {
             const result = await upsertAccountHomeDirectoryEntry({
                 accountId: "account-1",
                 homeServerIdentityId: "srv_home_a",
-                label: "Home A renamed",
+                label: plainPrivateLabel("Home A renamed"),
                 connectionDescriptor: descriptor("srv_home_a"),
             });
 
             expect(mocks.txEntryUpdate).toHaveBeenCalledTimes(1);
             expect(mocks.txEntryCreate).not.toHaveBeenCalled();
             expect(mocks.txAccountUpdateMany).not.toHaveBeenCalled();
-            expect(result.label).toBe("Home A renamed");
+            expect(result.label).toEqual({ content: { t: "plain", v: "Home A renamed" }, recipientEnvelope: null });
             expect(result.preferred).toBe(false);
         });
 
@@ -293,7 +303,7 @@ describe("Account Directory service", () => {
             const result = await upsertAccountHomeDirectoryEntry({
                 accountId: "account-1",
                 homeServerIdentityId: "srv_home_a",
-                label: "Home A renamed",
+                label: plainPrivateLabel("Home A renamed"),
                 connectionDescriptor: descriptor("srv_home_a"),
             });
 
@@ -316,7 +326,7 @@ describe("Account Directory service", () => {
             const result = await upsertAccountHomeDirectoryEntry({
                 accountId: "account-1",
                 homeServerIdentityId: "srv_home_b",
-                label: "Home B",
+                label: plainPrivateLabel("Home B"),
                 connectionDescriptor: descriptor("srv_home_b"),
             });
 
@@ -329,7 +339,7 @@ describe("Account Directory service", () => {
             const { upsertAccountHomeDirectoryEntry } = await import("./accountDirectoryService");
             state.preferredHomeServerIdentityId = "srv_home_a";
             const current = entryRow("srv_home_a", {
-                label: "Current Home",
+                label: storedPlainPrivateLabel("Current Home"),
                 connectionDescriptor: descriptorAtRevision("srv_home_a", 5),
             });
             mocks.txEntryFindUnique.mockResolvedValue(current);
@@ -337,12 +347,12 @@ describe("Account Directory service", () => {
             const result = await upsertAccountHomeDirectoryEntry({
                 accountId: "account-1",
                 homeServerIdentityId: "srv_home_a",
-                label: "Stale Home",
+                label: plainPrivateLabel("Stale Home"),
                 connectionDescriptor: descriptorAtRevision("srv_home_a", 4),
             });
 
             expect(mocks.txEntryUpdate).not.toHaveBeenCalled();
-            expect(result).toMatchObject({ label: "Current Home", connectionDescriptor: { revision: 5 } });
+            expect(result).toMatchObject({ label: { content: { t: "plain", v: "Current Home" }, recipientEnvelope: null }, connectionDescriptor: { revision: 5 } });
         });
 
         it("rejects an equal-revision descriptor conflict without mutation", async () => {
@@ -354,7 +364,7 @@ describe("Account Directory service", () => {
             await expect(upsertAccountHomeDirectoryEntry({
                 accountId: "account-1",
                 homeServerIdentityId: "srv_home_a",
-                label: "Conflicting Home",
+                label: plainPrivateLabel("Conflicting Home"),
                 connectionDescriptor: descriptorAtRevision("srv_home_a", 5, "https://replacement.example.test"),
             })).rejects.toMatchObject({ code: "descriptor_revision_conflict" });
             expect(mocks.txEntryUpdate).not.toHaveBeenCalled();
@@ -374,7 +384,7 @@ describe("Account Directory service", () => {
             const result = await upsertAccountHomeDirectoryEntry({
                 accountId: "account-1",
                 homeServerIdentityId: "srv_home_a",
-                label: "Moved Home",
+                label: plainPrivateLabel("Moved Home"),
                 connectionDescriptor: descriptorAtRevision("srv_home_a", 27, "https://destination.example.test"),
             });
 
@@ -399,13 +409,13 @@ describe("Account Directory service", () => {
             mocks.txAccountFindUnique.mockImplementation(async (args: FindArgs) => {
                 const accountId = (args.where as { id: string }).id;
                 return rowsByAccount.has(accountId)
-                    ? { id: accountId, preferredHomeServerIdentityId: accountId === "account-1" ? "srv_home_000" : null }
+                    ? { id: accountId, encryptionMode: "plain", preferredHomeServerIdentityId: accountId === "account-1" ? "srv_home_000" : null }
                     : null;
             });
             mocks.dbAccountFindUnique.mockImplementation(async (args: FindArgs) => {
                 const accountId = (args.where as { id: string }).id;
                 return rowsByAccount.has(accountId)
-                    ? { id: accountId, preferredHomeServerIdentityId: accountId === "account-1" ? "srv_home_000" : null }
+                    ? { id: accountId, encryptionMode: "plain", preferredHomeServerIdentityId: accountId === "account-1" ? "srv_home_000" : null }
                     : null;
             });
             mocks.txEntryFindUnique.mockImplementation(async (args: FindArgs) => {
@@ -436,7 +446,7 @@ describe("Account Directory service", () => {
             await upsertAccountHomeDirectoryEntry({
                 accountId: "account-1",
                 homeServerIdentityId: "srv_home_overflow",
-                label: "Overflow Home",
+                label: plainPrivateLabel("Overflow Home"),
                 connectionDescriptor: descriptor("srv_home_overflow"),
             });
 
@@ -445,7 +455,7 @@ describe("Account Directory service", () => {
             await upsertAccountHomeDirectoryEntry({
                 accountId: "account-2",
                 homeServerIdentityId: "srv_home_b",
-                label: "Account B Home",
+                label: plainPrivateLabel("Account B Home"),
                 connectionDescriptor: descriptor("srv_home_b"),
             });
             expect(rowsByAccount.get("account-2")).toHaveLength(1);
@@ -456,7 +466,7 @@ describe("Account Directory service", () => {
             await expect(upsertAccountHomeDirectoryEntry({
                 accountId: "account-1",
                 homeServerIdentityId: "srv_home_a",
-                label: "Home A",
+                label: plainPrivateLabel("Home A"),
                 connectionDescriptor: descriptor("srv_home_b"),
             })).rejects.toMatchObject({ code: "invalid_request" });
             expect(mocks.txEntryCreate).not.toHaveBeenCalled();
@@ -526,6 +536,7 @@ describe("Account Directory service", () => {
             mocks.dbEntryFindMany.mockResolvedValue([entryRow("srv_home_b")]);
             mocks.txAccountFindUnique.mockResolvedValue({
                 id: "account-1",
+                encryptionMode: "plain",
                 preferredHomeServerIdentityId: null,
             });
             mocks.txEntryFindMany.mockResolvedValue([entryRow("srv_home_b")]);
@@ -714,7 +725,7 @@ describe("Account Directory service", () => {
             const assertion = await mintAccountHomeLoginAssertion({
                 accountId: "account-1",
                 homeServerIdentityId: "srv_home_a",
-                clientBoxPublicKeyBase64: privacyKit.encodeBase64(new Uint8Array(32).fill(3)),
+                clientBoxPublicKeyBase64: encodeBase64(clientRecipient.publicKey, "base64"),
                 env: MINT_ENV,
             });
 
@@ -740,7 +751,7 @@ describe("Account Directory service", () => {
             await expect(mintAccountHomeLoginAssertion({
                 accountId: "account-1",
                 homeServerIdentityId: "srv_home_b",
-                clientBoxPublicKeyBase64: privacyKit.encodeBase64(new Uint8Array(32).fill(3)),
+                clientBoxPublicKeyBase64: encodeBase64(clientRecipient.publicKey, "base64"),
                 env: MINT_ENV,
             })).rejects.toMatchObject({ code: "invalid_request" });
         });
@@ -752,9 +763,9 @@ describe("Account Directory service", () => {
             await expect(mintAccountHomeLoginAssertion({
                 accountId: "account-1",
                 homeServerIdentityId: "srv_home_a",
-                clientBoxPublicKeyBase64: encodeBase64(new Uint8Array(32).fill(3), "base64url"),
+                clientBoxPublicKeyBase64: encodeBase64(clientRecipient.publicKey, "base64url"),
                 env: MINT_ENV,
-            })).rejects.toMatchObject({ code: "invalid_request" });
+            })).rejects.toMatchObject({ code: "invalid_client_key" });
         });
 
         it("rejects syntactically canonical low-order client box keys with invalid_client_key", async () => {
@@ -797,7 +808,7 @@ describe("Account Directory service", () => {
                 issuerSubjectId: "account-1",
                 audienceHomeServerIdentityId: "srv_home",
                 credentialDestinationDigestBase64Url: createHomeCredentialDestinationDigestV1(homeDescriptor),
-                clientBoxPublicKeyBase64: privacyKit.encodeBase64(new Uint8Array(32).fill(1)),
+                clientBoxPublicKeyBase64: encodeBase64(clientRecipient.publicKey, "base64"),
                 issuedAtMs: 1_700_000_000_000,
                 expiresAtMs: 1_700_000_180_000,
                 keyId: sha256Hex(keyPair.publicKey),
@@ -814,6 +825,7 @@ describe("Account Directory service", () => {
             mocks.dbLinkFindUnique.mockResolvedValue(linkRowFor(signingKeyPair(4)));
 
             const result = await redeemHomeLoginAssertion({
+                env: MINT_ENV,
                 assertion: signedAssertion(),
                 nowMs,
                 resolveHomeConnectionDescriptor: resolveStableHomeConnectionDescriptor,
@@ -843,6 +855,7 @@ describe("Account Directory service", () => {
             const issueHomeToken = vi.fn(async () => "must-never-issue");
 
             await expect(redeemHomeLoginAssertion({
+                env: MINT_ENV,
                 assertion: signedAssertion(),
                 nowMs,
                 resolveHomeConnectionDescriptor: async () => ({
@@ -864,6 +877,7 @@ describe("Account Directory service", () => {
             const issueHomeToken = vi.fn(async () => "must-never-issue");
 
             await expect(redeemHomeLoginAssertion({
+                env: MINT_ENV,
                 assertion: signedAssertion(),
                 nowMs,
                 resolveHomeConnectionDescriptor: async () => undefined,
@@ -886,6 +900,7 @@ describe("Account Directory service", () => {
             const issueHomeToken = vi.fn(async () => "must-never-issue");
 
             await expect(redeemHomeLoginAssertion({
+                env: MINT_ENV,
                 assertion: signedAssertion(),
                 nowMs,
                 resolveHomeConnectionDescriptor,
@@ -910,6 +925,7 @@ describe("Account Directory service", () => {
             const issueHomeToken = vi.fn(async () => "must-never-issue");
 
             await expect(redeemHomeLoginAssertion({
+                env: MINT_ENV,
                 assertion: signedAssertion(),
                 nowMs,
                 resolveHomeConnectionDescriptor: async () => currentDescriptor,
@@ -953,6 +969,7 @@ describe("Account Directory service", () => {
             const issueHomeToken = vi.fn(async () => "home-token");
 
             await expect(redeemHomeLoginAssertion({
+                env: MINT_ENV,
                 assertion: signedAssertion({
                     credentialDestinationDigestBase64Url: createHomeCredentialDestinationDigestV1(initialDescriptor),
                 }),
@@ -984,6 +1001,7 @@ describe("Account Directory service", () => {
             vi.setSystemTime(nowMs);
             try {
                 await expect(redeemHomeLoginAssertion({
+                    env: MINT_ENV,
                     assertion: signedAssertion(),
                     resolveHomeConnectionDescriptor,
                     homeApprovalGate: {
@@ -1027,6 +1045,7 @@ describe("Account Directory service", () => {
 
             // Wrong audience.
             await expect(redeemHomeLoginAssertion({
+                env: MINT_ENV,
                 assertion: signedAssertion({ audienceHomeServerIdentityId: "srv_other" }),
                 nowMs,
                 homeApprovalGate: allowedGate,
@@ -1035,6 +1054,7 @@ describe("Account Directory service", () => {
             // Future-issued beyond the bounded skew is a clock-skew failure,
             // distinct from expiry and from an invalid signature.
             await expect(redeemHomeLoginAssertion({
+                env: MINT_ENV,
                 assertion: signedAssertion({
                     issuedAtMs: 1_700_000_031_001,
                     expiresAtMs: 1_700_000_211_001,
@@ -1068,6 +1088,7 @@ describe("Account Directory service", () => {
             const issueHomeToken = vi.fn(async () => "must-never-issue");
 
             await expect(redeemHomeLoginAssertion({
+                env: MINT_ENV,
                 assertion: signedAssertion(),
                 nowMs,
                 homeApprovalGate,
@@ -1099,6 +1120,7 @@ describe("Account Directory service", () => {
             const issueHomeToken = vi.fn(async () => "must-never-issue");
 
             await expect(redeemHomeLoginAssertion({
+                env: MINT_ENV,
                 assertion: signedAssertion(),
                 nowMs,
                 resolveHomeConnectionDescriptor: resolveStableHomeConnectionDescriptor,
@@ -1114,6 +1136,7 @@ describe("Account Directory service", () => {
             const issueHomeToken = vi.fn(async () => "must-never-issue");
 
             await expect(redeemHomeLoginAssertion({
+                env: MINT_ENV,
                 assertion: signedAssertion({ clientBoxPublicKeyBase64: privacyKit.encodeBase64(new Uint8Array(32)) }),
                 nowMs,
                 homeApprovalGate: allowedGate,
@@ -1130,6 +1153,7 @@ describe("Account Directory service", () => {
             const issueHomeToken = vi.fn(async () => "must-never-issue");
 
             await expect(redeemHomeLoginAssertion({
+                env: MINT_ENV,
                 assertion: signedAssertion(),
                 nowMs,
                 resolveHomeConnectionDescriptor: resolveStableHomeConnectionDescriptor,
@@ -1146,6 +1170,7 @@ describe("Account Directory service", () => {
             const issueHomeToken = vi.fn(async () => "must-never-issue");
 
             await expect(redeemHomeLoginAssertion({
+                env: MINT_ENV,
                 assertion: signedAssertion(),
                 nowMs,
                 resolveHomeConnectionDescriptor: resolveStableHomeConnectionDescriptor,
@@ -1163,6 +1188,7 @@ describe("Account Directory service", () => {
             const issueHomeToken = vi.fn(async () => "must-never-issue");
 
             await expect(redeemHomeLoginAssertion({
+                env: MINT_ENV,
                 assertion: signedAssertion(),
                 nowMs,
                 resolveHomeConnectionDescriptor: resolveStableHomeConnectionDescriptor,
@@ -1174,15 +1200,14 @@ describe("Account Directory service", () => {
 
         it("seals the ordinary Home token to the assertion client key and never returns plaintext", async () => {
             const { redeemHomeLoginAssertion } = await import("./accountDirectoryService");
-            const clientBoxKeyPair = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(9));
-            const otherBoxKeyPair = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(10));
+            const otherRecipient = await createClientRecipient(10);
             mocks.dbLinkFindUnique.mockResolvedValue(linkRowFor(signingKeyPair(4)));
             const issueHomeToken = vi.fn(async () => "ordinary-home-local-token");
 
+            const assertion = signedAssertion();
             const result = await redeemHomeLoginAssertion({
-                assertion: signedAssertion({
-                    clientBoxPublicKeyBase64: privacyKit.encodeBase64(new Uint8Array(clientBoxKeyPair.publicKey)),
-                }),
+                env: MINT_ENV,
+                assertion,
                 nowMs,
                 resolveHomeConnectionDescriptor: resolveStableHomeConnectionDescriptor,
                 homeApprovalGate: allowedGate,
@@ -1193,6 +1218,7 @@ describe("Account Directory service", () => {
             // The authorized result is strict and contains no plaintext Home token material.
             expect(Object.keys(result).sort()).toEqual([
                 "expiresAtMs",
+                "homeAccountId",
                 "homeServerIdentityId",
                 "issuedAtMs",
                 "sealedHomeTokenBase64Url",
@@ -1202,13 +1228,18 @@ describe("Account Directory service", () => {
             expect(JSON.stringify(result)).not.toContain("ordinary-home-local-token");
 
             const sealed = decodeBase64((result as { sealedHomeTokenBase64Url: string }).sealedHomeTokenBase64Url, "base64url");
-            const opened = openBoxBundle({ bundle: sealed, recipientSecretKeyOrSeed: clientBoxKeyPair.secretKey });
+            const open = (recipient: typeof clientRecipient) => openHomeEnrollmentTokenOther({
+                purpose: "home-directory-approval", envelope: sealed, recipient,
+                admission: { homeId: "srv_home", accountId: "account-1", admissionId: String(assertion.signatureBase64Url) },
+                maxPlaintextBytes: ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES,
+            });
+            const opened = await open(clientRecipient);
             const plaintext = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(opened as Uint8Array)) as unknown;
             expect(plaintext).toEqual({ token: "ordinary-home-local-token" });
             expect(Object.keys(plaintext as Record<string, unknown>)).toEqual(["token"]);
             expect((result as { expiresAtMs: number }).expiresAtMs).toBe(1_700_000_180_000);
             // A different client key cannot open the sealed token.
-            expect(openBoxBundle({ bundle: sealed, recipientSecretKeyOrSeed: otherBoxKeyPair.secretKey })).toBeNull();
+            expect(await open(otherRecipient)).toBeNull();
         });
 
         it("maps an explicit trusted-device rejection to the distinct public approval_rejected error", async () => {
@@ -1217,6 +1248,7 @@ describe("Account Directory service", () => {
             const issueHomeToken = vi.fn(async () => "must-never-issue");
 
             await expect(redeemHomeLoginAssertion({
+                env: MINT_ENV,
                 assertion: signedAssertion(),
                 nowMs,
                 resolveHomeConnectionDescriptor: resolveStableHomeConnectionDescriptor,
@@ -1232,6 +1264,7 @@ describe("Account Directory service", () => {
             const issueHomeToken = vi.fn(async () => "must-never-issue");
 
             await expect(redeemHomeLoginAssertion({
+                env: MINT_ENV,
                 assertion: signedAssertion(),
                 nowMs,
                 resolveHomeConnectionDescriptor: resolveStableHomeConnectionDescriptor,
@@ -1247,6 +1280,7 @@ describe("Account Directory service", () => {
             const issueHomeToken = vi.fn(async () => "must-never-issue");
 
             await expect(redeemHomeLoginAssertion({
+                env: MINT_ENV,
                 assertion: signedAssertion(),
                 nowMs,
                 resolveHomeConnectionDescriptor: resolveStableHomeConnectionDescriptor,
@@ -1263,6 +1297,7 @@ describe("Account Directory service", () => {
             const issueHomeToken = vi.fn(async () => "must-never-issue");
 
             await expect(redeemHomeLoginAssertion({
+                env: MINT_ENV,
                 assertion: signedAssertion(),
                 nowMs,
                 resolveHomeConnectionDescriptor: resolveStableHomeConnectionDescriptor,
@@ -1282,6 +1317,7 @@ describe("Account Directory service", () => {
             mocks.dbLinkFindUnique.mockResolvedValue(linkRowFor(signingKeyPair(4)));
 
             await expect(redeemHomeLoginAssertion({
+                env: MINT_ENV,
                 assertion: signedAssertion(),
                 nowMs,
                 homeApprovalGate: allowedGate,

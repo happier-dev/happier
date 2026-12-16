@@ -1,7 +1,9 @@
+import { plainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { inTx } from "@/storage/inTx";
 import { createHash, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import tweetnacl from "tweetnacl";
+import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProfile } from "@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient";
 
 import {
     createHomeCredentialDestinationDigestV1,
@@ -66,6 +68,8 @@ function signingKey(seed: number) {
     };
 }
 
+let clientRecipient: Awaited<ReturnType<typeof createHomeEnrollmentTokenRecipient>>;
+
 function signedAssertion(params: Readonly<{
     issuerServerIdentityId: string;
     issuerSubjectId: string;
@@ -73,7 +77,6 @@ function signedAssertion(params: Readonly<{
     nowMs: number;
 }>) {
     const keyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(params.signingSeed));
-    const clientKeyPair = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(29));
     const unsigned = {
         v: 1 as const,
         purpose: "happier.home-login" as const,
@@ -83,7 +86,7 @@ function signedAssertion(params: Readonly<{
         credentialDestinationDigestBase64Url: createHomeCredentialDestinationDigestV1(
             descriptor("srv_home_tx_test"),
         ),
-        clientBoxPublicKeyBase64: encodeBase64(clientKeyPair.publicKey, "base64"),
+        clientBoxPublicKeyBase64: encodeBase64(clientRecipient.publicKey, "base64"),
         issuedAtMs: params.nowMs,
         expiresAtMs: params.nowMs + 180_000,
         keyId: createHash("sha256").update(keyPair.publicKey).digest("hex"),
@@ -129,6 +132,8 @@ describe("Account Directory database contract", () => {
     let nativeDbConnected = false;
 
     beforeAll(async () => {
+        clientRecipient = await createHomeEnrollmentTokenRecipient(
+            getHomeEnrollmentTokenRecipientProfile(), length => new Uint8Array(length).fill(29));
         if (provider === "sqlite") {
             sqliteHarness = await createLightSqliteHarness({
                 tempDirPrefix: "happier-account-directory-dbcontract-",
@@ -154,11 +159,11 @@ describe("Account Directory database contract", () => {
 
     it("enforces account-scoped directory uniqueness and transactional preferred state", async () => {
         const accountA = await db.account.create({
-            data: { publicKey: uniqueValue("account-directory-a") },
+            data: { publicKey: uniqueValue("account-directory-a"), encryptionMode: "plain" },
             select: { id: true },
         });
         const accountB = await db.account.create({
-            data: { publicKey: uniqueValue("account-directory-b") },
+            data: { publicKey: uniqueValue("account-directory-b"), encryptionMode: "plain" },
             select: { id: true },
         });
         const homeA = uniqueValue("srv_home_a");
@@ -167,26 +172,26 @@ describe("Account Directory database contract", () => {
         const firstA = await upsertAccountHomeDirectoryEntry({
             accountId: accountA.id,
             homeServerIdentityId: homeA,
-            label: "Account A Home",
+            label: plainPrivateLabel("Account A Home"),
             connectionDescriptor: descriptor(homeA),
         });
         await upsertAccountHomeDirectoryEntry({
             accountId: accountB.id,
             homeServerIdentityId: homeB,
-            label: "Account B Home",
+            label: plainPrivateLabel("Account B Home"),
             connectionDescriptor: descriptor(homeB),
         });
         await upsertAccountHomeDirectoryEntry({
             accountId: accountA.id,
             homeServerIdentityId: homeA,
-            label: "Account A Home Updated",
+            label: plainPrivateLabel("Account A Home Updated"),
             connectionDescriptor: descriptor(homeA),
         });
         const movedCanonicalServerUrl = `https://moved-${homeA}.example.test`;
         const published = await upsertAccountHomeDirectoryEntry({
             accountId: accountA.id,
             homeServerIdentityId: homeA,
-            label: "Account A Home Moved",
+            label: plainPrivateLabel("Account A Home Moved"),
             connectionDescriptor: {
                 v: 1, homeServerIdentityId: homeA, canonicalServerUrl: movedCanonicalServerUrl,
                 revision: 2, endpoints: [{ kind: "https", url: movedCanonicalServerUrl }],
@@ -197,17 +202,17 @@ describe("Account Directory database contract", () => {
         const stale = await upsertAccountHomeDirectoryEntry({
             accountId: accountA.id,
             homeServerIdentityId: homeA,
-            label: "Stale Account A Home",
+            label: plainPrivateLabel("Stale Account A Home"),
             connectionDescriptor: descriptor(homeA),
         });
         expect(stale).toMatchObject({
-            label: "Account A Home Moved",
+            label: { content: { t: "plain", v: "Account A Home Moved" }, recipientEnvelope: null },
             connectionDescriptor: { revision: 2, canonicalServerUrl: movedCanonicalServerUrl },
         });
         await expect(upsertAccountHomeDirectoryEntry({
             accountId: accountA.id,
             homeServerIdentityId: homeA,
-            label: "Conflicting Account A Home",
+            label: plainPrivateLabel("Conflicting Account A Home"),
             connectionDescriptor: {
                 ...published.connectionDescriptor,
                 canonicalServerUrl: `https://conflict-${homeA}.example.test`,
@@ -226,11 +231,11 @@ describe("Account Directory database contract", () => {
         ]);
         expect(directoryA).toMatchObject({
             preferredHomeServerIdentityId: homeA,
-            homes: [{ homeServerIdentityId: homeA, label: "Account A Home Moved", preferred: true, connectionDescriptor: { revision: 2 } }],
+            homes: [{ homeServerIdentityId: homeA, label: { content: { t: "plain", v: "Account A Home Moved" }, recipientEnvelope: null }, preferred: true, connectionDescriptor: { revision: 2 } }],
         });
         expect(directoryB).toMatchObject({
             preferredHomeServerIdentityId: homeB,
-            homes: [{ homeServerIdentityId: homeB, label: "Account B Home", preferred: true }],
+            homes: [{ homeServerIdentityId: homeB, label: { content: { t: "plain", v: "Account B Home" }, recipientEnvelope: null }, preferred: true }],
         });
         expect(directoryA.homes.some((home) => home.homeServerIdentityId === homeB)).toBe(false);
         expect(directoryB.homes.some((home) => home.homeServerIdentityId === homeA)).toBe(false);
@@ -263,7 +268,7 @@ describe("Account Directory database contract", () => {
 
     it("preserves an explicit null preferred choice across an ordinary existing-row upsert", async () => {
         const account = await db.account.create({
-            data: { publicKey: uniqueValue("account-directory-null-preferred") },
+            data: { publicKey: uniqueValue("account-directory-null-preferred"), encryptionMode: "plain" },
             select: { id: true },
         });
         const homeServerIdentityId = uniqueValue("srv_home_null_preferred");
@@ -271,7 +276,7 @@ describe("Account Directory database contract", () => {
         await upsertAccountHomeDirectoryEntry({
             accountId: account.id,
             homeServerIdentityId,
-            label: "Original label",
+            label: plainPrivateLabel("Original label"),
             connectionDescriptor: descriptor(homeServerIdentityId),
         });
         await setPreferredAccountHome({
@@ -282,7 +287,7 @@ describe("Account Directory database contract", () => {
         const updated = await upsertAccountHomeDirectoryEntry({
             accountId: account.id,
             homeServerIdentityId,
-            label: "Updated label",
+            label: plainPrivateLabel("Updated label"),
             connectionDescriptor: descriptor(homeServerIdentityId),
         });
 
@@ -297,7 +302,7 @@ describe("Account Directory database contract", () => {
 
     it("requires explicit relink for trust changes and cascades directory state with Account deletion", async () => {
         const account = await db.account.create({
-            data: { publicKey: uniqueValue("account-directory-cascade") },
+            data: { publicKey: uniqueValue("account-directory-cascade"), encryptionMode: "plain" },
             select: { id: true },
         });
         const homeServerIdentityId = uniqueValue("srv_home_cascade");
@@ -308,7 +313,7 @@ describe("Account Directory database contract", () => {
         await upsertAccountHomeDirectoryEntry({
             accountId: account.id,
             homeServerIdentityId,
-            label: "Cascade Home",
+            label: plainPrivateLabel("Cascade Home"),
             connectionDescriptor: descriptor(homeServerIdentityId),
         });
         const originalLink = {
@@ -715,11 +720,11 @@ describe("Account Directory database contract", () => {
 
     mysqlIt("treats Home, issuer, subject, and approval identities as exact bytes", async () => {
         const accountA = await db.account.create({
-            data: { publicKey: uniqueValue("account-directory-mysql-exact-a") },
+            data: { publicKey: uniqueValue("account-directory-mysql-exact-a"), encryptionMode: "plain" },
             select: { id: true },
         });
         const accountB = await db.account.create({
-            data: { publicKey: uniqueValue("account-directory-mysql-exact-b") },
+            data: { publicKey: uniqueValue("account-directory-mysql-exact-b"), encryptionMode: "plain" },
             select: { id: true },
         });
         const suffix = randomUUID().replace(/-/gu, "").slice(0, 20);
@@ -737,13 +742,13 @@ describe("Account Directory database contract", () => {
             await upsertAccountHomeDirectoryEntry({
                 accountId: accountA.id,
                 homeServerIdentityId: homeLower,
-                label: "Lower-case Home identity",
+                label: plainPrivateLabel("Lower-case Home identity"),
                 connectionDescriptor: descriptor(homeLower),
             });
             await upsertAccountHomeDirectoryEntry({
                 accountId: accountA.id,
                 homeServerIdentityId: homeUpper,
-                label: "Upper-case Home identity",
+                label: plainPrivateLabel("Upper-case Home identity"),
                 connectionDescriptor: descriptor(homeUpper),
             });
             await expect(db.accountHomeDirectoryEntry.count({ where: { accountId: accountA.id } }))
