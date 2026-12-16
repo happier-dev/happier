@@ -1061,7 +1061,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
         sourceTurnId: 'turn', callerPermissionMode: 'default', causalPermissionAuthority: null, requestId: `${requester}-delete` },
       sessionActionSource: { machineId, installationId },
     } });
-    const rows = new Map<string, ReturnType<typeof readCarrierMutation>>();
+    const rows = new Map<string, ReturnType<typeof readCarrierMutation> & { id: string }>();
     const guidanceReads: string[] = [];
     const deletes: string[] = [];
     const status = (config?: { headers?: Record<string, string> }) => config?.headers?.Authorization === `Bearer ${daemonToken}`
@@ -1100,8 +1100,10 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       if (path === '/v1/artifacts/read') return artifactReadResponse(body, readStoredRow);
       expect(path).toBe('/v1/artifacts');
       const row = readCarrierMutation(body);
-      rows.set(row.id, row);
-      return { status: 200, data: { id: row.id, headerVersion: 1, bodyVersion: 1 } };
+      const { id } = row;
+      if (typeof id !== 'string') throw new Error('Artifact create must carry an id');
+      rows.set(id, { ...row, id });
+      return { status: 200, data: { id, headerVersion: 1, bodyVersion: 1 } };
     });
     http.delete.mockImplementation(async (url: string, config) => {
       expect(status(config)).toBe('requester');
