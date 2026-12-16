@@ -9,6 +9,14 @@ export const MODAL_Z_INDEX_STEP = 10;
 export const MODAL_Z_INDEX = POPOVER_Z_INDEX + MODAL_Z_INDEX_STEP;
 export const SCREEN_OVERLAY_Z_INDEX = 90000;
 /**
+ * The layer a body-level floating surface takes: its own base, or just above the dialog it was opened from
+ * (`modalLayerZIndex`, from `useModalLayerZIndex`). Without the lift, a menu or a screen's popover host opened from
+ * inside a dialog paints under that dialog and the dialog takes its clicks.
+ */
+export function resolveBodyFloatingZIndex(baseZIndex: number, modalLayerZIndex: number | null): number {
+    return modalLayerZIndex === null ? baseZIndex : Math.max(baseZIndex, modalLayerZIndex + 1);
+}
+/**
  * The transient notice (toast) floats above every dialog: its Undo stays reachable while the dialog
  * that made the change is still open. It docks at the bottom of the window while a dialog is in front, so it
  * never covers the dialog's title or Close, and above the footer of a phone sheet or fullscreen page

@@ -1,11 +1,11 @@
 import * as React from 'react';
 import { Platform, View } from 'react-native';
-import { ModalPortalTargetProvider } from '@/modal/portal/ModalPortalTarget';
+import { ModalPortalTargetProvider, useModalLayerZIndex } from '@/modal/portal/ModalPortalTarget';
 import { resolveOverlayPointerEvents } from '@/components/ui/overlays/resolveOverlayPointerEvents';
 import { OverlayPortalHost, OverlayPortalProvider } from './OverlayPortal';
 import { PopoverPortalTargetContextProvider } from './PopoverPortalTarget';
 import { POPOVER_PORTAL_Z_INDEX } from './portal';
-import { POPOVER_PORTAL_HOST_ATTRIBUTE } from '@/components/ui/overlays/overlayLayers';
+import { POPOVER_PORTAL_HOST_ATTRIBUTE, resolveBodyFloatingZIndex } from '@/components/ui/overlays/overlayLayers';
 
 /**
  * Creates a screen-local portal host for native popovers/dropdowns.
@@ -22,6 +22,10 @@ import { POPOVER_PORTAL_HOST_ATTRIBUTE } from '@/components/ui/overlays/overlayL
 export function PopoverPortalTargetProvider(props: { children: React.ReactNode }) {
     if (Platform.OS === 'web') {
         const rootPointerEvents = resolveOverlayPointerEvents('box-none');
+        // A screen opened inside a dialog (a details pane in a modal card) keeps its host on the body like any other
+        // screen, so the host takes the layer above that dialog: at the plain popover layer the dialog covered every
+        // menu opened from it and took its clicks.
+        const hostZIndex = resolveBodyFloatingZIndex(POPOVER_PORTAL_Z_INDEX, useModalLayerZIndex());
         const webPortalTarget = React.useMemo(() => {
             if (typeof document === 'undefined') return null;
 
@@ -35,11 +39,14 @@ export function PopoverPortalTargetProvider(props: { children: React.ReactNode }
                 height: '0px',
                 overflow: 'visible',
                 pointerEvents: 'none',
-                zIndex: String(POPOVER_PORTAL_Z_INDEX),
             } satisfies Partial<CSSStyleDeclaration>);
             return host;
         }, []);
         const anchorRef = React.useRef<HTMLElement | null>(null);
+
+        React.useLayoutEffect(() => {
+            if (webPortalTarget) webPortalTarget.style.zIndex = String(hostZIndex);
+        }, [hostZIndex, webPortalTarget]);
 
         React.useLayoutEffect(() => {
             if (typeof document === 'undefined') return;

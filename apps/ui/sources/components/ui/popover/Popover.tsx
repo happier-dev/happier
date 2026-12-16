@@ -20,6 +20,7 @@ import {
     useOverlayPresence,
 } from '@/components/ui/overlays/motion/overlayMotion';
 import { resolveOverlayPointerEvents } from '@/components/ui/overlays/resolveOverlayPointerEvents';
+import { resolveBodyFloatingZIndex } from '@/components/ui/overlays/overlayLayers';
 import { TriggerTooltipOverlayContext } from '@/components/ui/buttons/ActionTooltip';
 import { useNativeBackLayerDescendant } from '@/components/ui/overlays/NativeBackLayerBoundary';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
@@ -2289,9 +2290,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
     // Body-level floating surfaces sit below dialogs, except one opened from inside a dialog, which
     // stacks just above that dialog's layer; modal-local portals inherit their layer.
     const layerZ = props.layer === 'hoverCard' ? HOVER_CARD_PORTAL_Z_INDEX : POPOVER_PORTAL_Z_INDEX;
-    const portalZ = portalTargetOnWeb === 'body' && modalLayerZIndex !== null
-        ? Math.max(layerZ, modalLayerZIndex + 1)
-        : layerZ;
+    const portalZ = portalTargetOnWeb === 'body' ? resolveBodyFloatingZIndex(layerZ, modalLayerZIndex) : layerZ;
 
     const backdropEnabled =
         typeof backdrop === 'boolean'
