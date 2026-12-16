@@ -6563,9 +6563,9 @@ existing Workflow coordinator.
 
 The V3 assignment response optionally carries `directRunClaimDeadlines`, a list of
 closed `{ runId, nextClaimAt }` facts projected by the server claim service for
-retained direct Runs this Machine may reclaim. `nextClaimAt` is the retained lease
-expiry plus one millisecond, or the Run's later due time: equality at lease expiry
-remains ineligible. The executor owns its lease while active. The worker retains
+retained direct Runs this Machine may reclaim. `nextClaimAt` is the later of the
+retained lease expiry and the Run's due time. Reclaim can start at lease expiry
+once the Run is due. The executor owns its lease while active. The worker retains
 the authoritative deadline snapshot so a failed dispatch that leaves a lease
 reclaimable can wake after execution releases local work. Catch-up replaces the
 snapshot; another Machine's lease or a released claim leaves no wake armed. Each

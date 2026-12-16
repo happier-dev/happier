@@ -71,6 +71,7 @@ import {
     type AutomationRecipeFeaturePolicy,
 } from "./automationRecipeFeaturePolicy";
 import {
+    isWorkerLeaseExpired,
     resolveWorkerLeaseExpiresAt,
     workerLeaseActiveWhere,
 } from "@/app/workers/workerLeaseContract";
@@ -420,8 +421,7 @@ export function isRunClaimableState(params: {
 }): boolean {
     if (params.state === "queued") return true;
     if (params.state !== "claimed" && params.state !== "running" && params.state !== "pause_requested") return false;
-    if (!params.leaseExpiresAt) return false;
-    return params.leaseExpiresAt.getTime() < params.now.getTime();
+    return isWorkerLeaseExpired(params.leaseExpiresAt, params.now);
 }
 
 /**

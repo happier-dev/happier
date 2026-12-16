@@ -457,11 +457,10 @@ describe("automationClaimService (integration)", () => {
         if (!first.run?.leaseExpiresAt) throw new Error('Expected real Workflow claim');
         const pending = await admit();
         if (pending.kind !== 'admitted') throw new Error('Expected scoped pending occurrence');
-        expect.soft((await listDaemonAssignments({ accountId, machineId }))[0]?.nextClaimAt)
-            .toEqual(new Date(first.run.leaseExpiresAt.getTime() + 1));
+        expect((await listDaemonAssignments({ accountId, machineId }))[0]?.nextClaimAt)
+            .toEqual(first.run.leaseExpiresAt);
         await db.automationRun.update({ where: { id: first.run.id }, data: { state: 'pause_requested' } });
-        expect.soft((await listDaemonAssignments({ accountId, machineId }))[0]?.nextClaimAt)
-            .toEqual(new Date(first.run.leaseExpiresAt.getTime() + 1));
+        expect((await listDaemonAssignments({ accountId, machineId }))[0]?.nextClaimAt).toBeNull();
         await db.automationRun.update({ where: { id: first.run.id }, data: { state: 'claimed' } });
         await expect(claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000,
             scope: 'workflow', recipeFeaturePolicy: { workflowsEnabled: true } }))
@@ -902,20 +901,24 @@ describe("automationClaimService (integration)", () => {
         expect(replayed.run).toEqual(claimed.run);
         expect(replayed.automation).toBeNull();
 
-        // A daemon/storage interruption keeps the same direct Run available
-        // to the existing lease owner, even with no Automation assignment row.
-        await db.automationRun.update({
-            where: { id: runId },
-            data: { leaseExpiresAt: new Date(Date.now() - 1_000) },
-        });
-        const reclaimed = toAutomationV3WorkerClaimResponse(await claimAutomationRun({
-            accountId,
-            machineId,
-            scope,
-            leaseDurationMs: 30_000,
-            recipeFeaturePolicy: { workflowsEnabled: true },
-            claimRequest: { ...claimRequest, nonce: randomUUID() },
+        // A daemon/storage interruption keeps this direct Run claimable at
+        // the lease boundary even without an Automation assignment row.
+        const reclaim = async () => toAutomationV3WorkerClaimResponse(await claimAutomationRun({
+            accountId, machineId, scope, leaseDurationMs: 30_000,
+            recipeFeaturePolicy: { workflowsEnabled: true }, claimRequest: { ...claimRequest, nonce: randomUUID() },
         }));
+        const leaseExpiresAt = initialLease.leaseExpiresAt!;
+        vi.useFakeTimers({ toFake: ["Date"] });
+        const reclaimed = await (async () => {
+            try {
+                vi.setSystemTime(new Date(leaseExpiresAt.getTime() - 1));
+                await expect(reclaim()).resolves.toMatchObject({ run: null });
+                vi.setSystemTime(leaseExpiresAt);
+                return await reclaim();
+            } finally {
+                vi.useRealTimers();
+            }
+        })();
         expect(reclaimed).toMatchObject({
             run: {
                 id: runId,
@@ -2773,7 +2776,7 @@ describe("automationClaimService (integration)", () => {
             expect.objectContaining({
                 machineId,
                 automation: expect.objectContaining({ id: automationId, enabled: false }),
-                nextClaimAt: new Date(leaseExpiresAt.getTime() + 1),
+                nextClaimAt: leaseExpiresAt,
             }),
         ]);
         await expect(claimAutomationRun({

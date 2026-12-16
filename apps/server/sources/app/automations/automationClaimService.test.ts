@@ -32,25 +32,24 @@ describe("automationClaimService helpers", () => {
         expect(isRunClaimableState({ state: "running", leaseExpiresAt: null, now: new Date() })).toBe(false);
     });
 
-    it("reclaims pause_requested only with an expired nonnull lease", () => {
+    it("requires a lease for pause_requested and never reclaims paused", () => {
         const now = new Date("2026-02-12T10:00:00.000Z");
         expect(isRunClaimableState({ state: "pause_requested", leaseExpiresAt: null, now })).toBe(false);
-        expect(isRunClaimableState({ state: "pause_requested", leaseExpiresAt: now, now })).toBe(false);
-        expect(isRunClaimableState({ state: "pause_requested", leaseExpiresAt: new Date(now.getTime() - 1), now })).toBe(true);
         expect(isRunClaimableState({ state: "paused", leaseExpiresAt: new Date(now.getTime() - 1), now })).toBe(false);
     });
 
-    it("requires the first millisecond after lease expiry before reclaim", () => {
+    it.each(["claimed", "running", "pause_requested"] as const)("reclaims %s starting at the exact lease expiry", (state) => {
         const leaseExpiresAt = new Date("2026-02-12T10:05:00.000Z");
         expect(isRunClaimableState({
-            state: "claimed",
+            state,
             leaseExpiresAt,
-            now: leaseExpiresAt,
+            now: new Date(leaseExpiresAt.getTime() - 1),
         })).toBe(false);
+        expect(isRunClaimableState({ state, leaseExpiresAt, now: leaseExpiresAt })).toBe(true);
         expect(isRunClaimableState({
-            state: "claimed",
+            state,
             leaseExpiresAt,
-            now: new Date("2026-02-12T10:05:00.001Z"),
+            now: new Date(leaseExpiresAt.getTime() + 1),
         })).toBe(true);
     });
 
