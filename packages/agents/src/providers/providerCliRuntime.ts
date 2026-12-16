@@ -82,10 +82,9 @@ export type ProviderCliInstallSource = 'managed' | 'native' | 'npm' | 'pnpm' | '
 
 /**
  * The vendor's own updater, verified from vendor documentation or source. It runs
- * against the resolved executable only when that executable lives under one of
- * `installPaths` (home-relative, `/`-separated; the resolved path or its real
- * path must equal or sit under an entry), so Happier never asks a vendor updater
- * to replace an install that a package manager owns.
+ * against the resolved executable when its real file is at or under an
+ * `installPaths` entry (relative to the canonical home) and package-manager
+ * ownership has not been established.
  */
 export type ProviderCliNativeUpdateSpec = Readonly<{
   args: ReadonlyArray<string>;

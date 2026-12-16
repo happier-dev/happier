@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { accessSync, closeSync, constants as fsConstants, existsSync, openSync, readSync, readdirSync, statSync } from 'node:fs';
-import { isAbsolute, join, resolve } from 'node:path';
+import { isAbsolute, join, resolve, sep } from 'node:path';
 
 import {
   getProviderCliBinaryNames,
@@ -246,12 +246,8 @@ function resolveKnownCommandCandidate(agentId: AgentId, candidate: ProviderCliKn
         : homeDir;
       if (!root) return null;
       for (const binaryName of getProviderCliBinaryNames(agentId, processEnv)) {
-        const candidatePath = join(root, candidate.relativeDir, binaryName);
-        const commandPath = process.platform === 'win32'
-          ? resolveWindowsCommandPath(candidatePath, processEnv)
-          : candidatePath;
-        if (!commandPath) continue;
-        if (providerCliCandidatePathExists(agentId, commandPath)) return { command: commandPath, binaryName };
+        const command = resolveExecutableCommand(`${root}${sep}${join(candidate.relativeDir, binaryName)}`, { env: processEnv });
+        if (command) return { command, binaryName };
       }
       return null;
     }

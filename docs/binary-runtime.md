@@ -95,6 +95,9 @@ before reporting success. A recipe's nonzero exit can still succeed when it
 makes a previously unavailable CLI resolvable, with the exit status recorded
 in the install log. The Goose resolver checks `GOOSE_BIN_DIR` before the
 default `~/.local/bin` location when PATH has no matching executable.
+Configured bin directories such as `GOOSE_BIN_DIR` and `PI_CODING_AGENT_DIR`
+resolve relative paths against the resolver's current working directory. The
+launcher receives an absolute executable path.
 
 In current development source, the managed OpenAI Codex installer checks the
 release archive against the publisher's required SHA-256 digest before extraction.

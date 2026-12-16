@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 
 import {
   readBackendCliSourcePreference,
@@ -58,6 +58,22 @@ describe('resolveProviderCliManagedCommandPath', () => {
 });
 
 describe('resolveProviderCliCommandCandidates', () => {
+  it.each([
+    { agentId: 'goose', envKey: 'GOOSE_BIN_DIR', unixFile: 'goose', windowsFile: 'goose.exe' },
+    { agentId: 'pi', envKey: 'PI_CODING_AGENT_DIR', unixFile: 'bin/pi', windowsFile: 'bin/pi.cmd' },
+  ] as const)('returns absolute $agentId commands for a relative configured directory', ({ agentId, envKey, unixFile, windowsFile }) => {
+    const root = mkdtempSync(join(process.cwd(), '.happier-provider-relative-'));
+    const launcher = join(root, process.platform === 'win32' ? windowsFile : unixFile);
+    try {
+      mkdirSync(dirname(launcher), { recursive: true });
+      writeFileSync(launcher, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const processEnv = { HOME: root, USERPROFILE: root, PATH: '', [envKey]: relative(process.cwd(), root) };
+      const expected = { source: 'system', command: launcher };
+      expect(resolveProviderCliCommand(agentId, { processEnv })).toEqual(expected);
+      expect(resolveProviderCliCommandCandidates(agentId, { processEnv })).toEqual([expected]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   it('finds a Goose executable or symlink in its configured installer directory outside PATH', () => {
     const root = mkdtempSync(join(tmpdir(), 'happier-goose-vendor-resolution-'));
     const binDir = join(root, 'vendor bin');
