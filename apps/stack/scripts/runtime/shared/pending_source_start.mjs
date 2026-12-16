@@ -264,11 +264,6 @@ export async function beginPendingSourceStart({ stackBaseDir, onPhase, requestId
       console.error(`[source-bundle] source start settled; reclamation could not load (${error.code ?? error.message})`);
     }
   };
-  const publishFinal = async fn => {
-    const result = await publishCurrent(fn);
-    await retainSettledBundles(controller.signal);
-    return result;
-  };
   return {
     requestId,
     signal: controller.signal,
@@ -284,17 +279,20 @@ export async function beginPendingSourceStart({ stackBaseDir, onPhase, requestId
     // Keep the same request and its retained preparations until final publish.
     publishPreparation: publishCurrent,
     async publish(fn) {
-      return await publishFinal(async () => {
+      const published = await publishCurrent(async () => {
         const result = await fn();
         close();
         await removeOwnMarker();
         ownsMarker = false;
         return result;
       });
+      await retainSettledBundles(controller.signal);
+      return published;
     },
-    // A reload selection hands this request to the Stack's next start.
+    // Selection hands off to the activating start. Its publish or disposal
+    // reclaims host-wide products after readiness or failure.
     async publishSelection(fn) {
-      return await publishFinal(async () => {
+      return await publishCurrent(async () => {
         const result = await fn();
         close();
         const current = await readJsonIfExists(markerPath);

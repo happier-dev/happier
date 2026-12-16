@@ -1,6 +1,7 @@
 // @happier-test-preparation source
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { existsSync } from 'node:fs';
 import { mkdir, writeFile, readFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { execFileSync } from 'node:child_process';
@@ -17,6 +18,29 @@ import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { runNodeCapture } from '../../testkit/core/run_node_capture.mjs';
 import { withJsonOwnerFileLock } from '../../utils/proc/jsonOwnerFileLock.mjs';
 import { withDependencyRefresh } from '../../utils/proc/dependency_refresh.mjs';
+
+test('a reload leaves host-wide reclamation to the activating start', { skip: process.platform === 'win32' }, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-selection-retention-', registerCleanup: false });
+  const options = { stackBaseDir: fixture.path('stacks', 'qa'), repoDir: fixture.root };
+  // A stale candidate locator is pruned by each host-wide retention pass.
+  const bundles = fixture.path('stacks', 'source-bundles');
+  await mkdir(bundles, { recursive: true });
+  const stale = join(bundles, 'candidate-stale.json');
+  await writeFile(stale, JSON.stringify({ outputName: 'runtime-gone' }));
+  const preparation = await beginPendingSourceStart(options);
+  let activation;
+  t.after(async () => { await preparation.dispose(); await activation?.dispose(); await fixture.cleanup(); });
+  const started = performance.now();
+  await preparation.publishSelection(async () => {});
+  await preparation.dispose();
+  t.diagnostic(`Selection handoff took ${Math.round(performance.now() - started)} ms`);
+  assert.equal(existsSync(stale), true,
+    'selection must not sweep unrelated host products before the replacement can start');
+
+  activation = await beginPendingSourceStart({ ...options, activation: true });
+  await activation.publish(async () => {});
+  await assert.rejects(readFile(stale), { code: 'ENOENT' });
+});
 
 for (const superseded of [false, true]) {
   test(`a ${superseded ? 'superseded' : 'failed'} source start reclaims its abandoned preparation`, async t => {
