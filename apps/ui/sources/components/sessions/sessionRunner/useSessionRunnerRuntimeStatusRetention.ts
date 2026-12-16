@@ -75,12 +75,18 @@ export function useSessionRunnerRuntimeStatusRetention(input: Readonly<{
                 signal: controller.signal,
             }).then((state) => {
                 if (controller.signal.aborted || requestRevision !== requestRevisionRef.current) return;
+                const beforeComplete = sessionRunnerRuntimeStatusRetentionStore.read(identity);
                 sessionRunnerRuntimeStatusRetentionStore.completeRefresh(refresh, state);
-                setStatusRevision((revision) => revision + 1);
+                if (sessionRunnerRuntimeStatusRetentionStore.read(identity) !== beforeComplete) {
+                    setStatusRevision((revision) => revision + 1);
+                }
             }).catch(() => {
                 if (controller.signal.aborted || requestRevision !== requestRevisionRef.current) return;
+                const beforeComplete = sessionRunnerRuntimeStatusRetentionStore.read(identity);
                 sessionRunnerRuntimeStatusRetentionStore.completeRefresh(refresh, null);
-                setStatusRevision((revision) => revision + 1);
+                if (sessionRunnerRuntimeStatusRetentionStore.read(identity) !== beforeComplete) {
+                    setStatusRevision((revision) => revision + 1);
+                }
         });
         return () => {
             retirement?.dispose();

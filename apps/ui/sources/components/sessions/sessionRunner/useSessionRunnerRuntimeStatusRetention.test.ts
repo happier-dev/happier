@@ -122,3 +122,25 @@ it('never shows or acts on the previous Machine status after the Session moves t
     await vi.waitFor(() => expect(boundary.requests).toHaveLength(2));
     expect(JSON.stringify(boundary.requests.at(-1))).toContain('machine-two');
 });
+
+it('avoids extra hook renders when a completed refresh fails without changing retained status', async () => {
+    pending = false;
+    boundary.setRpcResponder(async () => {
+        throw Object.assign(new Error('Runner status unavailable'), { code: 'RPC_METHOD_NOT_AVAILABLE' });
+    });
+    let renders = 0;
+    const hook = await renderHook(() => {
+        renders += 1;
+        return useSessionRunnerRuntimeStatusRetention({
+            enabled: true, serverId: home.id, sessionId: 'session-noop', machineId: 'machine-one',
+        });
+    });
+    await vi.waitFor(() => expect(boundary.requests).toHaveLength(1));
+    await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+    });
+    expect(hook.getCurrent().status).toBeNull();
+    expect(renders).toBe(1);
+    await hook.unmount();
+});

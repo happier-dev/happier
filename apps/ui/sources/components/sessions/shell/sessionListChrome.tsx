@@ -2,7 +2,7 @@ import React from 'react';
 import { View, Platform, Image as ReactNativeImage } from 'react-native';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { BotFacesLayoutSchema } from '@happier-dev/protocol/account/settings/accountSettings';
-import { useSetting, useSettingMutable } from '@/sync/domains/state/storage';
+import { useSetting } from '@/sync/domains/state/storage';
 import { useUnistyles } from 'react-native-unistyles';
 import { RecoveryKeyReminderBanner } from '@/components/account/RecoveryKeyReminderBanner';
 import { useIsTablet } from '@/utils/platform/responsive';
@@ -173,7 +173,7 @@ export const SessionListViewOptionsButton = React.memo(function SessionListViewO
     const { rowLayout } = props;
     const botFacesLayout = useSetting('botFacesLayout');
     const { theme } = useUnistyles();
-    const [sessionListAttentionPlacementV1] = useSettingMutable('sessionListAttentionPlacementV1');
+    const sessionListAttentionPlacementV1 = useSetting('sessionListAttentionPlacementV1');
     const applyViewOption = useSessionListViewOptionWriter(rowLayout.custom);
     const [menuOpen, setMenuOpen] = React.useState(false);
     const organize = useSessionListOrganizeMode();

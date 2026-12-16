@@ -84,7 +84,7 @@ import {
     type SessionRowActionMenuState,
 } from './sessionRowActionMenuTypes';
 import { handleSessionReminderMenuSelection, isSessionReminderMenuItemId } from './handleSessionReminderMenuSelection';
-import { useSettingMutable } from '@/sync/domains/state/storage';
+import { useSetting } from '@/sync/domains/state/storage';
 import { useApplySessionReminderPresetIntent } from '@/sync/store/settingsWriters';
 import { useSessionRowPluginActions } from './useSessionRowPluginActions';
 
@@ -200,7 +200,7 @@ export function useSessionRowActionMenu(params: Readonly<{
     const pluginActions = useSessionRowPluginActions({ serverId: target.serverId, sessionId: target.sessionId,
         open: params.menuOpen === true });
     const archivePending = useSessionArchivePending(normalizeSessionAddress(target.serverId, target.sessionId));
-    const [reminderPresets] = useSettingMutable('sessionReminderPresetsV1');
+    const reminderPresets = useSetting('sessionReminderPresetsV1');
     const applyReminderPresetIntent = useApplySessionReminderPresetIntent();
     const applyTagToggle = React.useCallback((tagId: string) => {
         if (!params.onSetTags) return;

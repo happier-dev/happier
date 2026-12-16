@@ -93,11 +93,21 @@ export function useSessionBrowserContextRuntime(params: Readonly<{
         [params.annotationRuntimeActionExecute],
     );
 
+    const scopeResetKey = JSON.stringify([
+        params.scopeKey ?? null,
+        params.sessionId ?? null,
+        params.accountScope?.serverId ?? null,
+        params.accountScope?.accountId ?? null,
+    ]);
+    const mountedScopeResetKeyRef = React.useRef<string>(scopeResetKey);
     React.useEffect(() => {
-        onStateChange(createBrowserContextState());
-        setAttachPageReference(null);
+        if (mountedScopeResetKeyRef.current !== scopeResetKey) {
+            mountedScopeResetKeyRef.current = scopeResetKey;
+            onStateChange(createBrowserContextState());
+            setAttachPageReference(null);
+        }
         return () => disposeAllBrowserAnnotationDrafts(readState());
-    }, [onStateChange, readState, params.scopeKey, params.sessionId, params.accountScope?.serverId, params.accountScope?.accountId]);
+    }, [onStateChange, readState, scopeResetKey]);
 
     const removeAttachment = React.useCallback((attachmentId: string) => {
         onStateChange(removeBrowserContextComposerAttachment(readState(), { attachmentId }));

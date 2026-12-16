@@ -54,7 +54,7 @@ import {
     useScopedSessionHandoffRecency,
     useSession,
     useSessionListRenderable,
-    useSettingMutable,
+    useSetting,
 } from '@/sync/domains/state/storage';
 import { orderMachinesByRecentIds } from '@/utils/sessions/recentMachines';
 import { canAttemptMachineSpawn } from '@/sync/domains/machines/identity/resolveMachineSpawnReadiness';
@@ -174,7 +174,7 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
     const activeServerMachines = useMachineRecordValues(targetsActiveServer);
     const [favoriteMachineIds, toggleFavoriteMachineId] = useMachineFavorites('first');
     const recentMachinePaths = useAuthoringMemoryField('recentMachinePaths');
-    const [sessionHandoffDefaultsRaw] = useSettingMutable('sessionHandoffDefaultsV1');
+    const sessionHandoffDefaultsRaw = useSetting('sessionHandoffDefaultsV1');
     const relationshipSummaries = useWorkspaceSyncRelationshipTopology(serverId ?? undefined);
     const sessionHandoffDefaults = React.useMemo(
         () => normalizeSessionHandoffDefaults(sessionHandoffDefaultsRaw),

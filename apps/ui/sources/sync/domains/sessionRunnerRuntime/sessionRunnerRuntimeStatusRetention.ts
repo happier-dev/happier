@@ -98,11 +98,16 @@ export function createSessionRunnerRuntimeStatusRetention(): SessionRunnerRuntim
             ) {
                 return;
             }
-            const snapshot = {
-                ...identity,
-                state,
-                runnerProcessIdentity: fetched.runnerProcessIdentity,
-            } satisfies SessionRunnerRuntimeStatusSnapshot;
+            const previous = retainedByIdentity.get(refresh.identityKey);
+            const snapshot = previous
+                && JSON.stringify(previous.state) === JSON.stringify(state)
+                && JSON.stringify(previous.runnerProcessIdentity) === JSON.stringify(fetched.runnerProcessIdentity)
+                ? previous
+                : ({
+                    ...identity,
+                    state,
+                    runnerProcessIdentity: fetched.runnerProcessIdentity,
+                } satisfies SessionRunnerRuntimeStatusSnapshot);
             retainedByIdentity.delete(refresh.identityKey);
             retainedByIdentity.set(refresh.identityKey, snapshot);
             evictOldestEntries(

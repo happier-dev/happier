@@ -294,4 +294,23 @@ describe('session browser context runtime', () => {
         expect(screen.findByTestId('annotation-uploads-enabled')?.props.children).toBe('yes');
     });
 
+    it('avoids a redundant mount-time reset render when the initial scope has not changed', async () => {
+        let renders = 0;
+        function MountCostProbe(): React.ReactElement {
+            renders += 1;
+            const runtime = useSessionBrowserContextRuntime({
+                enabled: true,
+                scopeKey: 's1',
+                sessionId: 's1',
+                attachmentsUploadsEnabled: false,
+            });
+            return <Text testID="mount-ready">{runtime ? 'ready' : 'off'}</Text>;
+        }
+
+        const screen = await renderScreen(<MountCostProbe />);
+        expect(screen.findByTestId('mount-ready')?.props.children).toBe('ready');
+        expect(renders).toBe(1);
+        await screen.unmount();
+    });
+
 });
