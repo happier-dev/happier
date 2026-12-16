@@ -144,8 +144,8 @@ function NoCapturedQueries({ source }: Readonly<{ source: Selection['source'] }>
   const input = React.useMemo(() => ({ source }), [source]);
   const { state, retry } = useCaptureRead(DATABASE_CAPTURE_STATUS_ACTION_ID_V1, input);
   const [execution, setExecution] = React.useState<PluginActionExecution | null>(null);
-  const off = state.kind === 'ready' && state.value.enabled === false;
-  if (!off) return <ContentInset><Text tone="secondary" value={t('plugins.database.capture.noQueries', 'No queries in this window')} /></ContentInset>;
+  if (state.kind !== 'ready') return <ContentInset><CaptureReadStatus state={state} retry={retry} /></ContentInset>;
+  if (state.value.enabled !== false) return <ContentInset><Text tone="secondary" value={t('plugins.database.capture.noQueries', 'No queries in this window')} /></ContentInset>;
   const { serverId, machineId, projectId } = source;
   const configure = projectNativeJsonValueForTransport({ project: { serverId, machineId, projectId }, enabled: true });
   return <ContentInset>
@@ -444,12 +444,8 @@ function CaptureRequestDetail({ selection, traceId, example }: Readonly<{
   const findings = example ? repetitions.filter(query => query.shape === example.shape && query.requestSpanId === example.spanId)
     : repetitions;
   const traceFindings = state.value.findings?.filter(finding => finding.kind === 'suspected_n_plus_one') ?? [];
-  // A database-scoped trace omits the request span summaries. It still returns the exact
-  // repetition for a span, but its finding brief has only the request's internal observation key.
-  // Attach that brief only when the trace has one repetition and one brief for this shape.
-  const matchingBriefs = example && findings.length === 1 && repetitions.filter(query => query.shape === example.shape).length === 1
-    ? traceFindings.filter(finding => finding.normalizedShape === example.shape) : [];
-  const detailed = example ? (matchingBriefs.length === 1 ? matchingBriefs : []) : traceFindings;
+  const identities = example ? new Set(findings.map(query => query.findingEvidenceIdentity)) : undefined;
+  const detailed = identities ? traceFindings.filter(finding => identities.has(finding.evidenceIdentity)) : traceFindings;
   if (detailed.length) {
     const selected = detailed.find(finding => finding.evidenceIdentity === selectedFindingId)
       ?? (detailed.length === 1 ? detailed[0] : undefined);

@@ -60,6 +60,8 @@ export const DatabaseCaptureRepeatedQueryV1Schema = z.strictObject({
     kind: DatabaseCaptureRepeatedQueryKindV1Schema,
     repetitionCount: count, totalDatabaseTimeMs: z.number(),
     observationIds: z.array(id), callsites: z.array(z.string()), explanation: z.string(),
+    /** The matching detail in this trace result, when the requested projection includes it. */
+    findingEvidenceIdentity: z.optional(DatabaseCaptureFindingDetailV1Schema.shape.evidenceIdentity),
 });
 export { DatabaseCaptureEndpointCursorV1Schema, DatabaseCaptureEndpointsListInputV1Schema };
 export const DatabaseCaptureEndpointV1Schema = z.extend(DatabaseCaptureEndpointCursorV1Schema, {
@@ -148,6 +150,7 @@ export const DatabaseCaptureLogsListResultV1Schema = z.union([DatabaseFailureV1S
 export const DatabaseCaptureEndpointsListResultV1Schema = z.union([DatabaseFailureV1Schema, z.strictObject({
     ok: z.literal(true), source: DatabaseCaptureSourceV1Schema, items: z.array(DatabaseCaptureEndpointV1Schema),
     nextCursor: z.optional(DatabaseCaptureEndpointCursorV1Schema), finding: z.optional(DatabaseCaptureFindingDetailV1Schema),
+    hasCapturedRequests: z.optional(z.literal(true)),
 })]);
 export const DatabaseCaptureClearInputV1Schema = z.strictObject(sourceInput);
 export const DatabaseCaptureClearResultV1Schema = z.union([DatabaseFailureV1Schema, z.strictObject({ ok: z.literal(true) })]);

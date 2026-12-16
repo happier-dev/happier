@@ -8,9 +8,10 @@ import {
     databaseEndpointKey,
     databaseActionLocalIdV1,
 } from '@happier-dev/database-protocol';
-import { PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
+import { createCanonicalJsonSigningInput, PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
 import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { createCaptureSelectedSourceReaders } from '../actions.js';
 import { localCaptureBackground } from '../background.js';
 import { DATABASE_CAPTURE_PLUGIN } from '../manifest.js';
 import { captureSourcePartition } from '../partition.js';
@@ -150,6 +151,55 @@ it('resolves a first Workflow from an exact admitted N+1 finding without reading
     } finally {
         abort.abort();
         await host.dispose();
+        await lease.release();
+        f.close();
+    }
+});
+
+it('binds two same-shape repetitions to their own findings in the database-scoped trace', async () => {
+    const f = createCaptureSqliteFixture();
+    const abort = new AbortController();
+    for (const migration of captureMigrations) await migration.up(f.db);
+    const storage = { daemon: { database: async () => f.db } } as PluginServices['storage'];
+    const lease = await localCaptureBackground.acquireRuntime({ signal: abort.signal, services: { storage } });
+    const databaseMember = {
+        kind: 'worktree', accountId: 'account', installationId: 'installation', projectKey: 'project',
+        workspace: { serverId: 'home', workspaceId: 'workspace', machineId: 'machine', rootPath: '/project' },
+        source: { kind: 'service', serviceId: 'orders', variable: 'DATABASE_URL' },
+    } as const;
+    const { serverId, machineId, workspaceId } = databaseMember.workspace;
+    const source = { kind: 'worktree', serverId, machineId, workspaceId, projectId: databaseMember.projectKey } as const;
+    const partition = captureSourcePartition(source, databaseMember.accountId);
+    const { store } = lease.runtime;
+    const databaseMemberKey = createCanonicalJsonSigningInput(databaseMember);
+    const shape = 'select name from orders where id = ?';
+    const traceId = 'both-requests';
+    try {
+        await store.write(['span-a', 'span-b'].flatMap((spanId, i) => {
+            const at = 100 + i * 100;
+            return [
+                { id: `retained-${spanId}`, worktree: partition, kind: 'span' as const, source: 'otlp' as const,
+                    at, traceId, spanId, spanKind: 2, durationMs: 40 },
+                ...Array.from({ length: 3 }, (_, query) => ({
+                    id: `${spanId}-query-${query}`, worktree: partition, kind: 'query' as const, source: 'otlp' as const,
+                    at: at + query + 1, durationMs: 2, traceId, parentSpanId: spanId, shape,
+                    statementKind: 'select' as const, databaseMemberKey, parameterIdentity: `param-${query}`,
+                })),
+            ];
+        }));
+        const reader = createCaptureSelectedSourceReaders({ source, partition, databaseMember, runtime: lease.runtime });
+        const trace = DatabaseCaptureTraceGetResultV1Schema.parse(await reader.getCapturedTrace({
+            source, databaseTarget: databaseMember, traceId, page: { limit: 10 },
+        }));
+        if (!trace.ok) throw new Error('Expected the retained scoped trace');
+        const byObservation = new Map(trace.findings?.map(finding => [finding.verification.observationKey, finding.evidenceIdentity]));
+        expect(byObservation.size).toBe(2);
+        expect([...trace.repeatedQueries].sort((a, b) => a.requestSpanId.localeCompare(b.requestSpanId)), 'Each repetition carries the producer’s own finding identity').toEqual([
+            expect.objectContaining({ requestSpanId: 'span-a', shape, findingEvidenceIdentity: byObservation.get('retained-span-a') }),
+            expect.objectContaining({ requestSpanId: 'span-b', shape, findingEvidenceIdentity: byObservation.get('retained-span-b') }),
+        ]);
+    } finally {
+        abort.abort();
         await lease.release();
         f.close();
     }

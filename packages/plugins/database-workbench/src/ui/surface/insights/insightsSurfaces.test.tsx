@@ -6,6 +6,7 @@ import {
     DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1,
     DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1,
     DATABASE_CAPTURE_RESOURCE_REF_V1,
+    DATABASE_CAPTURE_STATUS_ACTION_ID_V1,
     DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1,
     DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1,
     DATABASE_CONNECTION_RESOURCE_ID_V1,
@@ -231,6 +232,7 @@ describe('Database Insights surfaces', () => {
     const { serverId, machineId, workspaceId } = target.workspace;
     const source = { kind: 'worktree', serverId, machineId, workspaceId, projectId: target.projectKey } as const;
     let enabled = false;
+    let statusUnavailable = true;
     const configure = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async () => {
       enabled = true;
       return { ok: true, result: { ok: true, enabled } };
@@ -249,12 +251,19 @@ describe('Database Insights surfaces', () => {
       handlers: { ...resources, actionControl: control.handler, replacePageLocation: async ({ subPath }) => subPath,
         watchResource: async ({ resource }) => isCapture(resource) ? { digest } : resources.watchResource(),
         readResource: async ({ resource }) => isCapture(resource) ? { contentType: 'application/json', digest, bytes: new TextEncoder().encode(text) } : resources.readResource(),
-        executeAction: async request => typeof request.action !== 'string' && request.action.pluginId === DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId
-          ? { ok: true, source, enabled, coverage: { lostObservations: 0 } } : nativeRead(request) },
+        async executeAction(request) {
+          if (typeof request.action === 'string' || request.action.pluginId !== DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId) return nativeRead(request);
+          if (statusUnavailable) throw new PluginError({ code: 'target_unavailable', message: 'Capture status unavailable' });
+          return { ok: true, source, enabled, coverage: { lostObservations: 0 } };
+        } },
     });
     try {
       await settle();
       await page.press(await page.getByRole('tab', { name: 'Queries' }));
+      await settle();
+      expect(await page.queryByText('No queries in this window'), 'The failed Capture status must stay visible').toBeUndefined();
+      statusUnavailable = false;
+      await page.press(await page.getByRole('button', { name: 'Try again' }));
       await settle();
       expect(await page.getByText('Capture is off')).toBeTruthy();
       expect(await page.queryByText('No queries in this window')).toBeUndefined();
@@ -320,6 +329,13 @@ describe('Database Insights surfaces', () => {
       exercise: 'Different parameter values within one request',
       verification,
     };
+    const otherFinding = {
+      ...finding,
+      evidenceIdentity: 'different-request-same-shape',
+      summary: { records: 1, calls: '2', totalTimeMs: 4 },
+      exercise: 'Another request ran the same statement',
+      verification: { ...verification, observationKey: 'sibling-request-observation' },
+    };
     const content = () => {
       const input = DatabaseCaptureQueriesListInputV1Schema.parse(watch.reference?.input.input);
       const grouped = 'queryView' in input;
@@ -335,8 +351,12 @@ describe('Database Insights surfaces', () => {
     const isQueriesResource = (resource: PluginUiResourceWatchReference): resource is QueriesReference =>
       typeof resource !== 'string' && 'hostRead' in resource && resource.hostRead === 'telemetry.capture';
     const capture = vi.fn(async (request: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
-      expect(request.input).toMatchObject({ source, databaseTarget: target });
       const action = typeof request.action === 'string' ? request.action : request.action.localId;
+      if (action === databaseActionLocalIdV1(DATABASE_CAPTURE_STATUS_ACTION_ID_V1)) {
+        expect(request.input).toEqual({ source });
+        return { ok: true, source, enabled: true, coverage: { lostObservations: 0 } };
+      }
+      expect(request.input).toMatchObject({ source, databaseTarget: target });
       switch (action) {
         case databaseActionLocalIdV1(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1): {
           const input = DatabaseCaptureQueriesListInputV1Schema.parse(request.input);
@@ -361,10 +381,15 @@ describe('Database Insights surfaces', () => {
         case databaseActionLocalIdV1(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1):
           expect(request.input).toMatchObject({ traceId: selected.traceId });
           return { ok: true, source, traceId: selected.traceId, summaries: [selected], slowChildSpans: [], logCorrelations: [],
-            findings: [finding],
+            findings: [finding, otherFinding],
             repeatedQueries: [{ traceId: selected.traceId, requestSpanId: 'request', shape: LINES,
               kind: 'suspected_n_plus_one', repetitionCount: 3, totalDatabaseTimeMs: 9,
-              observationIds: [selected.id], callsites: [], explanation: 'Different parameter values within one request' }],
+              observationIds: [selected.id], callsites: [], explanation: 'Different parameter values within one request',
+              findingEvidenceIdentity: finding.evidenceIdentity },
+            { traceId: selected.traceId, requestSpanId: 'sibling-request', shape: LINES,
+              kind: 'suspected_n_plus_one', repetitionCount: 2, totalDatabaseTimeMs: 4,
+              observationIds: [repeated.id], callsites: [], explanation: otherFinding.exercise,
+              findingEvidenceIdentity: otherFinding.evidenceIdentity }],
           };
         default:
           throw new Error(`Unexpected Capture Action ${action}`);
@@ -482,6 +507,10 @@ describe('Database Insights surfaces', () => {
       expect(document.querySelector('[data-testid="database.insights.header"]')).toBeFalsy();
       expect(await page.queryAllByRole('tab')).toHaveLength(0);
       expect(await page.queryByText('9 ms · Different parameter values within one request')).toBeTruthy();
+      await act(async () => { await actionControl.press('Send brief'); });
+      const selectedBrief = SessionInputHandoffInputV1Schema.parse(handoff.mock.lastCall?.[0].input);
+      expect(JSON.parse(selectedBrief.input.forgeEvidence!.items[0]!.text)).toEqual({ currentDetail: finding, verification });
+      handoff.mockClear();
       expect(reads(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1)).toBe(1);
       await page.press(await page.getByRole('button', { name: 'Show older' }));
       await settle();
@@ -504,6 +533,10 @@ describe('Database Insights surfaces', () => {
       await page.press(await page.getByRole('button', { name: 'Inspect request' }));
       await settle();
       expect(await page.queryByText('Likely N+1')).toBeTruthy();
+      const selectedFinding = (await page.getAllByRole('button')).find(item => item.name?.includes(`${LINES} × 3`));
+      if (!selectedFinding) throw new Error('Expected the selected request finding');
+      await page.press(selectedFinding);
+      await settle();
       expect(await page.queryByText('Different parameter values within one request')).toBeTruthy();
       expect(handoff).not.toHaveBeenCalled();
       await act(async () => { await actionControl.press('Send brief'); });

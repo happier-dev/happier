@@ -72,6 +72,7 @@ attributedQueries AS MATERIALIZED (
  SELECT shape,MAX(calls) AS calls,
  MAX(queryDuration) FILTER (WHERE durationRank = CAST((calls * 95 + 99) / 100 AS INTEGER)) AS p95Ms,
  1.0 * COUNT(traceId) / COUNT(*) FILTER (WHERE traceId IS NOT NULL AND requestRank = 1) AS executionsPerRequest,
+ -- SQLite projection of the request repetition rule in analysis/requests.ts.
  MAX(CASE WHEN distinctParameters >= 2 THEN 1 ELSE 0 END) AS likelyNPlusOne,
  MAX(NULLIF(callsite,'')) FILTER (WHERE callsiteRank = 1) AS callsite,
  MAX(traceId) FILTER (WHERE exampleRank = 1) AS traceId,

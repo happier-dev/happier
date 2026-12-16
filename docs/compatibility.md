@@ -222,8 +222,22 @@ there is no persisted advice format. The inspected `../0.2` basis
 
 ## Capture endpoint requests (unreleased 0.3)
 
+The empty first Endpoints page can report `hasCapturedRequests: true` when its
+window contains requests without route templates. Readers that receive a page
+without the field use first-request guidance. Earlier strict 0.3 development
+readers require a matching collector for pages that carry this field.
+
 The closed Capture Trace-list input accepts an optional `endpoint` with the existing service, method and route key. The selected collector filters before paging; omission keeps the existing all-requests list. This selector is not safely ignorable: matching 0.3 SDK, collector and UI readers load together under the unpublished direct cut. Earlier development readers reject it rather than show unrelated requests. Source admission, stored capture formats and wire epoch V1 are unchanged. The inspected `../0.2` basis `6b38678be9e0c65582054006fde3a65144d63ee2` has no Capture operand module.
 
+
+A database-scoped Capture Trace result can include `findingEvidenceIdentity`
+inside a repeated query. The collector points to the exact finding in that
+result, including when several requests have the same normalized statement.
+Omission leaves the repetition summary available. The response and repetition
+objects remain closed. Matching 0.3 SDK, collector and UI readers deploy
+together under the unpublished direct cut. Source admission, stored capture
+formats and wire epoch V1 keep their shapes. The inspected `../0.2` basis
+`29ec467f748` has no Capture trace result on this path.
 
 ## Growth crawl history (unreleased 0.3)
 

@@ -174,6 +174,41 @@ describe('selected capture reads through SQLite', () => {
         } finally { f.close(); }
     });
 
+    it('keeps the grouped N+1 badge in parity with request evidence', async () => {
+        const f = createCaptureSqliteFixture();
+        try {
+            for (const migration of captureMigrations) await migration.up(f.db);
+            const databaseMember = {
+                kind: 'worktree', accountId: 'account', installationId: 'installation', projectKey: 'project',
+                workspace: { serverId: 'home', workspaceId: 'workspace', machineId: 'machine', rootPath: '/project' },
+                source: { kind: 'service', serviceId: 'api', variable: 'DATABASE_URL' },
+            } as const;
+            const databaseMemberKey = createCanonicalJsonSigningInput(databaseMember);
+            const store = createCaptureStore(f.db, () => {});
+            const repeatedShape = 'select name from users where id = ?';
+            const unknownShape = 'select name from teams where id = ?';
+            const { parameterIdentity: _missing, ...unknown } = query('unknown', 'unused');
+            await store.write([
+                root('request-a', 'trace-a', 1),
+                { ...query('app', 'b'), executionIdentity: 'tag', databaseMemberKey },
+                { ...query('wire', 'b'), spanId: 'app', spanKind: null, source: 'wire', shape: null, statementKind: 'unknown', executionIdentity: 'tag', databaseMemberKey },
+                { ...query('next', 'a'), databaseMemberKey },
+                { ...query('known', 'a'), shape: unknownShape, databaseMemberKey },
+                { ...unknown, shape: unknownShape, databaseMemberKey },
+                { ...query('retry', 'c'), shape: unknownShape, retryOf: 'known', databaseMemberKey },
+                { ...query('control', 'd'), shape: unknownShape, statementKind: 'control', databaseMemberKey },
+            ]);
+            const reader = createCaptureReader(store);
+            const grouped = await reader.groupedQueries({ worktree, databaseMember, limit: 10 }, { kind: 'groups' });
+            const trace = await reader.trace({ worktree, traceId: 'trace-a', pageSize: 10 });
+            const suspects = trace.repeatedQueries.filter(evidence => evidence.kind === 'suspected_n_plus_one');
+            const badged = grouped.groups?.filter(group => group.likelyNPlusOne).map(group => group.shape);
+            expect(suspects.map(evidence => evidence.shape)).toEqual([repeatedShape]);
+            expect(badged).toEqual(suspects.map(evidence => evidence.shape));
+            expect(grouped.groups?.find(group => group.shape === unknownShape)?.likelyNPlusOne).toBe(false);
+        } finally { f.close(); }
+    });
+
     it('projects slow children and log correlation from only the selected trace summaries', async () => {
         const f = createCaptureSqliteFixture();
         try {

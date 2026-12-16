@@ -210,7 +210,7 @@ function RailTab(
       }} />
     </ItemGroup>;
   }
-  if (picker.status === 'loading' && picker.targets.length === 0)
+  if (picker.restoringSelection || (picker.status === 'loading' && picker.targets.length === 0))
     return <LoadingState layout="line" rows={6} rowShape="compact" />;
   if (picker.status === 'unavailable') return <CatalogueReadFailure error={picker.error} refresh={picker.refresh} />;
   const refreshFailure = picker.status === 'stale'

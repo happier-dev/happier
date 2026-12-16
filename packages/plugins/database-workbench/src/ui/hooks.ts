@@ -11,7 +11,7 @@ import { cellStateFromDraft, draftKeyFromReviewKey, type WorkbenchInstance } fro
 import type { WorkbenchChange, WorkbenchLocation, WorkbenchStatementsObservation } from './models.js';
 import { projectWorkbenchStatus, useResource, useTargetCatalogue } from './resourceHooks.js';
 import type { CodeEditorProps, CodeEditorSelectionRange } from '@happier-dev/plugin-ui/components';
-import { useHostDatabaseWorkbench, usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
+import { useHostDatabaseWorkbench, usePluginHostApi, usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
 import { createDatabaseCompletionSource } from './completions.js';
 import { createWorkbenchPaneState, workbenchPaneKey, type WorkbenchPaneIdentity, type WorkbenchPaneState } from './state.js';
 import { projectConsoleParameterSlots, readConsoleStatementLayout, type ConsoleParameterSlot } from './consoleSelection.js';
@@ -32,19 +32,50 @@ export function useDatabasePaneState(scope: DatabaseTargetsListInputV1['scope'],
 
 export function useDatabasePicker(scope: DatabaseTargetsListInputV1['scope'], identity?: WorkbenchPaneIdentity) {
     const targets = useDatabaseTargets(scope);
+    const host = usePluginHostApi();
     const key = workbenchPaneKey(scope, identity);
+    const storageKey = `database-picker:${key}`;
+    const [restoredKey, setRestoredKey] = useState<string>();
     const subscribe = useCallback((listener: () => void) => paneState.subscribe(key, listener), [key]);
     const get = useCallback(() => paneState.get(key).targetKey, [key]);
     const selectedTargetKey = useSyncExternalStore(subscribe, get, get);
-    const select = useCallback((targetKey: string) => paneState.select(key, targetKey), [key]);
+    useEffect(() => {
+        if (paneState.get(key).targetKey !== null) return;
+        const controller = new AbortController();
+        const restore = async () => {
+            try {
+                const result = await host.deviceState({ operation: 'read', scope: 'plugin', key: storageKey },
+                    { signal: controller.signal });
+                if (!controller.signal.aborted && result.status === 'ready' && typeof result.value === 'string'
+                    && paneState.get(key).targetKey === null) {
+                    paneState.select(key, result.value);
+                }
+            } catch {
+                // Storage can be unavailable. The rail still has its catalogue default.
+            } finally {
+                if (!controller.signal.aborted) setRestoredKey(key);
+            }
+        };
+        void restore();
+        return () => controller.abort();
+    }, [host, key, storageKey]);
+    const select = useCallback((targetKey: string) => {
+        const previous = paneState.get(key).targetKey;
+        paneState.select(key, targetKey);
+        if (targetKey !== previous) {
+            void host.deviceState({ operation: 'write', scope: 'plugin', key: storageKey, value: targetKey })
+                .catch(() => { /* Keep the live choice if device storage is unavailable. */ });
+        }
+    }, [host, key, storageKey]);
     const getOpened = useCallback(() => paneState.get(key).opened ?? null, [key]);
     const opened = useSyncExternalStore(subscribe, getOpened, getOpened);
     const setOpened = useCallback((item: string | null) => {
         const { opened: current, ...pane } = paneState.get(key);
         if ((current ?? null) !== item) paneState.set(key, item === null ? pane : { ...pane, opened: item });
     }, [key]);
-    return useMemo(() => ({ ...targets, selectedTargetKey, select, opened, setOpened }),
-        [targets, selectedTargetKey, select, opened, setOpened]);
+    const restoringSelection = selectedTargetKey === null && restoredKey !== key;
+    return useMemo(() => ({ ...targets, selectedTargetKey, restoringSelection, select, opened, setOpened }),
+        [targets, selectedTargetKey, restoringSelection, select, opened, setOpened]);
 }
 
 const WorkbenchContext = createContext<WorkbenchInstance | null>(null);

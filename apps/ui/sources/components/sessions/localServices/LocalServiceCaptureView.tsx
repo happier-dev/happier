@@ -360,7 +360,7 @@ export function LocalServiceCaptureView(
       </View>
     </View>
   );
-  const emptyEndpoints = data?.list === 'endpoints';
+  const ungroupedRequests = data?.list === 'endpoints' && data.hasCapturedRequests === true;
   const body =
     bodyKind === 'unavailable' ? (
       <SurfaceStateCard
@@ -421,11 +421,11 @@ export function LocalServiceCaptureView(
       </SurfaceStateSizeProvider>
     ) : bodyKind === 'empty' ? (
       <SurfaceStateCard
-        testID={`${testID}-${emptyEndpoints ? 'empty-endpoints' : 'waiting'}`}
+        testID={`${testID}-${ungroupedRequests ? 'empty-endpoints' : 'waiting'}`}
         kind="empty"
         iconName="globe"
-        title={t(emptyEndpoints ? 'deploymentTelemetry.local.emptyEndpointsTitle' : 'deploymentTelemetry.local.waitingTitle')}
-        reason={t(emptyEndpoints ? 'deploymentTelemetry.local.emptyEndpointsBody' : 'deploymentTelemetry.local.waitingBody')}
+        title={t(ungroupedRequests ? 'deploymentTelemetry.local.emptyEndpointsTitle' : 'deploymentTelemetry.local.waitingTitle')}
+        reason={t(ungroupedRequests ? 'deploymentTelemetry.local.emptyEndpointsBody' : 'deploymentTelemetry.local.waitingBody')}
         {...(openApp ? {
           action: {
             label: t('localServices.actions.openA11y', { service: openApp.address }),

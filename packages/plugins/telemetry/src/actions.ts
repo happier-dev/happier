@@ -269,9 +269,10 @@ export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSour
                 return { ok: false, status: 'unavailable', code: 'capture_read_expired', reason: 'trace_expired' };
             }
             const { databaseMember } = selected;
-            const repetitions = databaseMember
-                ? trace.repeatedQueries.map(repetition => ({ ...repetition, databaseTarget: databaseMember }))
-                : trace.worktreeRepetitions ?? trace.repeatedQueries;
+            const scopedRepetitions = databaseMember
+                ? trace.repeatedQueries.map(repetition => ({ ...repetition, databaseTarget: databaseMember })) : undefined;
+            const repetitions = scopedRepetitions ?? trace.worktreeRepetitions ?? trace.repeatedQueries;
+            const findingIdentities = scopedRepetitions ? new Map<RepeatedQueryEvidence, string>() : undefined;
             let workflowEvidence: RepeatedQueryEvidence | undefined;
             const findings = machineId === undefined || (databaseMember && repetitions.length === 0)
                 ? undefined
@@ -279,7 +280,8 @@ export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSour
                     source, sourceScope: { serverId: source.serverId, machineId }, pageSize: input.page.limit,
                     coverage: await runtime.ingest.readCoverage(partition),
                 }, databaseMember ? trace.scopedSpans ?? [] : trace.summaries, repetitions,
-                workflowFindingId === undefined ? undefined : (finding, repetition) => {
+                !findingIdentities && workflowFindingId === undefined ? undefined : (finding, repetition) => {
+                    findingIdentities?.set(repetition, finding.evidenceIdentity);
                     if (finding.kind === 'suspected_n_plus_one' && finding.evidenceIdentity === workflowFindingId) workflowEvidence = repetition;
                 })];
             let workflowSubject;
@@ -295,7 +297,11 @@ export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSour
                 }
             }
             return { ok: true as const, source, traceId: input.traceId, summaries: [...trace.summaries],
-                repeatedQueries: trace.repeatedQueries.map(query => ({ ...query, observationIds: [...query.observationIds], callsites: [...query.callsites] })),
+                repeatedQueries: trace.repeatedQueries.map((query, index) => {
+                    const findingEvidenceIdentity = findingIdentities?.get(scopedRepetitions?.[index] ?? query);
+                    return { ...query, observationIds: [...query.observationIds], callsites: [...query.callsites],
+                        ...(findingEvidenceIdentity === undefined ? {} : { findingEvidenceIdentity }) };
+                }),
                 slowChildSpans: trace.slowChildSpans, logCorrelations: trace.logCorrelations,
                 ...(findings && { findings }), ...(workflowSubject && { workflowSubject }) };
         },
@@ -307,15 +313,20 @@ export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSour
         async listCapturedEndpoints(input: database.DatabaseCaptureEndpointsListInputV1) {
             const { source, runtime, partition } = selected;
             if (input.orderBy && input.page.before) throw new PluginError({ code: 'invalid_parameters', message: 'A ranked endpoint read has no continuation.' });
-            const items = await createCaptureReader(runtime.store).endpoints({ ...input.page, since: input.since,
-                until: input.until, worktree: partition, pageSize: input.page.limit, endpoint: input.endpoint,
-                route: input.route, orderBy: input.orderBy });
+            const reader = createCaptureReader(runtime.store);
+            const window = { since: input.since, until: input.until, worktree: partition };
+            const items = await reader.endpoints({ ...input.page, ...window, pageSize: input.page.limit,
+                endpoint: input.endpoint, route: input.route, orderBy: input.orderBy });
+            // An empty first page can still have requests without a route template.
+            const hasCapturedRequests = items.length === 0 && !input.page.before && !input.endpoint && !input.route
+                && (await reader.requests({ ...window, limit: 1 })).length > 0;
             const last = items.at(-1);
             const finding = input.endpoint && last && machineId ? projectCaptureEndpointFinding({
                 source, sourceScope: { serverId: source.serverId, machineId }, pageSize: input.page.limit,
                 coverage: await runtime.ingest.readCoverage(partition),
             }, input, last) : undefined;
             return { ok: true as const, source, items: [...items], ...(finding && { finding }),
+                ...(hasCapturedRequests && { hasCapturedRequests: true as const }),
                 ...(!input.endpoint && !input.orderBy && last && items.length === input.page.limit
                     ? { nextCursor: { serviceName: last.serviceName, method: last.method, route: last.route } } : {}) };
         },

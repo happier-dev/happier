@@ -301,6 +301,13 @@ describe('capture Action producer bindings', () => {
                 await runtime.store.write([{ id: 'other', worktree: 'selected', kind: 'span', source: 'otlp', at: 2,
                     traceId: 'other', spanId: 'root', spanKind: 2, durationMs: 900, endpointMethod: 'POST', endpointRoute: '/items' }]);
                 const endpointAction = database.databaseActionLocalIdV1(database.DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1);
+                await runtime.store.write([{ id: 'without-route', worktree: 'selected', kind: 'span', source: 'otlp',
+                    at: 10, traceId: 'without-route', spanId: 'root', spanKind: 2, httpStatusCode: 200 }]);
+                const ungrouped = await host.invokeAction(endpointAction, { source, page: { limit: 1 }, since: 9, until: 11 });
+                expect(ungrouped, 'hasCapturedRequests identifies requests without a route template')
+                    .toMatchObject({ ok: true, items: [], hasCapturedRequests: true });
+                await expect(host.invokeAction(endpointAction, { source, page: { limit: 1 }, since: 11, until: 12 }))
+                    .resolves.not.toHaveProperty('hasCapturedRequests');
                 const beforeRanked = fixture.statements.length;
                 const ranked = await host.invokeAction(endpointAction, { source, page: { limit: 1 }, orderBy: 'meanDurationDesc' });
                 expect(ranked).toMatchObject({ ok: true, items: [{ method: 'POST', route: '/items', totalDurationMs: 900 }] });

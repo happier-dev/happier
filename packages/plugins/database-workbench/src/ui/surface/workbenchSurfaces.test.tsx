@@ -3426,6 +3426,51 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it('keeps the previous grid visible until the committed Apply readback replaces it', async () => {
+    const writable = { ...descriptor, access: { canRead: true, canWrite: true } };
+    const daemon = daemonAnswers([writable], true, true);
+    let committed = false;
+    let readbackStarted = false;
+    let finishReadback!: () => void;
+    const readback = new Promise<void>(resolve => { finishReadback = resolve; });
+    const executeAction = async (call: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
+      const answer = await daemon(call);
+      if (!committed || call.action !== databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1)) return answer;
+      readbackStarted = true;
+      await readback;
+      return JSON.parse(JSON.stringify(answer).replaceAll('INV-2026-04812', 'INV-2026-04812 committed')) as JsonValue;
+    };
+    const control = createPluginUiActionControlTestHost(async () => {
+      committed = true;
+      return { ok: true, result: { ok: true, operation: 'edits.apply', status: 'committed', inserted: '1', updated: '0', deleted: '0' } };
+    });
+    const measured = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1280);
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'apply-kept-rows', mountNonce: 'apply-kept-rows' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor: writable }), subPath: 'data/public/invoices',
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ detailsPane: { available: true }, overlays: true }),
+      handlers: { ...connectionResourceHandlers(writable), executeAction, actionControl: control.handler },
+    });
+    try {
+      await vi.waitFor(async () => expect(await fixture.getByText('INV-2026-04812')).toBeTruthy());
+      await fixture.press(await fixture.getByRole('button', { name: 'New row' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Stage row' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Review' }));
+      await act(async () => control.press('Apply 1 change'));
+      await vi.waitFor(() => expect(readbackStarted).toBe(true));
+      expect(await fixture.queryByText('INV-2026-04812'), 'The grid remains visible during the Apply reread').toBeTruthy();
+      await act(async () => finishReadback());
+      await vi.waitFor(async () => expect(await fixture.getByText('INV-2026-04812 committed')).toBeTruthy());
+      expect(await fixture.queryByText('INV-2026-04812')).toBeUndefined();
+    } finally {
+      finishReadback();
+      await fixture.dispose();
+      measured.mockRestore();
+    }
+  });
   it('names a staged row by its key in review, digits ungrouped as the table shows them', async () => {
     const writable = { ...descriptor, access: { canRead: true, canWrite: true } };
     const collection = vi.spyOn(collectionComponents, 'useHappierCollection');
@@ -3601,6 +3646,7 @@ describe('Database workbench surfaces', () => {
   });
 
   it('edits a number, refuses text that is not one, and says which values are only read', async () => {
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1280);
     const writable = { ...descriptor, access: { canRead: true, canWrite: true } };
     const daemon = daemonAnswers([writable], true);
     const extra = [{ name: 'amount', nativeType: 'int4', semanticType: 'integer', nullable: true }, { name: 'paid', nativeType: 'bool', semanticType: 'boolean', nullable: false },
@@ -3610,7 +3656,13 @@ describe('Database workbench surfaces', () => {
       authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
       launchInput: projectNativeJsonValueForTransport({ scope, descriptor: writable }), subPath: 'data/public/invoices',
       surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'database-workbench' }, container: 'appPage' }, target: { kind: 'app' } }),
-      adapter: createPluginUiRnwSemanticSurfaceAdapter({ detailsPane: { available: true } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ detailsPane: { available: true },
+        physicalFocus(target) {
+          if (!(target instanceof HTMLElement)) return false;
+          target.focus();
+          return document.activeElement === target;
+        },
+      }),
       handlers: { ...connectionResourceHandlers(writable), async executeAction(request) {
         if (request.action !== databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1)) return daemon(request);
         return projectNativeJsonValueForTransport({ ok: true, operation: 'rows.read', result: {
@@ -3623,8 +3675,20 @@ describe('Database workbench surfaces', () => {
     });
     try {
       await settle(20);
-      await act(async () => { await fixture.press(await fixture.getByRole('button', { name: '48212' })); });
+      await fixture.getByRole('button', { name: '48212' });
+      const row = document.querySelector<HTMLElement>('[role="button"][aria-label="48212"]');
+      expect(row).not.toBeNull();
+      const key = (key: string) => act(async () => {
+        row!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+      });
+      await act(async () => { row!.focus(); });
+      await key('ArrowRight');
+      await key('ArrowRight');
+      await key('F2');
       await settle(20);
+      const paid = document.querySelector('[role="radiogroup"][aria-label="paid"] [role="radio"][aria-checked="true"]');
+      expect(paid).not.toBeNull();
+      expect(document.activeElement, 'F2 focuses the selected boolean editor').toBe(paid);
       const field = document.querySelector<HTMLInputElement>('input[aria-label="amount"]')!;
       expect(field.value).toBe('49900');
       const leaveWith = (text: string) => act(async () => {
@@ -3645,7 +3709,7 @@ describe('Database workbench surfaces', () => {
       await settle(10);
       const review = document.body.textContent ?? '';
       for (const value of ['49,900', '50,000', 'false', 'true']) expect(review).toContain(value);
-    } finally { await fixture.dispose(); }
+    } finally { await fixture.dispose(); width.mockRestore(); }
   });
   it('keeps reference navigation beside an editable text foreign-key cell', async () => {
     const writable = { ...descriptor, access: { canRead: true, canWrite: true } };
@@ -3731,6 +3795,7 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
   it('stages allowed values in Browse and New row without conflating empty text, NULL and Default', async () => {
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1280);
     const writable = { ...descriptor, access: { canRead: true, canWrite: true } };
     const daemon = daemonAnswers([writable], true);
     const quotedValue = "z, 'quoted'";
@@ -3739,7 +3804,14 @@ describe('Database workbench surfaces', () => {
       authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
       launchInput: projectNativeJsonValueForTransport({ scope, descriptor: writable }), subPath: 'data/public/invoices',
       surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'database-workbench' }, container: 'appPage' }, target: { kind: 'app' } }),
-      adapter: createPluginUiRnwSemanticSurfaceAdapter({ detailsPane: { available: true }, overlays: true }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({
+        detailsPane: { available: true }, overlays: true,
+        physicalFocus(target) {
+          if (!(target instanceof HTMLElement)) return false;
+          target.focus();
+          return document.activeElement === target;
+        },
+      }),
       handlers: { ...connectionResourceHandlers(writable), async executeAction(request) {
         if (request.action !== databaseActionLocalIdV1(DATABASE_STRUCTURE_READ_ACTION_ID_V1)) return daemon(request);
         return projectNativeJsonValueForTransport({ ok: true, operation: 'relation.structure', structure: {
@@ -3755,9 +3827,19 @@ describe('Database workbench surfaces', () => {
       } },
     });
     try {
-      await fixture.press(await fixture.findByRole('button', { name: '48212' }));
+      await fixture.findByRole('button', { name: '48212' });
+      const row = document.querySelector<HTMLElement>('[role="button"][aria-label="48212"]');
+      expect(row).not.toBeNull();
+      await act(async () => { row!.focus(); });
+      for (const key of ['ArrowRight', 'ArrowRight', 'F2']) {
+        await act(async () => {
+          row!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+        });
+      }
       const status = fixture.findByRole('button', { name: 'status: open' });
       await expect(status, 'Browse offers the status: open choices').resolves.toBeDefined();
+      const trigger = document.querySelector('[aria-label="status: open"]');
+      expect(document.activeElement, 'F2 focuses the allowed values trigger').toBe(trigger);
       await fixture.press(await status);
       expect((await fixture.getAllByRole('menuitemradio')).map(option => option.name)).toEqual([quotedValue, 'open', 'empty', 'SQL NULL']);
       await fixture.press(await fixture.getByRole('menuitemradio', { name: quotedValue }));
@@ -3766,12 +3848,14 @@ describe('Database workbench surfaces', () => {
       await fixture.press(await fixture.getByRole('button', { name: 'Cancel' }));
 
       await fixture.press(await fixture.findByRole('button', { name: 'New row' }));
-      await fixture.press(await fixture.findByRole('button', { name: 'status' }));
+      const newRowStatus = document.querySelectorAll<HTMLElement>('[role="dialog"][aria-label="New row"] [role="button"][aria-label="status"]');
+      expect(newRowStatus).toHaveLength(1);
+      await act(async () => { newRowStatus[0]!.click(); });
       await fixture.press(await fixture.getByRole('menuitemradio', { name: 'empty' }));
       await fixture.press(await fixture.getByRole('button', { name: 'Stage row' }));
       await fixture.press(await fixture.findByRole('button', { name: 'Review' }));
       expect(document.querySelector('[aria-label="status set to empty"]')).toBeTruthy();
-    } finally { await fixture.dispose(); }
+    } finally { await fixture.dispose(); width.mockRestore(); }
   });
 
   it('stages typed NULL over text, empty text over NULL, and a short field on leaving it (U3)', async () => {
@@ -5403,7 +5487,7 @@ describe('Database workbench surfaces', () => {
       await fixture.dispose();
     }
   });
-  it('releases the outgoing Rail connection and reacquires it when selected again', async () => {
+  it('keeps the previous Rail rows until the returning database read includes an offscreen change', async () => {
     const other: DatabaseDescriptorV1 = { ...descriptor, label: 'warehouse_dev', target: {
       ...scope, source: { kind: 'service', serviceId: 'warehouse', variable: 'DATABASE_URL' },
     } };
@@ -5418,32 +5502,60 @@ describe('Database workbench surfaces', () => {
       useEffect(() => { selection.set = setPane; }, [setPane]);
       return null;
     }
+    const daemon = daemonAnswers([descriptor, other]);
+    const otherKey = databaseTargetKey(other);
+    let renamedOffscreen = false;
+    let rereading = false;
+    let finishReadback!: () => void;
+    const readback = new Promise<void>(resolve => { finishReadback = resolve; });
+    const executeAction = async (call: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
+      const answer = await daemon(call);
+      if (call.action !== databaseActionLocalIdV1(DATABASE_RELATIONS_LIST_ACTION_ID_V1)) return answer;
+      const { target } = call.input as { target: DatabaseDescriptorV1['target'] };
+      const key = databaseTargetKey({ ...descriptor, target });
+      if (key === otherKey) return JSON.parse(JSON.stringify(answer).replaceAll('invoices', 'shipments')) as JsonValue;
+      if (!renamedOffscreen) return answer;
+      rereading = true;
+      await readback;
+      return JSON.parse(JSON.stringify(answer).replaceAll('invoices', 'invoices_2027')) as JsonValue;
+    };
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'rail-target-switch', mountNonce: 'rail-target-switch' },
       authorPlugin: { id: 'happier.database', version: '0.0.0' },
       surface: (context) => <><SelectTarget />{renderRail(context)}</>,
       launchInput: projectNativeJsonValueForTransport({ scope }), surfaceContext,
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-      handlers: { ...connectionResourceHandlers(), watchResource, executeAction: daemonAnswers([descriptor, other]) },
+      handlers: { ...connectionResourceHandlers(), watchResource, executeAction },
     });
     const select = async (target: DatabaseDescriptorV1) => {
       expect(selection.set).toBeDefined();
       await act(async () => { selection.set!({ targetKey: databaseTargetKey(target), location: null }); });
     };
     try {
-      await settle(20);
+      await vi.waitFor(async () => expect(await fixture.getByText('invoices')).toBeTruthy());
       expect(watchResource).toHaveBeenCalledTimes(1);
       await select(other);
-      await settle(20);
+      await vi.waitFor(async () => expect(await fixture.getByText('shipments')).toBeTruthy());
+      expect(await fixture.queryByText('invoices')).toBeUndefined();
       expect(watchResource).toHaveBeenCalledTimes(2);
       expect(watchResource.mock.calls[0]?.[0].signal.aborted).toBe(true);
       expect(watchResource.mock.calls[1]?.[0].signal.aborted).toBe(false);
+      // The daemon has no admitted A watch to notify during this database write.
+      renamedOffscreen = true;
       await select(descriptor);
-      await settle(20);
+      await vi.waitFor(() => expect(rereading).toBe(true));
+      expect(await fixture.queryByText('invoices'), 'The returning Rail keeps its rows during the reread').toBeTruthy();
+      expect(await fixture.queryByText('shipments')).toBeUndefined();
+      await act(async () => finishReadback());
+      await vi.waitFor(async () => expect(await fixture.getByText('invoices_2027')).toBeTruthy());
+      expect(await fixture.queryByText('invoices')).toBeUndefined();
       expect(watchResource).toHaveBeenCalledTimes(3);
       expect(watchResource.mock.calls[1]?.[0].signal.aborted).toBe(true);
       expect(watchResource.mock.calls[2]?.[0].signal.aborted).toBe(false);
-    } finally { await fixture.dispose(); }
+    } finally {
+      finishReadback();
+      await fixture.dispose();
+    }
   });
 
   it('opens a table from the Session rail tab as a details tab at that table', async () => {
@@ -5470,6 +5582,53 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it('reopens the Session Rail on the database previously chosen on this device', async () => {
+    const other: DatabaseDescriptorV1 = { ...descriptor, label: 'warehouse_dev', target: {
+      ...scope, source: { kind: 'service', serviceId: 'warehouse', variable: 'DATABASE_URL' },
+    } };
+    const pane = { kind: 'session', sessionId: 'device-reopen-targets', tab: 'database' } as const;
+    const surfaceContext = createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+      pluginId: 'happier.database', localId: 'database-session-rail' }, container: 'rightSidebarTab' },
+      target: { kind: pane.kind, sessionId: pane.sessionId } });
+    const selection: { set?: ReturnType<typeof useDatabasePaneState>['setPane'] } = {};
+    function ObservePane() {
+      const { setPane } = useDatabasePaneState(scope, pane);
+      useEffect(() => { selection.set = setPane; }, [setPane]);
+      return null;
+    }
+    const device = new Map<string, JsonValue>();
+    const deviceState: NonNullable<PluginUiTestkitHostHandlers['deviceState']> = request => {
+      if (request.operation === 'remove' || request.scope !== 'plugin') throw new Error('Expected plugin-scoped device state');
+      if (request.operation === 'write') device.set(request.key, request.value);
+      return { status: 'ready', value: device.get(request.key) ?? null };
+    };
+    const mount = (mountNonce: string) => createPluginUiTestkit({
+      identity: { instanceId: 'rail-target-reopen', mountNonce },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <><ObservePane />{renderRail(context)}</>,
+      launchInput: projectNativeJsonValueForTransport({ scope }), surfaceContext,
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      handlers: { ...connectionResourceHandlers(), deviceState, executeAction: daemonAnswers([descriptor, other]) },
+    });
+    const original = await mount('first');
+    try {
+      await vi.waitFor(async () => expect(await original.getByText('billing_dev')).toBeTruthy());
+      await original.press(await original.getByRole('button', { name: 'Choose a database' }));
+      const choice = (await original.getAllByRole('menuitemradio')).find(item => item.name?.startsWith('warehouse_dev'));
+      if (!choice) throw new Error('Expected the warehouse database choice');
+      await original.press(choice);
+      await vi.waitFor(async () => expect(await original.getByText('warehouse_dev')).toBeTruthy());
+    } finally { await original.dispose(); }
+
+    // Drop the module's live pane selection. Only the mounted host's device storage survives.
+    selection.set!({ targetKey: null, location: null });
+    const reopened = await mount('reopened');
+    try {
+      await settle(20);
+      expect(await reopened.queryByText('warehouse_dev'), 'The reopened rail restores the device choice').toBeTruthy();
+      expect(await reopened.queryByText('billing_dev')).toBeUndefined();
+    } finally { await reopened.dispose(); }
+  });
   it('loads the Project rail catalogue when the remounted host admits its Machine', async () => {
     const action = databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1);
     const answer = daemonAnswers([descriptor]);

@@ -160,6 +160,29 @@ describe('plugin-ui logical focus targets', () => {
     mount.unmount();
   });
 
+  it.each(['menu', 'field', 'segmented'] as const)('moves focus into a %s Select', async (presentation) => {
+    let moveFocus!: PluginUiFocusTarget['focus'];
+    function Picker() {
+      const focusTarget = usePluginUiFocusTarget();
+      moveFocus = focusTarget.focus;
+      return <Form.Select label="Order" presentation={presentation} focusTarget={focusTarget}
+        options={[{ value: 'newest', label: 'Newest' }, { value: 'oldest', label: 'Oldest' }]}
+        value="newest" onChange={() => undefined} />;
+    }
+    const mount = mountFocusFixture(<Picker />, createPresentationHost((target) => {
+      if (!(target instanceof HTMLElement)) return false;
+      target.focus();
+      return document.activeElement === target;
+    }));
+    try {
+      const expected = presentation === 'segmented' ? '[role="radio"][aria-checked="true"]' : '[aria-haspopup="menu"]';
+      const control = mount.container.querySelector(expected);
+      expect(control).not.toBeNull();
+      await act(async () => { expect(moveFocus(), 'Logical focus reaches the Select control').toBe(true); });
+      expect(document.activeElement).toBe(control);
+    } finally { mount.unmount(); }
+  });
+
   it('fails closed without a mounted host and clears a stale logical target when its physical primitive unmounts', async () => {
     let targets: FocusTargets | undefined;
     const withoutHost = mountFocusFixture(

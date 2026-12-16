@@ -601,6 +601,7 @@ function RowField(
             <Select
               presentation="segmented"
               label={props.column.name}
+              focusTarget={focusTarget}
               options={BOOLEAN_OPTIONS}
               value={current?.type === 'boolean' ? String(current.value) : ''}
               onChange={(value) => { if (typeof value === 'string') commit(value); }}
@@ -609,6 +610,7 @@ function RowField(
             <Select
               presentation="field"
               label={props.column.name}
+              focusTarget={focusTarget}
               options={[...props.column.allowedValues.map(value => ({ value, label: value || props.translate('plugins.database.cell.empty', 'empty') })),
                 ...(props.column.nullable ? [{ value: null, label: props.translate('plugins.database.row.null', 'SQL NULL') }] : [])]}
               value={current?.type === 'text' ? current.value : current?.type === 'null' ? null : undefined}

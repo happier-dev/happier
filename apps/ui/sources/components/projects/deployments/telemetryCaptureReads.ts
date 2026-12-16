@@ -268,7 +268,7 @@ export type TelemetryCapturePage<Item, Cursor> = Readonly<{
   nextCursor: Cursor | null;
 }>;
 export type TelemetryCaptureListPage =
-  | (Readonly<{ list: 'endpoints' }> & TelemetryCapturePage<DatabaseCaptureEndpointV1, DatabaseCaptureEndpointCursorV1>)
+  | (Readonly<{ list: 'endpoints'; hasCapturedRequests?: true }> & TelemetryCapturePage<DatabaseCaptureEndpointV1, DatabaseCaptureEndpointCursorV1>)
   | (Readonly<{ list: Exclude<TelemetryCaptureList, 'endpoints'> }> & TelemetryCapturePage<DatabaseCaptureSummaryV1, DatabaseCaptureCursorV1>);
 export type TelemetryCaptureListSnapshot = Readonly<{
   page: TelemetryCaptureListPage;
@@ -317,8 +317,9 @@ export function readTelemetryCaptureListSnapshot(list: TelemetryCaptureList, byt
   if (!snapshot.window) throw unreadableCapture();
   const { window, coverage } = snapshot;
   if (snapshot.view === 'endpoints') {
-    const { items, nextCursor } = settle({ success: true, data: snapshot.result });
-    return { page: { list: snapshot.view, items, nextCursor: nextCursor ?? null }, window, coverage };
+    const { items, nextCursor, hasCapturedRequests } = settle({ success: true, data: snapshot.result });
+    return { page: { list: snapshot.view, items, nextCursor: nextCursor ?? null,
+      ...(hasCapturedRequests && { hasCapturedRequests }) }, window, coverage };
   }
   const { items, nextCursor } = settle({ success: true, data: snapshot.result });
   return { page: { list: snapshot.view, items, nextCursor: nextCursor ?? null }, window, coverage };

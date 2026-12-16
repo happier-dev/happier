@@ -706,12 +706,27 @@ describe('LocalServiceCaptureView', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('shows that Endpoints is waiting for its first request when capture is empty', async () => {
+    const { invoke } = machine(call => call.actionId.endsWith('/capture/status')
+      ? { ok: true, source, coverage, enabled: true }
+      : { ok: true, source, items: [] });
+    const screen = await renderScreen(view(invoke, 'endpoints'));
+    try {
+      await settle();
+      expect(screen.getTextContent(), 'New Endpoints capture shows the waiting state').toContain('Waiting for the first request');
+      expect(screen.getTextContent(), 'New Endpoints capture tells people how to make a request').toContain('Open the app and its requests appear here');
+      expect(screen.getTextContent()).not.toContain('Requests without a route template appear in Traces.');
+    } finally { await screen.unmount(); }
+  });
+
   it('directs people to Traces when no endpoint has a route template, and still offers to open the app', async () => {
     const request = { id: 'plain-http', worktree: 'checkout-main', kind: 'span', source: 'otlp', at: Date.now(),
       traceId: 'plain-http-trace', spanId: 'root', spanKind: 2, serviceName: 'web', httpStatusCode: 500 };
     const { invoke } = machine(call => call.actionId.endsWith('/capture/status')
       ? { ok: true, source, coverage, enabled: true }
-      : { ok: true, source, items: call.actionId.endsWith('/capture/traces/list') ? [request] : [] });
+      : call.actionId.endsWith('/capture/traces/list')
+        ? { ok: true, source, items: [request] }
+        : { ok: true, source, items: [], hasCapturedRequests: true });
     const open = vi.fn(async () => undefined);
     const screen = await renderScreen(view(invoke, 'endpoints', undefined, true, undefined,
       { name: 'web', address: 'localhost:3000', open }));

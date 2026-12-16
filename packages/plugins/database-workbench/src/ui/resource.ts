@@ -75,10 +75,9 @@ export function createResource<T>(load: (signal: AbortSignal) => Promise<T>, equ
                             await replacement;
                         }
                         if (replacement === previousRequest) {
-                            // Browse must be able to demand the committed rows if it returns before the push.
+                            // Keep visible rows while Browse demands the committed result before the push.
                             cancel();
                             request = undefined;
-                            publish({ status: 'loading' });
                         } else if (state.status === 'failed' && state.data !== undefined) {
                             publish({ status: 'failed', error: state.error });
                         }

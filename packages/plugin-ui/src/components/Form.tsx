@@ -59,7 +59,7 @@ import { resolveAuthorText } from './resolveAuthorText.js';
 import { Row, Stack } from './Layout.js';
 import { Text } from './Text.js';
 import { DictationButton, type DictationButtonProps } from './Voice.js';
-import { Dropdown, type MenuItem } from './Overlay.js';
+import { DropdownTriggerInternal, type MenuItem } from './Overlay.js';
 import { OverlayFieldTriggerContext } from './overlayFieldTrigger.js';
 
 const FORM_SUBMIT_TRANSLATION_KEY = 'happier.plugin-ui.form.submit';
@@ -385,7 +385,7 @@ export type SelectProps = Readonly<{
    * level choice that leads what follows). Without it the track is as wide as its labels.
    */
   fill?: boolean;
-  /** Logical focus target transferred to the first enabled option in this field. */
+  /** Logical focus target for this Select's trigger or active option. */
   focusTarget?: PluginUiFocusTarget;
   testID?: string;
 }>;
@@ -396,9 +396,9 @@ export function Select(props: SelectProps): ReactElement {
   const theme = usePluginTheme();
   const withinField = useHappierIsWithinField();
   const namedByRow = isHappierFieldNamedByRow(useContext(HappierPageRowFieldLayoutContext));
-  if (presentation === 'menu') return <SelectMenu {...props} appearance="menu" />;
+  if (presentation === 'menu') return <SelectMenu {...props} appearance="menu" controlRef={focusBinding} />;
   if (presentation === 'field') {
-    const box = <SelectMenu {...props} appearance="field" />;
+    const box = <SelectMenu {...props} appearance="field" controlRef={focusBinding} />;
     // The box shows only the choice; inside a Field or a page row that owner names it, otherwise the Select does.
     if (withinField || namedByRow) return box;
     return (
@@ -407,7 +407,7 @@ export function Select(props: SelectProps): ReactElement {
       </HappierField>
     );
   }
-  if (presentation === 'segmented') return <SelectSegmented {...props} />;
+  if (presentation === 'segmented') return <SelectSegmented {...props} controlRef={focusBinding} />;
   const control = (
     <HappierSelect
       {...rest}
@@ -455,7 +455,9 @@ function planFormSelect(props: FormSelectPlanInputs) {
 
 const NO_SELECT_MENU_ITEMS: readonly MenuItem[] = Object.freeze([]);
 
-function SelectMenu(props: SelectProps & Readonly<{ appearance: 'menu' | 'field' }>): ReactElement {
+type SelectControl = Readonly<{ controlRef: ReturnType<typeof usePluginUiFocusTargetBindingInternal> }>;
+
+function SelectMenu(props: SelectProps & SelectControl & Readonly<{ appearance: 'menu' | 'field' }>): ReactElement {
   const [open, setOpen] = useState(false);
   const translate = usePluginTranslation();
   // The planner is the one judge of the choice (duplicates, floors, a held unavailable value). Its plan follows its own
@@ -486,7 +488,8 @@ function SelectMenu(props: SelectProps & Readonly<{ appearance: 'menu' | 'field'
     : { id: entry.key, label: entry.option.label, kind: 'radio', radioGroupId, disabled: entry.disabled })), [multiple, open, plan]);
   const hasChoices = plan.options.length > 0;
   const dropdown = (
-    <Dropdown
+    <DropdownTriggerInternal
+      triggerControlRef={props.controlRef}
       open={open}
       onOpenChange={setOpen}
       trigger={trigger}
@@ -539,7 +542,7 @@ function segmentLeading(icon: IconName | undefined, selected: boolean): Readonly
 }
 
 /** A single choice among a few short labels, drawn as a segmented control. */
-function SelectSegmented(props: SelectProps): ReactElement {
+function SelectSegmented(props: SelectProps & SelectControl): ReactElement {
   if (props.multiple) {
     throw new Error('Select presentation="segmented" chooses exactly one value; use "inline" or "menu" for a multiple Select.');
   }
@@ -562,6 +565,7 @@ function SelectSegmented(props: SelectProps): ReactElement {
   return (
     <View>
     <HappierSegmentedChoice
+      controlRef={props.controlRef}
       accessibilityLabel={props.label}
       segments={model.segments.map((segment, index) => ({
         ...segment,

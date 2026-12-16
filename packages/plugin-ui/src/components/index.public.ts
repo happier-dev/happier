@@ -202,7 +202,12 @@ export {
   type ListMultiSelectionProviderProps, type ListMultiSelectionRow,
   type ListBulkAction, type ListSelectionActionBarProps,
 } from './ListMultiSelection.js';
-export * from './Overlay.js';
+export {
+  ContextMenu, Dropdown, HostedAnchoredMenu, Menu, Popover, SheetMenu,
+  type HostedAnchoredMenuProps, type MenuGroup, type MenuItem, type MenuProps,
+  type MenuRadioGroup, type MenuSubmenu, type PopoverProps, type PopoverSheet,
+  type SheetMenuContentControls, type SheetMenuProps,
+} from './Overlay.js';
 export {
   usePluginAccessibility,
   usePluginTheme,

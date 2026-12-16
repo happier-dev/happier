@@ -56,7 +56,7 @@ import { HAPPIER_PAGE_CHROME_CONTEXT_INTERNAL } from '../presentation/layout/pag
 import { HappierTitleRowControlContext } from '../presentation/layout/shellTitleRow.js';
 import { HappierFloatingSurfaceContext } from '../presentation/layout/floatingSurface.js';
 import { resolveVerticalScrollEdgeMaskStyle } from '../presentation/layout/scrollEdgeMask.js';
-import type { HappierLayoutChangeEvent, HappierScrollEvent } from '../presentation/portableTypes.js';
+import type { HappierFocusable, HappierLayoutChangeEvent, HappierScrollEvent } from '../presentation/portableTypes.js';
 import { COLLECTION_ADD_MENU_SEARCH_THRESHOLD } from '../presentation/collection/CollectionAddMenu.js';
 import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
 
@@ -161,7 +161,11 @@ export type PopoverProps = Readonly<{
 
 type OverlayTriggerMode = 'toggle' | 'context';
 
-type PopoverPresentationProps = PopoverProps & Readonly<{
+type TriggerControl = Readonly<{
+  triggerControlRef?: ((node: HappierFocusable | null) => void) | undefined;
+}>;
+
+type PopoverPresentationProps = PopoverProps & TriggerControl & Readonly<{
   /** Private composition flag: menus ask the incumbent host to focus their first item. */
   autoFocusOnOpen?: boolean;
   triggerMode?: OverlayTriggerMode;
@@ -253,6 +257,7 @@ function PopoverPresentation({
   testID,
   triggerTabIndex,
   focusReturnRef: requestedFocusReturnRef,
+  triggerControlRef,
   autoFocusOnOpen = false,
   triggerMode = 'toggle',
   presentation = 'popover',
@@ -288,6 +293,10 @@ function PopoverPresentation({
   const fieldReadOnly = useHappierFieldReadOnly();
   const ownedFocusReturnRef = useRef<View | null>(null);
   const focusReturnRef = requestedFocusReturnRef ?? ownedFocusReturnRef;
+  const bindTrigger = useCallback((node: HappierFocusable | null) => {
+    if (requestedFocusReturnRef === undefined) ownedFocusReturnRef.current = node as View | null;
+    triggerControlRef?.(node);
+  }, [requestedFocusReturnRef, triggerControlRef]);
   const toggle = useCallback(() => onOpenChange(triggerMode === 'context' ? true : !open), [onOpenChange, open, triggerMode]);
   const openContextMenu = useCallback((event: unknown) => {
     requestContextOpen(event, onOpenChange);
@@ -374,9 +383,7 @@ function PopoverPresentation({
           importantForAccessibility="no-hide-descendants" style={hiddenTriggerAnchorStyle} />
       ) : <HappierPressable
         themeSurface={buttonFace ? { surface: 'button', part: 'root' } : undefined}
-        controlRef={(node) => {
-          if (requestedFocusReturnRef === undefined) ownedFocusReturnRef.current = node as View | null;
-        }}
+        controlRef={bindTrigger}
         onPress={toggle}
         onLongPress={triggerMode === 'context' ? openContextMenu : undefined}
         onContextMenu={triggerMode === 'context' ? openContextMenu : undefined}
@@ -1000,7 +1007,7 @@ function MenuPresentation({
   sheet,
   triggerCount,
   ...popover
-}: MenuProps & MenuSheetProps & Readonly<{ kind: MenuPresentationKind }>): ReactElement {
+}: MenuProps & MenuSheetProps & TriggerControl & Readonly<{ kind: MenuPresentationKind }>): ReactElement {
   const write = usePropertyCommit();
   const preparationLifetime = useRef<AbortController | null>(null);
   useLayoutEffect(() => () => {
@@ -1316,6 +1323,11 @@ export function SheetMenu(props: SheetMenuProps): ReactElement {
 
 /** Dropdowns use the same selection owner but prefer a below-trigger presentation. */
 export function Dropdown(props: MenuProps): ReactElement {
+  return <MenuPresentation {...props} kind="dropdown" />;
+}
+
+/** Internal adapter for controls that already own a logical focus binding. */
+export function DropdownTriggerInternal(props: MenuProps & TriggerControl): ReactElement {
   return <MenuPresentation {...props} kind="dropdown" />;
 }
 
