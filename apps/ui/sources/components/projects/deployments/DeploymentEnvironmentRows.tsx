@@ -284,9 +284,15 @@ function DeploymentEnvironmentRowsBody(props: DeploymentEnvironmentRowsProps & R
       const deploying = row.steps?.some(step => step.state === 'running') === true;
       const caption = deploying ? formatDeployingRowStepCaption(row.steps, row.stepCaption) : row.stepCaption;
       const author = deploying && row.author === t('projects.deployments.byYou') ? `started ${row.author}` : row.author;
-      const line = deploymentEnvironmentRowLine(caption === row.stepCaption ? row : { ...row, stepCaption: caption }, author, { columns, hereMachine });
+      const cause = !columns ? row.state?.causeTitle ?? null : null;
+      const lineRow = caption === row.stepCaption ? row : { ...row, stepCaption: caption };
+      const line = deploymentEnvironmentRowLine(
+        cause === null ? lineRow : { ...lineRow, state: undefined },
+        author,
+        { columns, hereMachine },
+      );
       const age = !columns && !row.steps ? row.lastDeployAtMs : null;
-      if (age === null && line === null && facts.length === 0) return null;
+      if (cause === null && age === null && line === null && facts.length === 0) return null;
       return <View pointerEvents="box-none" style={rowStyles.byline}>
         {age !== null || line !== null ? <View pointerEvents="none" style={rowStyles.bylineTextWrap}>
           {age === null ? <Text variant="meta" numberOfLines={1} style={rowStyles.meta}>{line}</Text>
@@ -295,6 +301,9 @@ function DeploymentEnvironmentRowsBody(props: DeploymentEnvironmentRowsProps & R
         {facts.map(fact => <ServiceBylineFact key={fact.field.id} fact={fact}
           environmentId={row.environmentId} collectorMachineId={row.collectorMachineId} testID={`${testID(row)}:byline:${fact.field.id}`}
           onOpen={() => openEnvironment(row)} />)}
+        {cause !== null ? <View pointerEvents="none" testID={`${testID(row)}.causeWrap`} style={rowStyles.bylineCauseWrap}>
+          <Text variant="meta" numberOfLines={2} style={rowStyles.meta} testID={`${testID(row)}.cause`}>{cause}</Text>
+        </View> : null}
       </View>;
     },
     bylineHasControls: contributed.byline.length > 0,
@@ -510,9 +519,10 @@ const rowStyles = StyleSheet.create((theme) => ({
   highlighted: { borderWidth: 1, borderRadius: HAPPIER_PAGE_METRICS.sheetRadiusPx },
   meta: { ...Typography.variant('meta'), color: theme.colors.text.secondary, flexShrink: 1 },
   byline: {
-    flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', flexShrink: 1, columnGap: theme.space.s8,
+    flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', flexShrink: 1, columnGap: theme.space.s8, rowGap: theme.space.s2,
   },
   bylineTextWrap: { flexShrink: 1, minWidth: 0 },
+  bylineCauseWrap: { width: '100%', minWidth: 0 },
   stepDots: { flexDirection: 'row', alignItems: 'center', gap: 3 },
   stepDot: { width: 5, height: 5, borderRadius: 999 },
   stepDotNow: { width: 12 },

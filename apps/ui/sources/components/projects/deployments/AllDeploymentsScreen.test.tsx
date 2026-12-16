@@ -1006,4 +1006,75 @@ describe('Services (pfc-redesign svcApps · svcDb)', () => {
       controller.retire();
     }
   });
+
+  it('gives a phone degraded row failing-check cause its own wrapping line so it does not clip at "not passi…" (AP4)', async () => {
+    const { createDeploymentReceiptHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
+    const { createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
+    const { projectDeploymentHealthAggregateV1 } = await import('@happier-dev/deployments');
+    const { StyleSheet } = await import('react-native');
+    phoneWindow.on = true;
+    const env = createDeploymentEnvironmentHeaderV1({ id: 'env-harbor', projectSourceId: 'source-harbor' });
+    const targetLink = createDeploymentTargetLinkHeaderV1({ environmentId: env.id });
+    const member = targetLink.members[0]!;
+    const healthAggregate = projectDeploymentHealthAggregateV1({
+      environment: env,
+      targetLink,
+      observations: [{
+        environmentId: env.id,
+        targetLinkId: targetLink.id,
+        targetLinkRevision: targetLink.revision,
+        machineId: member.machineId,
+        installationId: member.installationId,
+        role: 'runtime',
+        status: 'up',
+        observedAtMs: 1000,
+        source: { kind: 'privateProbe', fallbackDisabled: true },
+      }],
+      savedChecks: [{
+        environmentId: env.id,
+        checkId: 'check-p95',
+        automationId: 'auto-p95',
+        triggerId: 'trig-p95',
+        name: 'Harbor arrival p95',
+        status: 'down',
+        observedAtMs: 2000,
+      }],
+    });
+    const degraded = {
+      environment: env,
+      runtimeTargetLink: targetLink,
+      title: 'Production',
+      projectSourceName: 'Harbor Dispatch · Design Review',
+      currentDeployment: createDeploymentReceiptHeaderV1({
+        id: 'receipt-harbor',
+        environmentId: env.id,
+        state: 'succeeded',
+      }),
+      healthAggregate,
+    };
+    const { controller } = controllerFor(() => page([degraded]));
+    const screen = await render(controller, 'all-deployments.row.env-harbor');
+    try {
+      const stage = screen.findHostByTestId('all-deployments.table:stage')!;
+      await act(async () => { stage.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 640 } } }); });
+      const causeNode = screen.findByTestId('all-deployments.row.env-harbor.cause');
+      expect(causeNode).not.toBeNull();
+      expect(causeNode!.props.numberOfLines).toBeGreaterThanOrEqual(2);
+      const causeText = causeNode!.findAll(() => true)
+        .map(node => node.props.children)
+        .filter((child): child is string => typeof child === 'string')
+        .join(' ');
+      expect(causeText).toContain('Harbor arrival p95');
+      // Cause wrapper spans the full byline width so it wraps onto its own line instead of sharing with deploy facts.
+      const causeWrap = screen.findByTestId('all-deployments.row.env-harbor.causeWrap');
+      expect(causeWrap).not.toBeNull();
+      const wrapStyle = StyleSheet.flatten(causeWrap!.props.style) as { width?: unknown };
+      expect(wrapStyle.width).toBe('100%');
+      // State column still renders Degraded beside the row.
+      expect(screen.findByTestId('all-deployments.row.env-harbor:column:state')).not.toBeNull();
+    } finally {
+      await screen.unmount();
+      controller.retire();
+    }
+  });
 });

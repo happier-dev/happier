@@ -72,3 +72,14 @@ it('fits a service contribution with omitted width and priority using the Collec
   expect(visible(700)).toContain('com.acme.requests/requests');
   expect(visible(350)).toEqual(['title', 'state']);
 });
+
+it('keeps built-in desktop columns compact so the Environment name keeps room without dead space before State (AP2)', () => {
+  const builtin = deploymentEnvironmentColumns(false);
+  const byKey = new Map(builtin.map(column => [column.key, column.minWidth]));
+  const totalFixedWidth = builtin.reduce((sum, column) => sum + column.minWidth, 0);
+  // Built-in Last deploy + Runs on + State columns stay compact instead of claiming ~472 px of mostly empty air.
+  expect(byKey.get('lastDeploy')).toBeLessThanOrEqual(124);
+  expect(byKey.get('runsOn')).toBeLessThanOrEqual(120);
+  expect(byKey.get('state')).toBeLessThanOrEqual(112);
+  expect(totalFixedWidth).toBeLessThanOrEqual(356);
+});

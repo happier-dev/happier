@@ -67,15 +67,15 @@ export function deploymentEnvironmentFields(hereMachine: boolean, projection?: P
         listColumn: true as const, pluginId: extension.pluginId, field: admitted.field }];
     }));
   const columns: readonly DeploymentEnvironmentColumn[] = [
-    // "469b2bb · 10m ago": the version and its age whole at a desktop width (lab envRow "ver · age").
+    // "469b2bb · 10m ago": keep built-in columns compact so the flex Environment name claims available desktop width.
     { key: 'lastDeploy', title: t('projects.deployments.services.columnLastDeploy'),
-      description: t('projects.deployments.services.columnLastDeployDescription'), minWidth: 152, priority: 4, listColumn: true },
+      description: t('projects.deployments.services.columnLastDeployDescription'), minWidth: 120, priority: 4, listColumn: true },
     ...(hereMachine ? [] : [{ key: 'runsOn' as const, title: t('projects.deployments.services.columnRunsOn'),
-      description: t('projects.deployments.services.columnRunsOnDescription'), minWidth: 184, priority: 3, listColumn: true as const }]),
+      description: t('projects.deployments.services.columnRunsOnDescription'), minWidth: 116, priority: 3, listColumn: true as const }]),
     ...pluginColumns,
     // Keep State ahead of optional telemetry facts when the title has reached its minimum width.
     { key: 'state', title: t('projects.deployments.services.columnState'),
-      description: t('projects.deployments.services.columnStateDescription'), minWidth: 136, priority: 30, align: 'end', listColumn: true },
+      description: t('projects.deployments.services.columnStateDescription'), minWidth: 104, priority: 30, align: 'end', listColumn: true },
   ];
   return { columns, byline };
 }
