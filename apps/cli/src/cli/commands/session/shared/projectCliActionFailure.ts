@@ -32,6 +32,8 @@ export function resolveActionFailureMessage(
   const settings = describeAccountRoleSettingsStartRefusalV1({ errorCode, details, failureCause, reviewStart: options?.reviewStart });
   if (settings) return settings.message;
   if (errorCode === 'present_user_required' && message !== API_TOKEN_PRESENT_USER_REFUSAL) {
+    // Account deletion names the app's own screen: the Home refused it, so there is no request to approve.
+    if (isRecord(details) && isRecord(details.home) && typeof details.remedy === 'string') return details.remedy;
     return 'Review and approve this Action in the Happier app.';
   }
   if (errorCode === 'recipient_key_unavailable' && isRecord(details) && details.reason === 'encryption_setup_required') {

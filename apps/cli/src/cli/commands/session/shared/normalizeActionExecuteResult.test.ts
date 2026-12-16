@@ -56,6 +56,20 @@ describe('CLI Action failure presentation', () => {
     expect(projectCliActionFailure(normalized)).toMatchObject({ code: refusal.errorCode, message: details.remedy, details });
   });
 
+  it('names the app screen only for the Home’s own account deletion refusal', () => {
+    const message = (details: Record<string, unknown>) => {
+      const normalized = normalizeActionExecuteResult({ ok: false, errorCode: 'present_user_required', error: 'present_user_required', details });
+      if (normalized.ok) throw new Error('Expected refusal');
+      return projectCliActionFailure(normalized).message;
+    };
+    const remedy = 'Open Settings → Account → Delete account in the Happier app to review what this Home needs before deletion.';
+    expect(message({ home: { error: 'present_user_required' }, remedy })).toBe(remedy);
+    // A Session Action the Home refused to authorize carries its own retry advice; the person still approves it in the app.
+    expect(message({ reason: 'external_authorization_refused', phase: 'session.authorization.mint',
+      requiredFact: 'present_user', remedy: 'Reconnect this Account to its Home, then retry from a fresh Session' }))
+      .toBe('Review and approve this Action in the Happier app.');
+  });
+
   it('retains the raw CLI target parser refusal without authoring a nested cause', () => {
     const { failure, unexpected } = normalizeCliActionThrownError(Object.assign(new Error('--machine-id is required for a Workflow project target.'), {
       code: 'invalid_arguments',

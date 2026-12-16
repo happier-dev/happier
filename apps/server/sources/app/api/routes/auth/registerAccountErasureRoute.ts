@@ -2,7 +2,7 @@ import { homeGovernanceErrorHttpStatusV1 } from '@happier-dev/protocol/home/gove
 import { ACCOUNT_ERASURE_HTTP_PATH_V1, ACCOUNT_ERASURE_STORE_CANCELLATION_WARNING_V1, AccountErasureErrorV1Schema, AccountErasureRequestV1Schema, AccountErasureResponseV1Schema } from '@happier-dev/protocol/auth/accountErasure';
 import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, AccountErasurePreviewResponseV1Schema } from '@happier-dev/protocol/auth/accountErasureReview';
 import { accountErasureFailureResponse, deleteAccountForErasure, readAccountErasureBlockingPreconditionInTx, readManualAccountManagedResourceDependenciesInTx } from "@/app/plugins/data/accountDataErase";
-import { requireNonMachinePresentUserSignIn, requirePresentUser } from "@/app/api/utils/requirePresentUser";
+import { isNonMachinePresentUserSignIn, requireNonMachinePresentUserSignIn, requirePresentUser } from "@/app/api/utils/requirePresentUser";
 import { readAccountErasurePreviewInTx } from "@/app/deployments/deploymentAccountPurge";
 import { inTx } from "@/storage/inTx";
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
@@ -31,7 +31,8 @@ export function registerAccountErasureRoute(app: Fastify, deps: Readonly<{ fetch
                     const precondition = await readAccountErasureBlockingPreconditionInTx(tx, request.userId);
                     return { ...await readAccountErasurePreviewInTx(tx, request.userId),
                         managedResources: await readManualAccountManagedResourceDependenciesInTx(tx, request.userId),
-                        erasureBlocked: precondition.status === 'rejected'
+                        // A Machine-bound sign-in may read this for an approval request; the deletion below refuses it.
+                        erasureBlocked: !isNonMachinePresentUserSignIn(request) || precondition.status === 'rejected'
                             || precondition.transitionActive || precondition.uploadPending };
                 }),
             ]);

@@ -124,7 +124,7 @@ export function createCliAccountLifecycleAction(params: Readonly<{
       // The Home refuses before retirement; review refusals need the app's dispositions.
       const failure = AccountErasureErrorV1Schema.safeParse(response.data);
       if (!failure.success) return refused('account_delete_failed', { status: response.status });
-      return refused(failure.data.error, response.status === 409
+      return refused(failure.data.error, response.status === 409 || failure.data.error === 'present_user_required'
         ? { home: failure.data, remedy: APP_REVIEW_REMEDY } : { home: failure.data });
     }
     const erasure = AccountErasureResponseV1Schema.safeParse(response.data);

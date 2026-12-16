@@ -680,8 +680,12 @@ started. `/v1/auth/mtls/claim` consumes a valid claim once and returns the same
 
 #### Account erasure responses
 
-Self-erasure uses `POST /v1/auth/account/delete` with present-user
-authentication. If it returns HTTP 503 with
+Self-erasure uses `POST /v1/auth/account/delete` with the app's present-user
+sign-in, which no Machine is bound to. `GET /v1/auth/account/delete/preview`
+also admits Machine-bound and terminal sign-ins, so they can ask for approval.
+It answers `erasureBlocked: true` when the deletion would refuse the sign-in or
+the Account's current state; clients then leave connected OAuth grants alone.
+If the deletion returns HTTP 503 with
 `error: "database_transaction_timeout"` and
 `transactionOutcome: "rolled_back"`, retirement rolled back. Keep the
 credential available and retry the same erasure request. If the response omits
