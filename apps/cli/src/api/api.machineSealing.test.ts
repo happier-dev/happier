@@ -17,6 +17,8 @@ import { consumeMachineReplacementCandidateAfterRegistration, readMachineReplace
   recordMachineReplacementCandidateForActiveServer } from '@/daemon/machineIdentity/machineReplacementCandidates';
 import { logger } from '@/ui/logger';
 import { reloadConfiguration } from '@/configuration';
+import { addServerProfile, adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfiles';
+import { createArtifactOwnerRecipientFixture } from './artifacts/accountArtifactStore.testkit';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -30,6 +32,7 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'e2ee') {
   const accountId = 'machine-sealing-owner';
   const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
   const secret = new Uint8Array(32).fill(17);
+  const homeId = 'srv_machine_sealing';
   let mode = initialMode;
   let revoked = false;
   let modeReads = 0;
@@ -74,6 +77,9 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'e2ee') {
     }
     return { machine: row, ...(machineReplacement === undefined ? {} : { machineReplacement }) };
   });
+  // An encrypted transition seals to the Account's own signed X-Wing recipient.
+  const accountRecipient = await createArtifactOwnerRecipientFixture({ homeId, accountId, accountSecret: secret });
+  app.get('/v1/machines/machine/content-key/transition', async () => ({ machine: row, accountRecipient }));
   app.post('/v1/machines/machine/content-key/transition', async () => {
     writes++;
     return { kind: 'refused', code: 'machine_unavailable' };
@@ -84,7 +90,20 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'e2ee') {
   await holder.read();
   const api = await ApiClient.create({ token, encryption: initialMode === 'plain' ? null : { type: 'legacy', secret } });
   return {
-    api, metadata, channel, serverBaseUrl, accountId, secret, token,
+    api, metadata, channel, serverBaseUrl, accountId, secret, token, homeId,
+    /** Saves the fixture Home as the active profile, so an unscoped transition knows its Home identity. */
+    async useHomeProfile() {
+      const home = await createTempDir('happier-machine-sealing-home-');
+      const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
+      onTestFinished(async () => { env.restore(); reloadConfiguration(); await removeTempDir(home); });
+      env.patch({ HAPPIER_HOME_DIR: home, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
+      reloadConfiguration();
+      const profile = await addServerProfile({ name: 'sealing home', serverUrl: serverBaseUrl, webappUrl: serverBaseUrl, use: true });
+      await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: profile.id, observation: 'exact', descriptor: {
+        v: 1, homeServerIdentityId: homeId, canonicalServerUrl: serverBaseUrl, revision: 1, endpoints: [{ kind: 'https', url: serverBaseUrl }],
+      } });
+      reloadConfiguration();
+    },
     run: <T>(action: () => T) => runWithServerHttpBaseUrl(serverBaseUrl, action),
     afterMachine(action: () => void) { afterMachine = action; },
     replacement(value: unknown) { machineReplacement = value; },
@@ -224,7 +243,7 @@ it('keeps final Machine transition authority on the captured request transport',
   f.afterMachine(() => f.change('mode'));
   const paths: string[] = [];
   const result: unknown = await runWithServerHttpBaseUrl('http://unrelated-home.invalid', () => f.api.prepareMachineContentKey('machine', {
-    serverHttpBaseUrl: f.serverBaseUrl,
+    serverHttpBaseUrl: f.serverBaseUrl, serverIdentityId: f.homeId,
     request: async request => {
       paths.push(`${request.method} ${request.path}`);
       return axios.request({ method: request.method, url: `${f.serverBaseUrl}${request.path}`, data: request.body,
@@ -233,7 +252,7 @@ it('keeps final Machine transition authority on the captured request transport',
   })).catch((error: unknown) => error);
   expect(result).toMatchObject({ code: 'machine_content_key_unavailable' });
   expect(f.counts()).toEqual({ identityReads: 1, modeReads: 1, writes: 0 });
-  expect(paths).toEqual(['GET /v1/machines/machine', 'GET /v1/account/encryption']);
+  expect(paths).toEqual(['GET /v1/machines/machine', 'GET /v1/machines/machine/content-key/transition', 'GET /v1/account/encryption']);
 });
 
 it.each([
@@ -241,6 +260,7 @@ it.each([
   ['transition', 'e2ee', 'mode'], ['transition', 'e2ee', 'epoch'],
 ] as const)('freshly refuses Machine %s from %s after committed %s before socket delivery', async (operation, mode, change) => {
   const f = await fixture(mode);
+  if (operation === 'transition') await f.useHomeProfile();
   f.afterMachine(() => f.change(change));
   const result: unknown = await f.run(() => operation === 'registration'
     ? f.api.getOrCreateMachine({ machineId: 'machine', metadata: f.metadata })
