@@ -8,6 +8,7 @@ import {
   fetchAccountEncryptionCurrentness,
   resetAccountEncryptionCurrentnessHttpCacheForTests,
 } from '@/api/client/accountEncryptionCurrentness';
+import { readAccountEncryptionModeFromCurrentness } from '@/api/client/accountEncryptionMode';
 import * as observationModule from '@/api/client/accountEncryptionCurrentnessObservation';
 import { resolveWorkflowAuthorizedSession } from '@/daemon/workflows/invocationRecoveryObserver';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
@@ -170,9 +171,13 @@ describe('account encryption currentness within-attempt reuse & security boundar
       expect(afterRotation.version).toBe(5);
       expect(calls).toHaveLength(8);
 
-      // 8. Revocation on fresh effect immediately evicts attempt cache so subsequent read fails closed.
+      // The requester mode reader borrows the same attempt, but refresh overrides identity.
+      const scope = { token: tokenA, serverBaseUrl: 'https://home-a.test' };
+      await expect(readAccountEncryptionModeFromCurrentness(scope, { usage: 'identity' })).resolves.toBe('plain');
+      expect(calls).toHaveLength(8);
       revoked = true;
-      await expect(fetchAccountEncryptionCurrentness({ token: tokenA, serverBaseUrl: 'https://home-a.test' })).rejects.toThrow();
+      await expect(readAccountEncryptionModeFromCurrentness(scope, { usage: 'identity', refresh: true }))
+        .rejects.toMatchObject({ code: 'account_encryption_currentness_unavailable' });
       expect(calls).toHaveLength(9);
       await expect(readForRead({ token: tokenA, serverBaseUrl: 'https://home-a.test' })).rejects.toThrow();
       expect(calls).toHaveLength(10);

@@ -77,7 +77,7 @@ describe('readAccountEncryptionModeOnce', () => {
     })).resolves.toEqual({ kind: 'invalid_response', status: 200 });
   });
 
-  it('reuses resolved identity encryption mode within one scoped cache while keeping fresh-authority and distinct scopes isolated', async () => {
+  it('reuses resolved identity encryption mode within one scoped cache while keeping refresh, fresh authority, and distinct scopes isolated', async () => {
     const cache = createScopedAccountEncryptionModeCache();
     let mode: 'plain' | 'e2ee' = 'plain';
     let calls = 0;
@@ -114,12 +114,19 @@ describe('readAccountEncryptionModeOnce', () => {
       expect(fresh).toEqual({ kind: 'resolved', mode: 'e2ee' });
       expect(calls).toBe(3);
 
+      // An explicit refresh must override a borrowable identity read.
+      const refreshIdentity = { refresh: true, usage: 'identity' as const };
+      await expect(readAccountEncryptionModeOnce({
+        credentials: { token: scopeA.token, encryption: null }, scope: scopeA, ...refreshIdentity, request,
+      })).resolves.toEqual({ kind: 'resolved', mode: 'e2ee' });
+      expect(calls).toBe(4);
+
       // Subsequent identity read sees the refreshed mode without an extra network call.
       const afterFresh = await readAccountEncryptionModeOnce({
         credentials: { token: scopeA.token, encryption: null }, scope: scopeA, usage: 'identity', request,
       });
       expect(afterFresh).toEqual({ kind: 'resolved', mode: 'e2ee' });
-      expect(calls).toBe(3);
+      expect(calls).toBe(4);
     });
 
     // Errors are never cached: a subsequent call after an http_error retries cleanly.

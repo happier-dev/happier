@@ -367,17 +367,14 @@ export class ConnectedServiceCredentialHttpClient implements ConnectedServiceCre
   }
 
   private async readAccountEncryptionMode(options?: AccountEncryptionModeReadOptions): Promise<ConnectedServiceAccountEncryptionMode> {
-    return await this.fetchAccountEncryptionModeFromServer(options?.signal,
-      options?.refresh ? 'fresh-authority' : options?.usage ?? 'identity');
-  }
-
-  private async fetchAccountEncryptionModeFromServer(signal?: AbortSignal, usage: 'identity' | 'fresh-authority' = 'fresh-authority'): Promise<ConnectedServiceAccountEncryptionMode> {
+    const signal = options?.signal;
     const serverUrl = resolveServerHttpBaseUrl();
     try {
       const result = await readAccountEncryptionModeOnce({
         credentials: this.credential,
         scope: { token: this.credential.token, serverBaseUrl: serverUrl, ...(signal ? { signal } : {}) },
-        usage,
+        usage: options?.usage ?? 'identity',
+        refresh: options?.refresh,
         request: async () => await axios.get(`${serverUrl}/v1/account/encryption`, {
           headers: createHeaders(this.credential.token),
           timeout: resolveConnectedServicesServerApiTimeoutMs(),

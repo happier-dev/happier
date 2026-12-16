@@ -1,11 +1,29 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { classifyServerEndpointError } from './classifyServerEndpointError';
 import { AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
-import { readObservedAccountEncryptionCurrentness } from './accountEncryptionCurrentnessObservation';
+import { fetchAccountEncryptionCurrentness } from './accountEncryptionCurrentness';
+import { readAccountEncryptionCurrentnessForRead, readObservedAccountEncryptionCurrentness } from './accountEncryptionCurrentnessObservation';
 import { admitCliReportedAccountMode, type AccountModeRequestCredential } from './accountModeAdmission';
 import { normalizeServerHttpBaseUrl } from './serverHttpBaseUrl';
 
 type AccountEncryptionMode = 'plain' | 'e2ee';
+type AccountEncryptionModeReadUsage = Readonly<{
+  refresh?: boolean;
+  usage?: 'identity' | 'fresh-authority';
+}>;
+
+function requiresFreshAccountEncryptionMode(options: AccountEncryptionModeReadUsage, defaultUsage: 'identity' | 'fresh-authority'): boolean {
+  return options.refresh === true || (options.usage ?? defaultUsage) === 'fresh-authority';
+}
+
+export async function readAccountEncryptionModeFromCurrentness(
+  scope: Parameters<typeof fetchAccountEncryptionCurrentness>[0],
+  options: AccountEncryptionModeReadUsage = {},
+): Promise<AccountEncryptionMode> {
+  const read = requiresFreshAccountEncryptionMode(options, 'identity')
+    ? fetchAccountEncryptionCurrentness : readAccountEncryptionCurrentnessForRead;
+  return (await read(scope)).mode;
+}
 
 export type AccountEncryptionModeReadResult =
   | Readonly<{ kind: 'resolved'; mode: AccountEncryptionMode }>
@@ -40,10 +58,9 @@ export async function readAccountEncryptionModeOnce(input: Readonly<{
   /** The credential that made `request`; its custody admits a reported plain. */
   credentials: AccountModeRequestCredential;
   scope?: Readonly<{ token: string; serverBaseUrl: string; signal?: AbortSignal }>;
-  /** Only descriptive identity may borrow; final authority stays fresh. */
-  usage?: 'identity' | 'fresh-authority';
-}>): Promise<AccountEncryptionModeReadResult> {
-  const observed = input.usage === 'identity' && input.scope ? readObservedAccountEncryptionCurrentness(input.scope) : null;
+}> & AccountEncryptionModeReadUsage): Promise<AccountEncryptionModeReadResult> {
+  const fresh = requiresFreshAccountEncryptionMode(input, 'fresh-authority');
+  const observed = !fresh && input.scope ? readObservedAccountEncryptionCurrentness(input.scope) : null;
   if (observed) {
     try { return { kind: 'resolved', mode: (await observed).mode }; }
     catch (error) {
@@ -63,7 +80,7 @@ export async function readAccountEncryptionModeOnce(input: Readonly<{
       ? { kind: 'resolved', mode: await admitCliReportedAccountMode(result.mode, input.credentials) }
       : result
   );
-  if (input.usage === 'identity' && scopedCache && cacheKey) {
+  if (!fresh && scopedCache && cacheKey) {
     const cached = scopedCache.get(cacheKey);
     if (cached?.status === 'resolved') {
       return { kind: 'resolved', mode: await admitCliReportedAccountMode(cached.mode, input.credentials) };
@@ -96,7 +113,7 @@ export async function readAccountEncryptionModeOnce(input: Readonly<{
       : { kind: 'invalid_response', status: response.status };
   };
   if (!scopedCache || !cacheKey) return await executeRead();
-  if (input.usage !== 'identity') {
+  if (fresh) {
     const result = await executeRead();
     if (result.kind === 'resolved') scopedCache.set(cacheKey, { status: 'resolved', mode: result.mode });
     return result;
