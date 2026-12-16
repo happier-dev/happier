@@ -22,6 +22,7 @@ import { dnsRecordActions } from './platform/dnsRecords.js';
 import { workersAddressAccessId } from './platform/workers.js';
 
 import { targetOptionResources, targetOptionsRead, targetOptionInputTypes } from './platform/targetOptions.js';
+import { cloudflareDeploymentStatusIntervalMs } from './platform/hostedDeployment.js';
 import { inspect, productInspectActions } from './platform/inspect.js';
 
 const accountConfiguration = {
@@ -64,8 +65,7 @@ const actions: Readonly<{
     Omit<CloudflareActionDeclarations[TId], 'run' | 'observeRead'>>;
 }> = { 'target-options-read': targetOptionsRead, ...productInspectActions, ...tunnelActions, ...zoneActions, ...selectionActions, ...workerActions, ...workerTrafficActions, ...pagesLifecycleActions, ...pagesTrafficActions, ...pagesLogsActions, ...workersLogsActions, ...domainActions, ...variableActions, ...dnsRecordActions, 'targets-inspect-v1': inspect, 'pages-link': pagesLink, 'pages-create': pagesCreate, 'workers-create': workersCreate } as const;
 
-// Wrangler Pages starts its deployment status wait at one second. The plugin declares the same cadence for Workers.
-const deploymentTargets = { workers: { statusIntervalMs: 1000, role: 'runtime', title: 'Cloudflare Workers', targetKind: 'cloudflare-workers', icon: 'server-outline',
+const deploymentTargets = { workers: { statusIntervalMs: cloudflareDeploymentStatusIntervalMs, role: 'runtime', title: 'Cloudflare Workers', targetKind: 'cloudflare-workers', icon: 'server-outline',
     createResourceField: workersCreateResourceField,
     description: 'Runs at the edge on Cloudflare’s network',
     plans: [
@@ -146,7 +146,7 @@ const deploymentTargets = { workers: { statusIntervalMs: 1000, role: 'runtime', 
       logs: { build: 'workers-build-logs-read' },
       variables: { read: 'workers-variables-read', sync: 'workers-variables-sync' },
       domains: { read: 'workers-domains-read', add: 'workers-domains-add', verify: 'workers-domains-verify', remove: 'workers-domains-remove' } } },
-    pages: { statusIntervalMs: 1000, role: 'runtime', title: 'Cloudflare Pages', targetKind: 'cloudflare-pages', icon: 'server-outline',
+    pages: { statusIntervalMs: cloudflareDeploymentStatusIntervalMs, role: 'runtime', title: 'Cloudflare Pages', targetKind: 'cloudflare-pages', icon: 'server-outline',
       createResourceField: pagesCreateResourceField,
       accepts: ['static'], needs: ['repository', 'stateless'], sources: { gitIntegration: cloudflareHostedGitKinds, upload: true },
       nativeSelectorSchema: pagesSelectorSchema, gitSource: { guarantee: 'branchHead', create: 'branchHead' },

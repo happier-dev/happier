@@ -411,6 +411,37 @@ describe('Environment health aggregate', () => {
         expect(recovered).toMatchObject({ status: 'up', down: 0, authoritativeRecovery: true });
     });
 
+    it('never lets a public 200 (edge or saved check) hide a member 503', () => {
+        const edgeEnvironment = { ...environment, ingress: { kind: 'edgeCaddy' as const, edgeMachineId: 'edge' } };
+        const publicSavedCheck = { environmentId: environment.id, sourceInstanceId: 'source', automationId: 'automation',
+            triggerId: 'trigger', checkId: 'public-http', name: 'Public HTTP', status: 'up' as const };
+        const degraded = projectDeploymentHealthAggregateV1({
+            environment: edgeEnvironment,
+            targetLink,
+            observations: [
+                observation('a', { status: 'up' }),
+                observation('b', { status: 'down', reason: 'http_status_mismatch' }),
+                observation('edge', { role: 'edge', status: 'up', source: { kind: 'domain', observerMachineId: 'controller' } }),
+            ],
+            savedChecks: [publicSavedCheck],
+        });
+        expect(degraded).toMatchObject({ status: 'degraded', n: 3, down: 1, edgeUnreachable: false,
+            affectedMachineIds: ['b'], authoritativeRecovery: false });
+        // A runtime observation backed by a public Domain or peer-fallback probe cannot mark a failing member healthy.
+        const fallbackMasked = projectDeploymentHealthAggregateV1({
+            environment: edgeEnvironment,
+            targetLink,
+            observations: [
+                observation('a', { status: 'up' }),
+                observation('b', { status: 'up', source: { kind: 'domain', observerMachineId: 'controller' } }),
+                observation('edge', { role: 'edge', status: 'up', source: { kind: 'domain', observerMachineId: 'controller' } }),
+            ],
+            savedChecks: [publicSavedCheck],
+        });
+        expect(fallbackMasked).toMatchObject({ status: 'unknown', down: 0, unknown: 1,
+            affectedMachineIds: ['b'], authoritativeRecovery: false });
+    });
+
     it('withdraws removed-member authority and requires current remaining-member proof after a membership edit', () => {
         const failed = projectDeploymentHealthAggregateV1({ environment, targetLink,
             observations: [observation('a'), observation('b', { status: 'down' })] });

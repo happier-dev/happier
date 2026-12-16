@@ -10,6 +10,9 @@ import { workerTrafficActions } from './workerTraffic.js';
 import { workerActions, workersPrepare } from './workersActions.js';
 import { readCloudflareHostedTargetOptions } from './targetOptions.js';
 
+// Wrangler Pages starts its deployment status wait at one second. Workers uses the same cadence.
+export const cloudflareDeploymentStatusIntervalMs = 1_000;
+
 type HostedOptionsInput = Parameters<typeof readCloudflareHostedTargetOptions>[1];
 export const readCloudflarePagesHostedTargetOptions = (input: HostedOptionsInput, io: DeploymentContext): ReturnType<typeof readCloudflareHostedTargetOptions> =>
   readCloudflareHostedTargetOptions('pages', input, io);

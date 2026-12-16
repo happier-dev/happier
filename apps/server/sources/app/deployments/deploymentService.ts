@@ -946,7 +946,7 @@ type PendingAtProvider = NonNullable<HostedDeploymentReceipt['pendingAtProvider'
 export async function acknowledgeHostedProviderInTx(tx: Tx, execution: HostedDeploymentExecution, pendingAtProvider: PendingAtProvider) {
     await lockDeploymentEnvironmentInTx(tx, execution.environmentId);
     const row = await readDeploymentTransitionRowInTx(tx, execution);
-    if (!hostedExecutions.has(execution) || !execution.receipt.brokerEffect || !row || row.state !== 'running'
+    if (!hostedExecutions.has(execution) || !row || row.state !== 'running'
         || row.cancelRequestedAt || row.revision !== execution.revision || row.requestedByAccountId !== execution.requesterAccountId
         || row.actionOperationId !== execution.actionOperationId) return;
     const committed = await transitionAdmittedDeploymentInTx(tx, execution.requesterAccountId, row, {
@@ -966,13 +966,18 @@ function hostedReceiptSelection() {
         : dialect === 'mysql'
             ? sql.sql`CAST(JSON_UNQUOTE(JSON_EXTRACT(${receipt}, '$.pendingAtProvider.nextObservationAtMs')) AS UNSIGNED)`
             : sql.sql`json_extract(${receipt}, '$.pendingAtProvider.nextObservationAtMs')`;
-    return { sql, col, dialect, scope, due };
+    const target = dialect === 'postgres'
+        ? sql.sql`${receipt} ->> 'target'`
+        : dialect === 'mysql'
+            ? sql.sql`JSON_UNQUOTE(JSON_EXTRACT(${receipt}, '$.target'))`
+            : sql.sql`json_extract(${receipt}, '$.target')`;
+    return { sql, col, dialect, scope, due, target };
 }
 
 export async function readHostedProviderPendingPage(afterId: string, take: number, dueAtOrBefore: number) {
-    const { sql, col, scope, due } = hostedReceiptSelection();
-    return await db.$queryRaw<{ id: string; environmentId: string }[]>(sql.sql`
-        SELECT ${col('id')}, ${col('environmentId')} ${scope}
+    const { sql, col, scope, due, target } = hostedReceiptSelection();
+    return await db.$queryRaw<{ id: string; environmentId: string; target: string | null }[]>(sql.sql`
+        SELECT ${col('id')}, ${col('environmentId')}, ${target} AS ${col('target')} ${scope}
         AND ${col('cancelRequestedAt')} IS NULL AND ${due} <= ${dueAtOrBefore} AND ${col('id')} > ${afterId}
         ORDER BY ${col('id')} LIMIT ${take}`);
 }
@@ -1025,7 +1030,7 @@ export async function claimHostedProviderObservationInTx(tx: Tx, input: Readonly
     if (!row || row.environmentId !== input.environmentId || !row.requestedByAccountId || row.state !== 'running'
         || row.cancelRequestedAt || row.acceptedControllerMachineId) return null;
     const receipt = readHostedDeploymentReceipt(row.acceptedHostedOperation);
-    if (!receipt?.brokerEffect || !receipt.pendingAtProvider || receipt.pendingAtProvider.nextObservationAtMs > input.dueAtOrBefore) return null;
+    if (!receipt?.pendingAtProvider || receipt.pendingAtProvider.nextObservationAtMs > input.dueAtOrBefore) return null;
     const retired = hostedProviderRetirementCause(row);
     if (retired) {
         await settleAdmittedHostedDeploymentInTx(tx, row.requestedByAccountId, row, receipt, { error: retired }, 'failed');

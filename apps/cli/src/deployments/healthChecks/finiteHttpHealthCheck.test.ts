@@ -5,6 +5,9 @@ import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as undici from 'undici';
 import { HealthCheckResultV1ProtocolSchema } from '@happier-dev/deployments/contracts/v1';
+import { projectDeploymentHealthAggregateV1 } from '@happier-dev/deployments';
+import { createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { HealthCheckResultV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createPluginHttpService } from '@/plugins/runtime/fetch/service';
@@ -391,5 +394,56 @@ describe('finite saved HTTP and certificate health', () => {
         const error = new PluginError({ code: 'plugin_final_generation_retired', message: 'Retired owner' });
         const http = createPluginHttpService({ adapter: { async request() { throw error; }, async requestStream() { throw error; } } });
         await expect(readHttpHealthCheckV1(admitted(url), context(url, { http }))).rejects.toBe(error);
+    });
+
+    it('keeps a real HTTP 503 member probe visible beside a real HTTP 200 public edge probe in the health aggregate', async () => {
+        const publicUrl = await endpoint((_request, response) => { response.writeHead(200).end('ok'); });
+        const memberUrl = await endpoint((_request, response) => { response.writeHead(503).end('unavailable'); });
+        const publicResult = await readHttpHealthCheckV1(admitted(publicUrl, 200), context(publicUrl));
+        const memberResult = await readHttpHealthCheckV1(admitted(memberUrl, 200), context(memberUrl));
+        expect(publicResult).toMatchObject({ status: 'up', cause: { httpStatus: 200, expectStatus: 200 } });
+        expect(memberResult).toMatchObject({ status: 'down', cause: { httpStatus: 503, expectStatus: 200, reason: 'http_status_mismatch' } });
+
+        const environment = createDeploymentEnvironmentHeaderV1({
+            controllerMachineId: 'controller',
+            ingress: { kind: 'edgeCaddy', edgeMachineId: 'edge' },
+        });
+        const targetLink = createDeploymentTargetLinkHeaderV1({
+            environmentId: environment.id,
+            machines: ['member-a', 'member-b'],
+            members: [
+                { machineId: 'member-a', installationId: 'installation-a', state: 'active' },
+                { machineId: 'member-b', installationId: 'installation-b', state: 'active' },
+            ],
+        });
+        const aggregate = projectDeploymentHealthAggregateV1({
+            environment,
+            targetLink,
+            observations: [
+                { environmentId: environment.id, targetLinkId: targetLink.id, targetLinkRevision: targetLink.revision,
+                    machineId: 'member-a', installationId: 'installation-a', role: 'runtime',
+                    status: 'up', observedAtMs: publicResult.observedAt, source: { kind: 'privateProbe', fallbackDisabled: true } },
+                { environmentId: environment.id, targetLinkId: targetLink.id, targetLinkRevision: targetLink.revision,
+                    machineId: 'member-b', installationId: 'installation-b', role: 'runtime',
+                    status: memberResult.status, observedAtMs: memberResult.observedAt,
+                    reason: String(memberResult.cause?.reason), source: { kind: 'privateProbe', fallbackDisabled: true } },
+                { environmentId: environment.id, targetLinkId: targetLink.id, targetLinkRevision: targetLink.revision,
+                    machineId: 'edge', role: 'edge', status: publicResult.status, observedAtMs: publicResult.observedAt,
+                    source: { kind: 'domain', observerMachineId: 'controller' } },
+            ],
+            savedChecks: [{
+                environmentId: environment.id, sourceInstanceId: 'saved', automationId: 'automation',
+                triggerId: 'trigger', checkId: 'public-http', name: 'Public HTTP', status: publicResult.status,
+            }],
+        });
+        expect(aggregate).toMatchObject({
+            status: 'degraded', n: 3, down: 1, edgeUnreachable: false,
+            affectedMachineIds: ['member-b'], authoritativeRecovery: false,
+        });
+        expect(aggregate.members).toEqual(expect.arrayContaining([
+            expect.objectContaining({ machineId: 'edge', status: 'up' }),
+            expect.objectContaining({ machineId: 'member-b', status: 'down',
+                evidence: [expect.objectContaining({ status: 'down', reason: 'http_status_mismatch' })] }),
+        ]));
     });
 });

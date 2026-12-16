@@ -346,6 +346,29 @@ export async function runHostedApiDeployment(job: HostedDeploymentExecution, sig
         operands, { http, signal, now: Date.now }) };
 }
 
+/** Observe a provider-acknowledged Brokerless deployment to its terminal state using the admitted requester secret. */
+export async function observeHostedApiDeployment(job: HostedDeploymentExecution, providerDeploymentId: string, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const target = readPlatformDeploymentTarget(job.receipt.target);
+    const grant = await inTx(tx => readHostedDeploymentOperationSecretInTx(tx, job));
+    if (!grant.ok) return grant;
+    signal.throwIfAborted();
+
+    const http = createHostedDeploymentHttp(target, grant.value.secretValue, globalThis.fetch);
+    const baseOperands = job.receipt.operation.role === 'deploy'
+        ? (({ sourceIntent: _sourceIntent, sourceMethod: _sourceMethod, ...rest }) => rest)(job.receipt.operation.operands)
+        : (({ priorDeployment: _priorDeployment, ...rest }) => rest)(job.receipt.operation.operands);
+    const operands = {
+        ...bindPlatformDeploymentReceipt(baseOperands, {
+            id: job.deploymentId, revision: job.revision, actionOperationId: job.actionOperationId,
+        }),
+        operation: job.receipt.operation.role,
+        providerDeploymentId,
+    };
+    return { ok: true as const, value: await runPlatformTargetRole(job.receipt.target, 'observe',
+        operands, { http, signal, now: Date.now }) };
+}
+
 /** Inline target reads share the same admitted provider transport. */
 export async function prepareHostedApiDeploymentTargetRead(tx: Tx, use: AdmittedDeploymentTargetCheckSecretUse,
     key: PlatformDeploymentTargetKey,

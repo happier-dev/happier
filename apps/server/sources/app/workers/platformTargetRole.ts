@@ -12,6 +12,7 @@ const targets = {
             run: module.runVercelHostedDeployment,
             readOptions: module.readVercelHostedTargetOptions,
             supportsRole: module.vercelHostedDeploymentSupportsRole,
+            statusIntervalMs: module.vercelDeploymentStatusIntervalMs,
         })),
     },
     'happier.deploy.railway/railway': {
@@ -21,6 +22,7 @@ const targets = {
             run: module.runRailwayHostedDeployment,
             readOptions: module.readRailwayHostedTargetOptions,
             supportsRole: module.railwayHostedDeploymentSupportsRole,
+            statusIntervalMs: module.railwayDeploymentStatusIntervalMs,
         })),
     },
     'happier.deploy.cloudflare/cloudflare-pages': {
@@ -30,6 +32,7 @@ const targets = {
             run: module.runCloudflarePagesHostedDeployment,
             readOptions: module.readCloudflarePagesHostedTargetOptions,
             supportsRole: module.cloudflarePagesHostedDeploymentSupportsRole,
+            statusIntervalMs: module.cloudflareDeploymentStatusIntervalMs,
         })),
     },
     'happier.deploy.cloudflare/cloudflare-workers': {
@@ -39,6 +42,7 @@ const targets = {
             run: module.runCloudflareWorkersHostedDeployment,
             readOptions: module.readCloudflareWorkersHostedTargetOptions,
             supportsRole: module.cloudflareWorkersHostedDeploymentSupportsRole,
+            statusIntervalMs: module.cloudflareDeploymentStatusIntervalMs,
         })),
     },
 };
@@ -85,6 +89,10 @@ export function readPlatformDeploymentTarget(key: PlatformDeploymentTargetKey): 
 
 export async function platformTargetSupportsRole(key: PlatformDeploymentTargetKey, role: string): Promise<boolean> {
     return role === 'options' || (await targets[key].load()).supportsRole(role);
+}
+
+export async function readPlatformTargetStatusIntervalMs(key: PlatformDeploymentTargetKey): Promise<number> {
+    return (await targets[key].load()).statusIntervalMs;
 }
 
 export function runPlatformTargetRole(key: PlatformDeploymentTargetKey, role: 'options',

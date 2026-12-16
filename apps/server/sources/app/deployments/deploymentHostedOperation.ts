@@ -42,7 +42,7 @@ const hostedReceipt = z.strictObject({
         z.strictObject({ result: DeploymentTargetRoleResultV1Schema }),
         z.strictObject({ error: z.string().check(z.minLength(1)), failureCause: z.optional(ActionFailureCauseV1Schema) }),
     ])),
-}).check(z.refine(receipt => !receipt.pendingAtProvider || Boolean(receipt.brokerEffect && !receipt.outcome)));
+}).check(z.refine(receipt => !receipt.pendingAtProvider || !receipt.outcome));
 export type HostedDeploymentReceipt = z.infer<typeof hostedReceipt>;
 export type HostedDeploymentOutcome = NonNullable<HostedDeploymentReceipt['outcome']>;
 

@@ -581,4 +581,69 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
             expect(brokerTransport).toHaveBeenCalledTimes(3);
         });
     });
+
+    it('runs pending observation I/O under the bounded execution owner without blocking an independent Environment deploy', async () => {
+        await withHostedEnvironments(async ({ createHostedEnv }) => {
+            const envA = await createHostedEnv('env-obs-a');
+            const envB = await createHostedEnv('env-obs-b');
+
+            const observeAStarted = deferred();
+            const releaseObserveA = deferred();
+
+            const brokerTransport = vi.fn<typeof fetch>(async (url, init) => {
+                const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+                    request?: { environmentId: string };
+                    effect?: { environmentId: string };
+                };
+                if (String(url) === `${privateOrigin}${DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1}`) {
+                    const environmentId = parsed.request!.environmentId;
+                    if (environmentId === envA.environmentId) {
+                        return Response.json({
+                            ok: true, environmentId,
+                            result: { v: 1, state: 'queued', providerDeploymentId: 'dpl_obs_a', observedAtMs: Date.now() },
+                        });
+                    }
+                    return Response.json({
+                        ok: true, environmentId,
+                        result: { v: 1, state: 'succeeded', providerDeploymentId: 'dpl_obs_b', observedAtMs: Date.now() },
+                    });
+                }
+                expect(String(url)).toBe(`${privateOrigin}${DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1}`);
+                const environmentId = parsed.effect!.environmentId;
+                expect(environmentId).toBe(envA.environmentId);
+                observeAStarted.resolve();
+                await releaseObserveA.promise;
+                return Response.json({
+                    ok: true, environmentId,
+                    result: { v: 1, state: 'succeeded', providerDeploymentId: 'dpl_obs_a', observedAtMs: Date.now() },
+                });
+            });
+            vi.stubGlobal('fetch', brokerTransport);
+
+            const worker = startDeploymentWorker({ concurrency: 2 });
+            try {
+                const depA = await envA.deploy();
+                await withTimeout(observeAStarted.promise, 4_000, 'Env A observation start');
+
+                // While Env A's observation HTTP call is held open, Env B's independent deploy must claim and settle immediately.
+                const depB = await envB.deploy();
+                await withTimeout(vi.waitFor(async () => {
+                    await expect(db.deployment.findUniqueOrThrow({ where: { id: depB } }))
+                        .resolves.toMatchObject({ state: 'succeeded' });
+                }, { timeout: 2_500 }), 3_000, 'Env B settle while Env A observation is held');
+
+                // Env A is still in-flight until released.
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: depA } }))
+                    .resolves.toMatchObject({ state: 'running' });
+
+                releaseObserveA.resolve();
+                await worker.settled();
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: depA } }))
+                    .resolves.toMatchObject({ state: 'succeeded' });
+            } finally {
+                releaseObserveA.resolve();
+                await worker.stop();
+            }
+        });
+    });
 });

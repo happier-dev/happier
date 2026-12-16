@@ -373,6 +373,14 @@ describe('hosted deployment admission', () => {
                         expect(JSON.parse(body).variables).toEqual({ environmentId: 'environment', serviceId: 'service' });
                         return Response.json({ data: { serviceInstanceDeployV2: 'provider-receipt' } });
                     }
+                    if (target.kind === 'railway' && body.includes('ObserveDeployment')) {
+                        expect(JSON.parse(body).variables).toEqual({ id: 'provider-receipt', environmentId: 'environment', serviceId: 'service' });
+                        return Response.json({ data: {
+                            deployment: { id: 'provider-receipt', projectId: 'project', serviceId: 'service', environmentId: 'environment', status: 'SUCCESS', meta: {} },
+                            serviceInstance: { serviceId: 'service', environmentId: 'environment', service: { projectId: 'project' },
+                                activeDeployments: [{ id: 'provider-receipt' }], domains: { serviceDomains: [{ domain: 'backend.up.railway.app', syncStatus: 'ACTIVE' }] } },
+                        } });
+                    }
                     if (target.kind === 'cloudflare-pages' && init?.method === 'POST') {
                         expect(pathname).toBe('/client/v4/accounts/cf_account/pages/projects/backend/deployments');
                         expect(body).toMatch(/name="branch"\r?\n\r?\nmain/);
@@ -383,6 +391,18 @@ describe('hosted deployment admission', () => {
                         expect(pathname).toBe(`/client/v4/accounts/${'a'.repeat(32)}/builds/triggers/trigger-selected/builds`);
                         expect(JSON.parse(body)).toEqual({ branch: 'main' });
                         return Response.json({ success: true, result: { build_uuid: 'provider-receipt', status: 'queued' } });
+                    }
+                    if (target.kind === 'cloudflare-workers' && pathname === `/client/v4/accounts/${'a'.repeat(32)}/builds/builds/provider-receipt`) {
+                        return Response.json({ success: true, result: { build_uuid: 'provider-receipt', status: 'stopped', build_outcome: 'success' } });
+                    }
+                    if (target.kind === 'cloudflare-workers' && pathname === `/client/v4/accounts/${'a'.repeat(32)}/workers/scripts/backend/deployments`) {
+                        return Response.json({ success: true, result: { deployments: [{ id: 'dep-1', versions: [{ version_id: 'ver-1', percentage: 100 }] }] } });
+                    }
+                    if (target.kind === 'cloudflare-workers' && pathname === `/client/v4/accounts/${'a'.repeat(32)}/builds/builds`) {
+                        return Response.json({ success: true, result: { builds: { 'ver-1': { build_uuid: 'provider-receipt' } } } });
+                    }
+                    if (target.kind === 'cloudflare-workers' && pathname.endsWith('/subdomain')) {
+                        return Response.json({ success: true, result: pathname.includes('/scripts/') ? { enabled: false } : { subdomain: 'example' } });
                     }
                     expect(init?.method).toBe(target.method);
                     return Response.json(target.respond(pathname));
@@ -410,23 +430,238 @@ describe('hosted deployment admission', () => {
                 const input = { serverId, environmentId: env.environmentId, targetLinkId, hostedCredential, requestKey: randomUUID() };
                 expect((await post(`${path}/deploy`, input, other)).json()).toMatchObject({ ok: false });
                 expect(provider).toHaveBeenCalledTimes(target.calls);
-                const worker = startDeploymentWorker();
+                let worker = startDeploymentWorker();
                 try {
                     const deployed = await post(`${path}/deploy`, input);
                     expect(deployed.statusCode, deployed.body).toBe(200);
                     const accepted = DeploymentReceiptResultV1Schema.parse(deployed.json());
                     if (!accepted.ok) throw new Error(accepted.error);
                     await worker.settled();
-                    const expectedState = target.kind === 'vercel' || target.kind === 'cloudflare-pages' ? 'succeeded' : 'running_unverified';
-                    await expect(db.deployment.findUniqueOrThrow({ where: { id: accepted.deploymentId } }))
-                        .resolves.toMatchObject({ state: expectedState, requestedByAccountId: account.id, acceptedControllerMachineId: null,
-                            acceptedHostedOperation: { outcome: { result: { providerDeploymentId: 'provider-receipt' } } } });
-                    expect(provider).toHaveBeenCalledTimes(target.calls + 1);
+                    if (target.kind === 'railway' || target.kind === 'cloudflare-workers') {
+                        // Queued/pending Brokerless results must keep providerDeploymentId and stay running for observation, never settle running_unverified.
+                        await expect(db.deployment.findUniqueOrThrow({ where: { id: accepted.deploymentId } }))
+                            .resolves.toMatchObject({ state: 'running', settledAt: null, requestedByAccountId: account.id, acceptedControllerMachineId: null,
+                                acceptedHostedOperation: { pendingAtProvider: { providerDeploymentId: 'provider-receipt' } } });
+                        // Simulate worker/server restart and verify observation recovers to terminal succeeded.
+                        await worker.stop();
+                        worker = startDeploymentWorker();
+                        await vi.waitFor(async () => {
+                            await expect(db.deployment.findUniqueOrThrow({ where: { id: accepted.deploymentId } }))
+                                .resolves.toMatchObject({ state: 'succeeded', requestedByAccountId: account.id, acceptedControllerMachineId: null,
+                                    acceptedHostedOperation: { outcome: { result: { state: 'succeeded', providerDeploymentId: 'provider-receipt' } } } });
+                        }, { timeout: 15_000 });
+                        await expect(db.deploymentTargetLink.findUniqueOrThrow({ where: { id: targetLinkId } }))
+                            .resolves.toMatchObject({ activeDeploymentId: accepted.deploymentId });
+                    } else {
+                        await expect(db.deployment.findUniqueOrThrow({ where: { id: accepted.deploymentId } }))
+                            .resolves.toMatchObject({ state: 'succeeded', requestedByAccountId: account.id, acceptedControllerMachineId: null,
+                                acceptedHostedOperation: { outcome: { result: { providerDeploymentId: 'provider-receipt' } } } });
+                        expect(provider).toHaveBeenCalledTimes(target.calls + 1);
+                    }
                     expect(await db.machine.count()).toBe(0);
                 } finally { await worker.stop(); }
             }, mode);
         },
     );
+
+    it.each([
+        { target: apiTargets[1], finalOutcome: 'failed' as const },
+        { target: apiTargets[2], finalOutcome: 'failed' as const },
+        { target: apiTargets[3], finalOutcome: 'succeeded' as const },
+    ])('observes queued Brokerless $target.kind deploys across restart to terminal $finalOutcome', async ({ target, finalOutcome }) => {
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', undefined);
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', undefined);
+        await withHostedDeploymentFixture(async ({ account, source, createEnvironment, post }) => {
+            const saved = await post('/v1/account/saved-secrets/resources', {
+                resourceId: randomUUID(), displayName: 'Provider API token', kind: 'token', encryptionMode: 'plain',
+                storedContent: { t: 'plain', v: { v: 1, name: 'Provider API token', kind: 'token', value: 'provider-fixture-token',
+                    hostedWorkerConsents: [{ service: 'always_on', purpose: 'api_deploy' }] } },
+            });
+            expect(saved.statusCode, saved.body).toBe(200);
+            const { resourceId, revision: resourceRevision } = saved.json<{ resourceId: string; revision: number }>();
+            const hostedCredential = { resourceId, resourceRevision };
+            let observeCalls = 0;
+            const provider = vi.fn<typeof fetch>(async (url, init) => {
+                const { origin, pathname } = new URL(String(url));
+                const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : '';
+                expect(origin).toBe(target.origin);
+                expect(new Headers(init?.headers).get('authorization')).toBe('Bearer provider-fixture-token');
+                if (target.kind === 'railway' && body.includes('serviceInstanceDeployV2')) {
+                    return Response.json({ data: { serviceInstanceDeployV2: 'provider-op-2' } });
+                }
+                if (target.kind === 'railway' && body.includes('ObserveDeployment')) {
+                    observeCalls += 1;
+                    expect(JSON.parse(body).variables).toEqual({ id: 'provider-op-2', environmentId: 'environment', serviceId: 'service' });
+                    return Response.json({ data: {
+                        deployment: { id: 'provider-op-2', projectId: 'project', serviceId: 'service', environmentId: 'environment',
+                            status: finalOutcome === 'failed' ? 'FAILED' : 'SUCCESS', meta: {} },
+                        serviceInstance: { serviceId: 'service', environmentId: 'environment', service: { projectId: 'project' },
+                            activeDeployments: [], domains: { serviceDomains: [] } },
+                    } });
+                }
+                if (target.kind === 'cloudflare-workers' && init?.method === 'POST') {
+                    return Response.json({ success: true, result: { build_uuid: 'provider-op-2', status: 'queued' } });
+                }
+                if (target.kind === 'cloudflare-workers' && pathname === `/client/v4/accounts/${'a'.repeat(32)}/builds/builds/provider-op-2`) {
+                    observeCalls += 1;
+                    return Response.json({ success: true, result: { build_uuid: 'provider-op-2', status: 'stopped',
+                        build_outcome: finalOutcome === 'failed' ? 'fail' : 'success' } });
+                }
+                if (target.kind === 'cloudflare-pages' && init?.method === 'POST') {
+                    return Response.json({ success: true, result: { id: 'provider-op-2', environment: 'production',
+                        latest_stage: { name: 'queued', status: 'idle' } } });
+                }
+                if (target.kind === 'cloudflare-pages' && pathname === '/client/v4/accounts/cf_account/pages/projects/backend/deployments/provider-op-2') {
+                    observeCalls += 1;
+                    return Response.json({ success: true, result: { id: 'provider-op-2', environment: 'production',
+                        latest_stage: { name: 'deploy', status: finalOutcome === 'failed' ? 'failure' : 'success' } } });
+                }
+                expect(init?.method).toBe(target.method);
+                return Response.json(target.respond(pathname));
+            });
+            vi.stubGlobal('fetch', provider);
+            const env = await createEnvironment();
+            const path = `/v1/deployments/environments/${env.environmentId}`;
+            const checked = await post(DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, {
+                serverId, projectSourceId: source.source.id, environmentId: env.environmentId, controllerMachineId: null,
+                target: target.target, fields: target.fields, hostedCredential,
+            });
+            expect(checked.statusCode, checked.body).toBe(200);
+            const inspection = DeploymentTargetCheckResultV1Schema.parse(checked.json());
+            if (inspection.kind !== 'ready') throw new Error('Expected ready target inspection');
+            const linked = await post(`${path}/targets`, {
+                serverId, environmentId: env.environmentId, expectedRevision: env.revision, requestKey: randomUUID(),
+                role: 'runtime', targetId: target.target.localId, targetKind: target.kind, machines: [],
+                source: { kind: 'plugin', contribution: target.target },
+                hostedProvider: { t: 'plain', v: inspection.provider },
+            });
+            expect(linked.statusCode, linked.body).toBe(200);
+            const { targetLinkId } = linked.json<{ targetLinkId: string }>();
+            let worker = startDeploymentWorker();
+            try {
+                const deployed = await post(`${path}/deploy`, {
+                    serverId, environmentId: env.environmentId, targetLinkId, hostedCredential, requestKey: randomUUID(),
+                });
+                expect(deployed.statusCode, deployed.body).toBe(200);
+                const accepted = DeploymentReceiptResultV1Schema.parse(deployed.json());
+                if (!accepted.ok) throw new Error(accepted.error);
+                await worker.settled();
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: accepted.deploymentId } }))
+                    .resolves.toMatchObject({ state: 'running', settledAt: null, requestedByAccountId: account.id,
+                        acceptedHostedOperation: { pendingAtProvider: { providerDeploymentId: 'provider-op-2' } } });
+                await worker.stop();
+                worker = startDeploymentWorker();
+                await vi.waitFor(async () => {
+                    await expect(db.deployment.findUniqueOrThrow({ where: { id: accepted.deploymentId } }))
+                        .resolves.toMatchObject({ state: finalOutcome, settledAt: expect.any(Date),
+                            acceptedHostedOperation: { outcome: { result: { state: finalOutcome, providerDeploymentId: 'provider-op-2' } } } });
+                }, { timeout: 15_000 });
+                expect(observeCalls).toBeGreaterThanOrEqual(1);
+                await expect(db.deploymentTargetLink.findUniqueOrThrow({ where: { id: targetLinkId } }))
+                    .resolves.toMatchObject({ activeDeploymentId: finalOutcome === 'succeeded' ? accepted.deploymentId : null });
+            } finally { await worker.stop(); }
+        }, 'plain');
+    });
+
+    it('settles a permanent HTTP 400 observation refusal terminally and recovers a transient HTTP 503 observation', async () => {
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', undefined);
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', undefined);
+        const target = apiTargets[2]; // cloudflare-workers (1s cadence)
+        await withHostedDeploymentFixture(async ({ source, createEnvironment, post }) => {
+            const saved = await post('/v1/account/saved-secrets/resources', {
+                resourceId: randomUUID(), displayName: 'Provider API token', kind: 'token', encryptionMode: 'plain',
+                storedContent: { t: 'plain', v: { v: 1, name: 'Provider API token', kind: 'token', value: 'provider-fixture-token',
+                    hostedWorkerConsents: [{ service: 'always_on', purpose: 'api_deploy' }] } },
+            });
+            expect(saved.statusCode, saved.body).toBe(200);
+            const { resourceId, revision: resourceRevision } = saved.json<{ resourceId: string; revision: number }>();
+            const hostedCredential = { resourceId, resourceRevision };
+            let deploySeq = 0;
+            let permanentObserveCalls = 0;
+            let transientObserveCalls = 0;
+            const provider = vi.fn<typeof fetch>(async (url, init) => {
+                const { origin, pathname } = new URL(String(url));
+                expect(origin).toBe(target.origin);
+                if (init?.method === 'POST' && pathname === `/client/v4/accounts/${'a'.repeat(32)}/builds/triggers/trigger-selected/builds`) {
+                    deploySeq += 1;
+                    return Response.json({ success: true, result: { build_uuid: `provider-op-refusal-${deploySeq}`, status: 'queued' } });
+                }
+                if (pathname === `/client/v4/accounts/${'a'.repeat(32)}/builds/builds/provider-op-refusal-1`) {
+                    permanentObserveCalls += 1;
+                    return Response.json({ success: false, errors: [{ code: 10000, message: 'Bad build request' }] }, { status: 400 });
+                }
+                if (pathname === `/client/v4/accounts/${'a'.repeat(32)}/builds/builds/provider-op-refusal-2`) {
+                    transientObserveCalls += 1;
+                    if (transientObserveCalls === 1) {
+                        return new Response('Service unavailable', { status: 503 });
+                    }
+                    return Response.json({ success: true, result: { build_uuid: 'provider-op-refusal-2', status: 'stopped', build_outcome: 'success' } });
+                }
+                if (pathname === `/client/v4/accounts/${'a'.repeat(32)}/workers/scripts/backend/deployments`) {
+                    return Response.json({ success: true, result: { deployments: [{ id: 'dep-2', versions: [{ version_id: 'ver-2', percentage: 100 }] }] } });
+                }
+                if (pathname === `/client/v4/accounts/${'a'.repeat(32)}/builds/builds`) {
+                    return Response.json({ success: true, result: { builds: { 'ver-2': { build_uuid: 'provider-op-refusal-2' } } } });
+                }
+                if (pathname.endsWith('/subdomain')) {
+                    return Response.json({ success: true, result: pathname.includes('/scripts/') ? { enabled: false } : { subdomain: 'example' } });
+                }
+                return Response.json(target.respond(pathname));
+            });
+            vi.stubGlobal('fetch', provider);
+            const env = await createEnvironment();
+            const path = `/v1/deployments/environments/${env.environmentId}`;
+            const checked = await post(DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, {
+                serverId, projectSourceId: source.source.id, environmentId: env.environmentId, controllerMachineId: null,
+                target: target.target, fields: target.fields, hostedCredential,
+            });
+            expect(checked.statusCode, checked.body).toBe(200);
+            const inspection = DeploymentTargetCheckResultV1Schema.parse(checked.json());
+            if (inspection.kind !== 'ready') throw new Error('Expected ready target inspection');
+            const linked = await post(`${path}/targets`, {
+                serverId, environmentId: env.environmentId, expectedRevision: env.revision, requestKey: randomUUID(),
+                role: 'runtime', targetId: target.target.localId, targetKind: target.kind, machines: [],
+                source: { kind: 'plugin', contribution: target.target },
+                hostedProvider: { t: 'plain', v: inspection.provider },
+            });
+            expect(linked.statusCode, linked.body).toBe(200);
+            const { targetLinkId } = linked.json<{ targetLinkId: string }>();
+            const worker = startDeploymentWorker();
+            try {
+                // 1) Permanent HTTP 400 refusal must settle terminally as 'failed' (once, no retry loop) and free the Environment.
+                const first = await post(`${path}/deploy`, {
+                    serverId, environmentId: env.environmentId, targetLinkId, hostedCredential, requestKey: randomUUID(),
+                });
+                expect(first.statusCode, first.body).toBe(200);
+                const firstAccepted = DeploymentReceiptResultV1Schema.parse(first.json());
+                if (!firstAccepted.ok) throw new Error(firstAccepted.error);
+                await vi.waitFor(async () => {
+                    await expect(db.deployment.findUniqueOrThrow({ where: { id: firstAccepted.deploymentId } }))
+                        .resolves.toMatchObject({
+                            state: 'failed', settledAt: expect.any(Date),
+                            acceptedHostedOperation: { outcome: { error: 'provider_request_failed', failureCause: { httpStatus: 400 } } },
+                        });
+                }, { timeout: 4_000 });
+                expect(permanentObserveCalls).toBe(1);
+
+                // 2) Next Deploy on the same Environment is admitted immediately; a transient 503 retries and settles succeeded.
+                const second = await post(`${path}/deploy`, {
+                    serverId, environmentId: env.environmentId, targetLinkId, hostedCredential, requestKey: randomUUID(),
+                });
+                expect(second.statusCode, second.body).toBe(200);
+                const secondAccepted = DeploymentReceiptResultV1Schema.parse(second.json());
+                if (!secondAccepted.ok) throw new Error(secondAccepted.error);
+                await vi.waitFor(async () => {
+                    await expect(db.deployment.findUniqueOrThrow({ where: { id: secondAccepted.deploymentId } }))
+                        .resolves.toMatchObject({
+                            state: 'succeeded', settledAt: expect.any(Date),
+                            acceptedHostedOperation: { outcome: { result: { state: 'succeeded', providerDeploymentId: 'provider-op-refusal-2' } } },
+                        });
+                }, { timeout: 6_000 });
+                expect(transientObserveCalls).toBe(2);
+            } finally { await worker.stop(); }
+        }, 'plain');
+    });
 
     it.each(['plain', 'e2ee'] as const)('replays an approved %s Session deploy using the requester on another Account’s installation', async mode => {
         vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', undefined);
@@ -1102,7 +1337,7 @@ describe('hosted deployment admission', () => {
                         expect(pending).toMatchObject({ state: 'running', settledAt: null, acceptedControllerMachineId: null,
                             acceptedHostedOperation: { pendingAtProvider: { providerDeploymentId: 'dpl_exact_2' } } });
                         expect(await db.machine.count()).toBe(0);
-                        expect(await db.session.count()).toBe(0);
+                        expect(await db.session.count({ where: { accountId: account.id } })).toBe(0);
                         expect(await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: targetLinkId } }))
                             .toMatchObject({ activeDeploymentId: firstId });
 
@@ -1262,7 +1497,8 @@ describe('hosted deployment admission', () => {
                         expect(await currentTargetLinkRevision()).toBe(currentLink.revision + 1);
                         nativeStatus.set('dpl_exact_6', 'READY');
                         nativeStatus.set('dpl_exact_7', 'READY');
-                        worker = startDeploymentWorker();
+                        // Reuse the single-socket PGlite broker fixture's serialized concurrency bound for concurrent observations.
+                        worker = startDeploymentWorker({ concurrency: 1 });
                         await vi.waitFor(async () => expect(await readReceipt(neighborId)).toMatchObject({ state: 'succeeded' }),
                             { timeout: 5000 });
                         const live = await readReceipt(staleId);
