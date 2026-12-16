@@ -59,14 +59,19 @@ function AutoMenu() {
 
 /** The edge the menu hangs from, for a trigger at `trigger` and the window rects the layout gave each pane. */
 async function openEdge(trigger: Readonly<{ x: number; width: number }>, panes: Readonly<Record<string, Readonly<{ x: number; width: number }>>>,
-    node: React.ReactElement): Promise<'start' | 'end'> {
+    node: React.ReactElement, checkScrollReads = false): Promise<'start' | 'end'> {
     const container = document.createElement('div');
     document.body.append(container);
     const root = createRoot(container);
     cleanup = async () => { await act(async () => root.unmount()); container.remove(); };
     // jsdom has no layout: each pane's window rect is the measured boundary.
+    let anchorY = 200;
+    let anchorReads = 0;
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-        if (this.dataset.testid === 'filter') return new DOMRect(trigger.x, 200, trigger.width, 32);
+        if (this.dataset.testid === 'filter') {
+            anchorReads += 1;
+            return new DOMRect(trigger.x, anchorY, trigger.width, 32);
+        }
         const pane = panes[this.dataset.testid ?? ''] ?? panes[this.getAttribute('aria-label') ?? ''];
         if (pane) return new DOMRect(pane.x, 0, pane.width, viewport.height);
         return new DOMRect(0, 0, MENU_WIDTH, 120);
@@ -79,6 +84,20 @@ async function openEdge(trigger: Readonly<{ x: number; width: number }>, panes: 
     expect(panel?.style.opacity).toBe('1');
     const left = Number.parseFloat(panel!.style.left);
     expect([trigger.x, trigger.x + trigger.width - MENU_WIDTH]).toContain(left);
+    if (checkScrollReads) {
+        const previousTop = Number.parseFloat(panel!.style.top);
+        anchorReads = 0;
+        anchorY -= 40;
+        await act(async () => {
+            container.dispatchEvent(new Event('scroll'));
+            await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+        });
+        await vi.waitFor(() => {
+            const moved = document.querySelector<HTMLElement>('[id^="popover-"]');
+            expect(Number.parseFloat(moved!.style.top)).toBe(previousTop - 40);
+        });
+        expect(anchorReads).toBe(1);
+    }
     return left === trigger.x ? 'start' : 'end';
 }
 
@@ -88,7 +107,7 @@ describe('Popover: an auto-aligned popover faces the open side of the pane it wa
     it('opens a page\'s menu away from the page\'s own rail, though the window has more room on that side', async () => {
         const { t } = await import('@/text');
         expect(await openEdge(FILTER, { [t('settingsKeyboard.paneRegions.main')]: PAGE },
-            <DestinationContentRegion><AutoMenu /></DestinationContentRegion>)).toBe('start');
+            <DestinationContentRegion><AutoMenu /></DestinationContentRegion>, true)).toBe('start');
     });
 
     it('measures the column the trigger stands in when the page docks a pane beside it', async () => {

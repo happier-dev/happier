@@ -1273,6 +1273,11 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
 
         const measureOnce = async (): Promise<boolean> => {
             const anchorNode = resolvedAnchorMode === 'view' ? (anchorRef.current as any) : null;
+            // Placement, facing and clearance use the same window-space sample within this pass.
+            let anchorWindowMeasurement: Promise<WindowRect | null> | undefined;
+            const readAnchorWindowRect = () => anchorWindowMeasurement ??= resolvedAnchorMode === 'rect'
+                ? Promise.resolve(anchorRectFromProp)
+                : measureInWindow(anchorNode);
             const boundaryNodeRaw = boundaryRef?.current as any;
             const portalRootNode =
                 Platform.OS !== 'web' && shouldPortalNative
@@ -1364,7 +1369,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
                 }> | null> => {
                     if (Platform.OS === 'web') return null;
                     const portalRootWindowRect = await measureInWindow(portalRootNode);
-                    const anchorWindowRect = await measureInWindow(anchorNode);
+                    const anchorWindowRect = await readAnchorWindowRect();
                     if (!portalRootWindowRect || !anchorWindowRect) return null;
                     const deltaRect: WindowRect = {
                         x: anchorWindowRect.x - portalRootWindowRect.x,
@@ -1410,7 +1415,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
                     // modal presentations), fall back to boundary-relative window measurements as
                     // a last resort.
                     const boundaryWindowRect = boundaryNode ? await measureInWindow(boundaryNode) : null;
-                    const anchorWindowRect = await measureInWindow(anchorNode);
+                    const anchorWindowRect = await readAnchorWindowRect();
                     const originWindowRect = boundaryWindowRect;
                     if (originWindowRect && anchorWindowRect) {
                         anchorRect = {
@@ -1425,8 +1430,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
             }
 
             if (!anchorRect && resolvedAnchorMode === 'view') {
-                anchorRect = Platform.OS === 'web' ? measureDomRectInWindow(anchorNode) : null;
-                anchorRect ??= await measureInWindow(anchorNode);
+                anchorRect = await readAnchorWindowRect();
             }
 
             const measureNativePortalBoundary = async () => {
@@ -1557,7 +1561,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
                 // Same carry as the clearance below: window-space rects, moved into the anchor's space.
                 const [horizontalWindowRect, anchorWindowRect] = await Promise.all([
                     measureInWindow(horizontalBoundaryNode),
-                    resolvedAnchorMode === 'rect' ? Promise.resolve(anchorRectFromProp) : measureInWindow(anchorNode),
+                    readAnchorWindowRect(),
                 ]);
                 if (!isMountedRef.current) return false;
                 if (horizontalWindowRect && anchorWindowRect) {
@@ -1579,7 +1583,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
             if (paneNode && !boundaryNode && !horizontalBoundaryNode) {
                 const [paneWindowRect, anchorWindowRect] = await Promise.all([
                     measureInWindow(paneNode),
-                    resolvedAnchorMode === 'rect' ? Promise.resolve(anchorRectFromProp) : measureInWindow(anchorNode),
+                    readAnchorWindowRect(),
                 ]);
                 if (!isMountedRef.current) return false;
                 if (paneWindowRect && paneWindowRect.width > 0 && anchorWindowRect) {
@@ -1593,7 +1597,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
                 // offset, so a portal-relative anchor and a window-relative clearance never mix.
                 const [clearanceWindowRect, anchorWindowRect] = await Promise.all([
                     measureInWindow(clearanceNode),
-                    resolvedAnchorMode === 'rect' ? Promise.resolve(anchorRectFromProp) : measureInWindow(anchorNode),
+                    readAnchorWindowRect(),
                 ]);
                 if (!isMountedRef.current) return false;
                 if (clearanceWindowRect && anchorWindowRect) {
