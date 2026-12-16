@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { View } from 'react-native';
 
-import { mountThroughReactNativeWeb } from '../rnwMount.testSupport.js';
+import { expectMaterialOpacity, mountThroughReactNativeWeb } from '../rnwMount.testSupport.js';
 import { createHostApiStub, createSurfaceContext } from '../surfaceFixture.testSupport.js';
 import { PluginUiPresentationHostProviderInternal, type PluginUiPresentationHost } from '../presentationHost/context.js';
 import { Button, Card, Surface, Text } from './index.js';
@@ -50,9 +50,9 @@ describe('Surface and Card', () => {
       { ...context, theme: { ...context.theme, surfaceFinish: { card: gradient } } });
     const outer = mount.container.querySelector<HTMLElement>('[data-testid="outer-card"]')!.firstElementChild!;
     const inner = mount.container.querySelector<HTMLElement>('[data-testid="inner-card"]')!.firstElementChild!;
-    expect(getComputedStyle(outer).backgroundColor).toContain('--happier-glass-card-opacity');
+    expectMaterialOpacity(outer, context.theme.colors.surface, 'card');
     expect(getComputedStyle(outer).backgroundImage).toContain('linear-gradient');
-    expect(getComputedStyle(inner).backgroundColor).toContain('--happier-glass-card-nested-opacity');
+    expectMaterialOpacity(inner, context.theme.colors.surface, 'card', true);
     expect(['', 'none']).toContain(getComputedStyle(inner).backgroundImage);
     expect(inner.textContent).toBe('Nested content');
     mount.unmount();
@@ -91,23 +91,28 @@ describe('Surface and Card', () => {
     expect(getComputedStyle(mount.container.querySelector<HTMLElement>('[data-testid="inner-segments"] [role="radio"]')!).backgroundColor).toBe(resolveRenderedColor('backgroundColor', '#ffffff'));
     mount.unmount();
   });
-  it('paints a choice tile on a floating plane as its own card, never as a field coat (journey-deploy lab, owner 11-16)', () => {
+  it('draws choice tile outlines over the same floating coat', () => {
     const host: PluginUiPresentationHost = {
       renderMarkdown: () => null, renderCodeBlock: () => null, renderPopover: () => null, renderIcon: () => null,
       resolveMaterialColor: () => 'rgba(235, 230, 225, 0.1)',
     };
     const mount = mountSurface(<PluginUiPresentationHostProviderInternal host={host}>
-      <HappierMaterialRoleProvider role="floating" resolveMaterialColor={host.resolveMaterialColor}>
-      <HappierMaterialSurface materialRole="floating">
+      <HappierMaterialRoleProvider resolveMaterialColor={host.resolveMaterialColor}>
+      <HappierMaterialSurface testID="tile-plane" materialRole="floating" style={{ backgroundColor: '#ddeeff' }}>
         <HappierSelectionTiles variant="card" accessibilityLabel="Tiles" options={[{ id: 'one', title: 'One' }, { id: 'two', title: 'Two' }]} value="one" onChange={() => {}} colors={{ tileBackground: '#112233', tileBorder: '#445566', selection: '#000000', glyph: '#445566', ring: '#445566', previewBackground: '#112233', actionBackground: '#112233', actionBorderHovered: '#445566' }} renderText={({ text }) => <Text value={text} />} renderGlyph={() => null} />
       </HappierMaterialSurface>
       </HappierMaterialRoleProvider>
     </PluginUiPresentationHostProviderInternal>);
-    const backgrounds = [...mount.container.querySelectorAll<HTMLElement>('div')].map(node => getComputedStyle(node).backgroundColor);
-    // Native already paints tiles as their own surface; on web they no longer take the plane's field coat.
-    expect(backgrounds.filter(color => color === resolveRenderedColor('backgroundColor', '#112233'))).toHaveLength(2);
-    expect(backgrounds).not.toContain(resolveRenderedColor('backgroundColor', 'rgba(235, 230, 225, 0.1)'));
-    mount.unmount();
+    try {
+      const plane = mount.container.querySelector<HTMLElement>('[data-testid="tile-plane"]')!;
+      expectMaterialOpacity(plane, '#ddeeff', 'floating');
+      const choices = [...plane.querySelectorAll<HTMLElement>('[role="radio"]')];
+      expect(choices.map(choice => choice.getAttribute('aria-label'))).toEqual(['One', 'Two']);
+      for (const choice of choices) {
+        expect(getComputedStyle(choice.parentElement!).backgroundColor).toBe(resolveRenderedColor('backgroundColor', 'transparent'));
+      }
+      expect(getComputedStyle(choices[1]!.parentElement!).borderTopColor).toBe(resolveRenderedColor('borderTopColor', '#445566'));
+    } finally { mount.unmount(); }
   });
   it('does not invent a containing finish when a standalone surface declares nested topology', () => {
     const gradient = { colors: ['rgba(0,0,0,0)', 'rgba(0,0,0,0.024)'] as const };
@@ -197,7 +202,7 @@ describe('Surface and Card', () => {
     );
     const body = mount.container.querySelector<HTMLElement>('[data-testid="material-surface"]')!.firstElementChild!;
 
-    expect(getComputedStyle(body).backgroundColor).toContain('var(--happier-glass-sidebar-opacity, 100%)');
+    expectMaterialOpacity(body, createSurfaceContext().theme.colors.surface, 'sidebar');
     expect(['', '1']).toContain(getComputedStyle(body).opacity);
     expect(body.textContent).toBe('Readable foreground');
     mount.unmount();
@@ -243,9 +248,10 @@ describe('Surface and Card', () => {
       </Surface>,
     );
     const body = (id: string) => mount.container.querySelector<HTMLElement>(`[data-testid="${id}"]`)!.firstElementChild!;
-    expect(getComputedStyle(body('content-plane')).backgroundColor).toContain('var(--happier-glass-content-opacity, 100%)');
-    expect(getComputedStyle(body('nested-card')).backgroundColor).toContain('var(--happier-glass-card-opacity, 100%)');
-    expect(getComputedStyle(body('floating-plane')).backgroundColor).toContain('var(--happier-glass-floating-opacity, 100%)');
+    const fill = createSurfaceContext().theme.colors.surface;
+    expectMaterialOpacity(body('content-plane'), fill, 'content');
+    expectMaterialOpacity(body('nested-card'), fill, 'card');
+    expectMaterialOpacity(body('floating-plane'), fill, 'floating');
     expect(['', '1']).toContain(getComputedStyle(body('nested-card')).opacity);
     mount.unmount();
   });

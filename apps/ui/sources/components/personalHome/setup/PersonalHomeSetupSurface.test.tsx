@@ -1,7 +1,10 @@
+import Color from 'color';
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
+import { readBrowserMaterialVariables, resolveBrowserMaterialPaint } from '@/dev/testkit/glassBackdrop';
+import { resolveGlassPresentationVariables } from '@/components/ui/glass/glassDocumentPresentation';
 import { hasTranslation, setPreferredLanguageFromSettings, tLoose } from '@/text';
 
 import { PersonalHomeSetupSurface } from './PersonalHomeSetupSurface';
@@ -338,10 +341,12 @@ describe('PersonalHomeSetupSurface', () => {
             const material = flattenStyle(layer?.props.style);
             if (reduced) {
                 expect(material.backdropFilter).toBeUndefined();
-                expect(material.backgroundColor).toEqual(expect.any(String));
-                // The material resolves through the glass opacity variable, which stays fully opaque (100%) here.
-                expect(material.backgroundColor).toContain('var(--happier-glass-floating-opacity, 100%)');
-                expect(material.backgroundColor).not.toMatch(/rgba\([^)]*,\s*0?\.\d+\)/);
+                const variables = {
+                    ...resolveGlassPresentationVariables({}, { reduceTransparency: true }),
+                    ...readBrowserMaterialVariables(layer!),
+                };
+                const paint = resolveBrowserMaterialPaint(String(material.backgroundColor), variables);
+                expect(Color(paint).alpha()).toBe(1);
             } else {
                 expect(material.backdropFilter).toMatch(/^blur\(/);
             }

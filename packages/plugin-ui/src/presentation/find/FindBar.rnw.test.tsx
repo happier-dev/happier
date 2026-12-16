@@ -3,7 +3,7 @@ import { act } from 'react';
 import { describe, expect, it } from 'vitest';
 import { Platform, Text, View } from 'react-native';
 
-import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
+import { expectMaterialOpacity, mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import { createHostApiStub, createSurfaceContext } from '../../surfaceFixture.testSupport.js';
 import { PluginUiProvider } from '../../components/PluginUiProvider.js';
 import { HappierMaterialSurface } from '../layout/Surface.js';
@@ -124,7 +124,7 @@ describe('HappierFindBar', () => {
     const capsule = byTestId(mounted.container, 'find.capsule');
     expect(capsule).toBeTruthy();
     expect(getComputedStyle(capsule!).backgroundImage).toContain('linear-gradient');
-    expect(getComputedStyle(capsule!).backgroundColor).toContain('--happier-glass-floating-opacity');
+    expectMaterialOpacity(capsule!, colors.surface, 'floating');
     expect(mounted.container.querySelector('svg')).toBeNull();
     const field = byTestId(mounted.container, 'find.field')!;
     const input = byTestId(mounted.container, 'find.input') as HTMLInputElement;
@@ -210,7 +210,7 @@ describe('HappierFindBar', () => {
       expect(capsule.contains(note)).toBe(presentation === 'keyboardSeated');
       if (presentation === 'inline') {
         expect(getComputedStyle(note).backgroundImage).toContain('linear-gradient');
-        expect(getComputedStyle(note).backgroundColor).toContain('--happier-glass-floating-opacity');
+        expectMaterialOpacity(note, colors.surface, 'floating');
       } else {
         expect(['', 'none']).toContain(getComputedStyle(note).backgroundImage);
         expect(['', 'transparent', 'rgba(0, 0, 0, 0)']).toContain(getComputedStyle(note).backgroundColor);

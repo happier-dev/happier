@@ -1,5 +1,30 @@
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { expect } from 'vitest';
+
+import { happierMaterialBackgroundColor, type HappierMaterialRole } from './presentation/layout/material.js';
+
+/** Exercise the root opacity publication and the actual RNW paint together. */
+export function expectMaterialOpacity(element: Element, baseColor: string, role: HappierMaterialRole, nested = false): void {
+  const root = element.ownerDocument.documentElement;
+  const property = `--happier-glass-${role}-${nested ? 'nested-' : ''}opacity`;
+  const previous = root.style.getPropertyValue(property);
+  const probe = element.ownerDocument.body.appendChild(element.ownerDocument.createElement('div'));
+  probe.style.backgroundColor = happierMaterialBackgroundColor(baseColor, role, true, nested);
+  try {
+    for (const opacity of nested ? [0, 1] : [0.72, 0.4]) {
+      root.style.setProperty(property, `${opacity * 100}%`);
+      const fill = getComputedStyle(element).backgroundColor;
+      expect(fill).toBe(getComputedStyle(probe).backgroundColor);
+      const alpha = /\/\s*([\d.]+)\)$/u.exec(fill)?.[1];
+      expect(alpha === undefined ? 1 : Number(alpha)).toBeCloseTo(opacity, 3);
+    }
+  } finally {
+    probe.remove();
+    if (previous) root.style.setProperty(property, previous);
+    else root.style.removeProperty(property);
+  }
+}
 
 /**
  * Mount a plugin-ui element through the real React Native Web runtime.
