@@ -872,6 +872,72 @@ ${source}`);
     assert.equal(client.stdout(), 'entered');
   });
 
+for (const configured of ['mirror', 'dangling', 'direct', 'direct-without-ready']) {
+  test(`a cold worker admission uses the account broker binding from a replica (${configured})`,
+    { skip: process.platform !== 'linux' }, async t => {
+      const fixture = await restartFixture(t);
+      const { admissionClientPath, admissionRoot } = fixture.native;
+      const replica = dirname(admissionClientPath);
+      // Isolate both OS boundaries. Never connect to the test worker's own host socket.
+      const socketModule = join(replica, 'admission_socket.mjs');
+      await writeFile(socketModule, (await readFile(socketModule, 'utf8')).replace(
+        /^export const HOST_ADMISSION_ROOT = .*;$/mu, `export const HOST_ADMISSION_ROOT = ${JSON.stringify(admissionRoot)};`));
+      const account = join(fixture.root, 'worker account');
+      const setup = join(fixture.root, 'worker-account.mjs');
+      const direct = configured.startsWith('direct');
+      await writeFile(setup, `
+        import fs from 'node:fs';
+        import os from 'node:os';
+        import { syncBuiltinESMExports } from 'node:module';
+        const info = os.userInfo();
+        os.userInfo = () => ({ ...info, homedir: ${JSON.stringify(account)} });
+        if (${direct} && process.argv[1] === ${JSON.stringify(admissionClientPath)}) {
+          const read = fs.readFileSync;
+          fs.readFileSync = (path, ...args) => path === '/proc/self/cgroup' ? '0::/\\n' : read(path, ...args);
+        }
+        syncBuiltinESMExports();
+      `);
+      withPatchedProcessEnv(t, { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import=${pathToFileURL(setup).href}`,
+        HAPPIER_STACK_CANONICAL_HOME_DIR: join(fixture.root, 'isolated-stack') });
+      const binding = join(account, '.happier-stack/admission-broker-v3.mjs');
+      const mirror = join(fixture.root, 'executor');
+      const script = join(mirror, 'admission_broker.mjs');
+      await mkdir(dirname(binding), { recursive: true });
+      await fs.promises.symlink(script, binding);
+      if (configured === 'direct-without-ready') {
+        await mkdir(mirror);
+        await writeFile(script, 'process.exitCode = 0;\n');
+      } else if (configured !== 'dangling') {
+        await mkdir(mirror);
+        await fs.promises.symlink(join(replica, 'admission_memory.mjs'), join(mirror, 'admission_memory.mjs'));
+        const broker = join(replica, 'admission_broker.mjs');
+        await copyFile(broker, script);
+        await fs.promises.appendFile(script, `
+          if (process.argv[2] === '--serve') appendFileSync(${JSON.stringify(join(mirror, 'scope'))},
+            readFileSync('/proc/self/cgroup', 'utf8'));
+        `);
+        await writeFile(broker, 'process.exitCode = 76;\n');
+      }
+      const client = fixture.start('process.stdout.write("admitted");');
+      if (configured === 'dangling' || configured === 'direct-without-ready') {
+        assert.deepEqual(await client.closed, [75, null], client.stderr());
+        assert.match(client.stderr(), /HSTACK_ADMISSION_UNAVAILABLE:restart-client/);
+        assert.equal(fs.existsSync(brokerAddress(admissionRoot)), false);
+      } else {
+        assert.deepEqual(await client.closed, [0, null], client.stderr());
+        assert.equal(client.stdout(), 'admitted');
+        const callerScope = await readFile('/proc/self/cgroup', 'utf8');
+        const brokerScope = await readFile(join(mirror, 'scope'), 'utf8');
+        if (!direct && callerScope.includes(`0::/user.slice/user-${process.getuid()}.slice/`)) {
+          assert.notEqual(brokerScope, callerScope);
+          assert.match(brokerScope, /\/[^/]+\.service\s*$/u);
+        } else {
+          assert.equal(brokerScope, callerScope);
+        }
+      }
+    });
+}
+
 test('a genuine broker startup failure remains a typed terminal refusal',
   { skip: process.platform !== 'linux' }, async t => {
     const fixture = await restartFixture(t);

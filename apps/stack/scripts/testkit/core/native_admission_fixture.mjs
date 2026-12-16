@@ -285,6 +285,9 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     const notificationModule = 'packages/cli-common/fileChangeObserver.mjs';
     await mkdir(dirname(join(checkout, notificationModule)), { recursive: true });
     await copyFile(join(sourceRoot, notificationModule), join(checkout, notificationModule));
+    const homeModule = 'apps/stack/scripts/utils/paths/canonical_home.mjs';
+    await mkdir(dirname(join(checkout, homeModule)), { recursive: true });
+    await copyFile(join(sourceRoot, homeModule), join(checkout, homeModule));
     await copyFile(admissionClientSourcePath, join(proc, 'admission_client.mjs'));
     await copyFile(join(dirname(admissionClientSourcePath), 'admission_socket.mjs'), join(proc, 'admission_socket.mjs'));
     // The fixture worker has no dedicated physical scope. Keep the runner's

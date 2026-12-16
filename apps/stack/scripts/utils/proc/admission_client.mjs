@@ -1,21 +1,22 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstatSync } from 'node:fs';
-import { lstat, readFile } from 'node:fs/promises';
+import { lstat, readFile, realpath } from 'node:fs/promises';
 import { createConnection, createServer } from 'node:net';
-import { constants, tmpdir } from 'node:os';
+import { constants, tmpdir, userInfo } from 'node:os';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
 import { isInAdmissionJobsSlice, readLinuxHostAvailableMemoryKiB, readOwnJobScopeMemoryMax, readOwnJobScopeMemoryMeasurement, readProcessJobScopeCpuUsageUsec, readProcessJobScopeOomCount, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
-import { brokerAddress } from './admission_socket.mjs';
+import { getCanonicalHomeDirFromEnv } from '../paths/canonical_home.mjs';
+import { brokerAddress, HOST_ADMISSION_ROOT } from './admission_socket.mjs';
 import { resolveReleasedUserService } from './released_spawn.mjs';
 import { ADMISSION_CPU_WORKER_FLAGS, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, PREPARATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, isTypeScriptCompilationClass, resolveAdmissionCpuCost, resolveAdmissionDiskClass, resolveHeavyweightMemoryFloorKiB, resolveNodeOldSpaceMiB } from '../dev_targets/command_resources.mjs';
 
 const execFileAsync = promisify(execFile);
-const brokerPath = fileURLToPath(new URL('./admission_broker.mjs', import.meta.url));
+const localBrokerPath = fileURLToPath(new URL('./admission_broker.mjs', import.meta.url));
 const launcherPath = fileURLToPath(new URL('../../../bin/hstack-exec', import.meta.url));
 const brokerDisconnected = error => ['ECONNRESET', 'EPIPE', 'ECONNREFUSED', 'ENOENT'].includes(error.code);
 
@@ -36,6 +37,21 @@ class BrokerStartupUnavailable extends Error {
 
 async function startBroker(root) {
   const absoluteRoot = resolve(root);
+  let brokerPath = localBrokerPath;
+  if (absoluteRoot === HOST_ADMISSION_ROOT) {
+    // Admission belongs to the OS account, even when a replica has an isolated Home.
+    try {
+      const home = getCanonicalHomeDirFromEnv({ HOME: userInfo().homedir });
+      const binding = join(home, 'admission-broker-v3.mjs');
+      const entry = lstatSync(binding, { throwIfNoEntry: false });
+      if (entry) {
+        if (!entry.isSymbolicLink()) throw new Error('expected a broker symlink');
+        brokerPath = await realpath(binding);
+      }
+    } catch (cause) {
+      throw new BrokerStartupUnavailable('host admission broker binding unavailable', { cause });
+    }
+  }
   const service = resolveReleasedUserService(process.execPath, [brokerPath, '--serve', absoluteRoot, '--notify-ready'], {
     cwd: absoluteRoot,
     unsetEnvironment: ['NODE_TEST_CONTEXT', 'HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT', 'HAPPIER_HEAVYWEIGHT_ADMISSION_FLOOR_KIB'],
@@ -58,7 +74,9 @@ async function startBroker(root) {
     });
     const lines = createInterface({ input: child.stdout });
     child.once('error', reject);
-    child.once('exit', status => { if (status !== 0) reject(new BrokerStartupUnavailable('host admission broker startup failed')); });
+    // A concurrent starter may exit successfully with "ready" still buffered.
+    // Only close guarantees stdout has drained. Exit zero alone is not readiness.
+    child.once('close', () => reject(new BrokerStartupUnavailable('host admission broker startup failed')));
     lines.once('line', line => {
       if (line !== 'ready') { reject(new BrokerStartupUnavailable('host admission broker readiness unavailable')); return; }
       lines.close();

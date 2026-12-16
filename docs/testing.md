@@ -789,6 +789,14 @@ initial resource observation. The admission root's startup lock and socket
 arbitrate concurrent starts. Linux callers outside the per-user slice use the
 direct launch path.
 
+On managed workers, point the OS account's `~/.happier-stack/admission-broker-v3.mjs`
+symlink at `apps/stack/scripts/utils/proc/admission_broker.mjs` in the worker's
+executor mirror. Only a cold start of the shared host broker reads this link.
+A missing link keeps local startup for unconfigured hosts. A broken or invalid
+link reports broker unavailability instead of starting the requesting replica's
+version. Repair the link or mirror to resume. Older clients without this lookup
+must drain before relying on the binding across all replicas.
+
 In current 0.3 development, the Linux host admission broker owns capacity and
 arrival order within each priority tier, with head-floor reservation and backfill. CPU reservations share
 that queue and each slot's lifetime with memory. The broker reads the OS's
