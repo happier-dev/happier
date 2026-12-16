@@ -20,6 +20,11 @@ export { isProjectCheckoutRemovalActionIdV1 } from './projectActionIdsV1.js';
 export const SESSION_HANDOFF_ACTION_ID_V1 = 'session.handoff' as const;
 export const EXECUTION_RUN_START_ACTION_ID_V1 = 'execution.run.start' as const;
 export const EXECUTION_RUN_GET_ACTION_ID_V1 = 'execution.run.get' as const;
+export const EXECUTION_RUN_WAIT_ACTION_ID_V1 = 'execution.run.wait' as const;
+
+export function isExecutionRunObservationActionIdV1(actionId: string): boolean {
+  return actionId === EXECUTION_RUN_GET_ACTION_ID_V1 || actionId === EXECUTION_RUN_WAIT_ACTION_ID_V1;
+}
 export const EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 = 'execution.run.ensure_or_start' as const;
 export const REPORTS_BOARD_DIGEST_ACTION_ID_V1 = 'reports.board.digest' as const;
 export const PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1 = 'plugins.sessionHooks.install' as const;
@@ -954,7 +959,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'execution.run.cancel_turn',
     'execution.run.action',
     'execution.run.permission.respond',
-    'execution.run.wait',
+    EXECUTION_RUN_WAIT_ACTION_ID_V1,
   ],
   session_targeting: [
     'session.targets.resolve',

@@ -22,6 +22,7 @@ export {
 export {
   SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS,
   API_TOKEN_SOCKET_EVENT_ACTIONS,
+  isAttachedRunObservationSessionRpc,
   isSocketRpcSessionAuthorizationNamespace,
   resolveSocketRpcProviderStartingMethod,
   resolveSocketRpcSameAccountSessionAuthorizationV1,

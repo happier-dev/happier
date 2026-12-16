@@ -4140,6 +4140,12 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         expect(targetEmitWithAck).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REQUEST, expect.objectContaining({
             method: publisherMethod, authorization: { kind: 'session.write', sessionId: 'sess_1', authority: 'sessionOwner' },
         }));
+        const ownerRead = vi.fn();
+        await triggerSocketHandler(ownerSocket, SOCKET_RPC_EVENTS.CALL, readRequest, ownerRead);
+        expect(ownerRead).toHaveBeenCalledWith({ ok: true, result: { ok: true } });
+        expect(targetEmitWithAck).toHaveBeenLastCalledWith(SOCKET_RPC_EVENTS.REQUEST, expect.objectContaining({
+            method: readMethod, authorization: { kind: 'session.write', sessionId: 'sess_1', authority: 'sessionOwner' },
+        }));
         sessionShareFindUniqueMock.mockResolvedValue(null);
         const revokedRead = vi.fn();
         await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, readRequest, revokedRead);

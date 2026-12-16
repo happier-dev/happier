@@ -2100,16 +2100,18 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     return this.runs.get(runId) ?? null;
   }
 
-  /** Request reads never expose detached work on the strength of Machine access alone. */
   async getForRequest(
     runId: string,
     scopeSessionId: string | null,
     requester: ExecutionRunState['requesterWorkAttributionV1'],
-    options?: Readonly<{ refreshRetained?: boolean }>,
+    options?: Parameters<ExecutionRunHostBridgeContract['getForRequest']>[3],
   ): Promise<ExecutionRunState | null> {
     if (options?.refreshRetained || !this.runs.has(runId)) await this.recoverRetainedRun(runId);
     const run = this.runs.get(runId);
-    return run && this.isRunInRequestScope(run, scopeSessionId, requester) ? run : null;
+    if (!run || !this.isRunInRequestScope(run, scopeSessionId, requester)) return null;
+    const accountId = options?.protectedObservationAccountId;
+    if (accountId !== undefined && !isExecutionRunInRequesterAccountScope(run, accountId ?? undefined)) return null;
+    return run;
   }
 
   async deleteForRequest(runId: string, requester: ExecutionRunState['requesterWorkAttributionV1']): Promise<ExecutionRunHistoryDeleteResult> {

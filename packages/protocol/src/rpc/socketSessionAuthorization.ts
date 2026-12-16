@@ -339,6 +339,12 @@ export function resolveSocketRpcSessionAuthorization(
   return SOCKET_RPC_SESSION_WRITE_AUTHORIZATION.get(normalized) ?? null;
 }
 
+/** These read-only routes may prove Session ownership without acquiring new work authority. */
+export function isAttachedRunObservationSessionRpc(method: string): boolean {
+  const unscoped = resolveUnscopedSocketRpcMethod(method);
+  return unscoped === SESSION_RPC_METHODS.EXECUTION_RUN_GET || unscoped === SESSION_RPC_METHODS.EXECUTION_RUN_WAIT;
+}
+
 export function isSignedSideQuestionSessionRpc(method: string): boolean {
   const unscoped = resolveUnscopedSocketRpcMethod(method);
   return unscoped === SESSION_RPC_METHODS.SIDE_QUESTION_START_V1
@@ -365,9 +371,9 @@ export function resolveSocketRpcSameAccountSessionAuthorizationV1(
     && rule.method === SESSION_RPC_METHODS.EXECUTION_RUN_START)) return null;
   if (rule.serverMintedContext === 'session.read') return { kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_READ, sessionId };
   if (rule.serverMintedContext !== undefined) return null;
-  // This caller holds the Session's own Account: owner-classified rows and an
-  // admitted Run start carry the same owner proof Home forwards.
-  const owner = rule.authority === 'sessionOwner' || rule.method === SESSION_RPC_METHODS.EXECUTION_RUN_START;
+  // The local channel has already matched the Session Account.
+  const owner = rule.authority === 'sessionOwner' || rule.method === SESSION_RPC_METHODS.EXECUTION_RUN_START
+    || isAttachedRunObservationSessionRpc(rule.method);
   return { kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_WRITE, sessionId,
     ...(owner ? { authority: 'sessionOwner' as const } : {}) };
 }

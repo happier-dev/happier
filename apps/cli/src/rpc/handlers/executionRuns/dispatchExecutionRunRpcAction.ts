@@ -1,6 +1,6 @@
 import { isSideQuestionAsker } from '@/agent/executionRuns/profiles/sideQuestion/SideQuestionProfile';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
-import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isExecutionRunObservationActionIdV1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionExecuteFailureError, parseActionExecuteFailure, readUnexpectedActionErrorDiagnosticV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
@@ -11,7 +11,7 @@ import { ExecutionRunEnsureOrStartRequestSchema, ExecutionRunEnsureRequestSchema
 import { ExecutionRunCancelTurnRequestSchema } from '@happier-dev/protocol/execution/runs/cancelTurn';
 import { ExecutionRunGetRequestSchema, ExecutionRunListRequestSchema, readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails, ExecutionRunTransportErrorCodeSchema, type ExecutionRunStartFailureDetailsV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunLaunchOriginSchema, ExecutionRunStartAdmissionRequestSchema, readExecutionRunBackgroundTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
-import { canUseLocalRuntimeReviewAccount, carriesNonLocalRequesterAuthority, projectRpcRequesterWorkAttribution } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { canUseLocalRuntimeReviewAccount, carriesNonLocalRequesterAuthority, projectRpcRequesterWorkAttribution, readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { resolveHostRequesterAgentExecutionIdentity, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createPullRequestComparisonPageReader } from '@/scm/comparisons/readPullRequestComparisonPage';
@@ -363,6 +363,26 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
 
   function readProjectLaunchContext(context?: ActionExecutorContext) {
     return readRunInvocation(context)?.projectLaunchContext ?? params.context.projectLaunchContext;
+  }
+
+  function readObservedRun(
+    runId: string,
+    sessionId: string | null,
+    opts: Parameters<NonNullable<ActionExecutorDeps['executionRunGet']>>[2],
+    refreshRetained = true,
+  ) {
+    const caller: RpcActionExecutorContext | undefined = opts?.runtimeAccountContext;
+    let protectedObservationAccountId: string | null | undefined;
+    if (sessionId !== null && params.context.readProtectedRunSettings) {
+      const receipt = caller?.rpcSessionAuthorization;
+      const sessionOwner = receipt?.kind === 'session.write' && receipt.authority === 'sessionOwner'
+        && receipt.sessionId === sessionId;
+      const { runtimeAccountId: _hostAccountId, ...callerIdentity } = caller ?? {};
+      protectedObservationAccountId = readAdmittedActionRequesterAccountId(callerIdentity)
+        ?? (sessionOwner ? params.context.runtimeAccountId : undefined) ?? null;
+    }
+    return params.manager.getForRequest(runId, sessionId, opts?.requesterWorkAttributionV1,
+      { refreshRetained, protectedObservationAccountId });
   }
 
   function isAuthoritativeScope(sessionId: string | null): boolean {
@@ -825,7 +845,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       if (disabled) return disabled;
       if (!isAuthoritativeScope(sessionId)) return executionRunScopeMismatch();
       const parsed = ExecutionRunGetRequestSchema.parse(request);
-      const admittedRun = await params.manager.getForRequest(parsed.runId, sessionId, opts?.requesterWorkAttributionV1, { refreshRetained: true });
+      const admittedRun = await readObservedRun(parsed.runId, sessionId, opts);
       if (!admittedRun) return executionRunNotFound();
       opts?.signal?.throwIfAborted();
       if (parsed.waitForInputId && opts?.permissionRequestStore !== undefined) {
@@ -839,7 +859,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         ? await params.manager.waitForInputTurn(parsed.runId, parsed.waitForInputId, opts?.signal)
         : null;
       const run = parsed.waitForOutput || parsed.waitForInputId
-        ? await params.manager.getForRequest(parsed.runId, sessionId, opts?.requesterWorkAttributionV1)
+        ? await readObservedRun(parsed.runId, sessionId, opts, false)
         : admittedRun;
       if (!run) return executionRunNotFound();
       const response = await projectExecutionRunGetResponse(run, parsed.includeStructured === true, parsed.includeLatestToolResult !== false);
@@ -1231,7 +1251,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         },
         waitForChange: (observedRunId, signal) => params.manager.waitForRunStateChange(observedRunId, signal),
         readRun: async ({ runId: observedRunId }) => {
-          const run = await params.manager.getForRequest(observedRunId, sessionId, opts?.requesterWorkAttributionV1, { refreshRetained: true });
+          const run = await readObservedRun(observedRunId, sessionId, opts);
           if (!run) {
             return { ok: false, code: 'execution_run_not_found', message: 'Not found' } as const;
           }
@@ -1282,7 +1302,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       return params.context.serverUrl ? runWithServerHttpBaseUrl(params.context.serverUrl, read) : read();
     },
 
-    isActionEnabled: (id, ctx) => isActionEnabledByActionsSettings(
+    isActionEnabled: (id, ctx) => isProtectedRunObservation(params.context, id) || isActionEnabledByActionsSettings(
       id,
       readRunInvocation(ctx)?.protectedSettings?.actionsSettingsV1 ?? actionsSettingsProvider.getActionsSettings(),
       {
@@ -1331,6 +1351,11 @@ async function prepareRoleStartContext(
  * Decided once at Run admission: a detached Run started by an admitted Workflow
  * keeps that Workflow's accepted origin Session, whose SCM evidence it reads.
  */
+function isProtectedRunObservation(context: ExecutionRunRpcActionContext, actionId: string): boolean {
+  return context.sessionId !== null && context.readProtectedRunSettings !== undefined
+    && isExecutionRunObservationActionIdV1(actionId);
+}
+
 function readAdmittedWorkflowOriginSessionId(sessionId: string | null,
   actionOptions: Readonly<{ workflowRunId?: string; runtimeAccountContext?: ActionExecutorContext
     & Pick<RpcActionExecutorContext, 'executionRunWorkflowOriginSessionId'> }> | undefined): string | undefined {
@@ -1355,8 +1380,10 @@ export function createExecutionRunRpcActionExecutor(
         details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated'),
       };
       const { readProtectedRunSettings } = params.context;
+      const observesProtectedRun = isProtectedRunObservation(params.context, actionId);
       let protectedSettings: RunInvocation['protectedSettings'];
-      if (readProtectedRunSettings && (ACTION_ID_FAMILIES_V1.execution_run_control as readonly string[]).includes(actionId)) {
+      if (!observesProtectedRun && readProtectedRunSettings
+        && (ACTION_ID_FAMILIES_V1.execution_run_control as readonly string[]).includes(actionId)) {
         try {
           protectedSettings = await readProtectedRunSettings(callerContext);
           if (protectedSettings.settingsWithheld) {
@@ -1378,15 +1405,15 @@ export function createExecutionRunRpcActionExecutor(
         }
       }
       // The same protected snapshot supplies Action governance and native launch.
-      let context: RpcActionExecutorContext & RunInvocationContext = withHostActionsSettings(
-        actionsSettingsProvider, callerContext ?? {}, { protectedSettings },
-      );
+      let context: RpcActionExecutorContext & RunInvocationContext = observesProtectedRun
+        ? callerContext ?? {}
+        : withHostActionsSettings(actionsSettingsProvider, callerContext ?? {}, { protectedSettings });
       const executor = context.actionAutomationPort
         ? createActionExecutor({ ...deps, actionAutomations: context.actionAutomationPort }) : defaultExecutor;
       // Account governance precedes Project custody/preparation. A disabled
       // Action must still report its own policy result without a launch context.
       try {
-        if (!protectedSettings) await params.context.resolveAccountSettings?.(actionId);
+        if (!observesProtectedRun && !protectedSettings) await params.context.resolveAccountSettings?.(actionId);
       } catch (error) {
         if (!isAgentStartActionV1(actionId)) throw error;
         return {

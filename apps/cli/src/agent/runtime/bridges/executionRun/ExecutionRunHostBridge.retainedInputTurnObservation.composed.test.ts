@@ -10,6 +10,12 @@ import { DurableWorkflowCoordinatorStore } from '@/daemon/workflows/production';
 import { createWorkflowRunStorageTestkit } from '@/daemon/workflows/workflowRunStorage.testkit';
 import { runWithScmAccountScope } from '@/scm/accountScope';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { resolveSocketRpcSameAccountSessionAuthorizationV1 } from '@happier-dev/protocol/socketRpc';
+import { ExecutionRunWaitResultSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { createDeferred } from '@/testkit/async/deferred';
 import { getAgentStaticModels } from '@happier-dev/agents';
 
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
@@ -315,6 +321,73 @@ function createRetainedOpenCodeBackend(provider: Awaited<ReturnType<typeof creat
 }
 
 describe('ExecutionRunHostBridge retained exact input observation', () => {
+    it('observes a protected attached Run after its admitted requester settings are unavailable', async () => {
+        const { manager, internals, attachment, emitRuntimeEvent } = composeRetainedRun();
+        const sessionId = 'session-1';
+        const runId = 'run-1';
+        const requester = { accountId: 'original-requester', serverId: 'test-home', machineId: 'machine-1', installationId: 'installation-1' };
+        const installedAccountId = 'installed-custodian';
+        const run = internals.runs.get(runId)!;
+        run.requesterWorkAttributionV1 = requester;
+        const readProtectedRunSettings = vi.fn(async () => {
+            throw new PluginError({ code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE, message: 'Requester Run settings are unavailable' });
+        });
+        const executor = createExecutionRunRpcActionExecutor({
+            manager, context: { sessionId, cwd: '/repo', runtimeAccountId: requester.accountId, readProtectedRunSettings },
+            isExecutionRunsEnabled: () => true, policy: { boundedTimeoutMs: null,
+                reviewBoundedTimeoutMs: null, maxTurns: null, allowIoModes: new Set(['streaming', 'request_response']) },
+        });
+        const agent = {
+            surface: 'agent', authority: 'account_automation', serverId: requester.serverId,
+            actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+            machineAdmission: { actorAccountId: requester.accountId, custodianAccountId: installedAccountId,
+                machineId: requester.machineId, installationId: requester.installationId, role: 'use', encryptionMode: 'plain' },
+        } as const;
+        const ownerReceipt = resolveSocketRpcSameAccountSessionAuthorizationV1(SESSION_RPC_METHODS.EXECUTION_RUN_GET, sessionId);
+        const accountReader = {
+            surface: 'rpc', authority: 'present_user',
+            ...(ownerReceipt?.kind === 'session.write' ? { rpcSessionAuthorization: ownerReceipt } : {}),
+        } as const;
+        const request = { sessionId, runId };
+        const outsider = { ...agent, machineAdmission: { ...agent.machineAdmission, actorAccountId: installedAccountId } };
+        try {
+            const read = await executor.execute('execution.run.get', request, accountReader);
+            expect(read, JSON.stringify(read)).toMatchObject({ ok: true });
+            if (!read.ok) throw new Error(read.errorCode);
+            expect(ExecutionRunGetResponseSchema.parse(read.result).run).toMatchObject({ runId, status: 'running' });
+
+            run.requesterWorkAttributionV1 = { ...requester, accountId: installedAccountId };
+            const otherRequestersRun = await executor.execute('execution.run.get', request, accountReader);
+            expect(otherRequestersRun).toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });
+            run.requesterWorkAttributionV1 = requester;
+
+            const foreignRead = await executor.execute('execution.run.get', request, outsider);
+            expect(foreignRead).toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });
+            const foreignWait = await executor.execute('execution.run.wait', request, outsider);
+            expect(foreignWait).toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });
+
+            const waiting = createDeferred<void>();
+            const waitForTerminal = manager.waitForTerminal.bind(manager);
+            vi.spyOn(manager, 'waitForTerminal').mockImplementation((...args) => {
+                waiting.resolve();
+                return waitForTerminal(...args);
+            });
+            const wait = executor.execute('execution.run.wait', request, agent);
+            await Promise.race([waiting.promise, wait.then(result => {
+                throw new Error('Wait returned before the Run finished: ' + JSON.stringify(result));
+            })]);
+            emitRuntimeEvent({ kind: 'runtime-ended', sessionId, sequence: 1, emittedAtMs: 2,
+                cause: 'processExited', retryable: true, diagnostic: { code: 'native_process_exited', severity: 'error' } });
+            const terminal = await wait;
+            expect(terminal, JSON.stringify(terminal)).toMatchObject({ ok: true });
+            if (!terminal.ok) throw new Error(terminal.errorCode);
+            expect(ExecutionRunWaitResultSchema.parse(terminal.result)).toMatchObject({
+                ok: true, status: 'failed', result: { run: { runId, status: 'failed', error: { code: 'native_process_exited' } } },
+            });
+            expect(readProtectedRunSettings).not.toHaveBeenCalled();
+        } finally { await attachment?.release(); }
+    });
+
     it('admits a plain detached Run Get once through the RPC executor', async () => {
         const requester = { accountId: 'original-requester', serverId: 'test-home', machineId: 'machine-1', installationId: 'installation-1' };
         const runId = 'single-admission-run';

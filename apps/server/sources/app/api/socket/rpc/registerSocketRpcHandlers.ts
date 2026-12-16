@@ -26,7 +26,7 @@ import { ACTION_OPERATION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/o
 import { readDeploymentArchiveRpcEffectV1 } from '@happier-dev/protocol';
 import { narrowCredentialAuthority } from '@/app/auth/effectiveCredentialAuthority';
 import { isWorkspaceSyncRelationshipWriteActionId } from '@happier-dev/protocol/actions/actionIds';
-import { SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS, parseSocketRpcAuthorizationContext, isSocketRpcSessionAuthorizationNamespace, resolveSocketRpcSessionAuthorization, type SocketRpcAuthorizationContext, type SocketRpcCurrentSessionPresentationOriginAuthorizationContext, type SessionPermissionDecisionAuthenticationV1 } from '@happier-dev/protocol/socketRpc';
+import { SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS, parseSocketRpcAuthorizationContext, isAttachedRunObservationSessionRpc, isSocketRpcSessionAuthorizationNamespace, resolveSocketRpcSessionAuthorization, type SocketRpcAuthorizationContext, type SocketRpcCurrentSessionPresentationOriginAuthorizationContext, type SessionPermissionDecisionAuthenticationV1 } from '@happier-dev/protocol/socketRpc';
 import { AuthTokenAuthenticationEvidenceSnapshotV1Schema } from '@happier-dev/protocol/auth/authToken';
 import { AUTOMATION_REPLY_HANDOFF_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol/automations/event';
 import { CURRENT_SESSION_PRESENTATION_BIND_RPC_METHOD, CURRENT_SESSION_PRESENTATION_UNBIND_RPC_METHOD } from '@happier-dev/protocol/sessions/presentation/currentSessionPresentationV1';
@@ -2142,11 +2142,12 @@ export function registerSocketRpcHandlers(params: Readonly<{
                         ...(requesterDecisionAuthentication ? { authentication: requesterDecisionAuthentication } : {}),
                     }
                     : { kind: "session.write", sessionId,
-                        // Owner-classified operations, and a fresh Run start (admitted
-                        // above only for the Session's own Account), carry that proof.
+                        // Reuse Session access already decided for this request.
                         ...(sessionAuthorization.authority === "sessionOwner"
                             || sessionAuthorization.method === SESSION_RPC_METHODS.EXECUTION_RUN_START
                                 && sessionWriteTargetUserId === actorAccountId
+                            || isAttachedRunObservationSessionRpc(sessionAuthorization.method)
+                                && decision.access.level === 'owner'
                             ? { authority: "sessionOwner" as const } : {}),
                     };
             }

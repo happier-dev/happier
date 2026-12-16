@@ -57,7 +57,11 @@ export interface ExecutionRunHostBridgeContract {
   waitForOutput(runId: string, observation: import('@happier-dev/protocol/reviews/reviewNarration').ExecutionRunOutputObservation, signal?: AbortSignal): Promise<void>;
   recoverRetainedRuns(): Promise<void>;
   get(runId: string): ExecutionRunState | null;
-  getForRequest(runId: string, scopeSessionId: string | null, requester: RequesterWorkAttributionV1 | undefined, options?: Readonly<{ refreshRetained?: boolean }>): Promise<ExecutionRunState | null>;
+  getForRequest(runId: string, scopeSessionId: string | null, requester: RequesterWorkAttributionV1 | undefined, options?: Readonly<{
+    refreshRetained?: boolean;
+    /** A protected attached observation needs the Run's own Account. Null has no requester proof. */
+    protectedObservationAccountId?: string | null;
+  }>): Promise<ExecutionRunState | null>;
   deleteForRequest(runId: string, requester: RequesterWorkAttributionV1 | undefined): Promise<ExecutionRunHistoryDeleteResult>;
   hasAttachedRun(runId: string): boolean;
   projectPublicState(run: ExecutionRunState): ExecutionRunPublicState;
