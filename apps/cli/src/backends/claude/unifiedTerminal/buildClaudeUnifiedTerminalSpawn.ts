@@ -126,6 +126,12 @@ type ClaudeUnifiedTerminalSpawnInput<Mode extends EnhancedMode = EnhancedMode> =
    * `--settings` overlay (the user's original statusline command is exec-chained by the wrapper).
    */
   statuslineForwarder?: Readonly<{ port: number; secret: string }> | undefined;
+  /**
+   * Variables naming the terminal Claude runs in, as its host declares them. They reach Claude from
+   * the launch environment (this terminal's when Claude runs as this process's child, the host's
+   * when the host runs the launch) and are never written to the launch spec.
+   */
+  terminalEnvKeys?: readonly string[] | undefined;
   deps?: Partial<ClaudeUnifiedTerminalSpawnDeps> | undefined;
 }>;
 
@@ -468,6 +474,12 @@ export async function buildClaudeUnifiedTerminalSpawn<Mode extends EnhancedMode 
     }
 
     const splitEnv = splitTerminalLaunchSpecEnv(env);
+    const terminalEnvKeys = input.terminalEnvKeys ?? [];
+    const terminalEnv = Object.fromEntries(terminalEnvKeys.flatMap((key) => {
+      const value = process.env[key];
+      return typeof value === 'string' ? [[key, value]] : [];
+    }));
+    const passthroughKeys = [...splitEnv.passthroughKeys, ...terminalEnvKeys];
     const happySessionId = happierSessionId ?? '';
     const specPath = await writeTerminalLaunchSpec({
       command: childInvocation.command,
@@ -475,7 +487,7 @@ export async function buildClaudeUnifiedTerminalSpawn<Mode extends EnhancedMode 
       ...(childInvocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       cwd: input.path,
       env: splitEnv.persistedEnv,
-      ...(splitEnv.passthroughKeys.length > 0 ? { envPassthroughKeys: splitEnv.passthroughKeys } : {}),
+      ...(passthroughKeys.length > 0 ? { envPassthroughKeys: passthroughKeys } : {}),
       ...(materializedMcpConfig.cleanupPaths.length > 0
         ? { cleanupPaths: materializedMcpConfig.cleanupPaths }
         : {}),
@@ -500,6 +512,7 @@ export async function buildClaudeUnifiedTerminalSpawn<Mode extends EnhancedMode 
       spawnEnv: {
         ...buildTerminalLauncherProcessEnv(),
         ...splitEnv.passthroughEnv,
+        ...terminalEnv,
       },
       launchSpecPath: specPath,
       cleanupUnreadArtifacts: createUnreadTerminalArtifactsCleanup({

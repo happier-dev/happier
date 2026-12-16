@@ -237,7 +237,9 @@ export async function dispatchCli(params: Readonly<{
     agent = commandHandler ? findAgentCommand(command) : undefined;
   }
   const startsSession = !commandHandler || isRegisteredSessionCommand(command, agent);
-  if (startsSession && !helpRequested && !versionRequested) {
+  // Help and version requests start nothing, so they never resolve or contact a terminal host.
+  const launchesSession = startsSession && !helpRequested && !versionRequested;
+  if (launchesSession) {
     applySessionInvocationEnvironment(agent ?? (!commandHandler ? defaultEntry : undefined), optionArgs);
   }
   const commandArgs = initialPrompt !== undefined || (firstAgent && invocationPolicy)
@@ -249,7 +251,7 @@ export async function dispatchCli(params: Readonly<{
       rawArgv,
       initialPrompt,
       ...(sessionStart ? { sessionStart } : {}),
-      terminalRuntime: startsSession
+      terminalRuntime: launchesSession
         ? await resolveInheritedTerminalRuntime(terminalRuntime, args)
         : terminalRuntime,
     });
@@ -265,6 +267,8 @@ export async function dispatchCli(params: Readonly<{
     rawArgv,
     initialPrompt,
     ...(sessionStart ? { sessionStart } : {}),
-    terminalRuntime: await resolveInheritedTerminalRuntime(terminalRuntime, args),
+    terminalRuntime: launchesSession
+      ? await resolveInheritedTerminalRuntime(terminalRuntime, args)
+      : terminalRuntime,
   });
 }

@@ -1,10 +1,14 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { withHerdrCoreApi } from '@/integrations/herdrCore/herdrCoreApi.testkit';
+import { logger } from '@/ui/logger';
 
 import { resolveInheritedHerdrCoreRuntime } from './inheritedHerdrCoreRuntime';
+
+const processGroupOfThisProcess = (): number =>
+  Number(execFileSync('ps', ['-o', 'pgid=', '-p', String(process.pid)], { encoding: 'utf8' }).trim());
 
 const hcEnv = (socketPath: string, terminalId = 't7'): NodeJS.ProcessEnv => ({
   HC_TERMINAL_ID: terminalId,
@@ -12,7 +16,8 @@ const hcEnv = (socketPath: string, terminalId = 't7'): NodeJS.ProcessEnv => ({
   HC_SCOPE: 'scope-1',
 });
 
-describe('resolveInheritedHerdrCoreRuntime', () => {
+// herdr-core runs on Unix sockets only; the resolver's native Windows bypass is covered by an injected platform.
+describe.skipIf(process.platform === 'win32')('resolveInheritedHerdrCoreRuntime', () => {
   it('adopts the herdr-core terminal this process runs in, keeping its own core environment', async () => {
     await withHerdrCoreApi(async (api) => {
       // The terminal's root program is a real ancestor of this process.
@@ -24,7 +29,7 @@ describe('resolveInheritedHerdrCoreRuntime', () => {
       expect(runtime).toMatchObject({
         mode: 'herdr_core',
         requested: 'herdr_core',
-        herdrCore: { socketPath: api.socketPath, terminalId: 't7', sessionName: `adopted-t7-${process.ppid}` },
+        herdrCore: { socketPath: api.socketPath, terminalId: 't7', sessionName: `adopted-t7-${process.ppid}-${processGroupOfThisProcess()}` },
       });
       expect(runtime?.attachmentId).toEqual(expect.any(String));
       // Claude Code reports its status to herdr-core from this terminal; the identity stays in place.
@@ -78,11 +83,16 @@ describe('resolveInheritedHerdrCoreRuntime', () => {
     });
   });
 
-  it('refuses to start, instead of silently using another host, when the terminal\'s core cannot be reached', async () => {
-    await withHerdrCoreApi(async (api) => {
-      api.faults.set('hello', 'disconnect');
-      await expect(resolveInheritedHerdrCoreRuntime({ terminalRuntime: null, env: hcEnv(api.socketPath) }))
-        .rejects.toThrow(/herdr-core/);
-    });
+  it('warns and keeps the normal host when the named core cannot be reached, as with variables a tmux server kept', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      await withHerdrCoreApi(async (api) => {
+        api.faults.set('hello', 'disconnect');
+        await expect(resolveInheritedHerdrCoreRuntime({ terminalRuntime: null, env: hcEnv(api.socketPath) })).resolves.toBeNull();
+      });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('herdr-core terminal t7'), expect.anything());
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

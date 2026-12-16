@@ -295,6 +295,7 @@ export type ClaudeUnifiedTerminalSessionOptions<Mode extends EnhancedMode = Enha
     happierMcpConfigJson?: string | undefined;
     systemPromptText?: string | null | undefined;
     statuslineForwarder?: Readonly<{ port: number; secret: string }> | undefined;
+    terminalEnvKeys?: readonly string[] | undefined;
   }>) => Promise<ClaudeUnifiedTerminalSpawn>) | undefined;
   readTerminalHostAttachmentInfo?: typeof readTerminalAttachmentInfo | undefined;
   createSessionName?: (() => string) | undefined;
@@ -716,6 +717,7 @@ async function buildDefaultSpawn(params: Readonly<{
   happierMcpConfigJson?: string | undefined;
   systemPromptText?: string | null | undefined;
   statuslineForwarder?: Readonly<{ port: number; secret: string }> | undefined;
+  terminalEnvKeys?: readonly string[] | undefined;
 }>): Promise<ClaudeUnifiedTerminalSpawn> {
   return buildClaudeUnifiedTerminalSpawn(params);
 }
@@ -1197,6 +1199,7 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
       happierMcpConfigJson: opts.happierMcpConfigJson,
       systemPromptText: opts.systemPromptText,
       statuslineForwarder: opts.statuslineForwarder,
+      terminalEnvKeys: hostResolution.status === 'resolved' ? hostResolution.adapter.providerTerminalEnvKeys : undefined,
     });
     spawnEnvForRuntimeControl = spawn.spawnEnv;
     return spawn;

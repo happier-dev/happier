@@ -1837,18 +1837,26 @@ runner.
 
 A session command started inside an `hc` terminal adopts that terminal, as an inherited Herdr pane
 is adopted. `terminal/runtime/inheritedHerdrCoreRuntime.ts` runs at CLI dispatch after the Herdr
-check (a Herdr pane is the innermost terminal when both are present) and only when no host mode was
-passed in. herdr-core sets `HC_TERMINAL_ID` and `HC_TERMINAL_SOCKET` in every terminal, and programs
+check (a Herdr pane is the innermost terminal when both are present) and only when a session is
+actually started (not for `--help`/`--version`), no host mode was passed in, and the run is not
+daemon-started (a daemon started in an `hc` terminal passes its variables on to headless runners). herdr-core sets `HC_TERMINAL_ID` and `HC_TERMINAL_SOCKET` in every terminal, and programs
 it did not start (a tmux server, for example) can inherit them, so adoption requires the core to
 report the terminal live and its root program to be an OS ancestor of the process
-(`terminal/runtime/processAncestry.ts`, shared with native client custody). A core that cannot be
-reached or admitted fails the command with a message instead of falling back to another host; a
+(`terminal/runtime/processAncestry.ts`, shared with native client custody). A process running in an
+`hc` terminal cannot outlive the core that owns it, so a core that cannot be reached or admitted
+means stale inherited variables: the command warns on the console and keeps the normal host. A
 terminal that is gone, finished or not an ancestor is not adopted. The adopted identity's session
-name is `adopted-<address>-<root pid>` (`adoptedHerdrCoreSessionName`), so a program Core later
-starts at that address is not the session's; nothing is written to the terminal (no label). The
+name is `adopted-<address>-<root pid>-<process group>` (`adoptedHerdrCoreSessionName`). The root pid
+keeps a program Core later starts at that address from counting as the session's; liveness uses
+it. The process group is the runner's, which Claude shares: prompts, keys and screen reads go
+through only while that group holds the terminal's foreground (herdr-core reports the foreground
+process group), so when the person suspends the session to their shell (Ctrl+Z) a prompt is
+deferred as `terminal_busy` and controls are refused instead of reaching the shell. Nothing is
+written to the terminal (no label). The
 runtime mode `herdr_core` makes it the active unified host regardless of the Claude **Terminal
 host** setting, and the launcher passes it as the borrowed current terminal: Claude runs as the
-wrapper's child on the terminal's own tty with the core's `HC_*` environment, so Claude Code reports
+wrapper's child on the terminal's own tty and keeps the `HC_*` variables the adapter declares in
+`providerTerminalEnvKeys` (the same keys a terminal it launches passes through), so Claude Code reports
 its status to herdr-core itself, and no tmux or zellij layer is created. App prompts and controls
 use the herdr-core adapter for that terminal. The borrowed lifecycle releases the attachment when
 the session stops; the terminal and its shell are never ended or removed. Other agents and the

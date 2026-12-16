@@ -115,9 +115,10 @@ If you run `happier claude` yourself inside an `hc` terminal (for example from a
 - Claude Code runs directly in your terminal, without a tmux or zellij layer, so Herdr shows it as a Claude agent with its live status, and `hc send` and `hc read` work on it as usual.
 - The session appears in Happier, and prompts and controls from the app are delivered to that terminal as described above.
 - The terminal stays yours. When the session stops or Claude exits, Happier releases it without ending or removing it; your shell is still there.
+- If you suspend the session to your shell (Ctrl+Z), nothing from the app is typed into the shell: prompts wait until you bring the session back with `fg`.
 - `happier attach <session-id>` names that terminal.
 - This needs the unified runtime. Without it, `happier claude` runs the classic local session in your terminal as before. Other agents also start in your terminal as before.
-- Happier uses the terminal only when herdr-core reports it running and your shell really runs in it. A shell that merely inherited herdr-core's variables, such as a tmux pane started from an `hc` terminal, uses the normal terminal host. If herdr-core itself cannot be reached from inside its terminal, the command stops with a message rather than starting somewhere else.
+- Happier uses the terminal only when herdr-core reports it running and your shell really runs in it. A shell that merely inherited herdr-core's variables, such as a tmux pane started from an `hc` terminal, uses the normal terminal host. If herdr-core cannot be reached, Happier prints a warning and uses the normal terminal host.
 
 What it does not do:
 

@@ -25,6 +25,8 @@ vi.mock('@/backends/catalog', async (importOriginal) => {
   };
 });
 
+import { withHerdrCoreApi } from '@/integrations/herdrCore/herdrCoreApi.testkit';
+
 import { dispatchCli } from './dispatch';
 
 describe('dispatchCli provider info passthrough', () => {
@@ -50,4 +52,21 @@ describe('dispatchCli provider info passthrough', () => {
       terminalRuntime: null,
     });
   });
+
+  it.skipIf(process.platform === 'win32').each(['--help', '--version'])(
+    'answers %s inside a herdr-core terminal without contacting its core',
+    async (flag) => {
+      await withHerdrCoreApi(async (api) => {
+        vi.stubEnv('HC_TERMINAL_ID', 't7');
+        vi.stubEnv('HC_TERMINAL_SOCKET', api.socketPath);
+        try {
+          await dispatchCli({ args: ['gemini', flag], rawArgv: ['happier', 'gemini', flag], terminalRuntime: null });
+        } finally {
+          vi.unstubAllEnvs();
+        }
+        expect(api.requests).toEqual([]);
+        expect(geminiHandlerSpy).toHaveBeenCalledWith(expect.objectContaining({ terminalRuntime: null }));
+      });
+    },
+  );
 });

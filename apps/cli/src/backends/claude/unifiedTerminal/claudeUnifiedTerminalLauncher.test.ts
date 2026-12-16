@@ -723,7 +723,7 @@ describe('claudeUnifiedTerminalLauncher', () => {
       terminalRuntime: {
         mode: 'herdr_core',
         requested: 'herdr_core',
-        herdrCore: { sessionName: 'adopted-t7-4242', socketPath: '/run/user/1000/herdr-core/default.sock', terminalId: 't7' },
+        herdrCore: { sessionName: 'adopted-t7-4242-4300', socketPath: '/run/user/1000/herdr-core/default.sock', terminalId: 't7' },
         attachmentId: 'attachment-hc',
       },
     });
@@ -744,7 +744,7 @@ describe('claudeUnifiedTerminalLauncher', () => {
           lifecycle: 'borrowed',
           handle: {
             kind: 'herdr_core',
-            sessionName: 'adopted-t7-4242',
+            sessionName: 'adopted-t7-4242-4300',
             socketPath: '/run/user/1000/herdr-core/default.sock',
             terminalId: 't7',
             paneId: 't7',

@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, readFile, rm, stat, unlink } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as childProcess from 'child_process';
 import { spawn } from 'node:child_process';
 
@@ -33,6 +34,7 @@ import { createSessionRuntimeActivity } from '@/session/runtimeActivity/createSe
 import { createFakeControlPort } from './tuiControls/fakeControlPort';
 import { resolveTerminalPromptWriteBudget } from '@/agent/runtime/terminal/injection/promptWriteTimeout';
 import { ClaudeUnifiedTerminalHostDeadError } from './createClaudeUnifiedController';
+import { createHerdrCoreTerminalHostAdapter } from '@/integrations/herdrCore/adapter';
 import { isClaudeUnifiedTerminalRuntimeIssueError } from './surfaceClaudeUnifiedTerminalRuntimeIssue';
 
 vi.mock('child_process', async (importOriginal) => {
@@ -519,6 +521,48 @@ describe('runClaudeUnifiedTerminalSession launch disposition', () => {
     expect(ledger.getActiveProviderTaskBlockers().map(task => task.taskId)).toEqual(['old-child', 'replacement-child']);
     logger.flushSync();
     expect(await readFile(logger.logFilePath, 'utf8')).toContain('owned-child-cleanup-unverified');
+  });
+  it.runIf(process.platform !== 'win32')('gives the provider started in a borrowed terminal the identity variables its host declares', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-claude-borrowed-terminal-env-'));
+    const envPath = join(directory, 'provider-env.json');
+    const fakeClaude = join(directory, 'fake-claude.cjs');
+    await writeFile(fakeClaude, `require('node:fs').writeFileSync(${JSON.stringify(envPath)}, JSON.stringify(process.env));`);
+    vi.stubEnv('HC_TERMINAL_ID', 't7');
+    vi.stubEnv('HC_TERMINAL_SOCKET', '/run/hc/default.sock');
+    vi.stubEnv('HC_SCOPE', 'default');
+    const herdrCore = createHerdrCoreTerminalHostAdapter({ socketPath: null, actionTimeoutMs: 1_000 });
+    const abortController = new AbortController();
+    try {
+      await runClaudeUnifiedTerminalSession({
+        ...baseOptions(createAdapter({ providerTerminalEnvKeys: herdrCore.providerTerminalEnvKeys }), abortController),
+        path: directory,
+        createController: undefined,
+        buildSpawn: (params) => buildClaudeUnifiedTerminalSpawn({
+          ...params,
+          deps: {
+            resolveClaudeCliPath: () => fakeClaude,
+            isClaudeCliJavaScriptFile: () => false,
+            ensureClaudeJsRuntimeExecutable: async () => process.execPath,
+            terminalLaunchSpecRunnerPath: fileURLToPath(new URL('../../../../scripts/terminal_launch_spec_runner.cjs', import.meta.url)),
+            resolveCommandInvocation: ({ args }) => ({ command: process.execPath, args: [fakeClaude, ...args] }),
+          },
+        }),
+        currentTerminalHost: { handle: existingHandle, lifecycle: 'borrowed' },
+        persistTerminalHostAttachmentInfo: async () => {},
+        removeTerminalHostAttachmentInfo: async () => {},
+        onTerminalHostReady: async () => {
+          await vi.waitFor(async () => { await stat(envPath); }, { timeout: 10_000 });
+          abortController.abort();
+        },
+      }).catch(() => undefined);
+      const providerEnv = JSON.parse(await readFile(envPath, 'utf8')) as Record<string, string>;
+      expect(providerEnv).toMatchObject({
+        HC_TERMINAL_ID: 't7', HC_TERMINAL_SOCKET: '/run/hc/default.sock', HC_SCOPE: 'default',
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(directory, { recursive: true, force: true });
+    }
   });
   it('keeps confirmed provider exit idle when borrowed attachment release fails, with default diagnostics', async () => {
     logger.infoFile('Borrowed terminal cleanup regression started');

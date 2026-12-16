@@ -4,6 +4,8 @@ export function readStartedByArg(args: ReadonlyArray<string>): Readonly<{
 }> {
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
+    // Arguments after the option terminator belong to the provider, as in the session parsers.
+    if (arg === '--') break;
     if (arg === '--started-by') {
       const next = args[index + 1];
       if (typeof next !== 'string') return { present: true, value: null };
