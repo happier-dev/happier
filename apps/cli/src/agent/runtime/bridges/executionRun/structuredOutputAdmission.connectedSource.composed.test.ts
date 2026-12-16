@@ -86,7 +86,7 @@ it('admits the selected source model using the same observed descriptor as the n
       }
       // One selected-source read per admission, with no native re-probe after
       // the source established an unknown or unsupported model fact.
-      const query = { machineId: fixture.machineId, agentTargetKey: fixture.agentTargetKey, connectedServices, mode: 'picker' };
+      const query = { machineId: fixture.machineId, agentTargetKey: fixture.agentTargetKey, connectedServices, mode: 'native_inventory' };
       expect(queries).toEqual([query, query, query]);
       if (control.status !== 'success') throw new Error('Missing source control');
       expect(projectObservedNativeModelCatalog({ ...control, agentTargetKey: 'agent:other.agent/agent' }, fixture.agentTargetKey))

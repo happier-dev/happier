@@ -12,7 +12,7 @@ import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protoc
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { QualifiedConnectedAccountCredentialPayloadV1Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
-import { type DaemonProviderModelProjectionResponseV1 } from '@happier-dev/protocol/rpc/providers';
+import { DaemonProviderModelProjectionRequestV1Schema, DaemonProviderModelProjectionResponseV1Schema, type DaemonProviderModelProjectionResponseV1 } from '@happier-dev/protocol/rpc/providers';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { MachineProviderRpcServices } from '@/api/machine/rpcHandlers.providers';
@@ -180,6 +180,7 @@ it.each(['supported', 'unknown', 'unsupported'] as const)(
   const pickerAccount = h.requester;
   if (!pickerAccount.resolveManagedPurposeBindingIntent || !pickerAccount.invokeConnectedAccountNativeModels)
     throw new Error('Missing installed requester Provider owners');
+  const readSourceModels = vi.fn(pickerAccount.invokeConnectedAccountNativeModels);
   const unrelatedProviderOperation = async () => { throw new Error('Unrelated Provider operation reached'); };
   const providerRpcServices: MachineProviderRpcServices = {
     ...models,
@@ -189,7 +190,7 @@ it.each(['supported', 'unknown', 'unsupported'] as const)(
         getAccountSettingsSnapshot: pickerAccount.readAccountSettingsSnapshot,
         resolveManagedPurposeBindingIntent: pickerAccount.resolveManagedPurposeBindingIntent!,
         resolveManagedPurposeBindingIntentSelection: pickerAccount.resolveManagedPurposeBindingIntentSelection,
-        invokeConnectedAccountNativeModels: pickerAccount.invokeConnectedAccountNativeModels,
+        invokeConnectedAccountNativeModels: readSourceModels,
         savedSecretOperationContext: pickerAccount.bootstrap.savedSecretOperationContext,
         signal: signal ?? h.signal, isCurrent: () => pickerAccount.isCurrent(),
       });
@@ -262,18 +263,10 @@ it.each(['supported', 'unknown', 'unsupported'] as const)(
       expect(warmed, JSON.stringify(warmed)).toMatchObject({ ok: true, result: {
         items: expect.arrayContaining([expect.objectContaining({ id: modelId })]) } });
     } finally { await picker.dispose(); }
-    expect(publicProjections).toMatchObject([{ status: 'success', groups: expect.arrayContaining([
-      expect.objectContaining({ catalogObserved: true,
-        rows: expect.arrayContaining([expect.objectContaining({ ref: expect.objectContaining({ providerConnectionId: null, modelId }),
-          compatibility: expect.objectContaining({ confirmed: true }), descriptor: expect.objectContaining({
-            capabilities: { structuredOutput: support },
-          }) })]),
-      }),
-      expect.objectContaining({ catalogObserved: true,
-        rows: expect.arrayContaining([expect.objectContaining({ ref: expect.objectContaining({ source: 'connected_account',
-          modelId: 'muse-spark-1.3-contributor', purpose: { consumer: { pluginId: service.pluginId, localId: 'gateway' }, purpose: 'upstream' } }) })]),
-      }),
-    ]) }]);
+    // The full picker observes the same source through two declarations, one
+    // for the Agent and one for the gateway. Native inventory only needs one.
+    const nativeDiscoveries = readSourceModels.mock.calls.length;
+    const native = publicProjections.map(projection => DaemonProviderModelProjectionResponseV1Schema.parse(projection));
     const warmedCatalogReads = boundary.nativeCatalogReads;
     expect(warmedCatalogReads).toBeGreaterThan(0);
     projections.length = 0;
@@ -286,6 +279,33 @@ it.each(['supported', 'unknown', 'unsupported'] as const)(
     // This fixture observes admission before Run materialization. Catalog
     // admission does not open a native model turn.
     expect(boundary.nativeOpens, JSON.stringify(result)).toBe(0);
+    readSourceModels.mockClear();
+    const full = DaemonProviderModelProjectionResponseV1Schema.parse(await providerRpcServices.projectModels(DaemonProviderModelProjectionRequestV1Schema.parse({
+      machineId: 'machine', agentTargetKey: pickerInput.backendTargetKey,
+      connectedServices: input.modelSelector.connectedServices,
+    })));
+    expect(readSourceModels).toHaveBeenCalledTimes(2);
+    expect(full).toMatchObject({ status: 'success', groups: expect.arrayContaining([
+      expect.objectContaining({ catalogObserved: true,
+        rows: expect.arrayContaining([expect.objectContaining({ ref: expect.objectContaining({ providerConnectionId: null, modelId }),
+          compatibility: expect.objectContaining({ confirmed: true }), descriptor: expect.objectContaining({
+            capabilities: { structuredOutput: support },
+          }) })]),
+      }),
+      expect.objectContaining({ catalogObserved: true,
+        rows: expect.arrayContaining([expect.objectContaining({ ref: expect.objectContaining({ source: 'connected_account',
+          modelId: 'muse-spark-1.3-contributor', purpose: { consumer: { pluginId: service.pluginId, localId: 'gateway' }, purpose: 'upstream' } }) })]),
+      }),
+    ]) });
+    expect(nativeDiscoveries).toBe(1);
+    expect(native).toMatchObject([{ status: 'success', groups: [
+        expect.objectContaining({ catalogObserved: true,
+          rows: expect.arrayContaining([expect.objectContaining({ ref: expect.objectContaining({ providerConnectionId: null, modelId }),
+            compatibility: expect.objectContaining({ confirmed: true }), descriptor: expect.objectContaining({
+              capabilities: { structuredOutput: support },
+            }) })]),
+        }),
+    ] }]);
     if (support === 'supported') expect(result).toMatchObject({ ok: true, result: { success: true, runId: expect.any(String) } });
     else expect(result).toMatchObject({ ok: true, result: { success: false, error: 'model_structured_output_unsupported',
       outputs: { walkthrough: { state: 'failed', reasonCode: 'SUMMARY_FAILED' } } } });

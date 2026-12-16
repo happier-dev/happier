@@ -69,7 +69,7 @@ export async function readNativeExecutionRunOfferedModel(params: Parameters<NonN
   if (params.connectedServices && !params.runtimeDescriptorV1 && params.machineId && params.readProviderModels) {
     const agentTargetKey = buildBackendTargetKeyV2(readBackendTargetRefV2(params.backendTarget));
     const projection = await params.readProviderModels({ machineId: params.machineId, agentTargetKey,
-      connectedServices: params.connectedServices, mode: 'picker' });
+      connectedServices: params.connectedServices, mode: 'native_inventory' });
     const catalog = projectObservedNativeModelCatalog(projection, agentTargetKey);
     if (catalog) return findNativeExecutionRunOfferedModel(catalog.availableModels, params.modelId);
   }

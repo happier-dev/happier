@@ -796,7 +796,8 @@ export const DaemonProviderModelProjectionRequestV1Schema = lazyZodSchema(() => 
   })),
   /** Recipient presentation batch. These rows never authorize installation. */
   teamCredentialResources: z.optional(z.array(TeamCredentialResourceCatalogEntryV1Schema)),
-  mode: z.optional(z.enum(['picker', 'management'])),
+  /** Native inventory projects only selected Agent purposes. Omission retains full picker discovery. */
+  mode: z.optional(z.enum(['picker', 'management', 'native_inventory'])),
   /** Presentation scope; selecting a source alone never mutates session intent. */
   sourceConnectionId: z.optional(ProviderConnectionIdSchema),
   favoriteSelections: z.optional(z.array(ProviderBoundModelRefSchema)),
@@ -810,6 +811,9 @@ export const DaemonProviderModelProjectionRequestV1Schema = lazyZodSchema(() => 
   if (value.connectedServices && (value.providerConnection || value.connectedAccountTarget || value.sourceCatalog
     || value.nativeSource || value.teamCredentialResources || value.sourceConnectionId || value.application || value.includeDirectMaterialization)) {
     ctx.addIssue({ code: 'custom', path: ['connectedServices'], message: 'Managed Agent purposes cannot select another catalog source' });
+  }
+  if (value.mode === 'native_inventory' && (!value.connectedServices || value.connectedAccountSourcePurpose)) {
+    ctx.addIssue({ code: 'custom', path: ['mode'], message: 'Native inventory requires Agent Connected Account bindings' });
   }
   if (value.nativeSource && (!value.sourceCatalog || !value.providerConnection || value.connectedAccountTarget
     || value.includeDirectMaterialization)) {

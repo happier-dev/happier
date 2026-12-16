@@ -157,7 +157,7 @@ export type ProvidersActionInputById = {
         machineId?: string | undefined;
     };
     readonly "providers.models.projection": {
-        mode?: 'management' | 'picker' | undefined;
+        mode?: 'management' | 'native_inventory' | 'picker' | undefined;
         application?: ActionDtoShape_fedb09e60fd0dcff;
         connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
         agentTargetKey: string;
@@ -190,7 +190,7 @@ export type ProvidersActionInputById = {
         sourceCatalog?: true | undefined;
         nativeSource?: ActionDtoShape_1e52173b2f5af9e7;
         teamCredentialResources?: ActionDtoShape_7bac76f3be61d440;
-        mode?: 'management' | 'picker' | undefined;
+        mode?: 'management' | 'native_inventory' | 'picker' | undefined;
         sourceConnectionId?: string | undefined;
         favoriteSelections?: ActionDtoShape_da999daee7274bfb;
         refreshPolicy?: 'current_only' | undefined;

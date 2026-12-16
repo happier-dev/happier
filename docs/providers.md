@@ -4069,6 +4069,15 @@ endpoint, policy, and usage controls remain current through their existing owner
 
 ## Model catalogs, visibility, and stale references
 
+In 0.3 development, signed Model List and native Run admission request the
+native inventory projection for selected Agent Connected Account bindings.
+It reads the selected Agent catalog and skips alternate Provider discovery.
+Full picker requests, including requests that omit the mode, continue to
+include compatible alternate Provider rows. The added mode requires matching
+development Protocol and daemon readers. On earlier development daemons, the
+signed Model List falls back to native preflight if the projection is
+unavailable. Saved model selections keep their existing format.
+
 In 0.3 development, a managed guest can use its controller's Connected Account
 catalog when Home's exact enrollment names a controller under the same Account.
 This covers dedicated daemon users, guest processes, and opaque Machine presets

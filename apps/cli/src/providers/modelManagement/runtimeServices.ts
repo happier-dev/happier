@@ -766,49 +766,51 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
               }
             }
           }
-          for (const { provider, binding } of readProviderConnectedAccountSessionBindings({
-            registry, connectedServices: request.connectedServices, purpose,
-          })) {
-            if (binding.target.kind === 'account' || binding.target.kind === 'group') {
-              sources.push({ target: binding.target, provider, sessionPurpose: binding.purpose });
-            }
-          }
-          const listProfiles = accountContext
-            ? accountContext.listProviderConnectedAccountProfiles
-            : input.listProviderConnectedAccountProfiles;
-          if (!purpose && adapter && listProfiles) {
-            const inventories = new Map<string, ReturnType<typeof listProfiles>>();
-            const discoveries: Array<Promise<(typeof sources)[number] | null>> = [];
-            let serviceEntries: ReturnType<typeof connectedAccountProjectionFamily.project>['entriesById'] | undefined;
-            const now = Date.now();
-            for (const provider of registry.providersByContributionKey.values()) {
-              for (const declaration of provider.connectedAccountDeclarations?.connectedAccounts ?? []) {
-                if (sources.some(source => source.provider === provider && source.sessionPurpose?.purpose === declaration.purpose)
-                  || !provider.definition.endpointTemplates.some(endpoint =>
-                    declaration.endpointTemplateIds?.includes(endpoint.id) && adapter.support.acceptsProtocols.includes(endpoint.protocol))) continue;
-                const serviceKey = buildQualifiedPluginContributionKey(declaration.service);
-                if (Object.hasOwn(request.connectedServices.bindingsByServiceId, serviceKey)) continue;
-                let inventory = inventories.get(serviceKey);
-                if (!inventory) {
-                  serviceEntries ??= connectedAccountProjectionFamily.project({ generation: 0, registry: lease.registry.contributes }).entriesById;
-                  const service = readLeasedConnectedAccountService(lease, declaration.service, serviceEntries);
-                  if (service?.availability !== 'available') continue;
-                  inventory = listProfiles(operationLifetime.signal, service.service).then(rows => rows.filter(profile =>
-                    isQualifiedConnectedAccountProfileUsableV4({ profile, authentication: service.authentication, now })));
-                  inventories.set(serviceKey, inventory);
-                }
-                discoveries.push(inventory.then((rows): (typeof sources)[number] | null => {
-                  const profiles = rows.filter(profile =>
-                    !readConnectedServiceCredentialKindRefusal(profile.kind, declaration.credentialKinds, 'provider'));
-                  return profiles.length === 1
-                    ? { provider, sessionPurpose: { consumer: provider.identity, purpose: declaration.purpose },
-                        target: { kind: 'account', account: profiles[0]!.ref } }
-                    : null;
-                }));
+          if (request.mode !== 'native_inventory') {
+            for (const { provider, binding } of readProviderConnectedAccountSessionBindings({
+              registry, connectedServices: request.connectedServices, purpose,
+            })) {
+              if (binding.target.kind === 'account' || binding.target.kind === 'group') {
+                sources.push({ target: binding.target, provider, sessionPurpose: binding.purpose });
               }
             }
-            for (const discovered of await awaitWithinProviderOperation(Promise.all(discoveries), operationLifetime)) {
-              if (discovered) sources.push(discovered);
+            const listProfiles = accountContext
+              ? accountContext.listProviderConnectedAccountProfiles
+              : input.listProviderConnectedAccountProfiles;
+            if (!purpose && adapter && listProfiles) {
+              const inventories = new Map<string, ReturnType<typeof listProfiles>>();
+              const discoveries: Array<Promise<(typeof sources)[number] | null>> = [];
+              let serviceEntries: ReturnType<typeof connectedAccountProjectionFamily.project>['entriesById'] | undefined;
+              const now = Date.now();
+              for (const provider of registry.providersByContributionKey.values()) {
+                for (const declaration of provider.connectedAccountDeclarations?.connectedAccounts ?? []) {
+                  if (sources.some(source => source.provider === provider && source.sessionPurpose?.purpose === declaration.purpose)
+                    || !provider.definition.endpointTemplates.some(endpoint =>
+                      declaration.endpointTemplateIds?.includes(endpoint.id) && adapter.support.acceptsProtocols.includes(endpoint.protocol))) continue;
+                  const serviceKey = buildQualifiedPluginContributionKey(declaration.service);
+                  if (Object.hasOwn(request.connectedServices.bindingsByServiceId, serviceKey)) continue;
+                  let inventory = inventories.get(serviceKey);
+                  if (!inventory) {
+                    serviceEntries ??= connectedAccountProjectionFamily.project({ generation: 0, registry: lease.registry.contributes }).entriesById;
+                    const service = readLeasedConnectedAccountService(lease, declaration.service, serviceEntries);
+                    if (service?.availability !== 'available') continue;
+                    inventory = listProfiles(operationLifetime.signal, service.service).then(rows => rows.filter(profile =>
+                      isQualifiedConnectedAccountProfileUsableV4({ profile, authentication: service.authentication, now })));
+                    inventories.set(serviceKey, inventory);
+                  }
+                  discoveries.push(inventory.then((rows): (typeof sources)[number] | null => {
+                    const profiles = rows.filter(profile =>
+                      !readConnectedServiceCredentialKindRefusal(profile.kind, declaration.credentialKinds, 'provider'));
+                    return profiles.length === 1
+                      ? { provider, sessionPurpose: { consumer: provider.identity, purpose: declaration.purpose },
+                          target: { kind: 'account', account: profiles[0]!.ref } }
+                      : null;
+                  }));
+                }
+              }
+              for (const discovered of await awaitWithinProviderOperation(Promise.all(discoveries), operationLifetime)) {
+                if (discovered) sources.push(discovered);
+              }
             }
           }
         } else if (request.connectedAccountTarget) {
@@ -1206,7 +1208,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
         ...(request.favoriteSelections ? { favoriteSelections: request.favoriteSelections } : {}),
         ...(settingsRead.settings.defaultsByAgentTargetKey[request.agentTargetKey]?.ref
           ? { defaultSelection: settingsRead.settings.defaultsByAgentTargetKey[request.agentTargetKey]!.ref } : {}),
-        mode: routeConsumer ? 'management' : request.mode ?? 'picker',
+        mode: routeConsumer || request.mode === 'management' ? 'management' : 'picker',
         ...(request.currentSelection ? { currentSelection: request.currentSelection } : {}),
       });
       const catalogByConnectionId = new Map(
