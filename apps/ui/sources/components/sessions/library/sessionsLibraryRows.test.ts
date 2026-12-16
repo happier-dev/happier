@@ -150,7 +150,7 @@ describe('Sessions library groups', () => {
 
         expect(new Set(['alpha', 'loose', 'beta'].map(groupOf)).size).toBe(3);
         for (const id of ['alpha', 'loose', 'beta']) expect(titleOf(id), id).toBeTruthy();
-        expect(rows.filter(row => row.item.type === 'session').map(row => [row.item.sessionId, row.projectTitle]))
+        expect(rows.flatMap(row => row.item.type === 'session' ? [[row.item.sessionId, row.projectTitle]] : []))
             .toEqual(expect.arrayContaining([['alpha', 'alpha'], ['loose', null], ['beta', 'beta']]));
         expect(titleOf('loose')).toBe('Other sessions');
         // The group title does not supply a Project name to its Sessions.
