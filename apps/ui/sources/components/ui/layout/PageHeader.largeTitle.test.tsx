@@ -65,7 +65,8 @@ it('the page title it draws is the page\'s level-one heading', async () => {
   );
 
   const headings = screen.root.findAll(node => typeof node.type === 'string' && node.props.accessibilityRole === 'header');
-  expect(headings.map(node => [node.props.children, node.props['aria-level']])).toEqual([['Appearance', 1]]);
+  // The title is drawn beside its optional inline end, so its children are the words plus that (absent) slot.
+  expect(headings.map(node => [React.Children.toArray(node.props.children), node.props['aria-level']])).toEqual([[['Appearance'], 1]]);
 });
 
 it('a drawn title keeps its "·" separator with the word before it, so a wrapped line never starts with "·"', async () => {

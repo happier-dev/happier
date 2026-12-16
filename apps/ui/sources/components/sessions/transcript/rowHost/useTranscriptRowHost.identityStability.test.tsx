@@ -77,10 +77,6 @@ import { ExternalSessionOperationSharedCard } from '@/components/sessions/extern
 import { TranscriptLiveMessagesRowShell } from './TranscriptLiveMessagesRowShell';
 import { useTranscriptItemRenderer, type TranscriptItemRendererDeps } from './useTranscriptRowHost';
 
-function createRef<T>(current: T): { current: T } {
-    return { current };
-}
-
 type ExternalSessionOperationItem = Extract<ChatListItem, { kind: 'external-session-operation' }>;
 
 function createExternalSessionOperationProgress(input: Readonly<{
@@ -219,18 +215,15 @@ function createRendererDeps(props: TranscriptItemRendererDeps['props']): Transcr
         getMessageRevisionById: vi.fn(() => 1),
         handleRowLayoutMutation: vi.fn(),
         handleRowShellMeasured: vi.fn(),
-        itemsRef: createRef(items),
         listData: items,
-        listOrientation: 'standard',
         measurementReconciler: createTranscriptMeasurementReconciler(),
         props,
-        resolveKindForMessageId: vi.fn(() => null),
+        resolveRunRowTrailingGapPx: vi.fn(() => null),
         resolveThinkingExpanded: vi.fn(() => false),
         returnFocusToTranscriptViewport: vi.fn(),
         resolveToolCallMessagesForIds: vi.fn(() => []),
         setThinkingExpanded: vi.fn(),
         setToolCallsGroupExpanded: vi.fn(),
-        toolTimelineChromeMode: 'cards',
         toolRouteCommon: props.toolRouteCommon,
     };
 }
@@ -271,7 +264,7 @@ describe('useTranscriptItemRenderer identity stability', () => {
         const messagesById = Object.fromEntries(messages.map(message => [message.id, message]));
         const props = createRendererProps({ sessionId, messagesById,
             toolRouteCommon: { reducerState: createReducer() } });
-        const deps = { ...createRendererDeps(props), listData: items, itemsRef: createRef(items),
+        const deps = { ...createRendererDeps(props), listData: items,
             getMessageById: (id: string) => messagesById[id] ?? null };
         function Rows(input: { approvals: readonly OpenApprovalArtifactForSession[]; reversed?: boolean }) {
             const renderer = useTranscriptItemRenderer({ ...deps, props: { ...props, approvalRequests: input.approvals } });
@@ -350,7 +343,7 @@ describe('useTranscriptItemRenderer identity stability', () => {
                 id: `unit-${id}`, toolMessageId: id, toolMessageIds, groupId: 'group', expanded: true,
                 createdAt: initial.messagesById[id]!.createdAt, seq: initial.messagesById[id]!.seq ?? null }));
             const props = createRendererProps({ sessionId });
-            const deps = { ...createRendererDeps(props), listData: items, itemsRef: createRef(items),
+            const deps = { ...createRendererDeps(props), listData: items,
                 getMessageById: (id: string) => store.getState().sessionMessages[sessionId]?.messagesById[id] ?? null };
             function Rows() {
                 const source = useSessionTranscriptSource();
@@ -548,7 +541,7 @@ describe('useTranscriptItemRenderer identity stability', () => {
                     transcriptStreamingSmoothingEnabled: false, transcriptStreamingPartialOutputEnabled: true, transcriptHideSuggestedRepliesAfterReply: true,
                     transcriptStreamingMarkdownRenderingEnabled: true },
             });
-            const deps = { ...createRendererDeps(props), listData: items, itemsRef: createRef(items),
+            const deps = { ...createRendererDeps(props), listData: items,
                 getMessageById: (id: string) => fork.combinedMessagesById[id] ?? null,
                 getMessageRevisionById: (id: string) => {
                     const origin = fork.messageOriginById[id]?.sessionId;
@@ -1243,32 +1236,6 @@ describe('useTranscriptItemRenderer identity stability', () => {
         });
         await hook.rerender({ listData: [hydratedItem] });
         expect(returnFocusToTranscriptViewport).not.toHaveBeenCalled();
-        await hook.unmount();
-    });
-    it('trims the older tool row tail instead of pulling the newer row above its recycler cell', async () => {
-        // The recycler cell paints inside its own box, so a row pulled above its top edge loses its
-        // first lines. A tool row followed by another tool row gives up its own trailing gap instead.
-        const rowOf = (messageId: string) => ({
-            kind: 'message' as const, id: `msg:${messageId}`, messageId, createdAt: 1, seq: null,
-        });
-        const items = [rowOf('tool-a'), rowOf('tool-b'), rowOf('reply')];
-        const hook = await renderHook(() => useTranscriptItemRenderer({
-            ...createRendererDeps(createRendererProps()),
-            listData: items,
-            itemsRef: createRef(items),
-            toolTimelineChromeMode: 'activity_feed',
-            resolveKindForMessageId: (messageId: string) => messageId.startsWith('tool') ? 'tool-call' : 'text',
-        } as unknown as TranscriptItemRendererDeps));
-        const wrapperStyle = (index: number) => {
-            const row = hook.getCurrent().renderItem({ item: items[index]!, index }) as {
-                props: { children: { props: { children: { props: { style?: { marginTop?: number; marginBottom?: number } } } } } };
-            };
-            return row.props.children.props.children.props.style ?? {};
-        };
-        expect(wrapperStyle(0).marginBottom ?? 0).toBeLessThan(0);
-        expect(wrapperStyle(1).marginTop ?? 0).toBeGreaterThanOrEqual(0);
-        expect(wrapperStyle(1).marginBottom ?? 0).toBeGreaterThanOrEqual(0);
-        expect(wrapperStyle(2).marginTop ?? 0).toBeGreaterThanOrEqual(0);
         await hook.unmount();
     });
 });
