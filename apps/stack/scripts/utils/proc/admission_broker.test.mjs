@@ -189,7 +189,8 @@ test('a queue-first submission takes the next safe grant ahead of overdue work',
     checkDisk: ({ className }) => className === 'full-validation' && !diskReady
       ? { admitted: false, waitingForReservations: true } : { admitted: true } });
   const running = await (await acquire(root, 80, t)).admit();
-  const overdue = await acquire(root, 40, t, { className: 'focused-validation', arrivedAt: Date.now() - headReservationDelayMs });
+  const arrivedAt = Date.now() - headReservationDelayMs;
+  const overdue = await acquire(root, 40, t, { className: 'focused-validation', arrivedAt });
   const first = await acquire(root, 70, t, { className: 'full-validation', queueFirst: true });
   const status = await requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
   assert.equal(status.activeCount, 1);
@@ -197,6 +198,8 @@ test('a queue-first submission takes the next safe grant ahead of overdue work',
   assert.equal(status.head?.minimumFloorKiB, 70);
   assert.equal(status.head?.queueFirst, true);
   assert.equal(status.queue.waiting[0].queueFirst, true);
+  assert.equal(status.queue.oldestEligibleAgeMs, status.queue.sampledAt - arrivedAt,
+    'a younger priority head must not hide the age of an eligible ordinary waiter');
 
   await running.release();
   const probe = await acquire(root, 1, t, { noWait: true });
@@ -233,7 +236,8 @@ test('workspace-blocked overdue commit checks let unrelated work start and keep 
   assert.equal((await oldest.next()).kind, 'reserved');
   oldest.socket.write(JSON.stringify({ kind: 'resources-busy' }) + '\n');
 
-  const blocked = await requestAdmissionSample(root);
+  const blocked = await requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
+  assert.equal(blocked.queue.oldestEligibleAgeMs, null, 'a workspace-blocked offer cannot hold the next grant');
   const small = await (await acquire(root, 10, t, { className: 'validation', noWait: true })).admit();
   assert.equal(blocked.activeCount, 0);
   assert.equal(blocked.head, null);

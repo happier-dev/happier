@@ -1030,9 +1030,17 @@ export function createAdmissionBroker({ root,
   function queueSnapshot() {
     const sampledAt = Date.now();
     pruneFinished(sampledAt);
+    const judgments = [];
+    let oldestEligibleAgeMs = null;
+    for (const item of waiting) {
+      if (item.slot) continue;
+      judgments.push(item.queueFirst ? { ...item.judgment, queueFirst: true } : item.judgment);
+      // Priority can put a younger job first. Report eligibility for the head, not an immediate grant.
+      const ageMs = Math.max(0, sampledAt - item.arrivedAt);
+      if (ageMs > (oldestEligibleAgeMs ?? -1) && canReserveHead(item, cpu.pressure, sampledAt)) oldestEligibleAgeMs = ageMs;
+    }
     return { sampledAt, observedSince: Math.max(observedSince, sampledAt - RECENT_JUDGMENT_WINDOW_MS),
-      waiting: waiting.filter(item => !item.slot).map(item => item.queueFirst
-        ? { ...item.judgment, queueFirst: true } : item.judgment), recentlyFinished };
+      oldestEligibleAgeMs, waiting: judgments, recentlyFinished };
   }
 
   const send = (socket, value, snapshot = status()) => { if (!socket.destroyed) socket.write(JSON.stringify({ ...snapshot, ...value }) + '\n'); };
