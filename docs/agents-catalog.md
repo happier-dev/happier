@@ -210,6 +210,11 @@ Defined/used in the CLI capability system:
 - `tool.<name>`: tool capability (e.g. `tool.tmux`)
 - `dep.<name>`: dependency capability (e.g. `dep.codex-acp`)
 
+In development source, `tool.executionRuns` uses the execution-run backend registry
+to decide which built-in Agents can run in the background. It reports an explicit
+unavailable entry for each Agent without an execution-run factory. The review
+picker treats omitted entries as unknown for older capability responses.
+
 ### Agent CLI updates (`cli.<agentId>`)
 
 Every `cli.<agentId>` capability is wrapped by `apps/cli/src/capabilities/cliUpdate/providerCliUpdates.ts`, so update behavior is provider-agnostic and driven by catalog facts in `packages/agents/src/providers/providerCliRuntime.ts` (`managedInstall`, `npmPackageName`, `nativeUpdate`):

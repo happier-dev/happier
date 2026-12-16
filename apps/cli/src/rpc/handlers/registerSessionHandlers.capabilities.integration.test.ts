@@ -106,6 +106,7 @@ describe('registerCommonHandlers capabilities', () => {
             const fakeCodex = join(dir, isWindows ? 'codex.cmd' : 'codex');
             const fakeClaude = join(dir, isWindows ? 'claude.cmd' : 'claude');
             const fakeGemini = join(dir, isWindows ? 'gemini.cmd' : 'gemini');
+            const fakeGoose = join(dir, isWindows ? 'goose.cmd' : 'goose');
             const fakeOpenCode = join(dir, isWindows ? 'opencode.cmd' : 'opencode');
             const fakeTmux = join(dir, isWindows ? 'tmux.cmd' : 'tmux');
             const fakeWindowsTerminal = join(dir, 'wt.exe');
@@ -131,6 +132,7 @@ describe('registerCommonHandlers capabilities', () => {
                     : '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "gemini 9.9.9"; exit 0; fi\necho ok\n',
                 'utf8',
             );
+            await writeFile(fakeGoose, isWindows ? '@echo off\r\necho goose 1.63.0\r\n' : '#!/bin/sh\necho goose 1.63.0\n', 'utf8');
             await writeFile(
                 fakeOpenCode,
                 isWindows
@@ -155,6 +157,7 @@ describe('registerCommonHandlers capabilities', () => {
                 await chmod(fakeCodex, 0o755);
                 await chmod(fakeClaude, 0o755);
                 await chmod(fakeGemini, 0o755);
+                await chmod(fakeGoose, 0o755);
                 await chmod(fakeOpenCode, 0o755);
                 await chmod(fakeTmux, 0o755);
                 await chmod(fakeWindowsTerminal, 0o755);
@@ -182,6 +185,10 @@ describe('registerCommonHandlers capabilities', () => {
             expect(geminiData.available).toBe(true);
             expect(geminiData.resolvedPath).toBe(fakeGemini);
 
+            const gooseData = expectCapabilityData(result, 'cli.goose');
+            expect(gooseData.available).toBe(true);
+            expect(gooseData.resolvedPath).toBe(fakeGoose);
+
             const openCodeData = expectCapabilityData(result, 'cli.opencode');
             expect(openCodeData.available).toBe(true);
             expect(openCodeData.resolvedPath).toBe(fakeOpenCode);
@@ -202,6 +209,7 @@ describe('registerCommonHandlers capabilities', () => {
                 expect.objectContaining({
                     claude: expect.objectContaining({ available: true }),
                     codex: expect.objectContaining({ available: true }),
+                    goose: { available: false, intents: [], supportsVendorResume: false },
                 }),
             );
         } finally {
