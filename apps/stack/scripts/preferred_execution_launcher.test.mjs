@@ -2095,16 +2095,16 @@ esac
   release = join(fixture.root, 'release-placements');
   await executable(join(fixture.binDir, 'ssh'), `#!/bin/sh
 case "$*" in
-  *"&& command -v "*|*-O\\ check*|*-MNf*) exit 0 ;;
+  *remote_execution_custody.sh*placement-[0-9]*)
+    printf '\nfixture-placement-parked\n' >&2
+    while [ ! -f "$PLACEMENT_RELEASE" ]; do sleep 0.02; done ;;
 esac
-while [ ! -f "$PLACEMENT_RELEASE" ]; do sleep 0.02; done
 exit 0
 `);
-  // The incident had 19 simultaneous waiters on an eight-core worker. Keep
-  // every fixture dispatch live so all 24 selections see the same cached probe.
-  // Coordination 2026-10-30 14:41 D5 coalesces identical commands. Placement
-  // distribution still needs 24 distinct payloads, rather than 24 subscribers.
-  const selections = Array.from({ length: 24 }, (_, index) => new Promise((resolveSelection, rejectSelection) => {
+  // Hold one distinct dispatch per advertised core at the fake SSH boundary.
+  // Start at most two launchers at a time until they reach that boundary, so
+  // the test exercises live reservations without a burst of policy processes.
+  const startPlacement = index => new Promise((resolveSelection, rejectSelection) => {
     const child = spawn('/bin/sh', [launcher, '--', ...command, `placement-${index}`], {
       ...fixture.invocation, env: { ...fixture.invocation.env, PLACEMENT_RELEASE: release },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -2113,22 +2113,26 @@ exit 0
     child.stdout.resume();
     child.stderr.on('data', chunk => {
       stderr += chunk;
+      if (!stderr.includes('\nfixture-placement-parked\n')) return;
       const selected = stderr.match(/selected (starved|roomy) /);
       if (selected) resolveSelection(selected[1]);
     });
     completions.push(new Promise(resolveExit => child.once('close', code => {
-      if (!/selected (starved|roomy) /.test(stderr)) rejectSelection(new Error(`no placement: exit=${code}\n${stderr}`));
+      rejectSelection(new Error(`transport did not park a placement: exit=${code}\n${stderr}`));
       resolveExit({ code, stderr });
     })));
     child.once('error', rejectSelection);
-  }));
-  const targets = await Promise.all(selections);
+  });
+  const targets = [];
+  for (let index = 0; index < 8; index += 2) {
+    targets.push(...await Promise.all([startPlacement(index), startPlacement(index + 1)]));
+  }
   await writeFile(release, '');
   const results = await Promise.all(completions);
   for (const result of results) assert.equal(result.code, 0, result.stderr);
   const small = targets.filter(name => name === 'starved').length;
   t.diagnostic(JSON.stringify({ placements: targets.length, small, large: targets.length - small }));
-  assert.ok(small >= 5 && small <= 7, `2:6 cores must share 24 cached placements approximately 6:18; got ${small}:${24 - small}`);
+  assert.equal(small, 2, `2:6 cores must share eight cached placements proportionally; got ${small}:${targets.length - small}`);
 });
 
 test('AUTO missing controller Mutagen leaves shared worker availability and placements untouched', async t => {
