@@ -15,7 +15,8 @@ type DatabaseQuery = Readonly<{ where?: Readonly<{ id?: string | Readonly<{ in: 
 type MachineDatabaseBoundary<TMachine, TAccount> = {
     machine: { findUnique(query: DatabaseQuery): Promise<TMachine | null>;
         findFirst(query: DatabaseQuery): Promise<TMachine | null>; findMany(query: DatabaseQuery): Promise<TMachine[]> };
-    account: { findUnique(query: DatabaseQuery): Promise<TAccount | null> };
+    account: { findUnique(query: DatabaseQuery): Promise<TAccount | null>;
+        findUniqueOrThrow(query: DatabaseQuery): Promise<TAccount> };
     ephemeralRunnerActivation: { findFirst(query: unknown): Promise<null> };
     accessKey: { findMany(query: unknown): Promise<Readonly<{ accountId: string; sessionId: string }>[]> };
     $queryRaw(): Promise<{ statement_timeout: string }[]>;
@@ -32,8 +33,14 @@ export function createInstalledMachineRpcDatabaseBoundary(input: Readonly<{
     installation?: MachineInstallationIdentityV1;
     members?: readonly Readonly<{ accountId: string; accessLevel: 'view' | 'admin' }>[];
 }>) {
-    const account = { id: input.ownerAccountId, status: 'active', encryptionMode: 'plain',
-        publicKey: null, contentPublicKey: null, contentPublicKeySig: null };
+    // Each Account the Machine names has its own row, as in the Home database.
+    const accountRow = (id: string) => ({ id, status: 'active', encryptionMode: 'plain',
+        publicKey: null, contentPublicKey: null, contentPublicKeySig: null,
+        accountScopedWriteV2At: null as Date | null, pqSigningPublicKey: null as Uint8Array | null });
+    const account = accountRow(input.ownerAccountId);
+    const accounts = new Map([account, ...(input.members ?? []).map(member => accountRow(member.accountId))]
+        .map(row => [row.id, row]));
+    const findAccount = (query: DatabaseQuery) => typeof query.where?.id === 'string' ? accounts.get(query.where.id) ?? null : null;
     const machine = { id: input.machineId, kind: 'persistent', accountId: input.ownerAccountId,
         account, installationId: input.installation?.installationId ?? null,
         installationPublicKey: input.installation ? Buffer.from(input.installation.publicKey, 'base64url') : null,
@@ -54,7 +61,12 @@ export function createInstalledMachineRpcDatabaseBoundary(input: Readonly<{
             findFirst: async (query: DatabaseQuery) => matches(query) ? machine : null,
             findMany: async (query: DatabaseQuery) => matches(query) ? [machine] : [],
         },
-        account: { findUnique: async (query: DatabaseQuery) => query.where?.id === account.id ? account : null },
+        account: {
+            findUnique: async (query: DatabaseQuery) => findAccount(query),
+            // Prisma's findUniqueOrThrow rejects a missing row with P2025.
+            findUniqueOrThrow: async (query: DatabaseQuery) => findAccount(query)
+                ?? Promise.reject(Object.assign(new Error('No Account found'), { code: 'P2025' })),
+        },
         // The installed persistent Machine has no ephemeral runner activation.
         ephemeralRunnerActivation: { findFirst: async () => null },
         // This fixture has no Sessions or AccessKeys. Disconnect still runs the
