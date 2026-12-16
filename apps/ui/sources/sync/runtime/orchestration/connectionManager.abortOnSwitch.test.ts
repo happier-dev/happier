@@ -538,22 +538,32 @@ describe('switchConnectionToActiveServer', () => {
         expect(scope.readLocalAccountPresentation()).toBeNull();
     });
 
-    it('ends a cold restore with an error and Retry when the Home answers but this device cannot open the Account', async () => {
-        const home = await addHomeWithFailedAdmission('changed-account-key');
-        // The key was replaced on another device, so the Home names a key this device does not hold.
-        homes.answer(home.serverId, '/v1/account/encryption/currentness', {
-            body: createAccountEncryptionCurrentnessFixtureForCredentials({
-                token: home.credentials.token, secret: encodeBase64(new Uint8Array(32).fill(8)),
-            }),
-        });
-        await expect(restoreHome(home)).rejects.toThrow();
+    it.each(['cold restore', 'authenticated Retry'] as const)(
+        'presents the material refusal during %s when a reachable Home names an Account key the device cannot open',
+        async attempt => {
+            const home = await addHomeWithFailedAdmission('changed-account-key');
+            if (attempt === 'authenticated Retry') {
+                await expect(restoreHome(home)).rejects.toThrow('Failed to fetch');
+            }
+            // The key was replaced on another device, so the Home names a key this device does not hold.
+            homes.answer(home.serverId, '/v1/account/encryption/currentness', {
+                body: createAccountEncryptionCurrentnessFixtureForCredentials({
+                    token: home.credentials.token, secret: encodeBase64(new Uint8Array(32).fill(8)),
+                }),
+            });
+            const opened = attempt === 'authenticated Retry'
+                ? connection.retryActiveServerConnection()
+                : restoreHome(home);
+            await expect(opened).rejects.toMatchObject({ code: 'encryption-material-unavailable' });
 
-        expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(false);
-        const { readHomeAdmission } = await import('@/sync/runtime/connectivity/homeAdmissionReadiness');
-        const { resolveHomeAdmissionConnectionSummary } = await import('@/components/navigation/connectionStatus/resolveHomeConnectionSummary');
-        const verdict = readHomeAdmission(runtime.getActiveServerSnapshot())?.verdict;
-        expect(verdict && resolveHomeAdmissionConnectionSummary(verdict)?.action).toBe('retry');
-    });
+            expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(false);
+            const { readHomeAdmission } = await import('@/sync/runtime/connectivity/homeAdmissionReadiness');
+            const { resolveHomeAdmissionConnectionSummary } = await import('@/components/navigation/connectionStatus/resolveHomeConnectionSummary');
+            const verdict = readHomeAdmission(runtime.getActiveServerSnapshot())?.verdict;
+            expect(verdict).toEqual({ kind: 'refused', code: 'encryption-material-unavailable', retryable: false });
+            expect(verdict && resolveHomeAdmissionConnectionSummary(verdict)?.action).toBe('none');
+        },
+    );
 
     it('keeps the Home’s own refusal on screen when the cold restore then throws', async () => {
         const home = await addHomeWithFailedAdmission('refusal-then-throw');

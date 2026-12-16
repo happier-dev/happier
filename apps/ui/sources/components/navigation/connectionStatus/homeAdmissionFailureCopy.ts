@@ -44,6 +44,10 @@ export function resolveHomeAdmissionFailureCopy(
             return { title: t('sidebarFooter.homeOpenFailedTitle', { home: names.place }), diagnosticCode: verdict.code };
         case 'fail_closed':
         case 'refused':
+            if (verdict.code === 'encryption-material-unavailable') {
+                return { title: t('connectionStatus.summary.unavailable'),
+                    reason: t('automations.detail.runDetail.materialUnavailable'), diagnosticCode: verdict.code };
+            }
             return { title: t('connectionStatus.summary.unavailable'), diagnosticCode: verdict.code,
                 ...(verdict.code === HOME_IDENTITY_MISMATCH_AUTH_CODE
                     ? { reason: t('errors.homeIdentityMismatch', { home: names.home }) } : {}) };

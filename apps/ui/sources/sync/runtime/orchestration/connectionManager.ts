@@ -18,7 +18,7 @@ import { abortServerFetches } from '@/sync/http/client';
 import { refreshAuthenticatedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { SERVER_PEER_LIVENESS_WINDOW_MS } from '@/sync/runtime/connectivity/serverReachabilityTuning';
 import { isRetryOfKnownFailure } from '@happier-dev/connection-supervisor';
-import { clearHomeAdmission, hasPendingHomeAdmission, publishHomeAdmission, readHomeAdmission, homeAdmissionCarrierVerdict, type HomeAdmissionVerdict } from '@/sync/runtime/connectivity/homeAdmissionReadiness';
+import { clearHomeAdmission, hasPendingHomeAdmission, publishHomeAdmission, readHomeAdmission, readHomeOpenFailure, homeAdmissionCarrierVerdict, type HomeAdmissionVerdict } from '@/sync/runtime/connectivity/homeAdmissionReadiness';
 import {
     invalidateAllServerReachabilitySupervisors,
     startServerReachabilitySupervisor,
@@ -585,7 +585,7 @@ async function applyPendingServerSwitches(): Promise<AuthCredentials | null> {
             // the captured bootstrap without changing the Home generation.
             const currentCredentials = await resolveCredentialsForActiveServer(snapshot);
             if (readCredentialScopeKey(currentCredentials) !== readCredentialScopeKey(credentials)) continue;
-            admission?.fail();
+            admission?.fail(error);
             throw error;
         } finally {
             const lease = handoffLease;
@@ -715,9 +715,9 @@ function observeRestoreAdmission(
         },
         read: { isCurrent: attemptIsCurrent, publish, signal: controller.signal },
         /** An attempt that ended without a refusal or outage of its own still ends in an error with Retry. */
-        fail: () => {
+        fail: (error: unknown) => {
             const verdict = readHomeAdmission(target)?.verdict;
-            if (!verdict || !('retryable' in verdict)) publish({ kind: 'failed', code: 'restore_failed', retryable: true });
+            if (!verdict || !('retryable' in verdict)) publish(readHomeOpenFailure(error));
         },
         onCarrier: (selection: AcquiredHomeCarrier) => publish(homeAdmissionCarrierVerdict(selection)),
     };
@@ -857,7 +857,7 @@ async function restoreTransportToActiveServer(
         await syncRestore(credentials, { ...prepared, onHomeAdmission: admission.read });
     } catch (error) {
         // An aborted discovery was replaced by a newer attempt, which reports for itself.
-        if (!discovery.signal.aborted) admission.fail();
+        if (!discovery.signal.aborted) admission.fail(error);
         throw error;
     } finally {
         const lease = handoffLease;

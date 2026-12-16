@@ -12,6 +12,7 @@ import type { AccountEncryptionCurrentnessErrorResponse } from '@happier-dev/pro
 
 import { HappyError } from '@/utils/errors/errors';
 import { AccountEncryptionCurrentnessReadinessError } from '@/sync/api/account/accountEncryptionCurrentnessReadinessError';
+import { AccountEncryptionMaterialUnavailableError } from '@/sync/encryption/accountEncryptionMaterialUnavailable';
 import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
 import { HOME_IDENTITY_MISMATCH_AUTH_CODE } from '@/auth/flows/authenticationFailure';
 import { retireLocalAccountPresentation } from '@/sync/domains/scope/activeServerAccountScope';
@@ -34,7 +35,7 @@ export type HomeAdmissionVerdict =
     | Readonly<{ kind: 'offline'; code: typeof SERVER_UNREACHABLE_ERROR_CODE; retryable: true }>
     | Readonly<{ kind: 'auth_failed'; code: 'unauthorized' | 'forbidden' | 'credential_scope_retired'; status?: 401 | 403; retryable: false }>
     | Readonly<{ kind: 'refused'; code: 'credential_request_redirect_refused' | 'account-encryption-currentness-unavailable'
-        | AccountEncryptionCurrentnessErrorResponse['recipientEnvelopeReadiness']['reason']; status?: number; retryable: false }>
+        | AccountEncryptionMaterialUnavailableError['code'] | AccountEncryptionCurrentnessErrorResponse['recipientEnvelopeReadiness']['reason']; status?: number; retryable: false }>
     | Readonly<{ kind: 'update_required'; status: number; requirement: AnyClientUpgradeRequiredV1 | OperationUpdateRequiredV1; retryable: false }>
     /** The attempt ended without an answer any other verdict names. */
     | Readonly<{ kind: 'failed'; code: 'restore_failed'; retryable: true }>
@@ -85,6 +86,9 @@ export async function readHomeAdmissionExplicitRefusal(response: Response): Prom
 }
 
 export function readHomeAdmissionRequestRejection(error: unknown): HomeAdmissionFailure | null {
+    if (error instanceof AccountEncryptionMaterialUnavailableError) {
+        return { kind: 'refused', code: error.code, retryable: false };
+    }
     if (error instanceof AccountEncryptionCurrentnessReadinessError) {
         return { kind: 'refused', status: error.status, code: error.recipientEnvelopeReadiness.reason, retryable: false };
     }
