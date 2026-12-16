@@ -430,12 +430,17 @@ export async function runReleaseOperation(input, {
   const writeEnv = async () => ({ ...allowlistReleaseBuildEnv(process.env), GH_TOKEN: await token() });
   const resolveCommand = async () => createGitHubCommand(await writeEnv());
   const dispatchSourceValidation = async ({ sourceSha, sourceBranch, profile, needs, reuse }) => {
-    const run = await dispatchAndAwaitRun('release-source-validation.yml', {
+    const inputs = {
       source_sha: sourceSha, source_branch: sourceBranch, validation_profile: profile,
       run_contracts: String(needs.contracts), run_mysql: String(Boolean(needs.mysql)),
       run_platform: String(Boolean(needs.platform)), run_trust_roots: String(Boolean(needs.trustRoots)),
       reuse_schtasks: String(reuse.self_host_schtasks === 'success'),
-    }, { repository: input.repository, ref: input.workflowRef ?? 'dev', resolveCommand, detach: true });
+    };
+    const run = await dispatchAndAwaitRun('release-source-validation.yml', inputs, {
+      repository: input.repository, ref: input.workflowRef ?? 'dev', resolveCommand, detach: true,
+      // Ordered as in release-source-validation.yml's run-name.
+      reuse: { actor: 'happier-release-bot[bot]', title: `RELEASE source validation ${Object.values(inputs).join(' ')}` },
+    });
     console.log(`[release] Source validation ${run.url}`);
     return async () => {
       await awaitHostedRun(run, { repository: input.repository, resolveCommand });

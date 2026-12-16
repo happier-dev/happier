@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -639,11 +640,31 @@ test('approved production CI waivers run server-only and web-only releases throu
     assert.ok(text.includes('cli-update'));
     assert.ok(text.includes(reason));
   });
-  await t.test('local release obtains exact-source contracts and risk evidence through hosted validation', async () => {
+  await t.test('local release reuses trusted exact-source validation runs and dispatches when only mismatches exist', async () => {
     const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
     const key = privateKey.export({ type: 'pkcs8', format: 'pem' });
     const bundle = JSON.stringify({ RELEASE_BOT_APP_ID: '123', RELEASE_BOT_PRIVATE_KEY: key });
     const dispatch = join(dir, 'validation-dispatch.json');
+    const candidates = join(dir, 'validation-runs.json');
+    const reads = join(dir, 'validation-reads');
+    const title = ['RELEASE source validation', sha, 'dev', 'stable', 'true', 'false', 'false', 'false', 'false'].join(' ');
+    const exact = {
+      id: 43, display_title: title, status: 'completed', conclusion: 'success',
+      head_branch: 'dev', event: 'workflow_dispatch', actor: { login: 'happier-release-bot[bot]' },
+      head_repository: { full_name: repository },
+    };
+    const mismatches = [
+      { ...exact, id: 31, display_title: title.replace(sha, 'b'.repeat(40)) },
+      { ...exact, id: 32, display_title: title.replace(' dev stable', ' main stable') },
+      { ...exact, id: 33, display_title: title.replace(' stable ', ' deep ') },
+      { ...exact, id: 34, display_title: title.replace('true false false false', 'true true false false') },
+      { ...exact, id: 35, display_title: title.replace(/false$/, 'true') },
+      { ...exact, id: 36, head_branch: 'feature' },
+      { ...exact, id: 37, head_repository: { full_name: 'fork/happier' } },
+      { ...exact, id: 38, actor: { login: 'contributor' } },
+      { ...exact, id: 39, conclusion: 'failure' },
+    ];
+    await writeFile(candidates, JSON.stringify({ workflow_runs: mismatches }));
     await writeFile(join(dir, 'security'), `#!/bin/sh
 printf '%s' '${bundle}'
 `, { mode: 0o755 });
@@ -655,7 +676,12 @@ if (process.env.GH_TOKEN !== 'fixture-installation') process.exit(81);
 if (args.includes('release-source-validation.yml/dispatches')) {
   fs.writeFileSync(${JSON.stringify(dispatch)}, fs.readFileSync(0));
   console.log('{"workflow_run_id":42}');
-} else if (process.argv[3] === 'repos/happier-dev/happier/actions/runs/42') console.log('{"status":"completed","conclusion":"success"}');
+} else if (args.includes('release-source-validation.yml/runs?')) {
+  process.stdout.write(fs.readFileSync(${JSON.stringify(candidates)}));
+} else if (/^repos\\/happier-dev\\/happier\\/actions\\/runs\\/\\d+$/.test(process.argv[3])) {
+  fs.appendFileSync(${JSON.stringify(reads)}, process.argv[3].split('/').at(-1) + '\\n');
+  console.log('{"status":"completed","conclusion":"success"}');
+}
 else process.exit(91);
 `, { mode: 0o755 });
     const fetch = t.mock.method(globalThis, 'fetch', async (url) => {
@@ -672,7 +698,20 @@ else process.exit(91);
       assert.equal(inputs.run_contracts, 'true');
       assert.equal(inputs.run_mysql, 'false');
       assert.equal(inputs.run_platform, 'false');
+      const workflowPath = join(repoRoot, '.github/workflows/release-source-validation.yml');
+      const runName = parse(await readFile(workflowPath, 'utf8'))['run-name'];
+      assert.equal(runName.replace(/\$\{\{ github\.event\.inputs\.(\w+) \}\}/gu, (_, key) => inputs[key]), title);
       assertWaived(status.run.ciWaiver);
+      for (const [runStatus, conclusion] of [['completed', 'success'], ['in_progress', null]]) {
+        await writeFile(candidates, JSON.stringify({ workflow_runs: [...mismatches, { ...exact, status: runStatus, conclusion }] }));
+        await rm(dispatch, { force: true });
+        const repeated = await runReleaseOperation(localRequest('docs'), {
+          repoRoot: root, mode: 'local', dryRun: true, operationDir: join(dir, `local-source-validation-${runStatus}`),
+        });
+        assertWaived(repeated.run.ciWaiver);
+        assert.equal(existsSync(dispatch), false, 'the matching validation must be reused');
+      }
+      assert.equal(await readFile(reads, 'utf8'), '42\n43\n43\n');
     } finally {
       fetch.mock.restore();
     }

@@ -89,12 +89,31 @@ export async function awaitHostedRun(run, { repository, env, command, resolveCom
   }
 }
 
+async function findReusableRun(command, route, { repository, ref, actor, title }) {
+  const event = 'workflow_dispatch';
+  const query = new URLSearchParams({ branch: ref, event, actor, per_page: '100' });
+  for (let page = 1; ; page += 1) {
+    query.set('page', String(page));
+    const { workflow_runs: runs } = JSON.parse(await command(['api', `${route}/runs?${query}`]));
+    const matching = runs.filter((run) =>
+      Number.isSafeInteger(run.id) && run.id > 0 && run.display_title === title
+      && run.event === event && run.actor?.login === actor && run.head_branch === ref
+      && run.head_repository?.full_name === repository);
+    const reusable = matching.find((run) => run.status === 'completed' && run.conclusion === 'success')
+      ?? matching.find((run) => ['queued', 'in_progress', 'requested', 'waiting', 'pending'].includes(run.status));
+    if (reusable) return reusable.id;
+    if (runs.length < Number(query.get('per_page'))) return undefined;
+  }
+}
+
 export async function dispatchAndAwaitRun(workflow, inputs, options) {
   const { repository, ref, env, onRun, resolveCommand } = options;
   const command = resolveCommand ? await resolveCommand() : options.command ?? createGitHubCommand(env);
-  const response = JSON.parse(await command([
+  const route = `repos/${repository}/actions/workflows/${workflow}`;
+  const reusableId = options.reuse && await findReusableRun(command, route, { repository, ref, ...options.reuse });
+  const response = reusableId ? { workflow_run_id: reusableId } : JSON.parse(await command([
     'api', '--method', 'POST', '-H', 'X-GitHub-Api-Version: 2022-11-28',
-    `repos/${repository}/actions/workflows/${workflow}/dispatches`, '--input', '-',
+    `${route}/dispatches`, '--input', '-',
   ], JSON.stringify({ ref, return_run_details: true, inputs })));
   const id = response.workflow_run_id;
   if (!Number.isSafeInteger(id) || id <= 0) throw new Error(`Dispatch of ${workflow} did not return a workflow run ID`);

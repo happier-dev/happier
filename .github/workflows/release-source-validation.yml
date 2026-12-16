@@ -1,4 +1,14 @@
 name: RELEASE — Run selected source validation
+run-name: >-
+  RELEASE source validation
+  ${{ github.event.inputs.source_sha }}
+  ${{ github.event.inputs.source_branch }}
+  ${{ github.event.inputs.validation_profile }}
+  ${{ github.event.inputs.run_contracts }}
+  ${{ github.event.inputs.run_mysql }}
+  ${{ github.event.inputs.run_platform }}
+  ${{ github.event.inputs.run_trust_roots }}
+  ${{ github.event.inputs.reuse_schtasks }}
 
 on:
   workflow_dispatch:

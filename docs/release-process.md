@@ -556,7 +556,10 @@ appears in release status and leaves rolling verification eligible on either
 host. Each deploy runs independently, so a server rollout refusal leaves a
 selected UI deployment eligible to proceed. A CI-waived stable release runs on
 GitHub, where source validation supplies the release contract
-evidence the waiver does not cover.
+evidence the waiver does not cover. When source validation is needed, the
+coordinator looks for a successful or active release-bot run on the trusted
+control branch with the same source SHA, source branch, profile and check
+inputs. The release log links the run it uses.
 Hotfix releases require exact-SHA CI.
 Use `--dry-run` with that intent to build unsigned candidates. Windows, Linux
 ARM64 PTY, and npm work are dispatched to hosted placement jobs. Dev reports
