@@ -7,7 +7,7 @@ import {
 } from '@happier-dev/protocol/plugins/contributions/media-source';
 
 import { packAssetKey, readPackAssetKey, projectInstalledPackMember, type InstalledAssetPackEntry } from '@/components/store/catalog/resolveAssetPackPickerData';
-import { readInstalledAssetPackHeaders, readInstalledAssetPacks } from '@/components/store/catalog/storeAssetsInstalled';
+import { readInstalledAssetPackHeaders, readInstalledAssetPacks, readLoadedInstalledAssetPacks } from '@/components/store/catalog/storeAssetsInstalled';
 import { getCachedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { createCopiedStockMediaSource } from '@/sync/api/mediaSources/copiedStockMediaClient';
 import { createUnsplashMediaClient } from '@/sync/api/mediaSources/unsplashMediaClient';
@@ -24,6 +24,7 @@ export const INSTALLED_PACKS_MEDIA_SOURCE_ID = 'happier.packs';
 const INSTALLED_PACK_PAGE_ITEMS = 48;
 
 type SearchRequest = Omit<Extract<PluginUiBrowseMediaRequestV1, { op: 'search' }>, 'op' | 'sourceId' | 'kind'>;
+type SearchPage = Extract<PluginUiBrowseMediaResultV1<'search'>, { kind: 'results' }>;
 type BrowsableMediaSource = Readonly<{
     source: PluginUiMediaSourceV1;
     search(input: SearchRequest, signal?: AbortSignal): Promise<PluginUiBrowseMediaResultV1<'search'>>;
@@ -58,17 +59,43 @@ function packCollection(entry: InstalledAssetPackEntry) {
 
 function createInstalledPacksSource(kind: PluginMediaKindV1, lifetime: ServerAccountScopeLifetime,
     headers: Awaited<ReturnType<typeof readInstalledAssetPackHeaders>>): BrowsableMediaSource {
-    const readPacks = async (collection: string | undefined, signal?: AbortSignal) =>
-        (await readInstalledAssetPacks(signal, undefined, collection, lifetime)).filter(entry => entry.pack.itemType === kind);
+    const readPacks = (collection: string, signal?: AbortSignal) =>
+        readInstalledAssetPacks(signal, undefined, collection, lifetime);
     return {
         source: installedPacksSource(kind),
         async search({ query, collection, cursor }, signal) {
-            const packs = await readPacks(collection, signal);
             const needle = query.trim().toLowerCase();
-            const matches = packMembers(packs).filter(({ entry, label }) =>
-                !needle || label.toLowerCase().includes(needle) || entry.title.toLowerCase().includes(needle));
             const start = cursor ? Number(cursor) : 0;
             const end = start + INSTALLED_PACK_PAGE_ITEMS;
+            const selected = collection === undefined ? headers : headers.filter(header => header.packId === collection);
+            const matches: ReturnType<typeof packMembers> = [];
+            const loaded = new Map(readLoadedInstalledAssetPacks(lifetime).map(entry => [entry.packId, entry]));
+            let unread = false;
+            for (const [index, header] of selected.entries()) {
+                // The existing catalog owner acquires one selected body. Stop before asking for the next pack
+                // once the requested page is full; later pages and full searches still visit every needed pack.
+                const held = loaded.get(header.packId);
+                const packs = held ? [held] : await readPacks(header.packId, signal);
+                for (const entry of packs) loaded.set(entry.packId, entry);
+                for (const match of packMembers(packs.filter(entry => entry.pack.itemType === kind))) {
+                    if (!needle || match.label.toLowerCase().includes(needle) || match.entry.title.toLowerCase().includes(needle)) {
+                        matches.push(match);
+                    }
+                }
+                if (matches.length >= end) {
+                    unread = index + 1 < selected.length;
+                    break;
+                }
+            }
+            if (signal?.aborted || !lifetime.isCurrent()) return { kind: 'results', items: [] };
+            const collections = headers.flatMap<NonNullable<SearchPage['collections']>[number]>(header => {
+                const entry = loaded.get(header.packId);
+                if (entry?.pack.itemType === kind) return [packCollection(entry)];
+                // Headers carry no media kind. Keep their choices until read; a selected wrong-kind pack
+                // keeps its heading while showing the ordinary empty state.
+                if (entry && header.packId !== collection) return [];
+                return [{ id: header.packId, title: header.title, ...(header.publication ? {} : { own: true as const }) }];
+            });
             return {
                 kind: 'results',
                 items: matches.slice(start, end).map(({ entry, member, itemRef, label }) => ({
@@ -76,9 +103,8 @@ function createInstalledPacksSource(kind: PluginMediaKindV1, lifetime: ServerAcc
                     previewUrl: `data:${member.mediaType};base64,${member.contentBase64}`,
                     ...(entry.pack.credit ? { credit: entry.pack.credit } : {}),
                 })),
-                // A filtered page keeps the existing All response's collection list in the panel.
-                ...(collection === undefined ? { collections: packs.map(packCollection) } : {}),
-                ...(end < matches.length ? { nextCursor: String(end) } : {}),
+                collections,
+                ...(end < matches.length || unread ? { nextCursor: String(end) } : {}),
             };
         },
         async acquire(itemRef, signal) {
@@ -87,7 +113,7 @@ function createInstalledPacksSource(kind: PluginMediaKindV1, lifetime: ServerAcc
                 for (const header of headers) {
                     if (header.packId !== ref.packId && (header.publication?.packId !== ref.packId || header.publication.version !== ref.version)) continue;
                     const [entry] = await readPacks(header.packId, signal);
-                    if (!entry) continue;
+                    if (!entry || entry.pack.itemType !== kind) continue;
                     const { pack } = entry;
                     const member = pack.items.find(candidate => candidate.id === ref.assetId);
                     const projected = member && projectInstalledPackMember(entry, member);

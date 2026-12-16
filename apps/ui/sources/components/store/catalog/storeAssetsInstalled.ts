@@ -188,6 +188,11 @@ export async function readInstalledAssetPackHeaders(lifetime: ServerAccountScope
     return selectAssetPackArtifacts(getStorage().getState().artifacts).map(projectInstalledAssetPackHeader);
 }
 
+/** Read only bodies the inventory already holds; collection choices must not acquire members. */
+export function readLoadedInstalledAssetPacks(lifetime: ServerAccountScopeLifetime): readonly InstalledAssetPackEntry[] {
+    return lifetime.isCurrent() ? readInstalledAssetPacksFromArtifacts(getStorage().getState().artifacts) : EMPTY_PACKS;
+}
+
 /** The shortcode search presents held packs while the selected inventory and missing bodies load. */
 export async function readInstalledAssetPacks(
     signal?: AbortSignal,
