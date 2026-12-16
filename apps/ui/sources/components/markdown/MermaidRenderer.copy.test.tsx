@@ -71,7 +71,7 @@ describe('MermaidRenderer', () => {
     const messages = vi.fn();
     const dom = new JSDOM(lastWebViewHtml ?? '', {
       runScripts: 'dangerously',
-      beforeParse(window) {
+      beforeParse(window: Pick<typeof globalThis, 'HTMLElement' | 'SVGElement'>) {
         Object.defineProperty(window, 'ReactNativeWebView', { value: { postMessage: messages } });
         // jsdom provides the SVG DOM but does not calculate layout.
         Object.defineProperty(window.SVGElement.prototype, 'getBBox', {
