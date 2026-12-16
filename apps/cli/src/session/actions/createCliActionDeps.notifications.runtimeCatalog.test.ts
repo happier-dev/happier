@@ -562,7 +562,7 @@ describe('CLI Notify me host composition', () => {
         credentials: owner, token: owner.token, serverId: 'notification-home', serverHttpBaseUrl: home,
         machineId: 'notification-machine', readAccountEncryptionMode: async () => 'plain',
         createExecutor: (_getDepth, isCredentialCurrent) => createCliActionExecutor({ ...installed, ...owner, credentials: owner,
-          sessionId, serverHttpBaseUrl: home, isCredentialCurrent, ...(owner === credentials ? {
+          sessionId, serverId: 'notification-home', serverHttpBaseUrl: home, isCredentialCurrent, ...(owner === credentials ? {
             savedSecretOperationContext: operation,
             actionsSettingsProvider: { getAccountSettings: () => accountSettingsParse(settings),
               getActionsSettings: () => normalizeActionsSettingsV1(settings.actionsSettingsV1) },
