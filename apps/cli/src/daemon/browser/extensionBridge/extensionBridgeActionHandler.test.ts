@@ -133,6 +133,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
     const bridge = createExtensionCdpControlTransport({ custodianAccountId });
     const executeBrowserAction = createBrowserDaemonRuntimeActionExecutor({
       bridge: createExtensionBridgeActionHandler({ bridge, custodianAccountId, homeDir, platform: 'linux' }),
+      featureGate: { isEnabled: () => true, refresh: async () => {} },
     });
     const actionId = 'browser.bridge.status';
     const executor: ExternalActionExecutor = {
