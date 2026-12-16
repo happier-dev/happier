@@ -3342,6 +3342,7 @@
 | `./providers` | `formatReasoningEffortTierLabel` | value | any |
 | `./providers` | `isOpenAIResponsesBearerDestinationV1` | value | any |
 | `./providers` | `normalizeProviderCredentialHeaderName` | value | any |
+| `./providers` | `projectAnthropicNativeBasePath` | value | any |
 | `./providers` | `providerCatalogFields` | value | any |
 | `./providers` | `readAnthropicNativeCredentialOptionV1` | value | any |
 | `./providers` | `readProviderReasoningEffortOption` | value | any |
