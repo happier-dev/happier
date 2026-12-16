@@ -2,7 +2,6 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type {
-  DatabaseCaptureStatusResultV1,
   DatabaseCaptureSummaryV1,
 } from '@happier-dev/database-protocol';
 import {
@@ -30,6 +29,7 @@ import {
   TelemetryMenu,
   TelemetryRequestDetail,
   useTelemetryCaptureList,
+  useTelemetryCaptureStatus,
 } from '@/components/projects/deployments/DeploymentTelemetryPanel';
 import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import {
@@ -76,7 +76,6 @@ const WINDOW_MS: Readonly<Record<WindowId, number>> = {
   day: 86_400_000,
 };
 
-type CaptureStatus = Extract<DatabaseCaptureStatusResultV1, { ok: true }>;
 /** What the view's body shows: the one decision the time window and the status line follow. */
 type CaptureBodyKind = 'reading' | 'unavailable' | 'off' | 'fault' | 'empty' | 'list';
 
@@ -89,14 +88,6 @@ function DetailIsPageReporter(props: Readonly<{ isPage: boolean; onChange: (isPa
   }, [isPage, onChange]);
   return null;
 }
-type StatusRead =
-  | Readonly<{
-      reads: TelemetryCaptureReads;
-      kind: 'ready';
-      status: CaptureStatus;
-    }>
-  | Readonly<{ reads: TelemetryCaptureReads; kind: 'failed'; failure: ReturnType<typeof telemetryCaptureFailure> }>;
-
 /**
  * A worktree's Endpoints, Traces and Logs on its Dev servers page (P5 F7, lab dbCapture). The same capture reads and
  * views an Environment's Telemetry tab uses, with this checkout as their source. Off, the view says what it would
@@ -138,30 +129,9 @@ export function LocalServiceCaptureView(
     [invoke, lifetime, machineId, projectId, workspaceId],
   );
   const [windowId, setWindowId] = React.useState<WindowId>('hour');
-  const [attempt, setAttempt] = React.useState(0);
-  const [statusRead, setStatusRead] = React.useState<StatusRead | null>(null);
-  React.useEffect(() => {
-    if (!active || !reads) return;
-    const controller = new AbortController();
-    reads.status(controller.signal).then(
-      (status) => {
-        if (!controller.signal.aborted)
-          setStatusRead({ reads, kind: 'ready', status });
-      },
-      (error: unknown) => {
-        if (!controller.signal.aborted)
-          setStatusRead({
-            reads,
-            kind: 'failed',
-            failure: telemetryCaptureFailure(error),
-          });
-      },
-    );
-    return () => controller.abort();
-  }, [active, reads, attempt]);
-  const status = statusRead?.reads === reads ? statusRead : null;
-  const enabled =
-    status?.kind === 'ready' ? status.status.enabled !== false : null;
+  const { resource: status, failure: statusFailure } = useTelemetryCaptureStatus(lifetime, reads, active);
+  const ready = statusFailure ? undefined : status?.value;
+  const enabled = ready ? ready.enabled !== false : null;
   // The trace the person opened beside Traces; the first one is shown until they pick (`CaptureTraces` detail).
   const [openTraceId, setOpenTraceId] = React.useState<string | null>(null);
   // The trace a Logs line belongs to replaces the lines until the person goes back to them.
@@ -175,15 +145,16 @@ export function LocalServiceCaptureView(
   const { state, more, refresh } = useTelemetryCaptureList(
     lifetime,
     reads,
-    active && enabled !== null,
+    active,
     endpoint ? 'traces' : view,
     WINDOW_MS[windowId],
     view === 'logs' ? logFilters.selection : endpointFilter,
   );
+  const refreshStatus = status?.refresh;
   const retry = React.useCallback(() => {
-    setAttempt(value => value + 1);
+    void refreshStatus?.();
     void refresh?.();
-  }, [refresh]);
+  }, [refreshStatus, refresh]);
   const serviceAction = useLocalServiceActionRunner();
   const selected = props.restartSelectedService;
   const openApp = props.openApp ?? null;
@@ -271,12 +242,11 @@ export function LocalServiceCaptureView(
     if (lifetime?.isCurrent()) retry();
   }, [lifetime, reads, retry]);
 
-  const ready = status?.kind === 'ready' ? status.status : null;
   const coverage = state.coverage ?? ready?.coverage;
   // The status reports a live launch still holding its binding after recording stopped. That only asks for a restart
   // while capture is on: with it off, restarting captures nothing.
   const restartRequired =
-    enabled === true && status?.kind === 'ready' && status.status.restartRequired === true;
+    enabled === true && ready?.restartRequired === true;
 
   const data = state.data;
   const failed = state.failure !== null && !state.reading;
@@ -290,10 +260,10 @@ export function LocalServiceCaptureView(
       })
     : coverage?.reason ? '' : null;
   // One decision for what the view shows: the body draws it, and the time window and status follow it.
-  const bodyKind: CaptureBodyKind = status === null
-    ? 'reading'
-    : status.kind === 'failed'
-      ? 'unavailable'
+  const bodyKind: CaptureBodyKind = statusFailure
+    ? 'unavailable'
+    : !ready
+      ? 'reading'
       : failed && data === null
         ? 'unavailable'
         : enabled === false && data && data.items.length === 0 && !state.reading
@@ -368,8 +338,8 @@ export function LocalServiceCaptureView(
         kind="unavailable"
         title={t('deploymentTelemetry.local.unavailableTitle')}
         reason={t('deploymentTelemetry.local.unavailableBody')}
-        diagnosticCode={status?.kind === 'failed' ? status.failure.code : state.failure?.code}
-        diagnosticDetail={status?.kind === 'failed' ? formatActionFailureDetails(status.failure)
+        diagnosticCode={statusFailure?.code ?? state.failure?.code}
+        diagnosticDetail={statusFailure ? formatActionFailureDetails(statusFailure)
           : state.failure ? formatActionFailureDetails(state.failure) : undefined}
         action={{
           label: t('common.retry'),

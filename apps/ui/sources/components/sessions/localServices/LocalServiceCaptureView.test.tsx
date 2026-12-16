@@ -119,8 +119,9 @@ describe('LocalServiceCaptureView', () => {
       requestId: 'capture-read-refusal', effectAttempted: false,
       failureCause: { phase: 'capture.read', errorClass: 'HttpStatusError', errorCode: 'capture_denied', httpStatus: 403 } });
     const { invoke } = machine(call => {
-      if (operation === 'status') return failure;
-      if (call.actionId.endsWith('/capture/status')) return { ok: true, source, coverage, enabled: true };
+      const readStatus = call.actionId.endsWith('/capture/status');
+      if (readStatus && operation === 'list') return { ok: true, source, coverage, enabled: true };
+      if (!readStatus && operation === 'status') return { ok: true, source, items: [] };
       throw createActionExecuteFailureError(failure);
     });
     const screen = await renderScreen(view(invoke));
@@ -283,9 +284,12 @@ describe('LocalServiceCaptureView', () => {
     const finite = machine(call => call.actionId.endsWith('/capture/status')
       ? { ok: true, source, coverage, enabled: true }
       : { ok: true, source, items: [] });
-    const capture = machine(() => ({ ok: true, source, items: [] }));
+    const refreshResult = createDeferred<{ ok: boolean; source: typeof source; items: [] }>();
+    let delayRefresh = false;
+    const capture = machine(() => delayRefresh ? refreshResult.promise : { ok: true, source, items: [] });
     let current: { lostObservations: number; reason: string | null } = coverage;
-    const transport = createTelemetryCaptureFixtureTransport(capture.invoke, () => current);
+    const transport = createTelemetryCaptureFixtureTransport(call =>
+      call.actionId.endsWith('/capture/status') ? finite.invoke(call) : capture.invoke(call), () => current);
     const commits = vi.fn();
     const screen = await renderScreen(<Profiler id="Dev servers capture" onRender={commits}>
       {view(finite.invoke, 'logs', transport)}
@@ -306,20 +310,46 @@ describe('LocalServiceCaptureView', () => {
       expect(capture.calls).toHaveLength(1);
       expect(commits).not.toHaveBeenCalled();
       current = { lostObservations: 1, reason: 'store_busy' };
+      delayRefresh = true;
       await act(async () => transport.invalidate());
+      expect(capture.calls).toHaveLength(2);
+      expect(screen.findByTestId('capture-gaps')).toBeNull();
+      expect(commits).not.toHaveBeenCalled();
+      delayRefresh = false;
+      await act(async () => refreshResult.resolve({ ok: true, source, items: [] }));
       await settle();
       expect(screen.findByTestId('capture-gaps')).not.toBeNull();
-      expect(commits).toHaveBeenCalledTimes(1);
-      commits.mockClear();
       current = coverage;
       await act(async () => transport.invalidate());
       await settle();
       expect(screen.findByTestId('capture-gaps')).toBeNull();
       expect(statusReads()).toBe(1);
       expect(capture.calls).toHaveLength(3);
-      expect(commits).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
+      await screen.unmount();
+    }
+  });
+
+  it('starts the capture list while status is pending and reuses status on reveal', async () => {
+    const status = createDeferred<{ ok: boolean; source: typeof source; coverage: typeof coverage; enabled: boolean }>();
+    const finite = machine(call => call.actionId.endsWith('/capture/status')
+      ? status.promise : { ok: true, source, items: [] });
+    const screen = await renderScreen(view(finite.invoke, 'endpoints'));
+    try {
+      await settle();
+      expect(finite.calls.map(call => call.actionId)).toEqual(expect.arrayContaining([
+        expect.stringMatching(/\/capture\/status$/u), expect.stringMatching(/\/capture\/endpoints\/list$/u),
+      ]));
+      await act(async () => status.resolve({ ok: true, source, coverage, enabled: true }));
+      await settle();
+      await screen.update(view(finite.invoke, 'endpoints', undefined, false));
+      await settle();
+      await screen.update(view(finite.invoke, 'endpoints'));
+      await settle();
+      expect(finite.calls.filter(call => call.actionId.endsWith('/capture/status'))).toHaveLength(1);
+    } finally {
+      status.resolve({ ok: true, source, coverage, enabled: true });
       await screen.unmount();
     }
   });
@@ -333,7 +363,8 @@ describe('LocalServiceCaptureView', () => {
       serviceName: 'web', method: 'GET', route, requestCount: 1, errorCount: 0,
       errorRate: 0, totalDurationMs: 50, databaseTimeMs: 20,
     }] }));
-    const transport = createTelemetryCaptureFixtureTransport(capture.invoke);
+    const transport = createTelemetryCaptureFixtureTransport(call =>
+      call.actionId.endsWith('/capture/status') ? finite.invoke(call) : capture.invoke(call));
     const screen = await renderScreen(view(finite.invoke, 'endpoints', transport));
     try {
       await settle();
@@ -371,7 +402,8 @@ describe('LocalServiceCaptureView', () => {
       if (reads === 2) return refresh.promise;
       return { ok: true, source, items: [log] };
     });
-    const transport = createTelemetryCaptureFixtureTransport(capture.invoke);
+    const transport = createTelemetryCaptureFixtureTransport(call =>
+      call.actionId.endsWith('/capture/status') ? finite.invoke(call) : capture.invoke(call));
     const screen = await renderScreen(view(finite.invoke, 'logs', transport));
     try {
       await settle();
@@ -628,7 +660,8 @@ describe('LocalServiceCaptureView', () => {
     });
     let items = [request('t1', '/invoices/:id', 1000)];
     const capture = machine(() => ({ ok: true, source, items }));
-    const transport = createTelemetryCaptureFixtureTransport(capture.invoke);
+    const transport = createTelemetryCaptureFixtureTransport(call =>
+      call.actionId.endsWith('/capture/status') ? finite.invoke(call) : capture.invoke(call));
     const screen = await renderScreen(view(finite.invoke, 'traces', transport));
     try {
       await settle();
@@ -703,6 +736,27 @@ describe('LocalServiceCaptureView', () => {
       expect(screen.findByTestId('capture-restart-action')?.props.accessibilityLabel).toBe('Restart');
       await screen.pressByTestIdAsync('capture-restart-action');
       expect(run).toHaveBeenCalledOnce();
+    } finally { await screen.unmount(); }
+  });
+
+  it('withdraws the Restart prompt when status fails to refresh after a service restart', async () => {
+    let restarted = false;
+    const { invoke } = machine(call => {
+      if (!call.actionId.endsWith('/capture/status')) return { ok: true, source, items: [] };
+      if (restarted) throw new Error('Status transport unavailable');
+      return { ok: true, source, coverage, enabled: true, restartRequired: true };
+    });
+    const run = async () => {
+      restarted = true;
+      return { status: 'succeeded' };
+    };
+    const screen = await renderScreen(view(invoke, 'logs', undefined, true, { name: 'billing-api', run }));
+    try {
+      await settle();
+      await screen.pressByTestIdAsync('capture-restart-action');
+      await settle();
+      expect(screen.findByTestId('capture-unavailable')).not.toBeNull();
+      expect(screen.findByTestId('capture-restart-action')).toBeNull();
     } finally { await screen.unmount(); }
   });
 
@@ -899,7 +953,8 @@ describe('LocalServiceCaptureView', () => {
         errorRate: 0, totalDurationMs: 600, databaseTimeMs: 400,
       }] };
     });
-    const transport = createTelemetryCaptureFixtureTransport(capture.invoke);
+    const transport = createTelemetryCaptureFixtureTransport(call =>
+      call.actionId.endsWith('/capture/status') ? finite.invoke(call) : capture.invoke(call));
     const screen = await renderScreen(view(finite.invoke, 'endpoints', transport));
     try {
       await settle();

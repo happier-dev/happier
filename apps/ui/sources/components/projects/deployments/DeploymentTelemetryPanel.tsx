@@ -356,6 +356,28 @@ function captureResourceFailure(error: PluginUiResourceError | undefined) {
     errorCode: error.code ?? 'telemetry_unavailable', error: error.message }) : null;
 }
 
+export function useTelemetryCaptureStatus(
+  lifetime: ServerAccountScopeLifetime | null,
+  reads: TelemetryCaptureReads | null,
+  active: boolean,
+  options?: Readonly<{ follow?: boolean; admissionKey?: string }>,
+) {
+  const { createResourceClient } = React.useContext(TelemetryCaptureTransportContext);
+  const reference = React.useMemo(() => reads?.statusReference() ?? null, [reads]);
+  const resource = useMachineServiceResource({
+    accountLifetime: lifetime,
+    reference,
+    targetMachineId: reads?.targetMachineId,
+    active,
+    follow: options?.follow ?? false,
+    retainSettledFinite: !options?.follow,
+    admissionKey: options?.admissionKey,
+    projection: CAPTURE_STATUS_PROJECTION,
+    createClient: createResourceClient,
+  });
+  return { resource, failure: captureResourceFailure(resource?.error) };
+}
+
 const endpointKey = (item: DatabaseCaptureEndpointV1) => JSON.stringify([item.serviceName, item.method, item.route]);
 const summaryKey = (item: DatabaseCaptureSummaryV1) => item.id;
 
@@ -389,6 +411,7 @@ export function useTelemetryCaptureList(
     targetMachineId: reads?.targetMachineId,
     active,
     follow: true,
+    retainPresentationDuringRefresh: true,
     projection: CAPTURE_PROJECTIONS[list],
     createClient: createResourceClient,
   });
@@ -420,8 +443,9 @@ export function useTelemetryCaptureList(
   const current = merged ? older : null;
   const data = merged ?? snapshot?.page ?? null;
   const reading = resource ? resource.pending !== 'idle' : active;
+  const readPending = resource?.readPending;
   const more = React.useCallback(() => {
-    if (!active || !reads || !snapshot || !data?.nextCursor || reading || pendingPage.current) return;
+    if (!active || !reads || !snapshot || !data?.nextCursor || readPending?.() !== 'idle' || pendingPage.current) return;
     const controller = new AbortController();
     pendingPage.current = controller;
     const anchor = current?.snapshot ?? snapshot;
@@ -448,7 +472,7 @@ export function useTelemetryCaptureList(
         }
       },
     );
-  }, [active, reads, snapshot, data, reading, reference, current, filters]);
+  }, [active, reads, snapshot, data, readPending, reference, current, filters]);
   const resourceFailure = captureResourceFailure(resource?.error);
   return {
     state: {
@@ -530,16 +554,12 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
   }> | null>(null);
   const onSelectTab = React.useCallback((id: TelemetryTab) => { setSelection({ entry: props.initialTelemetryTab, tab: id }); setOpenTrace(null); closeEndpoint(); }, [props.initialTelemetryTab, closeEndpoint]);
   const onSelectWindow = React.useCallback((id: WindowId) => { setWindowId(id); setOpenTrace(null); }, []);
-  const collectorStatus = useMachineServiceResource({
-    accountLifetime: lifetime,
-    reference: active && (demandCollectorStatus || tab === 'product') ? reads?.statusReference() ?? null : null,
-    targetMachineId: reads?.targetMachineId,
-    admissionKey: JSON.stringify([environment.revision, hosted ? servingDeploymentId : undefined]),
-    active,
-    follow: true,
-    projection: CAPTURE_STATUS_PROJECTION,
-    createClient: createResourceClient,
-  });
+  const { resource: collectorStatus, failure: statusFailure } = useTelemetryCaptureStatus(
+    lifetime, active && (demandCollectorStatus || tab === 'product') ? reads : null, active, {
+      follow: true,
+      admissionKey: JSON.stringify([environment.revision, hosted ? servingDeploymentId : undefined]),
+    },
+  );
   const status = collectorStatus?.value;
   const openSettings = useEventCallback(() => {
     const current = collectorStatus?.freshness === 'fresh' && !collectorStatus.error ? status : undefined;
@@ -635,7 +655,6 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
   }), [openQueryId, reads, active]);
   const data = captureTab ? state.data : null;
   const failed = captureTab !== null && state.failure !== null && !state.reading;
-  const statusFailure = captureResourceFailure(collectorStatus?.error);
   const readiness = status?.environmentReadiness;
   const keptOn = t('deploymentTelemetry.recording.keptOn', { machine });
   const firstDataLabel = () => {

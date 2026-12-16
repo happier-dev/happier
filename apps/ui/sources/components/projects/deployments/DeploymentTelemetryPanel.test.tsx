@@ -12,6 +12,7 @@ import { VERCEL_DEPLOYMENT_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployment
 import { CaptureEndpoints } from '@happier-dev/plugins-telemetry/capture-views';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm';
 import {
   createDeploymentEnvironmentHeaderV1,
@@ -403,17 +404,9 @@ describe('Environment Telemetry tabs', () => {
     } finally { await screen.unmount(); }
   });
 
-  it('reuses the Worktree capture executor when retrying a read', async () => {
-    const frontDoor = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
-    const createExecutor = frontDoor.createFrontDoorUiActionExecutor;
-    const attempts: unknown[] = [];
-    const factory = vi.spyOn(frontDoor, 'createFrontDoorUiActionExecutor').mockImplementation((...args) => {
-      const execute = createExecutor(...args);
-      return (...input) => {
-        attempts.push(input);
-        return execute(...input);
-      };
-    });
+  it('retries Worktree capture status on the same Machine and Account', async () => {
+    const transport = await import('@/sync/ops/machineContributionRegistryProjection');
+    const read = vi.spyOn(transport, 'machinePluginUiResourceRead').mockResolvedValue({ supported: false, reason: 'error' });
     const screen = await renderScreen(<AppPresentationPlatformProvider><ModalProvider>
       <LocalServiceCaptureView lifetime={lifetime}
         worktree={{ machineId: 'running-machine', projectId: 'billing-api', workspaceId: 'checkout' }}
@@ -423,11 +416,17 @@ describe('Environment Telemetry tabs', () => {
       await settle();
       await screen.pressByTestIdAsync('worktree-capture-retry');
       await settle();
-      expect(attempts).toHaveLength(2);
-      expect(factory).toHaveBeenCalledTimes(1);
+      const status = read.mock.calls.filter(([, request]) => 'hostRead' in request.resource
+        && request.resource.hostRead === 'telemetry.capture'
+        && formatQualifiedPluginActionId(request.resource.input.action) === DATABASE_CAPTURE_STATUS_ACTION_ID_V1);
+      expect(status).toHaveLength(2);
+      for (const [machineId, request] of status) {
+        expect(machineId).toBe('running-machine');
+        expect(request).toMatchObject({ serverId: 'home', accountId: 'owner' });
+      }
     } finally {
       await screen.unmount();
-      factory.mockRestore();
+      read.mockRestore();
     }
   });
 

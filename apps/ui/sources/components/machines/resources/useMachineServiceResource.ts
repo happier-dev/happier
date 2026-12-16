@@ -18,13 +18,20 @@ type Snapshot<T> = Readonly<Omit<ReturnType<PluginUiResourceEntry['getSnapshot']
 type Input<T> = Readonly<{ accountLifetime: ServerAccountScopeLifetime | null; reference: MachineReference | null;
     /** Credential lookup is pending; the current Account's admitted selection stays readable. */
     resolving?: boolean; active: boolean; follow: boolean; projection: Projection<T>;
+    /** Keep a settled finite read observed while hidden, without retaining live demand. */
+    retainSettledFinite?: boolean;
+    /** A view that renders the previous page during refresh need not observe refresh-only changes. */
+    retainPresentationDuringRefresh?: boolean;
     /** Capture's transport target is outside its finite Action input. */
     targetMachineId?: string;
     /** Change when an existing live admission needs to be reacquired. */
     admissionKey?: string;
     initialSnapshot?: ResourceContent;
     createClient?: MachineResourceClientFactory }>;
-type Read<T> = Snapshot<T> & Readonly<{ refresh(): Promise<void> }>;
+type Read<T> = Snapshot<T> & Readonly<{
+    readPending(): Snapshot<T>['pending'];
+    refresh(): Promise<void>;
+}>;
 const noSubscribe = () => () => {};
 const noSnapshot = () => null;
 type RetainedResource = { store: PluginUiResourceStore; consumers: number };
@@ -66,9 +73,20 @@ type MachineBinding = Readonly<{
 }>;
 
 /** The existing Resource owner, usable by a mounted hook or the shared Environment controller. */
-export function createMachineServiceResourceBinding<T>(input: MachineBinding & Readonly<{ projection: Projection<T> }>) {
+export function createMachineServiceResourceBinding<T>(input: MachineBinding & Readonly<{
+    projection: Projection<T>;
+    retainPresentationDuringRefresh?: boolean;
+}>) {
     const { entry, retain } = createMachineServiceResourceEntry(input);
-    return { retain, selection: entry.select<T, Snapshot<T>>(input.projection, snapshot => snapshot) };
+    let presented: Snapshot<T> | undefined;
+    const selection = entry.select<T, Snapshot<T>>(input.projection, snapshot => {
+        if (input.retainPresentationDuringRefresh && presented?.pending === 'idle' && presented.value !== undefined
+            && snapshot.pending === 'refresh' && snapshot.value === presented.value && snapshot.digest === presented.digest
+            && snapshot.error === presented.error && snapshot.subscription === presented.subscription) return presented;
+        presented = snapshot;
+        return snapshot;
+    });
+    return { retain, selection, readPending: () => entry.getSnapshot().pending };
 }
 
 export function createMachineServiceResourceEntry(input: MachineBinding) {
@@ -210,15 +228,18 @@ export function useMachineServiceResource<T>(input: Input<T>): Read<T> | null {
         if (!canonicalReference || !lifetime) return null;
         return createMachineServiceResourceBinding({ reference: canonicalReference, accountLifetime: lifetime, projection: input.projection,
             targetMachineId: input.targetMachineId, admissionKey: input.admissionKey, createClient: input.createClient,
-            initialSnapshot: input.initialSnapshot });
-    }, [lifetime, key, input.projection, input.targetMachineId, input.admissionKey, input.createClient, input.initialSnapshot]);
+            initialSnapshot: input.initialSnapshot, retainPresentationDuringRefresh: input.retainPresentationDuringRefresh });
+    }, [lifetime, key, input.projection, input.targetMachineId, input.admissionKey, input.createClient, input.initialSnapshot,
+        input.retainPresentationDuringRefresh]);
     // A mounted hidden view keeps its finite snapshot; replacing its live/static
     // subscription must not dispose the store beneath useSyncExternalStore.
     React.useEffect(() => owner?.retain(), [owner]);
-    const subscribe = React.useCallback((listener: () => void) => input.active && owner
-        ? owner.selection.subscribe(listener, input.follow) : noSubscribe(), [owner, input.active, input.follow]);
+    const observed = input.active || (input.retainSettledFinite === true && !input.follow
+        && owner?.selection.getSnapshot().value !== undefined);
+    const subscribe = React.useCallback((listener: () => void) => observed && owner
+        ? owner.selection.subscribe(listener, input.follow) : noSubscribe(), [owner, observed, input.follow]);
     const snapshot = React.useSyncExternalStore(subscribe, owner?.selection.getSnapshot ?? noSnapshot,
         owner?.selection.getSnapshot ?? noSnapshot);
     const refresh = React.useCallback(() => input.active && owner ? owner.selection.refresh() : Promise.resolve(), [input.active, owner]);
-    return snapshot ? { ...snapshot, refresh } : null;
+    return owner && snapshot ? { ...snapshot, readPending: owner.readPending, refresh } : null;
 }
