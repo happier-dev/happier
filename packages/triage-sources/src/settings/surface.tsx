@@ -58,7 +58,7 @@
 
 import { TriageSourceReadFailureDetails } from '../ui/readFailure.js';
 import * as React from 'react';
-import type { PluginUiActionResultFor, RenderSurface } from '@happier-dev/plugin-sdk/ui';
+import type { OpenConnectedAccountsRequest, PluginUiActionResultFor, RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import {
   Badge,
   Banner,
@@ -113,6 +113,7 @@ import type { TriageSourceSettingsScopeSelectionV1, TriageSourceSettingsDraftFie
  */
 const listConnectedAccounts = 'connectedServices.accounts.list';
 type ConnectedAccountList = PluginUiActionResultFor<typeof listConnectedAccounts>;
+type PurposeSelection = NonNullable<Extract<OpenConnectedAccountsRequest, { service: object }>['purpose']>;
 
 export type TriageSourceSettingsSurfaceIdentityV1 = Readonly<{
   /** The contributing source plugin's own id, exactly as the host knows it. */
@@ -125,6 +126,12 @@ export type TriageSourceSettingsSurfaceIdentityV1 = Readonly<{
   connectedAccountServiceLocalId: string;
   /** The HostAccess purpose consumed by this source's discovery Action. */
   connectedAccountPurpose: string;
+  /**
+   * The separate sign-in the source's repository hosting uses to recognize,
+   * clone and push checkouts. When given, the page offers it as its own
+   * section, so the two purposes stay visibly distinct.
+   */
+  repositoryHostingSignIn?: PurposeSelection;
   /** The source's display name, exactly as its own descriptor spells it. */
   sourceDisplayName: string;
   /** Sources with a fixed initial scope can build a draft from the host's saved account profile. */
@@ -178,7 +185,7 @@ function isSettledConfigurationSuccess(outcome: TriageSourceSettingsConfiguratio
 export function createTriageSourceSettingsSurface(
   identity: TriageSourceSettingsSurfaceIdentityV1,
 ): RenderSurface {
-  const { sourceDisplayName, createSavedAccountDraft } = identity;
+  const { sourceDisplayName, createSavedAccountDraft, repositoryHostingSignIn } = identity;
   const scopeSelection = identity.scopeSelection;
   const DraftEditor = scopeSelection === undefined ? identity.DraftEditor
     : (props: TriageSourceSettingsDraftEditorPropsV1) => <TriageSourceScopeSelectionEditor {...props}
@@ -222,17 +229,18 @@ export function createTriageSourceSettingsSurface(
     const [navigationError, setNavigationError] = React.useState(false);
     const [connectRevision, setConnectRevision] = React.useState(0);
 
-    const openConnectedAccounts = React.useCallback((accountId?: string) => {
+    const openConnectedAccounts = React.useCallback((target?: string | PurposeSelection) => {
       setNavigationError(false);
       void hostApi.openConnectedAccounts({
         service: connectedAccountService,
-        ...(accountId === undefined ? { purpose: {
+        ...(typeof target === 'string' ? { accountId: target } : { purpose: target ?? {
           consumer: listInstances,
           purpose: identity.connectedAccountPurpose,
-        } } : {}),
-        ...(accountId === undefined ? {} : { accountId }),
+        } }),
       }).then((result) => {
-        if (result?.kind === 'connected' || result?.kind === 'selected') setConnectRevision(revision => revision + 1);
+        if ((target === undefined || typeof target === 'string') && (result?.kind === 'connected' || result?.kind === 'selected')) {
+          setConnectRevision(revision => revision + 1);
+        }
       }).catch(() => {
         setNavigationError(true);
       });
@@ -628,6 +636,32 @@ export function createTriageSourceSettingsSurface(
                     : undefined}
                 />
               ))}
+            </ItemGroup>
+          )}
+
+          {/*
+            Repository hosting signs in separately from discovery: the accounts
+            above choose what PRs & Issues lists, this one lets Happier recognize,
+            clone and push checkouts. Its own section keeps the two apart.
+          */}
+          {repositoryHostingSignIn === undefined ? null : (
+            <ItemGroup title={text('plugins.triage.sourceSettings.repositoryAccess.title', 'Repository access')}>
+              <Item
+                title={text('plugins.triage.sourceSettings.repositoryAccess.account', '{source} account for your checkouts', { source: sourceDisplayName })}
+                subtitle={text(
+                  'plugins.triage.sourceSettings.repositoryAccess.description',
+                  'Happier signs in with it to recognize, clone and push your repositories. It can differ from the accounts above.',
+                )}
+                accessoryOutsidePressable
+                accessory={(
+                  <Button
+                    title={text('plugins.triage.sourceSettings.hostingSignIn', 'Choose account')}
+                    variant="secondary"
+                    size="small"
+                    onPress={() => openConnectedAccounts(repositoryHostingSignIn)}
+                  />
+                )}
+              />
             </ItemGroup>
           )}
         </ScrollArea>

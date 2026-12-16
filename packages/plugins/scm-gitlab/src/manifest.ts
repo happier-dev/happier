@@ -11,7 +11,8 @@ import {
   TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1,
 } from '@happier-dev/triage-protocol/v1';
 
-import { GITLAB_SCM_HOSTING_PROVIDER_LOCAL_ID, gitlabHostingProviderAdapter } from './adapter.js';
+import { gitlabHostingProviderAdapter } from './adapter.js';
+import { GITLAB_SCM_HOSTING_PROVIDER_LOCAL_ID } from './hostingIdentity.js';
 import { gitlabRestPullRequestAdapter } from './pullRequests/index.js';
 
 

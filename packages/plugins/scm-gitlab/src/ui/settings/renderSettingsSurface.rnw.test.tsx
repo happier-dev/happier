@@ -8,12 +8,15 @@ import { TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1 } from '@happier-dev/triag
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
+  GITLAB_CONNECTED_ACCOUNT_ID,
+  GITLAB_CONNECTED_ACCOUNT_PURPOSE,
   GITLAB_PLUGIN_ID,
   GITLAB_TRIAGE_ACTION_IDS,
   GITLAB_TRIAGE_CONTRIBUTION_LOCAL_ID,
   GITLAB_TRIAGE_SOURCE_DESCRIPTOR_V1,
 } from '../../triage/contribution.js';
 
+import { GITLAB_SCM_HOSTING_PROVIDER_LOCAL_ID } from '../../hostingIdentity.js';
 import { renderSurface } from './renderSettingsSurface.js';
 
 /**
@@ -32,6 +35,7 @@ import { renderSurface } from './renderSettingsSurface.js';
 
 const recorded: { action: unknown; input: unknown }[] = [];
 const mounted: PluginUiTestkit[] = [];
+const openedPurposes: unknown[] = [];
 
 async function executeAction(
   { action, input }: Readonly<{ action: unknown; input: unknown }>,
@@ -51,10 +55,13 @@ async function mountSettings(): Promise<PluginUiTestkit> {
       identity: { instanceId: 'fixture-instance-198', mountNonce: 'fixture-mount-198' },
       authorPlugin: { id: GITLAB_PLUGIN_ID, version: '0.0.0' },
       surface: renderSurface,
-      surfaceContext: createSurfaceContextFixture(),
+      surfaceContext: createSurfaceContextFixture({ translations: {
+        'plugins.triage.sourceSettings.hostingSignIn': 'Choose repository access',
+      } }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
       handlers: {
         executeAction: async ({ action, input }) => await executeAction({ action, input }),
+        openConnectedAccounts: async ({ request }) => { openedPurposes.push(request); return null; },
       },
     });
   });
@@ -64,6 +71,7 @@ async function mountSettings(): Promise<PluginUiTestkit> {
 
 afterEach(async () => {
   recorded.splice(0);
+  openedPurposes.splice(0);
   for (const fixture of mounted.splice(0)) await fixture.dispose();
 });
 
@@ -80,6 +88,27 @@ describe('the mounted GitLab PRs & Issues settings page', () => {
     expect(recorded.map((entry) => entry.input)).toEqual([{ v: 1 }, {
       v: 1, source: { pluginId: GITLAB_PLUGIN_ID, localId: GITLAB_TRIAGE_CONTRIBUTION_LOCAL_ID },
     }]);
+  });
+
+  it('offers repository hosting setup independently of source discovery', async () => {
+    const page = await mountSettings();
+    const service = { pluginId: GITLAB_PLUGIN_ID, localId: GITLAB_CONNECTED_ACCOUNT_ID };
+    await act(async () => {
+      await page.press(await page.getByRole('button', { name: 'Manage connected accounts' }));
+    });
+    expect(openedPurposes).toEqual([{ service, purpose: {
+      consumer: { pluginId: GITLAB_PLUGIN_ID, localId: GITLAB_TRIAGE_ACTION_IDS.listInstances },
+      purpose: GITLAB_CONNECTED_ACCOUNT_PURPOSE,
+    } }]);
+
+    const access = await page.queryByRole('button', { name: 'Choose repository access' });
+    expect(access).toBeDefined();
+    if (!access) return;
+    await act(async () => { await page.press(access); });
+    expect(openedPurposes.at(-1)).toEqual({ service, purpose: {
+      consumer: { pluginId: GITLAB_PLUGIN_ID, localId: GITLAB_SCM_HOSTING_PROVIDER_LOCAL_ID },
+      purpose: 'authentication',
+    } });
   });
 
   it('names this source the way its own descriptor spells it', async () => {

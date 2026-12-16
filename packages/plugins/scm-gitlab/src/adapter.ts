@@ -14,7 +14,7 @@ import {
   type GitlabConfiguredOrigin,
 } from './triage/origin.js';
 
-export const GITLAB_SCM_HOSTING_PROVIDER_LOCAL_ID = 'gitlab';
+import { GITLAB_SCM_HOSTING_PROVIDER_LOCAL_ID } from './hostingIdentity.js';
 export const GITLAB_SCM_HOSTING_PROVIDER_ID = `${GITLAB_PLUGIN_ID}/${GITLAB_SCM_HOSTING_PROVIDER_LOCAL_ID}`;
 export const GITLAB_REMOTE_HOST_MATCHERS = Object.freeze({
   exactHosts: Object.freeze(['gitlab.com']),

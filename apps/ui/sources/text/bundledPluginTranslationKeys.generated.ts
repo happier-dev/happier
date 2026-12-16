@@ -4962,6 +4962,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.sourceSettings.failures.title'
     | 'plugins.triage.sourceSettings.followsProviderName'
     | 'plugins.triage.sourceSettings.heading'
+    | 'plugins.triage.sourceSettings.hostingSignIn'
     | 'plugins.triage.sourceSettings.incomplete.description'
     | 'plugins.triage.sourceSettings.incomplete.title'
     | 'plugins.triage.sourceSettings.intro'
@@ -4977,6 +4978,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.sourceSettings.outcomeUnknown.title'
     | 'plugins.triage.sourceSettings.reconnectAccount'
     | 'plugins.triage.sourceSettings.refresh'
+    | 'plugins.triage.sourceSettings.repositoryAccess.account'
+    | 'plugins.triage.sourceSettings.repositoryAccess.description'
+    | 'plugins.triage.sourceSettings.repositoryAccess.title'
     | 'plugins.triage.sourceSettings.scopesLabel'
     | 'plugins.triage.sourceSettings.section.description'
     | 'plugins.triage.sourceSettings.section.title'
@@ -10885,6 +10889,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.sourceSettings.failures.title",
   "plugins.triage.sourceSettings.followsProviderName",
   "plugins.triage.sourceSettings.heading",
+  "plugins.triage.sourceSettings.hostingSignIn",
   "plugins.triage.sourceSettings.incomplete.description",
   "plugins.triage.sourceSettings.incomplete.title",
   "plugins.triage.sourceSettings.intro",
@@ -10900,6 +10905,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.sourceSettings.outcomeUnknown.title",
   "plugins.triage.sourceSettings.reconnectAccount",
   "plugins.triage.sourceSettings.refresh",
+  "plugins.triage.sourceSettings.repositoryAccess.account",
+  "plugins.triage.sourceSettings.repositoryAccess.description",
+  "plugins.triage.sourceSettings.repositoryAccess.title",
   "plugins.triage.sourceSettings.scopesLabel",
   "plugins.triage.sourceSettings.section.description",
   "plugins.triage.sourceSettings.section.title",

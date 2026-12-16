@@ -14,7 +14,9 @@
  * stays `renderSurface`.
  */
 
+import { resolveScmHostingConnectedAccountPurposeV1 } from '@happier-dev/plugin-sdk/scm/hosting';
 import { createTriageSourceSettingsSurface } from '@happier-dev/triage-sources/ui';
+import { GITLAB_SCM_HOSTING_PROVIDER_LOCAL_ID } from '../../hostingIdentity.js';
 import { decodeGitlabConfiguration, encodeGitlabConfiguration } from '../../triage/configuration.js';
 
 import {
@@ -26,12 +28,19 @@ import {
   GITLAB_TRIAGE_SOURCE_DESCRIPTOR_V1,
 } from '../../triage/contribution.js';
 
+const gitlabAccountService = { pluginId: GITLAB_PLUGIN_ID, localId: GITLAB_CONNECTED_ACCOUNT_ID };
+const gitlabHostingSignIn = resolveScmHostingConnectedAccountPurposeV1(
+  { pluginId: GITLAB_PLUGIN_ID, localId: GITLAB_SCM_HOSTING_PROVIDER_LOCAL_ID },
+  gitlabAccountService,
+);
+
 export const renderSurface = createTriageSourceSettingsSurface({
   pluginId: GITLAB_PLUGIN_ID,
   sourceLocalId: GITLAB_TRIAGE_CONTRIBUTION_LOCAL_ID,
   listInstancesLocalActionId: GITLAB_TRIAGE_ACTION_IDS.listInstances,
   connectedAccountServiceLocalId: GITLAB_CONNECTED_ACCOUNT_ID,
   connectedAccountPurpose: GITLAB_CONNECTED_ACCOUNT_PURPOSE,
+  repositoryHostingSignIn: gitlabHostingSignIn.purpose,
   sourceDisplayName: GITLAB_TRIAGE_SOURCE_DESCRIPTOR_V1.displayName,
   scopeSelection: {
     unitLabel: 'projects',
