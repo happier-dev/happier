@@ -1804,20 +1804,20 @@ export default {
         {
           id: 'organize',
           flip: false,
-          eyebrow: 'SPACES, TAGS & PINS',
-          title: 'A long session list you can still read at a glance',
-          text: 'Pin the sessions you keep coming back to, tag them across projects, give a project or a single session a color, and save filtered views as spaces. The arrangement you build on your laptop is the one you see on your phone.',
+          eyebrow: 'MY WORK & SESSIONS',
+          title: 'One list for your work, one page for every session',
+          text: 'My work keeps your sessions, Workflow runs, discussions and reviews in one list, and you choose which kinds it shows. The Sessions page holds every session you can open, on every machine, under Active, All and Archived.',
           points: [
-            '<b>Choose what each row shows.</b> Pick a preset or arrange row fields in View options.',
-            '<b>File work in folders.</b> Nest folders under a Section or a Project. Drag a session in, use Move to, or choose Where it’s listed before sending.',
-            '<b>Keep the work when you remove a folder.</b> Its contents move up a level. Archive all sessions covers the whole branch.',
+            '<b>Lay out the Sessions page.</b> Add columns such as Branch, Pull request or Usage, and group by Sections and folders.',
+            '<b>File work in folders.</b> Nest folders under a Section or a Project and drag sessions in. Remove a folder and its contents move up a level.',
+            '<b>Bring in sessions from elsewhere.</b> External sessions shows what an agent ran outside Happier on each machine.',
             '<b>Select several.</b> Archive, move or mark read in one go; Shift-click for a range.',
           ],
           pic: {
             phone: 'sessions-list.hero-phone',
             alt: 'My work on a phone: the Bots rail with Deploy, Triage and Review Bots, one session under Needs you, three under Working and four more under Sessions.',
           },
-          cap: 'The same list on your phone.',
+          cap: 'My work on a phone, one tap away in the tab bar.',
         },
       ],
     },
@@ -1901,6 +1901,14 @@ export default {
         [
           'Can I reopen a session from a terminal?',
           'Yes. Resume an inactive session from the app, the web or with happier resume, attach a terminal to a running one with happier attach, or start a new session from an existing Claude, Codex or OpenCode Resume ID.',
+        ],
+        [
+          'Where does a new session open?',
+          'On Home, New session takes you to the Home composer. Anywhere else it docks at the bottom of the window, so you can keep using the page behind it. To open it as a modal or on a screen of its own, change New session presentation under Settings → Session → Composer and sending.',
+        ],
+        [
+          'Can I open sessions I started outside Happier?',
+          'Yes. Open External sessions, choose the machine that ran them and read any session there. When you want to keep working, import it, take it over or continue it in a new session. Browsing never starts an agent or changes its setup.',
         ],
         [
           'Do my pins and colors sync between devices?',

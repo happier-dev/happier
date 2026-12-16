@@ -197,13 +197,15 @@ Happier prepares the selected repository on the cloud target when you send. Sess
 
 New Session shows the policy reported by the selected Machine. A managed Machine can limit the available agents and permission modes. Switching Machines updates the choices and keeps your draft. The target Machine decides whether it can start the session. If it refuses the launch, follow the reason shown in the composer. For deployment and troubleshooting, see [Organization policy](/self-hosting/organization-policy).
 
-### Docked composer
+### New session presentation
 
-The 0.3 development UI adds a **Docked** presentation on web, desktop, iOS, and Android. The New Session composer floats over the current page. In a session, the existing composer and transcript stay in place. You can still use controls outside the card. Opening New again focuses the current draft. **Start another** creates a fresh draft. Navigating underneath preserves the chosen machine, folder, prompt, and source context. Android Back closes the dock while its input has focus.
+In 0.3 development builds, **New session** opens in the presentation you choose: **Docked** (the default), **Modal** or **Screen**. With Docked, New session focuses Home's composer when you are on Home and opens a floating composer on any other page. Modal opens New session above the current page, and Screen opens it as its own page, wherever you start.
+
+While the floating composer is open in a session, that session's composer and transcript stay in place. You can still use controls outside the card. Opening New again focuses the current draft. **Start another** creates a fresh draft. Navigating underneath preserves the chosen machine, folder, prompt, and source context. Android Back closes the dock while its input has focus.
 
 On desktop, the card sits at the bottom center between the sidebar and any open side panel, matching a session composer's width and height. Its status row carries Start another, Delete draft, Collapse, and Close icons. Collapse folds the card into a **New session** pill (with a dot while the draft has text). Tap the pill to reopen and focus the draft. Drag either side edge to resize the card (saved per device) or double-click an edge to reset its width. The card fits within the active page column. On phones, it stays full width above the tab bar.
 
-Sending from Docked leaves you on the current page, renews the draft, and offers **Open** for the created session. Docked is the default presentation for accounts that have not chosen one; an explicit Auto, Screen, or Modal choice keeps its existing behavior.
+Sending from Docked leaves you on the current page, renews the draft, and offers **Open** for the created session. An account that already chose Auto, Screen or Modal keeps that choice.
 
 The separate New backdrop preference offers Subtle, Soft (default), Medium, and Rich independently of the Home picture treatment. Phone Modals share the short backdrop band; iOS uses masked blur, Android uses dimming, and Reduce Transparency removes blur and the soft picture.
 

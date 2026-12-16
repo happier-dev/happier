@@ -1,5 +1,5 @@
 ---
-title: Browse and import provider sessions
+title: Browse and import Agent sessions
 description: Find existing Codex, Claude, and OpenCode sessions, open them directly in Happier, and import or sync them when you want Happier-native continuity.
 ---
 
@@ -32,15 +32,9 @@ If you are trying to continue an existing provider session by id (without openin
 
 ## Where to find it
 
-1. Open the session list
-2. Switch to the **Direct** tab
-3. Choose **Browse provider sessions**
-4. Pick:
-   - a machine
-   - a provider
-   - a source
+In unreleased 0.3 development builds, open **External sessions** from **More**, or type “import” in **Search**. When the Sessions page offers **Bring in earlier sessions**, it opens the same browser. Choose a machine, Agent and source. If the machine doesn't answer, retry from the browser.
 
-From there, Happier shows the provider sessions it can discover for that selection.
+In released 0.2, open the session list, switch to **Direct** and choose **Browse provider sessions**. Choose a machine, Agent and source to see which sessions Happier can discover.
 
 ## What “browse provider sessions” means
 
@@ -171,14 +165,14 @@ If the session has already been imported into Happier, the Happier-managed sessi
 
 ## Search and filtering
 
-In the Direct sessions flow, the browse modal lets users narrow down provider sessions by:
+In the session browser, narrow down the results by:
 
 - machine
-- provider
+- Agent
 - source
 - local search inside the loaded candidate list
 
-Happier also shows useful browse metadata when available, including:
+On wider screens in 0.3 development, use **View** in External sessions to choose which table columns to show. On a phone, browse the same results in a list. Happier shows these details when the source provides them:
 
 - extracted session titles
 - last activity
@@ -191,7 +185,7 @@ In the Resume ID flow, the picker is intentionally locked to the machine/provide
 
 ### “I started a Codex session in my terminal yesterday”
 
-Open **Direct → Browse provider sessions**, select the machine and Codex, find the session, open it, then either:
+Open the [session browser](#where-to-find-it), select the machine and Codex, find the session, open it, then either:
 
 - keep it direct, or
 - choose **Import and take over** when it is available

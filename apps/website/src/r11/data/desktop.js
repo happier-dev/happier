@@ -1661,8 +1661,19 @@ export default {
       type: 'extras',
       id: 'native',
       eyebrow: 'Native touches',
-      title: 'The small things that make it feel native.',
+      title: 'Make Happier fit the way you work',
       items: [
+        {
+          icon: 'sessions',
+          title: 'New sessions where you want them',
+          text: 'New session docks at the bottom of the window, so the page you were on stays in view. Prefer a modal or a screen of its own? Choose it in Settings.',
+          href: '/features/sessions',
+        },
+        {
+          icon: 'folder',
+          title: 'Everything one step away',
+          text: 'Home, My work and your other places sit in the sidebar. Hide it with ⌘B, or Ctrl+B, when you need the room.',
+        },
         {
           icon: 'bell',
           title: 'Notifications you can act on',

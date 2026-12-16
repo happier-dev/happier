@@ -179,7 +179,7 @@ export const USE_CASES: UseCaseRecord[] = [
         heroCaption: 'Track the progress of parallel tasks from the session that started them.',
         stepsEyebrow: 'SIX STEPS',
         stepsTitle: 'From three ideas to one reviewed release.',
-        stepsLede: 'One builder, three changes to the shipfast app, and the review that decides what lands.',
+        stepsLede: 'One builder, three changes to the shipfast app, and the review that decides what lands. Start each change from Home, and come back through My work when a session or review needs you.',
         metaTitle: 'Happier for Solo Builders · Parallel Coding Agents',
         metaDescription: 'Start parallel coding sessions from a saved setup, keep each on its own worktree, run checks and a second opinion, and land only the reviewed work.',
         ogTitle: 'Start parallel changes and land the reviewed work',

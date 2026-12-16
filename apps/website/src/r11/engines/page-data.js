@@ -106,7 +106,7 @@ export const CHAPTERS = [
         pic: { real: 'search-actions', crop: [0.2, 0.1, 0.62, 0.82] }, cap: '“deploy”: the actions, settings and pages that match, one key away.' },
     ],
     cards: [
-      { id: 'existing', slug: 'terminal', t: 'Your existing sessions? Already there.', p: 'Open any Claude Code, Codex or OpenCode session running on your machine, live, from any device. Nothing to migrate, nothing to learn.', palette: 'orchid', disc: [0.82, 0.34, 0.95], marks: ['claude', 'codex', 'opencode'] },
+      { id: 'existing', slug: 'terminal', t: 'Pick up sessions you started elsewhere', p: 'Open External sessions to find your Claude Code, Codex and OpenCode history on each connected machine. Read a session where it lives, or import it to keep working in Happier.', palette: 'orchid', disc: [0.82, 0.34, 0.95], marks: ['claude', 'codex', 'opencode'] },
       { id: 'tabs', slug: 'files', t: 'Editor. Git. Terminal. One tap away.', p: 'Chat, files, Git and a live terminal, each its own tab. Read or edit a file, review the diff, manage branches and open a pull request from your pocket.', palette: 'aurora', disc: [0.18, 0.34, 0.95], icon: 'file' },
       { id: 'swipe', t: 'Switch sessions with a swipe or Ctrl+Tab.', p: 'Swipe across the bottom bar to slide between sessions, each named as you pass it. At a keyboard, Alt+↑/↓ walks the list and Ctrl+Tab your recent sessions. Every shortcut is remappable.', palette: 'glacier', disc: [0.82, 0.34, 0.95], icon: 'phone' },
     ],

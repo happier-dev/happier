@@ -115,7 +115,7 @@ const WEBSITE_PRIMARY_FEATURES: ReadonlyArray<Omit<Feature, 'availability' | 'ti
     },
     {
         id: 'existingSessions',
-        eyebrow: 'Adoption-free',
+        eyebrow: 'External sessions',
         visual: 'mobileAndDesktop',
         accent: 'indigo',
         image: {
