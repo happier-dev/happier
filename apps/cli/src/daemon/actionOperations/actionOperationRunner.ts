@@ -14,7 +14,8 @@ import type {
   ActionExecuteResult,
 } from '@happier-dev/protocol/actions';
 import { ActionOperationDomainRefV1Schema, ActionOperationFailureV1Schema, ActionOperationObservationV1Schema,
-  canRetainProjectSetupReviewV1, readActionOperationTerminalResultV1, projectDeploymentBackupFailureResultV1 } from '@happier-dev/protocol/actions/operations/v1';
+  canRetainProjectSetupReviewV1, readActionOperationTerminalResultV1, projectDeploymentBackupFailureResultV1,
+  type ActionOperationObservationV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { ProjectPrepareNoLaunchResultV1Schema } from '@happier-dev/protocol/actions/projectActionFamily';
 import { OpenProjectResultV1Schema, projectOpenProjectRefusalV1 } from '@happier-dev/protocol/projects/openProjectV1';
@@ -302,7 +303,7 @@ export function createActionOperationRunner(deps: Readonly<{
         },
       };
       const cancellationListeners = new Set<Parameters<ActionOperationCancellation['onRequest']>[0]>();
-      const ownerEvidence: { outcome?: ActionExecuteResult } = {};
+      const ownerEvidence: { outcome?: ActionExecuteResult; observation?: ActionOperationObservationV1 } = {};
       const isUnconfirmedMoveStop = () => {
         const progress = deps.store.get(request.scope, operationId)?.progress;
         return action.actionId === 'projects.service.relocate' && progress?.kind === 'phase' && progress.phase === 'stopping';
@@ -359,10 +360,15 @@ export function createActionOperationRunner(deps: Readonly<{
           }
         }
         if (update.state === 'running') deps.store.markRunning(operationId);
-        if (update.observation === null) deps.store.updateObservation(operationId, null);
-        else if (update.observation) {
+        if (update.observation === null) {
+          delete ownerEvidence.observation;
+          deps.store.updateObservation(operationId, null);
+        } else if (update.observation) {
           const observation = ActionOperationObservationV1Schema.safeParse(update.observation);
-          if (observation.success) deps.store.updateObservation(operationId, observation.data);
+          if (observation.success) {
+            ownerEvidence.observation = observation.data;
+            deps.store.updateObservation(operationId, observation.data);
+          }
         }
         if (update.progress) updateProgress(update.progress);
       };
@@ -565,8 +571,11 @@ export function createActionOperationRunner(deps: Readonly<{
             deps.store.fail(operationId, failure, projectOpen.data);
             return executionResult;
           }
-          if (isUnconfirmedOwnedOutcome(action.actionId, executionResult, deps.store.get(request.scope, operationId)?.progress) && !executionResult.ok) {
-            deps.store.updateObservation(operationId, { kind: executionResult.errorCode === 'stop_unconfirmed' ? 'stop_unconfirmed' : 'outcome_uncertain',
+          const ownerObservation = isFiniteProjectCommand(action.actionId) && ownerEvidence.observation?.kind === 'outcome_uncertain'
+            ? ownerEvidence.observation : undefined;
+          if (!executionResult.ok && (ownerObservation
+            || isUnconfirmedOwnedOutcome(action.actionId, executionResult, deps.store.get(request.scope, operationId)?.progress))) {
+            deps.store.updateObservation(operationId, ownerObservation ?? { kind: executionResult.errorCode === 'stop_unconfirmed' ? 'stop_unconfirmed' : 'outcome_uncertain',
               code: executionResult.errorCode }, undefined, {
               errorCode: executionResult.errorCode, error: executionResult.error,
               ...(executionResult.requestId !== undefined ? { requestId: executionResult.requestId } : {}),

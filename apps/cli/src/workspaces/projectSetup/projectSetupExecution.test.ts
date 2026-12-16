@@ -7,9 +7,14 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import { getActionSpec } from '@happier-dev/protocol/actions';
+import { createActionOperationRunner } from '@/daemon/actionOperations/actionOperationRunner';
+import { createActionOperationStore } from '@/daemon/actionOperations/actionOperationStore';
 import type { ActionOperationOwnerUpdate } from '@/daemon/actionOperations/actionOperationTypes';
 import { createTerminalPtySessionManager } from '@/terminal/pty/sessions';
 import type { PtyProcess, PtyProvider, PtySpawnParams, PtyExitEvent } from '@/terminal/pty/provider';
+import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
+import { createProjectWorkerAdmission } from '@/workspaces/execution/projectWorkerAdmission';
 import { createProjectSetupSuccessStore } from './projectSetupSuccess';
 import { reviewProjectSetupEffect, type ProjectSetupPreparationInput } from './projectSetupPreparation';
 import { assertReviewedProjectDefinitionInputs, executeProjectSetup, projectBaseEnvironment, type ProjectSetupExecutionInput } from './projectSetupExecution';
@@ -25,8 +30,7 @@ expectTypeOf<ProjectSetupPreparationInput>().not.toHaveProperty('admittedConsent
 expectTypeOf<ProjectSetupExecutionInput['preparation']>().not.toHaveProperty('admittedConsent');
 
 // The OS PTY and process-tree stop are system boundaries. Preparation, trust,
-// completion storage and terminal custody stay real. The host publication sink
-// records updates; composed Action-runner verification belongs to integration.
+// completion storage and terminal custody stay real.
 class ObservedPty implements PtyProcess {
     readonly pid = 12345;
     readonly ownedProcessGroupId = 12345;
@@ -67,7 +71,7 @@ describe('finite Project setup execution', () => {
         let trustDigest: string | null = review.plan.reviewedEffectDigest;
         vi.spyOn(axios, 'get').mockImplementation(async (_url, options) => {
             expect(options?.headers?.Authorization).toBe('Bearer requester');
-            return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+            return { status: 200, data: { mode: 'plain', updatedAt: 1, version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null } };
         });
         vi.spyOn(axios, 'post').mockImplementation(async (_url, _body, options) => {
             expect(options?.headers?.Authorization).toBe('Bearer requester');
@@ -391,22 +395,61 @@ describe('finite Project setup execution', () => {
         expect(retriedCommand).toEqual(['-c', 'echo second']);
     });
 
-    it('reports checkpoint write failure as unconfirmed instead of silently replaying the effect', async () => {
+    it('keeps the tracked Action uncertain after checkpoint failure and releases its physically settled worker slot', async () => {
         const f = await fixture(['echo effect']);
-        const run = f.start();
-        const settled = run.execution.then(value => value, error => ({ error }));
+        const admission = createProjectWorkerAdmission({ machineId: f.target.machineId, admissionDrain: createDaemonAdmissionDrain(),
+            readPolicy: async () => ({ status: 'ready', policy: { accepting: true, runAtMost: 1 }, metadataVersion: 1, source: 'stored' }),
+        });
+        const scope = { accountId: 'requester-account', machineId: f.target.machineId };
+        const operations = createActionOperationStore();
+        const spec = getActionSpec('projects.prepare');
+        const runner = createActionOperationRunner({ store: operations, generateOperationId: () => 'setup',
+            resolveAction: () => ({ actionId: spec.id, title: spec.title, operation: spec.operation }),
+        });
+        const setupStarted = Promise.withResolvers<ReturnType<typeof f.start>>();
+        const request = { workspaceRefId: f.target.workspaceRefId, signal: new AbortController().signal, accept() {} };
+        const first = runner.observe({ actionId: spec.id, scope, requestId: 'setup-request', response: 'terminal',
+            execute: context => admission.execute({ ...request, operationId: 'setup', signal: context.signal, run: () => {
+                const run = f.start({}, { operation: { actionRequestId: context.actionRequestId, signal: context.signal,
+                    operationProgress: { update: context.updateProgress }, operationOwnerUpdate: { update: context.publishOwnerUpdate },
+                    operationAcceptance: context.operationAcceptance,
+                } });
+                setupStarted.resolve(run);
+                return run.execution;
+            } }),
+        });
+        const run = await setupStarted.promise;
         await expect.poll(() => f.spawned.length).toBe(1);
+
+        const nextAccepted = Promise.withResolvers<void>();
+        let nextStarted = false;
+        const next = admission.execute({ ...request, operationId: 'next', accept: () => nextAccepted.resolve(),
+            run: async () => {
+                nextStarted = true;
+                return { kind: 'no_launch', result: { ok: true, result: 'next worker ran' } };
+            },
+        });
+        await nextAccepted.promise;
+        expect(await admission.load()).toMatchObject({ running: 1, queued: 1 });
         await mkdir(f.preparation.successHomeDir!, { recursive: true });
         await writeFile(join(f.preparation.successHomeDir!, 'project-setup'), 'blocked storage');
+
         f.spawned[0]!.pty.exit(0);
-        expect(await settled).toMatchObject({ kind: 'outcome_uncertain', result: {
-            ok: false, errorCode: 'project_setup_success_unavailable',
-        } });
-        expect(await settled).not.toHaveProperty('setupSettlement');
+        const settled = await run.execution;
+        expect(settled.kind).toBe('process_settled');
+        expect(settled.result).toMatchObject({ ok: false, errorCode: 'project_setup_success_unavailable' });
+        expect(settled).not.toHaveProperty('setupSettlement');
         expect(f.spawned).toHaveLength(1);
-        expect(f.updates.at(-1)).toMatchObject({ observation: {
-            kind: 'outcome_uncertain', code: 'project_setup_success_unavailable',
-        } });
+        await expect.poll(() => nextStarted).toBe(true);
+        await expect(first).resolves.toEqual(settled.result);
+        expect(operations.get(scope, 'setup')).toMatchObject({
+            domainRef: { kind: 'projectCommand', purpose: 'setup' },
+            observation: { kind: 'outcome_uncertain', code: 'project_setup_success_unavailable' },
+            error: { errorCode: 'project_setup_success_unavailable' },
+        });
+        expect(operations.get(scope, 'setup')).not.toHaveProperty('settledAt');
+        await expect(next).resolves.toEqual({ ok: true, result: 'next worker ran' });
+        expect(await admission.load()).toMatchObject({ running: 0, queued: 0 });
     });
 
     it('finishes admitted commands after consent withdrawal and refuses the next invocation needing setup', async () => {

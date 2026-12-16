@@ -2348,7 +2348,9 @@ runs the setup again when it was already complete. An exact completion produced
 while the request was waiting can satisfy it. Dependent Script, Agent and
 Service launches can reuse an already completed setup. Changed bases and
 explicit teardown invalidate prior progress. A checkpoint write failure leaves
-the outcome uncertain and does not emit setup settlement. Consent is not completion.
+the outcome uncertain and does not emit setup settlement. A settled setup process
+releases its worker slot even when its checkpoint cannot be saved. The worker
+does not automatically rerun that setup. Consent is not completion.
 
 Development-source SCM removal, PR temporary-worktree disposal, Storage checkout deletion/retirement and committed
 Sync-copy retirement consume

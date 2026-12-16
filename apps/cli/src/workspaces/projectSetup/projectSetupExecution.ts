@@ -128,7 +128,8 @@ export async function executeProjectSetup(input: ProjectSetupExecutionInput): Pr
         outcome = await executePreparedProjectSetup({ ...input, preparation: { ...input.preparation,
             retainNativeInvocation: input.preparation.retainNativeInvocation ?? nativeCustody!.retain,
         } });
-        if (input.preparation.purpose === 'setup' && outcome.kind === 'process_settled') {
+        if (input.preparation.purpose === 'setup' && outcome.kind === 'process_settled'
+            && (outcome.result.ok || outcome.result.errorCode !== 'project_setup_success_unavailable')) {
             // Resolution reaches the caller only after the finally block has
             // released this invocation's native custody. A containing invocation
             // retains its own custody and consumes the result at its settlement.
@@ -147,11 +148,7 @@ export async function executeProjectSetup(input: ProjectSetupExecutionInput): Pr
         uncertain = isProjectNativeProcessUncertain(error) || error instanceof ProjectNativeToolchainUncertainError;
         throw error;
     } finally {
-        // Checkpoint uncertainty concerns the saved prefix after a confirmed
-        // effect, so it must not retain native process custody indefinitely.
-        const checkpointUncertain = outcome?.result.ok === false
-            && outcome.result.errorCode === 'project_setup_success_unavailable';
-        if (!uncertain && (outcome?.kind !== 'outcome_uncertain' || checkpointUncertain)) {
+        if (!uncertain && outcome?.kind !== 'outcome_uncertain') {
             await nativeCustody?.release();
             nativeCustody?.dispose();
         }
@@ -478,7 +475,7 @@ async function executePreparedProjectSetup(input: ProjectSetupExecutionInput): P
                 confirmedCommandCount: count, ...(completed ? { completedAtMs: Date.now() } : {}) });
             return true;
         } catch {
-            kind = 'outcome_uncertain';
+            // The checkpoint is uncertain. Preserve the observed process outcome for worker admission.
             input.operation.operationOwnerUpdate.update({ observation: { kind: 'outcome_uncertain', code: 'project_setup_success_unavailable' } });
             return false;
         }

@@ -1247,6 +1247,26 @@ describe('action operation canonical execution observer', () => {
     await new Promise<void>(resolve => setImmediate(resolve));
     expect(store.get(scope, 'managed-operation')?.state).toBe('succeeded');
   });
+  it('only treats a setup result as uncertain when the owner supplies the observation', async () => {
+    const store = createActionOperationStore();
+    const spec = getActionSpec('projects.prepare');
+    let sequence = 0;
+    const runner = createActionOperationRunner({ store, generateOperationId: () => `setup-${++sequence}`,
+      resolveAction: () => ({ actionId: spec.id, title: spec.title, operation: spec.operation }),
+    });
+    const failure = { ok: false as const, errorCode: 'project_setup_success_unavailable', error: 'Could not confirm setup success' };
+    const observation = { kind: 'outcome_uncertain', code: 'checkpoint_confirmation_unknown' } as const;
+    const request = { actionId: spec.id, scope, response: 'terminal' as const };
+    await expect(runner.observe({ ...request, requestId: 'with-observation', execute: async context => {
+      context.publishOwnerUpdate({ observation });
+      return failure;
+    } })).resolves.toEqual(failure);
+    expect(store.get(scope, 'setup-1')).toMatchObject({ observation, error: { errorCode: failure.errorCode } });
+
+    await expect(runner.observe({ ...request, requestId: 'without-observation', execute: async () => failure })).resolves.toEqual(failure);
+    expect(store.get(scope, 'setup-2')).toMatchObject({ state: 'failed', error: { errorCode: failure.errorCode } });
+    expect(store.get(scope, 'setup-2')).not.toHaveProperty('observation');
+  });
   it.each(['outcome_uncertain', 'stop_unconfirmed'])('keeps finite %s evidence unsettled and never replays it', async (errorCode) => {
     const store = createActionOperationStore();
     const runner = createActionOperationRunner({ store, generateOperationId: () => 'finite-unknown',
