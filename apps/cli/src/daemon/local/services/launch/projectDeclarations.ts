@@ -990,7 +990,7 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                 const serviceWorkspace = {
                     id: workspace.id,
                     serverId: workspace.serverId,
-                    machineId: 'kind' in workspace && workspace.kind === 'managed' ? workspace.controller.machineId : workspace.machineId,
+                    machineId: ('kind' in workspace && workspace.kind === 'managed' ? workspace.controller.machineId : workspace.machineId) ?? ingress.machineAdmission!.machineId,
                     rootPath: workspace.rootPath,
                     createdAtMs: workspace.createdAtMs,
                     ...(workspace.projectKey ? { projectKey: workspace.projectKey } : {}),
