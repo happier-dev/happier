@@ -49,7 +49,8 @@ import { projectMcpToolLaunchPolicies } from '@/mcp/runtime/projectMcpToolLaunch
 import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { applyRunnerMcpSessionContext, type RunnerMcpSessionWithContext } from '@/mcp/runtime/applyRunnerMcpSessionContext';
 import type { HappyMcpSessionClient } from '@/mcp/startHappyServer';
-import type { NativeAgentSessionRunToolBindingRequest } from '@/agent/runtime/registry/engineRegistryTypes';
+import { unavailableWidgetMentions } from '@/agent/runtime/turns/resolveWidgetMentionReferences';
+import type { NativeAgentSessionInteractionHostBinding, NativeAgentSessionRunToolBindingRequest } from '@/agent/runtime/registry/engineRegistryTypes';
 import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 
 import { registerSessionHandlers } from '@/rpc/handlers/registerSessionHandlers';
@@ -466,6 +467,23 @@ export function registerSessionClientRuntimeHandlers(
             }
             return facts.settings;
         } : undefined;
+    const bindRunReferenceReads: NonNullable<NativeAgentSessionInteractionHostBinding['bindRunReferenceReads']> = ({ requesterAccountId, authorization }) => {
+        const isContributor = protectedRequesterLaunch ? isProtectedSessionContributor(requesterAccountId)
+            : requesterAccountId !== undefined && requesterAccountId !== runtimeAccountId;
+        if (!isContributor) {
+            const readReferenceAction = readRuntimeCallback(() => params.sessionRuntimeControls?.readReferenceAction);
+            return { ...(readReferenceAction ? { readReferenceAction } : {}),
+                ...(protectedRequesterLaunch ? { readWidgetMentions: async (references, signal) =>
+                    await params.sessionRuntimeControls?.readWidgetMentions?.(references, signal)
+                        ?? unavailableWidgetMentions(references, REQUESTER_ADMITTED_FACTS_UNAVAILABLE) } : {}) };
+        }
+        // A contributor's Run reads their own Widgets and Workflows, through their own signed admission only.
+        const admission = authorization?.binding.accountId === requesterAccountId ? authorization : undefined;
+        return { readReferenceAction: async (actionId, input, signal) => {
+            const { readAdmittedRunReference } = await import('@/daemon/agentRuntime/readAdmittedWidgets');
+            return await readAdmittedRunReference(admission, actionId, input, signal);
+        } };
+    };
     const readManagedRunServices = () => disposed ? undefined : params.sessionRuntimeControls?.managedProviderRunServices;
     const resolveManagedPurposeBindingIntent: ResolveManagedProviderPurposeBindingIntent = async input => {
         const managedRunServices = readManagedRunServices();
@@ -533,6 +551,7 @@ export function registerSessionClientRuntimeHandlers(
             get readReferenceAction() {
                 return readRuntimeCallback(() => params.sessionRuntimeControls?.readReferenceAction);
             },
+            bindRunReferenceReads,
             get permissionHandler() {
                 const handler = disposed ? null : params.sessionRuntimeControls?.readPermissionHandler?.();
                 if (!handler) throw permissionOwnerUnavailable();

@@ -1,3 +1,4 @@
+import { stableDiagnosticCode } from '@/agent/runtime/stableDiagnosticCode';
 import {
   type AgentSessionRealtimeConversation,
   type AgentSessionRealtimeHandle,
@@ -79,15 +80,8 @@ export type AgentSessionRealtimeVoiceAuthority = Readonly<{
   }> | null;
 }>;
 
-const SAFE_DIAGNOSTIC_CODE_PATTERN = /^[a-z][a-z0-9_]{0,127}$/;
 const OPERATION_ABORTED = Symbol('operation_aborted');
 const AGENT_REALTIME_HANDLE_RETIRE_PHASE_TIMEOUT_MS = 5_000;
-
-function stableDiagnosticCode(value: unknown, fallback: string): string {
-  return typeof value === 'string' && SAFE_DIAGNOSTIC_CODE_PATTERN.test(value)
-    ? value
-    : fallback;
-}
 
 type UnavailableReason = NonNullable<
   Parameters<typeof unavailable>[3]

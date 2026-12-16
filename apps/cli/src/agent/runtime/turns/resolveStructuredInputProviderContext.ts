@@ -12,7 +12,7 @@ import { SessionSkillCatalogListResponseV1Schema, SessionVendorPluginCatalogList
 import { SESSION_ATTACHMENT_UPLOAD_STRUCTURED_INPUT_PROVENANCE_KIND } from '@happier-dev/protocol/runtime/input/imageInputV1';
 import type { SessionAttachmentDescriptorV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { WorkflowDefinitionGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
-import { isSameWidgetDefinitionV1, parseWidgetInstanceRefKeyV1, WidgetInstanceActionOutputSchemasV1 } from '@happier-dev/protocol/widgets';
+import { resolveWidgetMentionReferences, type WidgetMentionReference, type WidgetMentionResolution } from './resolveWidgetMentionReferences';
 import type { SessionInputReferencesV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
 import { browserMediaToStructuredImageInput } from '@/session/attachments/resolveTrustedSessionAttachmentLocalImagePaths';
 import { logger } from '@/ui/logger';
@@ -39,6 +39,7 @@ type MetadataRecord = Record<string, unknown>;
 export type StructuredInputCatalogReaders = Readonly<{
   listSkills?: () => Promise<unknown>;
   listVendorPlugins?: () => Promise<unknown>;
+  readWidgetMentions?: (references: readonly WidgetMentionReference[], signal?: AbortSignal) => Promise<readonly WidgetMentionResolution[]>;
   readReferenceAction?: (actionId: 'workflow.definition.get' | 'widgets.item.list' | 'widgets.catalog.list', input: unknown, signal?: AbortSignal) => Promise<unknown>;
 }>;
 
@@ -288,6 +289,7 @@ function collectReferencedOpaques(
 async function resolveEntityMentions(params: Readonly<{
   mentions: readonly MentionRefV1[];
   read: StructuredInputCatalogReaders['readReferenceAction'];
+  readWidgetMentions: StructuredInputCatalogReaders['readWidgetMentions'];
   signal?: AbortSignal;
 }>): Promise<NonNullable<SessionInputReferencesV1['resolvedMentions']>> {
   const read = async (actionId: Parameters<NonNullable<StructuredInputCatalogReaders['readReferenceAction']>>[0], input: unknown) => {
@@ -311,31 +313,12 @@ async function resolveEntityMentions(params: Readonly<{
       ? { ref: reference.ref, available: true, label: result.data.metadata.title, readAction: 'workflow.definition.get' }
       : { ref: reference.ref, available: false };
   });
-  const widgetSurfaceReads = new Map<string, { instances: Promise<unknown>; catalog?: Promise<unknown> }>();
-  const widgets = collectReferencedOpaques(params.mentions, MENTION_KIND_V1.widget).map(async reference => {
-    const ref = parseWidgetInstanceRefKeyV1(reference.opaque);
-    if (!ref) return { ref: reference.ref, available: false };
-    const surfaceKey = JSON.stringify(ref.surface);
-    let surfaceReads = widgetSurfaceReads.get(surfaceKey);
-    if (!surfaceReads) {
-      surfaceReads = { instances: read('widgets.item.list', { surface: ref.surface }) };
-      widgetSurfaceReads.set(surfaceKey, surfaceReads);
-    }
-    const result = WidgetInstanceActionOutputSchemasV1['widgets.item.list'].safeParse(await surfaceReads.instances);
-    if (!result.success || JSON.stringify(result.data.surface) !== surfaceKey) return { ref: reference.ref, available: false };
-    const instance = result.data.instances.find(entry => entry.instance.id === ref.instanceId)?.instance;
-    if (!instance) return { ref: reference.ref, available: false };
-    let label = instance.displayName;
-    if (!label) {
-      surfaceReads.catalog ??= read('widgets.catalog.list', { surface: ref.surface });
-      const catalog = WidgetInstanceActionOutputSchemasV1['widgets.catalog.list'].safeParse(await surfaceReads.catalog);
-      if (catalog.success && JSON.stringify(catalog.data.surface) === surfaceKey) {
-        label = catalog.data.entries.find(entry => isSameWidgetDefinitionV1(entry.definition, instance.definition))?.title;
-      }
-    }
-    return { ref: reference.ref, available: true, ...(label ? { label } : {}), readAction: 'widgets.item.list' };
-  });
-  return (await Promise.all([...workflows, ...widgets])).filter(result => result !== undefined);
+  const references = collectReferencedOpaques(params.mentions, MENTION_KIND_V1.widget);
+  const widgets = references.length === 0 ? [] : params.readWidgetMentions
+    ? params.readWidgetMentions(references, params.signal)
+    : resolveWidgetMentionReferences(references, read);
+  const [workflowMentions, widgetMentions] = await Promise.all([Promise.all(workflows), widgets]);
+  return [...workflowMentions.filter(result => result !== undefined), ...widgetMentions];
 }
 
 async function resolveKind(params: Readonly<{
@@ -897,7 +880,7 @@ export async function resolveStructuredInputProviderDispatchContext(params: Read
           }
         : {}),
     }),
-    resolveEntityMentions({ mentions: sources.mentions, read: catalogs.readReferenceAction, signal: params.signal }),
+    resolveEntityMentions({ mentions: sources.mentions, read: catalogs.readReferenceAction, readWidgetMentions: catalogs.readWidgetMentions, signal: params.signal }),
   ]);
 
   if (unresolved.length > 0) throw new StructuredInputMentionResolutionError(unresolved);

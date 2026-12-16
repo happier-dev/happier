@@ -210,6 +210,7 @@ export type SessionLoopLifecycleParams = Readonly<{
   readReferenceAction?: StructuredInputCatalogReaders['readReferenceAction'];
   /** A protected runner's owner facts go to its daemon, which seals them with the person's key. */
   publishOwnerRuntimeFacts?: PublishSessionOwnerRuntimeFacts;
+  readWidgetMentions?: StructuredInputCatalogReaders['readWidgetMentions'];
   opts: CanonicalHostSessionRuntimeRunOptions;
   config: HostSessionRuntimeConfig;
   api: HostSessionRuntimeLoopApi;
@@ -1780,6 +1781,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       pendingQueueDeliveryTiming: resolveSessionPendingQueueDeliveryTiming(params.opts.accountSettingsContext?.settings ?? null),
       setActiveAgentCompositionToolSelection: params.setActiveAgentCompositionToolSelection,
       readReferenceAction: params.readReferenceAction,
+      readWidgetMentions: params.readWidgetMentions,
       ...(daemonTurnContributionsBridge
         ? {
             resolveComposerAttachmentForDispatch: async (input) =>

@@ -74,6 +74,8 @@ export type SessionRuntimeControls = {
   /** Current-generation Composer reference resolver, scoped by the owning Session runtime. */
   resolveComposerReference?: StructuredInputComposerReferenceResolver['resolve'];
   readReferenceAction?: StructuredInputCatalogReaders['readReferenceAction'];
+  /** Present only in a protected Session, where the daemon reads its requester's Widgets. */
+  readWidgetMentions?: StructuredInputCatalogReaders['readWidgetMentions'];
   /** Current-generation Composer attachment resolver, scoped by the owning Session runtime. */
   resolveComposerAttachmentForDispatch?: ComposerAttachmentDispatchResolver;
   managedProviderRunServices?: import('@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient').RunnerManagedProviderRunServices;

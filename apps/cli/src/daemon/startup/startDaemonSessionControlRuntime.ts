@@ -13823,6 +13823,25 @@ export async function startDaemonSessionControlRuntime(
               } } };
             }
             if (demand.kind === 'configured_acp_launch') return await readAdmittedConfiguredAcpLaunch(isCurrent);
+            if (demand.kind === 'role_sources') {
+              const { readAdmittedRoleSources } = await import('../agentRuntime/readAdmittedRoleSources');
+              return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readAdmittedRoleSources({
+                sessionId, bootstrap, signal: context.signal, isCurrent, roleIds: demand.roleIds,
+              }));
+            }
+            if (demand.kind === 'widget_references') {
+              const signal = context.signal;
+              if (!signal || bootstrap.settingsWithheld) return unavailable;
+              const { readAdmittedWidgets } = await import('../agentRuntime/readAdmittedWidgets');
+              const references = await readAdmittedWidgets({ references: demand.references,
+                operationContext: bootstrap.savedSecretOperationContext, accountEncryptionMode: bootstrap.accountEncryptionMode,
+                home: { serverId: bootstrap.attribution.serverId, serverIdentityId: bootstrap.homeServerIdentityId },
+                signal, isCurrent,
+              });
+              return references && await isCurrent()
+                ? { ok: true, result: { kind: 'admitted_facts', facts: { kind: demand.kind, references } } }
+                : unavailable;
+            }
             if (demand.kind === 'capability_selection') {
               const { readAdmittedCapabilitySelection } = await import('../agentRuntime/readAdmittedCapabilitySelection');
               return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readAdmittedCapabilitySelection({

@@ -77,6 +77,9 @@ export const SessionHostRequesterSettingsSchema = lazyZodSchema(() => {
         sessionPendingQueueDeliveryTiming: z.optional(fields.sessionPendingQueueDeliveryTiming),
         coordinationAutonomousCheckIn: z.optional(fields.coordinationAutonomousCheckIn),
         notificationsSettingsV1: z.optional(z.strictObject({ readyIncludeMessageText: z.boolean() })),
+        sessionIdleCompactionEnabledByTargetKey: z.optional(fields.sessionIdleCompactionEnabledByTargetKey),
+        sessionIdleCompactionMinContextTokensByTargetKey: z.optional(fields.sessionIdleCompactionMinContextTokensByTargetKey),
+        sessionIdleCompactionCacheWindowOverrideMsByTargetKey: z.optional(fields.sessionIdleCompactionCacheWindowOverrideMsByTargetKey),
       }),
     })),
   });
@@ -95,6 +98,9 @@ export function projectSessionHostRequesterSettings(
   const targetKey = readBackendTargetKeyV2(target);
   const backendEnabled = readAccountSettingValueForBackendTarget(snapshot.settings, 'backendEnabledByTargetKey', target);
   const permissionMode = readAccountSettingValueForBackendTarget(snapshot.settings, 'sessionDefaultPermissionModeByTargetKey', target);
+  const idleEnabled = readAccountSettingValueForBackendTarget(snapshot.settings, 'sessionIdleCompactionEnabledByTargetKey', target);
+  const idleMinimum = readAccountSettingValueForBackendTarget(snapshot.settings, 'sessionIdleCompactionMinContextTokensByTargetKey', target);
+  const idleWindow = readAccountSettingValueForBackendTarget(snapshot.settings, 'sessionIdleCompactionCacheWindowOverrideMsByTargetKey', target);
   const { settingsVersion, sessionPendingQueueDeliveryTiming, readyIncludeMessageText, coordinationAutonomousCheckIn } =
     projectProtectedSessionLiveSettings({ ...snapshot, settingsWithheld });
   return SessionHostRequesterSettingsSchema.parse({
@@ -105,6 +111,9 @@ export function projectSessionHostRequesterSettings(
       sessionPendingQueueDeliveryTiming,
       ...(coordinationAutonomousCheckIn ? { coordinationAutonomousCheckIn } : {}),
       notificationsSettingsV1: { readyIncludeMessageText },
+      ...(targetKey && idleEnabled !== undefined ? { sessionIdleCompactionEnabledByTargetKey: { [targetKey]: idleEnabled } } : {}),
+      ...(targetKey && idleMinimum !== undefined ? { sessionIdleCompactionMinContextTokensByTargetKey: { [targetKey]: idleMinimum } } : {}),
+      ...(targetKey && idleWindow !== undefined ? { sessionIdleCompactionCacheWindowOverrideMsByTargetKey: { [targetKey]: idleWindow } } : {}),
     } },
   });
 }

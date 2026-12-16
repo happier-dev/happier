@@ -1034,6 +1034,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       });
       if (!terminal?.persisted || !terminal.delivered) throw createExecutionRunTranscriptCustodyError();
     };
+    const referencingRun = this.runs.get(runId);
+    const referenceReads = referencingRun && host.bindRunReferenceReads?.({
+      requesterAccountId: resolveExecutionRunRequesterAccountId(referencingRun), authorization: referencingRun.executionAuthorization,
+    });
     const runInput = createRetainedExecutionRunInputDelivery({
       runId,
       agentId: this.runs.get(runId)?.backendId,
@@ -1071,7 +1075,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       authorizeProviderEffect: () => this.authorizeConnectedServicesProviderEffect(runId),
       structuredInputContext: {
         catalogs: {
-          ...(host.readReferenceAction ? { readReferenceAction: host.readReferenceAction } : {}),
+          ...(referenceReads ?? (host.readReferenceAction ? { readReferenceAction: host.readReferenceAction } : {})),
           ...(typeof host.listSkills === 'function' ? { listSkills: host.listSkills } : {}),
           ...(typeof host.listVendorPlugins === 'function'
             ? { listVendorPlugins: host.listVendorPlugins }

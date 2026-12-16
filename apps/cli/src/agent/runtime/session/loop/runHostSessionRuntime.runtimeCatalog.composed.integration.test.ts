@@ -20,7 +20,8 @@ import { bindRequesterSessionCredentialScope, clearDaemonStateForTestTeardown, r
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfiles';
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
-import { encodeAccountArtifactListCursor } from '@/api/artifacts/accountArtifactStore';
+import { createCredentialedAccountArtifactStore, encodeAccountArtifactListCursor } from '@/api/artifacts/accountArtifactStore';
+import { createRoleSourceReader } from '@/session/roles/roleSources';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { ArtifactReadBatchInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import axios from 'axios';
@@ -4144,6 +4145,89 @@ describe('runHostSessionRuntime', () => {
     );
     expect(runtimeHandle.stop).not.toHaveBeenCalled();
     expect(runtimeHandle.dispose).toHaveBeenCalledOnce();
+  });
+
+  it('uses the admitted requester Widget label in a protected Session provider turn', async () => {
+    const { readHostedSessionScope, runInHostedSessionScope } = await import('@/agent/runtime/lifecycle/hostedSessionScope');
+    const { readSessionHostRequesterSettingsContext } = await import('@/agent/runtime/lifecycle/sessionHostRequesterSettings');
+    const { buildMentionRefForKindV1, MENTION_KIND_V1 } = await import('@happier-dev/protocol/runtime/input/mentionRefV1');
+    const { formatInlineReferenceTokenV1 } = await import('@happier-dev/protocol/runtime/input/inlineReferenceTokenV1');
+    const { restorePluginErrorFromWire } = await import('@happier-dev/protocol/plugins/errors');
+    const { formatWidgetInstanceRefKeyV1 } = await import('@happier-dev/protocol/widgets');
+    const harness = createHarness('protected-widget', { accountId: 'installation' });
+    // The real loop watches a requester Session's connection; this fixture's socket never changes state.
+    Object.assign(harness.session, { subscribeToSessionConnectionState: () => () => undefined });
+    const serverId = configuration.activeServerId;
+    const homeServerIdentityId = 'srv_runtime_catalog_fixture';
+    const projection = { serverId, homeServerIdentityId, sessionId: harness.session.sessionId, accountId: 'widget-requester',
+      versionFloor: 0, admitted: { version: 0, loadedAtMs: 1, values: {} } };
+    harness.opts.startedBy = 'daemon';
+    harness.opts.credentials = bindRequesterSessionCredentialScope({
+      token: `e30.${Buffer.from(JSON.stringify({ sub: projection.accountId })).toString('base64url')}.fixture`,
+      encryption: { type: 'dataKey', publicKey: new Uint8Array(32), machineKey: new Uint8Array(32) },
+    }, {
+      serverId, serverHttpBaseUrl: configuration.apiServerUrl,
+      requesterSession: { sessionId: projection.sessionId, homeServerIdentityId, attribution: {
+        serverId, accountId: projection.accountId, machineId: 'machine-1', installationId: 'installation',
+      } },
+    });
+    harness.opts.accountSettingsContext = readSessionHostRequesterSettingsContext(projection);
+    resetActiveAccountSettingsSnapshotForTests();
+
+    const mentions = [projection.accountId, 'another-person'].map(accountId => {
+      const opaque = formatWidgetInstanceRefKeyV1({ instanceId: 'selection', surface: {
+        serverId: homeServerIdentityId, accountId, owner: { kind: 'corePage', pageId: 'shared-catalog', area: 'start' },
+      } });
+      const ref = buildMentionRefForKindV1(MENTION_KIND_V1.widget, opaque);
+      const label = 'Composer label';
+      return { kind: MENTION_KIND_V1.widget, ref, opaque, label, token: formatInlineReferenceTokenV1({ label, ref }) };
+    });
+    // The test replaces the daemon process boundary. The host chooses the
+    // demand and the real foreground loop builds the provider input.
+    harness.deps.sessionLoopLifecycleDeps = { daemonTurnContributionsBridge: {
+      readAdmittedFacts: async demand => {
+        if (demand.kind !== 'widget_references') {
+          throw restorePluginErrorFromWire({ code: 'requester_admitted_facts_unavailable' });
+        }
+        expect(demand.references).toEqual(mentions.map(({ ref, opaque }) => ({ ref, opaque })));
+        return { kind: 'widget_references', references: [
+          { ref: mentions[0]!.ref, label: 'Requester widget', available: true },
+          { ref: mentions[1]!.ref, available: false, unavailableCode: 'account_target_mismatch' },
+        ] };
+      },
+      resolvePrompt: async () => ({ kind: 'prompt', promptAssetBlocks: [], toolPromptContributions: [] }),
+      resolveAgentComposition: async () => ({ kind: 'composition', managedPluginIds: [], selectedTools: [], selectedToolBindings: [],
+        promptAssetBlocks: [], toolPromptContributions: [], additionalInstructions: [] }),
+      resolveComposerReference: async () => { throw new Error('Unexpected composer reference'); },
+      resolveComposerAttachment: async () => { throw new Error('Unexpected composer attachment'); },
+      afterComposerAttachmentMessageAccepted: async () => undefined,
+      transformAgentContext: async ({ payload }) => payload,
+      transformSessionInput: async ({ payload }) => payload,
+      transformAgentRequest: async ({ payload }) => payload,
+    } };
+    delete harness.deps.createPermissionModeQueueStateFn;
+    delete harness.deps.createProviderEnforcedPermissionHandlerFn;
+    const sentPrompts: string[] = [];
+    let completed = false;
+    harness.runtime.sendTurnPrompt = async (prompt: string) => { sentPrompts.push(prompt); };
+    harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
+      expect(getActiveAccountSettingsSnapshot()).toBeNull();
+      params.messageQueue.push({ text: mentions.map(({ token }) => token).join(' '), localId: null,
+        structuredInput: { v: 1, mentions: mentions.map(({ opaque, ...mention }) => mention) },
+      }, { permissionMode: 'default' });
+      await runPermissionModePromptLoop({ ...params, shouldExit: () => completed,
+        onAfterLoopBoundary: async boundary => {
+          await params.onAfterLoopBoundary?.(boundary);
+          if (boundary.reason === 'turn_completed') completed = true;
+        } });
+    };
+    await runInHostedSessionScope({}, async () => {
+      readHostedSessionScope()!.protectedRequesterLaunch = { projection };
+      await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+    });
+    expect(sentPrompts).toHaveLength(1);
+    expect(sentPrompts[0]).toContain('@Widget "Requester widget"');
+    expect(sentPrompts[0]).toContain('label="Composer label"; unavailable');
   });
 
   it('preempts a delayed matching start when the bound Voice attempt aborts before daemon admission', async () => {
@@ -12968,6 +13052,200 @@ describe('runHostSessionRuntime', () => {
       resetActiveAccountSettingsSnapshotForTests();
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
+  });
+
+  it('opens a protected Session\'s native Agent with its requester\'s idle compaction choice', async () => {
+    const { readHostedSessionScope, runInHostedSessionScope } = await import('@/agent/runtime/lifecycle/hostedSessionScope');
+    const { projectSessionHostRequesterSettings, readSessionHostRequesterSettingsContext } = await import('@/agent/runtime/lifecycle/sessionHostRequesterSettings');
+    const harness = createHarness('protected-idle-compaction', { accountId: 'installation' });
+    const serverId = configuration.activeServerId;
+    const homeServerIdentityId = 'srv_runtime_catalog_fixture';
+    const agentId = 'acme-protected-idle';
+    const contributions = createExternalContributionFixtures(agentId);
+    const target = { kind: 'agent' as const, identity: { pluginId: contributions.agent.pluginId, localId: agentId } };
+    const targetKey = buildBackendTargetKeyV2(target);
+    const otherTargetKey = buildBackendTargetKeyV2({ ...target, identity: { ...target.identity, localId: 'acme-other-agent' } });
+    const rawSettings = {
+      sessionDefaultPermissionModeByTargetKey: { [targetKey]: 'read-only' },
+      sessionIdleCompactionEnabledByTargetKey: { [targetKey]: false, [otherTargetKey]: true },
+      sessionIdleCompactionMinContextTokensByTargetKey: { [targetKey]: 4_321, [otherTargetKey]: 8_765 },
+      sessionIdleCompactionCacheWindowOverrideMsByTargetKey: { [targetKey]: 60_000, [otherTargetKey]: 120_000 },
+    };
+    const projection = projectSessionHostRequesterSettings({
+      serverId, homeServerIdentityId, sessionId: harness.session.sessionId, accountId: 'idle-requester', versionFloor: 1,
+    }, { source: 'network', settings: accountSettingsParse(rawSettings), rawSettings, settingsVersion: 1, loadedAtMs: 1,
+      settingsSecretsReadKeys: [] }, target);
+    harness.opts.startedBy = 'daemon';
+    harness.opts.credentials = bindRequesterSessionCredentialScope({
+      token: `e30.${Buffer.from(JSON.stringify({ sub: projection.accountId })).toString('base64url')}.fixture`, encryption: null,
+    }, {
+      serverId, serverHttpBaseUrl: configuration.apiServerUrl,
+      requesterSession: { sessionId: projection.sessionId, homeServerIdentityId, attribution: {
+        serverId, accountId: projection.accountId, machineId: 'machine-1', installationId: 'installation',
+      } },
+    });
+    harness.opts.accountSettingsContext = readSessionHostRequesterSettingsContext(projection);
+    resetActiveAccountSettingsSnapshotForTests();
+    const idleCompaction: unknown[] = [];
+    const plan = await createNativeAgentRuntimeSessionPlanFixture({
+      backend: contributions.backend, agent: contributions.agent, lease: createReplacementLease(agentId),
+      createSessionHostServiceOwners: () => createReplacementHostOwners(),
+      sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: false,
+        compaction: { events: true, idle: { mode: 'native', defaultEnabled: true, nativeHonorsMinimum: true } } },
+      // External Agent runtime boundary; the host and native open composition stay real.
+      runtime: { sessions: { open: async request => {
+        idleCompaction.push(request.idleCompaction);
+        return { send: async () => ({ status: 'admitted' as const }), watch: () => ({ dispose() {} }), dispose: async () => undefined };
+      } } },
+      sessionInput: buildPluginSessionBindingInput({ credentials: harness.opts.credentials, directory: '/tmp/protected-idle-compaction', backendTarget: target }),
+    });
+    harness.config.createSessionRuntime = plan.config.createSessionRuntime;
+    let admittedPermissionModes: unknown;
+    harness.config.lifecycleHooks = { ...harness.config.lifecycleHooks, resolveInitialModelSelection: async ({ accountSettings }) => {
+      admittedPermissionModes = accountSettings?.sessionDefaultPermissionModeByTargetKey;
+      return null;
+    } };
+    harness.deps.runSessionLoopLifecycleFn = async () => undefined;
+    await runInHostedSessionScope({}, async () => {
+      readHostedSessionScope()!.protectedRequesterLaunch = { projection };
+      await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+    });
+    // Control: this launch already receives its requester's other choices for this Agent.
+    expect(admittedPermissionModes).toEqual(rawSettings.sessionDefaultPermissionModeByTargetKey);
+    expect(idleCompaction).toEqual([{ enabled: false, minContextTokens: 4_321 }]);
+    // The launch carries this Agent's choices and none of the requester's other Agents'.
+    expect(projection.admitted?.values).toMatchObject({ sessionIdleCompactionCacheWindowOverrideMsByTargetKey: { [targetKey]: 60_000 } });
+    expect(JSON.stringify(projection)).not.toContain('acme-other-agent');
+  });
+
+  it.each(['admitted', 'withheld'] as const)('gives a protected Session Agent its requester\'s Roles from the daemon when %s', async decision => {
+    const { readHostedSessionScope, runInHostedSessionScope } = await import('@/agent/runtime/lifecycle/hostedSessionScope');
+    const { readSessionHostRequesterSettingsContext } = await import('@/agent/runtime/lifecycle/sessionHostRequesterSettings');
+    const { AgentRuntimeDaemonServiceResponseV1Schema } = await import('../process/agentRuntimeDaemonServiceProtocol');
+    const { restorePluginErrorFromWire } = await import('@happier-dev/protocol/plugins/errors');
+    const harness = createHarness('protected-roles', { accountId: 'installation' });
+    const serverId = configuration.activeServerId;
+    const homeServerIdentityId = 'srv_runtime_catalog_fixture';
+    const projection = { serverId, homeServerIdentityId, sessionId: harness.session.sessionId, accountId: 'role-requester',
+      versionFloor: 0, admitted: { version: 0, loadedAtMs: 1, values: {} } };
+    harness.opts.startedBy = 'daemon';
+    harness.opts.credentials = bindRequesterSessionCredentialScope({
+      token: `e30.${Buffer.from(JSON.stringify({ sub: projection.accountId })).toString('base64url')}.fixture`, encryption: null,
+    }, {
+      serverId, serverHttpBaseUrl: configuration.apiServerUrl,
+      requesterSession: { sessionId: projection.sessionId, homeServerIdentityId, attribution: {
+        serverId, accountId: projection.accountId, machineId: 'machine-1', installationId: 'installation',
+      } },
+    });
+    harness.opts.accountSettingsContext = readSessionHostRequesterSettingsContext(projection);
+    resetActiveAccountSettingsSnapshotForTests();
+    const roleId = 'requester-role';
+    const requesterRole = { roleId, role: { ...BUILT_IN_ROLES_V1.builder, instructions: 'REQUESTER_ROLE' },
+      revision: { headerVersion: 1, bodyVersion: 1 }, shared: false, viewOnly: false, migratedFromV0_2: false };
+    const readAdmittedFacts: NonNullable<DaemonAgentRuntimeTurnContributionsBridge['readAdmittedFacts']> = async demand => {
+      const facts = demand.kind === 'role_overrides' ? { kind: demand.kind, accountId: projection.accountId,
+        overrides: { status: 'ready', overrides: { builder: { roleId: 'builder', instructionsOverride: 'REQUESTER_OVERRIDE' } } } }
+        : demand.kind === 'role_sources' ? { kind: demand.kind, inventory: { status: 'ready', diagnostics: [],
+          entries: !demand.roleIds || demand.roleIds.includes(roleId) ? [requesterRole] : [] } } : null;
+      if (!facts || demand.kind === 'role_sources' && decision === 'withheld') {
+        throw restorePluginErrorFromWire({ code: 'requester_admitted_facts_unavailable' });
+      }
+      const response = AgentRuntimeDaemonServiceResponseV1Schema.parse({ ok: true, result: { kind: 'admitted_facts', facts } });
+      if (!response.ok || response.result.kind !== 'admitted_facts') throw new Error('Expected the daemon admitted facts result');
+      return response.result.facts;
+    };
+    // The other end of the daemon process bridge is the substitutable boundary.
+    harness.deps.sessionLoopLifecycleDeps = { daemonTurnContributionsBridge: {
+      readAdmittedFacts,
+      resolvePrompt: async () => ({ kind: 'prompt', promptAssetBlocks: [], toolPromptContributions: [] }),
+      resolveAgentComposition: async () => ({ kind: 'composition', managedPluginIds: [], selectedTools: [], selectedToolBindings: [], promptAssetBlocks: [], toolPromptContributions: [], additionalInstructions: [] }),
+      resolveComposerReference: async () => { throw new Error('Unexpected composer reference'); },
+      resolveComposerAttachment: async () => { throw new Error('Unexpected composer attachment'); },
+      afterComposerAttachmentMessageAccepted: async () => undefined,
+      transformAgentContext: async ({ payload }) => payload,
+      transformSessionInput: async ({ payload }) => payload,
+      transformAgentRequest: async ({ payload }) => payload,
+    } };
+    // The Machine owner is signed in here and has another Role under the same id. Home opens it only with that sign-in.
+    const { readStoredCredentialsForServerId, removeStoredCredentialsForServerId, writeStoredCredentialsForServerId } = await import('@/persistence');
+    await writeStoredCredentialsForServerId(serverId, {
+      token: `e30.${Buffer.from(JSON.stringify({ sub: 'installation', session: 'installation-terminal' })).toString('base64url')}.fixture`, encryption: null,
+    });
+    onTestFinished(() => removeStoredCredentialsForServerId(serverId));
+    const installed = await readStoredCredentialsForServerId(serverId);
+    if (!installed) throw new Error('Expected the installed Account sign-in');
+    const installedRole = { id: roleId, ownerAccountId: 'installation', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
+      header: encodePlainArtifactStoredContent({ kind: 'role.v1' }),
+      body: encodePlainArtifactStoredContent({ body: JSON.stringify({ ...BUILT_IN_ROLES_V1.builder, instructions: 'MACHINE_OWNER_ROLE' }) }),
+      dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+    const artifactReads: Array<'installed' | 'other'> = [];
+    const openArtifacts = (request: Parameters<typeof axios.get>[1]) => {
+      const opened = new Headers(request?.headers as HeadersInit).get('authorization') === `Bearer ${installed.token}`;
+      artifactReads.push(opened ? 'installed' : 'other');
+      return opened;
+    };
+    const readHome = axios.get.bind(axios);
+    const get = vi.spyOn(axios, 'get').mockImplementation(async (url, request) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/artifacts') {
+        const { body: _body, ...header } = installedRole;
+        return { status: 200, data: artifactListResponse(String(url), openArtifacts(request) ? [header] : []) };
+      }
+      if (path === `/v1/artifacts/${roleId}`) {
+        return openArtifacts(request) ? { status: 200, data: installedRole } : { status: 404, data: { error: 'artifact_not_found' } };
+      }
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 0,
+        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0 } };
+      return await readHome(url, request);
+    });
+    const postHome = axios.post.bind(axios);
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, request) => {
+      if (new URL(String(url)).pathname !== '/v1/artifacts/read') return await postHome(url, body, request);
+      const opened = openArtifacts(request);
+      return artifactReadResponse(body, id => opened && id === roleId ? installedRole : null);
+    });
+    onTestFinished(() => post.mockRestore());
+    onTestFinished(() => get.mockRestore());
+    // The Session's built-in tools read Roles through the view the host gives them here.
+    let toolSession: HappyMcpSessionClient | undefined;
+    harness.deps.resolveRunnerMcpServersFn = async ({ session }: { session: HappyMcpSessionClient }) => {
+      toolSession = session;
+      return { happierMcpServer: { stop: () => undefined }, mcpServers: {} };
+    };
+    let checked = false;
+    harness.deps.runSessionLoopLifecycleFn = async () => {
+      expect(getActiveAccountSettingsSnapshot()).toBeNull();
+      const { signal } = new AbortController();
+      // Control: this launch already receives its requester's Role overrides.
+      expect(await toolSession?.getSessionRoleContext?.()?.readAccountOverrides(signal)).toMatchObject({
+        status: 'ready', overrides: { builder: { instructionsOverride: 'REQUESTER_OVERRIDE' } },
+      });
+      const inventory = toolSession!.readRoleSources!(signal);
+      if (decision === 'withheld') {
+        await expect(inventory).rejects.toMatchObject({ code: 'requester_admitted_facts_unavailable' });
+      } else {
+        expect(await inventory).toMatchObject({ status: 'ready', diagnostics: [], entries: expect.arrayContaining([
+          expect.objectContaining({ roleId: 'builder' }), requesterRole,
+        ]) });
+        expect(await toolSession!.readRoleSources!(signal, { roleIds: [roleId] })).toEqual({
+          status: 'ready', diagnostics: [], entries: [requesterRole],
+        });
+      }
+      checked = true;
+    };
+    await runInHostedSessionScope({}, async () => {
+      readHostedSessionScope()!.protectedRequesterLaunch = { projection };
+      await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+    });
+    expect(checked).toBe(true);
+    expect(artifactReads).not.toContain('installed');
+    // Control: that sign-in does open its own Role here, so a fallback to it would have shown above.
+    const installedInventory = await createRoleSourceReader({ accountId: 'installation', readPluginRoles: () => [],
+      artifactStore: createCredentialedAccountArtifactStore(installed) })(undefined, { roleIds: [roleId] });
+    expect(installedInventory.entries).toEqual([expect.objectContaining({ roleId,
+      role: expect.objectContaining({ instructions: 'MACHINE_OWNER_ROLE' }) })]);
+    expect(artifactReads).toContain('installed');
   });
 
   it.each(['archived', 'not_found', 'unauthorized', 'superseded'] as const)('preserves a %s construction refusal without fabricating a failed provider turn', async (reason) => {

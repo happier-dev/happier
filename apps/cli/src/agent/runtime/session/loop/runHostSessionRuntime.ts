@@ -1,5 +1,7 @@
 import { isSessionAccountWithheld, WITHHELD_SESSION_CREDENTIALS } from '@/agent/runtime/lifecycle/withheldSessionAccount';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { unavailableWidgetMentions } from '@/agent/runtime/turns/resolveWidgetMentionReferences';
 import { resolvePermissionModeForQueueingUserMessage } from '@/agent/runtime/permissions/modeFromUserMessage';
 import { areConnectedAccountSessionModelRefsEqual, createPersonalSessionModelSelection, isSessionModelRefSourceBound, SessionModelSelectionSchema, readSessionModelSelectionProviderConnectionId, type ConnectedAccountSessionModelRefV2, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { createProviderErrorV1, ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
@@ -2019,6 +2021,7 @@ async function runHostedSessionRuntime(
     if (actionId === 'workflow.definition.get' && protectedRequesterLaunch?.projection.sessionId === currentLifecycleSession.sessionId) {
       return undefined;
     }
+    if (protectedRequesterLaunch) return null;
     const credentials = sessionOpenContext.credentials;
     if (!credentials || !isSessionOpenAccountCurrent()) return null;
     signal?.throwIfAborted();
@@ -2034,6 +2037,21 @@ async function runHostedSessionRuntime(
     signal?.throwIfAborted();
     return isSessionOpenAccountCurrent() && result.ok ? result.result : null;
   };
+  const readWidgetMentions: StructuredInputCatalogReaders['readWidgetMentions'] = protectedRequesterLaunch
+    ? async (references, signal) => {
+        const unavailable = (code: string) => unavailableWidgetMentions(references, code);
+        if (protectedRequesterLaunch.projection.sessionId !== currentLifecycleSession.sessionId
+          || !daemonTurnContributionsBridge?.readAdmittedFacts) return unavailable(REQUESTER_ADMITTED_FACTS_UNAVAILABLE);
+        try {
+          const facts = await daemonTurnContributionsBridge.readAdmittedFacts({ kind: 'widget_references', references: [...references] },
+            signal ?? startupRegistrationLifetime.signal);
+          return facts.kind === 'widget_references' ? facts.references : unavailable(REQUESTER_ADMITTED_FACTS_UNAVAILABLE);
+        } catch (error) {
+          signal?.throwIfAborted();
+          // A label that can't be read never stops the person's message.
+          return unavailable(error instanceof PluginError ? error.code : 'unavailable');
+        }
+      } : undefined;
   let capturedOpenAccountOperation: SavedSecretOperationContextV1 | undefined;
   const readSessionOpenAccountOperation = (): SavedSecretOperationContextV1 | undefined => {
     const snapshot = getActiveAccountSettingsSnapshot();
@@ -2364,7 +2382,17 @@ async function runHostedSessionRuntime(
     if (runtimeAuthority.scope !== 'account') return null;
     return readSessionOpenAccountOperation()?.readSnapshot() ?? null;
   };
-  const readRoleSources = createRoleSourceReader(runtimeAuthority.scope === 'account' && runtimeAuthority.accountCredentials
+  const readRoleSources = createRoleSourceReader(protectedRequesterLaunch?.projection.sessionId === currentLifecycleSession.sessionId
+    ? { readAdmittedAccountSources: async (signal, options) => {
+        const facts = await readProtectedAdmittedFacts()?.({
+          kind: 'role_sources', ...(options?.roleIds ? { roleIds: [...options.roleIds] } : {}),
+        }, signal);
+        if (facts?.kind !== 'role_sources') throw new PluginError({
+          code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE, message: 'Requester Session Role sources are unavailable',
+        });
+        return facts.inventory;
+      } }
+    : runtimeAuthority.scope === 'account' && runtimeAuthority.accountCredentials
     ? { artifactStore: runWithServerHttpBaseUrl(sessionOpenContext.home.serverUrl,
           () => createCredentialedAccountArtifactStore(runtimeAuthority.accountCredentials!)),
         accountId: readAccountIdFromToken(runtimeAuthority.accountCredentials.token) ?? undefined,
@@ -2492,6 +2520,7 @@ async function runHostedSessionRuntime(
         },
         catalogs: {
           readReferenceAction,
+          readWidgetMentions,
           ...(runtimeForInFlightSteer?.listSkills ? { listSkills: () => runtimeForInFlightSteer!.listSkills!() } : {}),
           ...(runtimeForInFlightSteer?.listVendorPlugins ? { listVendorPlugins: () => runtimeForInFlightSteer!.listVendorPlugins!() } : {}),
         },
@@ -3409,7 +3438,9 @@ async function runHostedSessionRuntime(
       return next;
     } } : {}),
     ...(runnerSkills?.delivery ? { skills: runnerSkills.delivery } : {}),
-    accountSettings: readSessionOpenAccountOperation()?.readSnapshot()?.settings ?? null,
+    // A protected Session has no Account snapshot; it starts from its requester's admitted launch choices.
+    accountSettings: protectedRequesterLaunch ? accountSettings
+      : readSessionOpenAccountOperation()?.readSnapshot()?.settings ?? null,
     resolveAccountSettingsSnapshot: resolveSessionAccountSettingsSnapshot,
     accountSettingsAuthority: runtimeAuthority.scope,
     ...(runtimeAuthority.scope === 'session'
@@ -4299,6 +4330,7 @@ async function runHostedSessionRuntime(
       resolveAccountSettingsSnapshot: resolveSessionAccountSettingsSnapshot,
       managedHappierBinaryPath,
       readReferenceAction,
+      readWidgetMentions,
       readPermissionHandler: () => permissionHandler,
       readCodingPromptBehavior: () => resolveFreshSessionSystemPrompt?.readCodingPromptBehavior?.() ?? null,
       ...(initialTerminalRemoteModeLoop?.openAgentTerminalPresentation
@@ -4467,6 +4499,7 @@ async function runHostedSessionRuntime(
     await runSessionLoopLifecycleFn({
       readReferenceAction,
       ...(publishOwnerRuntimeFacts ? { publishOwnerRuntimeFacts } : {}),
+      readWidgetMentions,
       opts: runtimeOpts,
       config: {
         ...config,

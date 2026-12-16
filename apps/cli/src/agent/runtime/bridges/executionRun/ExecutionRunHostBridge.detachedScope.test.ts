@@ -1,3 +1,23 @@
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { MENTION_KIND_V1, buildMentionRefForKindV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
+import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
+import { formatWidgetInstanceRefKeyV1 } from '@happier-dev/protocol/widgets';
+import { ArtifactAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { buildWidgetSurfaceArtifactHeaderV1, buildWidgetSurfaceArtifactIdV1, WidgetAreaLayoutV1Schema } from '@happier-dev/protocol/widgets/widgetSurfaceArtifactV1';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { registerSessionClientRuntimeHandlers } from '@/api/session/client/executionRuns/registerSessionClientRuntimeHandlers';
+import type { ExecutionRunAdmittedPendingInputV1 } from '@/api/session/client/transport/sessionClientInteractionApi';
+import { hostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
+import type { StructuredInputCatalogReaders } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
+import type { NativeAgentSessionInteractionHostBinding } from '@/agent/runtime/registry/engineRegistryTypes';
+import { SessionRuntimeConfiguration } from '@/configuration/sessionRuntimeConfiguration';
+import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { createProjectSessionRuntimeFixture, type ProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
+import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -79,6 +99,198 @@ describe('ExecutionRunHostBridge detached task scope', () => {
     vi.stubEnv('HAPPIER_HOME_DIR', directory);
     reloadConfiguration();
     runtimeFactoryMock.createExecutionRunBridgeRuntime.mockReset();
+  });
+
+  it.each([
+    // The daemon answers a protected Session's own Widgets; its Workflow mentions keep the author's label.
+    { session: 'protected', requester: 'guest', widget: 'guest', workflow: null },
+    { session: 'protected', requester: 'contributor', widget: 'contributor', workflow: 'contributor' },
+    { session: 'protected', requester: undefined, widget: null, workflow: null },
+    { session: 'ordinary', requester: 'installed', widget: 'installed', workflow: 'installed' },
+    { session: 'ordinary', requester: 'contributor', widget: 'contributor', workflow: 'contributor' },
+  ] as const)('resolves $session Session Run mentions only as the person who requested it ($requester)', async ({ session: sessionKind, requester, widget, workflow }) => {
+    const sessionPerson = sessionKind === 'protected' ? 'guest' : 'installed';
+    const homeServerIdentityId = 'srv_widget_run';
+    const serverId = 'widget-run-profile';
+    const serverUrl = 'https://widget-run.test';
+    const sessionId = 'guest-session';
+    const credentialsFor = (accountId: string) => ({
+      token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`, encryption: null } as const);
+    const people = [sessionPerson, 'contributor'];
+    const layouts = people.map(accountId => WidgetAreaLayoutV1Schema.parse({
+      v: 1, surface: { serverId: homeServerIdentityId, accountId, owner: { kind: 'corePage', pageId: 'shared-catalog', area: 'start' } },
+      items: [{ kind: 'widget', instance: { v: 1, id: 'selection', definition: { kind: 'builtin', id: 'session_summary' },
+        displayName: `${accountId} current widget`, bindings: { private: { kind: 'value', value: 'PRIVATE WIDGET BODY' } } } }],
+    }));
+    const artifactReaders: unknown[] = [];
+    const tokenOf = (accountId: string): string => accountId === 'installed' ? home.storedTerminalSignIn!.token : credentialsFor(accountId).token;
+    const home: ProjectSessionRuntimeFixture = await createProjectSessionRuntimeFixture({
+      accountId: 'installed', serverId, homeServerIdentityId, serverUrl, storeTerminalSignIn: true,
+      additionalAccountCredentials: people.filter(person => person !== 'installed').map(credentialsFor),
+      async readAdditionalHttpResponse(url, config) {
+        const shared = layouts.find(entry => new URL(url).pathname === `/v1/artifacts/${buildWidgetSurfaceArtifactIdV1(entry.surface)}/access/grants`)?.surface;
+        if (shared) {
+          artifactReaders.push(config?.headers?.Authorization);
+          if (config?.headers?.Authorization !== `Bearer ${tokenOf(shared.accountId)}`) return { status: 404, data: { error: 'artifact_not_found' } };
+          return { status: 200, data: ArtifactAccessGrantsListResponseV1Schema.parse({ artifactId: buildWidgetSurfaceArtifactIdV1(shared),
+            ownerAccountId: shared.accountId, access: 'owner', writtenByOthers: false, grants: [] }) };
+        }
+        const workflowOwner = people.find(person => new URL(url).pathname === `/v1/artifacts/workflow-${person}`);
+        if (workflowOwner) {
+          artifactReaders.push(config?.headers?.Authorization);
+          if (config?.headers?.Authorization !== `Bearer ${tokenOf(workflowOwner)}`) return { status: 404, data: { error: 'artifact_not_found' } };
+          return { status: 200, data: { id: `workflow-${workflowOwner}`, ownerAccountId: workflowOwner, access: 'owner',
+            encryptionMode: 'plain', publicAudience: 'none', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            header: encodePlainArtifactStoredContent({ kind: 'workflow-definition.v1', definitionId: `workflow-${workflowOwner}`,
+              revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: `${workflowOwner} current workflow` } }),
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify({ kind: 'workflow-definition.v1', definition: {
+              version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'wait', id: 'check',
+                document: { text: 'PRIVATE WORKFLOW BODY', references: [], attachments: [] } }] } }) }),
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } };
+        }
+        const layout = layouts.find(entry => new URL(url).pathname === `/v1/artifacts/${buildWidgetSurfaceArtifactIdV1(entry.surface)}`);
+        if (!layout) return undefined;
+        artifactReaders.push(config?.headers?.Authorization);
+        const accountId = layout.surface.accountId;
+        if (config?.headers?.Authorization !== `Bearer ${tokenOf(accountId)}`) return { status: 404, data: { error: 'artifact_not_found' } };
+        return { status: 200, data: { id: buildWidgetSurfaceArtifactIdV1(layout.surface), ownerAccountId: accountId, access: 'owner',
+          encryptionMode: 'plain', publicAudience: 'none', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+          header: encodePlainArtifactStoredContent(buildWidgetSurfaceArtifactHeaderV1(layout)),
+          body: encodePlainArtifactStoredContent({ body: JSON.stringify(layout) }),
+          headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } };
+      },
+    });
+    const { installationId } = home.installation;
+    const readHome = vi.mocked(globalThis.fetch).getMockImplementation()!;
+    vi.mocked(globalThis.fetch).mockImplementation(async (request, init) => {
+      const { pathname } = new URL(request instanceof Request ? request.url : String(request));
+      return pathname.startsWith('/v1/features') ? Response.json(FeaturesResponseSchema.parse({
+        features: { automations: { enabled: true }, workflows: { enabled: true } },
+        capabilities: { serverIdentity: { serverIdentityId: homeServerIdentityId } },
+      })) : await readHome(request, init);
+    });
+    // The person's own signed admission, as the Machine keeps it for a Run it admitted.
+    const admitted = requester && requester !== 'installed' ? await admitRequesterAccountActionContext({
+      authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-widget-run', binding: {
+        accountId: requester, custodianAccountId: 'installed', authentication: { kind: 'account', tokenEpoch: 0 },
+        accountEncryptionMode: 'plain', serverIdentityId: homeServerIdentityId, machineId: 'machine', installationId,
+        actionId: 'execution.run.start', admittedMachineRole: 'use', requestId: 'run-widget',
+        requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
+      } }),
+      credentials: credentialsFor(requester), serverId, serverIdentityId: homeServerIdentityId, serverHttpBaseUrl: serverUrl,
+      isCurrent: async () => true,
+    }) : undefined;
+    if (requester && requester !== 'installed' && !admitted?.accountSettingsContext) throw new Error('Missing admitted Run requester');
+    const mentions = [...layouts.map(({ surface }) => {
+      const ref = buildMentionRefForKindV1(MENTION_KIND_V1.widget, formatWidgetInstanceRefKeyV1({ surface, instanceId: 'selection' }));
+      return { kind: MENTION_KIND_V1.widget, ref, label: 'Composer label', token: formatInlineReferenceTokenV1({ label: 'Composer label', ref }) };
+    }), ...people.map(person => {
+      const ref = buildMentionRefForKindV1(MENTION_KIND_V1.workflow, `workflow-${person}`);
+      return { kind: MENTION_KIND_V1.workflow, ref, label: 'Composer label', token: formatInlineReferenceTokenV1({ label: 'Composer label', ref }) };
+    })];
+    const text = mentions.map(({ token }) => token).join(' ');
+
+    // An ordinary Session looks mentions up with its own Account, through this same executor.
+    const sessionCredentials = home.storedTerminalSignIn!;
+    const sessionActions = createCliActionExecutorFromCredentials({ credentials: sessionCredentials, serverId, serverApiUrl: serverUrl,
+      readCredentials: async () => sessionCredentials });
+    const readReferenceAction: StructuredInputCatalogReaders['readReferenceAction'] = async (actionId, input, signal) => {
+      if (sessionKind === 'protected') return actionId === 'workflow.definition.get' ? undefined : null;
+      const result = await sessionActions.execute(actionId, input, { surface: 'cli', authority: 'account_automation', actionCaller: { kind: 'host' }, signal });
+      return result.ok ? result.result : null;
+    };
+    // The daemon's read for the Session's own requester is the process boundary; whose Widgets a Run reads is decided
+    // by the real registrar, inside the guest's protected launch.
+    const readWidgetMentions = vi.fn(async () => [{ ref: mentions[0]!.ref, label: 'guest current widget', available: true },
+      { ref: mentions[1]!.ref, available: false, unavailableCode: 'account_target_mismatch' }]);
+    const permissionHandler = { handleToolCall: async () => ({ decision: 'approved' as const }) };
+    let realHost: NativeAgentSessionInteractionHostBinding | undefined;
+    const metadata = createTestMetadata({ path: directory, machineId: 'machine' });
+    const session = createMutableApiSessionClientFixture({ sessionId, metadata, overrides: {
+      setExecutionRunWorkerUpdateSource: source => {
+        realHost = Reflect.get(source, 'sessionInteractionHost') as NativeAgentSessionInteractionHostBinding;
+      },
+    } });
+    const unexpectedWrite = async () => { throw new Error('Unexpected transcript write'); };
+    const environment = { ...process.env };
+    const registration = hostedSessionScope.run({
+      environment, runtimeConfiguration: new SessionRuntimeConfiguration(environment), termination: undefined, sessionId,
+      ...(sessionKind === 'protected' ? { protectedRequesterLaunch: { projection: { accountId: 'guest', serverId, homeServerIdentityId, sessionId, versionFloor: 0 } } } : {}),
+    }, () => registerSessionClientRuntimeHandlers({
+      rpcHandlerManager: new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain', logger: () => {} }),
+      token: tokenOf(sessionPerson), serverId, serverUrl, session, sessionId, metadataPath: directory, metadata,
+      getSessionMetadata: () => metadata,
+      sessionRuntimeControls: { readReferenceAction, ...(sessionKind === 'protected' ? { readWidgetMentions } : {}), readPermissionHandler: () => permissionHandler as never },
+      readOwnerAccountCredentials: async () => null,
+      enqueueSessionUserMessage: unexpectedWrite, enqueueUserTextMessageCommitted: unexpectedWrite,
+      enqueueAgentMessageCommitted: unexpectedWrite, enqueueVoiceAgentTranscriptTurnCommitted: unexpectedWrite,
+      sendAgentMessageEphemeral: () => { throw new Error('Unexpected ephemeral write'); },
+      getTranscriptQueryContext: () => ({ encryptionMode: 'plain' }),
+      persistVoiceAgentRunMetadataFromPublicRun: () => {}, socketEmitExecutionRunUpdated: () => {},
+    }));
+
+    const sent = Promise.withResolvers<string>();
+    runtimeFactoryMock.createExecutionRunBridgeRuntime.mockImplementation(() => ({
+      ...createProviderHarness({ sendPrompt: (_runtimeId, prompt) => { sent.resolve(prompt); } }).runtime,
+      interaction: { kind: 'retained_agent_session.v1', capabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true } },
+    }));
+    const pendingInput = { role: 'user', content: { type: 'text', text }, localId: 'widget-pending',
+      ...(requester ? { authorAccountId: requester } : {}), inputAdmissionReceipt: null, pendingProviderAction: 'send',
+      meta: { happierStructuredInputV1: { v: 1, mentions } } } as ExecutionRunAdmittedPendingInputV1;
+    let pending = true;
+    if (!realHost) throw new Error('Missing Session interaction host');
+    // The registrar's own mention reads; parent model selection and voice follow aren't part of this Run.
+    const { readAppliedChildSelection: _selection, prepareAccountVoiceFollowContext: _voice, ...mentionHost } = realHost;
+    const manager = new ExecutionRunHostBridge({ parentProvider: 'claude', cwd: directory, machineId: 'machine',
+      runtimeAccountId: 'installed', sendAcp: async () => {}, resolveAccountSettingsSnapshot: async () => null,
+      sessionInteractionHost: { ...mentionHost, machineId: 'machine', permissionHandler,
+        session: { sessionId, getMetadataSnapshot: () => null,
+          enqueueAgentMessageCommitted: async () => ({ persisted: true, delivered: true }),
+          updateMetadata: vi.fn(), updateAgentState: vi.fn(),
+          bindExecutionRunPendingInput: binding => ({
+            getMetadataSnapshot: () => ({}), waitForMetadataUpdate: () => new Promise<boolean>(() => undefined),
+            shouldAttemptPendingMaterialization: () => pending,
+            reconcilePendingProviderInputCustodyBeforeMaterialization: async () => true,
+            async materializeNextPendingMessageSafely() {
+              if (!pending) return { type: 'no_pending' };
+              pending = false;
+              binding.consume(pendingInput);
+              return { type: 'materialized', localId: 'widget-pending', seq: null, content: null };
+            },
+            observeProviderInputSettlement: async () => true,
+            readDurableProviderInputAcceptanceV1: async () => 'unknown', dispose() {},
+          }),
+        },
+      },
+    });
+    try {
+      const started = await manager.start({ sessionId, cwd: directory, intent: 'delegate', modelSelection: null,
+        backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, instructions: text,
+        initialInput: { kind: 'deferred_session_pending' }, permissionMode: 'read_only',
+        runClass: 'long_lived', retentionPolicy: 'resumable', ioMode: 'streaming',
+        ...(admitted ? { requesterExecutionAuthorization: admitted.authorization } : {}),
+        ...(requester ? {
+          requesterWorkAttributionV1: { serverId, accountId: requester, machineId: 'machine', installationId } } : {}),
+      });
+      const prompt = await Promise.race([sent.promise, manager.waitForTerminal(started.runId).then(run => {
+        throw new Error(`Run ended before provider input: ${JSON.stringify(run)}`);
+      })]);
+      // Control: every Run's input reaches its Agent with both mentions.
+      expect(prompt.split('Composer label').length).toBeGreaterThan(2);
+      expect(people.map(person => prompt.includes(`@Widget "${person} current widget"`)))
+        .toEqual(people.map(person => person === widget));
+      expect(people.map(person => prompt.includes(`@Workflow "${person} current workflow"`)))
+        .toEqual(people.map(person => person === workflow));
+      expect(prompt).not.toContain('PRIVATE WIDGET BODY');
+      expect(prompt).not.toContain('PRIVATE WORKFLOW BODY');
+      expect(readWidgetMentions.mock.calls.length > 0).toBe(requester === 'guest');
+      expect([...new Set(artifactReaders)]).toEqual(workflow ? [`Bearer ${tokenOf(workflow)}`] : []);
+    } finally {
+      await manager.dispose();
+      await registration.disposeExecutionRuns();
+      await registration.dispose();
+      await admitted?.dispose();
+    }
   });
 
   it.each(['warm', 'reopened'] as const)('delivers only each Workflow Action input’s attachments on a %s retained Run', async lifecycle => {

@@ -4,6 +4,8 @@ import type { createAccountArtifactStore } from '@/api/artifacts/accountArtifact
 import { logger } from '@/ui/logger';
 
 export type RoleSourceReaderParams = Readonly<{
+  /** The protected Session runner receives Account entries from the daemon. */
+  readAdmittedAccountSources?: RoleSourceReaderV1;
   artifactStore?: Pick<ReturnType<typeof createAccountArtifactStore>, 'read' | 'list'>;
   readPluginRoles?: () => readonly PluginRoleContributionV1[];
   accountId?: string;
@@ -20,13 +22,25 @@ export function createRoleSourceReader(params: RoleSourceReaderParams): RoleSour
     ]);
     return readPluginRoleSources(readCurrentContributionRegistry());
   });
-  const read = createRoleSourceReaderV1({ ...params, readPluginRoles,
+  const { readAdmittedAccountSources, ...local } = params;
+  const readLocal = createRoleSourceReaderV1({ ...local, readPluginRoles,
     ...(params.readRawAccountSettings ? { readRawAccountSettings: async () => {
       const startedAt = performance.now();
       try { return await params.readRawAccountSettings!(); }
       finally { logger.infoFile('[Session] Role source legacy settings timing', { durationMs: Math.round(performance.now() - startedAt) }); }
     } } : {}),
   });
+  const read: RoleSourceReader = readAdmittedAccountSources ? async (signal, options) => {
+    const [localInventory, accountInventory] = await Promise.all([
+      readLocal(signal, options),
+      readAdmittedAccountSources(signal, options),
+    ]);
+    return {
+      status: localInventory.status === 'ready' && accountInventory.status === 'ready' ? 'ready' : 'partial',
+      entries: [...localInventory.entries, ...accountInventory.entries],
+      diagnostics: [...localInventory.diagnostics, ...accountInventory.diagnostics],
+    };
+  } : readLocal;
   const pending = new Map<AbortSignal | undefined, ReturnType<RoleSourceReader>>();
   return async (signal, options) => {
     signal?.throwIfAborted();

@@ -35,6 +35,7 @@ import type { SessionFollowPreparedContext } from '@/agent/runtime/session/follo
 import type { ComposerAttachmentDispatchResolver } from '@/agent/runtime/runPermissionModePromptLoop';
 import type { StructuredInputCatalogReaders, StructuredInputComposerReferenceResolver } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
 import type { RuntimeAuthRefreshViaDaemon } from '@/plugins/runtime/context/runtimeAuthRefresh';
+import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { SessionMcpLocalContext } from '@/mcp/runtime/sessionMcpLocalTransport';
 
 /**
@@ -163,6 +164,9 @@ export type NativeAgentSessionInteractionHostBinding = Readonly<{
     /** Exact owning Session's current structured-input catalogs. */
     listSkills?: () => Promise<unknown>;
     readReferenceAction?: StructuredInputCatalogReaders['readReferenceAction'];
+    /** Selects whose Widget names and Workflow titles one Run reads. */
+    bindRunReferenceReads?: (run: Readonly<{ requesterAccountId?: string; authorization?: ExternalActionExecutionAuthorizationV1 }>) =>
+        Pick<StructuredInputCatalogReaders, 'readReferenceAction' | 'readWidgetMentions'>;
     listVendorPlugins?: () => Promise<unknown>;
     /** Exact owning Session's current-generation Composer contribution resolvers. */
     resolveComposerReference?: StructuredInputComposerReferenceResolver['resolve'];

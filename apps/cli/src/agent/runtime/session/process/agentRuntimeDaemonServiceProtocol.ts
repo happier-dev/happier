@@ -61,6 +61,7 @@ import {
   AgentRuntimeDaemonServiceTurnWitnessV1Schema,
   NativeRealtimeInputAdmissionV1Schema,
 } from './agentRuntimeDaemonServiceTurnWitness';
+import { RoleActionEntryV1Schema, RoleSourceDiagnosticV1Schema } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { ProtectedSessionLiveSettingsSchema, ProtectedSessionRunSettingsSchema } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 
 export {
@@ -191,6 +192,9 @@ const AdmittedFactsDemandSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('execution_run_settings') }),
   /** The tracked Session's capability selection and its apply and restart markers. */
   z.strictObject({ kind: z.literal('capability_selection') }),
+  z.strictObject({ kind: z.literal('widget_references'),
+    references: z.array(z.strictObject({ ref: OpaqueIdSchema, opaque: OpaqueIdSchema })) }),
+  z.strictObject({ kind: z.literal('role_sources'), roleIds: z.optional(z.array(OpaqueIdSchema)) }),
   z.strictObject({ kind: z.literal('role_overrides') }),
   /** Account, Profile and Session attachments, which the runner can't read without its owner's key. */
   z.strictObject({ kind: z.literal('prompt_library_sources') }),
@@ -221,6 +225,14 @@ const AdmittedFactsSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('session_settings'), settings: ProtectedSessionLiveSettingsSchema }),
   z.strictObject({ kind: z.literal('execution_run_settings'), settings: ProtectedSessionRunSettingsSchema }),
   z.strictObject({ kind: z.literal('capability_selection'), metadata: CapabilitySelectionOwnerMetadataSchema }),
+  z.strictObject({ kind: z.literal('widget_references'), references: z.array(z.strictObject({
+    ref: OpaqueIdSchema, available: z.boolean(), label: z.optional(z.string()),
+    readAction: z.optional(z.string()), unavailableCode: z.optional(z.string()),
+  })) }),
+  z.strictObject({ kind: z.literal('role_sources'), inventory: z.strictObject({
+    status: z.enum(['ready', 'partial']), entries: z.array(asHostProtocolZod(RoleActionEntryV1Schema)),
+    diagnostics: z.array(asHostProtocolZod(RoleSourceDiagnosticV1Schema)),
+  }) }),
   // Names whose Role overrides these are, so a Run for another requester cannot consume them.
   z.strictObject({ kind: z.literal('role_overrides'), accountId: z.string().check(z.minLength(1)),
     overrides: AccountRoleOverridesReadV1Schema }),

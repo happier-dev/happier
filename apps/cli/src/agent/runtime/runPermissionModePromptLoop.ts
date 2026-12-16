@@ -658,6 +658,7 @@ export async function runPermissionModePromptLoop(opts: {
    */
   resolveComposerAttachmentForDispatch?: ComposerAttachmentDispatchResolver;
   readReferenceAction?: StructuredInputCatalogReaders['readReferenceAction'];
+  readWidgetMentions?: StructuredInputCatalogReaders['readWidgetMentions'];
   transformAgentContextBeforeDispatch?: (payload: Record<string, unknown>) => Promise<Record<string, unknown>> | Record<string, unknown>;
   transformAgentContextErrorPolicy?: 'fallback' | 'throw';
   transitionModelSelectionBeforePrompt?: (
@@ -1531,6 +1532,7 @@ export async function runPermissionModePromptLoop(opts: {
             opts.session.materializeDiscussionAttachmentsForDispatch(input),
           catalogs: {
             readReferenceAction: opts.readReferenceAction,
+            readWidgetMentions: opts.readWidgetMentions,
             ...(typeof opts.runtime.listSkills === 'function' ? { listSkills: () => opts.runtime.listSkills!() } : {}),
             ...(typeof opts.runtime.listVendorPlugins === 'function' ? { listVendorPlugins: () => opts.runtime.listVendorPlugins!() } : {}),
           },
