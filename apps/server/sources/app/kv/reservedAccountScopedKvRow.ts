@@ -276,6 +276,47 @@ export async function readReservedAccountScopedKvRowInSnapshot<TEnvelope, TCandi
     return projectReservedKvRead(scope, row && row.version !== null ? row : null, input.domain);
 }
 
+async function readAccountAndExactReservedKvRows(tx: Tx, accountId: string, physicalKeys: readonly string[]) {
+    const prisma = getActivePrismaRuntime();
+    const quote = getDbProviderFromEnv(process.env, "postgres") === "mysql" ? "`" : '"';
+    const identifier = (name: string) => prisma.raw(`${quote}${name}${quote}`);
+    const joined = await tx.$queryRaw<Array<AccountEncryptionRow & Readonly<{
+        kvKey: string | null;
+        version: number | bigint | null;
+        value: Uint8Array | null;
+        createdAt: Date | number | string | bigint | null;
+    }>>>(prisma.sql`
+        SELECT a.${identifier("encryptionMode")}, a.${identifier("publicKey")},
+            a.${identifier("contentPublicKey")}, a.${identifier("contentPublicKeySig")},
+            kv.${identifier("key")} AS ${identifier("kvKey")},
+            kv.${identifier("version")}, kv.${identifier("value")}, kv.${identifier("createdAt")}
+        FROM ${identifier("Account")} a
+        LEFT JOIN ${identifier("UserKVStore")} kv
+            ON kv.${identifier("accountId")} = a.${identifier("id")}
+            AND kv.${identifier("key")} IN (${prisma.join([...physicalKeys])})
+        WHERE a.${identifier("id")} = ${accountId}
+        ORDER BY kv.${identifier("key")} ASC
+    `);
+    const resolved = resolveAccountScope(joined[0] ?? null);
+    if (resolved.status !== "ready") return resolved;
+    const rows = joined.flatMap(row => {
+        if (row.kvKey === null || row.version === null || row.createdAt === null) return [];
+        const createdAt = row.createdAt instanceof Date
+            ? row.createdAt
+            : new Date(typeof row.createdAt === "bigint" ? Number(row.createdAt) : row.createdAt);
+        return [{ key: row.kvKey, version: Number(row.version), value: row.value, createdAt }];
+    });
+    return { ...resolved, rows };
+}
+
+/** Capture selected reserved rows and their Account mode in the same statement. */
+export async function captureExactReservedKvRowsInSnapshot(tx: Tx, accountId: string, physicalKeys: readonly string[]) {
+    const captured = await readAccountAndExactReservedKvRows(tx, accountId, physicalKeys);
+    const rows = new Map(captured.status === "ready" ? captured.rows.map(row => [row.key, row]) : []);
+    return <TEnvelope, TCandidate = TEnvelope>(key: string, domain: ReservedAccountScopedKvRowDomain<TEnvelope, TCandidate>) =>
+        captured.status === "ready" ? projectReservedKvRead(captured, rows.get(key) ?? null, domain) : captured;
+}
+
 function projectReservedKvRead<TEnvelope, TCandidate>(
     scope: Extract<AccountScope, { status: "ready" }>,
     row: ReservedKvReadRow | null,
@@ -362,36 +403,10 @@ export async function listReservedAccountScopedKvRowsInTx<TEnvelope, TCandidate 
         && input.cursor === undefined
         && input.excludedPhysicalKeySuffix === undefined;
     if (singleStatementKeys) {
-        const prisma = getActivePrismaRuntime();
-        const quote = getDbProviderFromEnv(process.env, "postgres") === "mysql" ? "`" : '"';
-        const identifier = (name: string) => prisma.raw(`${quote}${name}${quote}`);
-        const joined = await tx.$queryRaw<Array<AccountEncryptionRow & Readonly<{
-            kvKey: string | null;
-            version: number | bigint | null;
-            value: Uint8Array | null;
-            createdAt: Date | number | string | bigint | null;
-        }>>>(prisma.sql`
-            SELECT a.${identifier("encryptionMode")}, a.${identifier("publicKey")},
-                a.${identifier("contentPublicKey")}, a.${identifier("contentPublicKeySig")},
-                kv.${identifier("key")} AS ${identifier("kvKey")},
-                kv.${identifier("version")}, kv.${identifier("value")}, kv.${identifier("createdAt")}
-            FROM ${identifier("Account")} a
-            LEFT JOIN ${identifier("UserKVStore")} kv
-                ON kv.${identifier("accountId")} = a.${identifier("id")}
-                AND kv.${identifier("key")} IN (${prisma.join([...uniquePhysicalKeys])})
-            WHERE a.${identifier("id")} = ${input.accountId}
-            ORDER BY kv.${identifier("key")} ASC
-        `);
-        const resolved = resolveAccountScope(joined[0] ?? null);
+        const resolved = await readAccountAndExactReservedKvRows(tx, input.accountId, uniquePhysicalKeys);
         if (resolved.status !== "ready") return resolved;
         scope = resolved;
-        storedRows = joined.flatMap(row => {
-            if (row.kvKey === null || row.version === null || row.createdAt === null) return [];
-            const createdAt = row.createdAt instanceof Date
-                ? row.createdAt
-                : new Date(typeof row.createdAt === "bigint" ? Number(row.createdAt) : row.createdAt);
-            return [{ key: row.kvKey, version: Number(row.version), value: row.value, createdAt }];
-        });
+        storedRows = resolved.rows;
     } else if (uniquePhysicalKeys !== undefined) {
         if (input.mode !== undefined) {
             scope = { status: "ready", mode: input.mode };

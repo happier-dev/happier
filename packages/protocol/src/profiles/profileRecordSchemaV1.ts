@@ -203,7 +203,9 @@ export const ProfileRowV1Schema = lazyZodSchema(() => z.strictObject({
   content: z.nullable(ProfileRecordContentV1Schema),
 }));
 export type ProfileRowV1 = z.infer<typeof ProfileRowV1Schema>;
-export const ProfileRowReadRequestV1Schema = lazyZodSchema(() => z.strictObject({ id: ProfileRecordIdV1Schema }));
+export const ProfileRowReadRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  id: ProfileRecordIdV1Schema, includeTransferControl: z.optional(z.literal(true)),
+}));
 export type ProfileRowReadRequestV1 = z.infer<typeof ProfileRowReadRequestV1Schema>;
 export const ProfileRowStorageFailureV1Schema = lazyZodSchema(() => z.strictObject({
   status: z.enum(['account-not-found', 'account-inconsistent', 'account-mode-mismatch', 'invalid-stored-content', 'invalid-reference']),
@@ -215,6 +217,10 @@ export const ProfileRowReadResponseV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ status: z.literal('deleted'), revision: ProfileRowRevisionV1Schema }),
   ProfileRowStorageFailureV1Schema,
 ]));
+export const ProfileRowReadWithTransferV1Schema = lazyZodSchema(() => z.strictObject({
+  row: ProfileRowReadResponseV1Schema, transferControl: ProfileTransferRowReadResponseV1Schema,
+}));
+export type ProfileRowReadWithTransferV1 = z.infer<typeof ProfileRowReadWithTransferV1Schema>;
 export const ProfileRowsListResponseV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({
     status: z.literal('listed'), rows: z.array(ProfileRowV1Schema), nextCursor: z.nullable(z.string().check(z.minLength(1))),

@@ -1,9 +1,13 @@
+import { loadProfileCatalogV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
+import { PROFILE_REFERENCE_GUARD_ROUTE_V1, PROFILE_ROWS_ROUTE_V1, ProfileRowsListResponseV1Schema, ProfileReferenceGuardReadResponseV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { accountRoutes } from './accountRoutes';
 import { kvRoutes } from '../kv/kvRoutes';
 import { createAuthenticatedTestApp } from '../../testkit/sqliteFastify';
 import type { Fastify } from '@/app/api/types';
 import { db } from '@/storage/db';
+import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { buildProfilePhysicalKey, PROFILE_REFERENCE_GUARD_ACCOUNT_KV_KEY, PROFILE_TRANSFER_ACCOUNT_KV_KEY,
     PROFILE_RECORDS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
@@ -42,7 +46,10 @@ const record = {
 
 describe('Account Profile rows (SQLite)', () => {
     let harness: LightSqliteHarness;
-    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-profile-rows-', initEncrypt: true, initFiles: true }); }, 120_000);
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-profile-rows-', initEncrypt: true, initFiles: true,
+            env: { HAPPIER_SQL_TELEMETRY: '1', HAPPIER_SQL_TELEMETRY_FINGERPRINTS: '1' } });
+    }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
     it('serves a fresh keyless Profile through authenticated domain CAS without rewriting Settings', async () => {
@@ -80,6 +87,72 @@ describe('Account Profile rows (SQLite)', () => {
             expect((await db.account.findUniqueOrThrow({ where: { id: account.id } })).settingsVersion).toBe(7);
             expect(await db.accountSettingsSnapshot.count({ where: { accountId: account.id } })).toBe(0);
             expect((await app.inject({ method: 'GET', url: '/v1/kv?prefix=%40happier%2Faccount%2Fprofiles', headers })).statusCode).toBe(400);
+        } finally { await app.close(); }
+    });
+
+    it('opens one active Profile page with only its catalog snapshot statements', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain', settingsVersion: 7,
+            settings: JSON.stringify({ t: 'plain', v: { profiles: [] } }) } });
+        const app = createAuthenticatedTestApp() as Fastify;
+        accountRoutes(app);
+        const headers = { 'x-test-user-id': account.id };
+        const transfer = { v: 1, sourceSettingsVersion: 7, migratedLogicalRevision: 7, inventory: [] };
+        try {
+            for (const phase of ['prepared', 'active'] as const) {
+                const result = await app.inject({ method: 'POST', url: PROFILE_TRANSFER_ROUTE_V1, headers, payload: {
+                    sourceSettingsVersion: 7, inventory: [], content: { t: 'plain', v: { ...transfer, phase } },
+                    ...(phase === 'prepared' ? { operation: 'prepare', expectedRevision: 'absent', imports: [] }
+                        : { operation: 'activate', expectedRevision: 0 }),
+                } });
+                expect(result.json(), result.body).toMatchObject({ status: 'updated' });
+            }
+            expect((await app.inject({ method: 'POST', url: PROFILE_RECORDS_ROUTE_V1, headers, payload: {
+                id: record.id, operation: 'create', expectedRevision: 'absent', content: { t: 'plain', v: record }, referencedSavedSecretIds: [],
+            } })).json()).toMatchObject({ status: 'updated' });
+            const counts: Array<Readonly<{ path: string; selects: number }>> = [];
+            const get = async (path: string) => {
+                const { result, summary } = await captureSqlTelemetry(() => app.inject({ method: 'GET', url: path, headers }));
+                expect(result.statusCode, result.body).toBe(200);
+                if (!summary?.sqlFingerprints) throw new Error('Expected catalog request SQL telemetry');
+                counts.push({ path, selects: summary.sqlFingerprints.filter(query => query.verb === 'SELECT'
+                    && (query.table === 'Account' || query.table === 'UserKVStore')).reduce((n, query) => n + query.count, 0) });
+                return result.json();
+            };
+            const result = await loadProfileCatalogV1({ mode: 'plain', material: null,
+                readPage: async () => ProfileRowsListResponseV1Schema.parse(await get(PROFILE_ROWS_ROUTE_V1)),
+                readReferenceGuard: async () => ProfileReferenceGuardReadResponseV1Schema.parse(await get(PROFILE_REFERENCE_GUARD_ROUTE_V1)),
+                readTransfer: async () => ProfileTransferRowReadResponseV1Schema.parse(await get(PROFILE_TRANSFER_ROUTE_V1)),
+            });
+            expect(result).toMatchObject({ status: 'ready', authority: 'active', records: [{ record: { id: record.id } }] });
+            expect(counts).toEqual([{ path: PROFILE_ROWS_ROUTE_V1, selects: 3 }]);
+        } finally { await app.close(); }
+    });
+
+    it('reads an addressed Profile and its transfer control in one Account SELECT', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const app = createAuthenticatedTestApp() as Fastify;
+        accountRoutes(app);
+        try {
+            const write = await app.inject({ method: 'POST', url: PROFILE_RECORDS_ROUTE_V1, headers: { 'x-test-user-id': owner.id },
+                payload: { id: record.id, operation: 'create', expectedRevision: 'absent',
+                    content: { t: 'plain', v: record }, referencedSavedSecretIds: [] } });
+            expect(write.json()).toMatchObject({ status: 'updated', revision: 0 });
+            for (const [accountId, row] of [
+                [owner.id, { status: 'present', revision: 0, content: { t: 'plain', v: record } }],
+                [other.id, { status: 'absent' }],
+            ] as const) {
+                const { result, summary } = await captureSqlTelemetry(() => app.inject({
+                    method: 'POST', url: PROFILE_RECORD_READ_ROUTE_V1, headers: { 'x-test-user-id': accountId },
+                    payload: { id: record.id, includeTransferControl: true },
+                }));
+                expect(result.statusCode, result.body).toBe(200);
+                expect(result.json()).toEqual({ row, transferControl: { status: 'absent' } });
+                if (!summary?.sqlFingerprints) throw new Error('Expected request SQL telemetry');
+                expect(summary.sqlFingerprints.filter(query => query.verb === 'SELECT'
+                    && (query.table === 'Account' || query.table === 'UserKVStore'))
+                    .reduce((count, query) => count + query.count, 0)).toBe(1);
+            }
         } finally { await app.close(); }
     });
 

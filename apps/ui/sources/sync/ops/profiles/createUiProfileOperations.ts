@@ -1,14 +1,14 @@
-import { createProfileOperations, setBuiltinProfileEnabledPreferenceV1, type ProfileOperationResult } from '@happier-dev/protocol/profiles/profileOperations';
+import { createProfileOperations, saveExistingUnrenamedProfileV1, setBuiltinProfileEnabledPreferenceV1, type ProfileOperationResult, type ProfileOperations, type ProfileOperationsPorts } from '@happier-dev/protocol/profiles/profileOperations';
 import { AGENT_IDS } from '@happier-dev/agents';
 import { isLaunchProfileV2 } from '@happier-dev/protocol/profiles/read';
 import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
 import { AIBackendProfileSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { buildLaunchProfileArtifactHeaderV1, LaunchProfileArtifactV1Schema, readLaunchProfileArtifactV1 } from '@happier-dev/protocol/launchProfiles/launchProfileArtifactV1';
-import { deleteProfileRecordInContext, readProfileCatalogProjectionInContext,
+import { captureAddressedActiveProfileRecordInContext, deleteProfileRecordInContext, readProfileCatalogProjectionInContext,
     writeProfileRecordInContext, type ProfileAccountContext, type ProfileRowMutationResponseV1 } from '@/sync/api/account/apiProfileCatalog';
 import { invalidateProfileCatalogProjection } from '@/sync/engine/settings/profileCatalogEngine';
-import { applyAcknowledgedProfileArtifact } from '@/sync/store/settings/profileCatalogSnapshot';
+import { applyAcknowledgedProfileArtifact, getProfileCatalogSnapshot } from '@/sync/store/settings/profileCatalogSnapshot';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { readProfileEnabledById } from '@/sync/domains/profiles/profileEnablement';
 import { readUiVisibleProfileCatalogSnapshot } from '@/sync/domains/profiles/aiLaunchProfileCollection';
@@ -34,15 +34,47 @@ function mutationResult(id: string, outcome: ProfileRowMutationResponseV1): Prof
     return { status: 'unavailable', reason: outcome.status };
 }
 
+function assertProfileOperationCurrent(options: UiProfileOperationsOptions, context: ProfileAccountContext) {
+    options.signal?.throwIfAborted();
+    context.assertCurrent();
+    if (options.isCurrent && !options.isCurrent()) throw new Error('Profile Account scope changed');
+    if (context.accountId !== options.scope.accountId) throw new Error('Profile Account scope changed');
+}
+
+function acknowledgeProfileRow(scope: AccountSettingsScope, id: string, outcome: ProfileRowMutationResponseV1) {
+    const result = mutationResult(id, outcome);
+    // The durable result survives any projection refresh failure.
+    if (result.status === 'updated' && getProfileCatalogSnapshot(scope)?.stale) {
+        void invalidateProfileCatalogProjection(scope).catch(() => undefined);
+    }
+    return result;
+}
+
+function writeUiProfileRow(options: UiProfileOperationsOptions, context: ProfileAccountContext): ProfileOperationsPorts['writeRecord'] {
+    return async input => {
+        assertProfileOperationCurrent(options, context);
+        return acknowledgeProfileRow(options.scope, input.record.id, await writeProfileRecordInContext(context, input, options.signal));
+    };
+}
+
+export async function saveUiProfileInContext(options: UiProfileOperationsOptions & Readonly<{ context: ProfileAccountContext }>,
+    input: Parameters<ProfileOperations['save']>[0], resolveOperations: () => Promise<ProfileOperations>) {
+    const { context } = options;
+    assertProfileOperationCurrent(options, context);
+    const opened = !input.profile.artifactId && !input.legacyCloneSource
+        ? await captureAddressedActiveProfileRecordInContext(context, input.profile.id, options.signal) : null;
+    if (opened?.status === 'unavailable') return opened;
+    if (opened?.status === 'opened') {
+        const result = await saveExistingUnrenamedProfileV1(input, opened.row, writeUiProfileRow(options, context));
+        if (result) return result;
+    }
+    return (await resolveOperations()).save(input);
+}
+
 function compose(options: UiProfileOperationsOptions, context: ProfileAccountContext,
     projection: Awaited<ReturnType<typeof readProfileCatalogProjectionInContext>>,
     capturedSettings?: Readonly<Record<string, unknown>>) {
-    const assertCurrent = () => {
-        options.signal?.throwIfAborted();
-        context.assertCurrent();
-        if (options.isCurrent && !options.isCurrent()) throw new Error('Profile Account scope changed');
-        if (context.accountId !== options.scope.accountId) throw new Error('Profile Account scope changed');
-    };
+    const assertCurrent = () => assertProfileOperationCurrent(options, context);
     const readSnapshot = () => projection;
     const readOrdinarySettings = () => {
         assertCurrent();
@@ -52,14 +84,6 @@ function compose(options: UiProfileOperationsOptions, context: ProfileAccountCon
         // Publication is the scoped loader's work, not part of a durable write's
         // receipt. Its singleflight/currentness owner also exposes refresh failures.
         void invalidateProfileCatalogProjection(options.scope).catch(() => undefined);
-    };
-    const acknowledged = async (id: string, outcome: ProfileRowMutationResponseV1) => {
-        const result = mutationResult(id, outcome);
-        // A projection failure cannot erase an acknowledged authoritative write.
-        if (result.status === 'updated') {
-            refresh();
-        }
-        return result;
     };
     return createProfileOperations({
         builtinNames: options.builtinNames,
@@ -94,13 +118,10 @@ function compose(options: UiProfileOperationsOptions, context: ProfileAccountCon
             capturedSettings = updatedSettings;
             return { status: 'preference-updated', id: input.subject.id, enabled: input.enabled, settingsVersion: applied.settingsVersion };
         },
-        writeRecord: async input => {
-            assertCurrent();
-            return acknowledged(input.record.id, await writeProfileRecordInContext(context, input, options.signal));
-        },
+        writeRecord: writeUiProfileRow(options, context),
         deleteRecord: async input => {
             assertCurrent();
-            return acknowledged(input.id, await deleteProfileRecordInContext(context, input, options.signal));
+            return acknowledgeProfileRow(options.scope, input.id, await deleteProfileRecordInContext(context, input, options.signal));
         },
         writeArtifactProfile: async ({ profile, record, expectedRevision, expectedArtifactRevision }) => {
             assertCurrent();

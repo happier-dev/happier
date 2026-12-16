@@ -1,4 +1,4 @@
-import type { ProfileCatalogSnapshotV1 } from './profileCatalogV1.js';
+import type { ProfileCatalogRecordV1, ProfileCatalogSnapshotV1 } from './profileCatalogV1.js';
 import { ProfileRecordV1Schema, parseProfileRecordForMutationV1, hasChangedReadonlyProfileDefinitionV1, type ProfileRecordV1, type ProfileRowMutationV1, type ProfileLegacyCloneSourceV1 } from './profileRecordSchemaV1.js';
 import { createLegacyProfileCloneRecordV1, isLegacyProfileSourcePreservingCloneV1, isBuiltInAiLaunchProfileV1, isHistoricalBuiltInAiLaunchProfileIdV1, isLaunchProfileV2, readAiLaunchProfileEnabledV1, readAiLaunchProfileRecords, readEffectiveProfileSecretBindingsV1, removeProfileEnabledPreferenceV1, type AiLaunchProfile } from './read.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
@@ -145,6 +145,93 @@ export type ProfileOperationsPorts = Readonly<{
   writeArtifactProfile?: (input: Readonly<{ profile: AiLaunchProfile; record: ProfileRecordV1; expectedRevision: number; expectedArtifactRevision: ArtifactRevisionV1 }>) => Promise<ProfileOperationResult>;
 }>;
 
+function locationForProfile(profile: AiLaunchProfile, row: ProfileCatalogRecordV1 | undefined, artifactsById: ReadonlyMap<string, ArtifactSharingResourceV1>) {
+  if (profile.artifactId) {
+    const resource = artifactsById.get(profile.artifactId);
+    if (!resource?.revision) return { status: 'unavailable' as const, reason: 'profile_artifact_revision_unavailable' };
+    return { status: 'located' as const, location: { kind: 'artifact' as const, artifactId: resource.artifactId,
+      headerVersion: resource.revision.headerVersion, bodyVersion: resource.revision.bodyVersion }, artifactAccess: resource.access };
+  }
+  if (row) return { status: 'located' as const, location: { kind: 'account_row' as const, revision: row.revision } };
+  if (isBuiltInAiLaunchProfileV1(profile)) return { status: 'located' as const, location: { kind: 'builtin' as const } };
+  return { status: 'unavailable' as const, reason: 'profile_definition_unavailable' };
+}
+
+function presentProfile(profile: AiLaunchProfile, row: ProfileCatalogRecordV1 | undefined, artifactsById: ReadonlyMap<string, ArtifactSharingResourceV1>) {
+  const located = locationForProfile(profile, row, artifactsById);
+  if (located.status !== 'located') return located;
+  if (located.location.kind === 'artifact') {
+    if (!located.artifactAccess) return { status: 'unavailable' as const, reason: 'profile_artifact_access_unavailable' };
+    const location = { ...located.location, access: located.artifactAccess };
+    return row ? { status: 'present' as const, profile, location, ...row }
+      : { status: 'present' as const, profile, location };
+  }
+  if (located.location.kind === 'account_row') {
+    if (!row) return { status: 'unavailable' as const, reason: 'profile_definition_unavailable' };
+    return { status: 'present' as const, profile, location: located.location, ...row };
+  }
+  return { status: 'present' as const, profile, location: located.location };
+}
+
+/** Open the Profile already admitted by the addressed-row or inventory reader. */
+export function readAdmittedProfileRecordV1(row: ProfileCatalogRecordV1, artifactsById: ReadonlyMap<string, ArtifactSharingResourceV1>) {
+  const { id } = row.record;
+  const opened = readAiLaunchProfileRecords([row.record], {
+    artifactsById, recordRevisionsById: new Map([[id, row.revision]]),
+  });
+  if (opened.diagnostics.length > 0) return { status: 'unavailable' as const, reason: 'profile_definition_unavailable' };
+  const entry = opened.entries.find(candidate => candidate.kind !== 'opaque');
+  return entry ? presentProfile(entry.profile, row, artifactsById)
+    : { status: 'invalid' as const, reason: 'profile-not-found' as const, id };
+}
+
+type ProfileSaveInputV1 = Readonly<{ profile: AiLaunchProfile; skillSeeds?: readonly string[]; secretBindings?: ProfileRecordV1['secretBindings']; expectedRevision?: number | 'absent'; expectedArtifactRevision?: ArtifactRevisionV1; savedSecretRevisions?: ProfileRowMutationV1['savedSecretRevisions']; legacyCloneSource?: ProfileLegacyCloneSourceV1 }>;
+
+function parseProfileSaveDefinition(input: ProfileSaveInputV1, existingInlineUpdate: boolean) {
+  const artifactBody = input.profile.artifactId !== undefined;
+  const inlineSchema = existingInlineUpdate || artifactBody ? StoredLaunchProfileV2Schema : LaunchProfileV2Schema;
+  const name = input.profile.name.trim();
+  const source = isLaunchProfileV2(input.profile)
+    ? createStoredReadSchema(inlineSchema).safeParse({ ...input.profile, name: existingInlineUpdate || artifactBody ? input.profile.name : name })
+    : createStoredReadSchema(AIBackendProfileSchema).safeParse({ ...input.profile, name: artifactBody ? input.profile.name : name });
+  if (!source.success) return null;
+  const definition = isLaunchProfileV2(input.profile)
+    ? { kind: 'inline' as const, profile: inlineSchema.parse(source.data) }
+    : { kind: 'legacy' as const, profile: AIBackendProfileSchema.parse(source.data) };
+  return { source: source.data, definition };
+}
+
+function buildSavedProfileRecord(input: ProfileSaveInputV1, definition: ProfileRecordV1['definition'], existing?: ProfileRecordV1) {
+  return ProfileRecordV1Schema.parse({ v: 1, id: input.profile.id, definition,
+    enabled: existing?.enabled ?? input.profile.enabled ?? true,
+    promptStack: existing?.promptStack ?? input.profile.promptStack ?? [],
+    skillSeeds: [...new Set(input.skillSeeds ?? existing?.skillSeeds ?? input.profile.skillSeeds ?? [])],
+    secretBindings: input.secretBindings ?? existing?.secretBindings ?? (definition.kind === 'artifact' ? {} : input.profile.secretBindings ?? {}) });
+}
+
+function writeSavedProfileRecord(input: ProfileSaveInputV1, record: ProfileRecordV1,
+  write: ProfileOperationsPorts['writeRecord'], existing?: ProfileCatalogRecordV1): Promise<ProfileOperationResult> {
+  if (existing && hasChangedReadonlyProfileDefinitionV1(existing.record, record)) {
+    return Promise.resolve({ status: 'invalid', reason: 'read-only', id: record.id });
+  }
+  return write({ record, expectedRevision: existing?.revision ?? 'absent', operation: existing ? 'update' : 'create',
+    ...(input.savedSecretRevisions ? { savedSecretRevisions: input.savedSecretRevisions } : {}) });
+}
+
+/** An existing private definition can keep its admitted name without enumerating other names. */
+export async function saveExistingUnrenamedProfileV1(input: ProfileSaveInputV1, existing: ProfileCatalogRecordV1,
+  write: ProfileOperationsPorts['writeRecord']): Promise<ProfileOperationResult | null> {
+  const { id, definition } = existing.record;
+  if (input.profile.id !== id || definition.kind === 'artifact' || input.profile.artifactId !== undefined
+    || input.legacyCloneSource || input.profile.name !== definition.profile.name) return null;
+  const expected = input.expectedRevision ?? input.profile.profileRecordRevision;
+  if (expected !== undefined && expected !== existing.revision) return { status: 'conflict', id, revision: existing.revision };
+  if (!isLaunchProfileV2(input.profile) && definition.kind !== 'legacy') return { status: 'invalid', id, reason: 'legacy-creation-unsupported' };
+  const parsed = parseProfileSaveDefinition(input, typeof expected === 'number');
+  if (!parsed) return { status: 'invalid', id, reason: 'invalid-definition' };
+  return writeSavedProfileRecord(input, buildSavedProfileRecord(input, parsed.definition, existing.record), write, existing);
+}
+
 /** UI and automation mutate the same opened entity inventory; persistence stays transport-owned. */
 export function createProfileOperations(ports: ProfileOperationsPorts) {
   const invalid = (reason: Extract<ProfileOperationResult, { status: 'invalid' }>['reason'], id?: string): ProfileOperationResult =>
@@ -172,18 +259,6 @@ export function createProfileOperations(ports: ProfileOperationsPorts) {
     if (opened.diagnostics.length > 0) return { status: 'unavailable' as const, reason: 'profile_definition_unavailable' };
     return { status: 'ready' as const, rows: rows.rows,
       profiles: opened.entries.flatMap(entry => entry.kind === 'opaque' ? [] : [entry.profile]) };
-  };
-  const locationForProfile = (profile: AiLaunchProfile, rows: readonly Readonly<{ record: ProfileRecordV1; revision: number }>[]) => {
-    if (profile.artifactId) {
-      const resource = ports.artifactsById?.().get(profile.artifactId);
-      if (!resource?.revision) return { status: 'unavailable' as const, reason: 'profile_artifact_revision_unavailable' };
-      return { status: 'located' as const, location: { kind: 'artifact' as const, artifactId: resource.artifactId,
-        headerVersion: resource.revision.headerVersion, bodyVersion: resource.revision.bodyVersion }, artifactAccess: resource.access };
-    }
-    const row = rows.find(row => row.record.id === profile.id);
-    if (row) return { status: 'located' as const, location: { kind: 'account_row' as const, revision: row.revision } };
-    if (isBuiltInAiLaunchProfileV1(profile)) return { status: 'located' as const, location: { kind: 'builtin' as const } };
-    return { status: 'unavailable' as const, reason: 'profile_definition_unavailable' };
   };
   const current = (id: string, expectedRevision?: number | 'absent') => {
     const opened = rowInventory();
@@ -226,15 +301,11 @@ export function createProfileOperations(ports: ProfileOperationsPorts) {
     const admitted = capturedInventory ?? rowInventory();
     if (admitted.status !== 'ready') return admitted;
     const row = admitted.rows.find(row => row.record.id === input.id);
+    const artifactsById = ports.artifactsById?.() ?? new Map<string, ArtifactSharingResourceV1>();
+    if (row && !capturedInventory) return readAdmittedProfileRecordV1(row, artifactsById);
     let profile: AiLaunchProfile | undefined;
-    if (row) {
-      if (capturedInventory) profile = capturedInventory.profiles.find(profile => profile.id === input.id);
-      else {
-        const opened = readAiLaunchProfileRecords([row.record], { artifactsById: ports.artifactsById?.() ?? new Map(),
-          recordRevisionsById: new Map([[row.record.id, row.revision]]) });
-        if (opened.diagnostics.length > 0) return { status: 'unavailable' as const, reason: 'profile_definition_unavailable' };
-        profile = opened.entries.find(entry => entry.kind !== 'opaque')?.profile;
-      }
+    if (row && capturedInventory) {
+      profile = capturedInventory.profiles.find(profile => profile.id === input.id);
     } else {
       const opened = capturedInventory ?? inventory();
       if (opened.status !== 'ready') return opened;
@@ -249,19 +320,7 @@ export function createProfileOperations(ports: ProfileOperationsPorts) {
       }
     }
     if (!profile) return invalid('profile-not-found', input.id);
-    const located = locationForProfile(profile, admitted.rows);
-    if (located.status !== 'located') return located;
-    if (located.location.kind === 'artifact') {
-      if (!located.artifactAccess) return { status: 'unavailable' as const, reason: 'profile_artifact_access_unavailable' };
-      const location = { ...located.location, access: located.artifactAccess };
-      return row ? { status: 'present' as const, profile, location, ...row }
-        : { status: 'present' as const, profile, location };
-    }
-    if (located.location.kind === 'account_row') {
-      if (!row) return { status: 'unavailable' as const, reason: 'profile_definition_unavailable' };
-      return { status: 'present' as const, profile, location: located.location, ...row };
-    }
-    return { status: 'present' as const, profile, location: located.location };
+    return presentProfile(profile, row, artifactsById);
   };
   return {
     validateSelection: (input: Readonly<{ id: string | null }>) => {
@@ -288,14 +347,14 @@ export function createProfileOperations(ports: ProfileOperationsPorts) {
       const profiles = [];
       for (const profile of matches) {
         const item = mapAiLaunchProfileToListItemV1(profile, { agentIds: ports.agentIds ?? [] });
-        const located = locationForProfile(profile, opened.rows);
+        const located = locationForProfile(profile, opened.rows.find(row => row.record.id === profile.id), ports.artifactsById?.() ?? new Map());
         if (located.status !== 'located') return located;
         profiles.push({ profile: item, location: located.location });
       }
       return { status: 'listed' as const, records: opened.rows.filter(row => ids.has(row.record.id)),
         profiles, complete: true as const };
     },
-    save: async (input: Readonly<{ profile: AiLaunchProfile; skillSeeds?: readonly string[]; secretBindings?: ProfileRecordV1['secretBindings']; expectedRevision?: number | 'absent'; expectedArtifactRevision?: ArtifactRevisionV1; savedSecretRevisions?: ProfileRowMutationV1['savedSecretRevisions']; legacyCloneSource?: ProfileLegacyCloneSourceV1 }>): Promise<ProfileOperationResult> => {
+    save: async (input: ProfileSaveInputV1): Promise<ProfileOperationResult> => {
       const opened = inventory();
       if (opened.status !== 'ready') return opened;
       const id = input.profile.id;
@@ -312,13 +371,9 @@ export function createProfileOperations(ports: ProfileOperationsPorts) {
       const existingName = existingDefinition && existingDefinition.kind !== 'artifact' ? existingDefinition.profile.name.trim() : undefined;
       if ((ports.builtinNames?.includes(name) && existingName !== name)
         || opened.profiles.some(profile => profile.id !== id && profile.name.trim() === name)) return invalid('duplicate-name', id);
-      const existingInlineUpdate = existing !== undefined && typeof expected === 'number';
-      const artifactBody = input.profile.artifactId !== undefined;
-      const inlineSchema = existingInlineUpdate || artifactBody ? StoredLaunchProfileV2Schema : LaunchProfileV2Schema;
-      const source = isLaunchProfileV2(input.profile)
-        ? createStoredReadSchema(inlineSchema).safeParse({ ...input.profile, name: existingInlineUpdate || artifactBody ? input.profile.name : name })
-        : createStoredReadSchema(AIBackendProfileSchema).safeParse({ ...input.profile, name: artifactBody ? input.profile.name : name });
-      if (!source.success) return invalid('invalid-definition', id);
+      const parsed = parseProfileSaveDefinition(input, existing !== undefined && typeof expected === 'number');
+      if (!parsed) return invalid('invalid-definition', id);
+      const { source } = parsed;
       if (!existing && input.profile.artifactId) {
         const shared = opened.profiles.find(profile => profile.id === id && profile.artifactId === input.profile.artifactId);
         if (!shared) return invalid('invalid-definition', id);
@@ -326,7 +381,7 @@ export function createProfileOperations(ports: ProfileOperationsPorts) {
           ? createStoredReadSchema(StoredLaunchProfileV2Schema).safeParse(shared)
           : createStoredReadSchema(AIBackendProfileSchema).safeParse(shared);
         if (!sharedBody.success) return invalid('invalid-definition', id);
-        if (!sameStrictJsonValue(projectNativeJsonValueForTransport(sharedBody.data), projectNativeJsonValueForTransport(source.data))) return shared.viewOnly
+        if (!sameStrictJsonValue(projectNativeJsonValueForTransport(sharedBody.data), projectNativeJsonValueForTransport(source))) return shared.viewOnly
           ? invalid('read-only', id) : { status: 'unavailable', reason: 'profile_artifact_membership_required' };
       }
       if (!isLaunchProfileV2(input.profile) && existing?.record.definition.kind !== 'legacy' && !input.profile.artifactId && !input.legacyCloneSource) return invalid('legacy-creation-unsupported', id);
@@ -344,8 +399,8 @@ export function createProfileOperations(ports: ProfileOperationsPorts) {
         // Editor timestamps are not authored body edits. Compare the admitted
         // body, never its lifted private/effective bindings or source evidence.
         const bodyChanged = !sameStrictJsonValue(projectNativeJsonValueForTransport(content.profile),
-          projectNativeJsonValueForTransport({ ...source.data, updatedAt: content.profile.updatedAt }));
-        if (bodyChanged && !LaunchProfileArtifactV1Schema.safeParse({ ...content, profile: source.data }).success)
+          projectNativeJsonValueForTransport({ ...source, updatedAt: content.profile.updatedAt }));
+        if (bodyChanged && !LaunchProfileArtifactV1Schema.safeParse({ ...content, profile: source }).success)
           return invalid('invalid-definition', id);
         if (bodyChanged && !ports.writeArtifactProfile) return { status: 'unavailable', reason: 'profile_artifact_edit_unavailable' };
         let record = existing.record;
@@ -382,22 +437,15 @@ export function createProfileOperations(ports: ProfileOperationsPorts) {
         // This is intentionally two acknowledgements, not an atomic body/row
         // transaction. A body failure retains the acknowledged private row and
         // returns failure; callers reload before reapplying their retained draft.
-        return ports.writeArtifactProfile!({ profile: source.data, record, expectedRevision: revision, expectedArtifactRevision });
+        return ports.writeArtifactProfile!({ profile: source, record, expectedRevision: revision, expectedArtifactRevision });
       }
       const artifactId = !existing ? input.profile.artifactId : undefined;
       if (artifactId && !opened.profiles.some(profile => profile.id === id && profile.artifactId === artifactId)) return invalid('invalid-definition', id);
       // A new private stack is authored here; captured legacy clone custody and existing rows retain their stored placements.
       if (!existing && !input.legacyCloneSource && input.profile.promptStack?.some(entry => !PromptStackEntryAuthoringV1Schema.safeParse(entry).success))
         return invalid('invalid-definition', id);
-      const definition = artifactId ? { kind: 'artifact' as const, artifactId }
-        : isLaunchProfileV2(input.profile)
-        ? { kind: 'inline' as const, profile: inlineSchema.parse(source.data) }
-        : { kind: 'legacy' as const, profile: AIBackendProfileSchema.parse(source.data) };
-      const record = ProfileRecordV1Schema.parse({ v: 1, id, definition,
-        enabled: existing?.record.enabled ?? input.profile.enabled ?? true,
-        promptStack: existing?.record.promptStack ?? input.profile.promptStack ?? [],
-        skillSeeds: [...new Set(input.skillSeeds ?? existing?.record.skillSeeds ?? input.profile.skillSeeds ?? [])],
-        secretBindings: input.secretBindings ?? existing?.record.secretBindings ?? (artifactId ? {} : input.profile.secretBindings ?? {}) });
+      const definition = artifactId ? { kind: 'artifact' as const, artifactId } : parsed.definition;
+      const record = buildSavedProfileRecord(input, definition, existing?.record);
       if (input.legacyCloneSource) {
         if (existing) return invalid('invalid-definition', id);
         const source = current(input.legacyCloneSource.id, input.legacyCloneSource.revision);
@@ -413,9 +461,7 @@ export function createProfileOperations(ports: ProfileOperationsPorts) {
         return ports.writeRecord({ record, expectedRevision: 'absent', operation: 'clone-legacy', legacyCloneSource: input.legacyCloneSource,
           ...(input.savedSecretRevisions ? { savedSecretRevisions: input.savedSecretRevisions } : {}) });
       }
-      if (existing && hasChangedReadonlyProfileDefinitionV1(existing.record, record)) return invalid('read-only', id);
-      return ports.writeRecord({ record, expectedRevision: existing?.revision ?? 'absent', operation: existing ? 'update' : 'create',
-        ...(input.savedSecretRevisions ? { savedSecretRevisions: input.savedSecretRevisions } : {}) });
+      return writeSavedProfileRecord(input, record, ports.writeRecord, existing);
     },
     duplicate: async (input: Readonly<{ id: string; expectedRevision: number | 'absent'; newProfileId: string; name: string; now: number;
       placement?: LaunchProfilePlacementPreferenceV1; checkout?: LaunchProfileCheckoutPreferenceV1 }>): Promise<ProfileOperationResult> => {

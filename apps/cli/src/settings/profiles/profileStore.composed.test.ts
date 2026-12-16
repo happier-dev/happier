@@ -1,7 +1,10 @@
+import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
+import { resolveProfileSkillSeedsAtAdmissionV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { expect, it } from 'vitest';
 import { createActionExecutor, getActionSpec } from '@happier-dev/protocol';
-import { ProfileRecordV1Schema, buildProfilePhysicalKey, sealProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { ProfileRecordV1Schema, buildProfilePhysicalKey, sealProfileRecordContentV1, PROFILE_RECORDS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferMutationV1Schema } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { createLightSqliteHarness } from '../../../../server/sources/testkit/lightSqliteHarness';
 import { createAuthenticatedTestApp } from '../../../../server/sources/app/api/testkit/sqliteFastify';
@@ -21,6 +24,70 @@ import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/action
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { registerHappierMcpBuiltInTools } from '@/mcp/server/registerHappierMcpBuiltInTools';
+
+it('opens one addressed Profile after a real source cutover without reading siblings', async () => {
+  const database = await createLightSqliteHarness({ tempDirPrefix: 'happier-addressed-profile-', initAuth: true, initEncrypt: true });
+  const server = createAuthenticatedTestApp({ authentication: 'real' }) as Fastify;
+  try {
+    const account = await db.account.create({ data: { encryptionMode: 'plain', settingsVersion: 7,
+      settings: JSON.stringify({ t: 'plain', v: { profiles: [] } }) } });
+    const credentials = { token: await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } }), encryption: null };
+    const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${credentials.token}`,
+      ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() };
+    const requests: string[] = [];
+    server.addHook('onRequest', async request => {
+      if ([PROFILE_RECORDS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, PROFILE_TRANSFER_ROUTE_V1]
+        .some(route => request.url.startsWith(route)) || request.url.startsWith('/v1/artifacts')) requests.push(`${request.method} ${request.url}`);
+    });
+    accountRoutes(server);
+    artifactsRoutes(server);
+    const origin = await server.listen({ port: 0, host: '127.0.0.1' });
+    const transfer = { v: 1 as const, inventory: [], sourceSettingsVersion: 7, migratedLogicalRevision: 7 };
+    const prepare = ProfileTransferMutationV1Schema.parse({ operation: 'prepare', expectedRevision: 'absent',
+      sourceSettingsVersion: 7, inventory: [], imports: [], content: { t: 'plain', v: { ...transfer, phase: 'prepared' } } });
+    const write = async (url: string, payload: unknown) => {
+      const response = await server.inject({ method: 'POST', url, headers, payload: JSON.stringify(payload) });
+      expect(response.statusCode, response.body).toBe(200);
+      return response.json();
+    };
+    const prepared = await write(PROFILE_TRANSFER_ROUTE_V1, prepare);
+    expect(prepared).toMatchObject({ status: 'updated' });
+    const activate = ProfileTransferMutationV1Schema.parse({ operation: 'activate', expectedRevision: prepared.revision,
+      sourceSettingsVersion: 7, inventory: [], content: { t: 'plain', v: { ...transfer, phase: 'active' } } });
+    expect(await write(PROFILE_TRANSFER_ROUTE_V1, activate)).toMatchObject({ status: 'updated' });
+    for (const id of ['wanted', 'other']) {
+      const record = ProfileRecordV1Schema.parse({ v: 1, id, enabled: true, secretBindings: {}, promptStack: [],
+        skillSeeds: [id], definition: { kind: 'inline', profile: { v: 2, id, name: id, createdAt: 1, updatedAt: 1 } } });
+      expect(await write(PROFILE_RECORDS_ROUTE_V1, { id, operation: 'create', expectedRevision: 'absent',
+        content: { t: 'plain', v: record }, referencedSavedSecretIds: [] })).toMatchObject({ status: 'updated' });
+    }
+    await runWithServerHttpBaseUrl(origin, async () => {
+      setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
+        settingsVersion: 7, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
+      const deps = { profileActionExecute: createCliProfileActionExecuteV1({ credentials, serverId: 'profile-home', serverHttpBaseUrl: origin,
+        callMachineAction: async () => { throw new Error('Profile lookup must stay at Home'); } }) };
+      const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...deps });
+      const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId: 'profile-home' };
+      const count = [];
+      for (const id of ['wanted', 'other']) {
+        requests.length = 0;
+        expect(await executor.execute('launch_profiles.read', { id }, context)).toMatchObject({ ok: true, result: {
+          status: 'present', profile: { id, skillSeeds: [id] }, location: { kind: 'account_row', revision: 0 },
+        } });
+        count.push([...requests]);
+      }
+      requests.length = 0;
+      expect(await resolveProfileSkillSeedsAtAdmissionV1({ profileId: 'other' }, deps, context)).toMatchObject({ ok: true,
+        input: { profileId: 'other', capabilitySelection: { skills: { forceIncludeSkillIds: ['other'] } } },
+      });
+      count.push([...requests]);
+      expect(count).toEqual(Array.from({ length: 3 }, () => [`POST ${PROFILE_RECORD_READ_ROUTE_V1}`]));
+    });
+  } finally {
+    resetActiveAccountSettingsSnapshotForTests();
+    await server.close(); await database.close();
+  }
+}, 120_000);
 
 it('reuses the refreshed Profile catalog for a direct launch-profile lookup', async () => {
   const database = await createLightSqliteHarness({ tempDirPrefix: 'happier-profile-catalog-reuse-', initAuth: true, initEncrypt: true });

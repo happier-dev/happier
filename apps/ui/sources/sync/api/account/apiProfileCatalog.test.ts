@@ -1,3 +1,4 @@
+import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
 import {
     ArtifactReadBatchHttpInputV1Schema,
     ArtifactReadBatchResponseV1Schema,
@@ -22,9 +23,9 @@ import * as savedSecretCatalogApi from './apiSavedSecretCatalog';
 import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferMutationV1Schema, type ProfileTransferRowReadResponseV1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import type { ProfileRowV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { AIBackendProfileSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
-import { ProfileRecordV1Schema, openProfileRecordContentV1, ProfileRowMutationV1Schema, type ProfileRowMutationV1, PROFILE_RECORDS_ROUTE_V1, PROFILE_ROWS_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { ProfileRecordV1Schema, openProfileRecordContentV1, ProfileRowMutationV1Schema, type ProfileRowMutationV1, PROFILE_RECORDS_ROUTE_V1, PROFILE_ROWS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
-import { PROFILE_REFERENCE_GUARD_ROUTE_V1, buildProfilePhysicalKey } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { PROFILE_REFERENCE_GUARD_ACCOUNT_KV_KEY, PROFILE_REFERENCE_GUARD_ROUTE_V1, buildProfilePhysicalKey } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { observeProfileCatalog, resetProfileCatalogEngineForTests } from '@/sync/engine/settings/profileCatalogEngine';
 import { getProfileCatalogSnapshot, resetProfileCatalogSnapshotsForTests } from '@/sync/store/settings/profileCatalogSnapshot';
 import { publishHomeAccountChange, publishHomeAccountChangeWake } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -65,6 +66,9 @@ let scope: { serverId: string; accountId: string };
 let secretResources: unknown[];
 let sourceRaw: Readonly<Record<string, unknown>>;
 let guardRevision: number;
+let profileRequests: string[];
+let artifactRequests: string[];
+let transferControl: ProfileTransferRowReadResponseV1;
 let profileArtifact: Artifact | null;
 let currentnessGets = 0;
 const settingsReadCounter = { count: 0 };
@@ -121,6 +125,9 @@ beforeEach(async () => {
     secretResources = [];
     sourceRaw = {};
     guardRevision = 3;
+    profileRequests = [];
+    artifactRequests = [];
+    transferControl = { status: 'absent' };
     profileArtifact = null;
     currentnessGets = 0;
     settingsHeadVersion = undefined;
@@ -128,6 +135,9 @@ beforeEach(async () => {
     setRuntimeFetch(async (url, init) => {
         const requestUrl = new URL(String(url));
         const path = requestUrl.pathname;
+        if ([PROFILE_ROWS_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, PROFILE_TRANSFER_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1]
+            .some(route => route === path)) profileRequests.push(path);
+        if (path === '/v1/artifacts' || path.startsWith('/v1/artifacts/')) artifactRequests.push(path);
         if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
         if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
         if (path === '/v1/account/encryption/currentness') {
@@ -161,14 +171,14 @@ beforeEach(async () => {
             }));
         }
         if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Response.json({ status: 'ready', revision: guardRevision });
-        if (path === PROFILE_TRANSFER_ROUTE_V1) return Response.json({ status: 'absent' });
+        if (path === PROFILE_TRANSFER_ROUTE_V1) return Response.json(transferControl);
         if (path === '/v1/account/saved-secrets/resources') return readSecretMetadataFixture();
         if (path === '/v1/account/saved-secrets/resources/materials') return Response.json({ resources: secretResources });
         const referenceCatalog = readAbsentReferenceCatalogFixture(path, init);
         if (referenceCatalog) return referenceCatalog;
         // A configured HTTP payload may be reused across requests; each actual
         // response still has its own body, including canonical rereads.
-        if (path === PROFILE_ROWS_ROUTE_V1 || path === PROFILE_RECORDS_ROUTE_V1) return (await http(url, init)).clone();
+        if (path === PROFILE_ROWS_ROUTE_V1 || path === PROFILE_RECORDS_ROUTE_V1 || path === PROFILE_RECORD_READ_ROUTE_V1) return (await http(url, init)).clone();
         return Response.json({ error: 'not_found' }, { status: 404 });
     });
     scope = await activateHome('a');
@@ -183,6 +193,92 @@ afterEach(async () => {
     resetRuntimeFetch();
 });
 describe('Profile catalog captured Account transport', () => {
+    it('reads the addressed active Profile through selection without opening the whole catalog', async () => {
+        const { readSelectedProfileCatalogProfileInContext } = await import('./apiProfileCatalog');
+        const profile = LaunchProfileV2Schema.parse({ v: 2, id: 'p', name: 'Selected Profile', createdAt: 1, updatedAt: 1 });
+        const saved = ProfileRecordV1Schema.parse({ ...page.rows[0].content.v, definition: { kind: 'inline', profile } });
+        const content = { t: 'plain', v: saved };
+        transferControl = { status: 'present', revision: 1, content: { t: 'plain', v: {
+            v: 1, phase: 'active', sourceSettingsVersion: 4, migratedLogicalRevision: 4, inventory: [],
+        } } };
+        http.mockImplementation(async (url, init) => {
+            if (new URL(String(url)).pathname === PROFILE_RECORD_READ_ROUTE_V1) {
+                expect(init?.method).toBe('POST');
+                expect(JSON.parse(String(init?.body))).toEqual({ id: profile.id, includeTransferControl: true });
+                return Response.json({ row: { status: 'present', revision: 2, content }, transferControl });
+            }
+            return Response.json({ ...page, transferControl, rows: [{ id: saved.id, revision: 2, content }] });
+        });
+        expect(await withProfileAccount(scope, undefined, context => readSelectedProfileCatalogProfileInContext(context, profile.id)))
+            .toMatchObject({ id: profile.id, name: profile.name, profileRecordRevision: 2 });
+        expect(profileRequests).toEqual([PROFILE_RECORD_READ_ROUTE_V1]);
+    });
+
+    it('saves an active Profile once and publishes its acknowledgement without refetching the inventory', async () => {
+        const { createUiProfileActionExecuteV1 } = await import('@/sync/ops/actions/profileActionDeps');
+        const profile = LaunchProfileV2Schema.parse({ v: 2, id: 'p', name: 'Maintained Profile', createdAt: 1, updatedAt: 1 });
+        let saved = ProfileRecordV1Schema.parse({ ...page.rows[0].content.v, definition: { kind: 'inline', profile } });
+        let revision = 2;
+        transferControl = { status: 'present', revision: 1, content: { t: 'plain', v: {
+            v: 1, phase: 'active', sourceSettingsVersion: 4, migratedLogicalRevision: 4, inventory: [],
+        } } };
+        http.mockImplementation(async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            if (path === PROFILE_RECORD_READ_ROUTE_V1) {
+                expect(JSON.parse(String(init?.body))).toEqual({ id: profile.id, includeTransferControl: true });
+                return Response.json({ row: { status: 'present', revision, content: { t: 'plain', v: saved } }, transferControl });
+            }
+            if (path === PROFILE_RECORDS_ROUTE_V1) {
+                const mutation = ProfileRowMutationV1Schema.parse(JSON.parse(String(init?.body)));
+                expect(mutation).toMatchObject({ id: profile.id, operation: 'update', expectedRevision: revision });
+                if (mutation.content?.t !== 'plain') throw new Error('Expected the Profile writer to seal plaintext');
+                saved = mutation.content.v;
+                revision++;
+                guardRevision++;
+                return Response.json({ status: 'updated', revision, cursor: guardRevision, referenceGuardRevision: guardRevision });
+            }
+            return Response.json({ ...page, referenceGuardRevision: guardRevision, transferControl,
+                rows: [{ id: saved.id, revision, content: { t: 'plain', v: saved } }] });
+        });
+        const release = observeProfileCatalog(scope);
+        try {
+            await vi.waitFor(() => expect(getProfileCatalogSnapshot(scope)?.catalog.status).toBe('ready'));
+            profileRequests.length = 0;
+            artifactRequests.length = 0;
+            const result = await withProfileAccount(scope, undefined, context => createUiProfileActionExecuteV1(context)({
+                actionId: 'launch_profiles.save', input: { profile: { ...profile, updatedAt: 2 }, expectedRevision: 2,
+                    secretBindings: { TEST_API_KEY: null } },
+            }, {}));
+            expect(result).toMatchObject({ ok: true, result: { status: 'updated', id: profile.id, revision: 3 } });
+            await vi.waitFor(() => expect(getProfileCatalogSnapshot(scope)?.catalog).toMatchObject({
+                status: 'ready', referenceGuardRevision: 4, records: [{ revision: 3, record: { secretBindings: { TEST_API_KEY: null } } }],
+            }));
+            expect(profileRequests).toEqual([PROFILE_RECORD_READ_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1]);
+            expect(artifactRequests).toEqual([]);
+
+            const rowId = buildProfilePhysicalKey(profile.id);
+            publishHomeAccountChange(scope.serverId, [rowId, PROFILE_REFERENCE_GUARD_ACCOUNT_KV_KEY], {
+                feedPageConsumed: true, profileCatalogAffects: true, changeKinds: ['account'],
+                entityRevisions: { [rowId]: revision, [PROFILE_REFERENCE_GUARD_ACCOUNT_KV_KEY]: guardRevision },
+            });
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(profileRequests).toEqual([PROFILE_RECORD_READ_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1]);
+            expect(artifactRequests).toEqual([]);
+
+            profileRequests.length = 0;
+            const again = await withProfileAccount(scope, undefined, context => createUiProfileActionExecuteV1(context)({
+                actionId: 'launch_profiles.save', input: { profile: { ...profile, updatedAt: 3 }, expectedRevision: 3,
+                    secretBindings: { TEST_OTHER_KEY: null } },
+            }, {}));
+            expect(again).toMatchObject({ ok: true, result: { status: 'updated', id: profile.id, revision: 4 } });
+            expect(getProfileCatalogSnapshot(scope)?.catalog).toMatchObject({ status: 'ready', referenceGuardRevision: 5,
+                records: [{ revision: 4, record: { secretBindings: { TEST_OTHER_KEY: null } } }],
+            });
+            expect(profileRequests).toEqual([PROFILE_RECORD_READ_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1]);
+            expect(artifactRequests).toEqual([]);
+        } finally { release(); }
+    });
+
     it('admits 300 Profile storage rows once at final projection disclosure', async () => {
         installDisconnectedServerSocketBoundary(configureConnectedServerSocketBoundary);
         scope = await activateHome('warm-count');

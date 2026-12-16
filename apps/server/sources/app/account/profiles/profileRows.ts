@@ -26,7 +26,7 @@ import type { TeamOperationAuthenticationContext } from '@/app/teams/actorContex
 import { PROFILE_ACCOUNT_KV_PREFIX, PROFILE_REFERENCE_GUARD_ACCOUNT_KV_KEY, PROFILE_TRANSFER_ACCOUNT_KV_KEY, buildProfilePhysicalKey, parseProfilePhysicalKey } from '@/app/kv/accountScopedKv';
 import {
     readReservedAccountScopedKvRowInSnapshot, readReservedAccountScopedKvRowInTx, readReservedAccountScopedKvRowWithModeInTx,
-    readReservedAccountScopedKvRowsWithModeInTx, listReservedAccountScopedKvRowsInTx, projectEncryptedReservedAccountScopedKvWrite,
+    readReservedAccountScopedKvRowsWithModeInTx, captureExactReservedKvRowsInSnapshot, listReservedAccountScopedKvRowsInTx, projectEncryptedReservedAccountScopedKvWrite,
     mutateReservedAccountScopedKvRowInTx, mutateReservedAccountScopedKvRowsInTx,
     readReservedAccountScopedKvRowMutationConflict,
     type ReservedAccountScopedKvRowDomain, type ReservedAccountScopedKvRowFailure, type ReservedAccountScopedKvRowReadResult,
@@ -81,11 +81,22 @@ export async function markProfileRowChangedInTx(tx: Tx, input: Readonly<{ accoun
 export async function readProfileRowInTx(tx: Tx, input: Readonly<{ accountId: string; id: string }>) {
     const result = await readReservedAccountScopedKvRowInSnapshot(tx, { accountId: input.accountId,
         physicalKey: buildProfilePhysicalKey(input.id), domain: profileRecordDomain });
+    return projectProfileRow(input.id, result);
+}
+
+function projectProfileRow(id: string, result: ReservedAccountScopedKvRowReadResult<ProfileRecordContentV1>) {
     if (result.status === 'present') {
-        if (result.envelope.t === 'plain' && result.envelope.v.id !== input.id) return { status: 'invalid-stored-content' as const };
+        if (result.envelope.t === 'plain' && result.envelope.v.id !== id) return { status: 'invalid-stored-content' as const };
         return { status: 'present' as const, revision: result.revision, content: result.envelope };
     }
     return result;
+}
+
+export async function readProfileRowWithTransferInTx(tx: Tx, input: Readonly<{ accountId: string; id: string }>) {
+    const key = buildProfilePhysicalKey(input.id);
+    const read = await captureExactReservedKvRowsInSnapshot(tx, input.accountId, [key, PROFILE_TRANSFER_ACCOUNT_KV_KEY]);
+    return { row: projectProfileRow(input.id, read(key, profileRecordDomain)),
+        transferControl: profileTransferControlReadResponseV1(read(PROFILE_TRANSFER_ACCOUNT_KV_KEY, profileTransferDomain)) };
 }
 
 function projectProfileReferenceGuardResult(

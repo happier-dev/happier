@@ -8185,6 +8185,14 @@ New Profile Save stacks, including first Artifact membership attachments, use
 the current prompt-stack authoring placement contract. Existing rows and
 captured duplication retain their stored placements through the row owner.
 
+The 0.3 addressed Profile read accepts optional `includeTransferControl: true`.
+Requests containing only `id` keep the existing row response. The opt-in response
+contains `row` and `transferControl` captured together for the authenticated
+Account, so clients can open an active Profile using one request. When an older
+server rejects the opt-in shape or lacks the route (HTTP 400 or 404), clients
+use the existing catalog reader. Inactive, absent and legacy rows still use
+that reader. Authentication and typed content failures remain visible.
+
 In unreleased 0.3, Launch Profile rows and published Profile Artifacts store
 `preferredModelSelection` using the Session Start model selection schema.
 Existing V1 preferences remain valid. Profiles written with a V2 preference

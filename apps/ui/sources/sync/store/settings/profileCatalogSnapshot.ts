@@ -148,9 +148,9 @@ export function applyProfileCatalogSnapshot(scope: ServerAccountScope, catalog: 
         cleanup: previous && sameStrictJsonValue(previous.cleanup, cleanup, OMIT_UNDEFINED_MEMBERS) ? previous.cleanup : cleanup });
 }
 export function invalidateProfileCatalog(scope: ServerAccountScope): void { beginProfileCatalogLoad(scope); }
-/** A durable row receipt updates last-known display data, never census/runtime authority. */
+/** A local commit can advance an active census only when it is its next guard revision. */
 export function applyAcknowledgedProfileRecord(scope: ServerAccountScope,
-    input: Readonly<{ id: string; revision: number; record: ProfileRecordV1 | null }>, current: boolean): void {
+    input: Readonly<{ id: string; revision: number; record: ProfileRecordV1 | null; referenceGuardRevision?: number }>, current: boolean): void {
     const previous = getProfileCatalogSnapshot(scope);
     if (!current || !previous?.data || previous.source !== 'destination') return;
     const existing = previous.data.find(row => row.record.id === input.id);
@@ -159,7 +159,21 @@ export function applyAcknowledgedProfileRecord(scope: ServerAccountScope,
     const data = record ? previous.data.map(row => row.record.id === input.id ? { record, revision: input.revision } : row)
         : previous.data.filter(row => row.record.id !== input.id);
     if (record && !existing) data.push({ record, revision: input.revision });
-    publish({ ...previous, catalog: loading, data: Object.freeze(data), stale: true });
+    const previousCatalog = previous.catalog;
+    const captured = Object.freeze(data);
+    if (previousCatalog.status === 'ready' && !previous.stale && previousCatalog.authority === 'active'
+        && input.referenceGuardRevision !== undefined
+        && input.referenceGuardRevision === (previousCatalog.referenceGuardRevision === 'absent'
+            ? 0 : previousCatalog.referenceGuardRevision + 1)
+        && (!record || record.definition.kind !== 'artifact' || previous.artifactsById.has(record.definition.artifactId))) {
+        const priorTombstones = previousCatalog.tombstones ?? [];
+        const tombstones = priorTombstones.filter(tombstone => tombstone.id !== input.id);
+        if (!record) tombstones.push({ id: input.id, revision: input.revision });
+        publish({ ...previous, catalog: { ...previousCatalog, records: captured, tombstones,
+            referenceGuardRevision: input.referenceGuardRevision }, data: captured });
+    } else {
+        publish({ ...previous, catalog: loading, data: captured, stale: true });
+    }
 }
 /** Body receipts use the same retained projection as row receipts. */
 export function applyAcknowledgedProfileArtifact(scope: ServerAccountScope, artifact: ArtifactSharingResourceV1, current: boolean): void {

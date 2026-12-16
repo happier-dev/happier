@@ -2,19 +2,19 @@ import { isLaunchUsable, whenLaunchUsable } from '@/boot/launchCurtain';
 import {
     PROFILE_ROWS_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileReferenceGuardReadResponseV1Schema, ProfileRowsListResponseV1Schema,
     ProfileRowMutationResponseV1Schema, ProfileRowMutationV1Schema, sealProfileRecordContentV1, ProfileSecretPromotionRequiredError,
-    parseProfileRecordForMutationV1,
+    parseProfileRecordForMutationV1, PROFILE_RECORD_READ_ROUTE_V1, ProfileRowReadWithTransferV1Schema,
     type ProfileRecordV1, type ProfileRowMutationV1, type ProfileRowsListResponseV1,
 } from '@happier-dev/protocol/profiles/profileRecordV1';
-import { loadProfileCatalogV1, type ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
+import { loadProfileCatalogV1, openActiveProfileCatalogRecordV1, type ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
 import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy, ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { classifyAccountStorageReadFailure, resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
-import { isLegacyProfileSourcePreservingCloneV1, loadAiLaunchProfileArtifacts, removeProfilePreferenceReferencesV1, readLegacyProfileRecordsV1,
+import { isLegacyProfileSourcePreservingCloneV1, loadAiLaunchProfileArtifacts, readAiLaunchProfileEnabledV1, removeProfilePreferenceReferencesV1, readLegacyProfileRecordsV1,
     readAiLaunchProfileRecords, resolveProfileCatalogAuthorityV1, readEffectiveProfileSecretBindingsV1,
     type AiLaunchProfile, type AiLaunchProfileReadDiagnostic, type LegacyProfileRecordPreparationV1 } from '@happier-dev/protocol/profiles/read';
-import { prepareBuiltinProfileAttachmentV1 } from '@happier-dev/protocol/profiles/profileOperations';
+import { prepareBuiltinProfileAttachmentV1, readAdmittedProfileRecordV1 } from '@happier-dev/protocol/profiles/profileOperations';
 import { transferLegacyProfilesV1, cleanupTransferredProfileSourcesV1,
     type LegacyProfileTransferResultV1, type ProfileTransferSourceCleanupResultV1 } from '@happier-dev/protocol/profiles/transferLegacyProfilesV1';
 import { normalizeAccountSettingsHistoryAfterTransfer } from '@/sync/engine/settings/accountSettingsHistoryRestore';
@@ -349,7 +349,7 @@ async function mutateWithContext(context: ProfileAccountContext, mutation: Profi
         value => { const parsed = ProfileRowMutationResponseV1Schema.safeParse(value); return parsed.success ? parsed.data : null; }, signal);
     if (result.status === 'updated' && admittedRecord !== undefined) {
         applyAcknowledgedProfileRecord(context.accountLifetime.scope,
-            { id: input.id, revision: result.revision, record: admittedRecord }, context.accountLifetime.isCurrent());
+            { id: input.id, revision: result.revision, record: admittedRecord, referenceGuardRevision: result.referenceGuardRevision }, context.accountLifetime.isCurrent());
     }
     if (result.status === 'updated' && input.settingsCleanup && context.accountLifetime.isCurrent()
         && areAccountSettingsScopesEqual(getStorage().getState().settingsScope, context.accountLifetime.scope)) {
@@ -440,9 +440,41 @@ export async function readProfileCatalogProjectionInContext(context: ProfileAcco
 }
 
 /** Captured-Account selection shares visibility and enablement; memory is consumed only for a hidden selection. */
+export async function captureAddressedActiveProfileRecordInContext(context: ProfileAccountContext, id: string, signal?: AbortSignal) {
+    return admitProfileAccount(context, async (captured, mode, material, _writePolicy, readPredecessorHistory) => {
+        const response = await captured.request(PROFILE_RECORD_READ_ROUTE_V1, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id, includeTransferControl: true }), signal,
+        }, { retry: 'none' });
+        captured.assertCurrent();
+        if (response.status === 400 || response.status === 404) return null;
+        if (!response.ok) throw new ProfileRowOperationError(response.status === 401 ? 'unauthorized' : response.status === 403 ? 'forbidden' : 'unreachable');
+        const opened = await openActiveProfileCatalogRecordV1({ id, mode, material, readPredecessorHistory,
+            capture: ProfileRowReadWithTransferV1Schema.parse(await response.json()) });
+        captured.assertCurrent();
+        if (opened.status === 'catalog-required') return null;
+        if (opened.status === 'opened' && opened.row.record.promptStack.some(entry => entry.enabled && entry.skillMigrationV1 !== true)) return null;
+        return opened;
+    }, 'identity');
+}
+
+export async function readAddressedActiveProfileInContext(context: ProfileAccountContext, id: string, signal?: AbortSignal) {
+    const opened = await captureAddressedActiveProfileRecordInContext(context, id, signal);
+    if (!opened || opened.status === 'unavailable') return opened;
+    const { read, readMany } = context.workflowArtifacts;
+    const artifacts = await loadAiLaunchProfileArtifacts([opened.row.record], { read, readMany }, signal);
+    context.assertCurrent();
+    return readAdmittedProfileRecordV1(opened.row, artifacts);
+}
+
 export async function readSelectedProfileCatalogProfileInContext(context: ProfileAccountContext, profileId: string,
     options: Readonly<{ signal?: AbortSignal; assertCurrent?: () => void }> = {}): Promise<AiLaunchProfile | null> {
     const assertCurrent = options.assertCurrent ?? (() => { throwIfAborted(options.signal); context.assertCurrent(); });
+    const addressed = await readAddressedActiveProfileInContext(context, profileId, options.signal);
+    assertCurrent();
+    if (addressed) {
+        return addressed.status === 'present' && readAiLaunchProfileEnabledV1(addressed.profile, {}) ? addressed.profile : null;
+    }
     const profile = await readProfileCatalogProjectionInContext(context, options.signal);
     assertCurrent();
     let rawSettings = await context.readRawSettings();

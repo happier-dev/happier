@@ -5,7 +5,7 @@ import {
     ProfileRowsListResponseV1Schema, ProfileReferenceGuardReadResponseV1Schema,
     PROFILE_PROVIDER_CONVERSION_ROUTE_V1, ProfileProviderConversionMutationV1Schema, ProfileProviderConversionResponseV1Schema,
     parseProfilePhysicalKey,
-    ProfileRowReadRequestV1Schema,
+    ProfileRowReadRequestV1Schema, ProfileRowReadWithTransferV1Schema,
 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import type { Fastify } from '@/app/api/types';
 import { asServerProtocolZod } from '@/app/api/utils/protocolComposableZodAdapter';
@@ -13,7 +13,7 @@ import { resolveApiHotEndpointRateLimit } from '@/app/api/utils/apiRateLimitCata
 import { sendJsonWithHttpEntityTag } from '@/app/api/utils/httpEntityTag';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
 import { inReadSnapshot } from '@/storage/inTx';
-import { listProfileRowsInTx, readProfileReferenceGuardInTx, readProfileRowInTx, mutateProfileRows, convertProfileProviders } from '@/app/account/profiles/profileRows';
+import { listProfileRowsInTx, readProfileReferenceGuardInTx, readProfileRowInTx, readProfileRowWithTransferInTx, mutateProfileRows, convertProfileProviders } from '@/app/account/profiles/profileRows';
 
 const invalidParams = z.strictObject({ error: z.literal('invalid-params') });
 
@@ -40,8 +40,16 @@ export function registerProfileRowsRoutes(app: Fastify): void {
     }))));
     app.post(PROFILE_RECORD_READ_ROUTE_V1, {
         preHandler: app.authenticate, config,
-        schema: { body: asServerProtocolZod(ProfileRowReadRequestV1Schema), response: { 200: asServerProtocolZod(ProfileRowReadResponseV1Schema), 400: invalidParams } },
-    }, async (request, reply) => reply.send(await inReadSnapshot(tx => readProfileRowInTx(tx, { accountId: request.userId, id: request.body.id }), { singleStatementRead: true })));
+        schema: { body: asServerProtocolZod(ProfileRowReadRequestV1Schema),
+            response: { 200: z.union([asServerProtocolZod(ProfileRowReadResponseV1Schema),
+                asServerProtocolZod(ProfileRowReadWithTransferV1Schema)]), 400: invalidParams } },
+    }, async (request, reply) => {
+        const subject = { accountId: request.userId, id: request.body.id };
+        const options = { singleStatementRead: true };
+        return request.body.includeTransferControl
+            ? reply.send(await inReadSnapshot(tx => readProfileRowWithTransferInTx(tx, subject), options))
+            : reply.send(await inReadSnapshot(tx => readProfileRowInTx(tx, subject), options));
+    });
     app.post(PROFILE_RECORDS_ROUTE_V1, {
         preHandler: app.authenticate, config,
         schema: { body: asServerProtocolZod(ProfileRowMutationV1Schema),

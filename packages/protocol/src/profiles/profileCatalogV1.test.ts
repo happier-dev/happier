@@ -171,12 +171,32 @@ describe('complete opened Profile catalog', () => {
     expect(await loadProfileCatalogV1({ ...input, readSource: async () => { throw new Error('stale_source_must_not_be_disclosed'); } }))
       .toMatchObject({ status: 'ready', source: 'destination', authority: 'active' });
   });
-  it('opens the single active control and refuses a phase change during enumeration', async () => {
+  it('opens a single active Profile page without another guard, control, or source request', async () => {
+    const control: ProfileTransferRowReadResponseV1 = { status: 'present', revision: 2, content: { t: 'plain', v: {
+      v: 1, phase: 'active', sourceSettingsVersion: 4, migratedLogicalRevision: 1, inventory: [],
+    } } };
+    const requests: string[] = [];
+    const outcome = await loadProfileCatalogV1({
+      mode: 'plain', material: null,
+      readPage: async () => {
+        requests.push('page');
+        return { status: 'listed', rows: [], nextCursor: null, complete: true, diagnostics: [],
+          referenceGuardRevision: 1, transferControl: control };
+      },
+      readReferenceGuard: async () => { requests.push('guard'); return { status: 'ready', revision: 1 }; },
+      readTransfer: async () => { requests.push('control'); return control; },
+      readSource: async () => { requests.push('source'); return {}; },
+    });
+    expect(outcome).toMatchObject({ status: 'ready', authority: 'active', source: 'destination', referenceGuardRevision: 1, controlRevision: 2 });
+    expect(requests).toEqual(['page']);
+  });
+
+  it('refuses a phase change across Profile pages', async () => {
     const control = { status: 'present' as const, revision: 2, content: { t: 'plain' as const, v: {
       v: 1 as const, phase: 'active' as const, sourceSettingsVersion: 4, migratedLogicalRevision: 1, inventory: [],
     } } };
     const input = { mode: 'plain' as const, material: null,
-      readPage: async () => ({ status: 'listed' as const, rows: [], nextCursor: null, complete: true,
+      readPage: async (cursor?: string) => ({ status: 'listed' as const, rows: [], nextCursor: cursor ? null : 'last', complete: true,
         diagnostics: [], referenceGuardRevision: 1, transferControl: control }),
       readReferenceGuard: async () => ({ status: 'ready' as const, revision: 1 }),
       readTransfer: async () => control,
@@ -187,7 +207,7 @@ describe('complete opened Profile catalog', () => {
       .toEqual({ status: 'unavailable', reason: 'reference-conflict' });
   });
 
-  it('starts both trailing reads together for an active Profile catalog', async () => {
+  it('starts both trailing reads together after multiple active Profile pages', async () => {
     const control = { status: 'present' as const, revision: 2, content: { t: 'plain' as const, v: {
       v: 1 as const, phase: 'active' as const, sourceSettingsVersion: 4, migratedLogicalRevision: 1, inventory: [],
     } } };
@@ -197,9 +217,9 @@ describe('complete opened Profile catalog', () => {
     let transferStartedAfterEnumeration = false;
     const loading = loadProfileCatalogV1({
       mode: 'plain', material: null,
-      readPage: async () => {
-        enumerated = true;
-        return { status: 'listed', rows: [], nextCursor: null, complete: true, diagnostics: [],
+      readPage: async cursor => {
+        enumerated = cursor === 'last';
+        return { status: 'listed', rows: [], nextCursor: enumerated ? null : 'last', complete: true, diagnostics: [],
           referenceGuardRevision: 1, transferControl: control };
       },
       readReferenceGuard: async () => {

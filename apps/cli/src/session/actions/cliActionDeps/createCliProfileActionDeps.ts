@@ -106,10 +106,10 @@ export function createCliProfileActionExecuteV1(params: Readonly<{
         return schema.parse({ status: 'error', error });
       }
     };
-    let operations: Promise<ProfileOperations> | undefined;
-    const resolveOperations = () => operations ??= (async () => {
+    const resolveStore = async () => {
+      if (store) return store;
       assertCurrent();
-      const [{ getActiveAccountSettingsSnapshot }, { createCliProfileStoreForOperation, createCliProfileStore }, { AGENT_IDS }] = await Promise.all([import("@/settings/accountSettings/activeAccountSettingsSnapshot"), import("@/settings/profiles/profileStore"), import('@happier-dev/agents/agent-ids')]);
+      const { createCliProfileStoreForOperation, createCliProfileStore } = await import('@/settings/profiles/profileStore');
       if (!params.operationContext && !getActiveAccountSettingsSnapshot()) {
         const { bootstrapAccountSettingsContext } = await import("@/settings/accountSettings/bootstrapAccountSettingsContext");
         await bootstrapAccountSettingsContext({ credentials: params.credentials, mode: 'blocking' });
@@ -117,9 +117,13 @@ export function createCliProfileActionExecuteV1(params: Readonly<{
       assertCurrent();
       store = params.operationContext ? createCliProfileStoreForOperation({ operationContext: params.operationContext, signal: context.signal })
         : createCliProfileStore({ credentials: params.credentials, signal: context.signal });
+      return store;
+    };
+    let operations: Promise<ProfileOperations> | undefined;
+    const resolveOperations = () => operations ??= (async () => {
+      const [capturedStore, { AGENT_IDS }] = await Promise.all([resolveStore(), import('@happier-dev/agents/agent-ids')]);
       const initialCatalog = await refreshCatalog();
       assertCurrent();
-      const capturedStore = store;
       let projection = await capturedStore.readCatalog(initialCatalog);
       let visible: ReturnType<typeof readProfilesFromAccountSettings> | undefined;
       const addressedId = request.actionId === 'launch_profiles.read' ? request.input.id : undefined;
@@ -206,6 +210,10 @@ export function createCliProfileActionExecuteV1(params: Readonly<{
     })();
     const execute = createProfileActionExecuteV1({
       operations: resolveOperations,
+      read: async ({ id }) => {
+        const addressed = await (await resolveStore()).readProfile(id);
+        return addressed ?? (await resolveOperations()).read({ id });
+      },
       readSkillLibrary: async signal => {
         assertCurrent();
         const [{ readAccountPluginSkills }, { createCredentialedAccountArtifactStore }, { getActiveAccountSettingsSnapshot }] = await Promise.all([import("@/prompts/skills/library/readAccountPluginSkills"), import("@/api/artifacts/accountArtifactStore"), import("@/settings/accountSettings/activeAccountSettingsSnapshot")]);

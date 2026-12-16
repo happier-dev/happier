@@ -14,7 +14,8 @@ import { DEFAULT_PROFILES } from '@/sync/domains/profiles/profileCatalog';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { getStorage } from '@/sync/domains/state/storageStore';
-import { createUiProfileOperationsInContext } from '@/sync/ops/profiles/createUiProfileOperations';
+import { readAddressedActiveProfileInContext } from '@/sync/api/account/apiProfileCatalog';
+import { createUiProfileOperationsInContext, saveUiProfileInContext } from '@/sync/ops/profiles/createUiProfileOperations';
 import type { LazyActionAccountContext } from './actionAccountContext';
 
 /** Each invocation keeps the one Home/Account context already admitted by the Action host. */
@@ -67,8 +68,13 @@ export function createUiProfileActionExecuteV1(account: LazyActionAccountContext
                 },
             });
         };
+        const read = async ({ id }: Readonly<{ id: string }>) =>
+            await readAddressedActiveProfileInContext(account, id, context.signal) ?? (await resolveOperations()).read({ id });
         const execute = createProfileActionExecuteV1({
             operations: resolveOperations,
+            read,
+            save: input => saveUiProfileInContext({ scope: account.accountLifetime.scope, context: account,
+                signal: context.signal, isCurrent }, input, resolveOperations),
             readSkillLibrary: async signal => {
                 assertCurrent();
                 const items = await readUiSkillLibraryCatalogV1(account, signal, undefined, context);
@@ -90,7 +96,7 @@ export function createUiProfileActionExecuteV1(account: LazyActionAccountContext
                 return { status: 'updated', id, favorite };
             },
             edit: async ({ id, expectedRevision, expectedArtifactRevision }) => {
-                const addressed = (await resolveOperations()).read({ id });
+                const addressed = await read({ id });
                 if (addressed.status !== 'present') return addressed;
                 if ('revision' in addressed) {
                     if (addressed.revision !== expectedRevision) return { status: 'conflict', id, revision: addressed.revision };

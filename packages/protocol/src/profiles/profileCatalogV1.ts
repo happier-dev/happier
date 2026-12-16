@@ -1,5 +1,5 @@
 import { createAccountScopedStoredContentHistoryReader, type AccountScopedContentCryptoMaterial, type ReadAccountScopedPredecessorHistory } from '../crypto/accountScopedCipher.js';
-import type { ProfileRecordV1, ProfileRowsListResponseV1 } from './profileRecordV1.js';
+import type { ProfileRecordV1, ProfileRowsListResponseV1, ProfileRowReadWithTransferV1 } from './profileRecordV1.js';
 import { ProfileReferenceGuardReadResponseV1Schema, openProfileRecordContentV1, PROFILE_RECORD_ACCOUNT_SCOPED_BLOB_KIND_V1 } from './profileRecordV1.js';
 import { openProfileTransferContentV1, type ProfileTransferControlV1, type ProfileTransferRowReadResponseV1 } from './profileTransferV1.js';
 import { PROFILE_TRANSFER_ACCOUNT_SCOPED_BLOB_KIND_V1 } from './profileTransferSchemaV1.js';
@@ -44,6 +44,40 @@ export type ProfileCatalogSnapshotV1 =
   | Readonly<{ status: 'unavailable'; reason: ProfileCatalogUnavailableReasonV1 }>
   | (ProfileCatalogInventoryV1 & Readonly<{ status: 'ready' }>)
   | (ProfileCatalogInventoryV1 & Readonly<{ status: 'partial' }>);
+
+/** Open only an addressed destination record. Missing membership or retained
+ * source authority still goes through the incumbent shared/builtin catalog. */
+export async function openActiveProfileCatalogRecordV1(input: Readonly<{
+    id: string;
+    mode: 'plain' | 'e2ee';
+    material: AccountScopedContentCryptoMaterial | null;
+    readPredecessorHistory?: ReadAccountScopedPredecessorHistory;
+    capture: ProfileRowReadWithTransferV1;
+}>): Promise<Readonly<{ status: 'opened'; row: ProfileCatalogRecordV1 }>
+    | Readonly<{ status: 'catalog-required' }>
+    | Readonly<{ status: 'unavailable'; reason: ProfileCatalogUnavailableReasonV1 }>> {
+  const { row, transferControl } = input.capture;
+  if (row.status !== 'present' && row.status !== 'absent' && row.status !== 'deleted') {
+    return { status: 'unavailable', reason: row.status };
+  }
+  if (transferControl.status !== 'present') {
+    return transferControl.status === 'absent' || transferControl.status === 'deleted'
+      ? { status: 'catalog-required' } : { status: 'unavailable', reason: transferControl.status };
+  }
+  const history = createAccountScopedStoredContentHistoryReader(input.readPredecessorHistory);
+  try {
+    const control = await history.open({ ...input, kind: PROFILE_TRANSFER_ACCOUNT_SCOPED_BLOB_KIND_V1, content: transferControl.content },
+      predecessorHistory => openProfileTransferContentV1({ ...input, content: transferControl.content, predecessorHistory }));
+    if (control.status !== 'opened') return control;
+    if (control.record.phase !== 'active' || row.status !== 'present') return { status: 'catalog-required' };
+    const opened = await history.open({ ...input, kind: PROFILE_RECORD_ACCOUNT_SCOPED_BLOB_KIND_V1, content: row.content },
+      predecessorHistory => openProfileRecordContentV1({ ...input, expectedId: input.id, content: row.content, predecessorHistory }));
+    if (opened.status !== 'opened') return opened;
+    return { status: 'opened', row: { revision: row.revision, record: opened.record } };
+  } finally {
+    history.dispose();
+  }
+}
 
 type ProfileCatalogLoadInputV1 = Readonly<{
   mode: 'plain' | 'e2ee';
@@ -137,7 +171,9 @@ async function readProfileCatalogV1(input: ProfileCatalogLoadInputV1,
       predecessorHistory => openProfileTransferContentV1({ ...input, content: transferContent, predecessorHistory })) : null;
   if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
   const pageControlActive = pageControl?.status === 'opened' && pageControl.record.phase === 'active';
-  if (!input.readSource || pageControlActive) {
+  // The active single page is the whole destination read snapshot. Across pages,
+  // keep checking that no other Account writer overtook the enumeration.
+  if (pageControlActive ? cursor !== undefined : !input.readSource) {
     const [read, checkedTransfer] = await Promise.all([input.readReferenceGuard(), input.readTransfer()]);
     if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
     if (read.status !== 'ready') return { status: 'unavailable', reason: read.status };

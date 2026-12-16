@@ -1,12 +1,12 @@
 import { readHomeStackSkillHeadersV1 } from '@happier-dev/protocol/prompts/library/skills/convertStackSkillEntriesV1';
 import axios from '@/api/client/credentialAxios';
 import { randomBytes } from 'node:crypto';
-import { loadProfileCatalogV1, type ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
+import { loadProfileCatalogV1, openActiveProfileCatalogRecordV1, type ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
 import { isLegacyProfileSourcePreservingCloneV1, loadAiLaunchProfileArtifacts, removeProfilePreferenceReferencesV1, readEffectiveProfileSecretBindingsV1 } from '@happier-dev/protocol/profiles/read';
-import { prepareBuiltinProfileAttachmentV1 } from '@happier-dev/protocol/profiles/profileOperations';
+import { prepareBuiltinProfileAttachmentV1, readAdmittedProfileRecordV1 } from '@happier-dev/protocol/profiles/profileOperations';
 import { PROFILE_ROWS_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, ProfileRowsListResponseV1Schema, ProfileReferenceGuardReadResponseV1Schema,
   ProfileRowMutationV1Schema, ProfileRowMutationResponseV1Schema, sealProfileRecordContentV1,
-  parseProfileRecordForMutationV1,
+  parseProfileRecordForMutationV1, PROFILE_RECORD_READ_ROUTE_V1, ProfileRowReadWithTransferV1Schema,
   PROFILE_PROVIDER_CONVERSION_ROUTE_V1, ProfileProviderConversionMutationV1Schema, ProfileProviderConversionResponseV1Schema,
   type ProfileProviderConversionMutationV1, type ProfileRecordV1, type ProfileRowMutationV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
@@ -77,17 +77,19 @@ function createCapturedCliProfileStore(input: Readonly<{
   };
   const headers = { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${input.credentials.token}`,
     'Content-Type': 'application/json' };
-  const request = async (path: string, body?: unknown) => {
+  const request = async (path: string, body?: unknown, addressedRead = false) => {
     await verifyCurrent();
     const options = { headers, ...(input.signal ? { signal: input.signal } : {}), validateStatus: () => true };
     const response = body === undefined ? await axios.get(`${base}${path}`, options)
-      : await axios.post(`${base}${path}`, body, options).catch(() => {
+      : await axios.post(`${base}${path}`, body, options).catch(cause => {
+        if (addressedRead) throw cause;
         // A dispatched mutation may already have committed; no automatic replay.
         throw new ProfileAccountTransportError('outcome_unknown', 'Profile mutation outcome is unknown');
       });
     // Effect-only mutation receipts remain truthful after caller retirement.
     // Reads still refuse private disclosure from a retired Account.
-    if (body === undefined) await verifyCurrent();
+    if (body === undefined || addressedRead) await verifyCurrent();
+    if (addressedRead && (response.status === 404 || response.status === 400)) return null;
     if (response.status < 200 || response.status >= 300 && response.status !== 409) {
       throw new ProfileAccountTransportError(
         response.status === 401 ? 'unauthorized' : response.status === 403 ? 'forbidden'
@@ -192,7 +194,29 @@ function createCapturedCliProfileStore(input: Readonly<{
     }
     return { catalog, artifactsById };
   };
+  const readProfile = async (id: string) => {
+    const [context, capture] = await Promise.all([
+      readStorageContext('identity'),
+      request(PROFILE_RECORD_READ_ROUTE_V1, { id, includeTransferControl: true }, true),
+    ]);
+    if (capture === null) return null;
+    const opened = await openActiveProfileCatalogRecordV1({ ...context, id, capture: ProfileRowReadWithTransferV1Schema.parse(capture) });
+    await verifyCurrent();
+    if (opened.status === 'catalog-required') return null;
+    if (opened.status === 'unavailable') return opened;
+    // The catalog's predecessor skill migration still owns unconsumed stack entries.
+    if (opened.row.record.promptStack.some(entry => entry.enabled && entry.skillMigrationV1 !== true)) return null;
+    const artifactsById = opened.row.record.definition.kind === 'artifact'
+      ? await runWithServerHttpBaseUrl(base, async () => {
+        const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
+        const { read, readMany } = createCredentialedAccountArtifactStore(input.credentials);
+        return loadAiLaunchProfileArtifacts([opened.row.record], { read, readMany }, input.signal);
+      }) : new Map<string, ArtifactSharingResourceV1>();
+    await verifyCurrent();
+    return readAdmittedProfileRecordV1(opened.row, artifactsById);
+  };
   const store = {
+    readProfile,
     assertCurrent,
     readStorageContext,
     readProfileCatalog,

@@ -212,6 +212,8 @@ type HostOperation<TId extends ProfileActionIdV1> = (input: ProfileActionInputBy
   => Promise<ProfileActionOutputByIdV1[TId] | ActionExecuteFailure>;
 export type ProfileActionHostPortsV1 = Readonly<{
   operations: ProfileOperations | (() => Promise<ProfileOperations>);
+  read?: HostOperation<'launch_profiles.read'>;
+  save?: HostOperation<'launch_profiles.save'>;
   readSkillLibrary?: (signal?: AbortSignal) => Promise<readonly Readonly<{ id: string; name: string }>[] >;
   select?: HostOperation<'launch_profiles.select'>;
   favorite?: HostOperation<'launch_profiles.favorite.set'>;
@@ -231,7 +233,7 @@ export function createProfileActionExecuteV1(ports: ProfileActionHostPortsV1) {
     const unsupported = (): ActionExecuteFailure => ({ ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${request.actionId}` });
     if (context.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
     switch (request.actionId) {
-      case 'launch_profiles.read': result = (await resolveOperations()).read(request.input); break;
+      case 'launch_profiles.read': result = ports.read ? await ports.read(request.input, context) : (await resolveOperations()).read(request.input); break;
       case 'launch_profiles.search': result = (await resolveOperations()).search(request.input); break;
       case 'launch_profiles.create': result = await (await resolveOperations()).save(request.input); break;
       case 'launch_profiles.save': {
@@ -247,7 +249,7 @@ export function createProfileActionExecuteV1(ports: ProfileActionHostPortsV1) {
           }
           input = { ...input, skillSeeds: [...new Set(skillSeeds)] };
         }
-        result = await (await resolveOperations()).save(input); break;
+        result = ports.save ? await ports.save(input, context) : await (await resolveOperations()).save(input); break;
       }
       case 'launch_profiles.duplicate': result = await (await resolveOperations()).duplicate(request.input); break;
       case 'launch_profiles.enabled.set': result = await (await resolveOperations()).setEnabled(request.input); break;
