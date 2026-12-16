@@ -18,7 +18,7 @@ import { getNewSessionOrganizationActionChipPlacement, getNewSessionSpaceActionC
 import { getExecutionRunReportChipPlacement, getExecutionRunStartChipDefinitions } from '@/components/sessions/runs/launcher/executionRunStartChipPlacements';
 import { getWorkflowContextChipDefinitions, getWorkflowStartVisibilityChipPlacement, getWorkflowStartFolderChipPlacement, getWorkflowStartWhereChipPlacement } from '@/components/workflows/workflowComposerControlPlacements';
 
-import { AGENT_INPUT_CONTROL_REGISTRY, AGENT_INPUT_FIELD_ACCESSORY_REGISTRY, findAgentInputControlDescriptor, getAgentInputFieldAccessoryPlacement, type AgentInputFieldAccessoryId } from './agentInputControlRegistry';
+import { AGENT_INPUT_CONTROL_REGISTRY, AGENT_INPUT_FIELD_ACCESSORY_REGISTRY, getAgentInputControlRegistry, getAgentInputFieldAccessoryPlacement, type AgentInputFieldAccessoryId } from './agentInputControlRegistry';
 import {
     isAgentInputPluginControlId,
     type AgentInputControlId,
@@ -54,28 +54,29 @@ export function resolveAgentInputPlacementContext(
 }
 
 function projectDescriptors(params: ProjectionInput, definitions: readonly AdmittedDefinition[]): readonly AgentInputPlacementDescriptor[] {
+    const registry = getAgentInputControlRegistry(params.newSession);
     const contained = params.containedControlIds ? new Set(params.containedControlIds) : null;
     const descriptors: AgentInputPlacementDescriptor[] = [];
     const seen = new Set<string>();
     const add = (controlId: AgentInputControlId, placement: AgentInputControlPlacement, slot: AgentInputPlacementDescriptor['slot']) => {
         if (controlId === 'actionMenu' || controlId === 'stop' || (contained && !contained.has(controlId))) return;
-        const registry = isAgentInputPluginControlId(controlId) ? null : findAgentInputControlDescriptor(controlId);
-        if (!registry && !isAgentInputPluginControlId(controlId)) return;
+        const control = registry.find(entry => entry.id === controlId);
+        if (!control && !isAgentInputPluginControlId(controlId)) return;
         if (seen.has(placement.id)) throw new Error(`Duplicate composer placement id: ${placement.id}`);
         seen.add(placement.id);
         const allowedPlacements = params.newSession && (controlId === 'machine' || controlId === 'path')
             ? ['pinned', 'overflow'] as const
-            : registry?.allowedPlacements;
-        const menu = registry?.menu || placement.menu ? { ...registry?.menu, ...placement.menu } : undefined;
+            : control?.allowedPlacements;
+        const menu = control?.menu || placement.menu ? { ...control?.menu, ...placement.menu } : undefined;
         descriptors.push({
             ...placement,
             ...(menu ? { menu } : {}),
             controlId,
-            line: placement.line ?? registry?.line ?? 'primary',
+            line: placement.line ?? control?.line ?? 'primary',
             slot,
-            defaultPlacement: (params.phone ? registry?.phoneDefaultPlacement : undefined)
+            defaultPlacement: (params.phone ? control?.phoneDefaultPlacement : undefined)
                 ?? placement.defaultPlacement
-                ?? registry?.defaultPlacement
+                ?? control?.defaultPlacement
                 ?? 'overflow',
             ...(allowedPlacements ? { allowedPlacements } : {}),
             pending: placement.pending === true,
@@ -83,10 +84,10 @@ function projectDescriptors(params: ProjectionInput, definitions: readonly Admit
     };
     for (const core of params.coreControls) {
         if (core.id === 'actionMenu' || core.id === 'stop' || (contained && !contained.has(core.id))) continue;
-        const registry = findAgentInputControlDescriptor(core.id);
-        const title = core.title ?? (registry?.titleKey ? t(registry.titleKey) : undefined);
+        const control = registry.find(entry => entry.id === core.id);
+        const title = core.title ?? (control?.titleKey ? t(control.titleKey) : undefined);
         if (!title) throw new Error(`Composer control requires factory catalog metadata: ${core.id}`);
-        add(core.id, { id: core.id, title, icon: core.icon ?? registry?.icon, pending: core.pending }, 'chip');
+        add(core.id, { id: core.id, title, icon: core.icon ?? control?.icon, pending: core.pending }, 'chip');
     }
     for (const definition of definitions) add(definition.controlId, definition.placement, 'chip');
     for (const accessory of params.accessories ?? []) {
@@ -94,10 +95,10 @@ function projectDescriptors(params: ProjectionInput, definitions: readonly Admit
         // group supplies capability admission without turning them into chips.
         add('shortcuts', { ...getAgentInputFieldAccessoryPlacement(accessory.id, accessory.pending), ...accessory }, 'fieldAccessory');
     }
-    return orderDescriptors(descriptors);
+    return orderDescriptors(descriptors, registry);
 }
 
-function orderDescriptors(descriptors: readonly AgentInputPlacementDescriptor[]): readonly AgentInputPlacementDescriptor[] {
+function orderDescriptors(descriptors: readonly AgentInputPlacementDescriptor[], registry: ReturnType<typeof getAgentInputControlRegistry>): readonly AgentInputPlacementDescriptor[] {
     const groups = new Map<AgentInputControlId, AgentInputPlacementDescriptor[]>();
     const plugins: AgentInputPlacementDescriptor[] = [];
     const accessories: AgentInputPlacementDescriptor[] = [];
@@ -112,7 +113,7 @@ function orderDescriptors(descriptors: readonly AgentInputPlacementDescriptor[])
             else groups.set(descriptor.controlId, [descriptor]);
         }
     }
-    return [...AGENT_INPUT_CONTROL_REGISTRY.flatMap(control => groups.get(control.id) ?? []), ...plugins, ...accessories];
+    return [...registry.flatMap(control => groups.get(control.id) ?? []), ...plugins, ...accessories];
 }
 
 function getStaticFactoryDefinitions(context: AgentInputPlacementContext): readonly AdmittedDefinition[] {
@@ -221,7 +222,7 @@ export function buildAgentInputPlacementCatalog(params: CatalogInput = {}): read
         if (descriptor.controlId === 'stop' || descriptor.controlId === 'actionMenu') continue;
         merged.set(descriptor.id, descriptor);
     }
-    return orderDescriptors([...merged.values()]);
+    return orderDescriptors([...merged.values()], getAgentInputControlRegistry(context === 'newSession'));
 }
 
 /** Each context uses the same placement ids/preferences, but only its own control inventory and live facts. */

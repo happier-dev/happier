@@ -9491,6 +9491,7 @@ const enNewSession = {
   // Used by new-session screen and launch flows
   title: 'Start New Session',
   wizardSection: {
+    startAs: 'Start as',
     profile: 'Profile',
     agent: 'Agent',
     model: 'Model',

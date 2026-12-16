@@ -104,6 +104,20 @@ describe('composer control catalog', () => {
         expect(controls.indexOf('approvalProfile')).toBeLessThan(controls.indexOf('storage'));
     });
 
+    it('places Start as first on the new-session composer row on desktop and phone', () => {
+        const coreControls = (['engine', 'permission', 'profile'] as const).map(id => ({ id }));
+        for (const phone of [false, true]) {
+            const row = buildAgentInputPlacementDescriptors({ coreControls, newSession: true, phone });
+            expect(row[0]).toMatchObject({
+                id: 'profile', title: 'newSession.wizardSection.startAs', defaultPlacement: 'pinned',
+            });
+        }
+        const existing = buildAgentInputPlacementDescriptors({ coreControls });
+        expect(existing.at(-1)).toMatchObject({
+            id: 'profile', title: 'newSession.wizardSection.profile', defaultPlacement: 'overflow',
+        });
+    });
+
     it('declares placement defaults and locks at the canonical registry', () => {
         expect(AGENT_INPUT_CONTROL_REGISTRY.find(control => control.id === 'permission')).toMatchObject({
             defaultPlacement: 'pinned', allowedPlacements: ['pinned', 'overflow'],

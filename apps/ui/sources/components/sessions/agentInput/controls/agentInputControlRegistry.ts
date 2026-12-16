@@ -85,6 +85,15 @@ export function getAgentInputFieldAccessoryPlacement<Id extends AgentInputFieldA
  */
 export const AGENT_INPUT_COMPACT_CONTROL_IDS = ['engine'] as const satisfies readonly AgentInputHostControlId[];
 
-export function findAgentInputControlDescriptor(id: AgentInputHostControlId): AgentInputCatalogControlDescriptor | null {
-    return AGENT_INPUT_CONTROL_REGISTRY.find((control) => control.id === id) ?? null;
+const NEW_SESSION_CONTROL_REGISTRY: readonly AgentInputCatalogControlDescriptor[] = [
+    {
+        ...AGENT_INPUT_CONTROL_REGISTRY.find(control => control.id === 'profile')!,
+        titleKey: 'newSession.wizardSection.startAs',
+        defaultPlacement: 'pinned',
+    },
+    ...AGENT_INPUT_CONTROL_REGISTRY.filter(control => control.id !== 'profile'),
+];
+
+export function getAgentInputControlRegistry(newSession?: boolean): readonly AgentInputCatalogControlDescriptor[] {
+    return newSession ? NEW_SESSION_CONTROL_REGISTRY : AGENT_INPUT_CONTROL_REGISTRY;
 }

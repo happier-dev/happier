@@ -810,6 +810,7 @@ interface AgentInputProps {
      */
     panelMaxHeightMode?: AgentInputPanelMaxHeightMode;
     profileId?: string | null;
+    profileSelectionLabel?: string;
     onProfileClick?: () => void;
     profilePopover?: AgentInputContentPopoverConfig;
     envVarsCount?: number;
@@ -1778,6 +1779,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     }, [profiles, props.profileId]);
 
         const profileLabel = React.useMemo(() => {
+            if (props.profileSelectionLabel !== undefined) return props.profileSelectionLabel;
             if (props.profileId === undefined) {
                 return null;
             }
@@ -1789,7 +1791,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         }
         const shortId = props.profileId.length > 8 ? `${props.profileId.slice(0, 8)}…` : props.profileId;
         return `${t('status.unknown')} (${shortId})`;
-        }, [props.profileId, currentProfile]);
+        }, [props.profileId, props.profileSelectionLabel, currentProfile]);
 
             const profileIcon = React.useMemo<IconName>(() => {
                 // Always show a stable "profile" icon so the chip reads as Profile selection (not "current provider").
@@ -3843,6 +3845,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         dictate: ownsFieldDictation ? getAgentInputFieldAccessoryPlacement('dictate', dictationActive) : null,
         expression: expressionControlAvailable ? getAgentInputFieldAccessoryPlacement('expression') : null,
     }), [promptLibraryControlAvailable, ownsFieldDictation, dictationActive, expressionControlAvailable]);
+    const placementContext = props.placementContext ?? resolveAgentInputPlacementContext(props.composerRef?.kind, isConversation);
     const placementDescriptors = React.useMemo(() => buildAgentInputPlacementDescriptors({
         coreControls: [
             ...(hasAgent || ((readOnly || fixedEngine) && Boolean(props.agentType || props.engineLabel)) ? [{ id: 'engine' as const }] : []),
@@ -3862,10 +3865,10 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             ...(accessoryPlacements.expression ? [accessoryPlacements.expression] : []),
         ],
         phone: phoneHardware,
-        newSession: !isConversation,
+        newSession: placementContext === 'newSession',
         ...(compactControls ? { containedControlIds: AGENT_INPUT_COMPACT_CONTROL_IDS } : {}),
     }), [hasAgent, showPermissionChip, shouldRenderSessionModeChip, hasProfile, hasEnvVars, hasMachine, hasPath, hasResume, hasFiles,
-        isConversation, props.machineName, folderChipState.kind, extraActionChips, accessoryPlacements, phoneHardware, compactControls,
+        isConversation, props.machineName, folderChipState.kind, extraActionChips, accessoryPlacements, phoneHardware, compactControls, placementContext,
         readOnly, fixedEngine, props.agentType, props.engineLabel]);
     const resolvedControls = React.useMemo(() => resolveAgentInputControlLines({
         controls: placementDescriptors,
@@ -4124,7 +4127,6 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const canCustomizeComposer = props.allowPlacementCustomization !== false && !readOnly && !controlsOnly
         && props.disabled !== true && !composerInputEditLocked;
     const customizeDescriptors = resolvedControls.controls;
-    const placementContext = props.placementContext ?? resolveAgentInputPlacementContext(props.composerRef?.kind, isConversation);
     const handleCustomizeComposer = React.useCallback(() => {
         setShowActionMenu(false);
         openComposerPlacementCustomizer({ descriptors: customizeDescriptors, context: placementContext,
