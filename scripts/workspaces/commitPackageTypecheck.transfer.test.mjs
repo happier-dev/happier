@@ -1,11 +1,48 @@
 // @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { runExactTreeValidation } from './commitPackageTypecheck.mjs';
+import { runExactTreeValidation, stageExactTreePhase } from './commitPackageTypecheck.mjs';
+
+test('retiring independent exact turns leaves only shared tooling advertised for the next transfer',
+  { skip: process.platform !== 'linux' }, async t => {
+    const repo = await mkdtemp(join(tmpdir(), 'happier-exact-transfer-'));
+    const { HOME, PATH } = process.env;
+    t.after(async () => {
+      Object.assign(process.env, { HOME, PATH });
+      await rm(repo, { recursive: true, force: true });
+    });
+    // Replace SSH only. The real sender and bare receiver negotiate each pack.
+    await writeFile(join(repo, 'ssh'), '#!/bin/bash\ncd -- "$HOME"\nexec /bin/bash -c "${!#}"\n', { mode: 0o700 });
+    process.env.HOME = repo;
+    process.env.PATH = `${repo}:${PATH}`;
+    const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+    git('init', '--quiet');
+    const tree = async value => {
+      await writeFile(join(repo, 'value'), value);
+      git('add', 'value');
+      return git('write-tree');
+    };
+    const toolingTree = await tree('shared tooling');
+    const remote = join(repo, '.happier-stack/cache/commit-typecheck-worker/controller-state/repo.git');
+    const advertised = () => new Set(git('--git-dir', remote, 'log', '--all', '--format=%T').split('\n').filter(Boolean));
+    const stage = green => stageExactTreePhase({ repo, toolingTree, id: green, request: { green, resourceClass: 'focused-validation' } },
+      { phase: 'GREEN', worker: 'linux1', connection: { alias: 'fixture', config: '/dev/null', cliHomeDir: repo },
+        signal: t.signal, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, 'controller-state') } });
+    const first = await tree('candidate one');
+    const second = await tree('candidate two');
+    const a = await stage(first);
+    assert.deepEqual(advertised(), new Set([first, toolingTree]));
+    await a.cleanup({ status: 1 });
+    assert.deepEqual(advertised(), new Set([toolingTree]));
+    const b = await stage(second);
+    assert.deepEqual(advertised(), new Set([second, toolingTree]));
+    await b.cleanup({ status: 1 });
+    assert.deepEqual(advertised(), new Set([toolingTree]));
+  });
 
 test('exact source transfers serialize per worker and release before dispatch completes', { timeout: 10_000 }, async t => {
   const repo = await mkdtemp(join(tmpdir(), 'happier-worker-transfer-'));
