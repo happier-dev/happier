@@ -30,6 +30,14 @@ type ClientEntry = Readonly<{
   redactError: (error: unknown) => Error;
 }>;
 
+type SessionCustomMcpClientPool = {
+  admit: (signal?: AbortSignal) => Promise<AbortSignal>;
+  get: (serverId: string, connection: SessionCustomMcpConnection) => Promise<ClientEntry>;
+  readOpen: (serverId: string) => Promise<ClientEntry> | undefined;
+  dispose: (reason?: unknown) => Promise<void>;
+  signal: AbortSignal;
+};
+
 function projectRemoteError(error: unknown, redact: (value: string) => string): Error {
   if (error instanceof RemoteMcpAuthenticationRequiredError || error instanceof CredentialRequestRedirectError || isRemoteMcpRequestAuthFailure(error)) {
     return error;
@@ -47,7 +55,7 @@ export function createSessionCustomMcpClientPool(input: Readonly<{
   signal?: AbortSignal;
   isCurrent?: () => boolean | Promise<boolean>;
   appsEnabled?: boolean;
-}>) {
+}>): SessionCustomMcpClientPool {
   const lifetime = new AbortController();
   const capabilities = input.appsEnabled ? MCP_APP_CLIENT_CAPABILITIES : {};
   const clients = new Map<string, Promise<ClientEntry>>();
