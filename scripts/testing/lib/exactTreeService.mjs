@@ -13,6 +13,7 @@ const serviceEnvironment = [
 export function shouldSubmitExactTreeService(role) {
   const env = process.env;
   return process.platform === 'linux'
+    && env.HAPPIER_EXACT_TREE_SERVICE !== '1'
     && role !== '--worker' && role !== '--admitted' && env.HAPPIER_DEV_TARGET_EXECUTION !== '1'
     && (Boolean(env.CODEX_TOOL_CALL_ID) || env.CLAUDECODE === '1')
     && Number(env.SYSTEMD_EXEC_PID) !== process.pid;
@@ -34,7 +35,9 @@ export async function submitExactTreeService(entry, argv, signal) {
     '--property=ExecStopPost=-/bin/echo [exact-tree] terminal result=${SERVICE_RESULT} code=${EXIT_CODE} status=${EXIT_STATUS}',
     `--unit=${unit}`, `--working-directory=${process.cwd()}`,
     ...serviceEnvironment.filter(name => env[name] !== undefined).map(name => `--setenv=${name}`),
-    '--', process.execPath, ...process.execArgv, entry, '--agent-service', ...argv,
+    '--setenv=HAPPIER_EXACT_TREE_SERVICE=1',
+    // execArgv can contain the submitter itself (node -e). Start the runner directly.
+    '--', process.execPath, entry, '--agent-service', ...argv,
   ], { env, signal, stdio: ['ignore', 'inherit', 'inherit'] });
   if (result.status !== 0) {
     const cause = result.error?.message ?? result.signal ?? `status ${result.status}`;

@@ -41,8 +41,37 @@ function fixture(t) {
         { cwd, env: { ...env, ...markers }, encoding: 'utf8' })
       : spawnSync(command[0], command.slice(1), { cwd, env: { ...env, ...markers }, encoding: 'utf8' });
   };
-  return { launch, cwd };
+  return { launch, cwd, env };
 }
+
+linuxTest('an inline submitter starts the runner once instead of replaying the submitting program', t => {
+  const { cwd, env } = fixture(t);
+  const service = new URL('./lib/exactTreeService.mjs', import.meta.url);
+  // The 9bf04815 caller submitted directly from node -e. Capture systemd's
+  // command and execute one generation only, even if it submits again.
+  const program = `import { submitExactTreeService } from ${JSON.stringify(service.href)};
+    await submitExactTreeService(${JSON.stringify(runner)}, process.argv.slice(1));`;
+  const agent = { CODEX_TOOL_CALL_ID: 'agent-tool', CLAUDECODE: '1' };
+  const parent = spawnSync(process.execPath, ['--input-type=module', '-e', program, '--', '--component', '.'],
+    { cwd, env: { ...env, ...agent }, encoding: 'utf8' });
+  assert.equal(parent.status, 0, parent.stderr);
+  const { args, settings } = JSON.parse(parent.stdout.split('\n').find(line => line.startsWith('{')));
+  const [command, ...argv] = args.slice(args.indexOf('--') + 1);
+  const child = spawnSync(command, argv, { cwd, env: { ...env, ...agent, ...settings }, encoding: 'utf8' });
+  assert.doesNotMatch(child.stdout, /submitting unit=/);
+  assert.equal(child.status, 1, child.stderr);
+  assert.match(child.stderr, /Provide --base/);
+  assert.match(child.stdout, /invocation=/);
+  assert.equal(settings.HAPPIER_EXACT_TREE_SERVICE, '1');
+});
+
+linuxTest('a marked service never requeues when the first argument is an ordinary option', t => {
+  const { launch } = fixture(t);
+  const result = launch(['--component', '.'], { HAPPIER_EXACT_TREE_SERVICE: '1', CLAUDECODE: '1' });
+  assert.doesNotMatch(result.stdout, /submitting unit=/);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Provide --base/);
+});
 
 linuxTest('agent-owned exact submission preserves the admission age, lane directory and literal command', t => {
   const { launch, cwd } = fixture(t);
