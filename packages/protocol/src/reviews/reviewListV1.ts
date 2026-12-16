@@ -5,7 +5,9 @@ import { ReviewListFilterV1Schema } from './reviewListFilterV1.js';
 import { ResourceSpaceMembershipV1Schema } from '../collections/spaces/resourceSpaceMembershipV1.js';
 import { ReviewCommentAppearanceInputV1Schema } from './comments/v1.js';
 import { ReviewHumanStateV1Schema, ReviewNeedsYouV1Schema } from './reviewHumanV1.js';
-import { ArtifactHttpHeaderReadV1Schema, ArtifactHttpReadV1Schema } from '../artifacts/artifactAccessV1.js';
+import { ArtifactHttpHeaderReadV1Schema, ArtifactHttpReadV1Schema, type ArtifactHttpReadV1 } from '../artifacts/artifactAccessV1.js';
+import { computeCanonicalDomainSeparatedHexDigest } from '../crypto/canonicalDigest.js';
+import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { ReviewCommentOperationErrorCodeV1Schema } from './comments/actions.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 
@@ -52,10 +54,20 @@ export type ReviewListResponseV1 = z.infer<typeof ReviewListResponseV1Schema>;
 
 export const REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1 = 'includeContentArtifact';
 export const REVIEW_GET_HEADER_ARTIFACT_QUERY_V1 = 'includeHeaderArtifact';
+export const REVIEW_GET_KNOWN_CONTENT_ARTIFACT_TAG_QUERY_V1 = 'knownContentArtifactTag';
+export const ReviewContentArtifactTagV1Schema = z.string().check(z.regex(/^[a-f0-9]{64}$/));
+
+/** The admitted header includes the current body revision, content key envelope and caller's access. */
+export function computeReviewContentArtifactTagV1(
+  { body: _body, ...header }: Omit<ArtifactHttpReadV1, 'body'> & { body?: string },
+): string {
+  return computeCanonicalDomainSeparatedHexDigest('happier.review.content-artifact.v1', [createCanonicalJsonSigningInput(header)]);
+}
 export const ReviewGetHttpBodyV1Schema = z.strictObject({ reviewId: id });
 export const ReviewGetRequestV1Schema = z.extend(ReviewGetHttpBodyV1Schema, {
   includeContentArtifact: z.optional(z.literal(true)),
   includeHeaderArtifact: z.optional(z.literal(true)),
+  knownContentArtifactTag: z.optional(ReviewContentArtifactTagV1Schema),
 });
 export type ReviewGetRequestV1 = z.infer<typeof ReviewGetRequestV1Schema>;
 const ReviewGetHeaderV1Schema = z.pick(ReviewArtifactHeaderV1Schema, { title: true, requestedBy: true });
@@ -63,12 +75,14 @@ export const ReviewGetResponseV1Schema = z.strictObject({
   review: ReviewListItemV1Schema,
   human: ReviewHumanStateV1Schema,
   contentArtifact: z.optional(ArtifactHttpReadV1Schema),
+  contentArtifactUnchanged: z.optional(z.literal(true)),
   reviewHeader: z.optional(z.nullable(ReviewGetHeaderV1Schema)),
 });
 export const ReviewGetHttpResponseV1Schema = z.strictObject({
   review: ReviewGetResponseV1Schema.shape.review,
   human: ReviewGetResponseV1Schema.shape.human,
   contentArtifact: ReviewGetResponseV1Schema.shape.contentArtifact,
+  contentArtifactUnchanged: ReviewGetResponseV1Schema.shape.contentArtifactUnchanged,
   headerArtifact: z.optional(z.nullable(ArtifactHttpHeaderReadV1Schema)),
 });
 export type ReviewGetHttpResponseV1 = z.infer<typeof ReviewGetHttpResponseV1Schema>;

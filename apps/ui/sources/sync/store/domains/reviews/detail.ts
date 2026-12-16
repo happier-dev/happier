@@ -20,6 +20,8 @@ export type ReviewDetailData = Readonly<{
     artifact?: DecryptedArtifact | null;
     /** The same opened record's codec, minted for this Review under this Account, for its comment reads. */
     openedContent?: OpenedArtifactViewContent;
+    /** Validator for the admitted bundled body held by this scoped snapshot. */
+    contentArtifactTag?: string;
 }>;
 
 export type ReviewDetailSnapshot = Readonly<{

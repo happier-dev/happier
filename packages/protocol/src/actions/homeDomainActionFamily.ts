@@ -1,5 +1,5 @@
 import { ReviewHumanErrorV1Schema } from '../reviews/reviewHumanV1.js';
-import { REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1, REVIEW_GET_HEADER_ARTIFACT_QUERY_V1, ReviewCommentReadErrorV1Schema, ReviewGetHttpResponseV1Schema, ReviewGetRequestV1Schema } from '../reviews/reviewListV1.js';
+import { REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1, REVIEW_GET_HEADER_ARTIFACT_QUERY_V1, REVIEW_GET_KNOWN_CONTENT_ARTIFACT_TAG_QUERY_V1, ReviewCommentReadErrorV1Schema, ReviewGetHttpResponseV1Schema, ReviewGetRequestV1Schema } from '../reviews/reviewListV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { AccountAvatarUpdateErrorV1Schema, AccountUsernameUpdateErrorV1Schema } from '../account/profile.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -362,11 +362,12 @@ export function bindHomeDomainActionHttpRequestV1(
     input,
   });
   if (actionId === 'review.get') {
-    const { includeContentArtifact, includeHeaderArtifact, ...body } = ReviewGetRequestV1Schema.parse(request.body);
+    const { includeContentArtifact, includeHeaderArtifact, knownContentArtifactTag, ...body } = ReviewGetRequestV1Schema.parse(request.body);
     // Older Homes ignore projection hints and receive the same closed POST body.
     const query = new URLSearchParams();
     if (includeContentArtifact) query.set(REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1, 'true');
     if (includeHeaderArtifact) query.set(REVIEW_GET_HEADER_ARTIFACT_QUERY_V1, 'true');
+    if (includeContentArtifact && knownContentArtifactTag) query.set(REVIEW_GET_KNOWN_CONTENT_ARTIFACT_TAG_QUERY_V1, knownContentArtifactTag);
     return query.size ? { ...request, path: `${request.path}?${query}`, body } : request;
   }
   if (actionId === 'identity.githubApps.list') {

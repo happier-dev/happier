@@ -22,9 +22,10 @@ const loader = createScopedSnapshotLoader<Target>({
         ...handlers, retire: () => { retireReviewDetail(target.key); handlers.retire(); },
     }),
     load: async (target, context) => {
+        const retainedDetail = getReviewDetailSnapshot(target.key).data;
         beginReviewDetailLoad(target.key);
         const result = await readReviewDetail(target.scope, target.reviewId, context.signal,
-            { includeRecord: () => recordConsumers.has(target.key), openedContent: target.takeOpenedContent?.() });
+            { includeRecord: () => recordConsumers.has(target.key), openedContent: target.takeOpenedContent?.(), retainedDetail });
         if (context.signal.aborted) return;
         if (result.kind === 'completed') {
             applyReviewDetail(target.key, result.value, context.isCurrent());

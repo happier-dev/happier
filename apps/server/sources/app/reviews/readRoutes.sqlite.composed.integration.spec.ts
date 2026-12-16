@@ -5,7 +5,7 @@ import Fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { ReviewListResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
+import { computeReviewContentArtifactTagV1, ReviewListResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListPageV1';
 import { createAccountServerActionDeps } from '../../../../cli/src/api/accountServerActionDeps';
 import { auth } from '@/app/auth/auth';
@@ -775,6 +775,42 @@ describe('Review read Actions through authenticated HTTP', () => {
         expect(headerGrant.statusCode).toBe(200);
         if (encryptionMode === 'e2ee') expect(headerGrant.json()).toHaveProperty('headerArtifact', null);
         else expect(headerGrant.json()).toHaveProperty('headerArtifact.access', 'view');
+
+        // Match only the exact disclosed Artifact projection, including the key and body revision.
+        const tag = computeReviewContentArtifactTagV1(bundled.json().contentArtifact);
+        const readRetained = (token: string) => app.inject({ method: 'POST',
+            url: `/v1/reviews/get?includeContentArtifact=true&knownContentArtifactTag=${tag}`,
+            headers: { authorization: `Bearer ${token}` }, payload: { reviewId } });
+        artifactReads.length = 0;
+        const retained = await readRetained(ownerToken);
+        const retainedReads = artifactReads.length;
+        const otherAccount = await readRetained(outsiderToken);
+        expect(otherAccount.statusCode).toBe(200);
+        expect(otherAccount.json()).not.toHaveProperty('contentArtifactUnchanged');
+        if (encryptionMode === 'e2ee') {
+            expect(otherAccount.json()).not.toHaveProperty('contentArtifact');
+            const newKey = randomBytes(32);
+            await db.artifact.update({ where: { id: reviewId }, data: { dataEncryptionKey: newKey } });
+            const rekeyed = await readRetained(ownerToken);
+            expect(rekeyed.json()).toHaveProperty('contentArtifact.dataEncryptionKey', privacyKit.encodeBase64(newKey));
+            expect(rekeyed.json()).not.toHaveProperty('contentArtifactUnchanged');
+        }
+        const body = encryptionMode === 'e2ee' ? randomBytes(64)
+            : privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: 'New evidence' }));
+        await db.artifact.update({ where: { id: reviewId }, data: { body, bodyVersion: { increment: 1 } } });
+        artifactReads.length = 0;
+        const updated = await readRetained(ownerToken);
+        expect(updated.statusCode).toBe(200);
+        expect(updated.json()).toHaveProperty('contentArtifact.body', privacyKit.encodeBase64(body));
+        expect(updated.json()).not.toHaveProperty('contentArtifactUnchanged');
+        console.info('REVIEW_BUNDLED_CONTENT_COST', JSON.stringify({
+            mode: encryptionMode, coldBytes: Buffer.byteLength(bundled.body),
+            unchangedBytes: Buffer.byteLength(retained.body), changedBytes: Buffer.byteLength(updated.body),
+            retainedReads, changedReads: artifactReads.length,
+        }));
+        expect(retained.statusCode).toBe(200);
+        expect(retained.json()).toEqual({ ...summary.json(), contentArtifactUnchanged: true });
+        expect(retainedReads).toBe(artifactReads.length);
     });
 
     it('reads persisted findings beyond one page and only the current requested-person verdict', async () => {

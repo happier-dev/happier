@@ -29,6 +29,7 @@ export type ReviewReadsActionInputById = {
         reviewId: string;
         includeContentArtifact?: true | undefined;
         includeHeaderArtifact?: true | undefined;
+        knownContentArtifactTag?: string | undefined;
     };
     readonly "review.history.list": {
         reviewId: string;
@@ -93,6 +94,7 @@ export type ReviewReadsActionResultById = {
             needsYou: ActionDtoShape_2219cfa4aed010db;
         };
         contentArtifact?: undefined | ActionDtoShape_e03441a581de1012;
+        contentArtifactUnchanged?: true | undefined;
         reviewHeader?: null | undefined | {
             title: string;
             requestedBy?: undefined | ActionDtoShape_c9deafdeb0d6f7d9 | ActionDtoShape_51f0c8f9991a3e06 | ActionDtoShape_fe8dc90784b66ff3;

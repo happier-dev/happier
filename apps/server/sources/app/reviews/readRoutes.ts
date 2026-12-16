@@ -2,6 +2,7 @@ import { z } from 'zod/mini';
 import {
     ReviewCommentReadErrorV1Schema, ReviewListRequestV1Schema, ReviewListResponseV1Schema,
     REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1, REVIEW_GET_HEADER_ARTIFACT_QUERY_V1, ReviewGetHttpBodyV1Schema, ReviewGetHttpResponseV1Schema,
+    REVIEW_GET_KNOWN_CONTENT_ARTIFACT_TAG_QUERY_V1, ReviewContentArtifactTagV1Schema, computeReviewContentArtifactTagV1,
     ReviewHistoryRequestV1Schema, ReviewHistoryResponseV1Schema,
 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { ReviewHumanErrorCodeV1Schema, ReviewHumanErrorV1Schema } from '@happier-dev/protocol/reviews/reviewHumanV1';
@@ -51,6 +52,7 @@ export async function readAdmittedReviewGetInTx(tx: Tx, input: Readonly<{
     reviewId: string;
     includeContentArtifact: boolean;
     includeHeaderArtifact?: boolean;
+    knownContentArtifactTag?: string;
 }>) {
     const access = await resolveReviewAccessInTx(tx, { actorAccountId: input.actorAccountId, reviewId: input.reviewId,
         includeDetail: true, includeContentArtifact: input.includeContentArtifact, includeHeaderArtifact: input.includeHeaderArtifact });
@@ -64,7 +66,11 @@ export async function readAdmittedReviewGetInTx(tx: Tx, input: Readonly<{
     const review = projectAdmittedReviewDetail(access, countsById.get(access.reviewId) ?? { total: 0, needsDecision: 0 });
     const content = access.content;
     const header = content ?? access.header;
-    return { review, human, ...(content?.ok ? { contentArtifact: projectArtifactHttpRead(content.artifact) } : {}),
+    const unchanged = content?.ok && input.knownContentArtifactTag !== undefined
+        && input.knownContentArtifactTag === computeReviewContentArtifactTagV1(projectArtifactHttpHeaderRead(content.artifact));
+    return { review, human,
+        ...(unchanged ? { contentArtifactUnchanged: true as const }
+            : content?.ok ? { contentArtifact: projectArtifactHttpRead(content.artifact) } : {}),
         ...(input.includeHeaderArtifact ? { headerArtifact: header?.ok ? projectArtifactHttpHeaderRead(header.artifact) : null } : {}) };
 }
 
@@ -106,7 +112,8 @@ export function registerReviewReadRoutes(app: Fastify) {
         schema: {
             body: ReviewGetHttpBodyV1Schema,
             querystring: z.object({ [REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1]: z.optional(z.literal('true')),
-                [REVIEW_GET_HEADER_ARTIFACT_QUERY_V1]: z.optional(z.literal('true')) }),
+                [REVIEW_GET_HEADER_ARTIFACT_QUERY_V1]: z.optional(z.literal('true')),
+                [REVIEW_GET_KNOWN_CONTENT_ARTIFACT_TAG_QUERY_V1]: z.optional(ReviewContentArtifactTagV1Schema) }),
             response: { 200: ReviewGetHttpResponseV1Schema, ...errorResponses },
         },
     }, async (request, reply) => {
@@ -117,6 +124,7 @@ export function registerReviewReadRoutes(app: Fastify) {
                 reviewId: request.body.reviewId,
                 includeContentArtifact: !!request.query[REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1],
                 includeHeaderArtifact: !!request.query[REVIEW_GET_HEADER_ARTIFACT_QUERY_V1],
+                knownContentArtifactTag: request.query[REVIEW_GET_KNOWN_CONTENT_ARTIFACT_TAG_QUERY_V1],
             })));
         } catch (error) { sendReadError(reply, error); return reply; }
     });

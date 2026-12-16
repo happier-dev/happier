@@ -3,7 +3,7 @@ import { observeReviewDetail, refreshReviewDetail } from './detail';
 import { getReviewDetailSnapshot, reviewDetailKey } from '@/sync/store/domains/reviews/detail';
 import '@/sync/ops/actions/defaultActionExecutor';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { ReviewGetRequestV1Schema, type ReviewGetResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
+import { computeReviewContentArtifactTagV1, ReviewGetRequestV1Schema, type ReviewGetResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { deriveArtifactStoredKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import * as serverProfiles from '@/sync/domains/server/serverProfiles';
 import { setActiveServerId } from '@/sync/domains/server/serverProfiles';
@@ -77,6 +77,75 @@ describe('demanded Review detail through the real Action and Account transport',
             });
             expect(counts).toEqual({ detail: 3, list: 3 });
         } finally { finishRead(); releases.forEach(release => release()); }
+    });
+
+    it.each(['current', 'legacy'] as const)('refreshes an opened Review across decision and mixed body changes on a %s Home', async (homeVersion) => {
+        const serverId = await homes.addHome({ serverUrl: 'https://review-retained-body.example', name: 'Retained Review', accountId: 'alice' });
+        await setActiveServerId(serverId, { scope: 'device' });
+        const scope = { serverId, accountId: 'alice' };
+        const key = reviewDetailKey(scope, 'retained');
+        function storedRecord(version: number, title: string) {
+            return createPlainArtifactHttpFixture({
+                id: 'retained', title, isDecrypted: true,
+                header: { kind: 'review.v1', v: 1, reviewId: 'retained', title },
+                body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2,
+                    reviewerIds: ['reviewer'], runs: [{ kind: 'workflow', runId: `run-${version}` }],
+                    reviewerQuality: [{ reviewerId: 'reviewer', displayName: 'Reviewer', score: version,
+                        rationale: 'Evidence '.repeat(version * 32) }] }] }),
+                ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: version,
+                bodyVersion: version, seq: version, createdAt: 1, updatedAt: version + 1,
+            }, 'alice');
+        }
+        let stored = storedRecord(1, 'Original evidence');
+        let needsDecision = 3;
+        const bodyBytes: number[] = [];
+        homes.artifacts(serverId).replaceStoredRow(stored);
+        homes.answer(serverId, 'POST /v1/reviews/get', { select: (_input, request) => {
+            const response = detail('retained', needsDecision);
+            const query = new URL(request.url).searchParams;
+            const contentArtifact = query.get('includeContentArtifact') === 'true'
+                ? projectArtifactBoundaryReadRow(stored)
+                : undefined;
+            const unchanged = homeVersion === 'current' && contentArtifact !== undefined
+                && query.get('knownContentArtifactTag') === computeReviewContentArtifactTagV1(contentArtifact);
+            bodyBytes.push(contentArtifact && !unchanged ? new TextEncoder().encode(contentArtifact.body).byteLength : 0);
+            return { body: { ...response, ...(unchanged ? { contentArtifactUnchanged: true }
+                : contentArtifact ? { contentArtifact } : {}) } };
+        } });
+        const wake = (serverRevision: number) => publishHomeAccountChange(serverId, ['retained'], {
+            changeKinds: ['artifact'], feedPageConsumed: true,
+            artifactKinds: [deriveArtifactStoredKindV1({ kind: REVIEW_ARTIFACT_KIND_V1 })],
+            reviewCommentChanges: [{ reviewId: 'retained', commentId: 'finding', serverRevision, state: 'open' }],
+        });
+        const start = homes.requests.length;
+        const release = observeReviewDetail(scope, 'retained', { includeRecord: true });
+        try {
+            await waitForHomeGovernance(() => {
+                expect(getReviewDetailSnapshot(key).data?.record?.title).toBe('Original evidence');
+                expect(getReviewDetailSnapshot(key).data?.review.counts.needsDecision).toBe(3);
+            });
+            needsDecision = 2;
+            wake(2);
+            await waitForHomeGovernance(() => expect(getReviewDetailSnapshot(key).data?.review.counts.needsDecision).toBe(2));
+            expect(getReviewDetailSnapshot(key).data?.record?.title).toBe('Original evidence');
+
+            stored = storedRecord(2, 'Updated evidence');
+            homes.artifacts(serverId).replaceStoredRow(stored);
+            needsDecision = 1;
+            // A retained change row can carry both a new body and comment facts.
+            wake(3);
+            await waitForHomeGovernance(() => {
+                expect(getReviewDetailSnapshot(key).data?.review.counts.needsDecision).toBe(1);
+                expect(getReviewDetailSnapshot(key).data?.record?.title).toBe('Updated evidence');
+            });
+            const fallbackReads = homes.requests.slice(start).filter(request => request.path === '/v1/artifacts/retained').length;
+            console.info('REVIEW_RETAINED_BODY_COST', JSON.stringify({ homeVersion, bodyBytes, fallbackReads }));
+            expect(fallbackReads).toBe(0);
+            expect(bodyBytes).toHaveLength(3);
+            expect(bodyBytes[0]).toBeGreaterThan(0);
+            expect(bodyBytes[2]).toBeGreaterThan(bodyBytes[0]);
+            expect(bodyBytes[1]).toBe(homeVersion === 'current' ? 0 : bodyBytes[0]);
+        } finally { release(); }
     });
 
     it('opens completed pull-request round evidence with its host read instead of a serial Artifact read', async () => {

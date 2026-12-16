@@ -1879,6 +1879,14 @@ mixed-development adapter changes.
 
 ## Review rosters and completion (unreleased 0.3)
 
+A mounted detail holding an admitted Review may send `knownContentArtifactTag`
+with `includeContentArtifact` on the existing `review.get` query. Home first
+admits the current reader and returns current counts and verdicts. When the
+caller's Artifact projection, current revision and key match, Home returns
+`contentArtifactUnchanged: true` without sending the body again. Older Homes
+ignore the query hint and continue to send the full content. The POST body and
+Review storage format retain their contracts.
+
 Reviewer launch outcomes and settled round reasons retain the original Action's
 optional message, request ID, failure cause, details and effect evidence. These
 fields reuse the canonical Action failure schemas and grant no retry or execution
