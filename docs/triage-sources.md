@@ -680,6 +680,14 @@ Occurrences and stacks stay on the collector and are read on demand through
 detail uses the Issue ID. The Environment admits the read before the collector
 resolves the stored fingerprint. The Account source omits the raw grouping value.
 
+For a resolved, owned issue with a known release, the exact read asks the
+assigned collector for verification through that same Action. The collector
+checks retained recurrence with the same rule as the projection writer, so
+a recurrence stays visible while Account publication is unavailable. The
+collector uses Key flow coverage for the resolved release. Complete traffic
+with observed requests can verify the fix. Incomplete traffic can show an
+observed count and window with an inconclusive result.
+
 ### Operations failure investigation (0.3 development source)
 
 `TriageFailureSubjectV1` extends the same configured Investigate handoff with

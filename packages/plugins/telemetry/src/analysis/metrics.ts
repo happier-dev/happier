@@ -12,7 +12,8 @@ export type MetricWindowAnalysis = Readonly<{
 }>;
 
 type IntervalPoint = { point: NormalizedMetricPoint; since: number; until: number };
-const time = (value:string) => Number(BigInt(value)) / 1_000_000;
+// Parse the normalized decimal nanoseconds at millisecond scale to round only once.
+const time = (value:string) => Number(`${value}e-6`);
 function sameNumberArray(left:readonly number[],right:readonly number[]):boolean {
  if(left===right)return true;
  if(left.length!==right.length)return false;

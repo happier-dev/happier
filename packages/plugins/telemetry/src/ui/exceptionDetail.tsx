@@ -11,6 +11,7 @@
  * Team-shared issue uses its Issue ID so the collector can admit the read without exposing its grouping value.
  */
 
+import { telemetryComparisonReasons } from './comparisonReasons.js';
 import * as React from 'react';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
@@ -212,6 +213,15 @@ function lifecycleSentence(
   return null;
 }
 
+function formatVerificationTraffic(
+  count: number, window: Readonly<{ since: number; until: number }>, locale: string, nowMs: number, text: Translate,
+) {
+  return text('plugins.telemetry.exceptions.verification.observedTraffic', '{count} observed requests · {from} to {to}')
+    .replace('{count}', formatCount(locale, count, 'plain'))
+    .replace('{from}', formatTimestamp(locale, window.since, 'absolute', nowMs))
+    .replace('{to}', formatTimestamp(locale, window.until, 'absolute', nowMs));
+}
+
 function FixVerification({ data, locale, nowMs }: Readonly<{
   data: ExceptionDetailDataV1;
   locale: string;
@@ -229,18 +239,20 @@ function FixVerification({ data, locale, nowMs }: Readonly<{
     const description = verification.reason === 'no_traffic'
       ? text('plugins.telemetry.exceptions.verification.noTraffic', 'No requests observed for {version} since resolution.')
       : text('plugins.telemetry.exceptions.verification.historyUnavailable', 'Traffic history for {version} is unavailable.');
+    const coverage = data.fixVerificationCoverage;
+    const reasons = coverage === undefined ? [description.replace('{version}', version)] : [
+      text('plugins.telemetry.exceptions.verification.incompleteCoverage', 'Traffic coverage for {version} is incomplete.').replace('{version}', version),
+      ...telemetryComparisonReasons(coverage.reasons, (key, fallback) => text('plugins.telemetry.comparison.' + key, fallback)),
+    ];
+    const traffic = coverage?.requestCount === undefined ? undefined
+      : formatVerificationTraffic(coverage.requestCount, coverage.window, locale, nowMs, text);
     return <Banner tone="info"
       title={text('plugins.telemetry.exceptions.verification.inconclusive', 'Fix verification inconclusive')}
-      description={description.replace('{version}', version)} />;
+      description={traffic === undefined ? reasons.join(' ') : [...reasons, traffic].join(' ')} />;
   }
-  const { since, until } = verification.window;
-  const requests = formatCount(locale, verification.requestCount, 'plain');
-  const from = formatTimestamp(locale, since, 'absolute', nowMs);
-  const to = formatTimestamp(locale, until, 'absolute', nowMs);
   return <Banner tone="success"
     title={text('plugins.telemetry.exceptions.verification.verified', 'No recurrence since {version}').replace('{version}', version)}
-    description={text('plugins.telemetry.exceptions.verification.observedTraffic', '{count} observed requests · {from} to {to}')
-      .replace('{count}', requests).replace('{from}', from).replace('{to}', to)} />;
+    description={formatVerificationTraffic(verification.requestCount, verification.window, locale, nowMs, text)} />;
 }
 
 function spreadTiles(

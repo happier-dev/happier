@@ -21,6 +21,9 @@ export const metricRetention = [
 ] as const;
 export type MetricPointsInput = Readonly<{worktree:string;since:number;until:number;name?:string | readonly string[];serviceName?:string;serviceVersion?:string}>;
 
+// Bounds use the same rounding as the retained metric index. Analysis reads exact OTLP time from each point.
+const metricIndexTime = (milliseconds: number) => (milliseconds * 1_000_000) / 1_000_000;
+
 const pointFields = ['id','worktree','at','series','name','serviceName','serviceVersion','body'];
 const freshPoint = captureUpsert('metricPoints', pointFields, 'ON CONFLICT(worktree,id) DO NOTHING');
 const correctedPoint = captureUpsert('metricPoints', pointFields,
@@ -115,6 +118,7 @@ export function createMetricStore(queryPage: <T extends DaemonDatabaseRow>(state
  return {
   async metricServices(input: Pick<MetricPointsInput, 'worktree' | 'since' | 'until'>) {
    const { worktree, since, until } = input;
+   const metricSince = metricIndexTime(since), metricUntil = metricIndexTime(until);
    const services = new Map<string, string[]>();
    let afterService = '', afterVersion = '';
    while (true) {
@@ -125,7 +129,7 @@ export function createMetricStore(queryPage: <T extends DaemonDatabaseRow>(state
       SELECT serviceName,'' AS version FROM captureSummaries
       WHERE worktree=? AND at>=? AND at<? AND kind='span' AND spanKind=2 AND serviceName<>''
     ) SELECT serviceName,version FROM producers WHERE (serviceName,version)>(?,?) ORDER BY serviceName,version LIMIT ?`,
-    [worktree, since, until, worktree, since, until, afterService, afterVersion], limits.maximumResultRows);
+    [worktree, metricSince, metricUntil, worktree, since, until, afterService, afterVersion], limits.maximumResultRows);
     for (const row of page.rows) {
      afterService = String(row.serviceName);
      afterVersion = String(row.version);
@@ -151,7 +155,8 @@ export function createMetricStore(queryPage: <T extends DaemonDatabaseRow>(state
    }
    const dimensionFilter = dimensions.length ? `AND ${dimensions.join(' AND ')}` : '';
    const windowFilter = `worktree=? AND at<=? AND at>? ${dimensionFilter}`;
-   const windowParams = [input.worktree,input.until,input.since,...dimensionValues];
+   const since = metricIndexTime(input.since), until = metricIndexTime(input.until);
+   const windowParams = [input.worktree,until,since,...dimensionValues];
    const result:NormalizedMetricPoint[]=[];
    let cursor:{at:number;id:string}|undefined;
    let readingWindow = false;
@@ -176,11 +181,11 @@ AND EXISTS (
  SELECT 1 FROM metricPoints active WHERE active.worktree=candidate.worktree AND active.series=candidate.series
  AND active.at>? AND active.at<=?
 )
-ORDER BY at,id LIMIT ?`,[input.worktree,input.since,...after,...dimensionValues,input.since,input.since,input.until],requested)
+ORDER BY at,id LIMIT ?`,[input.worktree,since,...after,...dimensionValues,since,since,until],requested)
      : await queryPage(`WITH current AS (SELECT * FROM metricPoints WHERE ${windowFilter}),
 prior AS (SELECT (SELECT previous.id FROM metricPoints previous WHERE previous.worktree=current.worktree AND previous.series=current.series AND previous.at<=? ORDER BY previous.at DESC,previous.id DESC LIMIT 1) AS id FROM current GROUP BY series),
 selected AS (SELECT id,at,body FROM current UNION ALL SELECT id,at,body FROM metricPoints WHERE worktree=(SELECT worktree FROM current LIMIT 1) AND id IN(SELECT id FROM prior))
-SELECT id,at,body FROM selected ORDER BY at,id LIMIT ?`,[...windowParams,input.since],requested);
+SELECT id,at,body FROM selected ORDER BY at,id LIMIT ?`,[...windowParams,since],requested);
     requested=selected.pageSize;
     // These rows have one producer; JSON and SQLite are the persistence boundary.
     const points = selected.rows.map(row => JSON.parse(String(row.body)) as NormalizedMetricPoint);

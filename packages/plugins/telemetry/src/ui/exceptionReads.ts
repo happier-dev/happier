@@ -143,6 +143,7 @@ function readOf(execution: PluginActionExecution<unknown>): Read | null {
   );
   if (!parsed.success) return { kind: 'failed', failure: failureOf(execution) };
   if (parsed.data.status === 'disabled') return { kind: 'disabled' };
+  if (parsed.data.status !== 'ok') return { kind: 'failed', failure: failureOf(execution) };
   return {
     kind: 'ok',
     items: parsed.data.items,

@@ -8,9 +8,11 @@ import { TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1, TELEMETRY_EXCEPTION_
 import { databaseActionLocalIdV1, databaseActionMetadata } from '@happier-dev/plugin-sdk/actions';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
 import { localCaptureBackground } from '../background.js';
+import { readKeyFlowWindow } from '../health.js';
+import type { CaptureRuntime } from '../runtime.js';
 import { telemetryPartition } from '../telemetry/assignments.js';
 import { readExceptionIssueWriter } from './collectorIssues.js';
-import type { ExceptionIssueRow } from './issueWriter.js';
+import type { ExceptionIssueEnvironment, ExceptionIssueRow } from './issueWriter.js';
 import {
   exceptionIssueTransitionInputSchema,
   exceptionIssueTransitionResultSchema,
@@ -18,6 +20,7 @@ import {
   exceptionIssuesRefreshResultSchema,
   exceptionOccurrencesReadInputSchema,
   exceptionOccurrencesReadResultSchema,
+  type ExceptionFixVerificationRead,
 } from './contracts.js';
 
 export {
@@ -92,6 +95,40 @@ function summary(row: ExceptionIssueRow) {
   };
 }
 
+async function readFixVerification(
+  runtime: CaptureRuntime,
+  selected: ExceptionIssueEnvironment,
+  input: Readonly<{ issueId: string; verifyUntil: number }>,
+  metricsEnabled: boolean,
+  signal: AbortSignal,
+): Promise<ExceptionFixVerificationRead> {
+  const issueWriter = writer();
+  const issue = await issueWriter.readIssue(selected, input.issueId, signal);
+  // A qualifying occurrence precedes Account publication and remains evidence if that write was refused.
+  if (issue.regressed || await issueWriter.readRecurrence(selected, issue)) return { fixVerification: { status: 'recurred' } };
+  const resolution = issue.resolution;
+  const unavailable = { fixVerification: { status: 'inconclusive', reason: 'history_unavailable' } } as const;
+  const noTraffic = { fixVerification: { status: 'inconclusive', reason: 'no_traffic' } } as const;
+  if (!resolution?.version || issue.status !== 'resolved' || !issue.serviceName || !metricsEnabled) return unavailable;
+  if (input.verifyUntil <= resolution.atMs) return noTraffic;
+
+  const { measurements } = await readKeyFlowWindow(runtime, {
+    environmentId: selected.environmentId, since: resolution.atMs, until: input.verifyUntil,
+    serviceName: issue.serviceName, serviceVersion: resolution.version,
+    measure: { kind: 'http', statistic: 'requests' },
+  }, false);
+  const { completeness, reasons, requestCount, window } = measurements;
+  if (completeness === 'complete' && requestCount !== undefined && requestCount > 0) {
+    return { fixVerification: { status: 'verified', requestCount, window } };
+  }
+  if ((reasons.length === 1 && reasons[0] === 'no_traffic') || (completeness === 'complete' && requestCount === 0)) return noTraffic;
+  if (completeness === 'complete') return unavailable;
+  return {
+    ...unavailable,
+    fixVerificationCoverage: { completeness, reasons, window, ...(requestCount === undefined ? {} : { requestCount }) },
+  };
+}
+
 export const exceptionActions = {
   [databaseActionLocalIdV1(TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1)]:
     {
@@ -99,7 +136,7 @@ export const exceptionActions = {
       inputSchema: exceptionOccurrencesReadInputSchema,
       resultSchema: exceptionOccurrencesReadResultSchema,
       async run(input: ProtocolActionSchemaInput<typeof exceptionOccurrencesReadInputSchema>, context: PluginInvocationContext) {
-        if (input.detailOnly && (input.occurrenceId === undefined || input.window !== undefined)) {
+        if (!('verifyUntil' in input) && input.detailOnly && (input.occurrenceId === undefined || input.window !== undefined)) {
           throw new PluginError({ code: 'invalid_parameters', message: 'A detail-only read requires a single occurrence.' });
         }
         const { admitted, environment: selected } = await admit(input, context);
@@ -107,13 +144,17 @@ export const exceptionActions = {
           return { status: 'disabled' as const };
         const runtime = localCaptureBackground.readRuntime();
         if (!runtime) throw new PluginError({ code: 'collector_unavailable' });
+        if ('verifyUntil' in input) {
+          const verification = await readFixVerification(runtime, selected, input, admitted.capabilities.metrics === true, context.signal);
+          return { status: 'verification' as const, ...verification };
+        }
         const window = input.window;
         if (window && window.until <= window.since) {
           throw new PluginError({ code: 'invalid_parameters', message: 'The trend window must end after it starts.' });
         }
         const fingerprint = 'fingerprint' in input
           ? input.fingerprint
-          : await writer().readOccurrenceFingerprint(selected, input.issueId, context.signal);
+          : (await writer().readIssue(selected, input.issueId, context.signal)).fingerprint;
         const selection = { worktree: selected.partition, fingerprint };
         const [page, trend, detail] = await Promise.all([
           input.detailOnly ? undefined : runtime.store.exceptionOccurrences({ ...selection, limit: input.page.limit, before: input.page.before }),

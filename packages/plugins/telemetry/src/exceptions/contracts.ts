@@ -48,9 +48,36 @@ const occurrenceReadFields = {
     { policy: 'closed' },
   ).optional(),
 };
+const verificationWindow = defineProtocolObject({ since: time, until: time }, { policy: 'closed' });
+const fixVerificationSchema = defineProtocolUnion([
+  defineProtocolObject({
+    status: defineProtocolLiteral('verified'),
+    requestCount: defineProtocolNumber({ minimum: 1 }),
+    window: verificationWindow,
+  }, { policy: 'closed' }),
+  defineProtocolObject({ status: defineProtocolLiteral('recurred') }, { policy: 'closed' }),
+  defineProtocolObject({
+    status: defineProtocolLiteral('inconclusive'),
+    reason: defineProtocolUnion([defineProtocolLiteral('no_traffic'), defineProtocolLiteral('history_unavailable')]),
+  }, { policy: 'closed' }),
+]);
+const fixVerificationCoverageSchema = defineProtocolObject({
+  completeness: defineProtocolUnion([defineProtocolLiteral('partial'), defineProtocolLiteral('unknown')]),
+  reasons: defineProtocolArray(defineProtocolString()),
+  requestCount: time.optional(),
+  window: verificationWindow,
+}, { policy: 'closed' });
+const fixVerificationReadSchema = defineProtocolObject({
+  status: defineProtocolLiteral('verification'),
+  fixVerification: fixVerificationSchema,
+  fixVerificationCoverage: fixVerificationCoverageSchema.optional(),
+}, { policy: 'closed' });
+export type ExceptionFixVerificationRead = Omit<ReturnType<typeof fixVerificationReadSchema.parse>, 'status'>;
+
 export const exceptionOccurrencesReadInputSchema = defineProtocolUnion([
   defineProtocolObject({ ...occurrenceReadFields, fingerprint: text }, { policy: 'closed' }),
   defineProtocolObject({ ...occurrenceReadFields, issueId: text }, { policy: 'closed' }),
+  defineProtocolObject({ ...environment, issueId: text, verifyUntil: time }, { policy: 'closed' }),
 ]);
 const occurrenceSchema = defineProtocolObject(
   {
@@ -78,6 +105,7 @@ const occurrenceSchema = defineProtocolObject(
   { policy: 'closed' },
 );
 export const exceptionOccurrencesReadResultSchema = defineProtocolUnion([
+  fixVerificationReadSchema,
   defineProtocolObject(
     { status: defineProtocolLiteral('disabled') },
     { policy: 'closed' },
@@ -137,18 +165,6 @@ export const exceptionIssueMetadataFields = {
   trackerLink: PluginUiResourceIntentV1Schema.optional(),
 } as const;
 
-const fixVerificationSchema = defineProtocolUnion([
-  defineProtocolObject({
-    status: defineProtocolLiteral('verified'),
-    requestCount: defineProtocolNumber({ minimum: 1 }),
-    window: defineProtocolObject({ since: time, until: time }, { policy: 'closed' }),
-  }, { policy: 'closed' }),
-  defineProtocolObject({ status: defineProtocolLiteral('recurred') }, { policy: 'closed' }),
-  defineProtocolObject({
-    status: defineProtocolLiteral('inconclusive'),
-    reason: defineProtocolUnion([defineProtocolLiteral('no_traffic'), defineProtocolLiteral('history_unavailable')]),
-  }, { policy: 'closed' }),
-]);
 const issueSummarySchema = defineProtocolObject(
   {
     issueId: text,
@@ -240,6 +256,7 @@ export const exceptionDetailDataSchema = defineProtocolObject(
       { policy: 'closed' },
     ).optional(),
     fixVerification: fixVerificationSchema.optional(),
+    fixVerificationCoverage: fixVerificationCoverageSchema.optional(),
   },
   { policy: 'additive-open/drop' },
 );

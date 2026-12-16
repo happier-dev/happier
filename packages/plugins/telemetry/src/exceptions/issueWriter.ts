@@ -114,6 +114,18 @@ export function createExceptionIssueWriter(
       throw error;
     }
   }
+  async function readIssue(environment: ExceptionIssueEnvironment, rowId: string, signal: AbortSignal) {
+    const current = await options.issues.get(rowId, { signal });
+    if (!current || current.value.environmentId !== environment.environmentId) throw issueNotFound();
+    return current.value;
+  }
+  async function readRecurrence(environment: ExceptionIssueEnvironment, issue: ExceptionIssueRecord) {
+    const resolution = issue.status === 'resolved' ? issue.resolution : undefined;
+    return resolution ? options.store.exceptionRecurrence(
+      environment.partition, issue.fingerprint, resolution.atMs, resolution.priorVersions,
+    ) : null;
+  }
+
   async function rowId(environmentId: string, fingerprint: string, ids?: Map<string, string>): Promise<string> {
     const knownId = ids?.get(fingerprint);
     if (knownId !== undefined) return knownId;
@@ -240,16 +252,7 @@ export function createExceptionIssueWriter(
         return localShareFailure;
       }
       rows?.set(id, current);
-      const resolution =
-        current.value.status === 'resolved'
-          ? current.value.resolution
-          : undefined;
-      const recurrence = resolution ? await options.store.exceptionRecurrence(
-        environment.partition,
-        group.fingerprint,
-        resolution.atMs,
-        resolution.priorVersions,
-      ) : null;
+      const recurrence = await readRecurrence(environment, current.value);
       let regressed = false;
       const { row, changed } = await write(id, current, rows, (existing) => {
         regressed = false;
@@ -279,12 +282,10 @@ export function createExceptionIssueWriter(
 
   return {
     status: (): ExceptionIssueProjectionStatus => status,
-    /** Resolve an Issue ID inside the caller's already admitted Environment. */
-    async readOccurrenceFingerprint(environment: ExceptionIssueEnvironment, rowId: string, signal: AbortSignal): Promise<string> {
-      const current = await options.issues.get(rowId, { signal });
-      if (!current || current.value.environmentId !== environment.environmentId) throw issueNotFound();
-      return current.value.fingerprint;
-    },
+    /** Resolve the issue inside the caller's already admitted Environment. */
+    readIssue,
+    /** Share the writer's retained occurrence query without changing the Account issue. */
+    readRecurrence,
     reconcileEnvironments(environmentIds: readonly string[]) {
       // Only assigned Environments retain their Account row projection.
       // Work in flight can finish into a retired map without retaining it.

@@ -345,6 +345,23 @@ describe('the Happier exception detail', () => {
     expect(unavailable.calls).toEqual([]);
   });
 
+  it('shows sampled traffic as inconclusive while preserving the observed request count', async () => {
+    const own = await detailInput(false, 'overview');
+    const { regressed: _regressed, ...issue } = record;
+    const { page } = await mount({ ...own, detailData: {
+      ...issue, status: 'resolved', v: 1,
+      fixVerification: { status: 'inconclusive', reason: 'history_unavailable' },
+      fixVerificationCoverage: {
+        completeness: 'partial', reasons: ['sampled_traffic'], requestCount: 1284,
+        window: { since: record.resolution.atMs, until: NOW },
+      },
+    } } as JsonValue, okRead);
+    await expect(page.getByText('Fix verification inconclusive')).resolves.toBeDefined();
+    await expect(page.queryByText('No recurrence since v1.42')).resolves.toBeUndefined();
+    expect(document.body.textContent).toMatch(/sampled/i);
+    expect(document.body.textContent).toContain('1,284');
+  });
+
   it('opens the retained tracker issue from the Team-shared overview without calling the collector', async () => {
     const trackerLink = { kind: 'issue', url: 'https://github.com/acme/cart/issues/42' } as const;
     const openResource = vi.fn();

@@ -1,7 +1,6 @@
 import {
   databaseActionLocalIdV1,
-  TELEMETRY_METRICS_READ_ACTION_ID_V1,
-  TelemetryMetricsReadResultV1Schema,
+  TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1,
 } from '@happier-dev/database-protocol';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
@@ -27,7 +26,7 @@ import {
   TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1,
   type ExceptionIssueRecord,
 } from './issueRecord.js';
-import type { ExceptionDetailDataV1 } from './contracts.js';
+import { exceptionOccurrencesReadResultSchema, type ExceptionDetailDataV1 } from './contracts.js';
 
 export const TELEMETRY_EXCEPTION_SOURCE_V1 = { pluginId: 'happier.telemetry', localId: 'exceptions' } as const;
 export const TELEMETRY_EXCEPTION_ISSUE_WATCH_V1 = { publication: 'commit' } as const;
@@ -240,51 +239,42 @@ function grantCollectionRef() {
 async function readFixVerification(
   record: ExceptionIssueRecord,
   shared: boolean,
+  issueId: string,
   { accountScope, invokedAtMs, services: { actions }, signal }: IssueDetailContext,
-): Promise<ExceptionDetailDataV1['fixVerification']> {
+): Promise<Pick<ExceptionDetailDataV1, 'fixVerification' | 'fixVerificationCoverage'>> {
   const resolution = record.resolution;
-  if (!resolution) return undefined;
-  // The writer already determines qualifying recurrence and reopens the issue. Keep that result even offline.
-  if (record.regressed) return { status: 'recurred' };
-  if (!resolution.version) return undefined;
-  const unavailable = { status: 'inconclusive', reason: 'history_unavailable' } as const;
+  if (!resolution) return {};
+  // Reopened issues retain the writer’s recorded recurrence when the collector is offline.
+  if (record.regressed) return { fixVerification: { status: 'recurred' } };
+  if (!resolution.version) return {};
+  const unavailable = { fixVerification: { status: 'inconclusive', reason: 'history_unavailable' } } as const;
   // Sharing the Account issue does not authorize a collector read.
-  if (shared || !accountScope || !record.serviceName) return unavailable;
-  const since = resolution.atMs;
-  const until = invokedAtMs;
-  const noTraffic = { status: 'inconclusive', reason: 'no_traffic' } as const;
-  if (until <= since) return noTraffic;
+  if (shared || !accountScope) return unavailable;
   const address = { serverId: accountScope.serverId, environmentId: record.environmentId };
   try {
     const loaded = await actions.execute(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, address, { signal });
     if (!('ok' in loaded) || !loaded.ok || !loaded.environment.telemetryMachineId) return unavailable;
     const read = await actions.execute({
       pluginId: TELEMETRY_EXCEPTION_SOURCE_V1.pluginId,
-      localId: databaseActionLocalIdV1(TELEMETRY_METRICS_READ_ACTION_ID_V1),
+      localId: databaseActionLocalIdV1(TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1),
     }, {
-      ...address, since, until, serviceName: record.serviceName, serviceVersion: resolution.version,
-      measure: { kind: 'http', statistic: 'requests' },
+      ...address, issueId, verifyUntil: invokedAtMs,
     }, { machineId: loaded.environment.telemetryMachineId, signal, machineAvailability: 'current' });
-    const parsed = TelemetryMetricsReadResultV1Schema.safeParse(read);
-    const result = parsed.success ? parsed.data.result : undefined;
-    const measurements = result?.measurements;
-    if (measurements && measurements.completeness !== 'unknown') {
-      if (measurements.requestCount === 0) return noTraffic;
-      if (measurements.requestCount !== undefined && measurements.requestCount > 0) {
-        return { status: 'verified', requestCount: measurements.requestCount, window: measurements.window };
-      }
-    }
-    return result?.cause?.reason === 'no_traffic' ? noTraffic : unavailable;
+    const parsed = exceptionOccurrencesReadResultSchema.safeParse(read);
+    if (!parsed.success || parsed.data.status !== 'verification') return unavailable;
+    const { status: _status, ...details } = parsed.data;
+    return details;
   } catch (error) {
     if (signal.aborted) throw error;
     return unavailable;
   }
 }
 
-async function exactReadProjection(record: Item['value'], shared: boolean, revision: number, context: IssueDetailContext) {
-  const fixVerification = await readFixVerification(record, shared, context);
+async function exactReadProjection(item: Item & { revision: number }, shared: boolean, context: IssueDetailContext) {
+  const record = item.value;
+  const verification = await readFixVerification(record, shared, item.rowId, context);
   return {
-    detailData: { ...detailData(record, shared, revision), ...(fixVerification === undefined ? {} : { fixVerification }) },
+    detailData: { ...detailData(record, shared, item.revision), ...verification },
     ...(record.applicationOrigin === 'browser'
       ? { investigationDefaults: { permissionMode: 'default' as const } }
       : {}),
@@ -413,7 +403,7 @@ export async function getTelemetryException(
       });
       return row === null
         ? { kind: 'absent', localRef: input.localRef }
-        : { ...observation({ rowId: row.rowId, value: row.value }, context.accountScope?.accountId), ...await exactReadProjection(row.value, false, row.revision, context) };
+        : { ...observation({ rowId: row.rowId, value: row.value }, context.accountScope?.accountId), ...await exactReadProjection(row, false, context) };
     }
     const row = await issues.sharing.get(
       { ownerAccountId: owner, rowId: input.localRef.entryId },
@@ -421,7 +411,7 @@ export async function getTelemetryException(
     );
     return {
       ...observation({ rowId: row.rowId, value: row.value, ownerAccountId: row.ownerAccountId }, context.accountScope?.accountId),
-      ...await exactReadProjection(row.value, true, row.revision, context),
+      ...await exactReadProjection(row, true, context),
     };
   } catch (error) {
     if (context.signal.aborted) throw error;
