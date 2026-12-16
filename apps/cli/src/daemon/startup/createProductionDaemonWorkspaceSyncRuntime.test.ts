@@ -4006,6 +4006,7 @@ describe('recovered requester cleanup target phase routing', () => {
       readInstallation: () => ({ installationId: 'source-installation', privateKey: new Uint8Array(64) }),
       readAgentIsolation: () => ({ enabled: false, status: { kind: 'disabled' } }),
     };
+    const rootFingerprint = 'b'.repeat(64);
     const preparedEndpoint = {
       machineId: 'machine-b',
       installationId: 'target-installation',
@@ -4024,10 +4025,10 @@ describe('recovered requester cleanup target phase routing', () => {
         return {
           v: 1,
           bootstrapOperationId: operationId,
-          targetWorkspaceRefId: 'workspace-beta',
+          targetWorkspaceRefId: relationship.betaWorkspaceRefId,
           state: 'ready',
           created: false,
-          rootFingerprint: 'b'.repeat(64),
+          rootFingerprint,
           policyDigest: contentPolicy.policyDigest,
           physicalEndpoint: preparedEndpoint,
         };
@@ -4120,7 +4121,10 @@ describe('recovered requester cleanup target phase routing', () => {
 
     // 1. 'dependencies' via relationshipDependencyReader -> callRetainedCopyPhase('dependencies')
     //    must route through installed sourceWriter without a prior prepare endpoint.
-    await expect(capturedReadRelationshipDependencies!(relationship, snapshot, true)).resolves.toEqual({
+    await expect(capturedReadRelationshipDependencies!(relationship, snapshot, {
+      workspaceRefId: relationship.betaWorkspaceRefId,
+      rootFingerprint,
+    })).resolves.toEqual({
       dependencies: [],
     });
     expect(targetPhaseCalls).toHaveLength(2);
