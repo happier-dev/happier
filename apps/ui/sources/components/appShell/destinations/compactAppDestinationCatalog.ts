@@ -127,7 +127,7 @@ export const DISCUSSIONS_DESTINATION_ID = 'discussions';
  * still win. Discussions joins after External sessions with its page (Part 2). The catalog keeps its rows in rail band order (the Sessions pages lead the library band).
  */
 export const MORE_LEADING_DESTINATION_IDS: readonly string[] = Object.freeze([
-    SESSIONS_LIBRARY_DESTINATION_ID, BROWSE_EXISTING_SESSIONS_DESTINATION_ID,
+    SESSIONS_LIBRARY_DESTINATION_ID, BROWSE_EXISTING_SESSIONS_DESTINATION_ID, DISCUSSIONS_DESTINATION_ID,
     'reviews', 'boards', 'machines', 'settings',
 ]);
 
