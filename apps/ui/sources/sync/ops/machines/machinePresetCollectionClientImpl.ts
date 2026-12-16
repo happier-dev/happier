@@ -1023,13 +1023,20 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
     }
 
     function saveDraft(input: MachinePresetDraftSaveInput,
-        options?: MachinePresetCollectionOptions<OpenedPresetActionOutput<'machines.presets.update'>>) {
-        return 'preset' in input ? execute('machines.presets.update', {
-            homeId, id: input.preset.id, expectedRevision: input.preset.revision,
-            patch: machinePresetEditDraftUpdatePatch(input.draft),
-        }, { ...options, preset: input.preset }) : execute('machines.presets.create', {
+        options?: MachinePresetCollectionOptions<OpenedPresetActionOutput<'machines.presets.update'>>)
+        : Promise<MachinePresetCollectionResult<OpenedPresetActionOutput<'machines.presets.update'>>> {
+        if ('preset' in input) {
+            return execute('machines.presets.update', {
+                homeId, id: input.preset.id, expectedRevision: input.preset.revision,
+                patch: machinePresetEditDraftUpdatePatch(input.draft),
+            }, { ...options, preset: input.preset });
+        }
+        return executeMapped('machines.presets.create', {
             homeId, id: input.id, owner: input.owner, ...machinePresetEditDraftContent(input.draft),
-        }, options as MachinePresetCollectionOptions<OpenedPresetActionOutput<'machines.presets.create'>> | undefined);
+        }, options, async value => {
+            const opened = await openActionOutput('machines.presets.create', value, options?.signal);
+            return opened && opened !== MACHINE_PRESET_TEAM_KEY_PENDING && opened.kind === 'captured' ? null : opened;
+        });
     }
 
     return Object.freeze({ execute, read, listPage, list, listConfigured, detail, saveDraft,
