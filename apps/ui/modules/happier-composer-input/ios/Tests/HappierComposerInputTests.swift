@@ -86,6 +86,26 @@ final class HappierComposerInputTests: XCTestCase {
     XCTAssertEqual(try XCTUnwrap(measuredHeight), emptyHeight, accuracy: 1)
   }
 
+  // At the largest text size "Reply to Codex…" takes two lines, and the field must be as tall as what it draws.
+  func testAnEmptyFieldIsAsTallAsItsWrappedPlaceholder() throws {
+    let input = HappierComposerTextView(frame: CGRect(x: 0, y: 0, width: 200, height: 38))
+    input.setTypography(["fontSize": 50.0, "lineHeight": 60.0])
+    input.setPadding(["top": 5, "bottom": 5])
+    var measuredHeight: CGFloat?
+    input.onContentHeightChange = { measuredHeight = $0 }
+    input.placeholder = "Reply"
+    input.layoutIfNeeded()
+    let oneLine = try XCTUnwrap(measuredHeight)
+
+    input.placeholder = "Reply to Codex"
+    input.layoutIfNeeded()
+    XCTAssertGreaterThanOrEqual(try XCTUnwrap(measuredHeight), oneLine + 59)
+
+    input.insertText("Hi")
+    input.layoutIfNeeded()
+    XCTAssertEqual(try XCTUnwrap(measuredHeight), oneLine, accuracy: 1)
+  }
+
   // Owner 2026-11-11 (phone 06/07): the typed line sat lower than the placeholder it replaced, so the text
   // jumped when typing began. Both are drawn from the same insets and line metrics.
   func testTypedTextStartsWhereThePlaceholderWasDrawn() throws {

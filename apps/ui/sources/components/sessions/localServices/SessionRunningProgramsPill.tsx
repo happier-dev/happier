@@ -4,6 +4,7 @@ import type { SessionTerminalViewTargetV1 } from '@happier-dev/protocol/terminal
 import { ActivityIndicator, Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { useDetailsTabHeaderActionsCompact } from '@/components/appShell/panes/details/header/DetailsTabHeader';
 import { formatElapsedDuration } from '@/components/machines/durationWords';
 import { Icon } from '@/components/ui/icons/Icon';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
@@ -596,6 +597,8 @@ export function SessionRunningProgramsPill(
 ): React.ReactElement | null {
     const { theme } = useUnistyles();
     const styles = stylesheet;
+    // A header short of room for its title keeps the dot and the count; the accessible label still says it all.
+    const compact = useDetailsTabHeaderActionsCompact();
     const anchorRef = React.useRef<React.ComponentRef<typeof View> | null>(null);
     const [uncontrolledOpen, setUncontrolledOpen] = React.useState(false);
 
@@ -671,7 +674,9 @@ export function SessionRunningProgramsPill(
                         status={pillDotStatus}
                         testID={`${pillTestId}-dot`}
                     />
-                    {disconnected ? (
+                    {compact ? (
+                        <Text style={disconnected ? styles.pillMuted : styles.pillCount}>{String(reportedCount)}</Text>
+                    ) : disconnected ? (
                         <Text style={styles.pillMuted}>
                             {formatDisconnectedSummary(reportedCount, props.lastSeenAt)}
                         </Text>

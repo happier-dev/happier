@@ -1369,7 +1369,7 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         borderRadius: AGENT_INPUT_ACTION_CHIP_HEIGHT_PX / 2,
         paddingHorizontal: theme.space.s8,
         justifyContent: 'center',
-        height: AGENT_INPUT_ACTION_CHIP_HEIGHT_PX,
+        minHeight: AGENT_INPUT_ACTION_CHIP_HEIGHT_PX,
         // Keep vertical alignment consistent with `actionChip` on native.
         ...(Platform.OS === 'web' ? {} : { marginRight: theme.space.s6, marginBottom: NATIVE_ACTION_CHIP_GAP_Y }),
     },

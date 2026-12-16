@@ -29,6 +29,7 @@ afterEach(() => {
 });
 
 const { SessionRunningProgramsPill } = await import('./SessionRunningProgramsPill');
+const { DetailsTabHeaderActionsCompactContext } = await import('@/components/appShell/panes/details/header/DetailsTabHeader');
 import type { SessionRunningProgramItem } from './SessionRunningProgramsPill';
 
 const httpProgram: SessionRunningProgramItem = {
@@ -70,6 +71,17 @@ describe('SessionRunningProgramsPill', () => {
         expect(screen.getTextContent()).toContain('exited');
         expect(screen.findByTestId('session-running-programs-pill')?.props.accessibilityLabel).toContain('1 exited');
         expect(screen.findByTestId('session-running-programs-popover')).toBeNull();
+    });
+
+    it('gives its words to the title while the header is short of room, and still says them to a screen reader', async () => {
+        const pill = <SessionRunningProgramsPill programs={[]} summary={{ runningCount: 3, exitedCount: 0, ports: [5173] }} />;
+        const screen = await renderScreen(pill);
+        expect(screen.getTextContent()).toContain('running');
+        const label = screen.findByTestId('session-running-programs-pill')?.props.accessibilityLabel;
+
+        await screen.update(<DetailsTabHeaderActionsCompactContext.Provider value>{pill}</DetailsTabHeaderActionsCompactContext.Provider>);
+        expect(screen.getTextContent()).toBe('3');
+        expect(screen.findByTestId('session-running-programs-pill')?.props.accessibilityLabel).toBe(label);
     });
 
     it('renders hidden when no programs are running', async () => {

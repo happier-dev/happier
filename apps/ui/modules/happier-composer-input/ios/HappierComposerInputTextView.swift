@@ -112,7 +112,9 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
     didSet {
       guard oldValue != placeholder else { return }
       placeholderAttributesDirty = true
+      contentMetricsDirty = true
       updatePlaceholder()
+      setNeedsLayout()
     }
   }
   var composerAccessibilityHint: String? {
@@ -754,7 +756,9 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
     let widthChanged = lastMeasuredBoundsWidth != bounds.width
     if contentMetricsDirty || widthChanged || lastMeasuredMinimumHeight != minimumHeight || lastMeasuredMaximumHeight != maximumHeight {
       let measured = sizeThatFits(CGSize(width: bounds.width, height: .greatestFiniteMagnitude)).height
-      let height = max(minimumHeight, measured)
+      // A placeholder that wraps is drawn in full, so an empty field is as tall as it.
+      let placeholderHeight = placeholderLabel.isHidden ? 0 : placeholderLabel.frame.maxY + textContainerInset.bottom
+      let height = max(minimumHeight, measured, placeholderHeight)
       isScrollEnabled = maximumHeight.map { height > $0 } ?? false
       if lastHeight != height { lastHeight = height; onContentHeightChange?(height) }
       lastMeasuredBoundsWidth = bounds.width
