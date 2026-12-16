@@ -286,7 +286,7 @@ export function createPluginOpenSideChatHostApiHandler(input: Pick<PluginOpenNew
         if (!isCurrent()) return errorPayload('stale_surface', 'open_side_chat_surface_retired');
         if (input.lifetimeSignal?.aborted || options?.signal?.aborted) return errorPayload('unavailable', 'open_side_chat_aborted');
         const { scope } = input.accountLifetime;
-        const recordRef = input.readRecordRef();
+        const recordRef = parsed.data.record ?? input.readRecordRef();
         if (parsed.data.kind === 'existing') {
             const result = await input.sideChat.open({ serverId: parsed.data.serverId, sessionId: parsed.data.sessionId },
                 recordRef, () => isCurrent() && !input.lifetimeSignal?.aborted && !options?.signal?.aborted);

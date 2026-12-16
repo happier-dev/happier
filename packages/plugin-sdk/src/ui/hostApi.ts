@@ -1,3 +1,4 @@
+import type { PluginUiOpenSideChatRequestV1 } from '@happier-dev/protocol/plugins/ui/client';
 import type { PluginUiDeviceStateRequestV1, PluginUiDeviceStateResultV1 } from '@happier-dev/protocol/plugins/ui/client';
 import type { PluginUiPresenceLocationV1, PluginUiPresenceSnapshotV1 } from '@happier-dev/protocol/plugins/ui/client';
 export type { PluginUiDeviceStateRequestV1, PluginUiDeviceStateResultV1 } from '@happier-dev/protocol/plugins/ui/client';
@@ -433,8 +434,7 @@ export type SelectActionInputRequest = PluginUiSelectActionInputRequestV1;
 export type SelectActionInputResult = PluginUiSelectActionInputResultV1;
 export type OpenNewSessionRequest = PluginUiOpenNewSessionRequestV1;
 /** A Side Chat can open an exact Session or present the ordinary seeded composer in place. */
-export type OpenSideChatRequest = Readonly<{ kind: 'existing'; serverId: string; sessionId: string }>
-    | Readonly<{ kind: 'seed'; seed: OpenNewSessionRequest }>;
+export type OpenSideChatRequest = Readonly<PluginUiOpenSideChatRequestV1>;
 export type PreparedReviewWorkspaceResult = PluginUiPreparedReviewWorkspaceResultV1;
 export const PreparedReviewWorkspaceResultSchema: PluginUiSchema<PreparedReviewWorkspaceResult> =
     canonicalPluginUiPreparedReviewWorkspaceResultV1Schema;

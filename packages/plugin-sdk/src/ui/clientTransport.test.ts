@@ -323,7 +323,10 @@ describe('Side Chat presentation', () => {
         }
         await expect(api.openSideChat(target)).resolves.toBeUndefined();
         await expect(api.openSideChat({ ...target, sessionId: '' })).rejects.toMatchObject({ code: 'invalid_payload' });
-        expect(requests).toEqual([expect.objectContaining({ method: 'openSideChat', payload: target })]);
+        const seed = { kind: 'seed', seed: { prompt: 'Refine this Work' },
+            record: { kind: 'design-work', id: 'chosen-work' } } as const;
+        await expect(api.openSideChat(seed)).resolves.toBeUndefined();
+        expect(requests).toEqual([target, seed].map(payload => expect.objectContaining({ method: 'openSideChat', payload })));
     });
 });
 

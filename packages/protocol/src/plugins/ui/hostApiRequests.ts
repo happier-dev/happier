@@ -94,6 +94,7 @@ import {
 } from './semanticCommands.js';
 import { PluginUiSurfaceContextV1Schema } from './surfaceContext.js';
 import { CurrentUiContextSnapshotV1Schema, PluginUiContextEnrichmentV1Schema } from './currentUiContext.js';
+import { SideChatRecordRefV1Schema } from './currentUiContextRoute.js';
 import { asProtocolZod } from '../actions/internalProtocolZodAdapter.js';
 import {
   PluginUiTargetedContributionOperationV1Schema,
@@ -990,8 +991,9 @@ export const PluginUiResolveExpressionResultV1Schema = lazyZodSchema(() => z.dis
 export type PluginUiResolveExpressionResultV1 = z.infer<typeof PluginUiResolveExpressionResultV1Schema>;
 
 export const PluginUiOpenSideChatRequestV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('existing'), serverId: z.string().check(z.trim(), z.minLength(1)), sessionId: asProtocolZod(SessionIdSchema) }),
-  z.strictObject({ kind: z.literal('seed'), seed: PluginUiOpenNewSessionRequestV1Schema }),
+  z.strictObject({ kind: z.literal('existing'), serverId: z.string().check(z.trim(), z.minLength(1)),
+    sessionId: asProtocolZod(SessionIdSchema), record: z.optional(SideChatRecordRefV1Schema) }),
+  z.strictObject({ kind: z.literal('seed'), seed: PluginUiOpenNewSessionRequestV1Schema, record: z.optional(SideChatRecordRefV1Schema) }),
 ]));
 export type PluginUiOpenSideChatRequestV1 = z.infer<typeof PluginUiOpenSideChatRequestV1Schema>;
 

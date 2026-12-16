@@ -256,3 +256,23 @@ it('waits for the exact Side Chat result and carries its refusal to the plugin',
     pending.resolve({ status: 'unavailable', reason: 'route_claim_refused' });
     expect(await result).toMatchObject({ code: 'unavailable', diagnostics: ['route_claim_refused'] });
 });
+
+it('pins an explicit Work independently of the currently published record', async () => {
+    const current = { kind: 'design-work', id: 'another-work' };
+    const selected = { kind: 'design-work', id: 'chosen-work' };
+    const open = vi.fn(async () => ({ status: 'applied' as const }));
+    const handler = createPluginOpenSideChatHostApiHandler({
+        ...triageCaller, accountLifetime, isCurrent: () => true, readRecordRef: () => current,
+        sideChat: { serverId: accountLifetime.scope.serverId, open, openDraft: () => false, toggleSwitcher() {} },
+    });
+    const target = { serverId: 'server-a', sessionId: 'refinement' };
+    const present = (record?: typeof selected) => handler({
+        ...request({ kind: 'existing', ...target, ...(record ? { record } : {}) }), method: 'openSideChat',
+    });
+    await expect(present(selected)).resolves.toBeNull();
+    await expect(present()).resolves.toBeNull();
+    expect(open.mock.calls).toEqual([
+        [target, selected, expect.any(Function)],
+        [target, current, expect.any(Function)],
+    ]);
+});
