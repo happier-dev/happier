@@ -76,7 +76,7 @@ export const MACHINE_STORAGE_ACTION_OUTPUT_SCHEMAS = {
   'machines.storage.protected.remove': MachineResourcesPolicyMutationResultV1Schema,
   'machines.storage.docker.prune': MachineStorageDockerPruneResultV1Schema,
 } as const;
-const surfaces = { ui: true, cli: true, agent: true, mcp: true, voice: true, rpc: false } as const;
+const surfaces = { ui: true, cli: true, agent: true, mcp: true, voice: true, rpc: true } as const;
 const fields = [
   { path: 'serverId', title: 'Home ID', widget: 'text', required: false },
   { path: 'machineId', title: 'Machine ID', widget: 'text', required: true },

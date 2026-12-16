@@ -1,3 +1,5 @@
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Server } from 'socket.io';
 import { createServer } from 'node:http';
@@ -108,6 +110,34 @@ describe('external Action mint availability classification', () => {
             })).toMatchObject(admitted);
         },
     );
+
+    it.each([
+        'machines.storage.summary.get', 'machines.storage.category.list',
+        'machines.storage.path.capacity.get', 'machines.storage.size.refresh',
+    ] as const)('selects a signed cross-Machine Storage carrier without bypassing access (%s)', async actionId => {
+        const { account: custodian, machine, envelope } = await fixture();
+        const { account: requester, machine: source } = await fixture();
+        const session = await db.session.create({ data: { accountId: requester.id,
+            tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+        const origin = SessionActionRpcOriginV1Schema.parse({ v: 1, requestId: envelope.requestId,
+            caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 },
+            sourceTurnId: 'storage-turn', callerPermissionMode: 'default' });
+        const request = { actorAccountId: requester.id, machineId: machine.id, actionId, envelope,
+            carrier: 'select' as const, sessionActionOrigin: origin,
+            sessionActionSource: { machineId: source.id, installationId: source.installationId! } };
+        const method = getActionSpec(actionId).bindings!.rpcMethod!;
+        const required = resolveMachineRpcRoutePolicy(method).sharedMachineAccess;
+        expect(await resolveExternalActionExecutionMachineAdmissionInTx(db, request)).toMatchObject({ kind: 'denied' });
+        for (const level of ['view', 'admin'] as const) {
+            expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+                actorAccountId: custodian.id, machineId: machine.id,
+                principal: { kind: 'account', accountId: requester.id }, level,
+            }))).toMatchObject({ kind: 'saved', readiness: 'ready' });
+            const result = await resolveExternalActionExecutionMachineAdmissionInTx(db, request);
+            const admitted = level === 'admin' || level === 'view' && required === 'use';
+            expect(result).toMatchObject({ kind: admitted ? 'admitted' : 'denied' });
+        }
+    });
 
     it('uses one current Machine row for installation admission and dispatch capability', async () => {
         const { account, machine, envelope, input } = await fixture();
