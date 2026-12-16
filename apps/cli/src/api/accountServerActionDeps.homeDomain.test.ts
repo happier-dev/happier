@@ -8,7 +8,7 @@ import { API_TOKEN_FULL_GRANT_V1, ARTIFACT_PLAIN_DATA_KEY_MARKER, EXTERNAL_ACTIO
 import type { ApprovalRequest } from '@happier-dev/protocol';
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams';
 
-import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createAccountServerActionDeps } from './accountServerActionDeps';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
@@ -16,7 +16,9 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { isActionDirectToolExposedOn } from '@happier-dev/protocol/actions/actionToolExposure';
+import { isActionDiscoverableOnToolSurface } from '@happier-dev/protocol/actions/actionToolExposure';
+import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { registerAccountHomeHttp, registerActionHttpBodyBoundary } from '@/session/actions/widgetApproval.testkit';
 import { SessionOrganizationFolderSchema } from '@happier-dev/protocol/sessions/organization/folders';
 import { CreateOrUpdateSessionOrganizationFolderRequestSchema } from '@happier-dev/protocol/sessions/organization/mutations';
 import { SessionOrganizationBatchRequestV1Schema } from '@happier-dev/protocol/sessions/organization/batch';
@@ -191,7 +193,7 @@ describe('Home family CLI adapter', () => {
       expect(requested.ok ? null : requested.errorCode).toBeNull();
       expect(requested).toMatchObject({ ok: true,
         result: { kind: 'approval_request_created', artifactId: 'secret-approval' } });
-      expect(isActionDirectToolExposedOn(getActionSpec(actionId), 'mcp')).toBe(true);
+      expect(isActionDiscoverableOnToolSurface(getActionSpec(actionId), 'mcp')).toBe(true);
       expect(requests).toEqual([]);
       expect(stored).toMatchObject({ status: 'open', actionArgs: input,
         executionOriginV1: { surface: 'mcp', serverId: 'home', accountId: 'account-1' } });
@@ -217,7 +219,7 @@ describe('Home family CLI adapter', () => {
         .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
       const malformed = await executor.execute('approval.request.decide', { artifactId: 'secret-approval', decision: 'approve' },
         { surface: 'ui', authority: 'present_user', serverId: 'home', runtimeAccountId: 'account-1', actionCaller: { kind: 'host' } });
-      expect(malformed).toMatchObject({ ok: true, result: { status: 'failed' } });
+      expect(malformed).toMatchObject({ ok: true, result: { status: 'outcome_unknown' } });
       expect(ApprovalRequestV2Schema.parse(stored).execution).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
       expect(JSON.stringify(malformed)).not.toContain('unexpected-secret-plaintext');
       expect(JSON.stringify(stored)).not.toContain('unexpected-secret-plaintext');
@@ -226,17 +228,25 @@ describe('Home family CLI adapter', () => {
   );
 
   it('settles an approved Session delete as a typed failure when Home confirms transaction rollback', async () => {
+    const sessionId = `c${'a'.repeat(24)}`;
+    const accountId = 'account-1';
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null } as const;
+    registerAccountHomeHttp(app, { accountId, serverId: 'srv_home' });
+    app.get(`/v2/sessions/${sessionId}`, async () => ({ session: createSessionRecordFixture({
+      id: sessionId, encryptionMode: 'plain', metadata: '{}',
+    }) }));
     let deletes = 0;
     app.delete('/v1/sessions/:sessionId', async (request, reply) => {
       deletes += 1;
-      expect(request.params).toEqual({ sessionId: 'session-1' });
+      expect(request.params).toEqual({ sessionId });
       return reply.code(503).send({ error: 'database_transaction_conflict_exhausted', statusCode: 503 });
     });
     let stored: ApprovalRequest | null = null;
-    const { executor } = createCliActionExecutorHarness({ token: 'bound', sessionId: 'cli-global',
+    const { executor } = createCliActionExecutorHarness({ token, credentials, sessionId: 'cli-global',
       serverId: 'home', serverHttpBaseUrl: 'http://home.test', mode: 'plain', ctx: null,
     }, {
-      ...createAccountServerActionDeps({ token: 'bound', serverId: 'home', serverHttpBaseUrl: 'http://home.test' }),
+      ...createAccountServerActionDeps({ token, credentials, serverId: 'home', serverHttpBaseUrl: 'http://home.test' }),
       approvalsCreate: async ({ request }) => {
         stored = ApprovalRequestV2Schema.parse(request);
         return { artifactId: 'session-delete-approval' };
@@ -251,18 +261,20 @@ describe('Home family CLI adapter', () => {
       },
       isApprovalExecutionOriginCurrent: async () => true,
     });
-    const proposed = await executor.execute('session.delete', { sessionId: 'session-1' }, {
-      surface: 'agent', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'account-1',
+    const proposed = await executor.execute('session.delete', { sessionId }, {
+      surface: 'agent', authority: 'account_automation', serverId: 'home', runtimeAccountId: accountId,
       actionRequestId: 'delete-request', actionCaller: { kind: 'host' },
     });
+    expect(proposed.ok ? null : proposed.errorCode).toBeNull();
     expect(proposed).toMatchObject({ ok: true,
       result: { kind: 'approval_request_created', artifactId: 'session-delete-approval' } });
     expect(deletes).toBe(0);
 
     const decided = await executor.execute('approval.request.decide', {
       artifactId: 'session-delete-approval', decision: 'approve',
-    }, { surface: 'ui', authority: 'present_user', serverId: 'home', runtimeAccountId: 'account-1',
+    }, { surface: 'ui', authority: 'present_user', serverId: 'home', runtimeAccountId: accountId,
       actionCaller: { kind: 'host' } });
+    expect(decided.ok ? null : decided.errorCode).toBeNull();
     expect(decided).toMatchObject({ ok: true, result: { status: 'failed', execution: {
       ok: false, errorCode: 'database_transaction_conflict_exhausted',
     } } });
@@ -291,11 +303,15 @@ describe('Home family CLI adapter', () => {
   });
 
   it('rebuilds only the bound Personal Home index through Action admission and retains server refusals', async () => {
+    const accountId = 'search-owner';
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null } as const;
+    app.get(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, async () => ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
     let rebuilt = false;
     app.post('/v1/home/search/rebuild', async () => { rebuilt = true; return { ok: true }; });
-    const { executor } = createCliActionExecutorHarness({ token: 'bound', sessionId: '',
+    const { executor } = createCliActionExecutorHarness({ token, credentials, sessionId: '',
       serverId: 'home', serverHttpBaseUrl: 'http://home.test', mode: 'plain', ctx: null,
-    }, createAccountServerActionDeps({ token: 'bound', serverId: 'home', serverHttpBaseUrl: 'http://home.test' }));
+    }, createAccountServerActionDeps({ token, credentials, serverId: 'home', serverHttpBaseUrl: 'http://home.test' }));
     expect(await executor.execute('home.search.rebuild', {}, { surface: 'cli', authority: 'present_user',
       serverId: 'home', presentUserConfirmation: { actionId: 'home.search.rebuild' },
     })).toEqual({ ok: true, result: { ok: true } });
@@ -720,6 +736,7 @@ describe('Home family CLI adapter', () => {
   });
 
   it('signs external Home requests against the observed server identity rather than the local profile id', async () => {
+    registerActionHttpBodyBoundary(app);
     const installationIdentity = tweetnacl.sign.keyPair();
     const authorization = {
       v: 1 as const,
