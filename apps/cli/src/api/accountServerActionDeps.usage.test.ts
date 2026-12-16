@@ -1624,7 +1624,7 @@ describe('CLI and MCP personal usage Account transport', () => {
             } : null,
             createExecutor: admitted => createActionExecutor({
               ...createUnavailableActionTransportDeps(),
-              actionAutomations: createEmptyActionAutomationPort(admitted.accountId),
+              actionAutomations: createEmptyActionAutomationPort(admitted.authorization.binding.accountId),
               ...createAccountServerActionDeps({ credentials: admitted.credentials, token, serverId: 'home',
                 serverIdentityId: 'srv_home', serverHttpBaseUrl: origin,
                 externalActionMachineRequestPrivateKey: keys.secretKey, externalActionMachineInstallationId: 'installation' }),
