@@ -2374,7 +2374,7 @@ export function useSessionListViewStateFromPaneState(
 
     const pinnedBoards = usePinnedBoardRows(isSidebar);
     const virtualizedProjection = useSessionListVirtualizedProjection({
-        renderedListItems, olderRows, expandedOlderGroups, isSidebar,
+        renderedListItems, scopeListItems: renderModels.selectionScopeListItems, olderRows, expandedOlderGroups, isSidebar,
         showSessionSections: filterController.corpusStorage === 'active' && filterController.displayFilters.show.includes('sessions'),
         pinnedBoardRows: pinnedBoards.rows,
         pinnedCollapsed: Boolean(collapsedKeys[PINNED_GROUP_KEY_V1]),

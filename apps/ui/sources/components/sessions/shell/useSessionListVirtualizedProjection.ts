@@ -18,6 +18,8 @@ const NO_PINNED_BOARD_ROWS: readonly ColumnLeadingRow[] = Object.freeze([]);
 /** The one projection that decides which rows the Session list actually renders. */
 export function useSessionListVirtualizedProjection(input: Readonly<{
     renderedListItems: readonly SessionListIndexItem[];
+    /** Every row this view holds, folded groups included. */
+    scopeListItems: readonly SessionListIndexItem[];
     olderRows: ReturnType<typeof projectOlderSessionRows> | null;
     expandedOlderGroups: ReadonlySet<string>;
     isSidebar: boolean;
@@ -27,9 +29,10 @@ export function useSessionListVirtualizedProjection(input: Readonly<{
 }>): Readonly<{
     nodes: ReadonlyArray<SessionListVirtualizedNode>;
     navigationItems: readonly SessionListIndexItem[];
+    /** Rows this view holds, including those a folded group or "Older" hides: folding never makes a list empty. */
     visibleEntityCount: number;
 }> {
-    const { renderedListItems, olderRows, expandedOlderGroups, isSidebar, showSessionSections } = input;
+    const { renderedListItems, scopeListItems, olderRows, expandedOlderGroups, isSidebar, showSessionSections } = input;
     const pinnedBoardRows = input.pinnedBoardRows ?? NO_PINNED_BOARD_ROWS;
     const pinnedCollapsed = input.pinnedCollapsed === true;
     const pinnedTitle = t('projects.groups.pinned');
@@ -47,12 +50,20 @@ export function useSessionListVirtualizedProjection(input: Readonly<{
         const index = firstOrdinaryIndex < 0 ? renderedListItems.length : firstOrdinaryIndex;
         return [...renderedListItems.slice(0, index), header, ...renderedListItems.slice(index)];
     }, [pinnedBoardRows.length, pinnedTitle, renderedListItems]);
+    const visibleEntityCount = React.useMemo(() => {
+        const ids = new Set<string>();
+        // A search can append matches from outside the view, so the drawn rows count too.
+        for (const items of scopeListItems === renderedListItems ? [renderedListItems] : [scopeListItems, renderedListItems]) {
+            for (const item of items) if (item.type !== 'header') ids.add(buildSessionListIndexEntityId(item));
+        }
+        return ids.size;
+    }, [renderedListItems, scopeListItems]);
     const [virtualizedNodeCacheRef] = React.useState(() => ({ current: new Map<string, Readonly<{
         item: SessionListIndexItem;
         node: SessionListVirtualizedNode;
     }>>() }));
     const previousVirtualizedNodesRef = React.useRef<ReadonlyArray<SessionListVirtualizedNode>>([]);
-    return React.useMemo(() => {
+    const projection = React.useMemo(() => {
         const previous = virtualizedNodeCacheRef.current;
         const next = new Map<string, Readonly<{
             item: SessionListIndexItem;
@@ -60,7 +71,6 @@ export function useSessionListVirtualizedProjection(input: Readonly<{
         }>>();
         const nodes: SessionListVirtualizedNode[] = [];
         const navigationItems: SessionListIndexItem[] = [];
-        const visibleEntityIds = new Set<string>();
         const hidden = new Set<string>();
         const disclosures = new Map<string, NonNullable<SessionListVirtualizedNode['olderSessions']>>();
         for (const [groupKey, { rows }] of olderRows ?? []) {
@@ -72,7 +82,6 @@ export function useSessionListVirtualizedProjection(input: Readonly<{
         let supportingSectionsInserted = !showSessionSections;
         let pinnedBoardsInserted = false;
         listItems.forEach((item, index) => {
-            if (item.type !== 'header') visibleEntityIds.add(buildSessionListIndexEntityId(item));
             const leadingBand = item.type === 'header'
                 ? item.headerKind === 'attention' || item.headerKind === 'working' || item.headerKind === 'pinned'
                 : item.groupKind === 'attention' || item.groupKind === 'working' || item.groupKind === 'pinned';
@@ -121,8 +130,9 @@ export function useSessionListVirtualizedProjection(input: Readonly<{
         const previousNodes = previousVirtualizedNodesRef.current;
         const output = areVirtualizedNodeArraysReferenceEqual(previousNodes, nodes) ? previousNodes : nodes;
         previousVirtualizedNodesRef.current = output;
-        return { nodes: output, navigationItems, visibleEntityCount: visibleEntityIds.size };
+        return { nodes: output, navigationItems };
     }, [expandedOlderGroups, isSidebar, listItems, olderRows, pinnedBoardNodes, pinnedCollapsed, showSessionSections]);
+    return React.useMemo(() => ({ ...projection, visibleEntityCount }), [projection, visibleEntityCount]);
 }
 
 function areVirtualizedNodeArraysReferenceEqual(

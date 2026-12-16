@@ -337,6 +337,8 @@ function resetVisibleSessionListViewData(): void {
     ];
 }
 
+/** What the Session query says about this fixture's rows; absent while a test reads no query. */
+let mockQueryPresentation: import('@/sync/domains/session/listing/sessionListIndexPresentation').SessionListQueryPresentation | undefined;
 let NativeSessionsListView: typeof import('./SessionsList').SessionsListView;
 let useFixtureFolderSupport: typeof import('@/sync/domains/session/listing/useSessionListQuerySourceState').useSessionListFeatureHomeSupportByServerId;
 
@@ -349,7 +351,8 @@ function SessionsList(props: React.ComponentProps<typeof import('./SessionsList'
         folderFeatureEnabledServerIds: mockAllowedServerIds.filter((serverId) => folderSupport[serverId] === true),
         showLoading: false,
         showEmptyState: false,
-    } satisfies import('@/hooks/session/useVisibleSessionListPaneState').VisibleSessionListPaneState), [mockVisibleSessionListViewData, mockAllowedServerIds, folderSupport]);
+        queryPresentation: mockQueryPresentation,
+    } satisfies import('@/hooks/session/useVisibleSessionListPaneState').VisibleSessionListPaneState), [mockVisibleSessionListViewData, mockAllowedServerIds, folderSupport, mockQueryPresentation]);
     return <NativeSessionsListView {...props} paneState={paneState} />;
 }
 
@@ -3165,6 +3168,32 @@ describe('SessionsList (native virtualization)', () => {
         const queriedSessionIds = readDisplayMachineTargetSpy.mock.calls.map(([input]) => input.sessionId);
         expect(queriedSessionIds).not.toContain('sess_a');
         expect(queriedSessionIds).toContain('sess_b');
+    });
+
+    it('never says a list is empty because its groups are folded', async () => {
+        const contextKey = buildSessionListCollapseContextKey({
+            retentionScopeKey: buildSessionListViewCredentialScopeKey('global', new Map([
+                ['srv_server_a', { kind: 'bound' as const, scope: { serverId: 'srv_server_a', accountId: 'account-a' } }],
+            ]), ['srv_server_a']),
+            corpusStorage: 'active',
+            selectedSpaceId: 'my-work',
+        }, 'projects');
+        replaceCollapsedGroupKeys({ [buildSessionListCollapseKey(contextKey, defaultProjectGroupKey)]: true });
+        mockQueryPresentation = { kind: 'ready', complete: true };
+        try {
+            // Control: the same settled query with no rows does say so.
+            mockVisibleSessionListViewData = [];
+            const screen = await renderSessionsList();
+            expect(screen.findHostByTestId('session-list-query-empty-state')).not.toBeNull();
+
+            resetVisibleSessionListViewData();
+            await screen.update(<SessionsList />);
+            await flushHookEffects();
+            expect(screen.findAllByType(SessionItem)).toHaveLength(0);
+            expect(screen.findHostByTestId('session-list-query-empty-state')).toBeNull();
+        } finally {
+            mockQueryPresentation = undefined;
+        }
     });
 
     it('seats the stable chrome and the sole virtualized list inside the non-scroll keyboard-aware frame', async () => {

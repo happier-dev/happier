@@ -32,7 +32,7 @@ describe('Session list pinned board placement', () => {
             { type: 'session', sessionId: 'pinned', groupKind: 'pinned', groupKey: PINNED_GROUP_KEY_V1 },
             sessions,
         ];
-        const hook = await renderHook(() => useSessionListVirtualizedProjection({ ...base, renderedListItems: items }));
+        const hook = await renderHook(() => useSessionListVirtualizedProjection({ ...base, renderedListItems: items, scopeListItems: items }));
         expect(hook.getCurrent().nodes.map(node => node.kind === 'header' ? node.headerKind : node.kind)).toEqual([
             'attention', 'session', 'pinned', 'pinned_board', 'session', 'supporting_sections', 'sessions',
         ]);
@@ -43,7 +43,7 @@ describe('Session list pinned board placement', () => {
     it('keeps one Pinned header for boards alone, respects its fold, and preserves unchanged session nodes', async () => {
         const items: readonly SessionListIndexItem[] = [sessions, { type: 'session', sessionId: 'ordinary' }];
         const hook = await renderHook(({ collapsed }: { collapsed: boolean }) => useSessionListVirtualizedProjection({
-            ...base, renderedListItems: items, pinnedCollapsed: collapsed,
+            ...base, renderedListItems: items, scopeListItems: items, pinnedCollapsed: collapsed,
         }), { initialProps: { collapsed: false } });
         const initial = hook.getCurrent();
         expect(initial.nodes.map(node => node.kind === 'header' ? node.headerKind : node.kind)).toEqual([

@@ -90,7 +90,7 @@ describe('Heavy Session List O(1) active-session switch contracts', () => {
                 }), [selectedSessionId]);
                 const olderRows = useSessionListOlderRows(controller, olderInput, true);
                 const virtualized = useSessionListVirtualizedProjection({
-                    renderedListItems: items,
+                    renderedListItems: items, scopeListItems: items,
                     olderRows,
                     expandedOlderGroups,
                     isSidebar: true,
