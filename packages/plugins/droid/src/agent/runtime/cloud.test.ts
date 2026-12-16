@@ -52,6 +52,13 @@ function fixture() {
     recordReply() { pending = false; status = 'idle'; } };
 }
 
+function submittedExecuteBodies(request: ReturnType<typeof fixture>['request']): unknown[] {
+  return request.mock.calls.flatMap(([call]) =>
+    call.method === 'POST' && call.body
+      ? [JSON.parse(new TextDecoder().decode(call.body))]
+      : []);
+}
+
 describe('Factory hosted Droid Session', () => {
   it('refuses another requester’s selected Factory Account before opening credentials or making HTTPS requests', async () => {
     const factory = fixture();
@@ -134,11 +141,49 @@ describe('Factory hosted Droid Session', () => {
       cloudProviderConformance.terminal(replay.terminalTurn ? [replay.terminalTurn] : [], 'turn-one', 'turn-complete');
       expect(events).not.toContainEqual(completion);
       await expect(session.send({ ...input, inputIds: ['next'], input: { text: 'Continue the review' }, delivery: { kind: 'newTurn', turnId: 'turn-two' } })).resolves.toEqual({ status: 'admitted' });
-      expect(factory.request.mock.calls.filter(([call]) => call.method === 'POST')).toHaveLength(2);
+      expect(submittedExecuteBodies(factory.request)).toEqual([
+        { target: { kind: 'environment', environmentId: 'env-one' }, prompt: input.input.text },
+        { target: { kind: 'session', sessionId: 'factory-session' }, prompt: 'Continue the review' },
+      ]);
     } finally {
       await session.dispose();
     }
   });
+
+  it('sends the explicitly selected model on Factory Start and omits it from the retained Session', async () => {
+    const factory = fixture();
+    const descriptor = factory.runtime.sessions.resolveCloudSourceDescriptor?.({
+      kind: 'environment', selection: { savedEnvironmentId: 'environment:env-one' },
+    });
+    const session = await factory.runtime.sessions.open({
+      kind: 'create', sessionId: 'happier-session', cwd: '/managed', sessionDirectoryKind: 'managed',
+      runtimeDescriptorV1: descriptor ?? undefined, connectedAccounts: [{ purpose: 'factory-cloud', account }],
+      configuration: {
+        mode: { value: null, updatedAtMs: 0 },
+        model: { value: 'glm-5.3-flash', selectionSource: 'explicit', updatedAtMs: 0 },
+        permissionIntent: { value: 'yolo', updatedAtMs: 0 },
+        options: {},
+      },
+    }, factory.context);
+    try {
+      await expect(session.send(input)).resolves.toEqual({ status: 'admitted' });
+      factory.finishVendorQuestion();
+      factory.recordReply();
+      await session.readCloudTranscript?.({ after: null, signal });
+      await expect(session.send({
+        ...input, inputIds: ['next'], input: { text: 'Continue the review' }, delivery: { kind: 'newTurn', turnId: 'turn-two' },
+      })).resolves.toEqual({ status: 'admitted' });
+
+      const executeBodies = submittedExecuteBodies(factory.request);
+      expect(executeBodies).toEqual([
+        { target: { kind: 'environment', environmentId: 'env-one' }, prompt: input.input.text, model: 'glm-5.3-flash' },
+        { target: { kind: 'session', sessionId: 'factory-session' }, prompt: 'Continue the review' },
+      ]);
+    } finally {
+      await session.dispose();
+    }
+  });
+
 
   it.each([
     { workspaceWrites: 'deny' },

@@ -92,6 +92,10 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
   const headers = { authorization, Accept: 'application/json' };
 
   const { emit, stamp, signalFor } = cloudTurn;
+  const modelSelection = request.configuration?.model;
+  const explicitModel = modelSelection?.selectionSource === 'explicit'
+    ? readNonBlankOpaqueIdentifier(modelSelection.value)
+    : null;
   let sessionId = identifier(retained) ? retained : null;
   let computerId: string | null = null;
   let active: {
@@ -100,7 +104,7 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
   let sending = false;
   let custodyUnknown = false;
 
-  async function call(path: string, signal: AbortSignal, payload?: { target: Target; prompt: string }): Promise<unknown> {
+  async function call(path: string, signal: AbortSignal, payload?: { target: Target; prompt: string; model?: string }): Promise<unknown> {
     const response = await context.services.http.request({ url: `${FACTORY_CLOUD_ORIGIN}/api/v0${path}`,
       method: payload ? 'POST' : 'GET', redirect: 'error', headers: {
         ...headers, ...(payload ? { 'Content-Type': 'application/json' } : {}),
@@ -129,7 +133,11 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
       sending = true;
       let accepted: { sessionId: string; computerId: string; messageId: string };
       try {
-        const receipt = await call('/droid/execute', signal, { target, prompt: input.input.text });
+        const receipt = await call('/droid/execute', signal, {
+          target,
+          prompt: input.input.text,
+          ...(target.kind !== 'session' && explicitModel !== null ? { model: explicitModel } : {}),
+        });
         if (!isRecord(receipt) || !identifier(receipt.sessionId) || !identifier(receipt.computerId) || !identifier(receipt.messageId)
           || (sessionId !== null && receipt.sessionId !== sessionId) || (target.kind === 'computer' && receipt.computerId !== target.computerId)) return invalidResponse();
         accepted = { sessionId: receipt.sessionId, computerId: receipt.computerId, messageId: receipt.messageId };
