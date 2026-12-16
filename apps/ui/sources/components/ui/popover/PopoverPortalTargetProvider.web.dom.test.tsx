@@ -7,21 +7,16 @@ import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
 
 import { getVitestNodeBuiltin } from '@/dev/vitestNodeBuiltins';
-import { createReactNativeWebMock } from '@/dev/testkit/mocks/reactNative';
 import { installPopoverCommonModuleMocks } from './popoverTestHelpers';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const reactNativeWebMock = await createReactNativeWebMock({
-    Platform: {
-        OS: 'web',
-        select: <T,>(values: { web?: T; ios?: T; default?: T }) => values.web ?? values.ios ?? values.default,
-    },
-    View: (props: any) => React.createElement('div', props, props.children),
-});
+// The portal and animated modal hosts use the same style handling as the browser.
+
+vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
 
 installPopoverCommonModuleMocks({
-    reactNative: () => reactNativeWebMock,
+    reactNative: () => vi.importActual<typeof import('react-native-web')>('react-native-web'),
 });
 
 // A cold modal import is collection work, separate from the mounted loop check.
@@ -74,11 +69,13 @@ describe('PopoverPortalTargetProvider (web dom)', () => {
         const computedStyleSpy = vi.spyOn(window, 'getComputedStyle').mockImplementation((element) => {
             const style = originalGetComputedStyle(element);
             return new Proxy(style, {
-                get(target, property, receiver) {
+                get(target, property) {
                     if (property === 'overflow' || property === 'overflowX' || property === 'overflowY') {
                         return 'visible';
                     }
-                    return Reflect.get(target, property, receiver);
+                    // jsdom's generated style getters and methods require the original CSSOM receiver.
+                    const value = Reflect.get(target, property, target);
+                    return typeof value === 'function' ? value.bind(target) : value;
                 },
             });
         });
