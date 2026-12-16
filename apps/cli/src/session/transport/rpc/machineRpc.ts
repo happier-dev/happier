@@ -13,7 +13,7 @@ import {
   resolvePublishedMachineContentCodec,
   type ExpectedRunnerMachineContentKeyBindingScope,
 } from '@/api/machine/machineDataEncryptionKey';
-import type { StoredCredentials } from '@/persistence';
+import { appendStoredEncryptionMaterial, type StoredCredentials } from '@/persistence';
 import { resolveSessionControlSocketConnectTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 import type { SocketRpcAuthorizationContext } from '@happier-dev/protocol/socketRpc';
 import { isRpcMethodNotAvailableError, RpcError } from '@happier-dev/protocol/rpcErrors';
@@ -114,15 +114,9 @@ function sharedCredentialsEncryptionDiscriminator(credentials: StoredCredentials
   const encryption = credentials.encryption;
   const custody = 'accountE2eeCustody' in credentials ? credentials.accountE2eeCustody ?? null : null;
   if (!encryption) return JSON.stringify(['plain', custody]);
-  if (encryption.type === 'legacy') {
-    const secretDigest = createHash('sha256').update(encryption.secret).digest('hex');
-    return JSON.stringify(['legacy', secretDigest, custody]);
-  }
-  const keyDigest = createHash('sha256')
-    .update(encryption.publicKey)
-    .update(encryption.machineKey)
-    .digest('hex');
-  return JSON.stringify(['dataKey', keyDigest, custody]);
+  const hash = createHash('sha256');
+  appendStoredEncryptionMaterial(hash, encryption);
+  return JSON.stringify(['encrypted', hash.digest('hex'), custody]);
 }
 
 /**

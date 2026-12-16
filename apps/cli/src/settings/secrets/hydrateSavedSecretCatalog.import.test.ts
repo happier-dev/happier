@@ -1,4 +1,4 @@
-import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
+import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AccountSettingsSchema, FeaturesResponseSchema, type AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol';
@@ -140,7 +140,7 @@ describe('SavedSecret material-demand legacy import', () => {
     'promotes original inline Voice in one full source transaction: %s %s', async (mode, origin) => {
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'inline-account' })).toString('base64url')}.signature`;
     const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null : { type: 'legacy', secret: new Uint8Array(32).fill(4) } };
-    const material = resolveCliAccountScopedCryptoMaterial(credentials);
+    const material = resolveCliAccountScopedPredecessorMaterial(credentials);
     const ownerRecipient = material?.type === 'legacy' ? await createOwnerRecipientFixture('srv_inline_home', 'inline-account', material.secret) : null;
     const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
     const encryptedValue = material ? { _isSecretValue: true as const,
@@ -412,7 +412,7 @@ describe('SavedSecret material-demand legacy import', () => {
     'admits original inline Voice with no raw secrets only against matching owned material and source: %s %s %s', async (mode, variant, origin) => {
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'chat-account' })).toString('base64url')}.signature`;
     const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null : { type: 'legacy', secret: new Uint8Array(32).fill(4) } };
-    const material = resolveCliAccountScopedCryptoMaterial(credentials);
+    const material = resolveCliAccountScopedPredecessorMaterial(credentials);
     const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
     const resourceRef = 'happier:shared-secret:v1:existing-chat';
     const secretString = (value: string) => material ? { _isSecretValue: true as const,
@@ -531,7 +531,7 @@ describe('SavedSecret material-demand legacy import', () => {
   it.each(['plain', 'e2ee'] as const)('selects two new %s secrets in one catalog transaction despite unrelated Settings drift', async mode => {
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'batch-account' })).toString('base64url')}.signature`;
     const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null : { type: 'legacy', secret: new Uint8Array(32).fill(4) } };
-    const material = resolveCliAccountScopedCryptoMaterial(credentials);
+    const material = resolveCliAccountScopedPredecessorMaterial(credentials);
     const ownerRecipient = material?.type === 'legacy' ? await createOwnerRecipientFixture('srv_batch_home', 'batch-account', material.secret) : null;
     const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
     const raw = { preferredLanguage: 'fr', futureSibling: { preserved: true } };
@@ -692,7 +692,7 @@ describe('SavedSecret material-demand legacy import', () => {
     const secret = new Uint8Array(32).fill(4);
     const credentials: StoredCredentials = mode === 'e2ee'
       ? { token, encryption: { type: 'legacy', secret } } : { token, encryption: null };
-    const material = resolveCliAccountScopedCryptoMaterial(credentials);
+    const material = resolveCliAccountScopedPredecessorMaterial(credentials);
     const ownerRecipient = material?.type === 'legacy' ? await createOwnerRecipientFixture('srv_import_home', 'import-account', material.secret) : null;
     const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
     const invocation = custody !== 'ambient';

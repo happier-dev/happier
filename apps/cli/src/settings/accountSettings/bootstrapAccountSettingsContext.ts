@@ -10,6 +10,7 @@ import { isAccountModeDowngradeUnverifiedError, waitForAccountEncryptionObservat
 import type { AgentId } from '@happier-dev/agents';
 import { computeManagedConnectionBackoffMs, DEFAULT_MANAGED_CONNECTION_POLICY, readRetryLaterHints, type RetryLaterHints } from '@happier-dev/connection-supervisor';
 import { AxiosHeaders } from 'axios';
+import { createAccountScopedStoredContentHistoryReader } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import type { AccountSettings, AccountSettingsV2GetResponse, BackendTargetRefV1 } from '@happier-dev/protocol';
@@ -111,7 +112,16 @@ type ApplyAccountSettingsV2UpdateDeps = Readonly<{
 
 const decryptStoredAccountSettings: ApplyAccountSettingsV2UpdateDeps['decryptCiphertext'] = async (input) => {
   const { decryptAccountSettingsCiphertext } = await import('@/settings/accountSettingsClient');
-  return await decryptAccountSettingsCiphertext({ ...input, source: 'trusted_stored_field' });
+  // Settings stay under the replaced key until they are resealed; only then does the open borrow the Home's history.
+  const history = createAccountScopedStoredContentHistoryReader(async () => {
+    const { readCliAccountPredecessorHistory } = await import('@/api/client/accountKvJsonTransport');
+    return readCliAccountPredecessorHistory({ credentials: input.credentials });
+  });
+  try {
+    return await decryptAccountSettingsCiphertext({ ...input, source: 'trusted_stored_field', history });
+  } finally {
+    history.dispose();
+  }
 };
 
 type AccountSettingsLiveApplyError = Error & Readonly<{

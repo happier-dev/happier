@@ -38,7 +38,7 @@ export function resolveCliCurrentAccountKeyMaterial(credentials: StoredCredentia
 }
 
 /** The classical protocols require predecessor custody; a content root cannot substitute for it. */
-export function resolveCliAccountScopedPredecessorMaterial(credentials: StoredCredentials) {
+export function resolveCliAccountScopedPredecessorMaterial(credentials: Pick<StoredCredentials, 'encryption'>) {
     const material = resolveCliAccountScopedCryptoMaterial(credentials);
     return material?.type === 'contentRoot' ? null : material;
 }

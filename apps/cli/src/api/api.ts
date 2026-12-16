@@ -3,7 +3,7 @@ import { sealMachineInstallationKeySelfBindingV1, verifyMachineInstallationKeySe
 import { fetchAccountProfile } from './accountProfile';
 import { requireAccountSealCurrentnessProofV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { AccountRecipientKeyUnavailableResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
-import { requireOwnAccountSealRecipient } from './encryption/resourceDataKey';
+import { requireOwnAccountSealRecipient, type ResourceDataKeyHistory } from './encryption/resourceDataKey';
 
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { createRecoverySelectedResealHistoryReader } from '@happier-dev/protocol/auth/recoveryHistoryV1';
@@ -215,7 +215,7 @@ import type {
 } from '@happier-dev/protocol';
 import { resolveSessionCreateEncryptionMode } from '@/api/session/resolveSessionCreateEncryptionMode';
 import { createSessionContentRootUpgradePendingError, resolveRotatedSessionBirthCredentials } from '@/api/session/rotatedSessionBirth';
-import { resolveCliAccountContentStorageContext, resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
+import { readCliAccountPredecessorHistory, resolveCliAccountContentStorageContext, resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
 import { consumeMachineReplacementCandidateAfterRegistration } from '@/daemon/machineIdentity/machineReplacementCandidates';
 import { resolveMachineRegistrationIdentity } from '@/daemon/machineIdentity/resolveMachineRegistrationIdentity';
 import { forgetStalePairedInstallationBinding } from '@/daemon/machineIdentity/pairedInstallationBinding';
@@ -1236,13 +1236,14 @@ export class ApiClient {
     return readPublishedMachineRow(machineId, this.credential, options);
   }
 
-  private decodePublishedMachine(machineId: string, raw: PublishedMachineRow, accountMode: ConnectedServiceAccountEncryptionMode): Promise<Machine & { encryptionMode: 'plain' | 'e2ee' }> {
-      return ApiClient.decodePublishedMachineForAuthority(machineId, raw, accountMode, this.credential);
+  private decodePublishedMachine(machineId: string, raw: PublishedMachineRow, accountMode: ConnectedServiceAccountEncryptionMode,
+    history?: ResourceDataKeyHistory): Promise<Machine & { encryptionMode: 'plain' | 'e2ee' }> {
+      return ApiClient.decodePublishedMachineForAuthority(machineId, raw, accountMode, this.credential, undefined, undefined, history);
   }
 
   private static async decodePublishedMachineForAuthority(machineId: string, raw: PublishedMachineRow,
     accountMode: ConnectedServiceAccountEncryptionMode, credentials?: StoredCredentials, authorization?: ExternalActionExecutionAuthorizationV1,
-    installationDataKey?: Uint8Array): Promise<Machine & { encryptionMode: 'plain' | 'e2ee' }> {
+    installationDataKey?: Uint8Array, history?: ResourceDataKeyHistory): Promise<Machine & { encryptionMode: 'plain' | 'e2ee' }> {
       if (raw.id !== machineId) throw new MachineContentKeyUnavailableError(machineId);
       const access = raw.access === undefined ? undefined : AccessibleMachineAccessV1Schema.parse(raw.access);
       if (access && access.accessState !== 'ready') throw new MachineContentKeyUnavailableError(machineId);
@@ -1266,6 +1267,7 @@ export class ApiClient {
         machineKind: raw.kind,
         installationId: raw.installationId,
         runnerContentKeyBinding: raw.runnerContentKeyBinding,
+        history,
       }));
       const machineCodec = createMachineContentCodec(encryptionContext);
       const openedMetadata = raw.metadata ? machineCodec.decodeStored(raw.metadata) : null;
@@ -1416,7 +1418,7 @@ export class ApiClient {
           if (!canBorrowHistory || mode !== 'e2ee' || raw.metadata === null
             || resolvePublishedMachineDataEncryptionKeyV1({ machine: raw, openedDataEncryptionKey: null,
               expectedAccountMode: mode, viewerAccountId: custodianAccountId }).status !== 'legacy') {
-            return await this.decodePublishedMachine(machineId, raw, accountMode);
+            return await this.decodePublishedMachine(machineId, raw, accountMode, options?.request ? undefined : history);
           }
           await assertCurrent();
           const predecessor = await history.read();
@@ -1678,6 +1680,14 @@ export class ApiClient {
     rePairInstallation?: MachineInstallationIdentityV1,
     publishInstallationKeySelfBinding?: true,
   }): Promise<Machine> {
+    // Registration reads this Machine's own row before and after the write; a row still sealed to a replaced key
+    // borrows the recovery history once for both.
+    const history = createRecoverySelectedResealHistoryReader(() => readCliAccountPredecessorHistory({ credentials: this.credential }));
+    try { return await this.registerMachine(opts, history); }
+    finally { history.dispose(); }
+  }
+
+  private async registerMachine(opts: Parameters<ApiClient['getOrCreateMachine']>[0], history: ResourceDataKeyHistory): Promise<Machine> {
     const timeoutMs = typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
       ? Math.floor(opts.timeoutMs)
       : 60_000;
@@ -1715,7 +1725,7 @@ export class ApiClient {
       if (recovered.encryptionMode !== 'plain') throw new MachineContentKeyUnavailableError(opts.machineId);
       incumbentRow = await this.readPublishedMachineRow(opts.machineId);
     }
-    const incumbent = incumbentRow ? await this.decodePublishedMachine(opts.machineId, incumbentRow, accountMode) : null;
+    const incumbent = incumbentRow ? await this.decodePublishedMachine(opts.machineId, incumbentRow, accountMode, history) : null;
     if (incumbent?.access && incumbent.access.custodian.accountId !== readAccountIdFromToken(this.credential.token)) {
       throw new MachineContentKeyUnavailableError(opts.machineId);
     }
@@ -1857,7 +1867,7 @@ export class ApiClient {
       }
 
       // Registration may return an incumbent/winning row, never the proposed context.
-      return await this.decodePublishedMachine(opts.machineId, MachinePublishedRowV1Schema.parse(raw), accountMode);
+      return await this.decodePublishedMachine(opts.machineId, MachinePublishedRowV1Schema.parse(raw), accountMode, history);
     } catch (error) {
       if (axios.isAxiosError<Record<string, unknown>>(error) && error.response) {
         const { data: body, status } = error.response;

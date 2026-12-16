@@ -61,6 +61,20 @@ export async function resolveCliAccountContentStorageContext(params: Readonly<{
   return { ...admitted, settingsVersion: currentness.settingsVersion };
 }
 
+/** The signed recovery history this sign-in may borrow, or null where it has none; reads lease it once per operation. */
+export async function readCliAccountPredecessorHistory(
+  params: Omit<Parameters<typeof resolveCliAccountContentStorageContext>[0], 'predecessor' | 'usage'>,
+): Promise<RecoverySelectedResealHistory | null> {
+  try {
+    const storage = await resolveCliAccountContentStorageContext({ ...params, predecessor: 'read', usage: 'identity' });
+    return await storage.readPredecessorHistory?.() ?? null;
+  } catch (error) {
+    // Custody that doesn't match this Account has no history to borrow; transport and sign-in failures keep their cause.
+    if (error instanceof AccountKvJsonTransportError && error.code === 'account_storage_currentness_unavailable') return null;
+    throw error;
+  }
+}
+
 /** Pet and Session Organization shipped on Homes that expose the released mode route only. */
 export async function resolveCliAccountContentStorageWithPredecessorHome(params: Readonly<{
   token: string;

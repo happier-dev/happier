@@ -1,0 +1,200 @@
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+
+import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { withTempDir } from '@/testkit/fs/tempDir';
+import { CLI_HOME_SELECTION_ENV_KEYS, createTwiceReplacedRecoveryAccount, startReplacedRecoveryHome } from '@/testkit/auth/rotatedRecoveryAccount';
+
+const env = createEnvKeyScope(['HAPPIER_HOME_DIR', ...CLI_HOME_SELECTION_ENV_KEYS]);
+afterEach(() => { process.exitCode = undefined; env.restore(); vi.restoreAllMocks(); vi.resetModules(); });
+
+const homeId = 'srv_12345678901234567890123456789012';
+const accountId = 'rotated-owner';
+const written = { kind: 'example.v1', title: 'Written before the replacement' };
+// Every step below is its own CLI process, so one case loads the CLI several times.
+const caseTimeoutMs = 180_000;
+
+/**
+ * Blocker 38 Run 1 through the real recovery-key sign-in, against one real Home per case. Each step is a new CLI
+ * process on a computer (`dir`): nothing is selected in its environment and nothing is in memory, so after the first
+ * sign-in the Home, the sign-in and the Machine all come from what that computer saved.
+ */
+async function recoveryHome() {
+  const account = await createTwiceReplacedRecoveryAccount({ homeId, accountId });
+  const home = await startReplacedRecoveryHome({ homeId, accountId, account });
+  onTestFinished(async () => { await home.close(); });
+
+  const startProcess = (dir: string) => {
+    env.patch({ HAPPIER_HOME_DIR: dir, ...Object.fromEntries(CLI_HOME_SELECTION_ENV_KEYS.map(key => [key, undefined])) });
+    process.exitCode = undefined;
+    vi.resetModules();
+  };
+
+  const login = async (dir: string, key: string, flags: readonly string[]) => {
+    startProcess(dir);
+    const { handleAuthEmailNativeCommand } = await import('./nativeEmail');
+    const chunks: string[] = [];
+    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(((chunk, encodingOrCb, cb) => {
+      chunks.push(String(chunk));
+      const done = typeof encodingOrCb === 'function' ? encodingOrCb : cb;
+      done?.();
+      return true;
+    }) as typeof process.stdout.write);
+    const reads = home.state.historyReads;
+    try {
+      await handleAuthEmailNativeCommand(['recovery-key', 'login', '--key', key, ...flags, '--json']);
+    } finally {
+      stdout.mockRestore();
+    }
+    const output = JSON.parse(chunks.join('')) as { ok: boolean; error?: { code?: string } };
+    return { exitCode: process.exitCode ?? 0, error: output.ok ? null : output.error?.code ?? 'unknown',
+      historyReads: home.state.historyReads - reads };
+  };
+
+  /** A later process on that computer: it resolves the Home and the sign-in from the saved profile. */
+  const reopen = async (dir: string) => {
+    startProcess(dir);
+    const { configuration } = await import('@/configuration');
+    expect(configuration.serverUrl).toBe(home.origin);
+    const { readStoredCredentialsForServerId } = await import('@/persistence');
+    const credentials = await readStoredCredentialsForServerId(configuration.activeServerId);
+    if (!credentials) throw new Error('Expected the saved sign-in');
+    return { credentials, serverId: configuration.activeServerId };
+  };
+
+  const artifactStore = async (dir: string) => {
+    const { credentials } = await reopen(dir);
+    const { createAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
+    return { credentials, store: createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => 'e2ee' }) };
+  };
+
+  const countReads = async <T>(run: () => Promise<T>) => {
+    const reads = home.state.historyReads;
+    const value = await run();
+    return { value, historyReads: home.state.historyReads - reads };
+  };
+
+  const machineKeyTag = async (machineId: string) => {
+    const { decodeBase64 } = await import('@/api/encryption');
+    return readEncryptedDataKeyEnvelopeV1Tag(decodeBase64(String(home.state.machines.get(machineId)?.dataEncryptionKey)));
+  };
+
+  /** What a daemon start does with the saved sign-in: register the saved Machine again, then prepare its content key. */
+  const registerSavedMachine = async (dir: string) => {
+    const { credentials, serverId } = await reopen(dir);
+    const { readMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
+    const { ApiClient } = await import('@/api/api');
+    const { ensureMachineRegistered } = await import('@/api/machine/ensureMachineRegistered');
+    const { initialMachineMetadata } = await import('@/daemon/machine/metadata');
+    const machineId = (await readMachineRegistration(serverId)).machineId!;
+    const api = await ApiClient.create(credentials);
+    const registered = await ensureMachineRegistered({ api, machineId, metadata: initialMachineMetadata });
+    return { api, credentials, machineId, machine: registered.machine, registered: { machineId: registered.machineId, rotated: registered.didRotateMachineId,
+      host: registered.machine.metadata?.host } };
+  };
+
+  return { account, home, login, reopen, artifactStore, countReads, machineKeyTag, registerSavedMachine,
+    selectHome: ['--server-url', home.origin, '--persist'],
+    originalKey: formatRecoveryKey(account.original), currentKey: formatRecoveryKey(account.current, account.locator) };
+}
+
+describe('recovery-key sign-in after two recovery-key replacements', () => {
+  it('opens what the original device wrote from the fresh sign-in\'s saved custody, one history read each', async () => {
+    await withTempDir('rotated-original-device-', async originalDevice => withTempDir('rotated-fresh-device-', async freshDevice => {
+      const f = await recoveryHome();
+      f.home.state.phase = 'original';
+      expect(await f.login(originalDevice, f.originalKey, f.selectHome)).toEqual({ exitCode: 0, error: null, historyReads: 0 });
+
+      // The original device's own writers, from its saved sign-in.
+      const original = await f.artifactStore(originalDevice);
+      const { artifactId } = await original.store.create({ header: written, body: 'original body' });
+      const { updateAccountSettingsV2OnceAgainstLatest } = await import('@/settings/accountSettings/updateAccountSettingsV2WithRetry');
+      expect(await updateAccountSettingsV2OnceAgainstLatest({ credentials: original.credentials,
+        mutate: raw => ({ ...raw, themePreference: 'dark' }) })).toMatchObject({ status: 'applied' });
+      // The older record form: an Artifact key under the original content root rather than to the Account's recipient.
+      const { createResourceDataKey } = await import('@/api/encryption/resourceDataKey');
+      const { encodeBase64, encryptWithDataKey } = await import('@/api/encryption');
+      const oldKey = await createResourceDataKey({ credentials: original.credentials, mode: 'e2ee', suite: 'self', purpose: 'artifact' });
+      if (oldKey.mode !== 'e2ee') throw new Error('Expected an encrypted producer');
+      const encode = (value: unknown) => encodeBase64(encryptWithDataKey(value, oldKey.dataKey));
+      f.home.state.artifacts.set('older', { ...f.home.state.artifacts.get(artifactId), id: 'older', header: encode(written),
+        body: encode({ body: 'original body' }), dataEncryptionKey: oldKey.dataEncryptionKey, provenance: null, provenanceDataEncryptionKey: null });
+
+      f.home.state.phase = 'replaced';
+      expect(await f.login(freshDevice, f.currentKey, f.selectHome)).toEqual({ exitCode: 0, error: null, historyReads: 1 });
+
+      const fresh = await f.artifactStore(freshDevice);
+      expect(fresh.credentials.encryption?.type).toBe('dataKey');
+      expect(fresh.credentials.encryption).not.toHaveProperty('recoveryLocator');
+      for (const id of [artifactId, 'older']) {
+        expect(await f.countReads(() => fresh.store.read(id))).toMatchObject({
+          value: { header: { title: written.title }, body: 'original body' }, historyReads: 1 });
+      }
+      // What the fresh sign-in writes needs no history.
+      const { artifactId: newId } = await fresh.store.create({ header: { ...written, title: 'Written after' }, body: 'new body' });
+      expect(await f.countReads(() => fresh.store.read(newId))).toMatchObject({ value: { header: { title: 'Written after' } }, historyReads: 0 });
+
+      const { credentials } = await f.reopen(freshDevice);
+      const { bootstrapAccountSettingsContext } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
+      expect(await f.countReads(() => bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force' })))
+        .toMatchObject({ value: { settings: { themePreference: 'dark' } }, historyReads: 1 });
+    }));
+  }, caseTimeoutMs);
+
+  it('re-pairs the kept Machine registered under the original key, and registers it again from the saved sign-in', async () => {
+    await withTempDir('rotated-kept-login-', async dir => {
+      const f = await recoveryHome();
+      f.home.state.phase = 'original';
+      expect(await f.login(dir, f.originalKey, f.selectHome)).toEqual({ exitCode: 0, error: null, historyReads: 0 });
+      const [machineId] = [...f.home.state.machines.keys()];
+      // Registration sealed this Machine's key as the legacy BOX under the Account's unchanged content key.
+      expect(await f.machineKeyTag(machineId!)).toBe(0);
+
+      f.home.state.phase = 'replaced';
+      // Only the sign-in's own history read: its original content key already opens the Machine.
+      expect(await f.login(dir, f.currentKey, ['--force', '--keep-machine-id'])).toEqual({ exitCode: 0, error: null, historyReads: 1 });
+
+      const again = await f.countReads(() => f.registerSavedMachine(dir));
+      expect(again).toMatchObject({ value: { registered: { machineId, rotated: false, host: expect.any(String) } }, historyReads: 0 });
+      expect([...f.home.state.machines.keys()]).toEqual([machineId]);
+    });
+  }, caseTimeoutMs);
+
+  it('re-pairs the kept Machine sealed to the original recipient, and registers it again from the saved sign-in', async () => {
+    await withTempDir('rotated-kept-original-root-', async dir => {
+      const f = await recoveryHome();
+      f.home.state.phase = 'original';
+      expect(await f.login(dir, f.originalKey, f.selectHome)).toEqual({ exitCode: 0, error: null, historyReads: 0 });
+      const started = await f.registerSavedMachine(dir);
+      // The form a Machine registered by an earlier CLI still has: no key envelope, content under the Account's key.
+      const encryption = started.credentials.encryption;
+      if (encryption?.type !== 'dataKey') throw new Error('Expected the saved sign-in to hold the Account content key');
+      const { createMachineContentCodec } = await import('@/api/machine/machineStoredContent');
+      f.home.state.machines.set(started.machineId, { ...f.home.state.machines.get(started.machineId), dataEncryptionKey: null,
+        metadata: createMachineContentCodec({ encryptionKey: encryption.machineKey, encryptionVariant: 'dataKey' })
+          .encodeStored(started.machine.metadata) });
+      // The daemon's own key transition then seals it to the Account's original signed recipient.
+      await started.api.prepareMachineContentKey(started.machineId);
+      expect(await f.machineKeyTag(started.machineId)).toBe(2);
+
+      f.home.state.phase = 'replaced';
+      // The sign-in's own read, then one for the Machine only the original root opens.
+      expect(await f.login(dir, f.currentKey, ['--force', '--keep-machine-id'])).toEqual({ exitCode: 0, error: null, historyReads: 2 });
+
+      // The saved sign-in keeps no predecessor root, so a later start borrows the history once for its registration.
+      expect(await f.countReads(() => f.registerSavedMachine(dir)))
+        .toMatchObject({ value: { registered: started.registered }, historyReads: 1 });
+      expect([...f.home.state.machines.keys()]).toEqual([started.machineId]);
+    });
+  }, caseTimeoutMs);
+
+  it('refuses with the typed cause when the Home holds no history for this Account', async () => {
+    await withTempDir('rotated-login-refusals-', async dir => {
+      const f = await recoveryHome();
+      f.home.state.historyStatus = 404;
+      expect(await f.login(dir, f.currentKey, f.selectHome)).toEqual({ exitCode: 1, error: 'history_unavailable', historyReads: 1 });
+      expect(f.home.state.machines.size).toBe(0);
+    });
+  });
+});

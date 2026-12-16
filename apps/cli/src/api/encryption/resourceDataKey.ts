@@ -6,6 +6,7 @@ import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/acc
 import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1, type EncryptedDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
+import type { createRecoverySelectedResealHistoryReader } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { XWingBoxDigest } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { xWingDraft11Kem } from '@happier-dev/protocol/crypto/xWingDraft11Kem';
@@ -16,7 +17,9 @@ import { decodeBase64, encodeBase64, getRandomBytes } from '@/api/encryption';
 
 export type ResourceDataKey =
   | Readonly<{ mode: 'plain'; dataKey: null; dataEncryptionKey: null }>
-  | Readonly<{ mode: 'e2ee'; dataKey: Uint8Array; dataEncryptionKey: string; recipientFingerprint?: string }>;
+  | Readonly<{ mode: 'e2ee'; dataKey: Uint8Array; dataEncryptionKey: string; recipientFingerprint?: string;
+    /** Opened with a replaced recovery key's custody: readable, never sealed under again. */
+    historical?: true }>;
 
 export class ResourceDataKeyUnavailableError extends Error {
   readonly code = 'resource_encryption_material_unavailable';
@@ -28,6 +31,8 @@ export class ResourceDataKeyUnavailableError extends Error {
 
 type ContentEncryption = Pick<StoredCredentials, 'encryption'> & Pick<TokenOnlyCredentials, 'encryptionUnavailable'>;
 type ResourceSelfPurpose = Exclude<EncryptedDataKeyPurpose, 'transfer-key'>;
+/** One read operation's signed recovery history, fetched at most once and only when current custody can't open a record. */
+export type ResourceDataKeyHistory = Pick<ReturnType<typeof createRecoverySelectedResealHistoryReader>, 'read'>;
 
 /** Keys withheld from this call answer with their own cause, never as missing material. */
 export function assertAccountContentKeysAvailable(credentials: Pick<TokenOnlyCredentials, 'encryptionUnavailable'> | undefined): void {
@@ -127,12 +132,15 @@ export function openOwnResourceDataKeyEnvelope(params: Readonly<{
       recipientSecretKeyOrSeed.fill(0);
     }
   }
-  if (!purpose) return null;
-  if (tag === ENCRYPTED_DATA_KEY_SELF_TAG) {
-    return withResourceContentRoot(encryption, contentRoot => openEncryptedDataKeyEnvelopeV1({ envelope, contentRoot, purpose }));
+  if (!purpose || (tag !== ENCRYPTED_DATA_KEY_SELF_TAG && tag !== ENCRYPTED_DATA_KEY_OTHER_TAG)) return null;
+  return withResourceContentRoot(encryption, contentRoot => openContentRootDataKeyEnvelope(envelope, purpose, contentRoot));
+}
+
+function openContentRootDataKeyEnvelope(envelope: Uint8Array, purpose: ResourceSelfPurpose, contentRoot: Uint8Array): Uint8Array | null {
+  if (readEncryptedDataKeyEnvelopeV1Tag(envelope) === ENCRYPTED_DATA_KEY_SELF_TAG) {
+    return openEncryptedDataKeyEnvelopeV1({ envelope, contentRoot, purpose });
   }
-  if (tag !== ENCRYPTED_DATA_KEY_OTHER_TAG) return null;
-  const seed = withResourceContentRoot(encryption, deriveAccountXWingSeedV1);
+  const seed = deriveAccountXWingSeedV1(contentRoot);
   try {
     const recipient = xWingDraft11Kem.keygen(seed);
     try {
@@ -143,6 +151,34 @@ export function openOwnResourceDataKeyEnvelope(params: Readonly<{
   } finally {
     seed.fill(0);
   }
+}
+
+/**
+ * Opens a key sealed before a recovery-key replacement, after current custody could not: the original content key for
+ * BOX, then each predecessor root for SELF and OTHER, as the UI does. A sign-in that recovered the original key uses
+ * it without another history read. The result is for reading; nothing new is sealed under it.
+ */
+export async function openPredecessorResourceDataKeyEnvelope(params: Readonly<{
+  credentials: ContentEncryption;
+  dataEncryptionKey: string;
+  purpose: ResourceSelfPurpose;
+  history?: ResourceDataKeyHistory;
+}>): Promise<Uint8Array | null> {
+  const { credentials: { encryption }, purpose } = params;
+  const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(params.dataEncryptionKey);
+  if (!encryption || !envelope) return null;
+  const tag = readEncryptedDataKeyEnvelopeV1Tag(envelope);
+  if (tag === ENCRYPTED_DATA_KEY_LEGACY_TAG) {
+    const recovered = encryption.type === 'legacy' ? encryption.legacyContentKey : undefined;
+    const recipientSecretKeyOrSeed = recovered ?? (await params.history?.read())?.legacyContentKey;
+    return recipientSecretKeyOrSeed ? openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed }) : null;
+  }
+  if (tag !== ENCRYPTED_DATA_KEY_SELF_TAG && tag !== ENCRYPTED_DATA_KEY_OTHER_TAG) return null;
+  for (const root of (await params.history?.read())?.predecessorContentRoots ?? []) {
+    const opened = openContentRootDataKeyEnvelope(envelope, purpose, root);
+    if (opened) return opened;
+  }
+  return null;
 }
 
 /** The X-Wing public key of the local Account content root, the key OTHER envelopes above open with. */
@@ -183,12 +219,13 @@ export async function openResourceDataKeyEnvelope(params: Readonly<{
   return envelope ? openOwnResourceDataKeyEnvelope({ credentials: params.credentials, envelope, purpose: params.purpose }) : null;
 }
 
-/** Open only the exact recipient envelope supplied by the admitted resource. */
+/** Open only the exact recipient envelope supplied by the admitted resource. Only a read passes `history`. */
 export async function openResourceDataKey(params: Readonly<{
   credentials: ContentEncryption;
   mode: 'plain' | 'e2ee';
   dataEncryptionKey: string | null;
   purpose?: Exclude<EncryptedDataKeyPurpose, 'transfer-key'>;
+  history?: ResourceDataKeyHistory;
 }>): Promise<ResourceDataKey> {
   if (params.mode === 'plain') {
     if (params.dataEncryptionKey !== null) throw new ResourceDataKeyUnavailableError();
@@ -199,6 +236,10 @@ export async function openResourceDataKey(params: Readonly<{
   const dataKey = await openResourceDataKeyEnvelope({
     credentials: params.credentials, dataEncryptionKey: params.dataEncryptionKey, purpose: params.purpose,
   });
-  if (!dataKey) throw new ResourceDataKeyUnavailableError();
-  return { mode: 'e2ee', dataKey, dataEncryptionKey: params.dataEncryptionKey };
+  if (dataKey) return { mode: 'e2ee', dataKey, dataEncryptionKey: params.dataEncryptionKey };
+  const { credentials, dataEncryptionKey, purpose, history } = params;
+  const historical = history && purpose
+    ? await openPredecessorResourceDataKeyEnvelope({ credentials, dataEncryptionKey, purpose, history }) : null;
+  if (!historical) throw new ResourceDataKeyUnavailableError();
+  return { mode: 'e2ee', dataKey: historical, dataEncryptionKey, historical: true };
 }

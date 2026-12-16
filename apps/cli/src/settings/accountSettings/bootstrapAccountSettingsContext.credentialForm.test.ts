@@ -11,7 +11,13 @@ import { refreshAccountSettingsForMinimumVersion } from './refreshAccountSetting
 import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
 import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import nacl from 'tweetnacl';
-import { expect, it } from 'vitest';
+import { computeAccountEncryptionMigrateKeyFingerprintV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+
+import axios from '@/api/client/credentialAxios';
 
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { Credentials } from '@/persistence';
@@ -24,6 +30,34 @@ import {
   resetInMemoryAccountSettingsContextForTests,
 } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 
+// Settings arrive through the injected fetch. A wrong key reaches the Home only for its currentness, which the
+// Account's Home serves as it is; nothing else on the Home is reachable.
+let servedCurrentness: unknown = null;
+/** What the Account's Home serves; parsed by the protocol schema, so an invalid fixture fails here rather than in the reader. */
+const currentness = (originalSecret: Uint8Array, rotated?: Readonly<{ recoveryLocator: Uint8Array; rotatedContentKeyFingerprint: string }>) =>
+  AccountEncryptionCurrentnessResponseSchema.parse({
+    mode: 'e2ee', version: 1, updatedAt: 1, accountScopedWriteV2At: 1, recipientEnvelopeReadiness: { status: 'available' },
+    // The Account's classical content key survives a recovery-key replacement, so its fingerprint stays the original one.
+    contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(computeContentPublicKeyFingerprint(
+      nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(originalSecret)).publicKey)),
+    signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(rotated?.recoveryLocator
+      ?? nacl.sign.keyPair.fromSeed(originalSecret).publicKey),
+    ...(rotated ? { rotatedContentKeyFingerprint: rotated.rotatedContentKeyFingerprint } : {}),
+  });
+/** After a replacement: the current recovery locator and the current root's recipient. */
+const rotatedCurrentness = async (contentRoot: Uint8Array, recoveryLocator: Uint8Array) => currentness(nacl.randomBytes(32), {
+  recoveryLocator,
+  rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(await deriveAccountXWingDraft11PublicKey(contentRoot)),
+});
+beforeEach(() => {
+  servedCurrentness = null;
+  vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+    if (servedCurrentness && new URL(url).pathname === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) return { status: 200, data: servedCurrentness };
+    throw new Error('Network unavailable');
+  });
+});
+afterEach(() => { vi.restoreAllMocks(); });
+
 it.each([
   ['legacy', 'dataKey'],
   ['dataKey', 'legacy'],
@@ -31,6 +65,7 @@ it.each([
   const home = await mkdtemp(join(tmpdir(), 'settings-credential-form-'));
   try {
     const recoverySecret = nacl.randomBytes(32);
+    servedCurrentness = currentness(recoverySecret);
     const machineKey = deriveAccountMachineKeyFromRecoverySecret(recoverySecret);
     const material = {
       legacy: { type: 'legacy', secret: recoverySecret },
@@ -106,6 +141,7 @@ it('reauthenticates the Settings publication after a same Account credential epo
       const firstRoot = nacl.randomBytes(32);
       const secondRoot = nacl.randomBytes(32);
       const recoveryLocator = nacl.randomBytes(32);
+      servedCurrentness = await rotatedCurrentness(secondRoot, recoveryLocator);
       const creds = (tokenEpoch: number, sid: string, contentRoot: Uint8Array): Credentials => ({
         token: accountToken(tokenEpoch, sid),
         encryption: { type: 'rotatedContent', contentRoot, recoveryLocator },

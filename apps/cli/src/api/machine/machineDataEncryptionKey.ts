@@ -5,7 +5,7 @@ import { isPlainMachineDataKeyMarker, resolvePublishedMachineDataEncryptionKeyV1
 import type { ExpectedRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { admitCliMachineRowPlainMode } from '@/api/client/accountModeAdmission';
-import { openResourceDataKeyEnvelope } from '../encryption/resourceDataKey';
+import { openPredecessorResourceDataKeyEnvelope, openResourceDataKeyEnvelope, type ResourceDataKeyHistory } from '../encryption/resourceDataKey';
 import {
   createMachineContentCodec,
   type MachineContentCodec,
@@ -34,6 +34,8 @@ type PublishedMachineContentInput = Readonly<{
   viewerAccountId?: string;
   /** Independently trusted Home/Account/Machine scope, never a published field. */
   expectedRunnerMachineContentKeyBinding?: ExpectedRunnerMachineContentKeyBindingScope;
+  /** The operation's recovery history, for a Machine registered before a recovery-key replacement. */
+  history?: ResourceDataKeyHistory;
 }>;
 
 export type ExpectedRunnerMachineContentKeyBindingScope = Pick<
@@ -91,6 +93,8 @@ export async function resolvePublishedMachineEncryptionContext(
     && !isPlainMachineDataKeyMarker(published)
     && encryption
       ? await openResourceDataKeyEnvelope({ credentials: params.credentials, dataEncryptionKey: published, purpose: 'machine' })
+        ?? await openPredecessorResourceDataKeyEnvelope({ credentials: params.credentials, dataEncryptionKey: published,
+          purpose: 'machine', history: params.history })
       : null;
   const viewerAccountId = params.viewerAccountId ?? readAccountIdFromToken(params.credentials.token) ?? undefined;
   const resolution = resolvePublishedMachineDataEncryptionKeyV1({

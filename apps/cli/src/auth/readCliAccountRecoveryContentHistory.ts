@@ -4,7 +4,7 @@ import {
   readVerifiedAccountRecoveryHistoryCapsuleV1,
   type AccountRecoveryHistoryReadRequestV1,
 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
-import { clearRecoverySelectedResealHistory, openAccountRecoveryHistoryLegacySecretV1, openAccountRecoveryHistoryV1,
+import { openAccountRecoveryHistoryLegacySecretV1, openAccountRecoveryHistoryV1,
   type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
@@ -57,17 +57,4 @@ export async function readCliAccountRecoveryResealHistory(input: HistoryRead & R
   if (!history || !input.recoverySecret) return history;
   const legacySecretboxKey = openAccountRecoveryHistoryLegacySecretV1({ ...verified, recoverySecret: input.recoverySecret });
   return legacySecretboxKey ? { ...history, legacySecretboxKey } : history;
-}
-
-export async function withCliAccountPredecessorHistory<T>(
-  read: (() => Promise<RecoverySelectedResealHistory | null>) | undefined,
-  use: (history: RecoverySelectedResealHistory) => T,
-): Promise<Awaited<T> | null> {
-  const history = await read?.();
-  if (!history) return null;
-  try {
-    return await use(history);
-  } finally {
-    clearRecoverySelectedResealHistory(history);
-  }
 }

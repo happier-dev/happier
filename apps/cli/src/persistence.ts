@@ -11,7 +11,7 @@ import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/
  * Handles settings and private key storage in ~/.happier/ or local .happier/
  */
 
-import { randomUUID } from 'node:crypto'
+import { randomUUID, type Hash } from 'node:crypto'
 import tweetnacl from 'tweetnacl';
 import { isDeepStrictEqual } from 'node:util';
 import { FileHandle } from 'node:fs/promises'
@@ -919,6 +919,40 @@ export class CliReloginRequiredError extends Error {
 function sameCredentialBytes(left: Uint8Array, right: Uint8Array): boolean {
   return left.byteLength === right.byteLength
     && left.every((value, index) => value === right[index]);
+}
+
+/** Append stored encryption material to the hash for in-flight reuse. */
+export function appendStoredEncryptionMaterial(hash: Hash, encryption: StoredCredentials['encryption']): void {
+  if (encryption === null) {
+    hash.update('plain\0');
+    return;
+  }
+  const length = Buffer.allocUnsafe(4);
+  const append = (bytes: Uint8Array | undefined) => {
+    // All stored key slots are bounded. Reserve an out-of-range length for absence.
+    length.writeUInt32BE(bytes === undefined ? 0xFFFF_FFFF : bytes.byteLength);
+    hash.update(length);
+    if (bytes !== undefined) hash.update(bytes);
+  };
+  switch (encryption.type) {
+    case 'legacy':
+      hash.update('legacy\0');
+      append(encryption.secret);
+      append(encryption.recoveryLocator);
+      append(encryption.legacyContentKey);
+      break;
+    case 'dataKey':
+      hash.update('dataKey\0');
+      append(encryption.publicKey);
+      append(encryption.machineKey);
+      append(encryption.contentRoot);
+      break;
+    case 'rotatedContent':
+      hash.update('rotatedContent\0');
+      append(encryption.contentRoot);
+      append(encryption.recoveryLocator);
+      break;
+  }
 }
 
 /** Exact current credential identity used by credential-refreshing operation owners. */
