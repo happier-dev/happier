@@ -13,6 +13,7 @@ import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/acc
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import type { DevcontainerChildProjectionV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
@@ -61,6 +62,7 @@ import {
   ApprovalRequestV2Schema,
   ExternalActionExecutionAuthorizationV1Schema,
   computeWorkspaceSyncPolicyDigest,
+  type WorkspaceSyncRelationshipV1,
   createActionExecutor,
   normalizeActionsSettingsV1,
   type HandoffTargetReplacementApprovalV1,
