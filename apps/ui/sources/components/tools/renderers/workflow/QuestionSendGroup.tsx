@@ -17,6 +17,8 @@ type ReadyQuestion = Readonly<{
     id: string;
     label: string;
     send: () => Promise<GroupedQuestionResult>;
+    /** Moves on from its Session as one answer would; the set calls it once, after its whole Send settled. */
+    moveOn?: () => void;
 }>;
 
 /** A question as the group holds it: who asked it travels beside the question, never inside its words. */
@@ -50,9 +52,14 @@ function createReadyQuestionGroup() {
         async send() {
             const sendingNow = state.ready;
             if (state.sendingCount > 0 || sendingNow.length === 0) return;
+            const wholeSet = sendingNow.length === questions.size;
             publish({ sendingCount: sendingNow.length });
             try {
-                publish({ results: await Promise.all(sendingNow.map(async ({ id, label, asker, send }) => ({ id, label, asker, result: await send() }))) });
+                const results = await Promise.all(sendingNow.map(async ({ id, label, asker, send }) => ({ id, label, asker, result: await send() })));
+                publish({ results });
+                // Its answers held their move while the rest were in flight. A set with a question left to answer or
+                // an answer to fix keeps the person here; one that settled whole moves on once.
+                if (wholeSet && results.every(({ result }) => result === 'sent')) sendingNow[sendingNow.length - 1]?.moveOn?.();
             } finally {
                 publish({ sendingCount: 0 });
             }
@@ -90,7 +97,8 @@ export function ReadyQuestionEntry({ question, ready }: Readonly<{ question: Rea
     React.useLayoutEffect(() => {
         if (!group) return;
         return group.register(ref, { id, label, asker,
-            send: () => ref.current.id === id ? ref.current.send() : Promise.resolve('replaced') }, ready);
+            send: () => ref.current.id === id ? ref.current.send() : Promise.resolve('replaced'),
+            moveOn: () => ref.current.moveOn?.() }, ready);
     }, [asker, group, id, label, ready]);
     return null;
 }

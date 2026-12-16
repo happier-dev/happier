@@ -121,12 +121,21 @@ function moveOnFrom(subject: NeedsYouPaneSubject, surface: PendingAnswerSurface 
     void invokeNextPendingRequest({ ...exclusion, ...(pane ? { openItem: pane.open } : {}) });
 }
 
-export function markSessionPendingAnswer(address: SessionAddress, requestId: string, surface?: PendingAnswerSurface): void {
+/**
+ * An accepted answer. One answer of a set that sends together holds its move (`moveOn: false`); the set moves on
+ * once, with `moveOnFromSessionAnswer`, when its whole Send has settled.
+ */
+export function markSessionPendingAnswer(address: SessionAddress, requestId: string, surface?: PendingAnswerSurface,
+    options?: Readonly<{ moveOn?: boolean }>): void {
     if (landing !== null && landing.requestId === requestId && areSessionAddressesEqual(address, landing.address)) {
         landing = null;
     }
     answered = { address, requestId, token: nextToken++ };
     emit();
+    if (options?.moveOn !== false) moveOnFromSessionAnswer(address, surface);
+}
+
+export function moveOnFromSessionAnswer(address: SessionAddress, surface?: PendingAnswerSurface): void {
     moveOnFrom(sessionSubject(address), surface, { excluding: address });
 }
 

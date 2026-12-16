@@ -40,7 +40,7 @@ import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveAc
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 import { resolvePermissionDisabledMessage } from '@/components/tools/shell/permissions/permissionDisabledMessage';
-import { usePendingPromptPrimaryFocus, markTranscriptPromptAnswered } from '@/components/tools/shell/permissions/usePendingPromptPrimaryFocus';
+import { usePendingPromptPrimaryFocus, markTranscriptPromptAnswered, moveOnFromTranscriptAnswers } from '@/components/tools/shell/permissions/usePendingPromptPrimaryFocus';
 import { PermissionDecisionButton } from '@/components/tools/shell/permissions/PermissionDecisionButton';
 import { PermissionAnswerUnconfirmedNotice } from '@/components/tools/shell/permissions/PermissionAnswerUnconfirmedNotice';
 import {
@@ -1063,7 +1063,8 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                 ...(request.turnId ? { turnId: request.turnId } : {}),
                 ...(request.createdAt === null ? {} : { requestCreatedAt: request.createdAt }),
                 ...(Object.keys(answerDetails).length > 0 ? { answerDetails } : {}) });
-            markTranscriptPromptAnswered(source, toolCallId);
+            // A set's answer holds its move: the set moves on once, when its one Send has settled.
+            markTranscriptPromptAnswered(source, toolCallId, grouped ? { moveOn: false } : undefined);
             // The requester has accepted this answer, so the interaction is
             // terminal here. Remembering the choice is a SEPARATE outcome: a
             // failed preference write must be reported as such and must never
@@ -1387,7 +1388,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                 ) : null}
                 {grouped && request ? <ReadyQuestionEntry ready={canInteract && allQuestionsAnswered}
                     question={{ id: JSON.stringify([source.serverId, sessionId, request.id, request.turnId, request.createdAt]),
-                        label: questions[0]?.question ?? '', send: handleSubmit }} /> : null}
+                        label: questions[0]?.question ?? '', send: handleSubmit, moveOn: () => moveOnFromTranscriptAnswers(source) }} /> : null}
                 {questions.map((question, qIndex) => {
                     const selectedOptions = selections.get(qIndex) ?? NO_SELECTION;
                     const options = Array.isArray(question.options) ? question.options : [];

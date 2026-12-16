@@ -181,13 +181,18 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
     const { theme } = useUnistyles();
 
     const { permissionRequests, questionRequests, approvalRequests } = props;
+    // A set stays a set until its last question goes: as each accepted answer leaves the pending list, the answers
+    // still in flight, their outcomes and the one Send keep their owner instead of splitting into single questions.
+    const [questionSetShown, setQuestionSetShown] = React.useState(questionRequests.length > 1);
+    const showsQuestionSet = questionRequests.length > 1 || (questionSetShown && questionRequests.length > 0);
+    if (showsQuestionSet !== questionSetShown) setQuestionSetShown(showsQuestionSet);
     const attentionRequests = React.useMemo<AttentionRequest[]>(() => [
-        ...(questionRequests.length > 1
+        ...(showsQuestionSet
             ? [{ kind: 'questions' as const, requests: questionRequests }]
             : questionRequests.map((request) => ({ kind: 'question' as const, request }))),
         ...permissionRequests.map((request) => ({ kind: 'permission' as const, request })),
         ...approvalRequests.map((request) => ({ kind: 'approval' as const, request })),
-    ], [approvalRequests, permissionRequests, questionRequests]);
+    ], [approvalRequests, permissionRequests, questionRequests, showsQuestionSet]);
     // A pending request is the one thing the person must act on. While one waits, the failures settled before it
     // fold into one quiet row so its decision has the tray; they stay in the transcript where they happened, and
     // the tray lists them only when the person asks. With nothing pending, the failures are the tray, as before.

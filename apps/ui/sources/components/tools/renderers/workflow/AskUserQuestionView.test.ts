@@ -2109,6 +2109,78 @@ describe('AskUserQuestionView', () => {
         ]);
     });
 
+    // The tray in Inbox › Needs you's detail pane, fed by the composer's own pending-list producer: each answer the
+    // requester accepts leaves the Session's pending list, so the set shrinks while the rest of its Send is in flight.
+    async function renderNeedsYouPaneQuestionSet() {
+        const { AgentInputPermissionRequests } = await import('@/components/sessions/agentInput/components/AgentInputPermissionRequests');
+        const { registerPendingNavigationRuntime, useNeedsYouPane } = await import('@/activity/source/pendingNavigationRuntime');
+        const waiting = (turnId: string) => ({ ...pendingQuestion({}), turnId, arguments: makeFreeformTool().input });
+        const requests: Record<string, ReturnType<typeof waiting>> = { toolu_1: waiting('turn-1'), toolu_2: waiting('turn-2') };
+        askUserQuestionSessionState.current = { agentState: { requests } };
+        const pendingQuestions = () => listPendingUserActionRequests(readSessionFixture()).filter(isComposerTrayQuestion);
+        let refreshPending = () => {};
+        let settleSecond: (refusal?: Error) => void = () => {};
+        sessionAllowWithAnswers.mockImplementation(async ({ id }: { id: string }) => {
+            if (id === 'toolu_2') await new Promise<void>((resolve, reject) => { settleSecond = refusal => refusal ? reject(refusal) : resolve(); });
+            delete requests[id];
+            refreshPending();
+        });
+        // The app shell's one Next owner, as the Needs you pane reaches it.
+        const nextPending = vi.fn(async () => ({ status: 'opened' as const }));
+        const unregister = registerPendingNavigationRuntime(nextPending);
+        function NeedsYouPaneTray() {
+            useNeedsYouPane({ kind: 'session', serverId: account.serverId, id: 's1' }, () => {});
+            const [questionRequests, setQuestionRequests] = React.useState(pendingQuestions);
+            refreshPending = () => setQuestionRequests(pendingQuestions());
+            return React.createElement(AgentInputPermissionRequests, {
+                sessionId: 's1', serverId: account.serverId, permissionRequests: [], questionRequests,
+                permissionLocationsById: new Map(), metadata: null, canApprovePermissions: true, maxHeightPx: 500,
+                onContentSizeChange: () => {}, onLayout: () => {}, onScroll: () => {},
+            });
+        }
+        const screen = await renderScreen(React.createElement(NeedsYouPaneTray));
+        const fields = () => screen.findAll(node => node.props.testID === 'ask-user-question.freeform:0'
+            && typeof node.type === 'string');
+        await act(async () => {
+            changeTextTestInstance(fields()[0], 'first answer', 'first tray question');
+            changeTextTestInstance(fields()[1], 'second answer', 'second tray question');
+        });
+        await screen.pressByTestIdAsync('question-group-send');
+        await act(async () => {});
+        return { screen, fields, nextPending, unregister, settleSecond: (refusal?: Error) => act(async () => { settleSecond(refusal); }) };
+    }
+
+    it('keeps the tray set, its outcomes and the answer to fix when one accepted answer leaves the pending list', async () => {
+        const { screen, fields, nextPending, unregister, settleSecond } = await renderNeedsYouPaneQuestionSet();
+        try {
+            // The first answer was accepted and left the list; the second is still in flight under the same Send.
+            expect(fields()).toHaveLength(1);
+            expect(screen.findByTestId('question-group-send')).toBeTruthy();
+            await settleSecond(new HappyError('invalid_response', false, { code: 'invalid_response' }));
+            expect(screen.findByTestId('question-group-results')).toBeTruthy();
+            expect(screen.getTextContent()).toContain('sessionWork.questions.sent');
+            expect(screen.getTextContent()).toContain('errors.unreadableReply');
+            expect(fields()[0]?.props.editable).toBe(true);
+            expect(fields()[0]?.props.value).toBe('second answer');
+            // An answer is left to fix here, so Needs you does not move on.
+            expect(nextPending).not.toHaveBeenCalled();
+        } finally {
+            unregister();
+        }
+    });
+
+    it('moves Needs you on once, when the last answer of the set has settled', async () => {
+        const { nextPending, unregister, settleSecond } = await renderNeedsYouPaneQuestionSet();
+        try {
+            expect(nextPending).not.toHaveBeenCalled();
+            await settleSecond();
+            expect(nextPending).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                excluding: { serverId: account.serverId, sessionId: 's1' }, openItem: expect.any(Function) }));
+        } finally {
+            unregister();
+        }
+    });
+
     it('sends two held answers through their individual turn-qualified actions and reports each result', async () => {
         const pending = (turnId: string) => ({ tool: 'AskUserQuestion', kind: 'user_action', turnId, createdAt: 1, arguments: {} });
         askUserQuestionSessionState.current = { agentState: { requests: { toolu_1: pending('turn-1'), toolu_2: pending('turn-2') } } };
