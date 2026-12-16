@@ -458,16 +458,19 @@ async function materializeNextPendingMessageInTx(
                 return { ok: false, error: "invalid-params" } as const;
             }
 
-            const exactActionKinds: PendingRequestedActionV1["kind"][] = ["send_now", "steer_now"];
-            if (foregroundState === "active_steerable") exactActionKinds.push("steer_if_active");
+            const exactActions = new Map<PendingRequestedActionV1["kind"], PendingProviderAction>([
+                ["send_now", foregroundState === "ready" ? "send" : "interrupt_and_send"],
+                ["steer_now", foregroundState === "ready" ? "send" : "steer"],
+            ]);
+            if (foregroundState === "active_steerable") exactActions.set("steer_if_active", "steer");
             const headAction = PendingRequestedActionV1Schema.safeParse(queueHead.requestedAction);
             // All writers store the strict, canonical { v, kind } projection. Query that projection
             // and keep both the FIFO and explicit-action lookups to one row of headers apiece.
-            const exactActionCandidate = queueHead.deliveryState === null && headAction.success && exactActionKinds.includes(headAction.data.kind)
+            const exactActionCandidate = queueHead.deliveryState === null && headAction.success && exactActions.has(headAction.data.kind)
                 ? queueHead : await tx.sessionPendingMessage.findFirst({
                     where: {
                         sessionId, ...pendingMessageMaterializationWhere,
-                        OR: exactActionKinds.map(kind => ({ requestedAction: { equals: { v: 1, kind } } })),
+                        OR: Array.from(exactActions.keys(), kind => ({ requestedAction: { equals: { v: 1, kind } } })),
                     },
                     orderBy: PENDING_CLAIM_ORDER,
                     select: pendingClaimCandidateSelect,
@@ -505,12 +508,7 @@ async function materializeNextPendingMessageInTx(
             }
 
             const requestedAction = selectedAction.data;
-            const providerAction: PendingProviderAction = (requestedAction.kind === "steer_now" && foregroundState !== "ready")
-                || (requestedAction.kind === "steer_if_active" && foregroundState === "active_steerable")
-                ? "steer"
-                : requestedAction.kind === "send_now" && foregroundState !== "ready"
-                    ? "interrupt_and_send"
-                    : "send";
+            const providerAction = exactActions.get(requestedAction.kind) ?? "send";
             if (steerPipelineOpen && providerAction !== "steer") {
                 const rejoined = await rejoinUnresolvedClaim();
                 if (rejoined !== null) return rejoined;

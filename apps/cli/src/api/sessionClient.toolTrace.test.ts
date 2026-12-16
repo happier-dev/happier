@@ -119,7 +119,7 @@ describe('ApiSessionClient tool tracing', () => {
     it('records Claude tool_use/tool_result blocks when tool tracing is enabled', async () => {
         await withToolTraceFile('happy-tool-trace-claude-', async (filePath) => {
             const client = new ApiSessionClient('fake-token', mockSession);
-            client.sendClaudeSessionMessage({
+            await client.enqueueClaudeTranscriptMessage({
                 type: 'assistant',
                 uuid: 'uuid-1',
                 message: {
@@ -156,7 +156,7 @@ describe('ApiSessionClient tool tracing', () => {
         await withToolTraceFile('happy-tool-trace-claude-user-tool-result-', async (filePath) => {
             const session = createMockSession({ id: 'test-session-id-user-tool-result' });
             const client = new ApiSessionClient('fake-token', session);
-            client.sendClaudeSessionMessage({
+            await client.enqueueClaudeTranscriptMessage({
                 type: 'user',
                 uuid: 'uuid-2',
                 message: {
@@ -185,7 +185,7 @@ describe('ApiSessionClient tool tracing', () => {
     it('does not record Claude user text messages when tool tracing is enabled', async () => {
         await withToolTraceFile('happy-tool-trace-claude-', async (filePath) => {
             const client = new ApiSessionClient('fake-token', mockSession);
-            client.sendClaudeSessionMessage({
+            await client.enqueueClaudeTranscriptMessage({
                 type: 'user',
                 uuid: 'uuid-2',
                 message: { content: 'hello' },

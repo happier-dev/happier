@@ -713,7 +713,6 @@ describe('ApiSessionClient session.userMessage.send delivery', () => {
       return { didResolve: true, message: { localId: 'stale-connection', seq: 40 } };
     });
     const client = new ApiSessionClient('tok', createPlainClaudeSessionFixture('s1'));
-    (client as any).sessionConnectionSupervisor = null;
     (client as any).canonicalPendingDeliveryByLocalId.set('stale-connection', { mode: 'provider', unresolved: true });
     const observe = client.bindProviderInputOutcomeProducer(createProviderInputOutcomeProducer());
 
@@ -728,12 +727,11 @@ describe('ApiSessionClient session.userMessage.send delivery', () => {
     await vi.advanceTimersByTimeAsync(60_000);
 
     expect(resolveAcceptedPendingQueueV2DeliveryMock).toHaveBeenCalledTimes(1);
-    expect((client as any).canonicalPendingDeliveryByLocalId.has('stale-connection')).toBe(true);
+    expect(client.getCommittedUserMessageSeq('stale-connection')).toBeNull();
 
     sessionSocketStub.connected = true;
-    await (client as any).flushQueuedSessionMessagesOnReconnect();
-    expect(resolveAcceptedPendingQueueV2DeliveryMock).toHaveBeenCalledTimes(2);
-    expect((client as any).canonicalPendingDeliveryByLocalId.has('stale-connection')).toBe(false);
+    await (client as any).sessionConnectionSupervisor.start();
+    expect(client.getCommittedUserMessageSeq('stale-connection')).toBe(41);
   });
 
   it('serializes exact daemon turn lifecycle notifications in mutation order', async () => {

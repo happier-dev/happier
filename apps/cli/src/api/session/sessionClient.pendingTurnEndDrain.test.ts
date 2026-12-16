@@ -2407,7 +2407,7 @@ describe('ApiSessionClient pending-queue turn-end drain', () => {
 
   });
 
-  it('abandons the operation-local accepted settlement retry when its originating runtime is replaced', async () => {
+  it('settles an already accepted delivery during runtime termination while the session remains open', async () => {
     const client = await createClient({
       latestTurnStatus: 'completed',
       pendingCount: 1,
@@ -2421,6 +2421,7 @@ describe('ApiSessionClient pending-queue turn-end drain', () => {
       .mockResolvedValueOnce({
         didResolve: true,
         pendingQueueState: { known: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 3 },
+        message: { localId: 'runtime-fenced-settlement', seq: 42 },
       });
 
     await client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' });
@@ -2432,8 +2433,7 @@ describe('ApiSessionClient pending-queue turn-end drain', () => {
     client.beginRuntimeTermination();
     await vi.advanceTimersByTimeAsync(1_250);
 
-    expect(resolveAcceptedPendingDeliveryMock).toHaveBeenCalledTimes(1);
-    expect((client as any).canonicalPendingDeliveryByLocalId.has('runtime-fenced-settlement')).toBe(true);
+    expect(client.getCommittedUserMessageSeq('runtime-fenced-settlement')).toBe(42);
   });
 
   it('rejoins the same operation after a socket ACK timeout without granting unrelated wakes retry authority', async () => {

@@ -1201,7 +1201,10 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
                 }
                 const shouldRedriveAuthoritative = (reason === 'connect' || reason === 'startup')
                     && (!isDurableMutation(mutation) || isAuthoritativeSessionMutationKind(mutation.kind));
-                if (!shouldRedriveAuthoritative && reason !== 'flush' && mutation.nextAttemptAt > now) {
+                // Multiple final drains can run during shutdown. The live settlement keeps
+                // its existing relay backoff across those drains.
+                const respectsBackoff = reason !== 'flush' || !isDurableMutation(mutation);
+                if (!shouldRedriveAuthoritative && respectsBackoff && mutation.nextAttemptAt > now) {
                     if (mutation.kind === 'runtime_activity_snapshot') {
                         remaining.push(mutation);
                         refreshInFlightMutations(index + 1);

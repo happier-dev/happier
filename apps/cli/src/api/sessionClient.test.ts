@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1, SessionTranscriptObservationV1Schema } from '@happier-dev/protocol';
 import { ApiSessionClient } from './session/sessionClient';
 import type { RawJSONLines } from '@/backends/claude/types';
 import { decodeBase64, decrypt, encodeBase64, encrypt } from './encryption';
@@ -11,6 +12,7 @@ import {
     createApiSessionSocketStub,
     flushApiSessionClientMessageCommitQueue,
     resolveApiSessionSocketDefaultAck,
+    resolveApiSessionTranscriptObservationAck,
 } from '@/testkit/backends/apiSessionSocketHarness';
 import { createMockSession, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -2314,12 +2316,7 @@ describe('ApiSessionClient connection handling', () => {
         replaceSocketPair({
             sessionSocket: createConfiguredSocket({
                 connected: false,
-                emitWithAckResult: {
-                    ok: true,
-                    id: 'msg-1',
-                    seq: 1,
-                    localId: 'queued-local-id',
-                },
+                emitWithAck: resolveApiSessionTranscriptObservationAck,
             }),
             userSocket: mockUserSocket,
         });
@@ -2349,10 +2346,11 @@ describe('ApiSessionClient connection handling', () => {
         await (client as any).sessionConnectionSupervisor.start();
 
         await vi.waitFor(() => {
-            expect(getLastCommittedMessagePayload(mockSocket)).toEqual(
+            expect(mockSocket.emitWithAck).toHaveBeenCalledWith(
+                SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1,
                 expect.objectContaining({
-                    sid: mockSession.id,
-                    message: expect.any(String),
+                    sessionId: mockSession.id,
+                    content: expect.anything(),
                     localId: expect.any(String),
                 }),
             );
@@ -2360,7 +2358,12 @@ describe('ApiSessionClient connection handling', () => {
     });
 
     it('merges optional meta into outbound Claude session messages', async () => {
-        connectSessionSocket();
+        replaceSocketPair({
+            sessionSocket: createConfiguredSocket({
+                connected: true,
+                emitWithAck: resolveApiSessionTranscriptObservationAck,
+            }),
+        });
         const client = createClient('fake-token', mockSession);
 
         const payload: RawJSONLines = {
@@ -2376,7 +2379,13 @@ describe('ApiSessionClient connection handling', () => {
 
         await flushClientQueue(client);
 
-        const decrypted = getLastDecryptedOutboundMessage(mockSession);
+        const observation = await vi.waitFor(() => {
+            const call = mockSocket.emitWithAck.mock.calls.find(
+                ([event]: readonly unknown[]) => event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1,
+            );
+            return SessionTranscriptObservationV1Schema.parse(call?.[1]);
+        });
+        const decrypted = decryptOutboundMessagePayload(mockSession, { message: observation.content });
 
         expect(decrypted.meta).toMatchObject({
             sentFrom: 'cli',

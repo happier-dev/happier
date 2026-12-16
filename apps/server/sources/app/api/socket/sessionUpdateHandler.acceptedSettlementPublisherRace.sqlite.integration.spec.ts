@@ -396,6 +396,7 @@ describe("accepted Pending settlement publisher replacement race on SQLite", () 
             actorUserId: owner.id,
             sessionId: session.id,
             trustedPublisherFence: { ...binding, publisherGeneration: current.publisherGeneration },
+            deliveryTiming: "after_foreground_ready",
             foregroundState: "active_steerable",
         });
         await expect(claimNext()).resolves.toMatchObject({
