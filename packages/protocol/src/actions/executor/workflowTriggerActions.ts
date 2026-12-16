@@ -1594,7 +1594,13 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       if (input.observationOnly) {
         if (scope) refuse('invalid_input');
         const requestId = caller?.actionRequestId;
-        const identity = requestId ? deriveWorkflowObservationTriggerIdentityV1(caller?.runtimeAccountId ?? '', requestId) : null;
+        const identity = requestId
+          ? deriveWorkflowObservationTriggerIdentityV1(
+            caller?.runtimeAccountId ?? '',
+            requestId,
+            input.trigger.kind === 'pluginEvent' ? input.trigger.eventRef : undefined,
+          )
+          : null;
         const automationId = identity?.automationId ?? deps.newId('automation');
         const triggerId = AutomationTriggerIdSchema.parse(identity?.triggerId ?? deps.newId('trigger'));
         const observationOnly = { ...input.observationOnly, templateVersion: 1 };

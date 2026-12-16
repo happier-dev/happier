@@ -54,8 +54,17 @@ export function deriveWorkflowReplacementId(parts: readonly unknown[]): string {
 }
 
 /** A new observation's Automation and trigger share the Action's stable request identity. */
-export function deriveWorkflowObservationTriggerIdentityV1(accountId: string, requestId: string) {
-  const identity = [WORKFLOW_TRIGGER_ADD_ACTION_ID, accountId, requestId];
+export function deriveWorkflowObservationTriggerIdentityV1(
+  accountId: string,
+  requestId: string,
+  eventRef?: Readonly<{ pluginId: string; localId: string }>,
+) {
+  const identity = [
+    WORKFLOW_TRIGGER_ADD_ACTION_ID,
+    accountId,
+    requestId,
+    ...(eventRef ? [eventRef.pluginId, eventRef.localId] : []),
+  ];
   return {
     automationId: deriveWorkflowReplacementId([...identity, 'automation']),
     triggerId: deriveWorkflowReplacementId([...identity, 'trigger']),

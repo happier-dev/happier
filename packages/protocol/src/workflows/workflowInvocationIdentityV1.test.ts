@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { deriveMachineSetupCombinedRunIdV1, deriveWorkflowReplacementId } from './workflowInvocationIdentityV1.js';
+import {
+  deriveMachineSetupCombinedRunIdV1,
+  deriveWorkflowObservationTriggerIdentityV1,
+  deriveWorkflowReplacementId,
+} from './workflowInvocationIdentityV1.js';
 
 describe('Machine Setup combined Run identity', () => {
   const root = { homeId: 'home', accountId: 'requester', requestId: 'signed-root' };
@@ -22,5 +26,26 @@ describe('Machine Setup combined Run identity', () => {
       { ...child, reviewedChild: { ...reviewedChild, role: 'another-setup-role' } },
       { ...child, reviewedChild: { ...reviewedChild, inputDigest: 'another-reviewed-input-digest' } },
     ]) expect(deriveMachineSetupCombinedRunIdV1(sibling)).not.toBe(runId);
+  });
+});
+
+describe('Workflow observation trigger identity', () => {
+  it('retains the direct identity when no eventRef is scoped', () => {
+    expect(deriveWorkflowObservationTriggerIdentityV1('bob', 'req-1')).toEqual({
+      automationId: deriveWorkflowReplacementId(['workflow.trigger.add', 'bob', 'req-1', 'automation']),
+      triggerId: deriveWorkflowReplacementId(['workflow.trigger.add', 'bob', 'req-1', 'trigger']),
+    });
+  });
+
+  it('derives distinct, deterministic identities per eventRef under a single Action request', () => {
+    const failedRef = { pluginId: 'happier.machine.services', localId: 'deployment-failed' };
+    const succeededRef = { pluginId: 'happier.machine.services', localId: 'deployment-succeeded' };
+    const failed = deriveWorkflowObservationTriggerIdentityV1('bob', 'link-req-1', failedRef);
+    const succeeded = deriveWorkflowObservationTriggerIdentityV1('bob', 'link-req-1', succeededRef);
+
+    expect(failed.automationId).not.toBe(succeeded.automationId);
+    expect(failed.triggerId).not.toBe(succeeded.triggerId);
+    expect(deriveWorkflowObservationTriggerIdentityV1('bob', 'link-req-1', { ...failedRef })).toEqual(failed);
+    expect(deriveWorkflowObservationTriggerIdentityV1('bob', 'link-req-1', { ...succeededRef })).toEqual(succeeded);
   });
 });
