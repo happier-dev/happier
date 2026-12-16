@@ -100,6 +100,7 @@ import type { HostAgentNativeLaunchPreparation } from '@/plugins/runtime/invocat
 import { createSessionRunReportPolicyReader } from '@/api/sessionFollowCreationPreferences';
 import { createRetainedPendingHome } from './retainedPendingHome';
 import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT, SessionHumanPresenceVisibleReplaceV1Schema } from '@happier-dev/protocol/sessions/presence/sessionHumanPresenceV1';
 import type { SessionMessageContent } from '@/api/types';
 import type { SessionMessageDeliveryResolutionV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1, SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1,
@@ -147,6 +148,9 @@ type AdmittedSessionRunOptions = Readonly<{
   parentMetadata?: Partial<import('@/api/types').Metadata>;
   /** Consume ordinary host startup's captured Account reader and runtime controls. */
   parentRuntime?: boolean;
+  verifiedRunPendingSender?: 'authenticatedAccount' | 'authenticatedMachine';
+  /** Home's admitted receipt and author for a different sender in the same Run. */
+  runPendingSender?: 'shared editor' | 'unverified owner' | 'plugin caller';
   /** External executable lookup/process environment; native host composition stays real. */
   nativeToolEnvironment?: Readonly<Record<string, string>>;
   nativeSandboxAvailable?: boolean;
@@ -327,10 +331,16 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   const transcriptHome = createSessionTranscriptHomeStub();
   const committedPendingInputs: Array<{ id: string; seq: number; localId: string; content: SessionMessageContent;
     sidechainId: string; deliveryResolution?: SessionMessageDeliveryResolutionV1; createdAt: number; updatedAt: number }> = [];
+  const runPendingSender = options?.runPendingSender;
+  const pendingAuthor = runPendingSender === 'shared editor' ? randomUUID() : accountId;
   const pendingHome = options?.parentRuntime ? createRetainedPendingHome({
-    sessionId: 'admitted-session', authorAccountId: accountId,
-    inputAdmissionReceipt: SessionInputAdmissionReceiptV1Schema.parse({ v: 1, issuer: 'authenticatedAccount',
-      actorAccountId: accountId, sessionRelationship: 'owner', admittedTarget: {
+    sessionId: 'admitted-session', authorAccountId: pendingAuthor,
+    inputAdmissionReceipt: SessionInputAdmissionReceiptV1Schema.parse({
+      v: 1, issuer: runPendingSender === 'plugin caller' ? 'authenticatedMachine'
+        : options.verifiedRunPendingSender ?? 'authenticatedAccount',
+      ...(options.verifiedRunPendingSender || runPendingSender === 'shared editor' || runPendingSender === 'plugin caller'
+        ? { verifiedPresentUser: true } : {}),
+      actorAccountId: pendingAuthor, sessionRelationship: runPendingSender === 'shared editor' ? 'sharedEditor' : 'owner', admittedTarget: {
         homeId: 'srv_admitted_home', accountId, sessionId: 'admitted-session',
         machineId: attribution.machineId, installationId: attribution.installationId } }),
     onEnqueued: (runId, pendingVersion) => socketHome?.emit('update', { id: randomUUID(), seq: pendingVersion, createdAt: 1,
@@ -360,6 +370,11 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         return;
       }
       const callback = args.at(-1);
+      if (event === SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT && typeof callback === 'function') {
+        const declaration = SessionHumanPresenceVisibleReplaceV1Schema.parse(args[0]);
+        callback({ v: 1, ok: true, admittedSessionIds: declaration.sessionIds });
+        return;
+      }
       if (event === 'session-turn-mutation') options?.busyParentTurn?.observeMutation(args[0]);
       const answer = event === 'session-turn-mutation'
         ? createSessionTurnMutationAppliedSocketAck(SessionTurnMutationV1Schema.parse(args[0]))
@@ -435,9 +450,13 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     home.post<{ Params: { runId: string } }>('/v2/sessions/admitted-session/execution-runs/:runId/pending', async request =>
       pendingHome!.enqueue(request.params.runId, request.body));
     home.get<{ Params: { runId: string } }>('/v2/sessions/admitted-session/execution-runs/:runId/pending', async request => {
-      const pending = pendingHome!.readPending(request.params.runId);
-      return { recipient: { kind: 'execution_run', runId: request.params.runId },
-        pending: pending ? [{ ...pending, status: 'queued', deliveryStatus: { status: 'queued' } }] : [] };
+      const runId = request.params.runId;
+      const pending = pendingHome!.readPending(runId);
+      const claimed = pendingHome!.readClaimed(runId);
+      // Materialization moves the row to delivery custody before native acceptance.
+      const status = pending && claimed?.localId === pending.localId ? 'delivering' : 'queued';
+      return { recipient: { kind: 'execution_run', runId },
+        pending: pending ? [{ ...pending, status: 'queued', deliveryStatus: { status } }] : [] };
     });
     home.get<{ Params: { localId: string } }>('/v2/sessions/admitted-session/messages/by-local-id/:localId', async (request, reply) => {
       const message = committedPendingInputs.find(row => row.localId === request.params.localId);

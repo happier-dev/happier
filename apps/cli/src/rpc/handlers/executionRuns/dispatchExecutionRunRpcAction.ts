@@ -267,7 +267,12 @@ const runInvocation = Symbol('runInvocation');
 type RunInvocation = Pick<ExecutionRunRpcActionContext, 'projectLaunchContext' | 'projectSetupOperation'> & Readonly<{
   protectedSettings?: ProtectedSessionRunSettings;
 }>;
-type RunInvocationContext = ActionExecutorContext & Readonly<{ [runInvocation]?: RunInvocation }>;
+const personRunStarterAccountId = Symbol('personRunStarterAccountId');
+
+type RunInvocationContext = ActionExecutorContext & Readonly<{
+  [runInvocation]?: RunInvocation;
+  [personRunStarterAccountId]?: string;
+}>;
 
 function readRunInvocation(context?: ActionExecutorContext) {
   return (context as RunInvocationContext | undefined)?.[runInvocation];
@@ -609,6 +614,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         projectLaunchContext: _callerProjectLaunchContext,
         projectSetupOperation: _callerProjectSetupOperation,
         runReportPolicy: _callerRunReportPolicy,
+        personStarterAccountId: _callerPersonStarterAccountId,
         actionInvocation: _callerActionInvocation,
         approvalProfileTeamOrGroupDerived: _callerApprovalProfileTeamOrGroupDerived,
         nativeSandbox,
@@ -616,7 +622,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       } = parsed.data;
       const attachedRequesterAuthorization = sessionId === null ? undefined : params.context.attachedRequesterAuthorization
         ?? actionOptions?.externalActionExecutionAuthorization;
-      const caller: RpcActionExecutorContext | undefined = actionOptions?.runtimeAccountContext;
+      const caller: (RpcActionExecutorContext & RunInvocationContext) | undefined = actionOptions?.runtimeAccountContext;
+      const starterAccountId = caller?.[personRunStarterAccountId];
       const openedRequester = readRequesterAccountActionTransportContext(attachedRequesterAuthorization);
       const machineAdmission = caller?.machineAdmission ?? caller?.admittedHostWorkflowRequester;
       const localRoot = caller?.authenticatedLocalRootCustody;
@@ -677,6 +684,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         params.context.runtimeAccountId ?? null, params.context.serverId);
       const started = await params.manager.start({
         ...runStartRequest,
+        ...(starterAccountId ? { personStarterAccountId: starterAccountId } : {}),
         ...(installedReviewCustodyRefused ? { installedReviewCustody: 'refused' as const } : {}),
         ...(sessionId === null && nativeSandbox !== undefined ? { nativeSandbox } : {}),
         ...(parsed.data.intent === 'voice_agent' ? {
@@ -1487,7 +1495,7 @@ export function createExecutionRunRpcActionExecutor(
       if (startsRun && params.context.sessionId !== null) {
         const sessionId = params.context.sessionId;
         const { rpcSessionAuthorization: ownerReceipt, ...withoutOwnerReceipt } = context;
-        // Only a person's own Session RPC can supply its draft correlation.
+        // Only a person's own Session RPC can supply the starter identity and its draft correlation.
         // Carried requester authority has its own origin.
         if (ownerReceipt?.kind === 'session.write' && ownerReceipt.authority === 'sessionOwner'
           && ownerReceipt.sessionId === sessionId && resolveExecutionRunScope(input, context) === sessionId
@@ -1496,8 +1504,11 @@ export function createExecutionRunRpcActionExecutor(
           && !params.context.attachedRequesterAuthorization && !carriesNonLocalRequesterAuthority(withoutOwnerReceipt)) {
           const startInput = actionId === EXECUTION_RUN_START_ACTION_ID_V1 ? readRecord(input) : readRecord(readRecord(input).start);
           const origin = ExecutionRunLaunchOriginSchema.safeParse(startInput.launchOrigin);
+          // Without a Machine receipt, the registrar binds this Account to the receiving Session token.
+          const accountId = context.machineAdmission?.actorAccountId ?? params.context.runtimeAccountId;
           context = {
             ...context,
+            ...(accountId ? { [personRunStarterAccountId]: accountId } : {}),
             ...(!context.executionRunLaunchOrigin && origin.success && origin.data.kind === 'session'
               && origin.data.sessionId === sessionId && origin.data.draftCorrelationId
               ? { executionRunLaunchOrigin: origin.data } : {}),

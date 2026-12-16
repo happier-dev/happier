@@ -985,7 +985,11 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                             modes: publications.services.modes,
                                             transformAgentRequest: transformNativeAgentRequest,
                                             ...(params.resolveNativeAgentAcpHostLaunch
-                                                ? { resolveHostLaunch: params.resolveNativeAgentAcpHostLaunch }
+                                                ? {
+                                                    resolveHostLaunch: params.resolveNativeAgentAcpHostLaunch,
+                                                    ...(options.scope === 'session_owned'
+                                                        ? { attachedRunPermissionMode: options.permissionMode } : {}),
+                                                }
                                                 : {}),
                                             readOnlyPermissionModeConfigOptionId,
                                             ...(params.nativeAgentAcpRuntimeDefinition

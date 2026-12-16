@@ -1871,6 +1871,16 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await mount();
         await waitFor(() => expect(input().props.value).toBe(''));
     });
+    it('shows the writable Run permission before starting from a default-permission Session', async () => {
+        await mount();
+        await waitFor(() => expect(composer().canSendMessages).toBe(true));
+        expect(emittedStarts).toEqual([]);
+        expect(screen.findByTestId('execution-run-start-foot')?.props.children)
+            .toContain(t('agentInput.permissionMode.safeYolo'));
+        await send();
+        expect(emittedStarts[0]).toMatchObject({ permissionMode: 'workspace_write' });
+    });
+
     it('preserves text authored after capture when admission hands off before navigation retires the binding', async () => {
         let acknowledge!: () => void;
         admissionGate = new Promise((resolve) => { acknowledge = resolve; });
@@ -2118,7 +2128,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 } else {
                     expect(route.getTextContent()).toContain('Shared coding pool');
                     expect(screen.findByTestId('execution-run-start-foot')?.props.children)
-                        .toBe(t('agentStart.startsWhenYouSend', { count: 1 }));
+                        .toBe(`${t('agentInput.permissionMode.title')} · ${t('agentInput.permissionMode.safeYolo')} · ${t('agentStart.startsWhenYouSend', { count: 1 })}`);
                 }
                 await send();
                 expect(emittedStarts).toHaveLength(1);
@@ -2250,7 +2260,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         it('on a wide window keeps the route in its labelled chip and says it once', async () => {
             await mount();
             expect(screen.findByTestId('execution-run-start-foot')?.props.children)
-                .toBe(t('agentStart.startsWhenYouSend', { count: 1 }));
+                .toBe(`${t('agentInput.permissionMode.title')} · ${t('agentInput.permissionMode.safeYolo')} · ${t('agentStart.startsWhenYouSend', { count: 1 })}`);
         });
         it('returns to following the session when Inherit is chosen again', async () => {
             await mount();

@@ -67,6 +67,8 @@ import {
 import { writeExistingSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { usePreferredServerIdForSession } from '@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession';
 import { sync } from '@/sync/sync';
+import { getPermissionModeLabel } from '@/sync/domains/permissions/permissionModeOptions';
+import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { t } from '@/text';
 import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { readReviewStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
@@ -1160,6 +1162,13 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         ?? t('agentStart.thisFolder');
     const startCount = intent === 'review' ? Math.max(1, options.selectedBackendTargetKeys.length) : 1;
     const startsWhenYouSend = t('agentStart.startsWhenYouSend', { count: startCount });
+    const conversationPermissionLabel = !intent && props.sessionId !== null && options.selectedPermissionMode
+        ? getPermissionModeLabel(executionRunPermissionIntentV1(options.selectedPermissionMode)) : null;
+    const startFoot = [
+        routeInFoot ? routeChoice?.label : null,
+        conversationPermissionLabel ? `${t('agentInput.permissionMode.title')} · ${conversationPermissionLabel}` : null,
+        startsWhenYouSend,
+    ].filter(Boolean).join(' · ');
 
     const childParentSelection = pendingChildChoice?.parentModelSelection ?? inheritedModelSelection ?? null;
     const childParentDetail = pendingChildChoice
@@ -1512,8 +1521,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
 
             {sheetHosted && !selectingReviewInput ? null : <Text testID="execution-run-start-foot" style={styles.foot}>
                 {/* Choosing here returns a selection to the plugin; it starts nothing itself. */}
-                {selectingReviewInput ? t('agentStart.selector.nothingStarts')
-                    : routeInFoot && routeChoice ? `${routeChoice.label} \u00B7 ${startsWhenYouSend}` : startsWhenYouSend}
+                {selectingReviewInput ? t('agentStart.selector.nothingStarts') : startFoot}
             </Text>}
             {intent !== 'review' || credentialSelectionOnly ? reviewOptions.controls : null}
             {phase === 'starting' || phase === 'reconciling' ? (

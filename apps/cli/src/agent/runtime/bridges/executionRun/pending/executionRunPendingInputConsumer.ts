@@ -64,6 +64,7 @@ export type ExecutionRunPendingInputConsumerOptions = Readonly<{
     /** The exact current controller occurrence for this run. */
     isCurrent: () => boolean;
     getMetadataSnapshot?: () => ReturnType<ExecutionRunPendingInputBinding['getMetadataSnapshot']>;
+    readPermissionCeiling?: ExecutionRunPendingInputBinding['readPermissionCeiling'];
     delivery: ExecutionRunPendingInputDelivery;
     /** The Run lifecycle owner observes a proven refusal; unknown effects never enter this path. */
     onInputRejectedBeforeEffect?: (outcome: Extract<SessionProviderInputOutcome, { kind: 'rejected_before_effect' }>) => Promise<void>;
@@ -149,6 +150,7 @@ export function createExecutionRunPendingInputConsumer(
         isCurrent: () => !disposed && options.isCurrent(),
         foregroundState: () => resolveForegroundState(options.readRuntimeActivity()),
         getMetadataSnapshot: options.getMetadataSnapshot ?? (() => null),
+        ...(options.readPermissionCeiling ? { readPermissionCeiling: options.readPermissionCeiling } : {}),
         consume: admit,
         wake,
     }));

@@ -96,6 +96,12 @@ retry identity, requested delivery action, and transcript settlement. A null
 target still means the main Session; an exact Run target is isolated from the
 main queue and from sibling Runs.
 
+When a verified person starts a Run in their own Session, the start shows the
+Run's permission before sending. The host uses that permission to settle a later
+input when the Pending receipt verifies the same person as the Session owner.
+Other callers use the Session ceiling. An already admitted input retains its
+settled permission when replayed.
+
 The daemon's one live Run registry is the correspondence authority. The server
 stores an inert target id but does not maintain a second Run mirror. If current
 components cannot prove target-aware admission, the operation fails with an

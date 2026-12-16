@@ -6,6 +6,7 @@ import { Socket } from 'socket.io-client';
 import { INITIAL_SHARED_ACCOUNT_VIEW_CONNECT, type AccountUpdatesSocket } from './sessionClientTransport';
 import { configuration } from '@/configuration';
 import { resolvePermissionIntentFromSessionMetadata } from '@happier-dev/agents';
+import type { AgentPermissionIntentV1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
 
 import type {
     ClientToServerEvents,
@@ -99,6 +100,10 @@ export type ExecutionRunPendingInputBinding = Readonly<{
     isCurrent: () => boolean;
     foregroundState: () => PendingClaimForegroundState;
     getMetadataSnapshot: () => Metadata | null;
+    readPermissionCeiling?: (
+        request: SessionInputRequest,
+        receipt: ReturnType<typeof assertSessionInputAdmissionReceiptForRequest>,
+    ) => AgentPermissionIntentV1 | undefined;
     consume: (message: ExecutionRunAdmittedPendingInputV1) => boolean;
     /** Existing Session pending-version wake, projected to this exact target. */
     wake?: () => void;
@@ -283,6 +288,7 @@ async function reconcileProtectedPendingInput(params: Readonly<{
     metadata: Metadata | null;
     crypto: SessionStoredContentCryptoContext;
     executionRun?: boolean;
+    readRunPermissionCeiling?: ExecutionRunPendingInputBinding['readPermissionCeiling'];
     signal?: AbortSignal;
     expectedDiscussionAddressing?: DiscussionAddressingV1;
     readCurrentAutonomousCheckIn?: (origin?: DiscussionAddressV1) => Promise<Readonly<{ afterTurns: number | null }> | null>;
@@ -407,7 +413,11 @@ async function reconcileProtectedPendingInput(params: Readonly<{
         if (settledAuthority) {
             authority = settledAuthority;
         } else {
-            const currentSessionPermissionCeiling = resolvePermissionIntentFromSessionMetadata(params.metadata)?.intent
+            const runPermissionCeiling = payload.role === 'user'
+                ? params.readRunPermissionCeiling?.(request, inputAdmissionReceipt)
+                : undefined;
+            const currentSessionPermissionCeiling = runPermissionCeiling
+                ?? resolvePermissionIntentFromSessionMetadata(params.metadata)?.intent
                 ?? 'default';
             authority = request.v === 2
                 ? settleSessionInputRequestV2({ request, currentSessionPermissionCeiling, inputAdmissionReceipt })
@@ -850,7 +860,7 @@ export function createSessionClientInteractionApi(
                 crypto: deps.getStoredContentCryptoContext(),
                 ...(deps.readCurrentAutonomousCheckIn
                     ? { readCurrentAutonomousCheckIn: deps.readCurrentAutonomousCheckIn } : {}),
-                ...(target ? { executionRun: true } : {}),
+                ...(target ? { executionRun: true, readRunPermissionCeiling: target.readPermissionCeiling } : {}),
             }));
             if (reconciled.status === 'undecryptable') {
                 const crypto = deps.getStoredContentCryptoContext();

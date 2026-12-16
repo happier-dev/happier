@@ -1,0 +1,132 @@
+import { expect, it, vi } from 'vitest';
+
+const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () =>
+    import('@/plugins/projection/registry/builtIn/locators.testkit'));
+vi.mock('node:fs', async importOriginal => {
+    const actual = await importOriginal<typeof import('node:fs')>();
+    return createBundledPluginPublicationFsFixture(actual);
+});
+
+import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
+import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
+import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
+import { withAdmittedSessionRun, type AdmittedSessionRunFixture } from './testkit/admittedSessionRun.composed';
+
+async function enqueuePersonMessage(fixture: AdmittedSessionRunFixture, runId: string, localId: string) {
+    const response = await fetch(`${fixture.serverHttpBaseUrl}/v2/sessions/${fixture.session.sessionId}/execution-runs/${runId}/pending`, {
+        method: 'POST', headers: { authorization: `Bearer ${fixture.credentials.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ v: 1, localId, targetMachineId: fixture.requesterWorkAttributionV1.machineId,
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: localId },
+                meta: withSessionInputRequestV1({}, { v: 1, producer: 'happierApp', caller: { kind: 'host' }, permission: {} }) } } }),
+    });
+    expect(response.status, await response.text()).toBe(200);
+}
+
+function admittedRunActions(fixture: AdmittedSessionRunFixture) {
+    const bridge = fixture.bridge;
+    if (!bridge) throw new Error('Expected the attached Session Run owner');
+    const context = {
+        cwd: fixture.directory, sessionId: fixture.session.sessionId,
+        ...fixture.requesterWorkAttributionV1,
+        runtimeAccountId: fixture.requesterWorkAttributionV1.accountId,
+    };
+    const actions = createExecutionRunRpcActionExecutor({ manager: bridge, context,
+        isExecutionRunsEnabled: () => true,
+        policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+    });
+    return { actions, bridge, context };
+}
+
+
+it.each([false, true])('enforces the narrowed Session ceiling before a person’s attached Custom ACP prompt (mapped %s)', { timeout: 75_000 }, async mapped => {
+    await withAdmittedSessionRun({
+        parentRuntime: true, directOwner: true, resume: true, verifiedRunPendingSender: 'authenticatedAccount',
+        parentMetadata: { permissionMode: 'safe-yolo', permissionModeUpdatedAt: 1 },
+        runtimePluginIds: ['happier.agent.custom-acp'],
+        acpCatalog(directory) {
+            const script = writeAcpTestAgentScript({ dir: directory, fileName: 'agent-started-run.mjs', source: `
+                import { appendFileSync } from 'node:fs';
+                import { createInterface } from 'node:readline';
+                const sessionId = 'agent-started-run';
+                let mode = 'workspace';
+                const answer = (request, result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\\n');
+                for await (const line of createInterface({ input: process.stdin })) {
+                    const request = JSON.parse(line);
+                    appendFileSync(${JSON.stringify(join(directory, 'acp-methods.jsonl'))}, JSON.stringify(request.method) + '\\n');
+                    if (request.method === 'initialize') answer(request, { protocolVersion: 1, authMethods: [] });
+                    else if (request.method === 'session/new') answer(request, { sessionId, modes: {
+                        currentModeId: mode, availableModes: [
+                            { id: 'workspace', name: 'Workspace' }, { id: 'restricted', name: 'Restricted' },
+                        ],
+                    } });
+                    else if (request.method === 'session/set_mode') {
+                        mode = request.params.modeId;
+                        answer(request, {});
+                    } else if (request.method === 'session/prompt') {
+                        appendFileSync(${JSON.stringify(join(directory, 'prompts.jsonl'))}, JSON.stringify({ mode, prompt: request.params.prompt }) + '\\n');
+                        answer(request, { stopReason: 'end_turn' });
+                    } else if (request.id != null) answer(request, {});
+                }
+            ` });
+            return AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{ id: 'agent-started', name: 'agent-started',
+                title: 'Agent started', launch: { kind: 'command', command: process.execPath, args: [script] }, env: {},
+                runtime: { permissionModeMapping: { default: mapped ? 'restricted' : null, 'safe-yolo': 'workspace' } },
+                capabilities: { supportsLoadSession: false, supportsModes: 'yes', supportsModels: 'unknown',
+                    supportsConfigOptions: 'unknown', promptImageSupport: 'no' }, createdAt: 1, updatedAt: 2,
+            }] });
+        },
+        run: async fixture => {
+            const sessionId = fixture.session.sessionId;
+            const { actions, bridge, context } = admittedRunActions(fixture);
+            const caller = { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } as const;
+            const rawStart = await actions.execute('execution.run.start', {
+                sessionId, intent: 'delegate', backendTarget: { kind: 'configuredAcpBackend', backendId: 'agent-started' },
+                instructions: 'Agent launch', permissionMode: 'workspace_write', retentionPolicy: 'resumable',
+                runClass: 'long_lived', ioMode: 'streaming', modelSelection: null, connectedServices: null,
+            }, { surface: 'agent', authority: 'account_automation', actionCaller: caller,
+                callerPermissionMode: 'safe-yolo', defaultSessionId: sessionId,
+                defaultSessionMachineId: context.machineId,
+                agentStartContext: { caller, baseline: { machineId: context.machineId, directory: context.cwd },
+                    ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'safe-yolo' } });
+            if (!rawStart.ok) throw new Error(JSON.stringify(rawStart));
+            const { runId } = ExecutionRunStartResponseSchema.parse(rawStart.result);
+            try {
+                const auditPath = join(fixture.directory, 'prompts.jsonl');
+                const readPrompts = async () => (await readFile(auditPath, 'utf8')).trim().split('\n')
+                    .map(line => JSON.parse(line));
+                await vi.waitFor(async () => expect(await readPrompts()).toMatchObject([
+                    { mode: 'workspace', prompt: expect.arrayContaining([{ type: 'text', text: expect.stringContaining('Agent launch') }]) },
+                ]), { timeout: 30_000 });
+                await vi.waitFor(() => expect(bridge.getPublic(runId)).toMatchObject({ status: 'running', turnInFlight: false }), { timeout: 30_000 });
+                await fixture.session.updateMetadata(metadata => ({ ...metadata, permissionMode: 'default', permissionModeUpdatedAt: Date.now() }));
+                await enqueuePersonMessage(fixture, runId, 'person-follow-up');
+                if (mapped) {
+                    await vi.waitFor(async () => expect((await readPrompts()).at(1)).toMatchObject({
+                        mode: 'restricted', prompt: expect.arrayContaining([{ type: 'text', text: expect.stringContaining('person-follow-up') }]),
+                    }));
+                    await vi.waitFor(async () => expect(await fixture.session.readDurableProviderInputAcceptanceV1(
+                        'person-follow-up', runId)).toBe('accepted'));
+                } else {
+                    await vi.waitFor(() => expect(bridge.getPublic(runId)).toMatchObject({ status: 'failed',
+                        error: { code: 'execution_run_permission_intent_unsupported' } }));
+                    expect(await readPrompts()).toHaveLength(1);
+                }
+            } catch (error) {
+                const run = bridge.getPublic(runId);
+                const methods = await readFile(join(fixture.directory, 'acp-methods.jsonl'), 'utf8').catch(() => '');
+                console.error('Agent-started ACP witness', JSON.stringify({
+                    status: run?.status, code: run?.error?.code,
+                    turnInFlight: run?.turnInFlight, methods: methods.trim().split('\n').filter(Boolean).map(line => JSON.parse(line)),
+                }));
+                throw error;
+            } finally {
+                await bridge.stop(runId);
+            }
+        },
+    });
+});

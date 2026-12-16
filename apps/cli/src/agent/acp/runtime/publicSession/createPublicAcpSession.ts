@@ -11,6 +11,8 @@ import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { PluginAgentAcpTransportSchema } from '@happier-dev/protocol/plugins/contributions/agentAcpTransport';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
+import { resolveExecutionRunInputAuthority } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
 import { isGenericSubAgentToolName } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 import type { PluginAgentAcpTransport } from '@happier-dev/protocol';
 import { AgentLaunchEnvironmentV1Schema, AgentRuntimeDiagnosticDataV1Schema, AgentRuntimeJsonValueV1Schema, AgentSessionConfigurationSnapshotV1Schema, AgentSessionConfigurationUpdateV1Schema, AgentSessionProviderCheckpointV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
@@ -147,6 +149,7 @@ export type PublicAcpComposerDependencies = Readonly<{
   signal: AbortSignal;
   isCurrent(): boolean;
   readOnlyPermissionModeConfigOptionId?: string;
+  attachedRunPermissionMode?: string;
   systemTools: PublicAcpSystemTools;
   managedDependencies?: PublicAcpManagedDependencies;
   /** The host invocation's Exec owner; never supplied by the Agent declaration. */
@@ -2725,15 +2728,27 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           retryable: false,
         };
       }
-      if (executionRunRequest && sendOptions?.permissionIntent !== undefined) {
-        const permissionIntent = sendOptions.permissionIntent;
+      const attachedRunPermissionMode = dependencies.attachedRunPermissionMode;
+      let permissionIntent = executionRunRequest ? sendOptions?.permissionIntent : undefined;
+      if (attachedRunPermissionMode !== undefined && sendRequest.causalPermissionAuthority !== undefined) {
+        const authority = resolveExecutionRunInputAuthority({
+          permissionMode: attachedRunPermissionMode,
+          causalPermissionAuthority: sendRequest.causalPermissionAuthority,
+        });
+        if (!authority.ok) {
+          return { status: 'rejected', retryable: false, diagnostic: diagnostic(authority.errorCode, authority.error) };
+        }
+        permissionIntent = executionRunPermissionIntentV1(authority.effectiveCallerPermissionMode);
+      }
+      if (permissionIntent !== undefined) {
+        const admittedPermissionIntent = permissionIntent;
         const apply = async (): Promise<AgentSessionConfigurationResult> => {
-          const mappedMode = resolvePermissionMode(permissionMapping?.[permissionIntent], backend.getSessionModeState());
+          const mappedMode = resolvePermissionMode(permissionMapping?.[admittedPermissionIntent], backend.getSessionModeState());
           if (typeof mappedMode !== 'string' || mappedMode.trim().length === 0) {
             const currentPermissionIntent = currentConfiguration?.permissionIntent.value ?? 'default';
-            const launchPermissionIntent = executionRunRequest.configuration?.permissionIntent.value ?? 'default';
+            const launchPermissionIntent = request.configuration?.permissionIntent.value ?? 'default';
             // An unchanged policy can use the same permission handling as the finite first input.
-            if (permissionIntent === launchPermissionIntent && permissionIntent === currentPermissionIntent
+            if (admittedPermissionIntent === launchPermissionIntent && admittedPermissionIntent === currentPermissionIntent
               && currentConfiguration?.mode.value == null) {
               return { status: 'applied', changed: [] };
             }
@@ -2747,9 +2762,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           const updatedAtMs = Math.max(Date.now(), previous.mode.updatedAtMs + 1,
             previous.permissionIntent.updatedAtMs + 1);
           const update = { ...previous, ...(!permissionSessionModeIds ? { mode: { value: null, updatedAtMs } } : {}),
-            permissionIntent: { value: permissionIntent, updatedAtMs },
+            permissionIntent: { value: admittedPermissionIntent, updatedAtMs },
           };
-          const result = await applyConfigurationControls(update, previous, { signal: sendOptions.signal, admittedInputMode: mappedMode });
+          const result = await applyConfigurationControls(update, previous, { signal: sendOptions?.signal, admittedInputMode: mappedMode });
           if (result.status === 'applied') currentConfiguration = mergeConfigurationSnapshot(previous, update);
           return result;
         };
@@ -2910,7 +2925,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           ? { causalPermissionAuthority: sendRequest.causalPermissionAuthority }
           : {}),
         // An Execution Run keeps its own admitted policy; the parent Session's mode never flows into it.
-        ...(executionRunRequest ? {} : { followsSessionPolicy: true as const }),
+        ...(executionRunRequest || dependencies.attachedRunPermissionMode !== undefined
+          ? {} : { followsSessionPolicy: true as const }),
         cancelCause: null,
         submissionSettled: false,
         assistantSegmentText: '',

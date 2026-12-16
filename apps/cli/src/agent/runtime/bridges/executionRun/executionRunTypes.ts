@@ -81,6 +81,8 @@ export type ExecutionRunManagerStartParams = Readonly<{
   workflowRunId?: string;
   /** That Workflow's accepted origin Session for a detached Run; host-private, never authored input. */
   workflowOriginSessionId?: string;
+  /** Account of the person who started the Run through its own Session. */
+  personStarterAccountId?: string;
   /** Exact admitted invocation corpus; host-private and never reconstructed from Run input. */
   workflowScope?: NonNullable<ReviewCommentPrincipalHeaderV1['workflowScope']>;
   intent: ExecutionRunIntent;
@@ -239,6 +241,8 @@ export type ExecutionRunState = Readonly<{
   originWorkflowRunId?: string;
   /** That parent's admitted origin Session, whose SCM evidence this detached Run reads. */
   workflowOriginSessionId?: string;
+  /** Account of the person who started the Run through its own Session. */
+  personStarterAccountId?: string;
   sessionId: string | null;
   depth: number;
   intent: ExecutionRunManagerStartParams['intent'];

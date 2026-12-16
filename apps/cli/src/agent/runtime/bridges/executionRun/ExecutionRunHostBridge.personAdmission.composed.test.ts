@@ -9,8 +9,42 @@ vi.mock('node:fs', async importOriginal => {
 
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { withAdmittedSessionRun } from './testkit/admittedSessionRun.composed';
+import { withSessionInputRequestV1, type SessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
+import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
+import { withAdmittedSessionRun, type AdmittedSessionRunFixture } from './testkit/admittedSessionRun.composed';
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
+import { resolveExecutionRunInitialInputLocalId } from './initialInput';
+
+async function enqueuePersonMessage(
+    fixture: AdmittedSessionRunFixture,
+    runId: string,
+    localId: string,
+    request: SessionInputRequestV1 = { v: 1, producer: 'happierApp', caller: { kind: 'host' }, permission: {} },
+) {
+    const response = await fetch(`${fixture.serverHttpBaseUrl}/v2/sessions/${fixture.session.sessionId}/execution-runs/${runId}/pending`, {
+        method: 'POST', headers: { authorization: `Bearer ${fixture.credentials.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ v: 1, localId, targetMachineId: fixture.requesterWorkAttributionV1.machineId,
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: localId },
+                meta: withSessionInputRequestV1({}, request) } } }),
+    });
+    expect(response.status, await response.text()).toBe(200);
+}
+
+function admittedRunActions(fixture: AdmittedSessionRunFixture) {
+    const bridge = fixture.bridge;
+    if (!bridge) throw new Error('Expected the attached Session Run owner');
+    const context = {
+        cwd: fixture.directory, sessionId: fixture.session.sessionId,
+        ...fixture.requesterWorkAttributionV1,
+        runtimeAccountId: fixture.requesterWorkAttributionV1.accountId,
+    };
+    const actions = createExecutionRunRpcActionExecutor({ manager: bridge, context,
+        isExecutionRunsEnabled: () => true,
+        policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+    });
+    return { actions, bridge, context };
+}
 
 describe('present-user attached Run admission', () => {
     it.each([false, true])('retains the authenticated caller with narrowed permissions %s', async narrowed => {
@@ -28,7 +62,7 @@ describe('present-user attached Run admission', () => {
             expect(raw, JSON.stringify(raw)).toMatchObject({ runId: expect.any(String) });
             const started = ExecutionRunStartResponseSchema.parse(raw);
             try {
-                await native.waitForInputs(1);
+                await vi.waitFor(() => expect(native.inputs).toHaveLength(1), { timeout: 30_000 });
                 expect(native.opens).toMatchObject([{ sessionId: fixture.session.sessionId,
                     configuration: { permissionIntent: { value: 'read-only' } } }]);
                 native.complete();
@@ -42,5 +76,139 @@ describe('present-user attached Run admission', () => {
                     { verifiedPeerAuthority: 'present_user' });
             }
         } });
+    });
+});
+
+it.each(['authenticatedAccount', 'authenticatedMachine'] as const)(
+    'settles a starter’s first and later %s Pending messages with the kept Run permission', { timeout: 75_000 }, async issuer => {
+    await withAdmittedSessionRun({ parentRuntime: true, directOwner: true, resume: true,
+        verifiedRunPendingSender: issuer, run: async fixture => {
+        const native = createNativeSessionBoundary();
+        fixture.nativeOpen.mockImplementation(native.open);
+        const sessionId = fixture.session.sessionId;
+        const { actions, bridge } = admittedRunActions(fixture);
+        const launchOrigin = { kind: 'session' as const, sessionId, draftCorrelationId: 'owner-draft' };
+        const rawStart = await actions.execute('execution.run.start', {
+            sessionId, intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
+            permissionMode: 'workspace_write', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+            launchOrigin,
+            modelSelection: null, connectedServices: null,
+        }, { surface: 'rpc', authority: 'present_user', executionRunLaunchOrigin: launchOrigin,
+            rpcSessionAuthorization: { kind: 'session.write', authority: 'sessionOwner', sessionId } });
+        if (!rawStart.ok) throw new Error(JSON.stringify(rawStart));
+        const started = ExecutionRunStartResponseSchema.parse(rawStart.result);
+        try {
+            for (const localId of ['first', 'later']) {
+                await enqueuePersonMessage(fixture, started.runId, localId);
+                await vi.waitFor(() => expect(native.inputs.at(-1)).toMatchObject({ inputIds: [localId],
+                    causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'safe-yolo' } }));
+                await vi.waitFor(async () => {
+                    const status = await fixture.session.readDurableProviderInputAcceptanceV1(localId, started.runId);
+                    expect(status, `Durable provider acceptance for ${localId}`).toBe('accepted');
+                });
+                native.complete(`Completed ${localId}`);
+                await vi.waitFor(() => expect(bridge.getPublic(started.runId))
+                    .toMatchObject({ status: 'running', turnInFlight: false }));
+            }
+            expect(native.inputs).toHaveLength(2);
+        } finally {
+            await bridge.stop(started.runId);
+        }
+    } });
+});
+
+it.each(['shared editor', 'unverified owner', 'plugin caller'] as const)(
+    'settles a non-starter (%s) at the current Session ceiling on a person-started Run',
+    { timeout: 75_000 },
+    async sender => {
+        await withAdmittedSessionRun({
+            parentRuntime: true, directOwner: true, resume: true, runPendingSender: sender,
+            parentMetadata: { permissionMode: 'plan', permissionModeUpdatedAt: 1 },
+            run: async fixture => {
+                const native = createNativeSessionBoundary();
+                fixture.nativeOpen.mockImplementation(native.open);
+                const sessionId = fixture.session.sessionId;
+                const { actions, bridge } = admittedRunActions(fixture);
+                const launchOrigin = { kind: 'session' as const, sessionId, draftCorrelationId: 'owner-draft' };
+                const result = await actions.execute('execution.run.start', {
+                    sessionId, intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
+                    permissionMode: 'workspace_write', retentionPolicy: 'resumable', runClass: 'long_lived',
+                    ioMode: 'streaming', launchOrigin, modelSelection: null, connectedServices: null,
+                }, { surface: 'rpc', authority: 'present_user', executionRunLaunchOrigin: launchOrigin,
+                    rpcSessionAuthorization: { kind: 'session.write', authority: 'sessionOwner', sessionId } });
+                if (!result.ok) throw new Error(JSON.stringify(result));
+                const { runId } = ExecutionRunStartResponseSchema.parse(result.result);
+                try {
+                    const localId = 'non-starter-input';
+                    expect(bridge.getPublic(runId)).toMatchObject({ permissionMode: 'workspace_write' });
+                    await enqueuePersonMessage(fixture, runId, localId, sender === 'plugin caller'
+                        ? { v: 1, producer: 'pluginSession', caller: { kind: 'plugin',
+                            pluginId: fixture.agentIdentity.pluginId, contributionLocalId: fixture.agentIdentity.localId }, permission: {} }
+                        : undefined);
+                    await vi.waitFor(() => expect(native.inputs).toEqual([
+                        expect.objectContaining({ inputIds: [localId],
+                            causalPermissionAuthority: expect.objectContaining({
+                                kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'plan',
+                            }) }),
+                    ]), { timeout: 30_000 });
+                    await vi.waitFor(async () => expect(await fixture.session.readDurableProviderInputAcceptanceV1(localId, runId))
+                        .toBe('accepted'));
+                    native.complete('Completed the non-starter’s input');
+                    await vi.waitFor(() => expect(bridge.getPublic(runId))
+                        .toMatchObject({ status: 'running', turnInFlight: false }));
+                } finally {
+                    await bridge.stop(runId);
+                }
+            },
+        });
+    },
+);
+
+it('keeps the Session ceiling for a person’s Pending input to an agent-started Run', { timeout: 75_000 }, async () => {
+    await withAdmittedSessionRun({
+        parentRuntime: true, directOwner: true, resume: true, verifiedRunPendingSender: 'authenticatedAccount',
+        parentMetadata: { permissionMode: 'safe-yolo', permissionModeUpdatedAt: 1 },
+        run: async fixture => {
+            const native = createNativeSessionBoundary();
+            fixture.nativeOpen.mockImplementation(native.open);
+            const sessionId = fixture.session.sessionId;
+            const { actions, bridge, context } = admittedRunActions(fixture);
+            const caller = { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } as const;
+            const rawStart = await actions.execute('execution.run.start', {
+                sessionId, intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
+                instructions: 'Agent launch', permissionMode: 'workspace_write', retentionPolicy: 'resumable',
+                runClass: 'long_lived', ioMode: 'streaming', modelSelection: null, connectedServices: null,
+            }, { surface: 'agent', authority: 'account_automation', actionCaller: caller,
+                callerPermissionMode: 'safe-yolo', defaultSessionId: sessionId,
+                defaultSessionMachineId: context.machineId,
+                agentStartContext: { caller, baseline: { machineId: context.machineId, directory: context.cwd },
+                    ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'safe-yolo' } });
+            if (!rawStart.ok) throw new Error(JSON.stringify(rawStart));
+            const { runId } = ExecutionRunStartResponseSchema.parse(rawStart.result);
+            try {
+                const initialId = resolveExecutionRunInitialInputLocalId(runId);
+                await vi.waitFor(() => expect(native.inputs).toHaveLength(1), { timeout: 30_000 });
+                expect(native.inputs[0]).toMatchObject({ inputIds: [initialId],
+                    causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'safe-yolo' } });
+                await vi.waitFor(async () => expect(await fixture.session.readDurableProviderInputAcceptanceV1(initialId, runId))
+                    .toBe('accepted'));
+                native.complete('Completed the agent’s initial input');
+                await vi.waitFor(() => expect(bridge.getPublic(runId)).toMatchObject({
+                    status: 'running', turnInFlight: false, permissionMode: 'workspace_write',
+                }));
+                await fixture.session.updateMetadata(metadata => ({ ...metadata, permissionMode: 'default', permissionModeUpdatedAt: Date.now() }));
+                await enqueuePersonMessage(fixture, runId, 'person-follow-up');
+                await vi.waitFor(() => expect(native.inputs).toHaveLength(2), { timeout: 30_000 });
+                expect(native.inputs[1]).toMatchObject({ inputIds: ['person-follow-up'],
+                    causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' } });
+                await vi.waitFor(async () => expect(await fixture.session.readDurableProviderInputAcceptanceV1('person-follow-up', runId))
+                    .toBe('accepted'));
+                expect(native.inputs).toHaveLength(2);
+                native.complete('Completed the person’s follow-up');
+                await vi.waitFor(() => expect(bridge.getPublic(runId)).toMatchObject({ status: 'running', turnInFlight: false }));
+            } finally {
+                await bridge.stop(runId);
+            }
+        },
     });
 });

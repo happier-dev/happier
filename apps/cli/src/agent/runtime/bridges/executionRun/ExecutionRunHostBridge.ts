@@ -43,7 +43,13 @@ import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protoc
 import { executionRunChildSelectionNeedsAppliedParent, readExecutionRunAppliedParentModelId, resolveExecutionRunAgentDefaultSelection, resolveExecutionRunChildSelection, type ResolvedExecutionRunChildSelection } from './runtime/openInputs';
 import type { AcpConfigOptionOverridesV1, BackendTargetRefV1, ConnectedServiceBindingsV2, ExecutionRunConnectedServicesLaunchV1, ExecutionRunUserTranscriptDirective, ExecutionRunBridgeLifecycleHookEventIdV1, ExecutionRunListRequest, ExecutionRunPublicState, ExecutionRunStartRequest, ExecutionRunResultContractV1, TeamCredentialProviderModelSelectionV1, SessionRunPromptReadActionIdV1, SessionRunPromptContextV1, SessionInputCausalPermissionAuthorityV1, SecretReferenceOverlayV1 } from '@happier-dev/protocol';
 import { SessionRunPromptContextV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
-import { buildTrustedHostSessionInputAdmissionV1, readSessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import {
+  buildTrustedHostSessionInputAdmissionV1,
+  readSessionInputCausalPermissionAuthorityV1,
+  type SessionInputAdmissionReceiptV1,
+  type SessionInputRequest,
+} from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { renderSessionInputContextBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { isSessionProviderInputOutcomeTerminal, type DurableProviderInputAcceptanceV1, type SessionProviderInputOutcome } from '@/agent/runtime/session/input/providerInputOutcome';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -1095,6 +1101,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       sidechainId,
       bindPendingInput: (binding) => bindPendingInput.call(host.session, binding),
       getMetadataSnapshot: () => host.session.getMetadataSnapshot(),
+      readPermissionCeiling: (request, receipt) => this.readRunStarterPermissionCeiling(runId, request, receipt),
       readRuntimeActivity: () => ({
         turnInFlight: controller.turnInFlight,
         supportsSteer: !controller.delegatedTurn
@@ -3872,6 +3879,24 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     }
   }
 
+  /** Only the Run's verified starter uses its permission for direct input. */
+  private readRunStarterPermissionCeiling(
+    runId: string,
+    request: SessionInputRequest,
+    receipt: SessionInputAdmissionReceiptV1,
+  ) {
+    const run = this.runs.get(runId);
+    if (!run?.personStarterAccountId
+      || (receipt.issuer !== 'authenticatedAccount' && receipt.issuer !== 'authenticatedMachine')
+      || receipt.verifiedPresentUser !== true || receipt.sessionRelationship !== 'owner'
+      || receipt.actorAccountId !== run.personStarterAccountId
+      || receipt.admittedTarget?.sessionId !== run.sessionId
+      || request.v !== 1 || request.caller?.kind === 'plugin') {
+      return undefined;
+    }
+    return executionRunPermissionIntentV1(run.permissionMode);
+  }
+
   /** One exact claimed recovery input; controller creation and dispatch remain in send. */
   private attachBoundedRunRecoveryInput(runId: string, localId: string, sidechainId: string): void {
     const session = this.sessionInteractionHost?.session;
@@ -3887,6 +3912,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       bindPendingInput: binding => session.bindExecutionRunPendingInput!(binding),
       isCurrent,
       getMetadataSnapshot: () => session.getMetadataSnapshot(),
+      readPermissionCeiling: (request, receipt) => this.readRunStarterPermissionCeiling(runId, request, receipt),
       readRuntimeActivity: () => ({ turnInFlight: false, supportsSteer: false }),
       delivery: {
         subscribeProviderInputOutcomes: handler => { observe = handler; return () => { observe = () => {}; }; },
