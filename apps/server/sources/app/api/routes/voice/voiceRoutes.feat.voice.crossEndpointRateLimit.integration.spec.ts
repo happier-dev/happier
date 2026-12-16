@@ -39,7 +39,6 @@ describe("voiceRoutes (mint rate limit, sqlite)", () => {
             initEncrypt: true,
             env: {
                 HAPPIER_FEATURE_VOICE__ENABLED: "true",
-                HAPPIER_FEATURE_VOICE__REQUIRE_SUBSCRIPTION: "false",
                 VOICE_MAX_CONCURRENT_SESSIONS: "100",
                 VOICE_MAX_SESSION_SECONDS: "60",
                 ...hostedVoiceBridgeTestEnv,

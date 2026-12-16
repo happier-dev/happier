@@ -39,7 +39,6 @@ beforeEach(async () => {
             HAPPIER_SERVER_IDENTITY_ID: `srv_${"a".repeat(32)}`,
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "plaintext_only",
             HAPPIER_FEATURE_VOICE__ENABLED: "true",
-            HAPPIER_FEATURE_VOICE__REQUIRE_SUBSCRIPTION: "false",
             VOICE_FREE_MINUTES_PER_MONTH: "2",
             VOICE_MAX_CONCURRENT_SESSIONS: "3",
             VOICE_MAX_SESSION_SECONDS: "30",

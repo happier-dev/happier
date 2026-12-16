@@ -99,7 +99,6 @@ const CLOUD_ENV = {
     }),
     HAPPIER_SESSION_PINS__MAX: "50",
     HAPPIER_FEATURE_VOICE__ENABLED: "true",
-    HAPPIER_FEATURE_VOICE__REQUIRE_SUBSCRIPTION: "false",
     VOICE_MAX_SESSION_SECONDS: "60",
     ...hostedVoiceBridgeTestEnv,
 };

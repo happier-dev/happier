@@ -11,7 +11,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Voice mint Post
     beforeAll(async () => {
         harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-mint-dialect-", initAuth: false,
             env: { HAPPIER_SERVER_IDENTITY_ID: `srv_${"a".repeat(32)}`,
-                HAPPIER_FEATURE_VOICE__ENABLED: "true", HAPPIER_FEATURE_VOICE__REQUIRE_SUBSCRIPTION: "false",
+                HAPPIER_FEATURE_VOICE__ENABLED: "true",
                 VOICE_FREE_MINUTES_PER_MONTH: "20", ...hostedVoiceBridgeTestEnv } });
     });
     afterAll(async () => { await harness?.close(); });

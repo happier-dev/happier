@@ -42,7 +42,7 @@ describe("Voice database cost contracts", () => {
     let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
     beforeAll(async () => {
         harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-performance-", env: {
-            HAPPIER_FEATURE_VOICE__ENABLED: "true", HAPPIER_FEATURE_VOICE__REQUIRE_SUBSCRIPTION: "false",
+            HAPPIER_FEATURE_VOICE__ENABLED: "true",
             VOICE_FREE_SESSIONS_PER_MONTH: "10", VOICE_FREE_MINUTES_PER_MONTH: "10",
             VOICE_MAX_SESSION_SECONDS: "60", VOICE_MAX_MINUTES_PER_DAY: "0",
             VOICE_GLOBAL_MAX_MINUTES_PER_DAY: "0", VOICE_GLOBAL_PROVIDER_USD_PER_DAY_MAX: "0",

@@ -238,7 +238,6 @@ describe('features/serverFeatureRegistry', () => {
     it('reads resolved server feature gates through the fail-closed helper', () => {
         const res = resolveServerFeaturePayload({
             HAPPIER_FEATURE_VOICE__ENABLED: '1',
-            HAPPIER_FEATURE_VOICE__REQUIRE_SUBSCRIPTION: '0',
             ...hostedVoiceBridgeTestEnv,
         } as NodeJS.ProcessEnv, serverFeatureRegistry);
 
@@ -251,7 +250,7 @@ describe('features/serverFeatureRegistry', () => {
             resolveServerFeaturePayload({} as NodeJS.ProcessEnv, [
                 () =>
                     ({
-                        features: { voice: { enabled: 'nope' } },
+                        features: { plans: { enabled: 'nope' } },
                     }) as any,
             ]),
         ).toThrow(/features/i);
