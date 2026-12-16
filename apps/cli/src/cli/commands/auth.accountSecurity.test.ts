@@ -753,7 +753,10 @@ describe('trusted interactive CLI Account Security vertical', () => {
       ], AbortSignal.timeout(5_000));
       // The Action approval gate stays required and fails closed before any
       // mutation; the signal is only a hang guard, not the expected outcome.
-      expect(JSON.parse(output.text())).toMatchObject({ ok: false, error: { code: 'approval_origin_unavailable' } });
+      const refusal = JSON.parse(output.text());
+      expect(refusal).toMatchObject({ ok: false, error: { code: 'approval_origin_unavailable' } });
+      // The person gets a way to recover, not the code again.
+      expect(refusal.error.message).not.toBe(refusal.error.code);
       expect(mutations).toBe(0);
     } finally {
       settingsSnapshot.resetActiveAccountSettingsSnapshotForTests();

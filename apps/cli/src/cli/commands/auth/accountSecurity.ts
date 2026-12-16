@@ -354,7 +354,9 @@ function projectAccountSecurityFailure(error: unknown): { code: string; message:
 
 function unwrap(result: ActionExecuteResult): unknown {
   if (!result.ok) {
-    throw new AccountSecurityCommandError(result.errorCode ?? 'account_security_operation_failed');
+    throw new AccountSecurityCommandError(result.errorCode ?? 'account_security_operation_failed',
+      // This refusal's own text says how to recover; other failure text stays private here.
+      result.errorCode === 'approval_origin_unavailable' ? result.error : undefined);
   }
   return result.result;
 }

@@ -4,6 +4,7 @@ import { targetActionApprovalSubjectsEqual } from '@happier-dev/protocol/approva
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { isTargetApproval } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
 import type { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ApprovalRequestDecideInputSchema } from '@happier-dev/protocol/actions/specs/approvals';
 import { LIVE_CLI_APPROVAL_DECIDE_METHOD, readLiveCliApprovalOriginScope } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { ApprovalRequestConflict } from '@happier-dev/protocol/approvals/creation';
@@ -19,6 +20,10 @@ type Invocation = Readonly<{ context: ActionExecutorContext; origins: Set<Origin
 type ApprovalRead = Awaited<ReturnType<NonNullable<ActionExecutorDeps['approvalsGet']>>>;
 
 function failure(errorCode: string): ActionExecuteResult { return { ok: false, errorCode, error: errorCode }; }
+/** Refused before the approval exists, so this caller is the only reader of the cause. */
+function originUnavailable(error: string) {
+  return createActionExecuteFailureError({ ok: false, errorCode: 'approval_origin_unavailable', error });
+}
 function gate() {
   let resolve!: (value: boolean) => void;
   const promise = new Promise<boolean>(done => { resolve = done; });
@@ -79,7 +84,7 @@ export function createLiveCliApprovalOrigin(params: Readonly<{
       || context.externalActionCredential || context.externalActionExecutionAuthorization || context.rpcSessionAuthorization
       || context.causalPermissionAuthority || context.callerInputConstraints
       || origin.accountId !== params.accountId) {
-      throw Object.assign(new Error('approval_origin_unavailable'), { code: 'approval_origin_unavailable' });
+      throw originUnavailable('This command cannot wait for an approval with its current sign-in. Run `happier auth login` with the Account that should approve it, then run the command again. The Action did not run.');
     }
     context.signal?.throwIfAborted();
     const published = gate();
@@ -142,7 +147,7 @@ export function createLiveCliApprovalOrigin(params: Readonly<{
         timeoutMs: resolveSessionControlSocketAckTimeoutMs(),
       });
       if (readiness.status !== 'ready' || closed || !connection.socket.connected) {
-        throw Object.assign(new Error('approval_origin_unavailable'), { code: 'approval_origin_unavailable' });
+        throw originUnavailable('Home did not confirm this terminal’s connection, so the approval was not requested. Check the connection to Home, then run the command again. The Action did not run.');
       }
       const result = await create();
       // A rejoined Ask keeps the subject of the record that won creation.
