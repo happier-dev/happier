@@ -4,6 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { isSvgAndroidTouchSoundImport } from '../../packages/plugin-sdk/src/ui/build/isSvgAndroidTouchSoundImport';
 import { rebaseDocsLinks, renderSiteOrigin, websiteDeployment } from './scripts/siteDeployment.mjs';
+import { productionSupporterCheckoutProblem } from './src/r11/engines/supporterCheckout';
 
 function webNativeOnlyModules(): Plugin {
     const stub = path.resolve(import.meta.dirname, '../server/scripts/publicRendererNativeOnlyStub.mjs');
@@ -51,6 +52,23 @@ function assertAnalyticsKey(mode: string) {
                     'Set the POSTHOG_API_KEY repository variable the release workflow passes in as VITE_POSTHOG_KEY, ' +
                     'or export VITE_POSTHOG_KEY="" to build an intentionally blind bundle.',
             );
+        },
+    };
+}
+
+/**
+ * The release workflow sets WEBSITE_TARGET. For production, a link pair the page would refuse silently ships the web
+ * app offer instead of checkout, and a sandbox link would take test payments, so either fails the build. The rule is
+ * the page's own (supporterCheckout.ts).
+ */
+export function assertSupporterCheckoutLinks(env: Record<string, string | undefined> = process.env) {
+    return {
+        name: 'happier:assert-supporter-checkout-links',
+        apply: 'build' as const,
+        config() {
+            if (env.WEBSITE_TARGET !== 'production') return;
+            const problem = productionSupporterCheckoutProblem(env.VITE_POLAR_SUPPORTER_ONCE_CHECKOUT_URL, env.VITE_POLAR_SUPPORTER_MONTHLY_CHECKOUT_URL);
+            if (problem) throw new Error(problem);
         },
     };
 }
@@ -127,7 +145,7 @@ export default defineConfig(({ isSsrBuild, mode }) => ({
     // has a built page" assertion could only ever check the empty shell Vite
     // itself emitted. It now runs from the prerenderer, after every file exists
     // — see scripts/sitemap.mjs.
-    plugins: [react(), assertAnalyticsKey(mode), deploymentLinks(deployment), webNativeOnlyModules()],
+    plugins: [react(), assertAnalyticsKey(mode), assertSupporterCheckoutLinks(), deploymentLinks(deployment), webNativeOnlyModules()],
     define: {
         'import.meta.env.HAPPIER_SITE_ORIGIN': JSON.stringify(deployment.siteOrigin),
         __HAPPIER_PUBLIC_PLANS__: buildPlansSnapshot(mode),

@@ -39,11 +39,31 @@ function parsePolarCheckoutLink(value: string | undefined): URL | null {
     }
 }
 
-export function readSupporterCheckoutLinks() {
-    const once = parsePolarCheckoutLink(import.meta.env.VITE_POLAR_SUPPORTER_ONCE_CHECKOUT_URL);
-    const monthly = parsePolarCheckoutLink(import.meta.env.VITE_POLAR_SUPPORTER_MONTHLY_CHECKOUT_URL);
+/** The page's rule for the two configured links: both valid Polar links on one origin, for different products, or none. */
+export function resolveSupporterCheckoutLinks(onceValue: string | undefined, monthlyValue: string | undefined) {
+    const once = parsePolarCheckoutLink(onceValue);
+    const monthly = parsePolarCheckoutLink(monthlyValue);
     if (!once || !monthly || once.origin !== monthly.origin || once.pathname === monthly.pathname) return null;
     return { once: once.href, monthly: monthly.href };
+}
+
+export function readSupporterCheckoutLinks() {
+    return resolveSupporterCheckoutLinks(
+        import.meta.env.VITE_POLAR_SUPPORTER_ONCE_CHECKOUT_URL,
+        import.meta.env.VITE_POLAR_SUPPORTER_MONTHLY_CHECKOUT_URL,
+    );
+}
+
+/**
+ * Why a production build must not ship these links, or null. Leaving both unset keeps the web app offer on purpose.
+ * Anything the page would refuse, and any sandbox link (it would take test payments from real visitors), fails the build.
+ */
+export function productionSupporterCheckoutProblem(once: string | undefined, monthly: string | undefined): string | null {
+    if (!once && !monthly) return null;
+    const links = resolveSupporterCheckoutLinks(once, monthly);
+    if (!links) return 'Production Supporter checkout needs two different Polar Checkout Links, or neither.';
+    if (new URL(links.once).origin !== 'https://buy.polar.sh') return 'Production Supporter checkout links must be on https://buy.polar.sh.';
+    return null;
 }
 
 export function mountSupporterCheckout(
