@@ -42,6 +42,8 @@ if (args.includes('fingerprint:generate')) {
         npm_execpath: path.join(bin, 'pnpm'),
         CI: 'true',
         EXPO_TOKEN: 'boundary-fixture',
+        POSTHOG_API_KEY: 'phc_test',
+        SENTRY_DSN: `https://${'0'.repeat(32)}@sentry.example.test/1`,
         SENTRY_AUTH_TOKEN: '',
         HAPPIER_RELEASE_SOURCE_CI_RESULT: 'success',
         HAPPIER_EXPO_RUNTIME_VERSION: 'stale-inherited-runtime',

@@ -11,6 +11,8 @@ import { withEasGitCaseSensitiveEnv } from './eas-git-case-sensitive-env.mjs';
 import { applyExpoNodeHeapEnv } from '../../expo/expoNodeHeapEnv.mjs';
 import { withoutSourceRunnerPublicKey } from '../release/lib/source-runner-trust-root.mjs';
 import { normalizeInteractiveOverride, resolveExpoInteractivity } from './resolve-expo-interactivity.mjs';
+import { normalizePipelineEnvAliases } from '../env/normalize-pipeline-env.mjs';
+import { requireProductionAppKeys } from '../env/require-production-app-keys.mjs';
 import { resolveEasBuildProfileEnv } from './resolve-eas-build-profile-env.mjs';
 import { generateProjectFingerprintHash } from './project-fingerprint.mjs';
 import {
@@ -349,7 +351,17 @@ async function main() {
     }
   }
 
-  const easCommandEnv = resolveOtaEasCommandEnv({ isAlpha, appEnvironment, nodeEnvironment, updateLane, injectedEnv });
+  const easCommandEnv = resolveOtaEasCommandEnv({
+    baseEnv: normalizePipelineEnvAliases(process.env), isAlpha, appEnvironment, nodeEnvironment, updateLane, injectedEnv,
+  });
+  // The update carries its own manifest and bundle, so it needs the same public keys as a store build.
+  if (phase !== 'publish' && !dryRun) {
+    try {
+      requireProductionAppKeys({ environment: normalizedEnvironment, env: easCommandEnv });
+    } catch (error) {
+      fail(/** @type {Error} */ (error).message);
+    }
+  }
   let runtimeVersion = explicitRuntimeVersion || resolveMobileRuntimeVersion(
     normalizedEnvironment,
     phase !== 'publish' && usesMobileFingerprintRuntime(normalizedEnvironment) && platform !== 'all'

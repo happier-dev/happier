@@ -365,6 +365,8 @@ jobs:
       EAS_CLI_VERSION: 18.0.1
       APP_ENV: ${{ inputs.environment }}
       EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+      POSTHOG_API_KEY: ${{ vars.POSTHOG_API_KEY }}
+      SENTRY_DSN: ${{ vars.SENTRY_DSN }}
       SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
       EAS_PLATFORM: android
       GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
@@ -627,6 +629,8 @@ jobs:
       EAS_CLI_VERSION: 18.0.1
       APP_ENV: ${{ inputs.environment }}
       EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+      POSTHOG_API_KEY: ${{ vars.POSTHOG_API_KEY }}
+      SENTRY_DSN: ${{ vars.SENTRY_DSN }}
       APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
       EAS_PLATFORM: ios
       APP_STORE_CONNECT_PUBLICDEV_EXTERNAL_GROUPS: ${{ vars.APP_STORE_CONNECT_PUBLICDEV_EXTERNAL_GROUPS }}
@@ -1084,6 +1088,8 @@ jobs:
       EAS_CLI_VERSION: 18.0.1
       APP_ENV: ${{ inputs.environment }}
       EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+      POSTHOG_API_KEY: ${{ vars.POSTHOG_API_KEY }}
+      SENTRY_DSN: ${{ vars.SENTRY_DSN }}
     steps:
       - name: Validate EXPO_TOKEN
         run: |

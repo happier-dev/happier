@@ -9,6 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { createInterface } from 'node:readline/promises';
 import { loadPipelineEnv } from './env/load-pipeline-env.mjs';
+import { requireProductionAppKeys } from './env/require-production-app-keys.mjs';
 import { loadSecrets } from './secrets/load-secrets.mjs';
 import { importDotenvIntoKeychainBundle } from './secrets/import-keychain-bundle.mjs';
 import { resolveKeychainBundleAccounts } from './secrets/keychain-bundle-accounts.mjs';
@@ -3235,6 +3236,11 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
         return;
       }
 
+      // A cloud build reads its keys from the Expo environment, which this process cannot see.
+      if (!dryRun && action !== 'ota' && nativeBuildMode === 'local') {
+        requireProductionAppKeys({ environment, env: mergedEnv });
+      }
+
       console.log(`[pipeline] ui-mobile release: environment=${environmentArg} action=${action} platform=${platform}`);
 
       if (action === 'ota') {
@@ -3832,6 +3838,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
         console.log(`[pipeline] loaded secrets from Keychain service '${keychainService}'`);
       }
 
+      if (!dryRun && !bundleOnly) requireProductionAppKeys({ environment, env: mergedEnv });
       runTauriBuildUpdaterArtifacts({
         repoRoot,
         env: mergedEnv,

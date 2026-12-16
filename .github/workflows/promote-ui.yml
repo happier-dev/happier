@@ -431,6 +431,8 @@ jobs:
       release_notes_expo_message: ${{ steps.release_notes.outputs.expo_message }}
     env:
       EAS_CLI_VERSION: 18.0.1
+      POSTHOG_API_KEY: ${{ vars.POSTHOG_API_KEY }}
+      SENTRY_DSN: ${{ vars.SENTRY_DSN }}
     steps:
       # 0.2 run 41640860025 hit ENOSPC installing dependencies in this job.
       - name: Free runner disk
