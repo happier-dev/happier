@@ -26,7 +26,8 @@ import {
   createPluginTrustRecord,
 } from '../install/trustIdentity';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
-import { readInstalledPluginCatalog } from '@/plugins/projection/catalog/installed';
+import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
+import { readInstalledPluginCatalog, readInstalledPluginCatalogEntry } from '@/plugins/projection/catalog/installed';
 import { readPluginRegistryCommitRecord } from './commitRecord';
 import { PREDECESSOR_PLUGIN_REGISTRY_COMMIT_RECORD_BYTES } from './currentState.testkit';
 import {
@@ -1514,6 +1515,20 @@ describe('PluginRegistryStateStore', () => {
     expect(secondState.plugins['acme.registry.plugin']?.materializationId)
       .toBe(firstMaterializationId);
     expect((await store.read()).plugins['acme.registry.plugin']?.state.enabled).toBe(false);
+
+    const rollbackRecord = join(store.paths.generationsDir, firstGenerationId, 'plugin-generation.v1.json');
+    const firstRead = vi.mocked(readFile).mock.calls.length;
+    expect(await loadInstalledPlugins({ happyHomeDir })).toMatchObject({
+      loadedPlugins: [],
+      materializationIdsByPluginId: { 'acme.registry.plugin': firstMaterializationId },
+    });
+    expect(await readInstalledPluginCatalogEntry({ happyHomeDir, pluginId: 'acme.missing.plugin' })).toBeNull();
+    expect(vi.mocked(readFile).mock.calls.slice(firstRead).filter(([path]) => path === rollbackRecord)).toHaveLength(0);
+
+    const selectedRead = vi.mocked(readFile).mock.calls.length;
+    expect(await readInstalledPluginCatalogEntry({ happyHomeDir, pluginId: 'acme.registry.plugin' }))
+      .toMatchObject({ pluginId: 'acme.registry.plugin', rollbackAvailability: 'available' });
+    expect(vi.mocked(readFile).mock.calls.slice(selectedRead).filter(([path]) => path === rollbackRecord)).toHaveLength(1);
 
     await store.rollback('acme.registry.plugin');
     expect((await store.read()).plugins['acme.registry.plugin']?.install.manifestVersion).toBe('1.0.0');

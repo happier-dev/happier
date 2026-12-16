@@ -374,7 +374,7 @@ export async function readInstalledPluginCatalogSnapshot(params?: Readonly<{
   entries: readonly PluginCatalogEntry[];
 }>> {
   const stateStore = createPluginRegistryStateStore({ happyHomeDir: params?.happyHomeDir });
-  const snapshot = await stateStore.readSnapshot();
+  const snapshot = await stateStore.readSnapshot({ rollbackPluginIds: params?.pluginIds });
   return Object.freeze({
     revision: snapshot.revision,
     bundledPluginEnabledById: snapshot.bundledPluginEnabledById,

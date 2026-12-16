@@ -119,7 +119,7 @@ export async function loadPluginsFromState(
 
 export async function loadInstalledPlugins(params?: Readonly<{ happyHomeDir?: string; pluginIds?: readonly string[] }>): Promise<LoadInstalledPluginsResult> {
   const stateStore = createPluginRegistryStateStore({ happyHomeDir: params?.happyHomeDir });
-  const snapshot = await stateStore.readSnapshot();
+  const snapshot = await stateStore.readSnapshot({ rollbackPluginIds: [] });
   return await loadPluginsFromState(
     params?.pluginIds ? { ...snapshot.state, plugins: Object.fromEntries(Object.entries(snapshot.state.plugins)
       .filter(([pluginId]) => params.pluginIds!.includes(pluginId))) } : snapshot.state,

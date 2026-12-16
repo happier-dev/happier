@@ -382,7 +382,8 @@ export function createPluginRegistryStateStore(params?: Readonly<{
   paths: PluginStorePaths;
   initialize: () => Promise<PluginStateFileV1>;
   read: () => Promise<PluginStateFileV1>;
-  readSnapshot: () => Promise<Readonly<{
+  /** Verify retained rollback generations for these IDs only. Omit the selection for the full catalog. */
+  readSnapshot: (options?: Readonly<{ rollbackPluginIds?: readonly string[] }>) => Promise<Readonly<{
     revision: number;
     state: PluginStateFileV1;
     /** Machine desired enablement for bundled declarations; absent entries default on. */
@@ -2017,12 +2018,16 @@ export function createPluginRegistryStateStore(params?: Readonly<{
 
   async function inspectRollbackAvailability(
     current: Awaited<ReturnType<typeof readCommittedState>>,
+    pluginIds?: readonly string[],
   ): Promise<Readonly<Record<string, 'available' | 'unavailable'>>> {
+    if (pluginIds?.length === 0) return Object.freeze({});
+    const selected = pluginIds && new Set(pluginIds);
     const availability: Record<string, 'available' | 'unavailable'> = Object.fromEntries(
-      Object.keys(current.catalog.plugins).map((pluginId) => [pluginId, 'unavailable' as const]),
+      Object.keys(current.catalog.plugins).filter(pluginId => !selected || selected.has(pluginId))
+        .map(pluginId => [pluginId, 'unavailable' as const]),
     );
     await Promise.all(current.revision.rollbackRetention.map(async (retention) => {
-      if (retention.byteAvailability !== 'available') return;
+      if (!Object.hasOwn(availability, retention.pluginId) || retention.byteAvailability !== 'available') return;
       const installation = current.revision.plugins[retention.pluginId];
       const retainedCatalog = current.revision.retainedRuntimeCatalog?.[retention.immutableGenerationId];
       const retainedTrust = retainedCatalog?.install.trust;
@@ -2076,7 +2081,7 @@ export function createPluginRegistryStateStore(params?: Readonly<{
         return source ? [source] : [];
       });
     },
-    readSnapshot: async () => {
+    readSnapshot: async (options) => {
       const current = await readPersistedCurrent();
       if (!current) {
         return Object.freeze({
@@ -2106,7 +2111,7 @@ export function createPluginRegistryStateStore(params?: Readonly<{
               : []
           )),
         )),
-        rollbackAvailabilityByPluginId: await inspectRollbackAvailability(current),
+        rollbackAvailabilityByPluginId: await inspectRollbackAvailability(current, options?.rollbackPluginIds),
         admittedIntegrityByPluginId: Object.freeze(Object.fromEntries(
           Object.entries(current.revision.plugins).flatMap(([pluginId, installation]) => (
             installation.source.distribution.kind !== 'localPath'
