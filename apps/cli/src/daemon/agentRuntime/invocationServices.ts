@@ -58,7 +58,7 @@ import { ConnectedServiceRuntimeRegistry } from "@/daemon/connectedServices/runt
 
 import { readRunnerConnectedAccountBinding } from './runnerConnectedAccountBinding';
 import { readLeasedAgentProviderNativeHome } from '@/plugins/runtime/providerBindings/adapter';
-import { createExecutionRunNativeOperationOwner, type ExecutionRunNativeOperationOwner } from './executionRunNativeOperation';
+import { createExecutionRunNativeOperationOwner, type ExecutionRunLaunchInput, type ExecutionRunNativeOperationOwner } from './executionRunNativeOperation';
 import { isCurrentTrackedSession, type TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
 
 type OpenAccountConnectionProviderBrokerAccess = import('@/providers/broker/accountConnectionClient').OpenAccountConnectionProviderBrokerAccess;
@@ -1597,7 +1597,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
           const providerNativeHome = runSnapshot ? readLeasedAgentProviderNativeHome({ lease, agentId: retainedAgent.agentId }) : undefined;
           const runHasSelectedTarget = !!runSnapshot && connectedAccountBinding.target !== null;
           const prepareNativeOperation = runSnapshot ? async (nativeSignal: AbortSignal, cwd?: string,
-            launchEnvironment?: Readonly<Record<string, string>>) => {
+            launch?: ExecutionRunLaunchInput) => {
             // A Connected Account/combined Run retains its canonical selected
             // material and state descriptor. Missing material there stays a
             // typed refusal; a second empty generation must not replace it.
@@ -1617,7 +1617,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                       read: async () => await runSnapshot.provider.preparation } } : {}),
               });
             }
-            return await runNativeOperation.prepareNativeOperation(cwd ?? invocationContext.cwd, nativeSignal, invocationId, launchEnvironment);
+            return await runNativeOperation.prepareNativeOperation(cwd ?? invocationContext.cwd, nativeSignal, invocationId, launch);
           } : undefined;
           const readMemberTranscriptFilesystem = runSnapshot ? async () => {
             const operation = await prepareNativeOperation?.(signal);

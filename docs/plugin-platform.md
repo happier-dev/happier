@@ -5044,7 +5044,10 @@ their actual server prefix: Claude uses `mcp__happier__`, OpenCode/Kilo use
 `<server>_`, and Codex's per-server config uses bare tool names. Host permission
 recognition retains transport/title aliases separately. Native launch rules do
 not enumerate those aliases. OpenCode's policy remains in `OPENCODE_PERMISSION`
-and Kilo's in `KILO_PERMISSION`, preserving native environment precedence.
+and Kilo's in `KILO_PERMISSION`, preserving native environment precedence. Write-denied
+and no-tools OpenCode launches also carry their generated policy in
+`OPENCODE_CONFIG_CONTENT` and name that key in `hostPolicyEnvKeys` when nothing
+else contributed to it.
 
 The host derives registration rights from the admitted manifest. [`registrationRightsHost.ts`](../apps/cli/src/plugins/runtime/api/registrationRightsHost.ts) wraps the SDK registration scope with occurrence currentness and diagnostics; a retired occurrence cannot register. The reload lifecycle owns the serving occurrence in [`runtimeSlots.ts`](../apps/cli/src/plugins/runtime/runtimeSlots.ts). A consumer does not reconstruct currentness from an id, callback or manifest snapshot.
 

@@ -14347,6 +14347,17 @@ selection behavior. Reload the matching runner and daemon together because
 earlier strict development readers reject the new field. The scoped `../0.2`
 frontier `73c533b470ac33a7605b50689b6cd93089a3ae6f` has no reader for this tuple.
 
+Unreleased 0.3 Exec launch requests and resolved native tuples can carry optional
+`hostPolicyEnvKeys`: names in `env` whose whole value the launching Agent
+generated from host policy. An attached Run without a prepared Provider accepts
+a Provider-owned variable only when it is named there; raw configuration, native
+credentials and mixed values are never named, so they still need Provider
+admission. The field carries names only, the daemon drops it before spawning, and
+omission keeps the earlier refusal. Reload the matching runner and daemon
+together because earlier strict development readers reject the new field. The
+`../0.2` frontier `6db54ade4dddae5d064a3239f95e30b75ecc73a7` has no reader for
+this field.
+
 Unreleased 0.3 `ScmHostingRepositoryGetResponseV1` failures may carry the
 existing optional `ActionFailureCauseV1`. Both objects remain closed. Matching
 SCM RPC and Public Profile readers refresh together under the unpublished 0.3

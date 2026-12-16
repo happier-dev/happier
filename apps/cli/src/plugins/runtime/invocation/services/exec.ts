@@ -10,7 +10,7 @@ import { transformAgentLaunchFrameEnvironment, type AgentLaunchNativeSocketDirec
 import { configuration } from '@/configuration';
 import { readHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { ManagedExecutableRef } from '@happier-dev/plugin-sdk/managed-services';
-import type { AgentCliReadinessService as PluginAgentCliReadinessService, ExecService, PluginProcessHandle, PluginProcessResult, SystemToolsService as PluginSystemToolsService } from '@happier-dev/plugin-sdk/exec';
+import type { AgentCliReadinessService as PluginAgentCliReadinessService, ExecService, PluginExecSpawnRequest, PluginProcessHandle, PluginProcessResult, SystemToolsService as PluginSystemToolsService } from '@happier-dev/plugin-sdk/exec';
 import type { PluginFramedBytesClient, PluginJsonRpcClient, PluginJsonRpcConnection, PluginJsonRpcConnectionSpec, PluginJsonStreamClient, PluginLoopbackWebSocketJsonClient, PluginProtocolClientHandle, PluginProtocolClientSpec, PluginProtocolClientSpecByKind, ProtocolClientsService } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import type { PluginPath } from '@happier-dev/plugin-sdk';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -334,7 +334,7 @@ export type ResolvedPluginExecutable = Readonly<{
 
 /** Original host authority finalizes a tuple only after local declaration checks. */
 export type HostPreparedPluginExecLaunchAuthorizer = (
-    launch: HostAuthorizedPluginExecLaunch & Pick<ResolvedHostExecLaunch, 'launchEnvironmentKeys'>,
+    launch: HostAuthorizedPluginExecLaunch & Pick<ResolvedHostExecLaunch, 'launchEnvironmentKeys' | 'hostPolicyEnvKeys'>,
     signal: AbortSignal,
     nativeLaunch?: AgentNativeLaunchQualifier,
 ) => Promise<HostAuthorizedPluginExecLaunch>;
@@ -976,6 +976,7 @@ type ResolvedHostExecLaunch = Omit<HostAuthorizedPluginExecLaunch, 'windowsVerba
     & Readonly<{
         /** Explicit invocation keys selected before merging the ambient environment. */
         launchEnvironmentKeys?: readonly string[];
+        hostPolicyEnvKeys?: PluginExecSpawnRequest['hostPolicyEnvKeys'];
         githubCliFallback?: SystemToolLaunchGrantV1['githubCliFallback'];
         release?: () => void;
     }>;
@@ -2205,6 +2206,7 @@ export function createStablePluginExecService(params: Readonly<{
             const authorized = await preauthorized.authorizePreparedLaunch({
                 ...finalized,
                 ...(launchEnvironmentKeys.length ? { launchEnvironmentKeys } : {}),
+                ...(request.hostPolicyEnvKeys?.length ? { hostPolicyEnvKeys: request.hostPolicyEnvKeys } : {}),
             }, signal);
             try { assertCurrent(); }
             catch (error) { await authorized.release(); throw error; }

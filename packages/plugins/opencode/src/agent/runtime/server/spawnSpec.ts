@@ -72,6 +72,7 @@ export function buildOpenCodeManagedLaunchEnvironment(
   configParts: readonly OpenCodeConfigPart[] = [],
   additionalEnv?: Readonly<Record<string, string>>,
   workspaceWrites?: 'allow' | 'deny',
+  policyConfigParts: readonly OpenCodeConfigPart[] = [],
 ): Readonly<Record<string, string>> {
   const { [OPENCODE_CONFIG_CONTENT_ENV_KEY]: additionalContent, ...additionalValues } = additionalEnv ?? {};
   const permissionEnv = buildOpenCodePermissionEnv(permissionMode, workspaceWrites);
@@ -85,6 +86,7 @@ export function buildOpenCodeManagedLaunchEnvironment(
   }, [
     ...configParts,
     ...(additionalContent === undefined ? [] : [readOpenCodeConfigPart(additionalContent)]),
+    ...policyConfigParts,
     ...(workspaceWrites === 'deny' ? [{ permission: resolveOpenCodeStylePermissions(permissionMode, workspaceWrites) }] : []),
   ]);
 }
@@ -109,11 +111,19 @@ export function buildOpenCodeManagedServerSpawnSpec(params: Readonly<{
   permissionMode?: string | null;
   workspaceWrites?: 'allow' | 'deny';
   configParts?: readonly OpenCodeConfigPart[];
+  /** Config this host generated to enforce its own policy; never user or Provider input. */
+  policyConfigParts?: readonly OpenCodeConfigPart[];
   additionalEnv?: Readonly<Record<string, string>>;
   durableLog?: boolean;
 }>): ManagedServiceSpec {
   const env = buildOpenCodeManagedLaunchEnvironment(params.env, params.permissionMode,
-    params.configParts, params.additionalEnv, params.workspaceWrites);
+    params.configParts, params.additionalEnv, params.workspaceWrites, params.policyConfigParts);
+  // Only this composition can tell generated policy from admitted Provider or
+  // raw config. One such input makes the whole value Provider input again.
+  const configIsHostPolicy = env[OPENCODE_CONFIG_CONTENT_ENV_KEY] !== undefined
+    && params.env?.[OPENCODE_CONFIG_CONTENT_ENV_KEY] === undefined
+    && params.additionalEnv?.[OPENCODE_CONFIG_CONTENT_ENV_KEY] === undefined
+    && !params.configParts?.length;
   const configHome = env.XDG_CONFIG_HOME;
   const plugins = env[OPENCODE_CONFIG_CONTENT_ENV_KEY] === undefined ? undefined
     : readOpenCodeConfigPart(env[OPENCODE_CONFIG_CONTENT_ENV_KEY]).plugins;
@@ -140,6 +150,7 @@ export function buildOpenCodeManagedServerSpawnSpec(params: Readonly<{
         ],
         cwd: { root: 'workspace', relativePath: '' },
         env,
+        ...(configIsHostPolicy ? { hostPolicyEnvKeys: [OPENCODE_CONFIG_CONTENT_ENV_KEY] } : {}),
         requiredFiles,
       },
       endpoint: {

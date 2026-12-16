@@ -105,6 +105,7 @@ async function resolveOpenCodeServer(params: Readonly<{
   env?: Readonly<Record<string, string>>;
   hasProviderBinding: boolean;
   configParts?: readonly OpenCodeConfigPart[];
+  policyConfigParts?: readonly OpenCodeConfigPart[];
   permissionMode?: string | null;
   workspaceWrites?: NonNullable<AgentSessionOpenRequest['configuration']>['workspaceWrites'];
   signal?: AbortSignal;
@@ -162,6 +163,7 @@ async function resolveOpenCodeServer(params: Readonly<{
       ? {}
       : { permissionMode: params.permissionMode }),
     configParts: params.configParts,
+    policyConfigParts: params.policyConfigParts,
   });
   const managedService = await params.ctx.managedServices.supervise(
     spec,
@@ -256,11 +258,9 @@ export async function createOpenCodeServerRuntimeAssembly(
       endpoint: params.endpoint,
       env: params.env,
       hasProviderBinding: params.request.providerBinding !== undefined,
-      configParts: [
-        ...(params.configParts ?? []),
-        ...(noTools ? [{ default_agent: noToolsAgentId,
-          agent: { [noToolsAgentId]: { mode: 'primary', permission: { '*': 'deny' } } } }] : []),
-      ],
+      configParts: params.configParts,
+      policyConfigParts: noTools ? [{ default_agent: noToolsAgentId,
+        agent: { [noToolsAgentId]: { mode: 'primary', permission: { '*': 'deny' } } } }] : [],
       permissionMode: params.permissionMode,
       signal: params.signal,
       workspaceWrites: configuration?.workspaceWrites,

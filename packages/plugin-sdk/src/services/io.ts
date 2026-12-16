@@ -110,6 +110,9 @@ export type PluginExecSpawnRequest = Readonly<{
     /** Process-only selected absolute cwd, or an existing admitted filesystem root. */
     cwd?: PluginPath | string;
     env?: Readonly<Record<string, string>>;
+    /** Names in `env` whose whole value this launch generated from host policy.
+     * Never name a value that includes inherited, raw or Provider input. */
+    hostPolicyEnvKeys?: readonly string[];
     /** Single-use phase/operational custody, or a backup job's per-command loan;
      * never a plugin-readable map. */
     deploymentEnv?: DeploymentExecEnvAttachmentV1;

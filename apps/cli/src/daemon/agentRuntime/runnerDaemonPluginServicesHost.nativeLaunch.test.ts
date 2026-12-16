@@ -21,9 +21,11 @@ import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/prov
 import { createPublicAcpSession } from '@/agent/acp/runtime/publicSession/createPublicAcpSession';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { createExecutionRunNativeOperationOwner } from './executionRunNativeOperation';
 import { createRunnerDaemonPluginServicesHost } from './runnerDaemonPluginServicesHost';
 
 import { buildPiRpcLaunch } from '../../../../../packages/plugins/pi/src/agent/runtime/rpc/args';
+import { OPENCODE_PROVIDER_OWNED_ENV_KEYS } from '../../../../../packages/plugins/opencode/src/agent/providerBinding/adapter';
 import { buildOpenCodeManagedServerSpawnSpec } from '../../../../../packages/plugins/opencode/src/agent/runtime/server/spawnSpec';
 
 const executable = Object.freeze({ kind: 'systemTool', id: 'fixture-node' } as const);
@@ -144,6 +146,78 @@ describe('runner native launch authority', () => {
                     expect(frame.environment).toHaveProperty(passwordKey, password);
                 }
             } finally { controller.abort(); await host.dispose(); }
+        });
+    });
+
+    it.each([
+        { scenario: 'starts a write-denied native OpenCode Run', env: undefined, starts: true },
+        { scenario: 'refuses raw OpenCode config in a write-denied Run', starts: false,
+            env: { OPENCODE_CONFIG_CONTENT: JSON.stringify({ provider: { personal: { options: { apiKey: 'unprepared-key' } } } }) } },
+    ])('$scenario through the runner bridge', async ({ env, starts }) => {
+        await withTempDir('runner-run-policy-', async root => {
+            const controller = new AbortController();
+            const unavailable = createUnavailablePluginServices();
+            const exec = createStablePluginExecService({ signal: controller.signal, environment: {},
+                isOccurrenceCurrent: () => true, resolveExecutable: async () => ({ command: process.execPath }),
+                resolvePath: async () => root });
+            const services = { ...unavailable, exec, availability: (id: Parameters<typeof unavailable.availability>[0]) =>
+                id === 'exec' ? { status: 'available' as const } : unavailable.availability(id) };
+            // A native-model Run: OpenCode declares its Provider keys, and no Provider was prepared.
+            const run = createExecutionRunNativeOperationOwner({
+                ingress: { signal: controller.signal }, providerEnvironmentKeys: OPENCODE_PROVIDER_OWNED_ENV_KEYS,
+                agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+                resolveRequesterIdentity: async () => ({ kind: 'isolated', separationRequired: false, accountAutomation: true,
+                    requester: { serverId: 'home', accountId: 'requester', machineId: 'machine', installationId: 'installation' } }),
+                machine: {
+                    readMemberFolderOwner: async () => { throw new Error('Unexpected member folder lookup'); },
+                    prepareNativeOperation: async () => { throw new Error('Unexpected OS preparation'); },
+                },
+            });
+            const host = createRunnerDaemonPluginServicesHost({ createInvocation: async () => ({
+                services, prepareAgentNativeLaunch: async () => undefined, resourceDescriptors: {},
+                prepareNativeOperation: (signal, cwd, launch) => run.prepareNativeOperation(cwd ?? root, signal, 'review-run', launch),
+                subscriptionCapabilities: { settingsWatch: false, eventSubscriptions: [], resourceWatches: [], notificationPreferencesWatch: false },
+                dispose() {}, authorizeOperation: () => true, executeCurrentGlobalAction: async () => null,
+                currentGlobalMcp: services.mcp, currentGlobalExternalSessions: services.sessions.external,
+            }) });
+            const binding = createAgentSessionRunnerFactoryBinding({
+                v: 1, pluginId: 'fixture.plugin', pluginVersion: '1.0.0', agentId: 'fixture.agent', localAgentId: 'agent',
+                sourceCustody: { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'localPath' },
+                locator: { module: './agent.js', export: 'createRuntime', runtimeApiVersion: 1 },
+                normalizedModulePath: '/plugins/fixture/agent.js', loadMode: 'immutable-js',
+            });
+            let authorizePreparedLaunch: import('@/plugins/runtime/invocation/services/exec').HostPreparedPluginExecLaunchAuthorizer | undefined;
+            await prepareRunnerDaemonPluginServices({
+                invocationId: 'review-run', signal: controller.signal, local: unavailable,
+                bindManagedServices: input => {
+                    authorizePreparedLaunch = input.authorizePreparedLaunch;
+                    return unavailable.managedServices;
+                },
+                dispatch: async (operation, options) => {
+                    const result = await host.dispatch({ sessionId: 'session-1',
+                        runner: { pid: 123, processStartTimeMs: 1, processCommandHash: '4'.repeat(64), snapshotIdentity: 'snapshot-1' },
+                        retainedAgent: binding, operation: RunnerDaemonPluginServiceOperationV1Schema.parse(operation), signal: options?.signal });
+                    AgentRuntimeDaemonServiceResponseV1Schema.parse({ ok: true, result });
+                    return decodeRunnerDaemonPluginServiceWireValueV1(result.value);
+                },
+            });
+            if (!authorizePreparedLaunch) throw new Error('Expected managed launch authorization');
+            const spec = buildOpenCodeManagedServerSpawnSpec({ id: 'review', dialect: 'v2', systemToolId: 'opencode-cli',
+                workspaceWrites: 'deny', env });
+            if (spec.mode.kind !== 'spawn') throw new Error('Expected owned OpenCode server');
+            const request = { ...spec.mode.launch, stdin: new Uint8Array(), args: ['-e',
+                'process.stdout.write(JSON.stringify([process.env.OPENCODE_CONFIG_CONTENT, process.env.OPENCODE_PERMISSION]))'] };
+            const installed = installPreauthorizedPluginExecSpawnForHost(exec, request, { command: process.execPath }, authorizePreparedLaunch);
+            try {
+                const launched = exec.run(request);
+                if (!starts) {
+                    await expect(launched).rejects.toMatchObject({ code: 'credential_scope_denied' });
+                    return;
+                }
+                const [config, permission] = JSON.parse(new TextDecoder().decode((await launched).stdout));
+                expect(JSON.parse(config).permission).toMatchObject({ edit: 'deny' });
+                expect(JSON.parse(permission)).toMatchObject({ edit: 'deny' });
+            } finally { installed.dispose(); controller.abort(); await run.disposeNativeOperation(); await host.dispose(); }
         });
     });
 

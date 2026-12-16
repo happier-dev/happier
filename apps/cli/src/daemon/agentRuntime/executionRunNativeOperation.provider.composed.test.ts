@@ -159,7 +159,7 @@ describe('Team OpenCode child Run Provider admission', () => {
           provider: { [adapterBindingKey]: { options: { baseURL: normalizedUrl } } },
         });
         const operation = await owner.prepareNativeOperation(cwd, signal, runId, undeclared
-          ? { ...env, OPENCODE_AUTH_CONTENT: 'unprepared-auth' } : env);
+          ? { ...spec.mode.launch, env: { ...env, OPENCODE_AUTH_CONTENT: 'unprepared-auth' } } : spec.mode.launch);
         expect(operation?.workingDirectory).toBe(cwd);
         throw placed;
       });
@@ -178,6 +178,61 @@ describe('Team OpenCode child Run Provider admission', () => {
         await owner.disposeNativeOperation();
         await launch.cleanupOnExit?.();
       }
+    });
+  });
+
+  const rawConfig = JSON.stringify({ provider: { personal: { options: { apiKey: 'unprepared-key' } } } });
+  it.each([
+    { scenario: 'places a write-denied native Run', policy: { workspaceWrites: 'deny' as const }, env: {}, placed: true },
+    { scenario: 'places a no-tools native Run', policy: { unlistedTools: 'deny' as const, allowedTools: [] }, env: {}, placed: true },
+    { scenario: 'refuses raw config merged into a write-denied launch', policy: { workspaceWrites: 'deny' as const },
+      env: { OPENCODE_CONFIG_CONTENT: rawConfig }, placed: false },
+    { scenario: 'refuses native auth beside a write-denied launch', policy: { workspaceWrites: 'deny' as const },
+      env: { OPENCODE_AUTH_CONTENT: 'unprepared-auth' }, placed: false },
+  ])('$scenario without a prepared Provider', async ({ policy, env: launchEnv, placed: expectPlacement }) => {
+    await withTempDir('native-opencode-child-', async cwd => {
+      const ctx = createContextFixture({ managedServerBaseUrl: 'http://127.0.0.1:49199' });
+      const signal = ctx.abort.signal;
+      let placementReached = false;
+      const owner = createExecutionRunNativeOperationOwner({
+        ingress: { signal },
+        agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+        resolveRequesterIdentity: async () => { placementReached = true; return { kind: 'isolated' as const,
+          separationRequired: false, accountAutomation: true,
+          requester: { serverId: 'home', accountId: 'requester', machineId: 'machine', installationId: 'installation' } }; },
+        // A native-model Run has no Provider preparation for the host to read.
+        providerEnvironmentKeys: OPENCODE_PROVIDER_OWNED_ENV_KEYS,
+        machine: {
+          readMemberFolderOwner: async () => { throw new Error('Unexpected member folder lookup'); },
+          prepareNativeOperation: async () => { throw new Error('Unexpected OS preparation'); },
+        },
+      });
+      const stopped = new Error('Stop before starting the native OpenCode process');
+      vi.mocked(ctx.managedServices.supervise).mockImplementationOnce(async spec => {
+        if (spec.mode.kind !== 'spawn') throw new Error('Expected owned OpenCode server');
+        const launch = spec.mode.launch;
+        const config = JSON.parse(launch.env?.OPENCODE_CONFIG_CONTENT ?? '{}');
+        if ('workspaceWrites' in policy) {
+          expect(config.permission).toMatchObject({ edit: 'deny' });
+          expect(JSON.parse(launch.env?.OPENCODE_PERMISSION ?? '{}')).toMatchObject({ edit: 'deny' });
+        } else {
+          expect(config.agent[config.default_agent].permission).toEqual({ '*': 'deny' });
+        }
+        await owner.prepareNativeOperation(cwd, signal, 'native-child', launch);
+        throw stopped;
+      });
+      const at = { updatedAtMs: 1 };
+      try {
+        const assembled = createOpenCodeServerRuntimeAssembly({ ctx, directory: cwd, executionRunId: 'native-child',
+          endpoint: { mode: 'managed-spawn' }, env: launchEnv,
+          request: { kind: 'create', runId: 'native-child', cwd, input: { text: 'Review this' },
+            profile: { pluginId: 'happier.agent.opencode', localId: 'opencode' },
+            configuration: { mode: { value: null, ...at }, model: { value: 'opencode/native-model', ...at },
+              permissionIntent: { value: 'default', ...at }, options: {}, ...policy } } });
+        if (expectPlacement) await expect(assembled).rejects.toBe(stopped);
+        else await expect(assembled).rejects.toMatchObject({ code: 'credential_scope_denied' });
+        expect(placementReached).toBe(expectPlacement);
+      } finally { await owner.disposeNativeOperation(); }
     });
   });
 });

@@ -1,4 +1,5 @@
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import type { PluginExecSpawnRequest } from '@happier-dev/plugin-sdk/exec';
 import { join } from 'node:path';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { RpcHandlerContext } from '@/api/rpc/types';
@@ -22,9 +23,12 @@ export type ExecutionRunNativeOperation = Readonly<{ signal: AbortSignal }> & (P
     | (Pick<PreparedNativeOperation, 'requesterIdentity' | 'agentIsolation' | 'workingDirectory' | 'dispose'>
         & Readonly<{ memberIdentity?: undefined; materialTarget?: undefined }>));
 
+/** The launch facts Run Provider admission reads; `hostPolicyEnvKeys` is the composing Agent's declaration. */
+export type ExecutionRunLaunchInput = Pick<PluginExecSpawnRequest, 'env' | 'hostPolicyEnvKeys'>;
+
 export type ExecutionRunNativeOperationOwner = {
     prepareNativeOperation(cwd: string, signal: AbortSignal, correlationId: string,
-        launchEnvironment?: Readonly<Record<string, string>>): Promise<ExecutionRunNativeOperation | undefined>;
+        launch?: ExecutionRunLaunchInput): Promise<ExecutionRunNativeOperation | undefined>;
     disposeNativeOperation(): Promise<void>;
 };
 
@@ -47,7 +51,7 @@ export function createExecutionRunNativeOperationOwner(input: Readonly<{
     let disposePrepared: (() => Promise<void>) | undefined;
     return {
         async prepareNativeOperation(cwd: string, signal: AbortSignal, correlationId: string,
-            launchEnvironment: Readonly<Record<string, string>> = {}) {
+            launch: ExecutionRunLaunchInput = {}) {
             signal.throwIfAborted();
             lifetime.signal.throwIfAborted();
             const provider = await input.providerLaunch?.read();
@@ -58,8 +62,10 @@ export function createExecutionRunNativeOperationOwner(input: Readonly<{
             // config belong to this Run's already-admitted preparation.
             // Runtime-derived pointers may select only its declared paths.
             for (const key of input.providerEnvironmentKeys ?? []) {
-                if (launchEnvironment[key] === undefined || provider?.environment[key] !== undefined) continue;
-                if (!provider || !declaredPaths.includes(launchEnvironment[key])) throw new PluginError({
+                const value = launch.env?.[key];
+                if (value === undefined || provider?.environment[key] !== undefined
+                    || launch.hostPolicyEnvKeys?.includes(key)) continue;
+                if (!provider || !declaredPaths.includes(value)) throw new PluginError({
                     code: 'credential_scope_denied', retryable: false,
                     message: 'Run Provider input has no matching host preparation' });
             }

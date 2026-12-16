@@ -179,7 +179,7 @@ type Invocation = {
     readonly bindDiscussionHostEvents?: (witness: AgentInvocationTurnAdmissionWitness | undefined) => PluginServices['events']['host'];
     readonly prepareAgentNativeLaunch?: HostAgentNativeLaunchPreparation;
     readonly prepareNativeOperation?: (signal: AbortSignal, cwd?: string,
-        launchEnvironment?: Readonly<Record<string, string>>) => Promise<import('./executionRunNativeOperation').ExecutionRunNativeOperation | undefined>;
+        launch?: import('./executionRunNativeOperation').ExecutionRunLaunchInput) => Promise<import('./executionRunNativeOperation').ExecutionRunNativeOperation | undefined>;
     readonly readMemberTranscriptFilesystem?: () => Promise<import('@/plugins/runtime/context/transcripts/fileFollowGrants').MemberTranscriptFilesystemWithNativeHome | undefined>;
     readonly agentIsolation?: HostAgentIsolationLaunchContext;
     readonly managedProvider: ManagedProviderInvocation | null;
@@ -3002,7 +3002,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                         operation.kind === 'plugin_exec.resolved_agent_launch.authorize_v1'
                             ? operation.launch?.cwd : operation.request.cwd,
                         operation.kind === 'plugin_exec.resolved_agent_launch.authorize_v1'
-                            ? operation.launch?.env : operation.request.env);
+                            ? operation.launch : operation.request);
                 const agentIsolation = nativeOperation?.agentIsolation ?? invocation.agentIsolation;
                 const prepareAgentNativeLaunch: HostAgentNativeLaunchPreparation | undefined = nativeLaunch
                     ? async (...args) => {
@@ -3017,7 +3017,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                     // The strict schema owns the cross-field phase refinement;
                     // this guard narrows its optional tuple at the consumer.
                     if (!operation.launch) return fail('plugin_exec_native_launch_unavailable', 'Resolved native launch tuple is unavailable');
-                    const { stdin, ...resolved } = operation.launch;
+                    const { stdin, hostPolicyEnvKeys: _hostPolicyEnvKeys, ...resolved } = operation.launch;
                     let githubCliFallback: ReturnType<NonNullable<HostResolvedSystemToolExecutable['readGithubCliFallback']>>;
                     if (operation.systemToolResolutionId) {
                         const tool = invocation.systemToolResolutions.get(operation.systemToolResolutionId);
