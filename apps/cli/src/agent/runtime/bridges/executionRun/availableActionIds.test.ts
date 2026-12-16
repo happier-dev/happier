@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { PluginExecutionRunProfileContributionV2Schema } from '@happier-dev/protocol';
 import { REVIEW_COMMENT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 import { createCodeRabbitAgentOutput } from '../../../../../../../packages/plugins/review-coderabbit/src/agent/reviews/agentOutput';
@@ -14,7 +15,7 @@ describe('getExecutionRunAvailableActionIds', () => {
     const sourceCustody = { kind: 'managed', immutableGenerationId: 'immutable-coderabbit', installSource: 'archive' } as const;
     const pluginId = 'happier.review.coderabbit';
     const catalog = buildExecutionRunProfileCatalog([{
-      pluginId, sourceCustody, definition: createCodeRabbitReviewExecutionProfile(),
+      pluginId, sourceCustody, definition: PluginExecutionRunProfileContributionV2Schema.parse(createCodeRabbitReviewExecutionProfile()),
     }]);
     const output = createCodeRabbitAgentOutput();
     output.write(new TextEncoder().encode([

@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { access } from 'node:fs/promises';
 import { join } from 'node:path';
+import type { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createAttachedManagedRunControlTransport, createAttachedManagedRunFixture } from './startDaemonSessionControlRuntime.accountManagedRun.testkit';
 import { dispatchCurrentAgentRuntimeDaemonServiceRequest } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
@@ -34,13 +35,14 @@ it("refuses an E2EE guest's Review on another person's Machine through the Run s
     requesterEncryption: 'e2ee', coldProviderCatalog: true });
   const transport = await createAttachedManagedRunControlTransport(fixture);
   let registration: ReturnType<typeof registerExecutionRunRpcHandlers> | undefined;
+  let runHost: ExecutionRunHostBridge | undefined;
   try {
     expect(fixture.requester?.bootstrap.settingsWithheld).toBe(true);
-    const createBackend = vi.fn(() => { throw new Error('The refused Review must not start a backend'); });
     const client = createEncryptedRpcTestClient({ scopePrefix: 'parent-session', callerAuthority: 'present_user',
       registerHandlers: rpc => {
         registration = registerExecutionRunRpcHandlers(rpc, { sessionId: 'parent-session', cwd: fixture.fixture.happyHomeDir,
-          parentProvider: 'claude', createBackend, sendAcp: async () => {},
+          parentProvider: 'claude', sendAcp: async () => {},
+          onManagerCreated: host => { runHost = host; },
           // The runner's private daemon transport, as its Session runtime reads Run settings.
           readProtectedRunSettings: async () => {
             const response = await dispatchCurrentAgentRuntimeDaemonServiceRequest({ authority: transport.authority, timeoutMs: null,
@@ -63,7 +65,7 @@ it("refuses an E2EE guest's Review on another person's Machine through the Run s
       details: { executionRunStart: { runCreation: 'noRunCreated' } },
       failureCause: { phase: 'requester.settings', nativeErrorReason: 'requester_settings_withheld' },
     });
-    expect(createBackend).not.toHaveBeenCalled();
+    expect(runHost?.listPublic()).toEqual([]);
   } finally {
     registration?.dispose();
     try { await transport.cleanup(); } finally { await fixture.cleanup(); }

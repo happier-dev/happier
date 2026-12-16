@@ -856,7 +856,7 @@ describe('requester Account currentness over the installed socket wiring', () =>
         ['reviews.comments.create', 'mode-change'],
         ['reviews.comments.claimPublicationDispatch', 'revoked'],
         ['reviews.comments.create', 'after-signing'],
-        ['reviews.comments.claimPublicationDispatch', 'after-final-principal'],
+        ['reviews.comments.claimPublicationDispatch', 'after-signing'],
     ] as const)(
         'refuses %s publication sealing after %s while its warm socket identity stays unchanged', async (actionId, change) => {
         const channel = await createRequesterCurrentnessSocketHarness();
@@ -865,7 +865,7 @@ describe('requester Account currentness over the installed socket wiring', () =>
             signingKeyFingerprint: 'signing-key', contentKeyFingerprint: 'content-key' });
         let current = fact;
         let revoked = false;
-        const signed = change === 'after-signing' || change === 'after-final-principal';
+        const signed = change === 'after-signing';
         const signingKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
         const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
             if (!url.endsWith('/currentness')) throw new Error(`Unexpected GET ${url}`);
@@ -889,10 +889,6 @@ describe('requester Account currentness over the installed socket wiring', () =>
                     if (change === 'after-signing') current = changed;
                     return { machineId: 'machine', installationId: 'installation',
                         privateKeyBase64Url: Buffer.from(signingKeys.secretKey).toString('base64url') };
-                },
-                assertPrincipalCurrent: async () => {
-                    await Promise.resolve();
-                    if (change === 'after-final-principal') current = changed;
                 },
             });
             const failure = await runWithServerHttpBaseUrl(scope.serverBaseUrl, () => executor(actionId,
