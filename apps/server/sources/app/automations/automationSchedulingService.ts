@@ -52,17 +52,27 @@ export function computeNextDueAtForAutomation(params: {
         return new Date(anchor + elapsedPeriods * period);
     }
 
-    const expr = typeof params.scheduleExpr === "string" ? params.scheduleExpr.trim() : "";
-    if (!expr) return null;
+    return createAutomationCronOccurrences(params.scheduleExpr, params.timezone, params.now)?.() ?? null;
+}
 
+/** One parsed schedule advances across calendar and daylight-saving transitions. */
+export function createAutomationCronOccurrences(
+    scheduleExpr: string | null, timezone: string | null | undefined, now: Date,
+): (() => Date | null) | null {
+    const expr = typeof scheduleExpr === "string" ? scheduleExpr.trim() : "";
+    if (!expr) return null;
     try {
         const cron = CronExpressionParser.parse(expr, {
-            currentDate: params.now,
-            tz: typeof params.timezone === "string" && params.timezone.trim().length > 0
-                ? params.timezone.trim()
-                : "UTC",
+            currentDate: now,
+            tz: typeof timezone === "string" && timezone.trim().length > 0 ? timezone.trim() : "UTC",
         });
-        return cron.next().toDate();
+        return () => {
+            try {
+                return cron.next().toDate();
+            } catch {
+                return null;
+            }
+        };
     } catch {
         return null;
     }

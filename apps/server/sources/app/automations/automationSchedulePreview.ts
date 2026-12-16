@@ -1,7 +1,7 @@
 import { AutomationScheduleSchema, type AutomationPreferredSlotRequestV1,
     type AutomationSchedulePreviewResult } from '@happier-dev/protocol/automations/automationSchedule';
 import { AutomationValidationError, parseAutomationScheduleInput } from './automationValidation';
-import { computeNextDueAtForAutomation } from './automationSchedulingService';
+import { computeNextDueAtForAutomation, createAutomationCronOccurrences } from './automationSchedulingService';
 
 /** The same admission and timezone evaluator used when a schedule is saved, without persistence. */
 export function previewAutomationSchedule(raw: unknown, now = new Date(), occupied?: ReadonlySet<number>): AutomationSchedulePreviewResult {
@@ -34,12 +34,36 @@ export function previewPreferredAutomationSlot(
 ): AutomationSchedulePreviewResult {
     const booked = new Set(occupied);
     let earliest = Number.POSITIVE_INFINITY;
-    for (const localTime of new Set(preferredTimes)) {
-        const [hour, minute] = localTime.split(':').map(Number);
-        const candidate = previewAutomationSchedule({ kind: 'cron', scheduleExpr: `${minute} ${hour} * * *`,
-            everyMs: null, timezone: timeZone }, now, booked);
-        if (candidate.status !== 'ready') return candidate;
-        earliest = Math.min(earliest, candidate.nextRunAt);
+    const bookedStarts: Array<{ time: number; next: () => Date | null }> = [];
+    // A free first occurrence bounds how far a booked preference can affect the result.
+    try {
+        for (const localTime of new Set(preferredTimes)) {
+            const [hour, minute] = localTime.split(':').map(Number);
+            const schedule = parseAutomationScheduleInput({
+                kind: 'cron', scheduleExpr: `${minute} ${hour} * * *`, timezone: timeZone,
+            });
+            const next = createAutomationCronOccurrences(schedule.scheduleExpr ?? null, schedule.timezone, now);
+            const first = next?.();
+            if (!next || !first) return { status: 'invalid_schedule' };
+            const time = first.getTime();
+            if (booked.has(time)) {
+                bookedStarts.push({ time, next });
+            } else {
+                earliest = Math.min(earliest, time);
+            }
+        }
+    } catch (error) {
+        if (error instanceof AutomationValidationError) return { status: 'invalid_schedule' };
+        throw error;
     }
-    return { status: 'ready', nextRunAt: earliest };
+    for (const start of bookedStarts) {
+        let time = start.time;
+        while (time < earliest && booked.has(time)) {
+            const occurrence = start.next();
+            if (!occurrence) return { status: 'invalid_schedule' };
+            time = occurrence.getTime();
+        }
+        earliest = Math.min(earliest, time);
+    }
+    return Number.isFinite(earliest) ? { status: 'ready', nextRunAt: earliest } : { status: 'invalid_schedule' };
 }
