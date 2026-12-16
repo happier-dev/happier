@@ -16,7 +16,7 @@ import { projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deploy
 import { projectDeploymentReceiptInvestigationV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { DeploymentBindingSavedSecretRevisionsV1Schema, DeploymentEnvironmentSecretScopeV1Schema } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 
-import { DeploymentPendingDeployIntentV1Schema } from '@happier-dev/protocol/deployments/storedAppInputV1';
+import { DeploymentPendingDeployIntentV1Schema, DeploymentTemplateRefV1Schema } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { DeploymentPendingAdmissionV1Schema } from '@happier-dev/protocol/deployments/deploymentPendingAdmissionV1';
 
 const collectionCoverage = z.optional(z.enum(['complete', 'partial']));
@@ -34,8 +34,8 @@ export const DeploymentEnvironmentCollectionV1Schema = z.strictObject({
         managedDataTargetLink: z.optional(DeploymentTargetLinkHeaderV1Schema),
         /** Actual opened template configuration; omitted when the private Artifact is unavailable. */
         previewTemplateConfigured: z.optional(z.boolean()),
-        /** The catalog listing an App was installed from (its pointer only), opened from the private template provenance. */
-        catalogTemplate: z.optional(z.strictObject({ sourceId: z.string(), itemId: z.string(), version: z.string() })),
+        /** The installed listing's pointer from private template provenance. Older readers omit the exact content reference. */
+        catalogTemplate: z.optional(z.partial(DeploymentTemplateRefV1Schema, { ref: true })),
         /** Unknown unless the carried receipt is the runtime link's actual active deployment. */
         liveVersionTitle: z.optional(z.nullable(z.string())),
         /** Opened serving address; null means none resolved, omission means unknown. */

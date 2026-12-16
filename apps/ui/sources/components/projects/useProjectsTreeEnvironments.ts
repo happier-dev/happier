@@ -71,6 +71,7 @@ export function useProjectsTreeEnvironments(
         fact: deploymentEnvironmentRowFact(part, itemById.get(part.environmentId)),
         state: part.state,
         platform: part.platformMark,
+        ...(part.catalog ? { catalog: part.catalog } : {}),
         unlinked: part.unlinked,
         // A collapsed Project's rollup: a state that speaks needs you; a deploy at work is working.
         attention: part.state ? (part.state.tone === null ? 'working' : 'needs-you') : null,

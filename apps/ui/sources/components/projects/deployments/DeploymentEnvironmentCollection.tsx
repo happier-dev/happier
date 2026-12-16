@@ -182,7 +182,8 @@ const DeploymentEnvironmentRailRow = React.memo(function DeploymentEnvironmentRa
   return <CollectionNavigationRow surface="page" testID={`project-deployments.rail.row.${row.environmentId}`}
     title={row.title} titleQualifier={row.titleQualifier} subtitle={row.subtitle}
     subtitleLeading={row.subtitleLeading} needsYou={Boolean(row.state?.tone)} detail={age}
-    icon={<DeploymentEnvironmentMark platform={row.platformMark} unlinked={row.unlinked} />} selected={selected} onPress={row.onPress} />;
+    icon={<DeploymentEnvironmentMark platform={row.platformMark} unlinked={row.unlinked} catalog={row.catalog} />}
+    selected={selected} onPress={row.onPress} />;
 });
 
 /**
@@ -229,6 +230,7 @@ export function useDeploymentEnvironmentRowParts(items: readonly EnvironmentItem
   // A platform Environment says which platform it runs on (lab d4), read once for every row.
   const anyPlatform = React.useMemo(() => items.some(item => item.runtimeTargetLink?.source.kind === 'plugin' || item.intendedPlatform), [items]);
   const platformTitle = useDeploymentPlatformTargetTitles(lifetime, anyPlatform);
+  const scope = lifetime?.scope;
   const incoming = React.useMemo(() => items.map(item => {
       const { environment, title, currentDeployment, projectSourceName, liveVersionTitle, runtimeTargetLink, liveAddress } = item;
       // An unknown Machine drops out of the line rather than reading "a machine".
@@ -272,6 +274,7 @@ export function useDeploymentEnvironmentRowParts(items: readonly EnvironmentItem
         /** A platform Environment's identity for its mark, known from the link before the platform's name is read. */
         platformMark: runtimeTargetLink?.source.kind === 'plugin' ? { pluginId: runtimeTargetLink.source.contribution.pluginId,
           title: platform ?? t('projects.deployments.platformLink.platform') } satisfies DeploymentPlatformIdentity : null,
+        catalog: scope && item.catalogTemplate ? { scope, pin: item.catalogTemplate } : null,
         unlinked: !runtimeTargetLink && !environment.runtimeTargetLinkId,
         /** How it runs on a Machine target ("Compose"); a platform names itself in Runs on. */
         runtimeKind: compose,
@@ -317,7 +320,7 @@ export function useDeploymentEnvironmentRowParts(items: readonly EnvironmentItem
         lastDeployAtMs: currentDeployment ? deploymentReceiptAtMs(currentDeployment) : null,
         lastDeployVersion: currentDeployment?.source ? deploymentRevisionLabel(currentDeployment.source) : null,
       };
-  }), [items, machineNames, platformTitle, presentation, testIDPrefix]);
+  }), [items, machineNames, platformTitle, presentation, scope, testIDPrefix]);
   type Fact = typeof incoming[number];
   type Row = Omit<Fact, 'leading'> & { subtitleLeading: React.ReactNode };
   const previous = React.useRef<{ facts: readonly Fact[]; rows: Row[] } | null>(null);
@@ -401,7 +404,7 @@ export function DeploymentEnvironmentChooser(props: Readonly<{
         return <React.Fragment key={row.environment.id}>
           <Item testID={`${props.testID}:${row.environment.id}`}
             title={row.title} subtitle={rowFacts(part, row.title)}
-            icon={<DeploymentEnvironmentMark platform={part?.platformMark ?? null} unlinked={part?.unlinked} />}
+            icon={<DeploymentEnvironmentMark platform={part?.platformMark ?? null} unlinked={part?.unlinked} catalog={part?.catalog} />}
             accessibilityRole="radio" accessibilityChecked={selected}
             disabled={props.disabled} loading={status !== null && 'working' in status}
             showChevron={false} onPress={row.onPress}
@@ -434,7 +437,7 @@ export function DeploymentEnvironmentChooser(props: Readonly<{
         const part = partsById.get(row.environment.id);
         return <Item key={row.environment.id} testID={`${props.testID}:${row.environment.id}`}
           title={row.title} subtitle={sharedReason ? rowFacts(part, row.title) : reason}
-          icon={<DeploymentEnvironmentMark platform={part?.platformMark ?? null} unlinked={part?.unlinked} />}
+          icon={<DeploymentEnvironmentMark platform={part?.platformMark ?? null} unlinked={part?.unlinked} catalog={part?.catalog} />}
           accessibilityRole="radio" accessibilityChecked={false} disabled showChevron={false} />;
       })}
     </ItemGroup> : null}

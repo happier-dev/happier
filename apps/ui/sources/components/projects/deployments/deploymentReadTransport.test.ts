@@ -1458,13 +1458,14 @@ describe('deployment scoped read transport', () => {
         const options = { signal: new AbortController().signal };
         expect(await transport.listEnvironments(scope, {}, options)).toMatchObject({ ok: true,
             value: { items: [{ environment: environmentHeader, title: detail.content.name,
-                backupConfigured: true, catalogTemplate: { sourceId: 'apps', itemId: 'postgres', version: '1' },
+                backupConfigured: true, catalogTemplate: detail.content.template.templateRef,
                 projectSourceName: projectSources[0]!.name, liveVersionTitle: 'Exact revision A',
                 currentDeployment: { ...receiptHeader, title: 'Exact revision A', steps: receiptDetail.content.steps } }] } });
         const exactHeaderQuery = { environmentIds: [environmentHeader.id], machineId: undefined };
         const beforeExactHeaders = homes.requests.length;
         expect(await transport.listEnvironments(scope, exactHeaderQuery, options)).toMatchObject({ ok: true,
-            value: { items: [{ environment: environmentHeader, title: detail.content.name }] } });
+            value: { items: [{ environment: environmentHeader, title: detail.content.name,
+                catalogTemplate: detail.content.template.templateRef }] } });
         const exactHeaderRequests = homes.requests.slice(beforeExactHeaders);
         const exactList = exactHeaderRequests.find(request => request.path.split('?')[0] === root);
         expect(new URLSearchParams(exactList?.path.split('?')[1]).getAll('environmentIds')).toEqual([environmentHeader.id]);

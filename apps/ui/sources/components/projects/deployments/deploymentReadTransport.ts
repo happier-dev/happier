@@ -1174,8 +1174,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                             ? { databaseMoveCandidate: databaseMoveCandidate ?? false,
                                 ...(managedDataTargetLink ? { managedDataTargetLink } : {}) } : {}),
                         previewTemplateConfigured: opened.content.previewTemplate !== undefined,
-                        ...(opened.content.template ? { catalogTemplate: { sourceId: opened.content.template.templateRef.sourceId,
-                            itemId: opened.content.template.templateRef.itemId, version: opened.content.template.templateRef.version } } : {}) } : {}),
+                        ...(opened.content.template ? { catalogTemplate: opened.content.template.templateRef } : {}) } : {}),
                     liveVersionTitle: currentDeployment && runtimeTargetLink?.activeDeploymentId === currentDeployment.id
                         ? currentDeployment.title ?? null : null,
                     ...(liveAddress === undefined ? {} : { liveAddress }),

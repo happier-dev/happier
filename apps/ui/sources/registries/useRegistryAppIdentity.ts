@@ -1,24 +1,25 @@
 import * as React from 'react';
-import { registryContentRefEqualV1, type RegistryItemV1 } from '@happier-dev/protocol/registries';
+import type { RegistryItemSummaryV1 } from '@happier-dev/protocol/registries';
 import type { DeploymentTemplateRefV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import type { HostCatalogMark } from '@/components/ui/media/HappierBrandMark';
-import { admitRegistrySummaryMark } from './registryBrandMark';
-import { useRegistryItem } from './useRegistryItem';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { admitRegistrySummaryMark, type RegistryCatalogItemSummary } from './registryBrandMark';
+import { useRegistryItems } from './useRegistryItems';
 
-/** Exact catalog identity; an unavailable or superseded source never borrows another App's mark. */
-export function registryAppIdentity(item: RegistryItemV1 | null, pin: DeploymentTemplateRefV1): Readonly<{ title: string; mark: HostCatalogMark }> | null {
-    if (!item || item.summary.kind !== 'app' || item.payload.kind !== 'app'
-        || item.summary.sourceId !== pin.sourceId || item.summary.itemId !== pin.itemId
-        || item.summary.version !== pin.version || !registryContentRefEqualV1(item.payload.ref, pin.ref)) return null;
-    const summary = admitRegistrySummaryMark(item.summary);
-    return { title: summary.title, mark: summary.brandMark! };
+function isInstalledApp(summary: RegistryItemSummaryV1, pin: DeploymentTemplateRefV1): boolean {
+    return summary.kind === 'app' && summary.sourceId === pin.sourceId && summary.itemId === pin.itemId;
 }
 
-/** Environment/list/Service callers pass their saved template pin and render the shared HappierBrandMark. */
-export function useRegistryAppIdentity(pin: DeploymentTemplateRefV1 | null | undefined, presented: boolean) {
-    const read = useRegistryItem({ kind: 'app', sourceId: pin?.sourceId ?? '', itemId: pin?.itemId ?? '',
-        ...(pin ? { version: pin.version } : {}) }, presented && !!pin);
-    const identity = React.useMemo(() => pin && !read.stale ? registryAppIdentity(read.item, pin) : null,
-        [pin, read.item, read.stale]);
-    return { identity, loading: !!pin && read.loading, stale: read.stale, error: read.error, status: read.status, refresh: read.refresh };
+/** Artwork follows the publisher's current listing for this App across installed versions. */
+export function registryAppIdentity(items: readonly RegistryCatalogItemSummary[], pin: DeploymentTemplateRefV1): Readonly<{ title: string; mark: HostCatalogMark }> | null {
+    const item = items.find(summary => isInstalledApp(summary, pin));
+    if (!item) return null;
+    const mark = item.brandMark ?? admitRegistrySummaryMark(item).brandMark;
+    return mark ? { title: item.title, mark } : null;
+}
+
+export function useRegistryAppIdentity(pin: DeploymentTemplateRefV1, scope: ServerAccountScope) {
+    const sourceIds = React.useMemo(() => [pin.sourceId], [pin.sourceId]);
+    const { items, stale } = useRegistryItems({ kind: 'app', sourceIds }, true, scope);
+    return React.useMemo(() => stale ? null : registryAppIdentity(items, pin), [items, pin, stale]);
 }

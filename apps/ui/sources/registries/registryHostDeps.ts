@@ -117,11 +117,9 @@ type RegistrySessionMemo = { values: Map<string, { revision: string; value: Regi
     appCatalogIndexes: ReturnType<typeof createAppCatalogIndexReadsV1>;
     credentials: LazyActionAccountContext['credentials']; endpointUrl: string };
 const sessionMemos = new Map<string, RegistrySessionMemo>();
-let currentScope: string | null = null;
 
 function memoFor(account: Pick<LazyActionAccountContext, 'serverId' | 'accountId' | 'credentials' | 'endpointUrl'>): RegistrySessionMemo {
     const key = JSON.stringify([account.serverId, account.accountId]);
-    if (currentScope !== key) { sessionMemos.clear(); currentScope = key; }
     let memo = sessionMemos.get(key);
     if (!memo || !areCredentialsEqual(memo.credentials, account.credentials) || memo.endpointUrl !== account.endpointUrl) {
         memo = { values: new Map(), refreshReads: new Set(), rateLimitedUntil: new Map(),
@@ -195,7 +193,8 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
     const host = createRegistryHostV1({ host: Platform.OS === 'web' ? 'web' : 'native', signal: context.signal,
         sha256Bytes: bytes => digest('SHA-256', bytes),
         withAppCatalog: memo.appCatalogIndexes,
-        http: createUiRegistryHttpV1(runtimeFetch, context.signal, Date.now, memo.rateLimitedUntil), readSources,
+        http: createUiRegistryHttpV1(runtimeFetch, context.signal, Date.now, memo.rateLimitedUntil,
+            options?.explicitRefresh ? undefined : memo), readSources,
         readThemeUpdateItems: async () => {
             const { sync } = await import('@/sync/sync');
             return sync.withThemeProfileLibrary(async library => (await library.list()).flatMap(entry =>

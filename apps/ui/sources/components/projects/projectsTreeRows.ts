@@ -9,7 +9,7 @@ import { teamSetupPath } from '@/components/settings/teams/teamsRoutes';
 import { shallow } from 'zustand/vanilla/shallow';
 import type { ProjectSurfaceTargetV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 import { readProjectSourceLink } from '@/sync/domains/workspaces/projectSourceLink';
-import type { DeploymentEnvironmentState, DeploymentPlatformIdentity } from './deployments/rows/DeploymentEnvironmentRow';
+import type { DeploymentEnvironmentCatalogIdentity, DeploymentEnvironmentState, DeploymentPlatformIdentity } from './deployments/rows/DeploymentEnvironmentRow';
 import { buildDeploymentEnvironmentHref, buildDeploymentProjectHref } from './deployments/deploymentNavigation';
 import { isSameDeploymentName } from './deployments/DeploymentEnvironmentCollection';
 import { checkoutPlaceKey, describeManagedCheckoutPlace } from './shell/projectCheckoutPlace';
@@ -97,6 +97,7 @@ export type ProjectsTreeEnvironment = ProjectsTreeEnvironmentAddress & Readonly<
     state: DeploymentEnvironmentState | null;
     /** On a platform target (Vercel, Cloudflare): the platform whose brand is its mark. */
     platform: DeploymentPlatformIdentity | null;
+    catalog?: DeploymentEnvironmentCatalogIdentity;
     unlinked?: boolean;
     /** The Machine it runs on: an Environment on a Machine discloses what runs there; without one it has nothing beneath. */
     machineId?: string | null;
@@ -160,6 +161,7 @@ export type ProjectsTreeRow = Readonly<{
     /** An Environment row's state: the one Environment state mark at its end, in place of the fact. */
     state?: DeploymentEnvironmentState | null;
     platform?: DeploymentPlatformIdentity | null;
+    catalog?: DeploymentEnvironmentCatalogIdentity;
     unlinked?: boolean;
     /** A service or database under an Environment: where it opens. Read through `projectsTreeRowChild`. */
     child?: ProjectsTreeChildTarget;
@@ -254,6 +256,7 @@ function environmentRows(project: ProjectsTreeProject, context: EnvironmentRowsC
             attention: environment.attention,
             state: environment.state,
             platform: environment.platform,
+            ...(environment.catalog ? { catalog: environment.catalog } : {}),
             unlinked: environment.unlinked,
             selected: environment.environmentId === context.openEnvironmentId,
             environment: address,

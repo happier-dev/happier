@@ -14,11 +14,16 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { HappierCollectionListMark } from '@happier-dev/plugin-ui/presentation';
 import { PluginMark } from '@/components/settings/plugins/PluginMark';
-import { PageHeaderMarkIcon } from '@/components/ui/layout/PageHeaderMarkSlot';
+import { PageHeaderMarkIcon, PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
+import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
 import { CollectionRowMenu } from '@/components/ui/lists/collection/CollectionRowMenu';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { useRegistryAppIdentity } from '@/registries/useRegistryAppIdentity';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
+import type { DeploymentEnvironmentCollectionV1 } from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentTemplateRefV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import type { HappierTone } from '@happier-dev/plugin-ui/presentation';
 import type { deploymentRailState } from '../deploymentPresentation';
 
@@ -103,27 +108,52 @@ export function deploymentEnvironmentGlyph(): IconName {
 /** The platform a platform Environment runs on: the plugin that declares it and its name ("Vercel"). */
 export type DeploymentPlatformIdentity = Readonly<{ pluginId: string; title: string }>;
 
-/**
- * An Environment's identity mark (lab d1 rail, d4 header): a platform Environment carries its platform's own brand
- * (Vercel's triangle, Cloudflare's cloud), a Machine target its drives. One owner for the rail, All deployments and
- * the Environment header.
- */
+export type DeploymentEnvironmentCatalogIdentity = Readonly<{
+  pin: NonNullable<DeploymentEnvironmentCollectionV1['items'][number]['catalogTemplate']>;
+  scope: ServerAccountScope;
+}>;
+
+/** Use the installed catalog's artwork when its exact listing is readable on the Environment's Home. */
+export function DeploymentEnvironmentCatalogMark(props: Readonly<{
+  catalog?: DeploymentEnvironmentCatalogIdentity | null;
+  size: 'row' | 'page' | 'tree';
+  fallback: React.ReactElement;
+}>) {
+  const { catalog, ...presentation } = props;
+  const ref = catalog?.pin.ref;
+  if (!catalog || !ref) return props.fallback;
+  return <InstalledAppMark {...presentation} pin={{ ...catalog.pin, ref }} scope={catalog.scope} />;
+}
+
+function InstalledAppMark(props: Readonly<{
+  pin: DeploymentTemplateRefV1;
+  scope: ServerAccountScope;
+  size: 'row' | 'page' | 'tree';
+  fallback: React.ReactElement;
+}>) {
+  const identity = useRegistryAppIdentity(props.pin, props.scope);
+  if (!identity) return props.fallback;
+  if (props.size === 'page') {
+    return <PageHeaderMarkSlot><HappierBrandMark brand={identity.mark} size="medium" externallyLabelled /></PageHeaderMarkSlot>;
+  }
+  const mark = <HappierBrandMark brand={identity.mark} pixelSize={props.size === 'tree' ? ICON_SIZE.sm : 18} externallyLabelled />;
+  return props.size === 'tree' ? mark : <HappierCollectionListMark>{mark}</HappierCollectionListMark>;
+}
+
+/** An Environment's mark, with the existing platform, Machine and unlinked glyphs as its fallbacks. */
 export const DeploymentEnvironmentMark = React.memo(function DeploymentEnvironmentMark(
-  props: Readonly<{ platform: DeploymentPlatformIdentity | null; unlinked?: boolean; size?: 'row' | 'page' | 'tree' }>,
+  props: Readonly<{ platform: DeploymentPlatformIdentity | null; unlinked?: boolean; size?: 'row' | 'page' | 'tree';
+    catalog?: DeploymentEnvironmentCatalogIdentity | null }>,
 ) {
   const { theme } = useUnistyles();
   const size = props.size ?? 'row';
-  if (props.platform) {
-    return <PluginMark title={props.platform.title} pluginId={props.platform.pluginId} size={size === 'tree' ? 'glyph' : size} />;
-  }
   const glyph = props.unlinked ? 'link-break' : deploymentEnvironmentGlyph();
-  if (size === 'page') return <PageHeaderMarkIcon name={glyph} />;
-  if (size === 'tree') return <Icon name={glyph} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />;
-  return (
-    <HappierCollectionListMark>
-      <Icon name={glyph} size={18} color={theme.colors.text.secondary} />
-    </HappierCollectionListMark>
-  );
+  const fallback = props.platform && !props.unlinked
+    ? <PluginMark title={props.platform.title} pluginId={props.platform.pluginId} size={size === 'tree' ? 'glyph' : size} />
+    : size === 'page' ? <PageHeaderMarkIcon name={glyph} />
+    : size === 'tree' ? <Icon name={glyph} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
+    : <HappierCollectionListMark><Icon name={glyph} size={18} color={theme.colors.text.secondary} /></HappierCollectionListMark>;
+  return props.unlinked ? fallback : <DeploymentEnvironmentCatalogMark size={size} catalog={props.catalog} fallback={fallback} />;
 });
 
 /**
@@ -184,6 +214,7 @@ export type DeploymentTreeRowModel = Readonly<{
   titleQualifier?: string | null;
   /** An Environment on a platform target: its mark is the platform's brand (lab d1 rail). */
   platform?: DeploymentPlatformIdentity | null;
+  catalog?: DeploymentEnvironmentCatalogIdentity | null;
   unlinked?: boolean;
   state?: DeploymentRowState | null;
   fact?: string | null;
@@ -227,7 +258,7 @@ export const DeploymentTreeRow = React.memo(function DeploymentTreeRow(
       subtitle={row.state?.causeTitle}
       icon={
         row.kind === 'environment' ? (
-          <DeploymentEnvironmentMark platform={row.platform ?? null} unlinked={row.unlinked} size="tree" />
+          <DeploymentEnvironmentMark platform={row.platform ?? null} unlinked={row.unlinked} size="tree" catalog={row.catalog} />
         ) : (
           <Icon name={treeRowGlyph(row.kind)} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
         )

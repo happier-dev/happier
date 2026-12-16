@@ -354,7 +354,7 @@ function ProjectsTreeRowList(props: ProjectsTreeRowListProps & Readonly<{ rows: 
                             key={row.key}
                             testID={`${props.testID}-row-${row.key}`}
                             row={{ kind: row.kind, title: row.title, titleQualifier: row.titleQualifier ?? null, platform: row.platform ?? null,
-                                unlinked: row.unlinked, state: row.state ?? null,
+                                unlinked: row.unlinked, state: row.state ?? null, catalog: row.catalog,
                                 fact: row.kind === 'environment' ? row.fact ?? null : row.subtitle ?? null }}
                             href={row.child?.kind === 'href' ? row.child.href
                                 : target && row.environment

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { DeploymentEnvironmentReadCollectionV1 } from '@happier-dev/deployments';
 import { useDeploymentInventory } from '@/components/projects/deployments/useDeploymentProject';
+import type { DeploymentEnvironmentCatalogIdentity } from '@/components/projects/deployments/rows/DeploymentEnvironmentRow';
 import { projectDeploymentEnvironmentTabResult, type DeploymentEnvironmentTabResult } from '@/components/projects/deployments/useDeploymentReads';
 import { useProjectSource, useProjectSourceActionExecute } from '@/components/projects/sources/useProjectSources';
 import { readProjectSourcesCatalog } from '@/components/projects/sources/projectSourcesCatalog';
@@ -16,7 +17,8 @@ import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAcc
 import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 
-export type MachineServiceEnvironmentHeader = Readonly<{ title: string; projectSourceId: string }>;
+export type MachineServiceEnvironmentHeader = Readonly<{ title: string; projectSourceId: string;
+  catalog?: DeploymentEnvironmentCatalogIdentity }>;
 const NO_ENVIRONMENTS: DeploymentEnvironmentReadCollectionV1['items'] = Object.freeze([]);
 
 export type MachineDeploymentRoleEnvironment = MachineServiceEnvironmentHeader & Readonly<{
@@ -162,7 +164,8 @@ export function useMachineServiceEnvironments(input: Readonly<{
   const settled = read.snapshot.status === 'ready' || read.snapshot.status === 'unavailable';
   const headers = React.useMemo(() => new Map(items.map(item => [item.environment.id, {
     title: item.title, projectSourceId: item.environment.projectSourceId,
-  }])), [items]);
+    ...(lifetime && item.catalogTemplate ? { catalog: { pin: item.catalogTemplate, scope: lifetime.scope } } : {}),
+  }])), [items, lifetime]);
   const status = read.snapshot.status;
   const result = React.useMemo(() => projectDeploymentEnvironmentTabResult(read.snapshot, items, read.refresh,
     read.snapshot.value?.coverage), [read.snapshot, items, read.refresh]);

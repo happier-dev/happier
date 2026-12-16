@@ -32,6 +32,7 @@ import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessL
 import { useMachineTabFacts } from '@/components/machines/page/useMachineTabFacts';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { deploymentEnvironmentRoute } from '@/components/projects/deployments/deploymentNavigation';
+import { DeploymentEnvironmentCatalogMark } from '@/components/projects/deployments/rows/DeploymentEnvironmentRow';
 import { MachineTabSubHead } from '@/components/machines/page/MachineTabSubHead';
 import { t } from '@/text';
 import { describeActionExecutionPrerequisite, presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -247,13 +248,10 @@ function MachineServicesList(
   const narrow = isHappierPageRowNarrow(React.useContext(PageFrameWidthsContext)?.column);
   const anatomy = React.useMemo<CollectionAnatomy<ServicesListItem>>(
     () => ({
-      glyph: (item) => (
-        <Icon
-          name={item.kind === 'environment' ? 'rocket-launch' : machineServiceIcon(item.row)}
-          size={ICON_SIZE.md}
-          color={theme.colors.text.secondary}
-        />
-      ),
+      glyph: (item) => item.kind === 'environment'
+        ? <DeploymentEnvironmentCatalogMark size="tree" catalog={environments.headers.get(item.environmentId)?.catalog}
+            fallback={<Icon name="rocket-launch" size={ICON_SIZE.md} color={theme.colors.text.secondary} />} />
+        : <Icon name={machineServiceIcon(item.row)} size={ICON_SIZE.md} color={theme.colors.text.secondary} />,
       // An open Environment's services sit one step in under its row (lab `services/exec` list), so they read as its
       // members: the whole member row moves in, its mark-to-title gap unchanged. The list draws one level.
       wrapItem: (item, content) => item.kind === 'service' && item.environmentId !== null
@@ -294,7 +292,7 @@ function MachineServicesList(
         ? `machine-services-environment-${item.environmentId}` : `machine-service-${item.row.serviceId}`,
       columnTitles: { title: t('machineServices.columns.service'), titleMeta: t('machineServices.columns.port') },
     }),
-    [closedEnvironments, environmentLink, environmentTitle, narrow, theme.colors.text.secondary, theme.space.s20, theme.space.s8,
+    [closedEnvironments, environmentLink, environmentTitle, environments.headers, narrow, theme.colors.text.secondary, theme.space.s20, theme.space.s8,
       toggleEnvironment],
   );
 

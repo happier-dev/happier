@@ -269,7 +269,7 @@ function DeploymentEnvironmentRowsBody(props: DeploymentEnvironmentRowsProps & R
     title: row => [rowProjectName(row), row.title, row.titleQualifier].filter(Boolean).join(' · '),
     accessibilityLabel: row => [rowProjectName(row), row.title, row.titleQualifier, row.state?.text, row.state?.causeTitle, row.runsOn]
       .filter(Boolean).join(', '),
-    glyph: row => <DeploymentEnvironmentMark platform={row.platformMark} unlinked={row.unlinked} />,
+    glyph: row => <DeploymentEnvironmentMark platform={row.platformMark} unlinked={row.unlinked} catalog={row.catalog} />,
     titleMetaAlign: 'row',
     titleMeta: row => {
       const state = renderDeploymentEnvironmentState(row, testID(row));

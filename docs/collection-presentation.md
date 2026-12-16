@@ -1239,6 +1239,12 @@ Absent/refused/broken art falls back to one bare grapheme in secondary ink, and
 a failed source does not poison a later valid source. Platform acquisition and
 decode of a selected URI remain normal image-host work.
 
+Installed App Environments use their Home's current catalog listing for
+marks in Projects, the Environment header and Machine Services. A match shares
+the saved App's publisher and App ID across versions. Unlinked Environments
+keep their link status glyph. Missing or unavailable listings keep the
+Environment's existing mark.
+
 Removed development frame-replacement callbacks have no parallel renderer.
 Retained `wrapItem` uses are interaction/presence decorators (Workflow/Triage
 drag and process leaving/presence), not card framing. `destination` owns

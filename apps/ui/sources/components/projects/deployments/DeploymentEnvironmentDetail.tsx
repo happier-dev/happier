@@ -43,7 +43,7 @@ import {
 } from '@/components/ui/layout/PageHeader';
 import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { PageHeaderMarkIcon } from '@/components/ui/layout/PageHeaderMarkSlot';
-import { DeploymentEnvironmentMark } from './rows/DeploymentEnvironmentRow';
+import { DeploymentEnvironmentCatalogMark, DeploymentEnvironmentMark } from './rows/DeploymentEnvironmentRow';
 import { Item } from '@/components/ui/lists/Item';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { DEFAULT_DEPLOYMENT_ON_FAILURE_V1, type DeploymentOnFailureV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
@@ -661,7 +661,7 @@ export const DeploymentEnvironmentDetail = React.memo(
             testID="project-deployments.environment.header"
             title={redactedTitle}
             alwaysShowTitle
-            leading={<DeploymentEnvironmentMark protection={detail.environment.protection} />}
+            leading={<DeploymentEnvironmentMark platform={null} />}
           />
           <DeploymentDataCard
             scope={{ serverId: props.serverId, accountId: props.accountId }}
@@ -1519,12 +1519,11 @@ export const DeploymentEnvironmentDetail = React.memo(
             testID="project-deployments.environment.header"
             title={detail.content.name}
             alwaysShowTitle
-            leading={
-              // A Machine runs a Compose file; a platform Environment carries its platform's brand (lab d4, D11: no server glyph).
-              platformRef ? <DeploymentEnvironmentMark size="page" platform={{ pluginId: platformRef.pluginId,
+            leading={<DeploymentEnvironmentCatalogMark size="page"
+              catalog={templateRef && props.lifetime ? { pin: templateRef, scope: props.lifetime.scope } : null}
+              fallback={platformRef ? <DeploymentEnvironmentMark size="page" platform={{ pluginId: platformRef.pluginId,
                 title: platform?.title ?? t('projects.deployments.platformLink.platform') }} />
-                : <PageHeaderMarkIcon name={runtime?.source.kind === 'host' || (!runtime && definition) ? 'hard-drives' : 'cloud'} />
-            }
+                : <PageHeaderMarkIcon name={runtime?.source.kind === 'host' || (!runtime && definition) ? 'hard-drives' : 'cloud'} />} />}
             titleAccessory={
               // A Production named "Production" says it once, in its name (PAGE-ACCEPT-176 R11-D9).
               detail.environment.protection === 'production'
