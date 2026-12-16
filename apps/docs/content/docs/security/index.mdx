@@ -94,8 +94,8 @@ machine environment variable on the execution machine instead.
 
 In the 0.3 development app, open **Settings → Account** and find **Devices**.
 Your current device appears first. **Last seen** shows when a device last
-connected. From the CLI, run `happier auth devices list` to identify a sign-in,
-then run `happier auth devices sign-out <sign-in-id>` to revoke it.
+connected. Run `happier auth devices list` to identify a sign-in from the CLI.
+Select **Sign out** on a device in the app to revoke that sign-in.
 
 In 0.3, **Signed in before this update** lets you sign out older devices
 together while keeping this device signed in. The group can appear even if
@@ -108,9 +108,13 @@ device. If your Home is unreachable, local logout still completes and you are
 told that Home sign-out could not be confirmed. Another signed-in device can
 revoke that sign-in.
 
-In the 0.3 development app, a credential bound to a Machine can sign out only
-its own sign-in. Use your app sign-in or an interactive CLI sign-in to revoke
-other devices or sign out everywhere.
+A CLI paired to a Machine can sign out its own device with `happier auth logout`.
+If `happier auth devices sign-out` returns `present_user_required`, open
+**Settings → Account → Devices** in the app to sign out the other device.
+To end all device sign-ins, open **Settings → Account** in the app. Under
+**Sign-in & security**, expand **More security**, choose **All sign-in & security
+settings**, then select **Sign out everywhere**. You can also choose
+**Also revoke all API tokens**.
 
 Signing out a device also stops Sessions, Workflows and wakes it started on
 other people's Machines the next time they contact Home.
