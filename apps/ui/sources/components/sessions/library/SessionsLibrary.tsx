@@ -352,7 +352,7 @@ export function SessionsLibrary() {
         : scene === 'loading' ? <SurfaceStateCard kind="loading" title={t('common.loading')} /> : null;
     return (
         <ItemList pageColumn="wide" testID="sessions-library">
-            <MainScreenHeader title={title} alwaysShowTitle description={description}
+            <MainScreenHeader title={title} alwaysShowTitle description={phone ? undefined : description}
                 create={showCreate ? { label: t('commandPalette.commands.newSessionTitle'), onPress: startSession, testID: 'sessions-library:new' } : null}
                 search={{ value: filters.filters.searchQuery, onChangeText: filters.setSearchQuery, placeholder: t('sessionsList.searchSessionsPlaceholder'), testID: 'sessions-library:search' }}
                 actions={<>{chrome.filterMenu}<CollectionColumnsMenuButton testID="sessions-library:view" trigger="labelled" phoneSheet

@@ -254,6 +254,50 @@ it('operates the real Sessions destination independently of My work, with qualif
     }
 });
 
+it.each([
+    { width: 390, height: 844, showsDescription: false },
+    { width: 1440, height: 900, showsDescription: true },
+])('shows the Sessions description only above phone width ($width px)', async ({ width, height, showsDescription }) => {
+    const homes = await serveSessionActionHome({
+        homes: [{ key: 'head', serverUrl: 'https://sessions-head.test', accountId: 'head', currentAccount: true }],
+        route(request) {
+            if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(features());
+            if (request.path === '/v2/sessions/query') return Response.json(createSessionListSourceFixture({
+                sessions: [], hasNext: false, nextCursor: null, attentionNextCursor: null, attentionHasNext: false,
+            }));
+            if (request.path === WORKFLOW_RUN_STORAGE_HTTP_PATH && request.method === 'POST') {
+                return Response.json({ runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} });
+            }
+            return createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search,
+                { method: request.method, headers: request.headers }) ?? undefined;
+        },
+    });
+    const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height, scale: 1, fontScale: 1 });
+    try {
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { CorePluginUiPresentationScope } = await import('@/components/plugins/surfaces/CorePluginUiPresentationScope');
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { default: SessionsRoute } = await import('@/app/(app)/sessions');
+        const screen = await renderMountedCurrentUiContext(
+            <DestinationInstanceHost tabId="sessions-head" ref={{ kind: 'sessionsLibrary', params: {} }}
+                pathname="/sessions" focused visible stackOwned>
+                <CorePluginUiPresentationScope><SessionsRoute /></CorePluginUiPresentationScope>
+            </DestinationInstanceHost>,
+        );
+        try {
+            const text = screen.getTextContent();
+            expect(text).toContain(t('tabs.sessions'));
+            expect(text.includes(t('sessionsList.library.pageDescription')), text).toBe(showsDescription);
+        } finally {
+            await screen.unmount();
+        }
+    } finally {
+        dimensions.mockRestore();
+        standardCleanup();
+        await homes.dispose();
+    }
+});
+
 it('names who started each Session from its own Home, with one People read per Home', async () => {
     // Session records carry the Home's canonical ownerAccountId; another person's Session reaches the viewer through a share.
     const personOrigin = { kind: 'none' } as const;

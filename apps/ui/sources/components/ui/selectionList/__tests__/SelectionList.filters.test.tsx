@@ -115,6 +115,43 @@ describe('SelectionList filters', () => {
         expect(chip?.props.accessibilityLabel ?? chip?.props['aria-label']).toBe('Machine: Choose a machine');
     });
 
+    // DG-12 (FO-DESIGN-GOV-1215, External sessions at 390): a scope chip as wide as a Machine's name beside the field and
+    // its "⋯" clipped the placeholder ("Search Codex s"). The field keeps its readable width: the scope chip leads the
+    // chip row beneath, and the band's own controls stay at the end of the field's row. A short scope chip stays.
+    it('moves the scope chip to the head of the chip row when it would squeeze a narrow field, keeping the band controls beside it', async () => {
+        const machine: SelectionListFilter = { id: 'machine', label: 'Machine', valueLabel: 'NLDW4-5-40-40',
+            pairsWithSearch: true, testID: 'filter.machine' };
+        const screen = await renderScreen(<SelectionList {...props({ filters: [machine, agentFilter()],
+            inputSuffix: <></> })} />);
+        const inside = (zone: string, chip: string) => screen.findByTestId(zone)?.findAll((node) => node.props?.testID === chip).length ?? 0;
+        const rowChips = () => (screen.findByTestId('sl:filters-row')?.findAll((node) => typeof node.type === 'string'
+            && typeof node.props?.testID === 'string' && node.props.testID.startsWith('filter.') && !node.props.testID.includes('.', 7)) ?? [])
+            .map((node) => node.props.testID as string).filter((id, index, ids) => ids.indexOf(id) === index);
+        const reportBeside = async (width: number) => {
+            const controls = screen.findByTestId('sl:inline-controls');
+            await act(async () => {
+                controls?.props.onLayout?.({ nativeEvent: { layout: { width, height: 32, x: 0, y: 0 } } });
+            });
+        };
+
+        await layoutRoot(screen, 358);
+        // A short scope chip (a glyph, a short name) leaves the field its width: it stays beside it.
+        await reportBeside(60);
+        expect(inside('sl:inline-controls', 'filter.machine')).toBeGreaterThan(0);
+        expect(inside('sl:filters-row', 'filter.machine')).toBe(0);
+
+        // The Machine's name and the "⋯" measure 230 px: the field would drop under its minimum.
+        await reportBeside(230);
+        expect(inside('sl:filters-row', 'filter.machine')).toBeGreaterThan(0);
+        expect(rowChips()).toEqual(['filter.machine', 'filter.agent']);
+        expect(screen.findByTestId('sl:inline-controls')?.findAll((node) => node.props?.testID === 'filter.machine').length ?? 0).toBe(0);
+
+        // A wide list draws every chip beside the field again.
+        await layoutRoot(screen, 1200);
+        expect(screen.findByTestId('sl:filters-row')).toBeNull();
+        expect(inside('sl:inline-controls', 'filter.machine')).toBeGreaterThan(0);
+    });
+
     it('draws the short value in the chip row while the accessible name and the wide chip keep the whole value', async () => {
         const scope = { id: 'source', label: 'Search', valueLabel: 'Text in happier · MacBook Pro', rowValueLabel: 'Text in happier',
             onClear: vi.fn(), testID: 'filter.source' };

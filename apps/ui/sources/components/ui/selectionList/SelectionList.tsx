@@ -1171,14 +1171,21 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
     const detailPaneMinWidth = props.detailPane?.minListWidthPx;
     const containerWidthRef = React.useRef<number | null>(null);
     const inlineControlsWidthRef = React.useRef<number | null>(null);
+    // On a narrow field the scope chip stays beside it only while the field keeps its readable width with it and the
+    // band's own controls; a wide scope (a Machine's name) leads the chip row beneath instead (DG-12). Measured while
+    // the chip is beside the field and kept while it sits beneath, so the row does not oscillate.
+    const scopeControlsWidthRef = React.useRef<number | null>(null);
+    const [scopeBeneathNarrowField, setScopeBeneathNarrowField] = React.useState(false);
     const updateFiltersNarrow = React.useCallback(() => {
         const width = containerWidthRef.current;
-        const controls = inlineControlsWidthRef.current;
-        const squeezed = typeof width === 'number' && width > 0 && typeof controls === 'number' && controls > 0
+        const leavesFieldUnderMinimum = (controls: number | null) => typeof width === 'number' && width > 0
+            && typeof controls === 'number' && controls > 0
             && width - controls - 2 * HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx - HAPPIER_PAGE_METRICS.rowLeadingGapPx
                 < HAPPIER_PAGE_METRICS.fieldInlineMinWidthPx;
-        const narrow = isHappierPageRowNarrow(width) || squeezed;
+        const narrow = isHappierPageRowNarrow(width) || leavesFieldUnderMinimum(inlineControlsWidthRef.current);
         setFiltersNarrow((current) => (current === narrow ? current : narrow));
+        const scopeBeneath = narrow && leavesFieldUnderMinimum(scopeControlsWidthRef.current);
+        setScopeBeneathNarrowField((current) => (current === scopeBeneath ? current : scopeBeneath));
     }, []);
     const handleInlineControlsLayout = React.useCallback((event: LayoutChangeEvent) => {
         const width = event.nativeEvent.layout.width;
@@ -1186,6 +1193,16 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         inlineControlsWidthRef.current = width;
         updateFiltersNarrow();
     }, [updateFiltersNarrow]);
+    const handleScopeControlsLayout = React.useCallback((event: LayoutChangeEvent) => {
+        const width = event.nativeEvent.layout.width;
+        if (!Number.isFinite(width) || width <= 0) return;
+        scopeControlsWidthRef.current = width;
+        updateFiltersNarrow();
+    }, [updateFiltersNarrow]);
+    const filtersInNarrowRow = React.useMemo(
+        () => scopeBeneathNarrowField ? [...filtersBesideNarrowField, ...filtersBeneathNarrowField] : filtersBeneathNarrowField,
+        [filtersBesideNarrowField, filtersBeneathNarrowField, scopeBeneathNarrowField],
+    );
     const handleContainerLayout = React.useCallback((event: LayoutChangeEvent) => {
         containerWidthRef.current = event.nativeEvent.layout.width;
         updateFiltersNarrow();
@@ -1624,11 +1641,12 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
                         <SelectionListFilterChips filters={props.filters!} placement="inline" />
                         {props.inputSuffix ?? null}
                     </View>
-                ) : filtersBesideNarrowField.length > 0 ? (
-                    // Not measured: the width that moved the other chips beneath is kept until the list widens.
+                ) : filtersBesideNarrowField.length > 0 && !scopeBeneathNarrowField ? (
+                    // The scope chip and the band's controls are measured (DG-12); the other chips stay beneath until the list widens.
                     <View
                         style={[styles.inputSuffixWithFilters, styles.inputSuffixWithScopeFilter]}
                         testID={selectionListTestId(resolvedTestId, 'inline-controls')}
+                        onLayout={handleScopeControlsLayout}
                     >
                         <SelectionListFilterChips filters={filtersBesideNarrowField} placement="inline" />
                         {props.inputSuffix ?? null}
@@ -1642,9 +1660,9 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
                 activeDescendantId={activeDescendantId}
                 attentionNonce={inputAttentionNonce}
             />
-            {filtersNarrow && filtersBeneathNarrowField.length > 0 ? (
+            {filtersNarrow && filtersInNarrowRow.length > 0 ? (
                 <SelectionListFilterChips
-                    filters={filtersBeneathNarrowField}
+                    filters={filtersInNarrowRow}
                     placement="row"
                     testID={selectionListTestId(resolvedTestId, 'filters-row')}
                 />

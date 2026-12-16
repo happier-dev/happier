@@ -28,6 +28,7 @@ import {
     HappierListRowFollowedContext,
     HappierListRowPrecedesSelectedContext,
     HappierStatusCompactContext,
+    type HappierPageOperation,
 } from '@happier-dev/plugin-ui/presentation';
 
 import { COMPACT_SEARCH_FIELD_CLOSE_BUTTON_SIZE_PX, CompactSearchField } from '@/components/ui/forms/CompactSearchField';
@@ -614,6 +615,14 @@ export function CollectionCreateButton(props: Readonly<{ create: PageCreateActio
         />
     );
 }
+
+/** Folded into a phone bar's "⋯", the "+" is the row that says its action ("New session") and runs it. */
+CollectionCreateButton.happierPageOperation = (props: Parameters<typeof CollectionCreateButton>[0]): HappierPageOperation => ({
+    id: props.create.testID,
+    title: props.create.label,
+    testID: `${props.create.testID}:header`,
+    onPress: () => props.create.onPress(),
+});
 
 /**
  * A page that lists under its own title (a phone's settings collection) provides its gutter here, so every

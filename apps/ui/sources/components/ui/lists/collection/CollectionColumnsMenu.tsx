@@ -28,6 +28,7 @@ import { useProfile } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
+import type { HeaderFoldedChooser } from '@/components/ui/layout/NavigationHeaderActions';
 
 import type { CollectionColumnDeclaration } from './collectionColumns';
 import {
@@ -121,6 +122,9 @@ export function CollectionColumnsMenuButton(
     /** `labelled`: the toolbar's "View" button (scene 8), its glyph and word; the page head keeps the bare "⋯". */
     trigger?: 'icon' | 'labelled';
     phoneSheet?: boolean;
+    /** Opened from outside (its row in a phone bar's "⋯"); uncontrolled otherwise. */
+    open?: boolean;
+    onOpenChange?: (open: boolean) => void;
     testID: string;
   }>,
 ) {
@@ -137,7 +141,9 @@ export function CollectionColumnsMenuButton(
   );
   return (
     <CollectionColumnsMenuTrigger testID={props.testID} label={props.label} phoneSheet={props.phoneSheet === true}
-      {...(props.trigger ? { trigger: props.trigger } : {})}>
+      {...(props.trigger ? { trigger: props.trigger } : {})}
+      {...(props.open === undefined ? {} : { open: props.open })}
+      {...(props.onOpenChange === undefined ? {} : { onOpenChange: props.onOpenChange })}>
       {props.beforeColumns}
       <CollectionColumnsMenuView
         columns={props.columns}
@@ -164,9 +170,18 @@ export function CollectionColumnsMenuTrigger(
     iconName?: 'dots-three' | 'sliders-horizontal';
     /** A phone shows the body as the shared bottom sheet (a View sheet of switches), not an anchored menu. */
     phoneSheet?: boolean;
+    /** Opened from outside (its row in a phone bar's "⋯"); uncontrolled otherwise. */
+    open?: boolean;
+    onOpenChange?: (open: boolean) => void;
   }>,
 ) {
-  const [open, setOpen] = React.useState(props.initiallyOpen === true);
+  const [ownOpen, setOwnOpen] = React.useState(props.initiallyOpen === true);
+  const open = props.open ?? ownOpen;
+  const onOpenChange = props.onOpenChange;
+  const setOpen = React.useCallback((next: boolean) => {
+    setOwnOpen(next);
+    onOpenChange?.(next);
+  }, [onOpenChange]);
   const { theme } = useUnistyles();
   const anchorRef = React.useRef<View>(null);
   const control = useHeaderControlMetrics(TITLE_ROW_HEADER_CONTROL);
@@ -182,7 +197,7 @@ export function CollectionColumnsMenuTrigger(
             title={label}
             leading={<Icon name="sliders-horizontal" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />}
             expanded={open}
-            onPress={() => setOpen((current) => !current)}
+            onPress={() => setOpen(!open)}
           />
         ) : <IconButton
           testID={props.testID}
@@ -196,7 +211,7 @@ export function CollectionColumnsMenuTrigger(
           expanded={open}
           hasPopup="menu"
           selected={open}
-          onPress={() => setOpen((current) => !current)}
+          onPress={() => setOpen(!open)}
         />}
       </View>
       {open ? (
@@ -221,6 +236,26 @@ export function CollectionColumnsMenuTrigger(
     </>
   );
 }
+
+/**
+ * Folded into a phone bar's "⋯", a View menu that opens as a phone sheet reads as one row in its own word ("View");
+ * the bar keeps this same menu mounted and the row opens its sheet (Group by, then Columns). An anchored menu has no
+ * sheet to open from a row, so it does not fold.
+ */
+function foldColumnsMenu(
+  props: Readonly<{ testID: string; label?: string; phoneSheet?: boolean }>,
+): HeaderFoldedChooser<Readonly<{ open: boolean; onOpenChange: (open: boolean) => void }>> | null {
+  if (props.phoneSheet !== true) return null;
+  return {
+    id: props.testID,
+    testID: `${props.testID}.folded`,
+    title: props.label ?? t('collectionColumns.title'),
+    icon: 'sliders-horizontal',
+    controlledOpen: (open, onOpenChange) => ({ open, onOpenChange }),
+  };
+}
+CollectionColumnsMenuButton.happierHeaderFold = foldColumnsMenu;
+CollectionColumnsMenuTrigger.happierHeaderFold = foldColumnsMenu;
 
 /**
  * The Columns menu (lab p8Columns menuB, UI refinements' LAB-P8 review): "Shown" lists the drawn columns in table

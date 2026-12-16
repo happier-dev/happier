@@ -30,7 +30,8 @@ import {
   PageHeader,
   type PageHeaderProps,
 } from '@/components/ui/layout/PageHeader';
-import { NavigationLargeTitleProvider, NavigationPageTopTaken } from '@/components/ui/layout/navigationTitleChrome';
+import { NavigationLargeTitleProvider, NavigationPageTopTaken, useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
+import { NavigationHeaderActions } from '@/components/ui/layout/NavigationHeaderActions';
 import {
   CollectionCreateButton,
   CollectionSearchToggle,
@@ -115,6 +116,11 @@ export const MainScreenHeader = React.memo(function MainScreenHeader(
   // A main screen (a rail destination's own route) has no bar above it on a phone: the tab bar is its way around and
   // this head is its title row. A page pushed over it keeps its bar and Back.
   const mainScreen = useIsAppDestinationRootPath(usePathname());
+  // A page pushed on a phone keeps that bar (Back, Side Chat). Its title keeps the magnifier alone: the page's other
+  // controls and its "+" fold into the bar's one "⋯" as rows in their own words, as every phone page's actions do
+  // (lab board-phone: the title with search alone). A "+" that opens an add menu stays at the bar's trailing edge.
+  const barShown = useNavigationTitleChromeShowsTitle();
+  const foldsIntoBar = phone && !mainScreen && barShown;
   const create = props.create ?? null;
   usePublishPageCreateAction(create);
   const search = props.search ?? null;
@@ -140,8 +146,25 @@ export const MainScreenHeader = React.memo(function MainScreenHeader(
       : create
         ? <CollectionCreateButton create={create} />
         : null;
-  const hasActions =
-    props.actions != null || search !== null || createControl !== null;
+  const searchToggle = search ? (
+    <CollectionSearchToggle
+      testID={`${search.testID}:toggle`}
+      controlRef={searchState.toggleRef}
+      open={searchState.open}
+      onPress={searchState.toggle}
+      accessibilityLabel={search.placeholder}
+    />
+  ) : null;
+  // Built only when the page's own controls or create change, so the bar is not re-published on every keystroke.
+  const { actions, createTrigger } = props;
+  const barActions = React.useMemo(() => {
+    const foldedCreate = foldsIntoBar && createTrigger === undefined && create ? <CollectionCreateButton create={create} /> : null;
+    return foldsIntoBar && (actions != null || foldedCreate !== null) ? <>{actions}{foldedCreate}</> : null;
+  }, [actions, create, createTrigger, foldsIntoBar]);
+  const barTrailing = foldsIntoBar && props.createTrigger != null ? props.createTrigger : null;
+  const pageActions = foldsIntoBar ? searchToggle ?? undefined
+    : props.actions != null || search !== null || createControl !== null
+      ? <>{searchToggle}{props.actions}{createControl}</> : undefined;
   const showUnderBand = props.band != null || (search !== null && searchState.open)
     || props.conditions != null || props.status != null || hasCount;
   const searchField = search && (searchState.open || retainSearchField) ? (
@@ -199,24 +222,11 @@ export const MainScreenHeader = React.memo(function MainScreenHeader(
           actionsPlacement="page"
           // The controls hang from the title's line; the description takes the page's whole width beneath (F2).
           actionsLayout="hang"
-          actions={
-            hasActions ? (
-              <>
-                {search ? (
-                  <CollectionSearchToggle
-                    testID={`${search.testID}:toggle`}
-                    controlRef={searchState.toggleRef}
-                    open={searchState.open}
-                    onPress={searchState.toggle}
-                    accessibilityLabel={search.placeholder}
-                  />
-                ) : null}
-                {props.actions}
-                {createControl}
-              </>
-            ) : undefined
-          }
+          actions={pageActions}
         />
+        {barActions !== null || barTrailing !== null ? (
+          <NavigationHeaderActions primary={null} actions={barActions ?? undefined} trailing={barTrailing ?? undefined} />
+        ) : null}
       </NavigationLargeTitleProvider>
       </NavigationPageTopTaken>
       {showUnderBand || retainSearchField ? (

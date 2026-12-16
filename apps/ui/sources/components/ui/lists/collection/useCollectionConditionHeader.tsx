@@ -27,6 +27,7 @@ import {
 } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
+import type { HeaderFoldedChooser } from '@/components/ui/layout/NavigationHeaderActions';
 import type { SelectionListFilter } from '@/components/ui/selectionList';
 import { t } from '@/text';
 
@@ -45,10 +46,30 @@ function sameCondition(
 export type CollectionFilterBuilder = (labels: CollectionFilter['labels']) => CollectionFilter;
 type FilterBuilder = CollectionFilterBuilder;
 
+type ScopedFilterMenuProps = Readonly<{ build: FilterBuilder } & Omit<React.ComponentProps<typeof CollectionFilterMenu>, 'filter'>>;
+
 /** The shared filter menu, in the core presentation scope its host menu and words come from. */
-export function ScopedFilterMenu(props: Readonly<{ build: FilterBuilder } & Omit<React.ComponentProps<typeof CollectionFilterMenu>, 'filter'>>) {
+export function ScopedFilterMenu(props: ScopedFilterMenuProps) {
   return <CorePluginUiPresentationScope><FilterMenuInScope {...props} /></CorePluginUiPresentationScope>;
 }
+
+/**
+ * Folded into a phone bar's "⋯", the funnel reads as one row in its own word ("Filter", with its count while on). The
+ * bar keeps this same menu mounted and the row opens it (its sheet on a phone), so a choice there is the list's own.
+ */
+ScopedFilterMenu.happierHeaderFold = (props: ScopedFilterMenuProps): HeaderFoldedChooser<ScopedFilterMenuProps> => {
+  const testID = `${props.testID ?? 'collection-filter'}.folded`;
+  return {
+    id: testID,
+    testID,
+    title: props.activeCount ? t('sessionsList.filterButtonActive', { count: props.activeCount }) : t('sessionsList.filterButton'),
+    icon: 'funnel-simple',
+    controlledOpen: (open, onOpenChange) => ({
+      open: open || props.open === true,
+      onOpenChange: (next: boolean) => { onOpenChange(next); props.onOpenChange?.(next); },
+    }),
+  };
+};
 function FilterMenuInScope(props: Readonly<{ build: FilterBuilder } & Omit<React.ComponentProps<typeof CollectionFilterMenu>, 'filter'>>) {
   const { build, ...menu } = props;
   const labels = useCollectionConditionEditorLabels();
