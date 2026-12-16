@@ -46,6 +46,7 @@ export type DaemonVoiceModelCatalogState = Readonly<{
     errorCode: DaemonVoiceModelCatalogErrorCode;
     message?: DaemonVoiceModelCatalogObservationState['message'];
     failureCause?: DaemonVoiceModelCatalogObservationState['failureCause'];
+    lastObservedAtMs?: DaemonVoiceModelCatalogObservationState['lastObservedAtMs'];
     loading: boolean;
     /** Pack id of an in-flight install/remove action, or null when idle. */
     actionPackId: string | null;
