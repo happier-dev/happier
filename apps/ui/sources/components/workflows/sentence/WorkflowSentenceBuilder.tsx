@@ -187,7 +187,8 @@ function WorkflowSentenceBuilderBody(
   const scheduleNotice = triggers.draft.adds.some(row => row.trigger.kind === 'schedule')
     ? readEnvironmentScheduleAuthoring(props.intent.scheduleEnvironment, 'schedule', triggers.set,
         triggers.draft.adds.some(row => row.trigger.kind !== 'schedule')).notice : undefined;
-  const eventValueContext = React.useMemo(() => ({ triggerEvents: triggers.triggerEvents }), [triggers.triggerEvents]);
+  const eventValueContext = React.useMemo(() => ({ triggerEvents: triggers.triggerEvents, triggerNeedsSetup: triggers.valuesNeedSetup }),
+    [triggers.triggerEvents, triggers.valuesNeedSetup]);
   const whenClause = (
     <WorkflowTriggerSection
       presentation="sentence"

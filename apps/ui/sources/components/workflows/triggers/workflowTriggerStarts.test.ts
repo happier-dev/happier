@@ -5,6 +5,7 @@ import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployment
 import { DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1 } from '@happier-dev/protocol/automations/automationSessionLifecycle';
+import { readBundledTriggerEvent } from '@/dev/testkit/fixtures/bundledTriggerEvent';
 
 import {
   EMPTY_WORKFLOW_TRIGGER_DRAFT,
@@ -19,7 +20,7 @@ import {
   removeWorkflowTriggerRow,
 } from './workflowTriggerStarts';
 import { buildTriggerDefinition, readTriggerWhen, type TriggerWhenValue } from './sessionTriggerForm';
-import { formatTriggerSetSentence } from './formatTriggerSummary';
+import { formatTriggerSetSentence, formatTriggerSummary } from './formatTriggerSummary';
 
 const start = (id: string, previous?: TriggerWhenValue): TriggerWhenValue => {
   const when = createWorkflowTriggerStartWhen(id, previous);
@@ -204,7 +205,27 @@ describe('workflow trigger starts (the "When it runs" card)', () => {
     const named = formatTriggerSetSentence([turnEnds, { kind: 'pluginEvent' as const, eventRef: { pluginId: 'p.github', localId: 'x' },
       displayLabel: 'GitHub releases' }]);
     expect(named).toMatch(/ and GitHub releases$/);
+    expect(formatTriggerSetSentence([turnEnds, { kind: 'pluginEvent' as const, eventRef: { pluginId: 'p.slack', localId: '1' },
+      displayLabel: 'Slack messages' }])).toMatch(/ and Slack messages$/);
     expect(formatTriggerSetSentence([])).toBe('When you press Run now');
+  });
+
+  // The titles are the shipped declarations': a connected service's name keeps its capital, Happier's own Events read as sentences.
+  it.each([
+    ['triage', 'task-created', 'When task created'],
+    ['machine-services', 'worktree-created', 'When worktree created'],
+    ['machine-services', 'backup-succeeded', 'When a backup succeeds'],
+    ['channel-slack', 'automation/channel-message-observed-v1', 'When Slack conversation message'],
+    ['linear', 'automation/issue-assigned-v1', 'When Linear issue assigned'],
+  ])('reads the declared %s Event %s after When', (manifestName, localId, sentence) => {
+    const declared = readBundledTriggerEvent(manifestName, localId);
+    expect(formatTriggerSummary({ kind: 'pluginEvent', eventRef: declared.event.identity },
+      { projection: { automationEligibleEvents: [declared], pluginUiProjection: null } })).toBe(sentence);
+  });
+
+  it('lowers the name Happier makes from the id of an Event whose declaration is not loaded', () => {
+    expect(formatTriggerSummary({ kind: 'pluginEvent', eventRef: { pluginId: 'acme.slack', localId: 'conversation-message-v1' } },
+      { projection: null })).toBe('When conversation message');
   });
 
   it('keeps a saved start the catalog no longer offers choosable as it is', () => {

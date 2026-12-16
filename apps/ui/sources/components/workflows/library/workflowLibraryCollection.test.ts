@@ -83,8 +83,8 @@ describe('retained triggers whose Workflow is gone', () => {
         expect(rows).toEqual(expect.arrayContaining(observers.map(observer => expect.objectContaining({
             key: `account-trigger:${observer.automationId}`,
             name: observer.automationId.endsWith('-deployment-succeeded')
-                ? 'workflows.triggers.summary.event(event=Deployment succeeded)'
-                : 'workflows.triggers.summary.event(event=Deployment failed)',
+                ? 'workflows.triggers.summary.event(event=Deployment succeeded,sentenceEvent=deployment succeeded)'
+                : 'workflows.triggers.summary.event(event=Deployment failed,sentenceEvent=deployment failed)',
         }))));
         expect(rows.find(row => row.key === 'account-trigger:authored')?.name).toBe('Production alerts');
     });

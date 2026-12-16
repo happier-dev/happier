@@ -930,7 +930,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         ...(definitionDraftSeed?.lifetimeSession === undefined ? {} : { lifetimeSession: definitionDraftSeed.lifetimeSession }),
         ...(definitionDraftSeed?.startContext?.session === undefined ? {} : { sessionIntake: definitionDraftSeed.startContext.session }),
         accountLifetime, initialIncomplete, scheduleEnvironment: definitionDraftSeed?.scheduleEnvironment });
-    const eventValueContext = React.useMemo(() => ({ triggerEvents: triggers.triggerEvents }), [triggers.triggerEvents]);
+    const eventValueContext = React.useMemo(() => ({ triggerEvents: triggers.triggerEvents, triggerNeedsSetup: triggers.valuesNeedSetup }),
+        [triggers.triggerEvents, triggers.valuesNeedSetup]);
     const triggerInputs = useWorkflowEditorSelector(draftStore, readTriggerInputs);
     React.useEffect(() => {
         if (privateSeedWithdrawn || saved !== null) return;

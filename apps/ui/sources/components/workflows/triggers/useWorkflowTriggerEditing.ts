@@ -64,6 +64,8 @@ export type WorkflowTriggerEditing = Readonly<{
     draft: WorkflowTriggerDraft;
     readDraft: () => WorkflowTriggerDraft;
     triggerEvents: readonly WorkflowTriggerEventDeclarationV1[] | undefined;
+    /** An Event or Action trigger on screen is not set up yet, so the values it will give are not declared. */
+    valuesNeedSetup: boolean;
     intendedTriggers: readonly WorkflowIntendedTriggerV1[] | undefined;
     setDraft: (next: WorkflowTriggerDraft) => void;
     captureSnapshot: (draftOverride?: WorkflowTriggerDraft, loadedDefinition?: Readonly<{
@@ -333,8 +335,10 @@ export function useWorkflowTriggerEditing(params: Readonly<{
         const triggerId = rowIdentities.clients.get(clientId)?.triggerId;
         return triggerId !== undefined && !draft.removes.includes(triggerId) && (set?.triggers.some((row) => row.id === triggerId) ?? false);
     }, [draft, incomplete, set, rowIdentities]);
+    const valuesNeedSetup = [...incomplete.pending.map((row) => row.when), ...Object.values(incomplete.edits)]
+        .some((when) => when.kind === 'pluginEvent' || when.kind === 'action');
     const complete = incomplete.pending.length === 0 && Object.keys(incomplete.edits).length === 0;
-    return { set, lifetimeSession, draft, scheduleModes, readDraft, triggerEvents: eventProjection?.triggerEvents, intendedTriggers: eventProjection?.intendedTriggers, setDraft, captureSnapshot, restoreSnapshot, status, retry,
+    return { set, lifetimeSession, draft, scheduleModes, readDraft, triggerEvents: eventProjection?.triggerEvents, valuesNeedSetup, intendedTriggers: eventProjection?.intendedTriggers, setDraft, captureSnapshot, restoreSnapshot, status, retry,
         dirty: !complete || isWorkflowTriggerDraftDirty(draft), incomplete, complete,
         updateIncomplete, summary, hasTriggerRow, save };
 }

@@ -29,6 +29,8 @@ export const workflowPercentChangeDirectionLabels = {
  */
 export function formatWorkflowConditionSentence(draft: WorkflowValuePresentationContext, authored: WorkflowCondition): string {
     const condition = foldWorkflowConditionGuards(authored);
+    // Nothing chosen yet reads as a choice to make, never "Yes has a value".
+    if (isWorkflowConditionUnset(condition)) return t('workflows.condition.unsetSentence');
     switch (condition.kind) {
         case 'anomaly':
             return t('workflows.condition.anomalySentence', {

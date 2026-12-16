@@ -30,6 +30,7 @@ import { createWorkflowAutomationTriggerDetailFixture, selectWorkflowAutomationD
 import { createSessionFixture, createSessionListRenderableSessionFixture, createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { WORKFLOW_STARTER_EXAMPLES_V1, materializeWorkflowStarterExample } from '@happier-dev/protocol/workflows/builtins/examples';
 import { WorkflowRunAutomationSummariesResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import type { TriggerWhenValue } from './sessionTriggerForm';
 
 // Native confirmation is the user-input boundary; these Save/history cases accept it.
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
@@ -426,6 +427,24 @@ describe('workflow trigger editing lifetime', () => {
             held.resolve();
             await hook.unmount();
         }
+    });
+
+    it('says an unfinished trigger\'s values need setting up only when that kind of trigger gives values', async () => {
+        const hook = await renderHook(() => useWorkflowTriggerEditing({ definitionId: null, sourceKey: 'values-need-setup', projectTarget }));
+        try {
+            const unfinished = async (when: TriggerWhenValue) => {
+                await act(async () => hook.getCurrent().updateIncomplete(() => ({ pending: [{ clientId: 'unfinished', when }], edits: {} })));
+                return hook.getCurrent().valuesNeedSetup;
+            };
+            expect(hook.getCurrent().valuesNeedSetup).toBe(false);
+            expect(await unfinished({ kind: 'pluginEvent', value: null, eventRef: privateEvent.eventRef })).toBe(true);
+            expect(await unfinished({ kind: 'action', phase: 'before', actionIds: [], mode: 'wait' })).toBe(true);
+            expect(await unfinished({ kind: 'schedule', schedule: null, expression: '', timezone: null })).toBe(false);
+            await act(async () => hook.getCurrent().updateIncomplete(() => ({ pending: [], edits: { saved: { kind: 'pluginEvent', value: null } } })));
+            expect(hook.getCurrent().valuesNeedSetup).toBe(true);
+            await act(async () => hook.getCurrent().updateIncomplete(() => ({ pending: [], edits: {} })));
+            expect(hook.getCurrent().valuesNeedSetup).toBe(false);
+        } finally { await hook.unmount(); }
     });
 
     it('projects declared Event fields once per editor read and follows unsaved trigger membership through history', async () => {

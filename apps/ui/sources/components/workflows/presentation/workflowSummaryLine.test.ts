@@ -37,6 +37,19 @@ describe('formatWorkflowSummaryLine', () => {
     ).toBe('Every weekday at 09:00 → find the cause → fix it → tell me');
   });
 
+  it('lowers the start of each later step but keeps a name, an acronym and "I"', () => {
+    const draft = createWorkflowEditorDraft({
+      draftId: 'd',
+      name: 'Names',
+      blocks: ['First', 'GitHub check', 'PR review', 'A last look', 'I approve', 'A'].map(
+        (name, index) => step(`s${index}`, name, name),
+      ) as never,
+    });
+    expect(formatWorkflowSummaryLine(draft, { trigger: null })).toBe(
+      'First → GitHub check → PR review → a last look → I approve → A',
+    );
+  });
+
   it('starts with the steps when nothing starts it automatically', () => {
     const draft = createWorkflowEditorDraft({
       draftId: 'd',

@@ -19,6 +19,7 @@ import type { AutomationActionConsentTrigger, AutomationActionTrigger } from '@h
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { AutomationPluginEventTrigger } from '@happier-dev/protocol/automations/automationTriggerProjectionV1';
 import type { AutomationPluginEventDefinitionTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import type { DaemonContributionRegistryProjectionAutomationEligibleEventV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
 import { getPreferredLanguage, t } from '@/text';
 import { readCachedDaemonMergedProjectionCacheEntry, type DaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
@@ -274,7 +275,25 @@ export function formatTriggerResultDecides(triggers: readonly TriggerSummarySour
     return titles.size === 0 ? null : t('workflows.triggers.card.decides', { action: joinList([...titles]) });
 }
 
-function readDeclaredEventTitle(trigger: Extract<TriggerSummarySource, { kind: 'pluginEvent' }>, context?: TriggerSummaryContext): string | null {
+/**
+ * A declared Event's title as it reads after "When". An Event that watches a Connected Account is titled with that
+ * service's name ("Slack conversation message") and reads as declared. An Event with no account behind it is
+ * Happier's own plain sentence ("Task created", "Machine went offline"), so it is lowered.
+ */
+export function formatDeclaredEventSentenceTitle(
+    entry: DaemonContributionRegistryProjectionAutomationEligibleEventV1,
+    title: string,
+): string {
+    // The account is bound to the Event's source, or chosen when the Event is set up.
+    const watchesAccount = (entry.event.automation.source.connectedAccountPurposeBindings?.length ?? 0) > 0
+        || entry.setupAction.inputHints?.fields?.some((field) => field.connectedAccountOptions) === true;
+    return watchesAccount ? title : lowerTriggerSentenceStart(title);
+}
+
+function readDeclaredEventTitle(
+    trigger: Extract<TriggerSummarySource, { kind: 'pluginEvent' }>,
+    context?: TriggerSummaryContext,
+): Readonly<{ title: string; sentenceTitle: string }> | null {
     const observation = trigger.observation;
     const transport = trigger.observationTransport;
     const machineId = context?.machineId ?? (observation
@@ -291,7 +310,8 @@ function readDeclaredEventTitle(trigger: Extract<TriggerSummarySource, { kind: '
     const localize = context?.localize ?? createPluginLocalizedTextResolver({
         projection: pluginUiProjection, runtime: readCurrentAppShellPluginUiTranslationRuntime(pluginUiProjection),
     });
-    return readEligibleEventPresentation(event, localize).title;
+    const { title } = readEligibleEventPresentation(event, localize);
+    return { title, sentenceTitle: formatDeclaredEventSentenceTitle(event, title) };
 }
 
 function readHealthEventSummary(event: Extract<TriggerSummarySource, { kind: 'pluginEvent' }>['eventRef']): string | undefined {
@@ -399,13 +419,14 @@ export function formatTriggerSummary(trigger: TriggerSummarySource, context?: Tr
             const label = trigger.displayLabel?.trim();
             const health = readHealthEventSummary(trigger.eventRef);
             const clause = context?.form === 'name' ? health : readBuiltInEventClause(trigger.eventRef);
-            const declaredTitle = clause ? null : readDeclaredEventTitle(trigger, context);
+            const declared = clause ? null : readDeclaredEventTitle(trigger, context);
             // Older plugin triggers can carry a whole title in displayLabel. Keep it when the
             // declaration is unavailable and we have no localized title for this event.
-            if (context?.form !== 'detail' && !clause && !declaredTitle && label) return label;
-            const title = declaredTitle ?? readOfflineTriggerEventName(trigger.eventRef);
+            if (context?.form !== 'detail' && !clause && !declared && label) return label;
+            const title = declared?.title ?? readOfflineTriggerEventName(trigger.eventRef);
             const event = clause ?? (title === null ? t('workflows.triggers.kind.pluginEvent')
-                : context?.form === 'name' ? title : t('workflows.triggers.summary.event', { event: title }));
+                : context?.form === 'name' ? title
+                    : t('workflows.triggers.summary.event', { event: title, sentenceEvent: declared?.sentenceTitle ?? lowerTriggerSentenceStart(title) }));
             const check = health && trigger.sourceConfig !== undefined
                 ? readServiceCheckDefinitions({ sourceConfig: trigger.sourceConfig })?.[0] : undefined;
             const environmentName = context?.eventEnvironmentName;
@@ -455,18 +476,21 @@ export function formatTriggerSummary(trigger: TriggerSummarySource, context?: Tr
 export function formatTriggerSetSentence(triggers: readonly TriggerSummarySource[], context?: TriggerSummaryContext): string {
     if (triggers.length === 0) return t('workflows.triggers.card.manualSentence');
     // Triggers that read the same are said once: the sentence names each way the workflow starts, not each row.
-    const clauses = [...new Set(triggers.map(trigger => formatTriggerSummary(trigger, context)))];
-    return joinList(clauses.map((clause, index) => index === 0 ? clause : lowerTriggerSentenceStart(clause)));
+    const clauses = new Map(triggers.map(trigger => [formatTriggerSummary(trigger, context), trigger]));
+    // An Event known only by its stored label reads as that label was written.
+    return joinList([...clauses].map(([clause, trigger], index) => index === 0
+        || (trigger.kind === 'pluginEvent' && clause === trigger.displayLabel?.trim()) ? clause : lowerTriggerSentenceStart(clause)));
 }
 
 /**
- * A summary joined after the first continues the sentence ("…and every day at 09:00"). Only a plain
- * capitalised first word is lowered; a name with inner capitals or an acronym ("GitHub", "CI") keeps them.
+ * The one helper that lowers text continuing a sentence ("…and every day at 09:00", "When a session finishes
+ * a turn"). It is for Happier's own sentences and the steps a person wrote: letters can't tell a name ("Slack",
+ * "Linear"), so a declared Event title comes through `formatDeclaredEventSentenceTitle`. An acronym or a first word
+ * with another capital ("MCP", "PR") and "I" keep theirs.
  */
-export function lowerTriggerSentenceStart(summary: string): string {
-    const first = summary.split(/\s/u, 1)[0] ?? '';
-    if (!/^\p{Lu}\p{Ll}+$/u.test(first)) return summary;
-    return first.toLocaleLowerCase(getPreferredLanguage()) + summary.slice(first.length);
+export function lowerTriggerSentenceStart(text: string): string {
+    return /^(?!I\s)\p{Lu}(?:\p{Ll}[^\p{Lu}\s]*(?:\s|$)|\s\p{Ll})/u.test(text)
+        ? text.charAt(0).toLocaleLowerCase(getPreferredLanguage()) + text.slice(1) : text;
 }
 
 /**

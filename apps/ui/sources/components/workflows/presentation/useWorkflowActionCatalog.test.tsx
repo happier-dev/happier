@@ -15,6 +15,7 @@ import { t } from '@/text';
 import { buildDeferredDaemonProjectionSections, demandedDaemonProjectionSections,
     DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { readBundledTriggerEvent } from '@/dev/testkit/fixtures/bundledTriggerEvent';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
@@ -51,7 +52,8 @@ const { WorkflowTriggerBlock } = await import('../triggers/WorkflowTriggerBlock'
 const { TriggerPluginEventRows } = await import('../triggers/TriggerPluginEventRows');
 const { PluginEventAutomationEditor } = await import('../../automations/editor/PluginEventAutomationEditor');
 const { EMPTY_WORKFLOW_TRIGGER_DRAFT } = await import('../triggers/workflowTriggerDraft');
-const { createWorkflowTriggerIncompleteSeed } = await import('../triggers/workflowTriggerStarts');
+const { buildWorkflowTriggerStartOptions, createWorkflowTriggerIncompleteSeed, readWorkflowTriggerStartId } = await import('../triggers/workflowTriggerStarts');
+const { WorkflowTriggerSentenceLines } = await import('../triggers/WorkflowTriggerSentenceLines');
 import type { WorkflowTriggerIncomplete } from '../triggers/workflowTriggerStarts';
 
 afterAll(async () => { await network.dispose(); });
@@ -401,6 +403,41 @@ describe('useWorkflowActionCatalog', () => {
             })).toBe('ready');
             expect(hook.getCurrent().events).toHaveLength(45);
             expect(hook.getCurrent().events.map(({ eventRef }) => eventRef)).toEqual(events.map(({ event }) => event.identity));
+        } finally { await hook.unmount(); }
+    });
+
+    it('keeps a connected service\'s name after When in the trigger chip and lowers Happier\'s own Events', async () => {
+        const declared = [
+            readBundledTriggerEvent('triage', 'task-created'),
+            readBundledTriggerEvent('machine-services', 'backup-succeeded'),
+            readBundledTriggerEvent('machine-services', 'machine-offline'),
+            readBundledTriggerEvent('channel-slack', 'automation/channel-message-observed-v1'),
+            readBundledTriggerEvent('linear', 'automation/issue-assigned-v1'),
+        ];
+        const describe = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+            protocolVersion: 1, projection, projectionDigest: 'e'.repeat(64),
+        });
+        deferred = buildDeferredDaemonProjectionSections({ ...describe, automationEligibleEvents: declared });
+        storage.getState().applySettingsForScope({ serverId, accountId: 'account-a' }, settingsParse({}), 2);
+        const hook = await renderHook(() => useWorkflowTriggerEventOptions({ machineId: 'machine-1', serverId, enabled: true }));
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().status).toBe('ready'));
+            const { events } = hook.getCurrent();
+            const line = (key: string, eventRef: (typeof events)[number]['eventRef'], startTitle: string) => ({ key, startTitle,
+                startId: readWorkflowTriggerStartId({ kind: 'pluginEvent', value: null, eventRef }), detail: null, enabled: true,
+                incomplete: false, onSelectStart: () => {}, onRemove: () => {}, renderRows: () => null });
+            const screen = await renderScreen(<WorkflowTriggerSentenceLines testIDPrefix="p" onAdd={() => {}} onStartsOpenChange={() => {}} editable
+                startOptions={buildWorkflowTriggerStartOptions(events)}
+                lines={[...events.map(({ eventRef, title }) => line(title, eventRef, title)),
+                    // A start made from one Machine's own event names that Machine, not the option's general title.
+                    line('one Machine', declared[2]!.event.identity, 'build-server went offline')]} />);
+            const label = (key: string) => screen.findAll(node => node.props.testID === `p-sentence-trigger:${key}-start`)[0]?.props.label;
+            expect(label('Task created')).toBe('task created');
+            expect(label('Backup succeeded')).toBe('backup succeeded');
+            expect(label('Machine went offline')).toBe('machine went offline');
+            expect(label('one Machine')).toBe('build-server went offline');
+            expect(label('Slack conversation message')).toBe('Slack conversation message');
+            expect(label('Linear issue assigned')).toBe('Linear issue assigned');
         } finally { await hook.unmount(); }
     });
 

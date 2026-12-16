@@ -30,6 +30,7 @@ import { WorkflowStepIoPaneHeading, WorkflowStepIoPaneNote } from '../editor/ste
 import { workflowSentenceStyles } from '../sentence/workflowSentenceStyles';
 import { TriggerEventStepContext, type TriggerEventStep } from './TriggerPluginEventRows';
 import type { TriggerEditorHref } from './triggerEditorDestination';
+import { lowerTriggerSentenceStart } from './formatTriggerSummary';
 import type { WorkflowTriggerStartOption } from './workflowTriggerStarts';
 
 /** One trigger of the workflow, as `WorkflowTriggerSection` already models and writes it. */
@@ -62,11 +63,11 @@ export type WorkflowTriggerSentenceLine = Readonly<{
 
 const REMOVE_ID = 'sentence:remove';
 
-/** "A pull request opens" reads "a pull request opens" after "When"; a name or acronym keeps its capitals. */
-function lowerStart(text: string): string {
-  return /^\p{Lu}(?:\p{Ll}|\s\p{Ll})/u.test(text)
-    ? text.charAt(0).toLocaleLowerCase() + text.slice(1)
-    : text;
+/** A start as it reads after "When": as the menu option it was chosen from reads there, else lowered. */
+function formatSentenceStart(line: WorkflowTriggerSentenceLine, startOptions: readonly WorkflowTriggerStartOption[]): string {
+  // A start with its own title ("studio went offline") is not the option's.
+  const option = startOptions.find((candidate) => candidate.id === line.startId && candidate.title === line.startTitle);
+  return option?.sentenceTitle ?? lowerTriggerSentenceStart(line.startTitle);
 }
 
 /**
@@ -162,7 +163,7 @@ export function WorkflowTriggerSentenceLines(
               {line.startId === null || !props.editable ? (
                 <WorkflowSentenceChip
                   kind="option"
-                  label={lowerStart(line.startTitle)}
+                  label={formatSentenceStart(line, props.startOptions)}
                   struck={!line.enabled}
                   disabled
                   onPress={() => {}}
@@ -171,7 +172,7 @@ export function WorkflowTriggerSentenceLines(
               ) : (
                 <WorkflowSentenceStartMenu
                   testID={`${props.testIDPrefix}-sentence-trigger:${line.key}-start`}
-                  label={lowerStart(line.startTitle)}
+                  label={formatSentenceStart(line, props.startOptions)}
                   kind="option"
                   struck={!line.enabled}
                   selectedId={line.startId}
@@ -207,7 +208,7 @@ export function WorkflowTriggerSentenceLines(
                 label={
                   line.incomplete
                     ? t('workflows.triggers.card.setUp')
-                    : line.outcome ?? lowerStart(line.detail ?? t('workflows.page.inspector.options'))
+                    : line.outcome ?? lowerTriggerSentenceStart(line.detail ?? t('workflows.page.inspector.options'))
                 }
                 placeholder={line.incomplete}
                 struck={!line.enabled}

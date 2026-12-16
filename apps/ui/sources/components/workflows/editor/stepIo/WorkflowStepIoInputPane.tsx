@@ -37,6 +37,7 @@ import {
   type WorkflowEditorDraftStore,
   useWorkflowEditorSelector,
 } from '../workflowEditorDraftStore';
+import { useWorkflowTriggerSetupNote } from '../WorkflowEventValueContext';
 import { useWorkflowInputProducerOutputs } from '../useWorkflowTestRunPresentation';
 import { WorkflowStepIoPaneHeading, WorkflowStepIoPaneNote } from './WorkflowStepIoPane';
 import {
@@ -221,6 +222,7 @@ export function WorkflowStepIoInputPane(
   const filterAnchorRef = React.useRef<React.ComponentRef<typeof View> | null>(
     null,
   );
+  const triggerSetupNote = useWorkflowTriggerSetupNote();
   const groups = React.useMemo(
     () => [...new Set(options.map((option) => option.group))],
     [options],
@@ -243,9 +245,9 @@ export function WorkflowStepIoInputPane(
       <WorkflowStepIoPaneNote
         testID={`${testIDPrefix}-input-empty`}
         title={t('workflows.run.stepIo.input')}
-        note={props.valueContext?.triggerEvents !== undefined && props.valueContext.triggerEvents.length > 0
+        note={triggerSetupNote ?? (props.valueContext?.triggerEvents !== undefined && props.valueContext.triggerEvents.length > 0
           ? t('workflows.run.stepIo.triggerNoPayload')
-          : t('workflows.run.stepIo.noValues')}
+          : t('workflows.run.stepIo.noValues'))}
       />
     );
   }

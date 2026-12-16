@@ -23765,6 +23765,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         chooseValue: 'Wybierz wartość',
         chooseValueHint: 'Wybierz coś, co zwrócił wcześniejszy krok, albo wartość, o którą pyta uruchomienie workflow.',
         unsetSentence: '… wybierz wartość',
+        setUpTriggerForValues: 'Skonfiguruj wyzwalacz, aby używać jego wartości.',
         listOr: ({ list, last }: { list: string; last: string }) => `${list} lub ${last}`,
         listAnd: ({ list, last }: { list: string; last: string }) => `${list} i ${last}`,
         listSeparator: ", ",

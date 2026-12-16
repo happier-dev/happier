@@ -23673,6 +23673,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         chooseValue: '値を選択',
         chooseValueHint: '前のステップが返したもの、またはワークフロー実行時に尋ねる値を選びます。',
         unsetSentence: '… 値を選択',
+        setUpTriggerForValues: 'トリガーを設定すると、その値を使えます。',
         listOr: ({ list, last }: { list: string; last: string }) => `${list}または${last}`,
         listAnd: ({ list, last }: { list: string; last: string }) => `${list}かつ${last}`,
         listSeparator: "、",

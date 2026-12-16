@@ -344,6 +344,52 @@ it('expands a sentence keeping every complete trigger and an unfinished When', a
     expectNoWorkflowWrites();
 });
 
+// 5.2: a step reads a trigger's values only once that trigger is set up, and both empty lists say so.
+it.each([
+    { state: 'not set up', input: 'workflows.condition.setUpTriggerForValues', values: 'workflows.condition.setUpTriggerForValues' },
+    { state: 'set up and gives no values', input: 'workflows.run.stepIo.triggerNoPayload', values: 'common.noMatches' },
+    { state: 'absent', input: 'workflows.run.stepIo.noValues', values: 'common.noMatches' },
+] as const)('explains a step\'s missing values when its trigger is $state', async ({ state, input, values }) => {
+    const { prepareWorkflowSentenceEditorEntry } = await import('../authoring/workflowSentenceAuthoring');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { WorkflowBlockListEditor } = await import('../editor/WorkflowBlockListEditor');
+    const { WORKFLOW_CONDITION_UNSET } = await import('../presentation/workflowConditionRules');
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected the sentence Account');
+    const eventRef = { pluginId: 'acme.reviews', localId: 'review-requested' };
+    const entry = prepareWorkflowSentenceEditorEntry({ name: 'Review a pull request', project: { machineId: 'machine-1', directory: '/repo/project' },
+        definition: createWorkflowDefinitionFixture({ inputs: [], blocks: [{ kind: 'step', id: 'review', onlyWhen: WORKFLOW_CONDITION_UNSET,
+            document: { text: 'Review it', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] }),
+        ...(state === 'not set up' ? { eventSeed: { eventRef, setupInput: {} } } : {}),
+        ...(state === 'set up and gives no values' ? { payloadSchema: null, trigger: { kind: 'pluginEvent' as const, enabled: true, eventRef,
+            sourceInstanceId: 'repository', sourceContractVersion: 1, sourceConfig: {}, displayLabel: 'A review is requested', filter: null,
+            maximumObservationAgeMs: null, observationTransport: { kind: 'checkpointedPull' as const,
+                watcherMaterializationRef: { pluginId: eventRef.pluginId, machineId: 'machine-1', materializationId: 'reviews-1' } } } } : {}),
+    }, lifetime);
+    if (!entry) throw new Error('Expected the ordinary editor entry');
+    const screen = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'new',
+        definitionDraftSeedId: entry.params.definitionDraftSeedId }} />, { wrapper: EditorPaneWrapper });
+    const steps = screen.findAllByType(WorkflowBlockListEditor)[0];
+    if (!steps) throw new Error('Expected the step the sentence shows');
+    await act(async () => steps.props.onCustomize('review', React.createRef()));
+
+    // A condition nobody filled in reads as a choice to make, not as "Yes has a value".
+    const condition = screen.findAll(node => node.props.testID === 'workflow-editor-inspector-only-when'
+        && typeof node.props.accessibilityLabel === 'string')[0]?.props.accessibilityLabel;
+    expect(condition).toContain('workflows.condition.unsetSentence');
+    await screen.pressByTestIdAsync('workflow-editor-inspector-only-when');
+    await screen.pressByTestIdAsync('workflow-editor-inspector-condition-value-trigger');
+    // The menu opens on the frame after the press.
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(screen.getTextContent()).toContain(values);
+    await screen.pressByTestIdAsync('workflow-editor-inspector-condition-value-trigger');
+
+    await screen.pressByTestIdAsync('workflow-editor-step-io-tabs:input');
+    expect(screen.findByTestId('workflow-editor-step-io-input-empty')).not.toBeNull();
+    expect(screen.getTextContent()).toContain(input);
+    expectNoWorkflowWrites();
+});
+
 async function answerCaptureDiscussion(runId?: string, extraAnswer = false) {
     const { DiscussionSummaryV1Schema } = await import('@happier-dev/protocol/discussions/models');
     const discussionId = 'capture-discussion';

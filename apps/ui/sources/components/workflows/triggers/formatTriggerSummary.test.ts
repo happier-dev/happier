@@ -236,7 +236,7 @@ describe('formatTriggerSummary', () => {
             .toBe('workflows.triggers.kind.pluginEvent');
         // A retained Event read from its declaration identity speaks in the same "When …" voice as a declared title (NF-30).
         expect(formatTriggerSummary({ kind: 'pluginEvent', eventRef: { pluginId: 'example.github', localId: 'automation/pull-request-checks-failed-v1' } }))
-            .toBe('workflows.triggers.summary.event(event=Pull request checks failed)');
+            .toBe('workflows.triggers.summary.event(event=Pull request checks failed,sentenceEvent=pull request checks failed)');
     });
 });
 

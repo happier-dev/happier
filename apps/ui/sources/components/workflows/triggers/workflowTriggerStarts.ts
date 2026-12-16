@@ -36,6 +36,8 @@ export const WORKFLOW_SESSION_EVENT_KINDS: readonly SessionEventKind[] = Object.
 export type WorkflowTriggerEventOption = Readonly<{
     eventRef: Readonly<{ pluginId: string; localId: string }>;
     title: string;
+    /** The title as it reads after "When" (`formatDeclaredEventSentenceTitle`). */
+    sentenceTitle?: string;
     description?: string;
     /** The plugin's name, when the catalog supplies one. */
     pluginName: string | null;
@@ -148,6 +150,8 @@ export type WorkflowTriggerStartOption = Readonly<{
      */
     section: 'resource' | 'builtin' | 'plugins';
     title: string;
+    /** A declared Event's title as it reads after "When"; every other start is Happier's own sentence. */
+    sentenceTitle?: string;
     description?: string;
     glyph: IconName;
 }>;
@@ -246,7 +250,7 @@ export function buildWorkflowTriggerStartOptions(
             }
             return;
         }
-        options.push({ id: eventId(event.eventRef), group, section, title: event.title, description: event.description, glyph: 'lightning' });
+        options.push({ id: eventId(event.eventRef), group, section, title: event.title, sentenceTitle: event.sentenceTitle, description: event.description, glyph: 'lightning' });
     };
     const grouped = events.map(event => ({ event, group: readNativeEventGroup(event) }));
     for (const group of NATIVE_EVENT_GROUPS) {

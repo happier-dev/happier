@@ -792,6 +792,7 @@ export const en = {
         chooseValue: 'Choose a value',
         chooseValueHint: 'Pick something an earlier step returned, or a value you ask for when the workflow runs.',
         unsetSentence: '… choose a value',
+        setUpTriggerForValues: 'Set up the trigger to use its values.',
         ...anomalyConditionCopy,
         listOr: ({ list, last }: { list: string; last: string }) => `${list} or ${last}`,
         listAnd: ({ list, last }: { list: string; last: string }) => `${list} and ${last}`,

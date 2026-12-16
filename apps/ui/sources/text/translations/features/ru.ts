@@ -23776,6 +23776,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         chooseValue: 'Выберите значение',
         chooseValueHint: 'Выберите то, что вернул предыдущий шаг, или значение, которое запрашивается при запуске workflow.',
         unsetSentence: '… выберите значение',
+        setUpTriggerForValues: 'Настройте триггер, чтобы использовать его значения.',
         listOr: ({ list, last }: { list: string; last: string }) => `${list} или ${last}`,
         listAnd: ({ list, last }: { list: string; last: string }) => `${list} и ${last}`,
         listSeparator: ", ",

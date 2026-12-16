@@ -1,5 +1,6 @@
 import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 
+import { lowerTriggerSentenceStart } from '@/components/workflows/triggers/formatTriggerSummary';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 
@@ -14,7 +15,7 @@ export function formatWorkflowSummaryLine(draft: WorkflowEditorDraft, input: Rea
     const steps = draft.blocks.map(readSummaryPart).filter((part): part is string => part !== null);
     const parts = [...(input.trigger === null ? [] : [input.trigger]), ...steps];
     if (steps.length === 0 || parts.length === 0) return null;
-    return parts.map((part, index) => (index === 0 ? part : lowerSentenceStart(part))).join(SEPARATOR);
+    return parts.map((part, index) => (index === 0 ? part : lowerTriggerSentenceStart(part))).join(SEPARATOR);
 }
 
 /**
@@ -24,7 +25,7 @@ export function formatWorkflowSummaryLine(draft: WorkflowEditorDraft, input: Rea
  * and the step's card says which (FIN-DESIGN-ACCEPT-10 P7).
  */
 export function formatWorkflowSummaryStepName(block: WorkflowBlock): string {
-    return lowerSentenceStart(readSummaryPart(block) ?? workflowBlockReferenceLabel(block));
+    return lowerTriggerSentenceStart(readSummaryPart(block) ?? workflowBlockReferenceLabel(block));
 }
 
 /** A block by its name; an unnamed Agent step by its prompt's first sentence; an empty step says nothing. */
@@ -36,9 +37,4 @@ function readSummaryPart(block: WorkflowBlock): string | null {
         return sentence.length === 0 ? null : sentence;
     }
     return workflowBlockReferenceLabel(block);
-}
-
-/** "Fix it" reads "fix it" mid-line; a word in capitals ("PR review") keeps them. */
-function lowerSentenceStart(part: string): string {
-    return /^\p{Lu}\p{Ll}/u.test(part) ? part.charAt(0).toLocaleLowerCase() + part.slice(1) : part;
 }

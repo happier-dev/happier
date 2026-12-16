@@ -22,7 +22,7 @@ import {
     workflowValueIsDeclaredField,
 } from './workflowConditionValueOptions';
 import { workflowEditorStyles } from './workflowEditorStyles';
-import { WorkflowEventValueContext } from './WorkflowEventValueContext';
+import { useWorkflowTriggerSetupNote, WorkflowEventValueContext } from './WorkflowEventValueContext';
 
 const FIXED_VALUE = '$fixed';
 
@@ -89,6 +89,7 @@ export function WorkflowValuePicker(props: Readonly<{
 }>): React.ReactElement {
     const { theme } = useUnistyles();
     const valueContext = React.useContext(WorkflowEventValueContext);
+    const triggerSetupNote = useWorkflowTriggerSetupNote();
     const [open, setOpen] = React.useState(false);
     const [pathOpen, setPathOpen] = React.useState(false);
     const { draft, consumerBlockId, continuation, reference, fixedOnly } = props;
@@ -112,6 +113,7 @@ export function WorkflowValuePicker(props: Readonly<{
                     onOpenChange={setOpen}
                     search
                     searchPlaceholder={t('workflows.condition.findValue')}
+                    emptyLabel={triggerSetupNote}
                     showCategoryTitles
                     matchTriggerWidth={false}
                     // The field it fills names the list: its accessible name, and its title as a phone sheet.

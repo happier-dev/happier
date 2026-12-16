@@ -14,6 +14,7 @@ import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { WORKFLOW_TRIGGER_EVENT_CATALOG_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 
 import { useWorkflowCatalogProjection, type WorkflowCatalogScope } from '../presentation/useWorkflowCatalogProjection';
+import { formatDeclaredEventSentenceTitle } from './formatTriggerSummary';
 import type { WorkflowTriggerEventOption } from './workflowTriggerStarts';
 
 type EventCatalogFailure = Readonly<{ code: string; reason: string; details?: unknown }>;
@@ -89,6 +90,7 @@ export function useProjectedWorkflowTriggerEventOptions(
           localId: entry.event.identity.localId,
         },
         title,
+        sentenceTitle: formatDeclaredEventSentenceTitle(entry, title),
         description: description ?? undefined,
         automation: entry.event.automation,
         payloadSchema: entry.event.payloadSchema,

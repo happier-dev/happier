@@ -23723,6 +23723,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         chooseValue: 'Escolher um valor',
         chooseValueHint: 'Escolha algo que uma etapa anterior devolveu ou um valor pedido ao executar o workflow.',
         unsetSentence: '… escolher um valor',
+        setUpTriggerForValues: 'Configura o gatilho para usar os seus valores.',
         listOr: ({ list, last }: { list: string; last: string }) => `${list} ou ${last}`,
         listAnd: ({ list, last }: { list: string; last: string }) => `${list} e ${last}`,
         listSeparator: ", ",

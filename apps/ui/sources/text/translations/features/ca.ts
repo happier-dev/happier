@@ -23755,6 +23755,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         chooseValue: 'Tria un valor',
         chooseValueHint: 'Tria alguna cosa que hagi retornat un pas anterior o un valor que es demani en executar el workflow.',
         unsetSentence: '… tria un valor',
+        setUpTriggerForValues: "Configura l'activador per fer servir els seus valors.",
         listOr: ({ list, last }: { list: string; last: string }) => `${list} o ${last}`,
         listAnd: ({ list, last }: { list: string; last: string }) => `${list} i ${last}`,
         listSeparator: ", ",

@@ -23633,6 +23633,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         chooseValue: '選擇一個值',
         chooseValueHint: '選擇前面步驟傳回的內容,或執行工作流程時詢問的值。',
         unsetSentence: '… 選擇一個值',
+        setUpTriggerForValues: '設定觸發器後即可使用它的值。',
         listOr: ({ list, last }: { list: string; last: string }) => `${list}或${last}`,
         listAnd: ({ list, last }: { list: string; last: string }) => `${list}且${last}`,
         listSeparator: "、",
