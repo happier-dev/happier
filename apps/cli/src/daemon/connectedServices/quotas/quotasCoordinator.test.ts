@@ -2,6 +2,7 @@ import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCrypt
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { AccountEncryptionCurrentnessUnavailableError } from '@/api/client/accountEncryptionCurrentness';
+import { readAccountEncryptionCurrentnessForRead, runWithAccountEncryptionCurrentnessAttempt } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1, computeAccountRecoveryHistoryDigestV1, createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
@@ -253,7 +254,7 @@ async function createQualifiedQuotaRuntimeFixture(profile: QualifiedConnectedAcc
   };
 }
 
-it('reseals a retained quota Refresh outcome using the authenticated rotated Account root', async () => {
+it('uses fresh Account authority on every quota tick that can reseal retained quota Refresh outcomes', async () => {
   const homeUrl = 'https://quota-rotated-home.test';
   const now = 1_000_000;
   const oldSecret = new Uint8Array(32).fill(7);
@@ -299,6 +300,7 @@ it('reseals a retained quota Refresh outcome using the authenticated rotated Acc
   const metadata = { status: 'ok', fetchedAt: retained.fetchedAtMs, staleAfterMs: retained.staleAfterMs, refreshRequestedAt: now };
   const quota = { ref: profile.ref, content, metadata, sourceResolution: { source, recordId: retained.recordId,
     providerAccountId: recordKey.accountSubjectId, fetchedAt: retained.fetchedAtMs, staleAfterMs: retained.staleAfterMs } };
+  let revoked = false;
   const durableWrites: ReturnType<typeof QualifiedProviderAccountUsageWriteV4Schema.parse>[] = [];
   const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
     expect(String(url)).toBe(`${homeUrl}/v1/features/authenticated`);
@@ -309,7 +311,8 @@ it('reseals a retained quota Refresh outcome using the authenticated rotated Acc
     expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
     expect(new URL(url).origin).toBe(homeUrl);
     switch (new URL(url).pathname) {
-      case '/v1/account/encryption/currentness': return { status: 200, data: currentness };
+      case '/v1/account/encryption/currentness':
+        return revoked ? { status: 401, data: { error: 'unauthorized' } } : { status: 200, data: currentness };
       case '/v1/account/encryption': return { status: 200, data: { mode: currentness.mode, updatedAt: currentness.updatedAt } };
       case '/v4/connect/qualified/quotas': return { status: 200, data: quota };
       case '/v4/connect/qualified/provider-account-usage/record':
@@ -348,7 +351,29 @@ it('reseals a retained quota Refresh outcome using the authenticated rotated Acc
   });
   onTestFinished(() => { coordinator.disposeInBandQuotaPersistence(); fetch.mockRestore(); get.mockRestore(); post.mockRestore(); resetServerFeaturesClientForTests(); });
 
-  await runWithServerHttpBaseUrl(homeUrl, () => coordinator.tickOnce());
+  await runWithServerHttpBaseUrl(homeUrl, () => runWithAccountEncryptionCurrentnessAttempt(async () => {
+    const countCurrentness = () => get.mock.calls.filter(([url]) => (
+      new URL(url).pathname === '/v1/account/encryption/currentness'
+    )).length;
+    // A read-only caller can borrow this witness. A write-capable tick must ask Home.
+    await expect(readAccountEncryptionCurrentnessForRead({ credentials, token })).resolves.toMatchObject({ version: 2 });
+    const afterWarmRead = countCurrentness();
+    expect(afterWarmRead).toBe(1);
+
+    await coordinator.tickOnce();
+    const afterFirstTick = countCurrentness();
+    expect(afterFirstTick - afterWarmRead).toBe(1);
+
+    await coordinator.tickOnce();
+    const afterSameClockTick = countCurrentness();
+    expect(afterSameClockTick - afterFirstTick).toBe(1);
+    expect(durableWrites).toHaveLength(1);
+
+    revoked = true;
+    await expect(coordinator.tickOnce(new AbortController().signal))
+      .rejects.toMatchObject({ code: 'account_encryption_currentness_unavailable' });
+    expect(countCurrentness() - afterSameClockTick).toBe(1);
+  }));
 
   expect(durableWrites).toHaveLength(1);
   const write = durableWrites[0]!;
@@ -357,7 +382,6 @@ it('reseals a retained quota Refresh outcome using the authenticated rotated Acc
   expect(openSealedProviderAccountUsageSnapshot({ material: { type: 'contentRoot', contentRoot }, sealed: write.sealedPayload! })).toMatchObject({
     ...retained, state: 'error_last_known_good', diagnostics: [{ kind: 'provider_http', code: 'quota_refresh_consent_required', observedAtMs: now }],
   });
-  expect(get.mock.calls.map(([url]) => new URL(url).pathname).filter(path => path.endsWith('/currentness'))).toHaveLength(1);
   expect(post.mock.calls.map(([url]) => new URL(url).pathname).filter(path => path === ACCOUNT_RECOVERY_HISTORY_PATH_V1)).toHaveLength(1);
   expect(fixture.readCredential).not.toHaveBeenCalled();
 });
