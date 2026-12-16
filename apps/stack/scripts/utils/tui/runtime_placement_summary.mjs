@@ -10,6 +10,10 @@ export function resolveRuntimeRemoteServiceObservation(runtime, service) {
     && !['local', 'disabled'].includes(placement[serviceName])
     ? placement[serviceName]
     : null;
+  const expo = normalizeRecord(runtime?.expo);
+  if (serviceName === 'expo' && target && expo.forwardedProducer) {
+    return { target, running: expo.status === 'ready', status: expo.status === 'ready' ? 'running' : expo.status };
+  }
   const state = target ? normalizeRecord(remoteTargets[target]) : {};
   const serviceStatus = normalizeRecord(state.serviceStatus)[serviceName];
   // A native process observation cannot make its failed transport available.

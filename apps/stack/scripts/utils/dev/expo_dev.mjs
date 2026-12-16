@@ -23,6 +23,7 @@ import {
 } from '../stack/runtime_state.mjs';
 import { killProcessGroupOwnedByStack, listPidsWithEnvNeedle } from '../proc/ownership.mjs';
 import { readDependencyPublicationState, resolveDependencyInstallRoot, waitForDependencyRefresh } from '../proc/dependency_refresh.mjs';
+import { inspectPinnedExpoSource } from './pinned_expo_source.mjs';
 import { readCurrentDependencyGeneration, resolveDependencyGenerationContainer } from '../proc/dependency_generations.mjs';
 import { completeSourceRestart, publishSourceRestartFailure } from '../../runtime/shared/pending_source_start.mjs';
 import {
@@ -343,6 +344,7 @@ async function startDevExpoServer({
     return { ok: true, skipped: true, reason: 'disabled' };
   }
 
+  const pinnedRevision = baseEnv?.HAPPIER_STACK_EXPO_PINNED_REVISION;
   const wantTailscale = resolveExpoTailscaleEnabled({ env: baseEnv, expoTailscale });
   const publicExpoPort = Number(baseEnv?.HAPPIER_STACK_EXPO_PUBLIC_PORT);
   const needsPublicExpoHost = wantDevClient && Number.isInteger(publicExpoPort) && publicExpoPort > 0;
@@ -462,18 +464,22 @@ async function startDevExpoServer({
     });
 
     // Always publish runtime metadata when we can.
-    const publishRuntime = async ({ pid, port, status = 'ready', tailscaleForwarderPid = null, tailscaleIp = null, tailscaleEnabled = false }) => {
+    const publishRuntime = async ({ pid, port, pinnedSource = null, status = 'ready', tailscaleForwarderPid = null, tailscaleIp = null, tailscaleEnabled = false }) => {
       if (!stackMode || !runtimeStatePath) return;
       const nPid = Number(pid);
       const nPort = Number(port);
       const nTsPid = Number(tailscaleForwarderPid);
       await recordStackRuntimeUpdate(runtimeStatePath, {
         processes: {
+          expoForwardPid: null,
           expoPid: Number.isFinite(nPid) && nPid > 1 ? nPid : null,
           expoTailscaleForwarderPid: Number.isFinite(nTsPid) && nTsPid > 1 ? nTsPid : null,
         },
         expo: {
           status,
+          pinnedSource,
+          forwardedProducer: null,
+          remoteTarget: null,
           port: Number.isFinite(nPort) && nPort > 0 ? nPort : null,
           // For now keep these populated for callers that still expect webPort/mobilePort.
           webPort: wantWeb && Number.isFinite(nPort) && nPort > 0 ? nPort : null,
@@ -524,7 +530,7 @@ async function startDevExpoServer({
       Boolean(running.state?.tailscaleEnabled) &&
       (!hasRecordedTailscaleForwarder || !isPidAlive(tailscaleForwarderPid));
     const shouldReplaceRunningExpo =
-      restart ||
+      restart || Boolean(pinnedRevision) ||
       shouldRestartForApiServerMismatch ||
       shouldRestartForMetroConfigMismatch ||
       shouldRestartForPortFallbackInStackMode ||
@@ -761,9 +767,10 @@ async function startDevExpoServer({
       process.stderr.write(`[expo] ${line}\n`);
     };
 
-    const writeExpoState = async (proc) => {
+    const writeExpoState = async (proc, pinnedSource) => {
       await publishRuntime({
         pid: proc.pid,
+        pinnedSource,
         port: metroPort,
         status: 'starting',
         tailscaleForwarderPid: tailscaleResult?.pid ?? null,
@@ -892,6 +899,7 @@ async function startDevExpoServer({
       await waitForDependencyRefresh({ installDir, env, signal: restartAbort.signal });
       if (stopping()) throw new DOMException('Expo startup cancelled', 'AbortError');
       await refreshMetroConfigInspection();
+      const pinnedSource = pinnedRevision ? await inspectPinnedExpoSource({ revision: pinnedRevision, installDir, env }) : null;
       const metroGenerationRoot = resolveExpoMetroGenerationRoot({ installDir });
       if (metroGenerationRoot) env.HAPPIER_UI_METRO_GENERATION_ROOT = metroGenerationRoot;
       else delete env.HAPPIER_UI_METRO_GENERATION_ROOT;
@@ -963,7 +971,7 @@ async function startDevExpoServer({
           await requireSpawnedProcess(proc);
           supervisedProc = proc;
           children.push(proc);
-          await writeExpoState(proc, readiness);
+          await writeExpoState(proc, pinnedSource);
         },
         options: {
           ...normalizedSpawnOptions,

@@ -98,6 +98,7 @@ import { completeInterruptedStackStopBeforeStart } from './utils/stack/stop.mjs'
 import { resolveTauriPaneInvocation } from './utils/tui/tauri_mode.mjs';
 import { resolveReactNativeDevtoolsUrl } from './utils/dev/react_native_devtools.mjs';
 import { loadDevTargetsConfig, resolveDevTargetExecutionPolicy } from './utils/dev_targets/config.mjs';
+import { openPinnedExpoForward, parsePinnedExpoForward, retiredExpoForwardPatch } from './utils/dev_targets/pinned_expo_forward.mjs';
 import { runDevTargetsDoctor } from './utils/dev_targets/doctor.mjs';
 import {
   resolveDevTargetServicePlans,
@@ -169,6 +170,8 @@ async function main() {
           '--react-native-devtools',
           '--tauri',
           '--expo-tailscale',
+          '--expo-from=TARGET/STACK',
+          '--expo-revision=SHA',
           '--bind=loopback|lan',
           '--loopback',
           '--lan',
@@ -186,6 +189,7 @@ async function main() {
 	        '  hstack dev --mobile        # also start Expo dev-client Metro for mobile',
 	        '  hstack dev --rn-devtools   # open React Native DevTools (Metro debugger UI) in your browser',
 	        '  hstack dev --tauri         # start the desktop Tauri shell against this stack',
+          '  hstack dev --expo-from=TARGET/STACK --expo-revision=SHA # forward a running exact web producer',
 	        '  hstack dev --expo-tailscale # forward Expo to Tailscale interface for remote access',
 	        '  hstack dev --bind=loopback  # prefer localhost-only URLs (not reachable from phones)',
 	        '  hstack dev --no-server --server-url=https://api.example.com',
@@ -283,7 +287,13 @@ async function main() {
       env: baseEnv,
     });
   }
-  const startOwnedExpo = Boolean((startUi || startMobile) && !borrowedExpo);
+  const pinnedExpoSelection = kv.has('--expo-from') || kv.has('--expo-revision')
+    ? parsePinnedExpoForward(kv.get('--expo-from'), kv.get('--expo-revision')) : null;
+  if (pinnedExpoSelection && (!stackMode || borrowedExpo || !startUi || startMobile || startTauri)) {
+    throw new Error('[expo] an exact producer forward requires a named web-only dev Stack that owns its UI route');
+  }
+  const pinnedRevision = baseEnv.HAPPIER_STACK_EXPO_PINNED_REVISION;
+  const startOwnedExpo = Boolean((startUi || startMobile) && !borrowedExpo && !pinnedExpoSelection);
   const devTargetsEnabled = !flags.has('--no-dev-targets');
   const loadedDevTargets = await loadDevTargetsConfig({ stackName, env: baseEnv, allowMissing: true });
   if (!json && stackMode && runtimeStatePath) {
@@ -499,7 +509,7 @@ async function main() {
   };
   // Admit dependencies before observing an incumbent's Metro inputs. The
   // no-watch adopted-runtime decision must also see any initial refresh.
-  if (!preparedRestart) {
+  if (!preparedRestart && (!pinnedExpoSelection || startServer || startDaemon)) {
     await ensureDepsInstalled(repoDir, 'development stack', {
       env: baseEnv, prepareComponentOutputs: false,
     }).catch(error => reportStartupFailure('dependencies', error));
@@ -516,7 +526,7 @@ async function main() {
   if (expoAlreadyRunning) {
     try {
       const metroConfig = await inspectExpoMetroConfigState({ projectDir: uiDir, state: expoRunning.state, env: baseEnv });
-      expoAlreadyRunning = metroConfig.current;
+      expoAlreadyRunning = metroConfig.current && !pinnedRevision;
     } catch {
       // Config inspection must not make an otherwise available Stack fail closed.
     }
@@ -542,7 +552,7 @@ async function main() {
     : { admitted: false, reason: 'not_requested', detail: null };
 
   if (shouldExitAdoptedDevRuntime({
-    serviceTargetCount: servicePlans.targets.length,
+    serviceTargetCount: servicePlans.targets.length + Number(Boolean(pinnedExpoSelection)),
     restart,
     watchEnabled,
     serverRequested: startServer,
@@ -587,7 +597,8 @@ async function main() {
       ownerPid: process.pid,
       ports: { server: requestedStartServer ? serverPort : null },
       serverConnection: requestedStartServer ? null : { internalServerUrl, publicServerUrl },
-      ...(initialRemoteExpoProjection ? { expo: initialRemoteExpoProjection } : {}),
+      placement: { expo: startExpo ? 'local' : remoteExpoPlan?.target.name ?? 'disabled' },
+      ...((remoteExpoPlan || pinnedExpoSelection) ? { expo: initialRemoteExpoProjection } : {}),
       runtimeSnapshotId: null,
       serveUi: null,
     }, { continueOwner: true });
@@ -716,10 +727,31 @@ async function main() {
     if (publicationWatcher) watchers.push(publicationWatcher);
     console.log(`[local] Expo dependency publications: observing ${dependencyReload.expo.descriptor.paths[0]}`);
   }
-  const expoStartup = startExpo ? ensureExpoAvailable().catch(error => {
+  let pinnedExpoForward;
+  const attachPinnedExpo = async selection => {
+    const forward = await openPinnedExpoForward({
+      selection, targets: loadedDevTargets.config.targets, stackName,
+      stackBaseDir: autostart.baseDir, env: baseEnv, signal: startupAbort.signal,
+    });
+    try {
+      await recordStackRuntimeUpdate(runtimeStatePath, forward.patch);
+    } catch (error) {
+      await forward.close().catch(cleanup => console.error(cleanup.message));
+      throw error;
+    }
+    pinnedExpoForward = forward;
+    void forward.completion.then(async () => {
+      if (pinnedExpoForward !== forward) return;
+      pinnedExpoForward = null;
+      await recordStackRuntimeUpdate(runtimeStatePath, retiredExpoForwardPatch);
+    }).catch(error => reportStartupFailure('expo forward', error));
+    return forward;
+  };
+  const expoStartup = (pinnedExpoSelection ? attachPinnedExpo(pinnedExpoSelection)
+    : startExpo ? ensureExpoAvailable() : Promise.resolve(null)).catch(error => {
     expoResEarly = reportStartupFailure('expo', error);
     return expoResEarly;
-  }) : Promise.resolve(null);
+  });
 
   if (priorRuntimeServer.admitted) {
     console.log(
@@ -1147,7 +1179,7 @@ async function main() {
       await recordStackRuntimeUpdate(runtimeStatePath, {
         placement: {
           server: startServer ? 'local' : servicePlans.targets.find((plan) => plan.services.server)?.target.name ?? 'external',
-          expo: startExpo ? 'local' : remoteExpoPlan?.target.name ?? 'disabled',
+          ...(!pinnedExpoSelection ? { expo: startExpo ? 'local' : remoteExpoPlan?.target.name ?? 'disabled' } : {}),
           daemon: startDaemon ? 'local' : servicePlans.targets.find((plan) => plan.services.daemon)?.target.name ?? 'disabled',
         },
         remoteTargets: Object.fromEntries(servicePlans.targets.map((plan) => [
@@ -1307,6 +1339,9 @@ async function main() {
     const preserveDaemonOnShutdown = shutdownRequest?.preserveDaemon === true;
     console.log('\n[local] shutting down...');
 
+    const forward = pinnedExpoForward;
+    pinnedExpoForward = null;
+    await forward?.close().catch(error => console.error(error.message));
     if (devTargetsController) {
       await devTargetsController.close({ preserveDaemon: preserveDaemonOnShutdown }).catch(() => {});
     }

@@ -71,6 +71,7 @@ export function projectBorrowedExpoRuntime({
     devClientEnabled: expo.devClientEnabled === true,
     source: remote.target ? 'remote_target' : (localEndpoint?.source ?? 'local'),
     remoteTarget: remote.target,
+    ...(expo.pinnedSource ? { pinnedSource: expo.pinnedSource } : {}),
     ...(!running && restartFailure ? { failure: restartFailure } : {}),
     ...(runtimeStartedAt ? { runtimeStartedAt } : {}),
   };
