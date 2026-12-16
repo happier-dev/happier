@@ -10,6 +10,7 @@ import { assertPluginCollectionContentEnvelopeForModeV1, PLUGIN_COLLECTION_QUERY
 import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/protocol/plugins/data/collectionQueryWireV1';
 import type { Tx } from '@/storage/inTx';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { mergeResourceGrantArmPages, resolveResourceGrantAccessFromFacts, resourceGrantPageAccessArms } from '@/app/teams/resourceGrantAccess';
 import { resolveGrantableTeamForActorInTx } from '@/app/teams/queries';
 import { collectionAccessFactsSelect, collectionGrantFacts } from './sharingStorage';
@@ -113,8 +114,9 @@ export function putSharedCollectionResource(actorAccountId: string, request: Plu
 }
 
 /** Counts and pages share the candidate access arms; scope is independent of read admission.
- * A selected Team is one arm bounded by its exact rows; otherwise each received grant arm
- * is its own index-servable query and callers merge them. */
+ * A selected Team resolves candidate row IDs through PluginCollectionGrant's team/group indexes
+ * instead of scanning PluginCollectionRow with correlated OR predicates; otherwise each received
+ * grant arm is its own index-servable query and callers merge them. */
 async function sharedCollectionCandidatesInTx(tx: Tx, actorAccountId: string, sharedWithTeamId?: string): Promise<readonly Prisma.PluginCollectionRowWhereInput[]> {
     if (sharedWithTeamId && !await resolveGrantableTeamForActorInTx(tx, { actorAccountId, teamId: sharedWithTeamId })) {
         return [];
@@ -122,24 +124,51 @@ async function sharedCollectionCandidatesInTx(tx: Tx, actorAccountId: string, sh
     const access = resourceGrantPageAccessArms(actorAccountId, (arm, grantWhere): Prisma.PluginCollectionRowWhereInput =>
         ({ grants: { some: { principalKind: arm, ...grantWhere } } }));
     if (!sharedWithTeamId) return access.received.map(arm => ({ deletedAt: null, ...arm }));
-    return [{
-        deletedAt: null,
-        grants: { some: { OR: [
-            { principalKind: 'team', teamId: sharedWithTeamId },
-            { principalKind: 'group', teamGroup: { teamId: sharedWithTeamId } },
-        ] } },
-        OR: [access.owned, ...access.received],
-    }];
+    const rowAccessWhere: Prisma.PluginCollectionRowWhereInput = { deletedAt: null, OR: [access.owned, ...access.received] };
+    const rowIds = new Set<string>();
+    const teamGrants = await tx.pluginCollectionGrant.findMany({
+        where: { principalKind: 'team', teamId: sharedWithTeamId, row: rowAccessWhere },
+        select: { rowDbId: true },
+    });
+    for (const grant of teamGrants) rowIds.add(grant.rowDbId);
+    const teamGroupIds = (await tx.teamGroup.findMany({
+        where: { teamId: sharedWithTeamId },
+        select: { id: true },
+    })).map(group => group.id);
+    for (const groupIds of portableQueryChunks({ values: teamGroupIds, bindingsPerValue: 1, fixedBindings: 32 })) {
+        const groupGrants = await tx.pluginCollectionGrant.findMany({
+            where: { principalKind: 'group', teamGroupId: { in: [...groupIds] }, row: rowAccessWhere },
+            select: { rowDbId: true },
+        });
+        for (const grant of groupGrants) rowIds.add(grant.rowDbId);
+    }
+    if (rowIds.size === 0) return [];
+    const sortedRowIds = [...rowIds].sort();
+    return portableQueryChunks({ values: sortedRowIds, bindingsPerValue: 1, fixedBindings: 16 })
+        .map(chunk => ({ deletedAt: null, id: { in: [...chunk] } }));
 }
 
 /** Existing Collection rows/grants own discovery; no declaration or inventory registry is read. */
 export async function countTeamSharedCollectionsInTx(tx: Tx, input: Readonly<{ actorAccountId: string; sharedWithTeamId: string }>): Promise<Readonly<{
     ok: true; collections: readonly Readonly<{ collection: Pick<PluginCollectionSharingAddressV1, 'pluginId' | 'collectionId'>; count: number }>[];
 }>> {
-    // A selected Team is a single bounded arm.
-    const [where] = await sharedCollectionCandidatesInTx(tx, input.actorAccountId, input.sharedWithTeamId);
-    const rows = where ? await tx.pluginCollectionRow.groupBy({ by: ['pluginId', 'collectionId'], where, _count: { _all: true } }) : [];
-    return { ok: true as const, collections: rows.map(row => ({ collection: { pluginId: row.pluginId, collectionId: row.collectionId }, count: row._count._all })) };
+    const candidates = await sharedCollectionCandidatesInTx(tx, input.actorAccountId, input.sharedWithTeamId);
+    if (candidates.length === 0) return { ok: true as const, collections: [] };
+    if (candidates.length === 1) {
+        const rows = await tx.pluginCollectionRow.groupBy({ by: ['pluginId', 'collectionId'], where: candidates[0]!, _count: { _all: true } });
+        return { ok: true as const, collections: rows.map(row => ({ collection: { pluginId: row.pluginId, collectionId: row.collectionId }, count: row._count._all })) };
+    }
+    const counts = new Map<string, { collection: Pick<PluginCollectionSharingAddressV1, 'pluginId' | 'collectionId'>; count: number }>();
+    for (const where of candidates) {
+        const rows = await tx.pluginCollectionRow.groupBy({ by: ['pluginId', 'collectionId'], where, _count: { _all: true } });
+        for (const row of rows) {
+            const key = JSON.stringify([row.pluginId, row.collectionId]);
+            const existing = counts.get(key);
+            if (existing) existing.count += row._count._all;
+            else counts.set(key, { collection: { pluginId: row.pluginId, collectionId: row.collectionId }, count: row._count._all });
+        }
+    }
+    return { ok: true as const, collections: [...counts.values()] };
 }
 
 /** Cursor pages candidates at the shared grant owner; no ungranted body reaches a caller. */
