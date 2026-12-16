@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Platform, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 import {
   ColumnRow,
@@ -414,7 +415,8 @@ const AppSidebarDestinationRow = React.memo(function AppSidebarDestinationRow(
   );
 });
 
-const FOOT_PADDING_HORIZONTAL_PX = 4;
+// The foot keeps the rows' gutter, so its controls stand on the same edges as the rows above (lab `shell-top-1212`).
+const FOOT_PADDING_HORIZONTAL_PX = HAPPIER_COLLECTION_LIST_METRICS.rowInset;
 
 const stylesheet = StyleSheet.create((theme) => ({
   top: {

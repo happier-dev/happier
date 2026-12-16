@@ -122,6 +122,16 @@ export const SESSIONS_LIBRARY_DESTINATION_ID = 'sessionsLibrary';
 export const DISCUSSIONS_DESTINATION_ID = 'discussions';
 
 /**
+ * What the phone's More leads with before anyone customizes it (First Open decision 15), in this order: the Sessions
+ * pages, then Reviews, Boards, Machines and Settings; the rest follow in catalog order and the person's placements
+ * still win. Discussions joins after External sessions with its page (Part 2). The catalog keeps its rows in rail band order (the Sessions pages lead the library band).
+ */
+export const MORE_LEADING_DESTINATION_IDS: readonly string[] = Object.freeze([
+    SESSIONS_LIBRARY_DESTINATION_ID, BROWSE_EXISTING_SESSIONS_DESTINATION_ID,
+    'reviews', 'boards', 'machines', 'settings',
+]);
+
+/**
  * The columns this host can stand beside a page. `AppShellColumn` renders each through one table
  * typed against this list, so a column id without a renderer is a type error. A placement naming any
  * other column falls back to the rail.
@@ -216,8 +226,8 @@ export type CompactAppBuiltinDestination = CompactAppDestinationCommon & Readonl
     band?: Extract<AppRailBand, 'work' | 'together' | 'library'>;
     /**
      * The rail already draws this destination as one of its own footer controls (Machines is the
-     * `app-rail-machines` icon and its popover), so the rail, its customizer and the phone launcher do
-     * not list it again; it stays a visible destination for the command palette and location.
+     * `app-rail-machines` icon and its popover), so the rail and its customizer do not list it again; it
+     * stays a visible destination for the command palette, location and the phone's More, which has no rail.
      */
     railControl?: 'footer';
     /** Reuse this resource on ordinary navigation; explicit new-tab/split intents remain independent. */
@@ -445,7 +455,7 @@ function readBuiltinDestinationRows(): readonly BuiltinDestinationRow[] {
     ];
 }
 
-/** A destination the rail draws as its own control, so rail lists (rail, customizer, phone launcher) skip it. */
+/** A destination the rail draws as its own control, so rail lists (rail, customizer) skip it. */
 export function isRailControlDestination(destination: CompactAppDestination): boolean {
     return destination.kind === 'builtin' && destination.railControl !== undefined;
 }

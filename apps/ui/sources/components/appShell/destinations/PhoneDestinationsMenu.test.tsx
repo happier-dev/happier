@@ -189,7 +189,7 @@ describe('PhoneDestinationsMenu', () => {
         expect(menuOf(screen).props.popoverAnchorAlign).toBe('end');
     });
 
-    it("leads with the app's own shortcuts and keeps plugin destinations under the hairline, then Customize", async () => {
+    it("leads with decision 15's More order and keeps plugin destinations under the hairline, then Customize", async () => {
         setCatalog({
             // `quiet` asks for no placement: contextual (owner Q3), so it waits in Customize, not here.
             pages: [page('log', { requestedPlacement: { kind: 'column', column: 'sessions' } }), page('board', RAIL), page('quiet')],
@@ -200,24 +200,27 @@ describe('PhoneDestinationsMenu', () => {
         const { onBar, ...sections } = groups(menu);
         expect(onBar?.every(id => id.startsWith('phone-launcher-main:'))).toBe(true);
         expect(sections).toEqual({
-            // Home leads More. Other destinations remain in More until the person places them on Bar.
+            // Home leads More, then Search in its existing role, then decision 15's order: Sessions, External sessions,
+            // Reviews, Boards, Machines and Settings. A phone has no rail, so Machines is an ordinary row.
+            // The rest follow in catalog order; every destination stays in More until the person places it on Bar.
             home: ['phone-launcher-home'],
             more: [
                 'sessions-search-all-button',
-                'compact-app-destination:bots',
+                'compact-app-destination:sessionsLibrary',
+                'external-sessions-browse-button',
+                'compact-app-destination:reviews',
+                'compact-app-destination:boards',
+                'compact-app-destination:machines',
+                'compact-app-destination:settings',
                 'compact-app-destination:friends',
-                'compact-app-destination:artifacts',
+                'compact-app-destination:bots',
                 'compact-app-destination:deployments',
                 'compact-app-destination:monitoring',
-                'compact-app-destination:boards',
-                'compact-app-destination:reviews',
-                'external-sessions-browse-button',
+                'compact-app-destination:artifacts',
                 'compact-app-destination:plugin:acme.log:log',
                 'compact-app-destination:plugins',
                 'compact-app-destination:plugin:acme.board:board',
                 'compact-app-destination:rightSidebarTab:plugin:acme.review:review-panel',
-                // Settings is a main screen (owner 11-10): in More until it is pinned.
-                'compact-app-destination:settings',
             ],
             customize: ['phone-launcher-customize'],
             recovery: ['plugin-app-pages-menu'],

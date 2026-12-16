@@ -238,6 +238,24 @@ describe('AppRail measured room', () => {
         expect(customize).toHaveBeenCalledOnce();
     });
 
+    // U10 D11 / decision 15: More leads with Sessions, carrying the passive count the phone's More reads too, then
+    // External sessions.
+    it('leads More with Sessions, then External sessions, and puts the passive Sessions count on its row', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const { SessionsLibraryMenuCount } = await import('@/components/sessions/library/SessionsLibraryMenuCount');
+        const screen = await renderScreen(<InjectedAuthProvider credentials={null}><InboxSummaryProvider><AppRailSurface entries={entries()}
+            activeId={null} onOpen={() => {}} renderFooter={item => <View testID={item.id} />} /></InboxSummaryProvider></InjectedAuthProvider>);
+        await act(async () => screen.findByTestId('app-rail')?.props.onLayout?.(layout(810)));
+        await screen.pressByTestIdAsync('app-rail-more.trigger');
+        await flushHookEffects({ cycles: 1, advanceTimersMs: 0 });
+        const more = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'app-rail-more')!;
+        const ids = (more.props.items as readonly { id: string }[]).map(item => item.id);
+        expect(ids.slice(0, 2)).toEqual(['sessionsLibrary', 'browseExistingSessions']);
+        const sessions = (more.props.items as readonly { id: string; rightElement?: React.ReactElement }[]).find(item => item.id === 'sessionsLibrary');
+        expect(sessions?.rightElement?.type).toBe(SessionsLibraryMenuCount);
+    });
+
     it.each([
         ['app-rail-usage', '/settings/usage', 'settings.usage'],
         ['app-rail-machines', '/machines', 'settings.machines'],

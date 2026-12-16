@@ -9,7 +9,6 @@ import { DestinationInstanceHost } from '@/components/appShell/workspace/Destina
 import { act } from 'react-test-renderer';
 import { buildMachineAddHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import { resolveCliInvokerNameForCurrentApp } from '@/sync/runtime/resolvePublicReleaseRing';
-import { readNewSessionDraftProjectionFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { storage } from '@/sync/domains/state/storage';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -125,13 +124,6 @@ async function renderSessions(element: React.ReactElement) {
     return renderScreen(element);
 }
 
-function selectedDraft() {
-    const route = routerPushSpy.mock.lastCall?.[0] as { params: { draftId: string } };
-    return readNewSessionDraftProjectionFromRepository({
-        scope: { serverId: account.serverId, accountId: 'account-1' }, draftId: route.params.draftId,
-    })?.draft;
-}
-
 describe('SessionsListEmptyState', () => {
     it('keeps empty guidance in the parent scroller when the catalog omits External sessions', async () => {
         storage.getState().applySettingsLocal({ featureToggles: { 'sessions.direct': false } });
@@ -190,65 +182,43 @@ describe('SessionsListEmptyState', () => {
         expect(routerPushSpy).not.toHaveBeenCalled();
     });
 
-    it('renders one start-session action per online machine and keeps the CLI guidance inline', async () => {
+    // U10 D8: the empty column drew New session as ghost text and Browse as bold bare text, then repeated New session
+    // as a per-Machine card. The lab draws one bordered New session and the Browse link under it.
+    it('draws one bordered New session and the Browse link, with no per-Machine card, when a Machine is online', async () => {
         const nowMs = Date.now();
         machinesMock = [
             createMachine({ id: 'm-online', host: 'leeroy-mbp', active: true, activeAt: nowMs }),
-            createMachine({ id: 'm-offline', host: 'studio-mac', active: true, activeAt: nowMs - (2 * 60_000) }),
+            createMachine({ id: 'm-other', host: 'studio-mac', active: true, activeAt: nowMs }),
         ];
-
+        storage.getState().applySettingsLocal({ featureToggles: { 'sessions.direct': true } });
         const { SessionsListEmptyState } = await import('./SessionsListEmptyState');
-        const screen = await renderSessions(<SessionsListEmptyState kind="create_session" targetLabel="leeroy-mbp" />);
+        const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+        const screen = await renderSessions(<SessionsListEmptyState kind="create_session" targetLabel="leeroy-mbp" surface="sidebar" />);
 
-        expect(
-            screen.findAllByType('Text' as never)
-                .some((node) => flattenTextValue(node.props.children) === 'sessionsList.emptyState.startSessionOnMachine:leeroy-mbp'),
-        ).toBe(true);
-        expect(
-            screen.findAllByType('Text' as never)
-                .some((node) => flattenTextValue(node.props.children) === 'sessionsList.emptyState.startSessionOnMachineSubtitle'),
-        ).toBe(true);
-        expect(() => screen.findByProps({ testID: 'sessions-empty-state-machine:m-offline' })).toThrow();
+        const buttons = screen.findAllByType(RoundButton).map(node => ({ testID: node.props.testID, display: node.props.display, leading: node.props.leading !== undefined }));
+        expect(buttons).toEqual([
+            { testID: 'sessions-empty-state-new-session', display: 'secondary', leading: false },
+            { testID: 'sessions-empty-state-earlier-sessions', display: 'inverted', leading: true },
+        ]);
+        expect(screen.root.findAll(node => typeof node.props.testID === 'string' && node.props.testID.startsWith('sessions-empty-state-machine:'))).toHaveLength(0);
         expect(
             screen.findAllByType('Text' as never)
                 .some((node) => flattenTextValue(node.props.children).includes(resolveCliInvokerNameForCurrentApp())),
         ).toBe(true);
+        await screen.pressByTestIdAsync('sessions-empty-state-earlier-sessions');
+        expect(routerNavigateSpy.mock.lastCall?.[0]).toBe('/external/browse');
     });
 
-    it('routes the machine action into the new-session flow with machine and server context', async () => {
-        machinesMock = [
-            createMachine({ id: 'm-online', host: 'leeroy-mbp' }),
-        ];
-
+    it('stands the first-run New session bordered, with the Browse link under it in the same action group', async () => {
+        storage.getState().applySettingsLocal({ featureToggles: { 'sessions.direct': true } });
         const { SessionsListEmptyState } = await import('./SessionsListEmptyState');
-        const screen = await renderSessions(<SessionsListEmptyState kind="create_session" targetLabel="leeroy-mbp" />);
-
-        await screen.pressByTestIdAsync('sessions-empty-state-machine:m-online');
-
-        await expect.poll(() => routerPushSpy.mock.lastCall?.[0]).toEqual({
-            pathname: '/new',
-            params: {
-                draftId: expect.any(String),
-            },
-        });
-        expect(selectedDraft()).toMatchObject({ selectedMachineId: 'm-online', targetServerId: account.serverId });
-    });
-
-    it('offers every online same-name Machine with a distinguishable label', async () => {
-        machinesMock = [createMachine({ id: 'd4ac-machine', host: 'same-host' }),
-            createMachine({ id: 'f874-machine', host: 'same-host' })];
-        const { SessionsListEmptyState } = await import('./SessionsListEmptyState');
-        const { Item } = await import('@/components/ui/lists/Item');
-        const screen = await renderSessions(<SessionsListEmptyState kind="create_session" targetLabel="same-host" />);
-        expect(screen.findAllByType(Item).filter(node => node.props.testID?.startsWith('sessions-empty-state-machine:'))
-            .map(node => ({ id: node.props.testID, title: node.props.title })))
+        const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+        const screen = await renderSessions(<SessionsListEmptyState kind="connect_machine" targetLabel="Computer" surface="sidebar" />);
+        expect(screen.findAllByType(RoundButton).map(node => ({ testID: node.props.testID, display: node.props.display, leading: node.props.leading !== undefined })))
             .toEqual([
-                { id: 'sessions-empty-state-machine:d4ac-machine', title: 'sessionsList.emptyState.startSessionOnMachine:same-host · d4ac' },
-                { id: 'sessions-empty-state-machine:f874-machine', title: 'sessionsList.emptyState.startSessionOnMachine:same-host · f874' },
+                { testID: 'sessions-empty-state-first-run-action', display: 'secondary', leading: false },
+                { testID: 'sessions-empty-state-earlier-sessions', display: 'inverted', leading: true },
             ]);
-        await screen.pressByTestIdAsync('sessions-empty-state-machine:f874-machine');
-        await expect.poll(() => routerPushSpy.mock.lastCall?.[0]).toBeTruthy();
-        expect(selectedDraft()).toMatchObject({ selectedMachineId: 'f874-machine', targetServerId: account.serverId });
     });
 
     it.each(['default', 'sidebar'] as const)('shows the first-run scene and New session on the %s surface', async (surface) => {
@@ -291,6 +261,5 @@ describe('SessionsListEmptyState', () => {
         expect(screen.findByTestId('sessions-empty-state-title')).not.toBeNull();
         expect(screen.findByTestId('sessions-empty-state-description')).not.toBeNull();
         expect(screen.findByTestId('sessions-empty-state-open-setup')).toBeNull();
-        expect(() => screen.findByProps({ testID: 'sessions-empty-state-machine:m-online' })).toThrow();
     });
 });

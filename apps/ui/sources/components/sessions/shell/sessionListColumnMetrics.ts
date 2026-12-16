@@ -1,4 +1,4 @@
-import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_COLLECTION_LIST_TEXT, HAPPIER_SHELL_TITLE_ROW_CONTROL_PX } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_SHELL_TITLE_ROW_CONTROL_PX } from '@happier-dev/plugin-ui/presentation';
 
 import { COMPACT_SEARCH_FIELD_CLOSE_BUTTON_SIZE_PX } from '@/components/ui/forms/CompactSearchField';
 import { TITLE_ROW_HEADER_CONTROL, type HeaderControlMetrics } from '@/components/ui/icons/iconButtonGlyphSize';
@@ -18,13 +18,3 @@ export const SESSION_LIST_COLUMN_METRICS = Object.freeze({
 
 /** The header's controls under a precise pointer (Search, ⋯): the touch size comes from `useHeaderControlMetrics`. */
 export const SESSION_LIST_HEADER_CONTROL: HeaderControlMetrics = TITLE_ROW_HEADER_CONTROL;
-
-const list = HAPPIER_COLLECTION_LIST_METRICS;
-const firstLabelLineStart = list.groupLabelFirstPaddingTop + list.groupLabelHeight
-    - HAPPIER_COLLECTION_LIST_TEXT.groupTitle.lineHeight - list.groupLabelPaddingBottom;
-
-/** Leave one section gap on each side of the Bots slot, counting the space already owned by its neighbours. */
-export const SESSION_LIST_BOTS_SLOT_SPACING = Object.freeze({
-    marginTop: list.groupLabelPaddingTop - list.headerGap,
-    marginBottom: list.groupLabelPaddingTop - firstLabelLineStart,
-});

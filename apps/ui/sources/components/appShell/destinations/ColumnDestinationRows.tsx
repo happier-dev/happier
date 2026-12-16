@@ -12,7 +12,6 @@ import {
     BROWSE_EXISTING_SESSIONS_DESTINATION_ID,
     SEARCH_DESTINATION_ID,
     isCompactAppDestinationVisible,
-    isRailControlDestination,
     resolveCurrentAppDestination,
     selectAppDestinationsInPlacement,
     useActivateAppDestination,
@@ -36,11 +35,13 @@ import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { useIsTablet } from '@/utils/platform/responsive';
 
 const stylesheet = StyleSheet.create(() => ({
-    // Beside the rail the column's own entries keep a small gap under the title strip, on the same
-    // plane the column paints (`appShellColumnSurface`), so the column reads as one surface.
-    column: {
-        // The column's header gap: the first entry stands one rail step under the title row (r2 item 3).
+    // Every column row group keeps a small gap above its first row, on the same plane the column paints
+    // (`appShellColumnSurface`), so the column reads as one surface: the untitled group's header spacer is
+    // cancelled and the column's header gap stands in its place (r2 item 3; lab A-30, the first row 8 under the strip).
+    group: {
         marginTop: -(Platform.select(ITEM_GROUP_HEADER_NO_TITLE_PADDING_TOP_PX) ?? 0) + HAPPIER_COLLECTION_LIST_METRICS.headerGap,
+    },
+    column: {
         // The column's own rows are a group: the list's first group label after them keeps its air under the
         // header and gains this, so it stands the same group pause below them as every other group (owner 11-11).
         marginBottom: HAPPIER_COLLECTION_LIST_METRICS.groupLabelPaddingTop - HAPPIER_COLLECTION_LIST_METRICS.groupLabelFirstPaddingTop,
@@ -51,9 +52,9 @@ const ROW_FILL_SHAPE_STYLE = { borderRadius: SESSION_LIST_ROW_SELECTION_RADIUS }
 /** The phone's tab bar reaches these destinations itself, so its shortcuts menu does not repeat them. */
 const PHONE_TAB_BAR_DESTINATION_IDS: ReadonlySet<string> = new Set(TAB_TYPES);
 
+/** A phone has no rail, so a destination the desktop rail draws as its own control (Machines) is an ordinary More row. */
 function selectPhoneLauncherDestinations(catalog: readonly CompactAppDestination[]): readonly CompactAppDestination[] {
     return catalog.filter((destination) => isCompactAppDestinationVisible(destination)
-        && !isRailControlDestination(destination)
         && !PHONE_TAB_BAR_DESTINATION_IDS.has(destination.id));
 }
 
@@ -183,11 +184,14 @@ export const ColumnRow = React.memo(function ColumnRow(props: Readonly<{
     /></WorkspaceDestinationRow>;
 });
 
-/** The column rows' group: the column's own plane and its sheet edge, where the session sheets start. */
+/**
+ * The column rows' group: the column's own plane and its sheet edge, where the session sheets start, its first row
+ * one header gap under whatever stands above it (the title strip for the navigation rows).
+ */
 export function ColumnRowGroup(props: Readonly<{ children: React.ReactNode; style?: React.ComponentProps<typeof ItemGroup>['style'] }>) {
     return (
         <ItemGroup
-            style={props.style}
+            style={[stylesheet.group, props.style]}
             // Columns keep their own plane.
             surface="none"
             constrainToContentWidth={false}

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierPressable, useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_COLLECTION_LIST_METRICS, HappierPressable, useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 
 import {
     ConnectionStatusControl,
@@ -158,6 +158,10 @@ const AppRailAccountTrigger = React.memo(function AppRailAccountTrigger(props: R
     );
 });
 
+// Named, in the column's foot, the avatar stands one gutter inside the trigger's fill and the name a row gap after it,
+// so with the foot on the rows' gutter the avatar and name sit where lab `shell-top-1212` draws them.
+const NAMED_AVATAR_INSET_PX = HAPPIER_COLLECTION_LIST_METRICS.rowInset;
+
 const stylesheet = StyleSheet.create((theme) => ({
     trigger: {
         width: APP_RAIL_ITEM_SIZE_PX,
@@ -172,7 +176,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         minWidth: APP_RAIL_ITEM_SIZE_PX,
         flexDirection: 'row',
         gap: theme.space.s8,
-        paddingLeft: (APP_RAIL_ITEM_SIZE_PX - APP_RAIL_AVATAR_SIZE_PX) / 2,
+        paddingLeft: NAMED_AVATAR_INSET_PX,
         paddingRight: theme.space.s12,
     },
     name: {
@@ -189,7 +193,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     // The dot stays on the avatar's corner, not the trigger's.
     statusNamed: {
         right: undefined,
-        left: (APP_RAIL_ITEM_SIZE_PX - APP_RAIL_AVATAR_SIZE_PX) / 2 + APP_RAIL_AVATAR_SIZE_PX - 9,
+        left: NAMED_AVATAR_INSET_PX + APP_RAIL_AVATAR_SIZE_PX - 9,
     },
     status: {
         position: 'absolute',

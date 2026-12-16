@@ -12390,11 +12390,6 @@ const enSessionsList = {
     description: 'Start a session on one of your online machines.',
     descriptionPrefix: 'Start a session on one of your machines using ',
     descriptionSuffix: ' in your terminal, or using the buttons below.',
-    actionsTitle: 'Start a session',
-    startSessionOnMachine: ({ machine }: { machine: string }) =>
-      `Start a session on ${machine}`,
-    startSessionOnMachineSubtitle:
-      'Choose a folder and open a new session on this machine.',
     firstRunLine: "Sessions you start appear here.",
     reconnectMachineActionSubtitle:
       'Reconnect the background service so this machine can start sessions again.',

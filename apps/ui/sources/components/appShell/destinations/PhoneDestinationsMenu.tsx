@@ -29,17 +29,11 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { destinationRowTestId, useColumnDestinations } from '@/components/appShell/destinations/ColumnDestinationRows';
 import { CompactAppDestinationBadge } from '@/components/appShell/destinations/CompactAppDestinationBadge';
-import { SEARCH_DESTINATION_ID, SESSIONS_LIBRARY_DESTINATION_ID, type CompactAppDestination } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { MORE_LEADING_DESTINATION_IDS, SEARCH_DESTINATION_ID, SESSIONS_LIBRARY_DESTINATION_ID, type CompactAppDestination } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { usePluginAppPagesMenu } from '@/components/appShell/destinations/PluginAppPagesMenu';
 import { PHONE_HOME_ROUTE, useOpenPhoneHome } from '@/components/navigation/shell/PhoneHomeLogoButton';
 import { useDestinationPathname } from '@/components/appShell/workspace/DestinationInstanceHost';
 
-/**
- * What leads More before anyone customizes it: Search finds anything, Bots carries what needs you, Friends
- * are the people (no longer a tab, owner Q4) and Artifacts are what a phone is used to check. Nothing is on
- * the bar until the person puts it there (owner 11-06); Workflows is a tab.
- */
-const PHONE_LAUNCHER_LEADING_IDS: readonly string[] = [SEARCH_DESTINATION_ID, 'bots', 'friends', 'artifacts'];
 const CUSTOMIZE_ITEM_ID = 'phone-launcher:customize';
 /** A main tab's row in More; the tab itself stays the navigation authority. */
 const MAIN_TAB_ITEM_PREFIX = 'phone-launcher-main:';
@@ -76,10 +70,16 @@ export function usePhoneLauncherDestinationPinned(destination: CompactAppDestina
             readNavigationPlacementPreferences(stored, 'phoneLauncher')).effectivePlacements[destination.id] === 'pinned', [destination]));
 }
 
+/**
+ * More's default order: Search first, in the role decision 15 keeps for it (it finds anything, and on a phone More is
+ * where it lives), then the catalog's More lead (decision 15), then the rest in catalog order. Nothing is on the bar
+ * until the person puts it there (owner 11-06); their placements reorder from here.
+ */
+const PHONE_MORE_LEADING_IDS: readonly string[] = [SEARCH_DESTINATION_ID, ...MORE_LEADING_DESTINATION_IDS];
 function phoneLauncherOrder(destinations: readonly CompactAppDestination[]): readonly CompactAppDestination[] {
     const lead = (destination: CompactAppDestination) => {
-        const index = PHONE_LAUNCHER_LEADING_IDS.indexOf(destination.id);
-        return index < 0 ? PHONE_LAUNCHER_LEADING_IDS.length : index;
+        const index = PHONE_MORE_LEADING_IDS.indexOf(destination.id);
+        return index < 0 ? PHONE_MORE_LEADING_IDS.length : index;
     };
     return [...destinations].sort((left, right) => lead(left) - lead(right));
 }
