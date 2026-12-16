@@ -238,6 +238,8 @@ test('workspace-blocked overdue commit checks let unrelated work start and keep 
 
   const blocked = await requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
   assert.equal(blocked.queue.oldestEligibleAgeMs, null, 'a workspace-blocked offer cannot hold the next grant');
+  assert.deepEqual(blocked.queue.waiting.map(row => row.waitCheck), ['publication-blocked'],
+    'all publication alternatives are held when the broker checks the busy acknowledgement');
   const small = await (await acquire(root, 10, t, { className: 'validation', noWait: true })).admit();
   assert.equal(blocked.activeCount, 0);
   assert.equal(blocked.head, null);
@@ -2216,7 +2218,8 @@ test('status exposes symbolic reservation head and exact queue floor buckets', l
   const holder = await acquire(root, 40, t, { arrivedAt: Date.now() - 10000 });
   const held = await holder.admit();
   const arrivedAt = Date.now() - 5000;
-  await acquire(root, 90, t, { className: 'compilation', arrivedAt,
+  const judgment = { treeIds: ['a'.repeat(40)], commandDigest: 'b'.repeat(64) };
+  await acquire(root, 90, t, { className: 'compilation', arrivedAt, judgment,
     floorOptions: [{ floorKiB: 90, workers: 2 }, { floorKiB: 80, workers: 1 }] });
   // P03 ORCH 2026-12-10 14:01 UTC: fitting head (min 80 <= 100) holds free capacity;
   // smaller arrivals stay queued in their bucket until the head is granted.
@@ -2235,6 +2238,13 @@ test('status exposes symbolic reservation head and exact queue floor buckets', l
     floorOptions: [{ floorKiB: 90, workers: 2 }, { floorKiB: 80, workers: 1 }], count: 1,
   });
   assert.equal(broker.status().waitingByClassAndFloor.find(bucket => bucket.className === 'validation').count, 3);
+  assert.equal(Object.hasOwn(snapshot, 'queue'), false);
+  const audited = await requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
+  assert.deepEqual(audited.headWait, snapshot.headWait);
+  assert.deepEqual(audited.waitingByClassAndFloor, snapshot.waitingByClassAndFloor);
+  assert.equal(audited.unreservedMemoryKiB, snapshot.unreservedMemoryKiB);
+  assert.deepEqual(audited.queue.waiting[0], { ...judgment, arrivedAt, waitCheck: 'slice' });
+  assert.deepEqual(audited.queue.waiting.slice(1).map(row => row.waitCheck), ['later-turn', 'later-turn', 'later-turn']);
   const before = reads;
   broker.status(); broker.status();
   assert.equal(reads, before, 'diagnostic projection never samples processes or memory');
@@ -2248,6 +2258,8 @@ test('a head outside achievable host memory still reports its host threshold and
   const snapshot = await requestAdmissionSample(root);
   assert.equal(snapshot.head, null);
   assert.deepEqual(snapshot.headWait, { className: 'compilation', check: 'host-floor', requiredKiB: 43, availableKiB: 38 });
+  const audited = await requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
+  assert.deepEqual(audited.queue.waiting.map(row => row.waitCheck), ['host-floor']);
 });
 
 test('completed slots retain sampled RSS peaks by class without extra process walks or status disclosure', linux, async t => {
@@ -3452,6 +3464,9 @@ test('queued filesystem notifications share one resource snapshot and still wake
     reader.socket.destroy();
   };
   await barrier();
+  const audit = await requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
+  assert.deepEqual(audit.queue.waiting.map(row => row.waitCheck), ['workspace-blocked'],
+    'priority contention does not occupy every publication alternative');
   scans = 0;
   for (let index = 0; index < 40; index += 1) {
     notify('change', 'publication.lock');
@@ -3535,6 +3550,8 @@ test('the head floor survives a stream of small jobs, holding spare memory with 
   placement.socket.destroy();
   assert.equal(broker.status().activeCount, 2, 'smaller follower must wait while the fitting head waits');
   assert.equal(broker.status().waitingCount, 2);
+  const audited = await requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
+  assert.deepEqual(audited.queue.waiting.map(row => row.waitCheck), ['slice', 'protected-turn']);
   const assertNoBackfill = async () => {
     for (let index = 0; index < 4; index += 1) {
       const arrival = await acquire(root, 20, t, { noWait: true });
@@ -3596,6 +3613,30 @@ for (const resource of ['memory', 'CPU']) test(`an overdue ${resource} head lend
   await ending.release();
   await head.admit();
   assert.equal((await requestAdmissionSample(root)).waitingCount, 0, 'the head starts as soon as its grant fits');
+});
+
+test('a queue audit distinguishes a timed backfill that expires during its disk check', linux, async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { root } = await fixture(t, { cpuCores: 7, readCpuPressure: () => 0,
+    admitDisk: () => ({ admitted: true }),
+    checkDisk: ({ className }) => {
+      if (className === 'focused-validation') now += 1_000;
+      return { admitted: true };
+    } });
+  const timed = p99DurationMs => ({ durationClass: 'targeted-validation', p99DurationMs });
+  const holder = await (await acquire(root, 40, t, { ...timed(100_000), cpuCost: 2 })).admit();
+  const ending = await (await acquire(root, 20, t, { ...timed(1_000), cpuCost: 3 })).admit();
+  const head = await acquire(root, 20, t, { arrivedAt: now - headReservationDelayMs, cpuCost: 3 });
+  const follower = await acquire(root, 10, t, { className: 'focused-validation', ...timed(500), cpuCost: 1 });
+  const audited = await requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
+  assert.equal(audited.activeCount, 2);
+  assert.deepEqual(audited.queue.waiting.map(row => row.waitCheck), ['cpu', 'timed-backfill']);
+  await ending.release();
+  const granted = await head.admit();
+  await granted.release();
+  await (await follower.admit()).release();
+  await holder.release();
 });
 
 for (const [mode, title, timed = false] of [
@@ -3670,6 +3711,12 @@ for (const [mode, title, timed = false] of [
       const late = await (await acquireRefill()).next();
       assert.equal(late.kind, 'refused', 'the real reoffer gets the first chance after the edge');
       assert.equal(refusal.capacityHeadHeld, true);
+      if (mode === 'priority' && !timed) {
+        const awaiting = await requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
+        assert.equal(awaiting.activeCount, 0, 'an edge alone still owns no grant');
+        assert.deepEqual(awaiting.queue.waiting.map(({ arrivedAt, queueFirst, waitCheck }) =>
+          ({ arrivedAt, queueFirst, waitCheck })), [{ arrivedAt: arrival, queueFirst: true, waitCheck: 'awaiting-reacquire' }]);
+      }
     }
     const selected = watch ? await offerHead() : original;
     const admittedHead = await selected.admit();
@@ -5338,6 +5385,9 @@ test('publication demand cannot reserve a head floor before its first resource o
     assert.equal(broker.status().unreservedMemoryKiB, 40,
       'a publication-blocked head must not reduce the placement budget');
     const follower = await observedAcquire(20);
+    const audited = await requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
+    assert.deepEqual(audited.queue.waiting.map(row => row.waitCheck), ['publication-blocked'],
+      'a known publication block takes precedence over the earlier slice check');
     assert.equal(broker.status().activeCount, 2,
       'a head whose publication resource is unavailable must leave memory for admissible work');
     await follower.admit();
@@ -5933,6 +5983,9 @@ test('a waiting source bundle limits commit entry loads to their two-core share'
   assert.equal(check.kind, 'refused');
   const excess = await acquire(root, 3 * gib, t, { ...gateClass, noWait: true });
   assert.equal((await excess.next()).kind, 'refused');
+  const waitingGate = await acquire(root, 3 * gib, t, gateClass);
+  const audited = await requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
+  assert.deepEqual(audited.queue.waiting.map(row => row.waitCheck), ['cpu', 'extra-gate']);
 
   await holder.release();
   const producer = await source.admit();
@@ -5940,6 +5993,7 @@ test('a waiting source bundle limits commit entry loads to their two-core share'
   assert.equal(producer.admitted.cpuCores, 4);
   await producer.release();
   await gate.release();
+  await (await waitingGate.admit()).release();
 });
 
 test('normalizes ephemeral /tmp and .project/tmp paths in broker identityKey so learned peaks are reused across ephemeral runs', linux, async t => {
@@ -6379,6 +6433,69 @@ test('named compiler placement uses the same hard capacity as acquire and keeps 
   await grant.release();
 });
 
+test('a managed compiler shares reserve with active growth without dropping the late peak', linux, async t => {
+  const gib = 1024 * 1024;
+  const { root, broker } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB: 60 * gib, totalMemoryKiB: 100 * gib,
+      hostAvailableMemoryKiB: 43 * gib, hostTotalMemoryKiB: 125 * gib }),
+    readCpuPressure: () => 0,
+  });
+  const compiler = (pid, floorGiB) => acquire(root, floorGiB * gib, t, {
+    className: 'compilation', pid, cpuCost: 1, noWait: true,
+    compilerBudget: { reserveKiB: 25 * gib, scopeLimitKiB: floorGiB * gib },
+  });
+  const first = await (await compiler(23000, 18)).admit();
+  const second = await (await compiler(23001, 15)).admit();
+  assert.equal(broker.status().reservedMemoryKiB, 33 * gib);
+  assert.equal((await (await compiler(23002, 11)).next()).reason, 'HSTACK_MEMORY_BUSY',
+    '33 GiB outstanding plus 11 GiB cannot fit in 43 GiB');
+  await second.release();
+  await first.release();
+});
+
+for (const constraint of ['reserve', 'late peak', 'slice']) test(`a managed compiler yields to fitting work until its ${constraint} fits`, { ...linux, timeout: 10_000 }, async t => {
+  const gib = 1024 * 1024;
+  const holderGiB = constraint === 'late peak' ? 36 : 18;
+  let hostGiB = 80;
+  let sliceGiB = 64;
+  let residentGiB = 0;
+  const { root, broker } = await fixture(t, {
+    cpuCores: 5,
+    readCpuPressure: () => 0,
+    readMemory: () => ({
+      availableMemoryKiB: (sliceGiB - residentGiB) * gib, totalMemoryKiB: 100 * gib,
+      hostAvailableMemoryKiB: (hostGiB - residentGiB) * gib, hostTotalMemoryKiB: 125 * gib,
+    }),
+    readSlotWorkingSetKiB: pid => pid === 23000 ? residentGiB * gib : null,
+  });
+  const compiler = (pid, floorGiB) => acquire(root, floorGiB * gib, t, {
+    className: 'compilation', resourceClass: pid === 23000 ? 'compilation' : 'compilation-cli',
+    pid, cpuCost: 1, queueFirst: true, compilerBudget: { reserveKiB: 25 * gib, scopeLimitKiB: floorGiB * gib },
+  });
+  const holder = await (await compiler(23000, holderGiB)).admit();
+  residentGiB = 2;
+  // With 2 GiB resident, host free is 39 or 46 GiB. The larger holder
+  // still needs another 34 GiB. The slice case has only 12 GiB unpledged.
+  hostGiB = constraint === 'reserve' ? 41 : 48;
+  if (constraint === 'slice') sliceGiB = 30;
+  const head = await compiler(23001, 15);
+  const pending = await requestAdmissionSample(root);
+  assert.equal(pending.waitingCount, 1);
+  assert.equal(pending.head, null, 'a compiler short of memory must not pledge fitting capacity');
+  const follower = await (await acquire(root, 3 * gib, t,
+    { cpuCost: 1, pid: 23002, queueFirst: true, noWait: true })).admit();
+  assert.equal(broker.status().reservedMemoryKiB, (holderGiB + 3) * gib);
+  // At equality, unused commitments overlap the host reserve. Neither
+  // constraint can be ignored, and the original waiter must progress.
+  hostGiB = 15 + Math.max(25 + residentGiB, holderGiB);
+  sliceGiB = holderGiB + 15;
+  await follower.release();
+  const recovered = await head.admit();
+  assert.equal(broker.status().reservedMemoryKiB, (holderGiB + 15) * gib);
+  await recovered.release();
+  await holder.release();
+});
+
 for (const elapsed of [false, true]) test(`a protected compiler lends only the surplus after its grant when the holder’s estimate is ${elapsed ? 'elapsed' : 'absent'}`, { ...linux, timeout: 10_000 }, async t => {
   const gib = 1024 * 1024;
   let now = Date.now();
@@ -6407,7 +6524,7 @@ for (const elapsed of [false, true]) test(`a protected compiler lends only the s
   const compiler = (resourceClass, floorGiB, pid, cpuCost, queueFirst = false) => acquire(root, floorGiB * gib, t, {
     className: 'compilation', resourceClass, pid, cpuCost, queueFirst,
     ...(elapsed && pid === holderPid ? { durationClass: 'compilation', p99DurationMs: 1_000 } : {}),
-    compilerBudget: { reserveKiB: 25 * gib, scopeLimitKiB: floorGiB * gib },
+    compilerMemoryMeasurement: true, autoHostMemoryFloorKiB: (25 + floorGiB) * gib,
   });
   const holder = await (await compiler('compilation', 18, holderPid, 1)).admit();
   hostFreeWithoutJobs = 42 * gib;

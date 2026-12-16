@@ -851,7 +851,11 @@ For duplicate-demand measurement, run the native admission client with
 `--root=<host-admission-root> --queue-snapshot` on a Linux execution host.
 The sample includes waiting entries and terminal completions observed in the
 last 15 minutes of this broker's lifetime. `observedSince` and `sampledAt`
-describe the covered interval. A complete key uses one of an entry's Git
+describe the covered interval. For each local waiter this opt-in sample
+includes its arrival and the last observed admission check (`waitCheck`).
+Controller-only waits are outside this sample. A point observation does
+not establish how long a job could have run on another worker.
+A complete key uses one of an entry's Git
 `treeIds` and its `commandDigest`. The digest covers the command, working
 directory, and selected inputs without publishing their names.
 Exact-tree compiler workers and commit-gate steps supply the Git tree IDs
@@ -1008,7 +1012,11 @@ before its age can block smaller admissions. Waiters above achievable memory
 keep their queue age and floor while eligible jobs use free capacity. Classes
 with no recorded duration use the existing head-reservation rules.
 The broker evaluates a compiler's minimum host headroom against physical memory
-and its job reservation against the jobs slice. A host headroom request above
+and its job reservation against the jobs slice. For a managed compiler, physical
+headroom must cover its budget plus the larger of the configured host reserve
+and the growth still reserved for active jobs. The jobs slice retains the full
+compiler charge through exit. While either memory check fails, the compiler
+keeps its arrival but lets fitting work pass. A host headroom request above
 physical RAM receives a capacity refusal. Before recording the compiler grant,
 the broker rechecks host headroom. If headroom fell after the offer, a waiting
 request releases the offer and keeps its queue age. A non-waiting request gets
