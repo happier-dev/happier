@@ -26,7 +26,7 @@ import { resolveSessionStoredContentEncryptionMode } from '@/session/transport/e
 import { assertSessionEncryptionModeAllowedByEffectiveClientRequirement } from '@/settings/accountSettings/resolveEffectiveClientEncryptionRequirement';
 import { encodeBase64 } from '@/api/encryption';
 import { resolveRotatedSessionBirthCredentials, resolveSessionLaunchInstallation } from '@/api/session/rotatedSessionBirth';
-import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { buildSessionMetadataEnvelopeCreateFields, SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_CODE } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { addSessionInitialAccessTeamShareStatement, buildSessionInitialAccessCreateFields, materializeSessionInitialAccessCreateFields, prepareSessionInitialAccessDataKeyEnvelopes, readSessionTeamCredentialBindingRejectedError, readSessionTeamCredentialBindingUpdateRequiredError, readSessionInitialAccessServerError } from '@/api/session/sessionCreationInitialAccess';
 import { deriveRestrictedSpawnSessionCreationTagV1, type SessionCreationAuthorizationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { SessionCreationCorrespondenceConflictError } from '@/api/session/sessionCreationCorrespondenceConflictError';
@@ -111,6 +111,11 @@ export async function postSessionCreationRequest<T>(params: Readonly<{
     }
     if (status === 409 && readServerRefusalCode(data) === SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE) {
       throw createHttpStatusError(status, 'The launch Machine is waiting for its Account content root', SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE);
+    }
+    // Home names this refusal in `code`; its `error` is a sentence.
+    if (status === 409 && typeof data === 'object' && data !== null
+      && (data as Readonly<Record<string, unknown>>).code === SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_CODE) {
+      throw createHttpStatusError(status, 'Home refused this Session format for the Account', SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_CODE);
     }
     if (status === 409 && readServerRefusalCode(data) === SESSION_MANAGED_TARGET_BUSY_CODE) {
       throw createHttpStatusError(status, 'The shared sandbox already has a Session', SESSION_MANAGED_TARGET_BUSY_CODE);

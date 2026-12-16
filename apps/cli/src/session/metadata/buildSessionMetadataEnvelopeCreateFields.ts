@@ -13,8 +13,11 @@ import type { StoredCredentials } from '@/persistence';
 import { logger } from '@/ui/logger';
 import { resolveSessionOwnerContentWriteScope, withSessionOwnerContentMaterial } from './sessionOwnerContentMaterial';
 
+/** Home's and this client's typed refusal when a Session's metadata or key needs the current privacy format. */
+export const SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_CODE = 'metadata_privacy_upgrade_required';
+
 export class SessionMetadataPrivacyUpgradeRequiredError extends Error {
-  readonly code = 'metadata_privacy_upgrade_required' as const;
+  readonly code = SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_CODE;
   readonly unsupportedFields: readonly string[];
 
   constructor(unsupportedFields: readonly string[]) {

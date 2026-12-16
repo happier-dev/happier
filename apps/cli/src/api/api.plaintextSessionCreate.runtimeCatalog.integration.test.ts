@@ -213,6 +213,26 @@ describe('ApiClient.getOrCreateSession (plaintext sessions)', () => {
     expect(seededResult).toMatchObject({ code: 'creation_conflict' });
   });
 
+  it('keeps Home\'s typed Session format refusal through both Session birth paths', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => serverFeaturesResponse({ encryption: {
+      storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain',
+    } })));
+    // The body Home's Session create route sends with its 409 (createSessionMetadataPrivacyUpgradeRequiredResponse).
+    const refusal = { error: 'Session metadata privacy upgrade required', code: 'metadata_privacy_upgrade_required' };
+    mockPost.mockImplementation(async (_url: string, _body: unknown, options: { validateStatus?: (status: number) => boolean }) => {
+      const response = { status: 409, data: refusal };
+      if (options.validateStatus?.(response.status)) return response;
+      throw Object.assign(new Error('Request failed with status code 409'), { isAxiosError: true, response });
+    });
+    const credentials = { token: '', encryption: null };
+    const metadata = { path: '/repo', host: 'test-host' };
+
+    await expect((await ApiClient.create(credentials)).getOrCreateSession({ tag: 'refused-direct', metadata, state: null }))
+      .rejects.toMatchObject({ code: refusal.code });
+    await expect(getOrCreateSessionByTag({ credentials, tag: 'refused-seeded', metadata, agentState: null }))
+      .rejects.toMatchObject({ code: refusal.code });
+  });
+
   it('retains the currentness timeout at the tagged HTTP creation boundary', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => serverFeaturesResponse({ encryption: {
       storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain',

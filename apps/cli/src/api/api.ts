@@ -222,6 +222,7 @@ import { forgetStalePairedInstallationBinding } from '@/daemon/machineIdentity/p
 import { openSessionEncryptionContextFromCredentials, tryDecryptSessionOwnerMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
 import {
   buildSessionMetadataEnvelopeFields,
+  SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_CODE,
   SessionMetadataPrivacyUpgradeRequiredError,
 } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 export { SessionMetadataPrivacyUpgradeRequiredError } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
@@ -1070,7 +1071,8 @@ export class ApiClient {
         if (opts.signal?.aborted) {
           throw unresolvedCreationError ?? opts.signal.reason ?? error;
         }
-        if (error instanceof HttpStatusError && 'code' in error && error.code === SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE) {
+        if (error instanceof HttpStatusError && 'code' in error && (error.code === SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE
+          || error.code === SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_CODE)) {
           throw unresolvedCreationError ?? error;
         }
         const terminalCreationDetail = readSessionCreationTerminalSpawnErrorDetail(error);
