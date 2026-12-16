@@ -1,6 +1,7 @@
 import { RegistryThemeIssueV1Schema } from './registryThemeV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { RPC_ERROR_CODES } from '../rpc/errorIdentity.js';
 import { MachineNpmProfileAdmissionRefusalV1Schema } from '../machines/machineAccessV1.js';
 import { RegistryItemSummaryV1Schema } from './registryItemsV1.js';
 import { MarketplaceCatalogDiscoveryV1Schema } from '../marketplace/marketplaceIndexV1.js';
@@ -17,6 +18,8 @@ export const RegistrySourceStatusV1Schema = lazyZodSchema(() => z.discriminatedU
   z.strictObject({ state: z.literal('invalid_source'), themeIssue: z.optional(RegistryThemeIssueV1Schema) }),
   z.strictObject({ state: z.literal('restricted'), reason: z.string() }),
   z.strictObject({ state: z.literal('not_found') }),
+  z.strictObject({ state: z.literal('machine_update_required'),
+    rpcCode: z.enum([RPC_ERROR_CODES.METHOD_NOT_FOUND, RPC_ERROR_CODES.UPDATE_REQUIRED]) }),
   ...(['unreachable', 'needs_machine'] as const).map(state => z.strictObject({ state: z.literal(state) })),
   z.strictObject({ state: z.literal('newer_format'), found: z.string() }),
 ]));

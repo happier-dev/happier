@@ -10412,6 +10412,12 @@ export type ActionDtoShape_2ac7a7eaada55556 = [
         administratorUsername: string;
     }
 ][0];
+export type ActionDtoShape_2ad532b6396849b8 = [
+    {
+        state: 'machine_update_required';
+        rpcCode: 'RPC_METHOD_NOT_FOUND' | 'RPC_UPDATE_REQUIRED';
+    }
+][0];
 export type ActionDtoShape_2ad5c392d9c25172 = [
     undefined | ActionDtoShape_5ac8c14d760fca7a | ActionDtoShape_c25ce1f2fe6d869c
 ][0];

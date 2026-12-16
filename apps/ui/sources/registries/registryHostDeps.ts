@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { digest } from '@/platform/digest';
+import { RPC_ERROR_CODES, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { checkRegistryAppUpdatesV1, createAppCatalogIndexReadsV1, createRegistryHostV1, isCommunityIndexCatalogUrlV1, listRegistrySourcesV1, RegistryFetchErrorV1,
     RegistryFetchResponseV1Schema, REGISTRY_ACTION_INPUT_SCHEMAS_V1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, REGISTRY_FORMAT_ADAPTERS_V1,
     resolveRegistryFetchPlanV1,
@@ -11,7 +12,7 @@ import { readPromptLibraryCatalogRecordV1, updatePromptLibraryRegistrySourcesV1,
     type PromptLibraryStackActionPortV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { REGISTRY_ITEMS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/registries/registryActionIdsV1';
+import { REGISTRY_ITEMS_LIST_ACTION_ID_V1, REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/registries/registryActionIdsV1';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createUiRegistryHttpV1 } from './registryHttpV1';
 import { projectPluginRegistrySources } from './pluginRegistrySources';
@@ -48,20 +49,32 @@ function resolveRegistryCarrier(scope: ServerAccountScope, machine: Machine, exp
 
 /** Both invocation and recovery consume this exact source's live, supplier-qualified carriers. */
 function* registryCarriersForSource(scope: ServerAccountScope, source?: RegistrySourceDescriptorV1 | null,
-    options?: Readonly<{ explicitRefresh?: boolean; target?: ActionExecutorContext['externalActionTarget'] }>) {
+    options?: Readonly<{ retry?: boolean; target?: ActionExecutorContext['externalActionTarget'] }>) {
     const suppliers = sourceSuppliers(source);
     const explicit = options?.target;
     if (explicit && explicit.kind !== 'machine') return;
-    const namedRetry = options?.explicitRefresh && (Boolean(explicit) || suppliers !== undefined);
-    for (const machine of resolveVisibleMachinesForActiveServerFromState(storage.getState(), scope)) {
-        if (suppliers && !suppliers.includes(machine.id)) continue;
-        const carrier = resolveRegistryCarrier(scope, machine, explicit, namedRetry);
-        if (carrier) yield carrier;
+    const machines = resolveVisibleMachinesForActiveServerFromState(storage.getState(), scope)
+        .filter(machine => suppliers === undefined || suppliers.includes(machine.id));
+    let hasCarrier = false;
+    for (const machine of machines) {
+        const carrier = resolveRegistryCarrier(scope, machine, explicit);
+        if (!carrier) continue;
+        hasCarrier = true;
+        yield carrier;
+    }
+    if (!hasCarrier && options?.retry) {
+        for (const machine of machines) {
+            const carrier = resolveRegistryCarrier(scope, machine, explicit, true);
+            if (carrier) {
+                yield carrier;
+                return;
+            }
+        }
     }
 }
 
 /** No polling: a held needs_machine result observes only the carrier owner's recovery inputs. */
-export function useRegistryCarrierRecovery(needsMachine: boolean, refresh: () => Promise<void>,
+export function useRegistryCarrierRecovery(needsMachine: boolean, refresh: (sourceIds: readonly string[]) => Promise<void>,
     scope: ServerAccountScope | null, sourceIds?: readonly string[], enabled = true, target?: ActionExecutorContext['externalActionTarget']): void {
     const idsKey = JSON.stringify(sourceIds);
     const ids = React.useMemo(() => idsKey === undefined ? undefined : JSON.parse(idsKey) as string[], [idsKey]);
@@ -105,7 +118,8 @@ export function useRegistryCarrierRecovery(needsMachine: boolean, refresh: () =>
         if (!ready) { attempted.current = ''; return; }
         if (attempted.current !== ready) {
             attempted.current = ready;
-            void latest.current();
+            const [, , sources] = JSON.parse(ready) as [string, string, [string, string[]][]];
+            void latest.current(sources.map(([sourceId]) => sourceId));
         }
     }, [enabled, needsMachine, ready]);
 }
@@ -137,17 +151,17 @@ function registryReadKey(actionId: RegistryActionIdV1, input: RegistryActionInpu
 }
 
 /** Explicit read refresh is an owner-local memo operation, not an unapproved wire field. */
-function invalidateUiRegistryReadMemoV1(scope: Readonly<{ serverId: string; accountId: string }>, actionId: 'registries.items.read' | 'registries.updates.check' | 'registries.sources.list', input: unknown) {
+function invalidateUiRegistryReadMemoV1(scope: Readonly<{ serverId: string; accountId: string }>, actionId: 'registries.items.read' | 'registries.updates.check' | 'registries.sources.list', input: unknown, explicitRefresh = true) {
     const memo = sessionMemos.get(JSON.stringify([scope.serverId, scope.accountId]));
     if (!memo) return;
     const key = registryReadKey(actionId, REGISTRY_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input));
     for (const candidate of memo.values.keys()) {
         if (candidate === key || candidate.startsWith(`${key}:`)) memo.values.delete(candidate);
     }
-    memo.refreshReads.add(key);
+    if (explicitRefresh) memo.refreshReads.add(key);
 }
-export function invalidateUiRegistryItemMemoV1(scope: Readonly<{ serverId: string; accountId: string }>, input: unknown) {
-    invalidateUiRegistryReadMemoV1(scope, 'registries.items.read', input);
+export function invalidateUiRegistryItemMemoV1(scope: Readonly<{ serverId: string; accountId: string }>, input: unknown, explicitRetry: boolean) {
+    invalidateUiRegistryReadMemoV1(scope, 'registries.items.read', input, explicitRetry);
 }
 export function invalidateUiRegistryUpdateMemoV1(scope: Readonly<{ serverId: string; accountId: string }>, input: unknown) {
     invalidateUiRegistryReadMemoV1(scope, 'registries.updates.check', input);
@@ -158,7 +172,7 @@ export function invalidateUiRegistrySourcesMemoV1(scope: Readonly<{ serverId: st
 
 /** Compose the protocol registry owner with the captured Account's existing row CAS and Machine transport. */
 async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: PromptLibraryStackActionPortV1,
-    context: ActionExecutorContext, options?: Readonly<{ explicitRefresh?: boolean }>) {
+    context: ActionExecutorContext, options?: Readonly<{ explicitRefresh?: boolean; retrySourceIds?: readonly string[] }>) {
     const { runtimeFetch } = await import('@/utils/system/runtimeFetch');
     const memo = memoFor(account);
     const readSources = async (): Promise<readonly RegistrySourceDescriptorV1[]> => {
@@ -181,7 +195,8 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
             actionCaller: context.actionCaller, signal: context.signal });
     };
     const carriersForSource = (source?: RegistrySourceDescriptorV1 | null) => registryCarriersForSource(account, source,
-        { explicitRefresh: options?.explicitRefresh, target: context.externalActionTarget });
+        { retry: source !== undefined && source !== null && options?.retrySourceIds?.includes(source.id),
+            target: context.externalActionTarget });
     const carrierForSource = (source?: RegistrySourceDescriptorV1 | null) => carriersForSource(source).next().value ?? null;
     const executeActionForSource = async (sourceId: string, actionId: ActionId, input: unknown) => {
         const source = (await readSources()).find(source => source.id === sourceId);
@@ -301,7 +316,13 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
             const response = await withActionAccountRequestSignal(account, context.signal, signal => machineRpcWithServerScope<unknown, RegistryFetchRequestV1>({ machineId,
                 serverId: account.serverId, accountId: account.accountId, preferScoped: true, method: 'daemon.registries.fetch', payload: request,
                 authorization: context.rpcSessionAuthorization, signal, operationTimeoutMs: null,
-                onDispatched: account.assertCurrent }));
+                onDispatched: account.assertCurrent })).catch(error => {
+                const code = readRpcErrorCode(error);
+                if (code === RPC_ERROR_CODES.METHOD_NOT_FOUND || code === RPC_ERROR_CODES.UPDATE_REQUIRED) {
+                    throw new RegistryFetchErrorV1({ state: 'machine_update_required', rpcCode: code });
+                }
+                throw error;
+            });
             account.assertCurrent(); context.signal?.throwIfAborted();
             const parsed = RegistryFetchResponseV1Schema.parse(response);
             return parsed.op === 'list' ? { ...parsed, page: { ...parsed.page, machineId } } : parsed;
@@ -345,10 +366,6 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
                 // Remote queries keep their own key, so supplier recovery also
                 // reuses healthy search results without treating them as a full page.
                 if (!input.cursor) memo.values.set(key, { revision, value });
-                // A later page can lose its carrier after the first page succeeded.
-                // Retire only that source so recovery reaches it instead of replaying
-                // the healthy first page; sibling memos remain reusable.
-                else if (value.pages.some(page => page.status.state === 'needs_machine')) memo.values.delete(firstKey);
                 return project(value);
             }));
             account.assertCurrent(); context.signal?.throwIfAborted();
@@ -449,9 +466,12 @@ export function createUiRegistryActionExecuteV1(account: LazyActionAccountContex
         const admitted = REGISTRY_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
         const memo = memoFor(account), key = registryReadKey(actionId, admitted);
         const itemRefresh = memo.refreshReads.delete(key);
+        const listRefresh = actionId === REGISTRY_ITEMS_LIST_ACTION_ID_V1 && 'refresh' in admitted && admitted.refresh === true;
+        const retrySourceIds = listRefresh && 'sourceIds' in admitted ? admitted.sourceIds
+            : itemRefresh && actionId === REGISTRY_ITEMS_READ_ACTION_ID_V1 && 'sourceId' in admitted ? [admitted.sourceId] : undefined;
         return (await composeUiRegistryHostV1(account, port, context, {
-            explicitRefresh: itemRefresh || actionId === 'registries.updates.check'
-                || actionId === 'registries.items.list' && 'refresh' in admitted && admitted.refresh === true,
+            explicitRefresh: itemRefresh || actionId === 'registries.updates.check' || listRefresh,
+            retrySourceIds,
         })).executeAdmitted(actionId, admitted);
     };
 }

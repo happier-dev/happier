@@ -24,6 +24,7 @@ export function describeRegistrySourceStatus(status: RegistrySourceStatusV1): st
         case 'unreachable': return t('promptLibrary.registriesStatus.unreachable');
         case 'auth_failed': return t('promptLibrary.registriesStatus.authFailed');
         case 'needs_machine': return t('promptLibrary.registriesStatus.needsMachine');
+        case 'machine_update_required': return t('session.staleRunner.banner.updateDaemonBody');
         case 'newer_format': return t('promptLibrary.registriesStatus.newerFormat');
         case 'invalid_source': return t('promptLibrary.registriesStatus.invalidSource');
     }
@@ -45,6 +46,7 @@ export function registrySourceFailureRecovery(state: string): 'field' | 'waits' 
         case 'unreachable':
         case 'auth_failed':
         case 'restricted':
+        case 'machine_update_required':
         case 'newer_format': return 'failed';
         default: return null;
     }
@@ -73,7 +75,7 @@ export function registrySourceFailureLine(
     // The producer's sentence only when it adds something ("Updated earlier · …"), never the bare status again.
     const said = failure.message && failure.message !== message
         && failure.message !== (status ? describeRegistrySourceStatus(status) : t('promptLibrary.registriesStatus.unreachable')) ? [failure.message] : [];
-    return { message, details: [...said, t('settingsPlugins.diagnosticsTechnicalCode', { code: status?.state ?? 'unreachable' })] };
+    return { message, details: [...said, t('settingsPlugins.diagnosticsTechnicalCode', { code: status?.state === 'machine_update_required' ? status.rpcCode : status?.state ?? 'unreachable' })] };
 }
 /** The registry owner's typed failure (rate limited, token rejected, …) as it crosses an Action failure's details. */
 export function readRegistryFailureStatus(details: unknown): RegistryFailureStatus | null {

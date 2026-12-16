@@ -35,10 +35,11 @@ import { checkRegistryAppUpdatesV1, checkRegistryUpstreamV1, createRegistryHostV
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { createUiRegistryHttpV1 } from './registryHttpV1';
 import { digest } from '@/platform/digest';
+import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import type { DirectoryGroup } from '@/components/store/StoreKindPage';
 import type { StoreDirectorySectionInput } from '@/components/store/discover/StoreDirectorySection';
 
-const transport = vi.hoisted(() => ({ calls: [] as ServerScopedMachineRpcParams<RegistryFetchRequestV1>[], platform: 'web', unreachableList: false,
+const transport = vi.hoisted(() => ({ calls: [] as ServerScopedMachineRpcParams<RegistryFetchRequestV1>[], platform: 'web', unreachableList: false, registryMethodMissing: false,
     petFetch: undefined as undefined | ((request: RegistryFetchRequestV1) => Promise<unknown>) }));
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -46,6 +47,7 @@ vi.mock('socket.io-client', async importOriginal =>
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({
     machineRpcWithServerScope: async (request: ServerScopedMachineRpcParams<RegistryFetchRequestV1>) => {
         transport.calls.push(request);
+        if (transport.registryMethodMissing) throw new RpcError('Method not found', RPC_ERROR_CODES.METHOD_NOT_FOUND);
         const input = RegistryFetchRequestV1Schema.parse(request.payload);
         if ('kind' in input && input.kind === 'pet' && transport.petFetch) return transport.petFetch(input);
         if (input.op === 'link') return { op: 'error', status: { state: 'unreachable' } };
@@ -88,7 +90,7 @@ const { normalizePluginInstalledUiDeclarations } = await import('@/sync/domains/
 const { unionPluginUiProjections } = await import('@/sync/domains/plugins/ui/projectionUnion');
 const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
 const { createConnectedAccountDescriptorProjectionLoadingState } = await import('@/sync/domains/connectedServices/connectedAccountDescriptorProjection');
-const { createUiRegistryHostV1, createUiRegistryActionExecuteV1, invalidateUiRegistryUpdateMemoV1 } = await import('./registryHostDeps');
+const { createUiRegistryHostV1, createUiRegistryActionExecuteV1, invalidateUiRegistryItemMemoV1, invalidateUiRegistryUpdateMemoV1 } = await import('./registryHostDeps');
 const { recordMachineRequestFailed, clearMachineRequestReachabilityForTest } = await import('@/sync/domains/machines/reachability/machineReachability');
 const { readCurrentAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
 const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
@@ -100,10 +102,22 @@ const { useSkillsUpdates } = await import('@/components/settings/skills/updates/
 const { useSkillDetail } = await import('@/components/settings/skills/detail/useSkillDetail');
 const { useRegistrySources } = await import('./useRegistrySources');
 
-it('checks installed theme header provenance through the captured Account without reading face bodies', async () => {
+it.each(['public', 'private'] as const)('checks installed %s theme header provenance through the captured Account without reading face bodies', async visibility => {
+    const themeSource: RegistrySourceV1 = { id: 'private-theme-headers', title: 'Private themes', enabled: true, addedAt: 0,
+        token: { secretRef: 'happier:shared-secret:v1:requester-secret' },
+        format: 'open-vsx', kinds: ['theme'], url: 'https://private-theme-headers.example.test/api' };
     const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources',
-        value: { v: 2, disabledSourceIds: [], sources: [] } }], revision: 1, settingsVersion: 1 });
-    const fixture = await createArtifactInventoryDemandHarness({ handleRequest: async (url, init) => {
+        value: { v: 2, disabledSourceIds: [], sources: visibility === 'private' ? [themeSource] : [] } }], revision: 1, settingsVersion: 1 });
+    const checkedMachineIds: string[] = [];
+    const fixture = await createArtifactInventoryDemandHarness({
+      ...(visibility === 'private' ? { serverIdentityId: 'srv_theme_headers' } : {}),
+      handleRequest: async (url, init) => {
+        if (visibility === 'private' && url.pathname === '/v1/machines/read-batch') {
+            return createMachineReadBatchResponseFixture(init?.body, machineId => {
+                checkedMachineIds.push(machineId);
+                return null;
+            });
+        }
         const response = await catalog.handle(`${url.pathname}${url.search}`, init);
         if (response) return response;
         if (url.href === 'https://open-vsx.org/api/sample/palette/latest') return Response.json({
@@ -114,7 +128,8 @@ it('checks installed theme header provenance through the captured Account withou
     } });
     onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); });
     const scope = storage.getState().settingsScope!;
-    const provenance = { sourceId: 'builtin:open-vsx', sourceUrl: 'https://open-vsx.org/api', format: 'open-vsx' as const,
+    const provenance = { sourceId: visibility === 'private' ? themeSource.id : 'builtin:open-vsx',
+        sourceUrl: visibility === 'private' ? themeSource.url : 'https://open-vsx.org/api', format: 'open-vsx' as const,
         itemId: 'sample/palette', ref: { kind: 'version' as const, version: '1.0.0' }, importedAt: 1 };
     fixture.inventory = (['dark', 'light'] as const).map((mode, index) => {
         const id = `11111111-1111-4111-8111-00000000000${index}`;
@@ -133,9 +148,28 @@ it('checks installed theme header provenance through the captured Account withou
     const account = await captureLazyActionAccountContext(scope.serverId);
     onTestFinished(() => account.dispose());
     const port = createUiPromptLibraryArtifactStore(account.workflowArtifacts, account).organization!;
-    const host = await createUiRegistryHostV1(account, port, {});
+    const execute = createUiRegistryActionExecuteV1(account, port);
+    const context = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
+    const machine = createMachineFixture({ id: 'inactive-theme-carrier', active: false, activeAt: 0 });
+    if (visibility === 'private') {
+        await publishMachineInventoryForTest(account.accountLifetime.scope, [machine]);
+        checkedMachineIds.length = 0;
+    }
     const result = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.updates.check'].parse(
-        await host.execute('registries.updates.check', { kind: 'theme' }));
+        await execute({ actionId: 'registries.updates.check', input: { kind: 'theme' }, context }));
+    if (visibility === 'private') {
+        expect(result.results.map(item => item.upstream)).toEqual(fixture.inventory.map(() => ({
+            state: 'unchecked', reason: { state: 'needs_machine' },
+        })));
+        expect(checkedMachineIds).toEqual([]);
+        const input = { kind: 'theme', sourceId: themeSource.id, itemId: provenance.itemId };
+        invalidateUiRegistryItemMemoV1(scope, input, true);
+        // Retry reaches Home for this exact Machine. Retiring membership at that
+        // real trust boundary refuses the read without falling back to custodian access.
+        await expect(execute({ actionId: 'registries.items.read', input, context })).rejects.toMatchObject({ code: 'access_denied' });
+        expect(checkedMachineIds).toEqual([machine.id]);
+        return;
+    }
     expect(Object.fromEntries(result.results.map(item => [item.key, { kind: item.kind, state: item.upstream.state }])))
         .toEqual(Object.fromEntries(fixture.inventory.map(row => [row.id, { kind: 'theme', state: 'update_available' }])));
     expect(fixture.bodyReads).toEqual([]);
@@ -1032,6 +1066,21 @@ it('routes native non-GitHub Git through the captured Account Machine transport 
         const missingTarget = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.list'].parse(
             await targeted.execute('registries.items.list', { ...defaultRead, refresh: true }));
         expect(missingTarget.pages[0]?.status.state).toBe('needs_machine');
+        // Explicit source Retry may use the Account's known carrier even when
+        // its last request failed and there is no healthy alternative.
+        recordMachineRequestFailed({ serverId: account.serverId, accountId: account.accountId, machineId: machine.id });
+        const execute = createUiRegistryActionExecuteV1(account, port);
+        const list = (refresh: boolean) => execute({
+            actionId: 'registries.items.list', input: { ...defaultRead, query: 'retry-probe', refresh }, context: {},
+        });
+        expect(await list(false)).toMatchObject({ pages: [{ status: { state: 'needs_machine' } }] });
+        transport.registryMethodMissing = true;
+        expect(await list(true)).toMatchObject({ pages: [{ status: {
+            state: 'machine_update_required', rpcCode: RPC_ERROR_CODES.METHOD_NOT_FOUND,
+        } }] });
+        expect(transport.calls.at(-1)?.machineId).toBe(machine.id);
+        transport.registryMethodMissing = false;
+        expect(await list(true)).toMatchObject({ pages: [{ status: { state: 'ok' }, machineId: machine.id }] });
         await publishMachineInventoryForTest(account.accountLifetime.scope, []);
         const offline = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.list'].parse(await host.execute('registries.items.list', {
             kind: 'skill', sourceIds: ['native-other-git', 'native-github'], refresh: true,
@@ -1040,6 +1089,7 @@ it('routes native non-GitHub Git through the captured Account Machine transport 
             .toEqual([{ sourceId: 'native-other-git', state: 'needs_machine' }, { sourceId: 'native-github', state: 'ok' }]);
     } finally {
         storage.setState({ machines: previousActiveMachines, machineListByServerId: previousMachines, machineListStatusByServerId: previousStatuses });
+        transport.registryMethodMissing = false;
         clearMachineRequestReachabilityForTest();
     }
 });

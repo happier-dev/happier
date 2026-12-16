@@ -94,42 +94,77 @@ export function useRegistryItems(request: { kind: RegistryKindV1; sourceIds?: re
             return first;
         }
         return refreshed;
-    }, revision, enabled, { scope, resolving: selection.resolving, sourceIds: input.sourceIds, failures: value => pagesFor(value) ?? EMPTY_PAGES });
+    }, revision, enabled, { scope, resolving: selection.resolving, sourceIds: input.sourceIds,
+        failures: value => pagesFor(value) ?? EMPTY_PAGES,
+        async resumeContinuations(sourceIds) {
+            const continuations = sourceIds.filter(id => pages.some(page =>
+                page.sourceId === id && page.status.state === 'needs_machine' && page.nextCursor !== null));
+            if (continuations.length > 0) await loadContinuation(continuations, 'recover');
+            return sourceIds.filter(id => !continuations.includes(id));
+        },
+    });
     const pages = pagesFor(read.value) ?? EMPTY_PAGES;
     // Loading/error publications do not change catalog content. Keep this
     // producer's array stable while the same admitted pages remain displayed.
     const items = React.useMemo(() => pages.flatMap(page => page.items), [pages]);
-    const paging = React.useRef(false);
-    const nextPage = React.useCallback(async () => {
-        if (paging.current) return;
-        paging.current = true;
+    const paging = React.useRef<Promise<void> | null>(null);
+    const currentFirstPage = React.useRef(read.value);
+    currentFirstPage.current = read.value;
+    const loadContinuation = React.useCallback(async (sourceIds?: readonly string[], intent: 'more' | 'retry' | 'recover' = 'more') => {
         const first = read.value;
-        try {
-            const following = await Promise.all(pages.filter(page => page.nextCursor !== null).map(async page => {
-                const result = await read.execution.execute('registries.items.list', { ...input, sourceIds: [page.sourceId], cursor: page.nextCursor },
-                    { externalActionTarget: read.externalActionTarget });
-                if (!result.ok) throw new RegistryActionFailure(result);
+        while (paging.current) {
+            if (intent !== 'recover') return;
+            // Another source's More owns this in-flight batch. Recovery still
+            // owns its denied source and consumes that cursor after settlement.
+            await paging.current.catch(() => undefined);
+        }
+        if (currentFirstPage.current !== first || !read.execution.isCurrent()) return;
+        const continuing = pages.filter(page => page.nextCursor !== null
+            && (sourceIds === undefined ? page.status.state === 'ok' : sourceIds.includes(page.sourceId)));
+        const operation = (async () => {
+            const following = await Promise.all(continuing.map(async page => {
+                const result = await read.execution.execute('registries.items.list', {
+                    ...input, sourceIds: [page.sourceId], cursor: page.nextCursor,
+                    ...(intent === 'retry' ? { refresh: true } : {}),
+                }, { externalActionTarget: read.externalActionTarget });
+                if (!result.ok) {
+                    const failure = new RegistryActionFailure(result);
+                    if (failure.status) return [{ ...page, status: failure.status }];
+                    throw failure;
+                }
                 return project(result.result as ListResult, [page]).pages;
             }));
-            if (!read.execution.isCurrent()) return;
+            if (currentFirstPage.current !== first || !read.execution.isCurrent()) return;
             const bySource = new Map(following.flat().map(page => [page.sourceId, page]));
-            setMore({ first, pages: pages.map(page => {
+            setMore(held => ({ first, pages: (held?.first === first ? held.pages : pages).map(page => {
                 const next = bySource.get(page.sourceId);
                 if (!next) return page;
+                // The failing response has no next cursor. Keep the requested
+                // cursor until that page settles successfully.
+                if (next.status.state !== 'ok') {
+                    return sameStrictJsonValue(page.status, next.status) ? page : { ...page, status: next.status };
+                }
                 const items = new Map(page.items.map(item => [item.itemId, item]));
                 for (const item of next.items) items.set(item.itemId, item);
                 return { ...next, items: [...items.values()] };
-            }) });
-        } finally { paging.current = false; }
+            }) }));
+        })();
+        paging.current = operation;
+        try {
+            await operation;
+        } finally {
+            paging.current = null;
+        }
     }, [input.kind, JSON.stringify(input.sourceIds), input.query, input.contributionFamily, pages, read.execution.execute, read.execution.isCurrent, read.value, read.externalActionTarget]);
+    const nextPage = React.useCallback(() => loadContinuation(), [loadContinuation]);
     const curation = read.value?.curation ?? EMPTY_CURATION;
     return React.useMemo(() => ({ items, pages, curation, hasValue: read.value !== null, loading: read.loading, stale: read.stale,
         sourceRevision: revision,
-        error: read.error, status: read.status, nextPage, hasNextPage: pages.some(page => page.nextCursor !== null), refresh: read.refresh,
+        error: read.error, status: read.status, nextPage, hasNextPage: pages.some(page => page.status.state === 'ok' && page.nextCursor !== null), refresh: read.refresh,
         sourceFailures: pages.flatMap(page => page.status.state === 'ok' ? [] : [{ sourceId: page.sourceId,
             sourceTitle: selection.sourceTitles.get(page.sourceId) ?? null,
             status: page.status, message: [page.items.length > 0 || page.discovery
                 ? t('capabilities.registries.status.updatedEarlier') : null, describeRegistrySourceStatus(page.status)].filter(Boolean).join(' · '),
-            onRetry: () => read.refreshSources([page.sourceId]) }]),
-    }), [items, pages, curation, revision, read.value, read.loading, read.stale, read.error, read.status, nextPage, read.refresh, read.refreshSources, selection.sourceTitles]);
+            onRetry: () => page.nextCursor !== null ? loadContinuation([page.sourceId], 'retry') : read.refreshSources([page.sourceId]) }]),
+    }), [items, pages, curation, revision, read.value, read.loading, read.stale, read.error, read.status, nextPage, loadContinuation, read.refresh, read.refreshSources, selection.sourceTitles]);
 }

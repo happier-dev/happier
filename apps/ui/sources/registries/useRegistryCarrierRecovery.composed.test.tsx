@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { expect, it, vi, onTestFinished } from 'vitest';
-import { act, createMachineFixture, renderHook, standardCleanup } from '@/dev/testkit';
+import { act, createDeferred, createMachineFixture, renderHook, standardCleanup } from '@/dev/testkit';
 import { installPromptRegistriesCommonModuleMocks } from '@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import type { ServerScopedMachineRpcParams } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
@@ -13,7 +13,8 @@ vi.mock('expo-router/build/react-navigation/native/index', async () =>
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 // Machine RPC is the process boundary; registry routing, Actions, supplier admission and REACH remain real.
-const transport = vi.hoisted(() => ({ calls: [] as ServerScopedMachineRpcParams<RegistryFetchRequestV1>[], unreachableList: false, nextCursor: null as string | null }));
+const transport = vi.hoisted(() => ({ calls: [] as ServerScopedMachineRpcParams<RegistryFetchRequestV1>[], unreachableList: false, continuation: false,
+    holdSiblingPage: undefined as Promise<void> | undefined }));
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({
     machineRpcWithServerScope: async (request: ServerScopedMachineRpcParams<RegistryFetchRequestV1>) => {
         transport.calls.push(request);
@@ -21,8 +22,14 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', (
         const input = RegistryFetchRequestV1Schema.parse(request.payload);
         if (input.op !== 'list') throw new Error('Fixture serves registry lists');
         if (transport.unreachableList) return { op: 'error', status: { state: 'unreachable' } };
+        const sibling = input.sourceId === 'other-skills';
+        if (sibling && input.cursor === 'fourth') await transport.holdSiblingPage;
+        const cursor = input.cursor ?? 'first';
+        const itemId = transport.continuation ? sibling ? `other-${cursor}` : cursor : 'supplier-skill';
+        const nextByPage = { first: 'second', second: 'third', third: sibling ? 'fourth' : null } as Record<string, string | null>;
         return { op: 'list', page: { sourceId: input.sourceId, status: { state: 'ok', fetchedAt: 1 },
-            items: [{ sourceId: input.sourceId, itemId: 'supplier-skill', kind: 'skill', title: 'Supplier skill', version: 'a'.repeat(40) }], nextCursor: transport.nextCursor } };
+            items: [{ sourceId: input.sourceId, itemId, kind: 'skill', title: 'Supplier skill', version: 'a'.repeat(40) }],
+            nextCursor: transport.continuation ? nextByPage[cursor] ?? null : null } };
     },
 }));
 const { createPlainPromptLibraryCatalogHomeFixture } = await import('@/dev/testkit/harness/promptLibraryCatalogBoundary');
@@ -41,10 +48,13 @@ const { useRegistryItems } = await import('./useRegistryItems');
 
 it('recovers a supplier catalog when its Machine arrives after another carrier, and retains an offline supplier on page reopen until explicit Retry', async () => {
     await homes.reset();
+    const siblingId = 'other-skills';
     const fixture = await createPlainPromptLibraryCatalogHomeFixture('https://registry-late-supplier.test', {
-        key: 'registry-sources', value: { v: 2, sources: [], disabledSourceIds: [] },
+        key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [
+            { id: siblingId, title: 'Other skills', format: 'git', kinds: ['skill'], url: 'https://other.example.test/skills.git', enabled: true, addedAt: 1 },
+        ] },
     });
-    onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); clearMachineRequestReachabilityForTest(); transport.unreachableList = false; transport.nextCursor = null; });
+    onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); clearMachineRequestReachabilityForTest(); transport.unreachableList = false; transport.continuation = false; transport.holdSiblingPage = undefined; });
     await setServerProfileIdentityForUrl(fixture.home.serverUrl, 'srv_registry_late_supplier');
     const account = await captureLazyActionAccountContext(fixture.home.id);
     onTestFinished(() => account.dispose());
@@ -78,7 +88,9 @@ it('recovers a supplier catalog when its Machine arrives after another carrier, 
     const publish = (machines: typeof supplier[]) => publishMachineInventoryForTest(lifetime.scope, machines);
     await publish([]);
     transport.calls.length = 0;
-    const hook = await renderHook((enabled: boolean) => useRegistryItems({ kind: 'skill', sourceIds: [entry.id] }, enabled), { initialProps: true, wrapper: Wrapper });
+    const hook = await renderHook(({ enabled, withSibling }) => useRegistryItems({
+        kind: 'skill', sourceIds: withSibling ? [entry.id, siblingId] : [entry.id],
+    }, enabled), { initialProps: { enabled: true, withSibling: false }, wrapper: Wrapper });
     await waitForHomeGovernance(() => expect({ error: hook.getCurrent().error, status: hook.getCurrent().status,
         failures: hook.getCurrent().sourceFailures.map(f => f.status.state) }).toEqual({ error: null, status: null, failures: ['needs_machine'] }));
     await act(async () => { await publish([general]); });
@@ -103,8 +115,8 @@ it('recovers a supplier catalog when its Machine arrives after another carrier, 
     await act(async () => {});
     expect(transport.calls).toHaveLength(failedCalls);
     transport.unreachableList = false;
-    await hook.rerender(false);
-    await hook.rerender(true);
+    await hook.rerender({ enabled: false, withSibling: false });
+    await hook.rerender({ enabled: true, withSibling: false });
     await waitForHomeGovernance(() => expect(hook.getCurrent().loading).toBe(false));
     expect(hook.getCurrent().sourceFailures.map(failure => failure.status.state)).toEqual(['unreachable']);
     expect(transport.calls).toHaveLength(failedCalls);
@@ -112,14 +124,33 @@ it('recovers a supplier catalog when its Machine arrives after another carrier, 
     await waitForHomeGovernance(() => expect(hook.getCurrent().sourceFailures).toEqual([]));
     expect(transport.calls).toHaveLength(failedCalls + 1);
     recordMachineRequestSucceeded({ serverId: fixture.home.id, accountId: lifetime.scope.accountId, machineId: supplier.id });
-    // Paging can replace a successful first page with a newer supplier failure.
-    transport.nextCursor = 'next';
+    transport.continuation = true;
+    await hook.rerender({ enabled: true, withSibling: true });
     await act(async () => { await hook.getCurrent().refresh(); });
-    expect(hook.getCurrent().hasNextPage).toBe(true);
+    await act(async () => { await hook.getCurrent().nextPage(); });
+    const itemsFor = (id: string) => hook.getCurrent().pages.find(page => page.sourceId === id)?.items.map(item => item.itemId);
+    expect(itemsFor(entry.id)).toEqual(['first', 'second']);
+    expect(itemsFor(siblingId)).toEqual(['other-first', 'other-second']);
+    // The failed source has a retained cursor while its sibling can keep paging.
     await act(async () => { await publish([general]); await hook.getCurrent().nextPage(); });
     expect(hook.getCurrent().sourceFailures.map(f => f.status.state)).toEqual(['needs_machine']);
+    expect(itemsFor(siblingId)).toEqual(['other-first', 'other-second', 'other-third']);
+    const siblingPage = createDeferred<void>();
+    onTestFinished(() => siblingPage.resolve(undefined));
+    transport.holdSiblingPage = siblingPage.promise;
+    let inFlight: Promise<void> | undefined;
+    await act(async () => { inFlight = hook.getCurrent().nextPage(); });
+    await waitForHomeGovernance(() => expect(transport.calls.at(-1)?.payload)
+        .toMatchObject({ op: 'list', sourceId: siblingId, cursor: 'fourth' }));
+    const callsBeforeRecovery = transport.calls.length;
     await act(async () => { await publish([general, supplier]); });
+    await act(async () => { siblingPage.resolve(undefined); await inFlight; });
     await waitForHomeGovernance(() => expect(hook.getCurrent().sourceFailures).toEqual([]));
+    expect(transport.calls.slice(callsBeforeRecovery).map(call => call.payload)).toEqual([
+        expect.objectContaining({ op: 'list', sourceId: entry.id, cursor: 'third' }),
+    ]);
+    expect(itemsFor(entry.id)).toEqual(['first', 'second', 'third']);
+    expect(itemsFor(siblingId)).toEqual(['other-first', 'other-second', 'other-third', 'other-fourth']);
     await hook.unmount();
 });
 

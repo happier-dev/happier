@@ -17,6 +17,7 @@ export function useRegistryActionRead<T, K extends RegistryActionIdV1>(actionId:
     parse: (value: ReturnType<(typeof REGISTRY_ACTION_OUTPUT_SCHEMAS_V1)[K]['parse']>, previous: T | null, refreshedSourceIds?: readonly string[]) => T, revision?: unknown, enabled = true,
     recovery?: Readonly<{ resolving?: boolean; sourceIds?: readonly string[]; installMachineId?: string | null; scope?: ServerAccountScope;
         cacheKey?: string;
+        resumeContinuations?: (sourceIds: readonly string[]) => Promise<readonly string[]>;
         failures?: (value: T | null) => readonly Readonly<{ sourceId: string; status: RegistrySourceStatusV1 }>[] }>): {
     scopeKey: string;
     inputKey: string;
@@ -63,6 +64,7 @@ export function useRegistryActionRead<T, K extends RegistryActionIdV1>(actionId:
         const controller = new AbortController();
         pending.current = controller;
         const previous = latest.current;
+        const explicitRetry = force;
         // Reopening a failed read is a natural recovery boundary, just like Try again.
         // Healthy reads keep their memo; outages do not start an automatic retry loop.
         if (previous.scopeKey === scopeKey && previous.inputKey === inputKey && Object.is(previous.revision, revision)) {
@@ -73,7 +75,7 @@ export function useRegistryActionRead<T, K extends RegistryActionIdV1>(actionId:
                 || Boolean(recoveryOptions.current?.failures?.(previous.value).some(page => retryable(page.status))));
         }
         const args = latestArgs.current;
-        if (force && actionId === 'registries.items.read' && scope) invalidateUiRegistryItemMemoV1(scope, args);
+        if (force && actionId === 'registries.items.read' && scope) invalidateUiRegistryItemMemoV1(scope, args, explicitRetry);
         if (force && actionId === 'registries.updates.check' && scope) invalidateUiRegistryUpdateMemoV1(scope, args);
         if (force && actionId === 'registries.sources.list' && scope) invalidateUiRegistrySourcesMemoV1(scope, args);
         setState(previous => {
@@ -85,8 +87,8 @@ export function useRegistryActionRead<T, K extends RegistryActionIdV1>(actionId:
                 value: sameAuthority ? previous.value : null, loading: true, error: null, status: null };
         });
         try {
-            const value = force && actionId === 'registries.items.list' && args && typeof args === 'object'
-                ? { ...args, ...(refreshedSourceIds ? { sourceIds: refreshedSourceIds } : {}), refresh: true } : args;
+            const value = actionId === REGISTRY_ITEMS_LIST_ACTION_ID_V1 && (force || refreshedSourceIds) && args && typeof args === 'object'
+                ? { ...args, ...(refreshedSourceIds ? { sourceIds: refreshedSourceIds } : {}), ...(force ? { refresh: true } : {}) } : args;
             const result = await execution.execute(actionId, value, { signal: controller.signal, externalActionTarget });
             if (request !== generation.current || !execution.isCurrent()) return;
             if (!result.ok) throw new RegistryActionFailure(result);
@@ -110,8 +112,12 @@ export function useRegistryActionRead<T, K extends RegistryActionIdV1>(actionId:
     }, [actionId, enabled, execution.execute, execution.isCurrent, execution.ready, scopeKey, scope, inputKey, revision, externalActionTarget, recovery?.resolving]);
     const refresh = React.useCallback(() => load(true), [load]);
     const refreshSources = React.useCallback((sourceIds: readonly string[]) => load(true, sourceIds), [load]);
-    // Natural carrier recovery uses the existing per-source host memo.
-    const recover = React.useCallback(() => load(false), [load]);
+    const recover = React.useCallback(async (sourceIds: readonly string[]) => {
+        const resume = recoveryOptions.current?.resumeContinuations;
+        if (!resume || latest.current.status?.state === 'needs_machine') return load(false);
+        const firstPages = await resume(sourceIds);
+        if (firstPages.length > 0) await load(false, firstPages);
+    }, [load]);
     React.useEffect(() => {
         void load(false);
         return () => { generation.current += 1; pending.current?.abort(); };

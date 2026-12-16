@@ -22,6 +22,7 @@ export async function initializeArtifactInventoryDemandHarness() {
 
 /** Shared native and web demand scenarios replace HTTP/Socket/OS ports, keeping Sync and stores real. */
 export async function createArtifactInventoryDemandHarness(options?: Readonly<{
+    serverIdentityId?: string;
     handleRequest?: (url: URL, init?: RequestInit) => Promise<Response | null>;
 }>) {
     const network = await installSessionOpsNetworkBoundary();
@@ -73,7 +74,8 @@ export async function createArtifactInventoryDemandHarness(options?: Readonly<{
         await network.dispose();
     }
     try {
-        const home = await fixture.network.addHome('https://artifact-demand.example.test', 'artifact-demand-account');
+        const home = await fixture.network.addHome('https://artifact-demand.example.test', 'artifact-demand-account',
+            options?.serverIdentityId ? { serverIdentityId: options.serverIdentityId } : undefined);
         fixture.accountId = home.accountId;
         fixture.inventory = Array.from({ length: 3502 }, (_, index): Artifact => {
             const kind = index === 0 ? 'prompt_doc.v2' : index === 1 ? 'approval_request.v1' : 'markdown';
