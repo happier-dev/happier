@@ -175,7 +175,8 @@ export function registerAccountUsageRoutes(app: Fastify): void {
         preHandler: app.authenticate,
     }, async (request, reply) => {
         const timing = batchTimings.get(request)!;
-        const queries = [...new Map(request.body.queries.map(query => [getUsageAnalyticsQueryRequestKey(query), query])).values()];
+        const queriesByKey = new Map(request.body.queries.map(query => [getUsageAnalyticsQueryRequestKey(query), query]));
+        const queries = [...queriesByKey.values()];
         const publicEnabled = queries.some(query => query.population === 'public_eligible_personal')
             ? await isServerFeatureEnabledForHome('account.publicProfiles', { request }) : false;
         const admitted = await (async () => {
@@ -212,13 +213,13 @@ export function registerAccountUsageRoutes(app: Fastify): void {
                 const deliveredCatalog = retained ? undefined : catalog;
                 const encoding = readUsageContributionEncoding(request.headers.accept);
                 const projectResult = prepareUsageAnalyticsBatchResultDelivery(request.body);
-                const admittedKeys = new Set(admitted.map(getUsageAnalyticsQueryRequestKey));
+                const admittedQueries = new Set(admitted);
                 const chunks = (async function* (): AsyncGenerator<UsageAnalyticsQueryBatchResponse> {
                     yield { v: 1, ...(deliveredCatalog ? { priceCatalog: deliveredCatalog } : {}), results: [] };
                     for await (const slice of slices ?? []) {
                         yield { v: 1, results: [projectResult(slice.results[0]!, deliveredCatalog)] };
                     }
-                    for (const query of queries) if (!admittedKeys.has(getUsageAnalyticsQueryRequestKey(query))) {
+                    for (const query of queries) if (!admittedQueries.has(query)) {
                         yield { v: 1, results: [{ query, error: 'not_found' }] };
                     }
                     if (running) yield* projectUsageAnalyticsBatchContributionPages((await running.result).results, request.body,
@@ -239,7 +240,7 @@ export function registerAccountUsageRoutes(app: Fastify): void {
             const catalog = value?.priceCatalog;
             const retained = retainedCatalog(catalog);
             const batch: UsageAnalyticsQueryBatchResponse = { v: 1, ...(catalog && !retained ? { priceCatalog: catalog } : {}),
-                results: queries.map(query => results.get(getUsageAnalyticsQueryRequestKey(query)) ?? { query, error: 'not_found' }) };
+                results: Array.from(queriesByKey, ([key, query]) => results.get(key) ?? { query, error: 'not_found' as const }) };
             const response = request.body.contributionQueries === undefined ? batch
                 : timing.measure('project', () => collectUsageAnalyticsBatchDelivery(projectUsageAnalyticsBatchDelivery(batch,
                     request.body, false, contributionProjection)));

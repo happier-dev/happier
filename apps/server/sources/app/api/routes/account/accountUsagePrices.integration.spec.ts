@@ -2,8 +2,10 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { Response as HttpResponse, fetch as httpFetch } from 'undici';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol';
 import { UsageModelPriceCatalogSchema } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
+import { setHomeSettings } from '@/app/home/settings/homeSettings';
 import { USAGE_MODEL_PRICE_CACHE_KEY as cacheKey } from '@/app/usage/usageModelPriceCatalog';
 import { db } from '@/storage/db';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { withAuthenticatedTestApp } from '../../testkit/sqliteFastify';
 import { registerAccountUsageRoutes } from './registerAccountUsageRoutes';
@@ -16,12 +18,13 @@ const rawCatalog = { 'catalog-model': { mode: 'chat', input_cost_per_token: 0.00
 
 describe('Account Usage public model prices', () => {
     let harness: LightSqliteHarness;
-    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-price-catalog-', initAuth: false }); }, 120_000);
+    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-price-catalog-', initAuth: false, initEncrypt: true }); }, 120_000);
     afterAll(async () => { await harness.close(); });
     afterEach(async () => {
         harness.resetEnv();
         vi.mocked(httpFetch).mockReset();
-        await harness.resetDbTables([() => db.simpleCache.deleteMany(), () => db.account.deleteMany()]);
+        await harness.resetDbTables([() => db.simpleCache.deleteMany(), () => db.homeAdministrationEvent.deleteMany(),
+            () => db.homeSettings.deleteMany(), () => db.account.deleteMany()]);
     });
 
     it('reads bundled prices without an outbound effect and obeys the server fetch-disabled setting on Refresh', async () => {
@@ -47,6 +50,50 @@ describe('Account Usage public model prices', () => {
             const reenabled = await app.inject({ method: 'GET', url: '/v1/account/usage/prices', headers });
             expect(reenabled.json()).toMatchObject({ models: { 'cached-only-model': { inputUsdPerMillion: 123 } },
                 provenance: { origin: 'cached', fetchStatus: 'ready', revision: 'cached-only' } });
+            expect(httpFetch).not.toHaveBeenCalled();
+        });
+    });
+
+    it('applies the Home price switch on the next GET without selecting sealed secrets or governance', async () => {
+        const owner = await db.account.create({ data: { publicKey: 'price-flag-owner', homeRole: 'owner', status: 'active' } });
+        delete process.env.HAPPIER_USAGE_MODEL_PRICE_FETCH_ENABLED;
+        const writeFlag = (expectedRevision: number, enabled: boolean) => setHomeSettings({
+            actorAccountId: owner.id, write: { expectedRevision, values: { HAPPIER_USAGE_MODEL_PRICE_FETCH_ENABLED: enabled },
+                ...(expectedRevision === 0 ? { secrets: { HAPPIER_AUTH_EMAIL_SMTP_PASSWORD: { replace: 'smtp-fixture' } } } : {}),
+            },
+        });
+        expect((await writeFlag(0, false)).status).toBe('applied');
+        await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
+            const read = async () => {
+                const models: string[] = [];
+                let selectsEncryptedSecrets = false;
+                const stop = observeSqliteRequests({ before(request) {
+                    if (request.model === 'HomeSettings' || request.model === 'HomeGovernancePolicy' || request.model === 'SimpleCache') {
+                        models.push(request.model);
+                    }
+                    if (request.model !== 'HomeSettings') return;
+                    const args = request.args as { select?: { encryptedSecrets?: boolean } } | undefined;
+                    selectsEncryptedSecrets ||= args?.select === undefined || args.select.encryptedSecrets === true;
+                } });
+                try {
+                    const result = await app.inject({ method: 'GET', url: '/v1/account/usage/prices', headers: { 'x-test-user-id': owner.id } });
+                    expect(result.statusCode).toBe(200);
+                    return { catalog: UsageModelPriceCatalogSchema.parse(result.json()), models, selectsEncryptedSecrets };
+                } finally { stop(); }
+            };
+            const disabled = await read();
+            expect(disabled.catalog.provenance.fetchStatus).toBe('disabled');
+            expect.soft(disabled.models).toEqual(['HomeSettings']);
+            expect.soft(disabled.selectsEncryptedSecrets).toBe(false);
+
+            expect((await writeFlag(1, true)).status).toBe('applied');
+            for (let i = 0; i < 2; i++) {
+                const enabled = await read();
+                expect(enabled.catalog.provenance.fetchStatus).toBe(bundledUsageModelPriceCatalog.provenance.fetchStatus);
+                expect.soft(enabled.models).not.toContain('HomeGovernancePolicy');
+                expect.soft(enabled.models.length).toBeLessThanOrEqual(2);
+                expect.soft(enabled.selectsEncryptedSecrets).toBe(false);
+            }
             expect(httpFetch).not.toHaveBeenCalled();
         });
     });

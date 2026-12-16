@@ -3,7 +3,7 @@ import type { HomeSettingEntryV1, HomeSettingsInvalidReasonV1, HomeSettingsProje
 import { isHomeGovernanceSettingKey } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
 import { validateHomeSettingsWrite } from '@happier-dev/protocol/serverConfig/homeSettingsWrite';
 import { type ServerConfigEntry, type ServerConfigRegistry, type ServerConfigValue } from '@happier-dev/protocol/serverConfig/serverConfigEntry';
-import { type ServerConfigEnv } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
+import { type ServerConfigEnv, type ServerConfigReadValue } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 
 import { resolveFeatureDecisionsFromEnv } from "@/app/features/registry";
 import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
@@ -20,14 +20,14 @@ import { oauthCallbackUrl } from "@/app/oauth/oauthCallbackUrl";
 import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 import { SERVER_CONFIG_REGISTRY } from "@/config/serverConfigRegistry";
 import { encryptString } from "@/modules/encrypt";
-import { isPrismaErrorCode } from "@/storage/db";
+import { db, isPrismaErrorCode } from "@/storage/db";
 import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { eventRouter } from "@/app/events/eventRouter";
 import { readSignInPolicyGeneration, tagEnvSignInPolicyGeneration } from "@/app/auth/signInPolicyGeneration";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
 
-import { buildHomeConfigEnv, composeHomeConfigEnv, projectHomeSettings, type HomeConfigEnvOrigin } from "./homeConfigOverlay";
+import { buildHomeConfigEnv, composeHomeConfigEnv, projectHomeSettings, readHomeConfigFlag, type HomeConfigEnvOrigin } from "./homeConfigOverlay";
 import { readHomeDeploymentEnv, readRuntimeHomeBaseEnv, readStartupHomeEnv } from "./startupHomeEnv";
 import {
     HOME_SETTINGS_ID,
@@ -119,6 +119,15 @@ export type HomeConfigSnapshot = Readonly<{
     policyValues: PersistedPolicyValues;
     homeGovernancePolicy: HomeGovernancePolicyRecord;
 }>;
+
+/** Read a live boolean whose persisted value is owned by Home Settings. */
+export async function readPlainHomeSettingsFlag<E extends ServerConfigEntry & { type: 'boolean'; sensitivity: 'plain'; apply: 'live' }>(
+    entry: E,
+    tx?: Tx,
+): Promise<ServerConfigReadValue<E>> {
+    const stored = await (tx ?? db).homeSettings.findUnique({ where: { id: HOME_SETTINGS_ID }, select: { values: true } });
+    return readHomeConfigFlag(readRuntimeHomeBaseEnv() ?? process.env, readHomeSettingsJsonObject(stored?.values), entry);
+}
 
 /** Capture both rows coherently without opening secrets or constructing their full env overlay. */
 export async function readHomeConfigSnapshot(base: ServerConfigEnv = process.env): Promise<HomeConfigSnapshot> {

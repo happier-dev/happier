@@ -1,9 +1,8 @@
 import { retainUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageCost';
 import { bundledUsageModelPriceCatalog, LITELLM_MODEL_PRICE_URL, parseLiteLlmModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
-import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { UsageModelPriceCatalogSchema, type UsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
 import { compareAndSetSimpleCache, readFromSimpleCache } from '@/storage/cache/simpleCache';
-import { readHomeConfigEnv, readHomeConfigEnvInTx } from '@/app/home/settings/homeSettings';
+import { readPlainHomeSettingsFlag } from '@/app/home/settings/homeSettings';
 import { createOutboundFetch } from '@/app/net/outboundIdentityFetch';
 import { OutboundIdentityEndpointError } from '@/app/net/outboundIdentityNetworkPolicy';
 import { USAGE_PRICE_SERVER_CONFIG } from './usagePriceServerConfig';
@@ -30,9 +29,8 @@ const disabledCatalog = retainUsageModelPriceCatalog({
     ...bundledUsageModelPriceCatalog, provenance: { ...bundledUsageModelPriceCatalog.provenance, fetchStatus: 'disabled' },
 });
 
-async function isFetchEnabled(tx?: Tx): Promise<boolean> {
-    const env = tx ? await readHomeConfigEnvInTx(tx) : await readHomeConfigEnv();
-    return readServerConfig(env, USAGE_PRICE_SERVER_CONFIG.HAPPIER_USAGE_MODEL_PRICE_FETCH_ENABLED);
+function isFetchEnabled(tx?: Tx): Promise<boolean> {
+    return readPlainHomeSettingsFlag(USAGE_PRICE_SERVER_CONFIG.HAPPIER_USAGE_MODEL_PRICE_FETCH_ENABLED, tx);
 }
 
 /** Query and price reads never fetch. Disabling selects bundled prices without discarding the cache. */

@@ -1,3 +1,4 @@
+import { Session } from 'node:inspector/promises';
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -353,12 +354,29 @@ describe("accountRoutes v2 usage", () => {
                 'access-control-request-method': 'POST',
                 'access-control-request-headers': requestedHeaders.join(','),
             } });
-            const response = await app.inject({ method: 'POST', url, headers: {
+            const coverage = new Session();
+            coverage.connect();
+            const measure = async <T>(run: () => PromiseLike<T>): Promise<T> => {
+                try {
+                    await coverage.post('Profiler.enable');
+                    await coverage.post('Profiler.startPreciseCoverage', { callCount: true, detailed: false });
+                    const result = await run();
+                    const { result: scripts } = await coverage.post('Profiler.takePreciseCoverage');
+                    const entries = scripts.flatMap(script => script.functions.filter(fn =>
+                        fn.functionName === 'getUsageAnalyticsQueryRequestKey'));
+                    const keyCalls = entries.reduce((sum, fn) => sum + (fn.ranges[0]?.count ?? 0), 0);
+                    expect(keyCalls).toBeGreaterThan(0);
+                    expect(keyCalls).toBeLessThanOrEqual(13);
+                    console.info('usage-b-l1 Home request key calls', keyCalls);
+                    return result;
+                } finally { coverage.disconnect(); }
+            };
+            const response = await measure(() => app.inject({ method: 'POST', url, headers: {
                 origin,
                 'x-test-user-id': account.id,
                 'content-type': 'application/json',
                 accept: formatUsageAnalyticsBatchAccept('work'),
-            }, payload: { queries: [query], contributionQueries: [query] } });
+            }, payload: { queries: [query], contributionQueries: [query] } }));
 
             expect(response.statusCode).toBe(200);
             expect(response.headers['access-control-allow-origin']).toBe('*');
