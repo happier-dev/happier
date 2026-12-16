@@ -8195,6 +8195,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             notReadyMessage: '此工作階段仍在啟動中。請稍後再嘗試設定目標。',
             noCurrentGoalTitle: '沒有可更新的目標',
             noCurrentGoalMessage: '請先設定目標，再暫停或繼續。',
+            notRecordedTitle: '目標變更未記錄',
+            notRecordedMessage: '代理已收到此變更，但 Happier 無法記錄。',
             dirtyCloseTitle: '放棄目標編輯？',
             dirtyCloseBody: '未儲存的目標變更將會遺失。',
             emptyPlaceholder: '這裡還沒有內容',

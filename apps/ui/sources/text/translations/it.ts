@@ -9766,6 +9766,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       noCurrentGoalTitle: "Nessun obiettivo da aggiornare",
       noCurrentGoalMessage:
         "Imposta un obiettivo prima di metterlo in pausa o riprenderlo.",
+      notRecordedTitle: "Modifica dell’obiettivo non registrata",
+      notRecordedMessage: "L’agente ha questa modifica, ma Happier non è riuscito a registrarla.",
       dirtyCloseTitle: "Scartare le modifiche all’obiettivo?",
       dirtyCloseBody: "Le modifiche non salvate all’obiettivo andranno perse.",
       emptyPlaceholder: "Ancora niente qui",

@@ -9377,6 +9377,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       noCurrentGoalTitle: "Brak celu do zaktualizowania",
       noCurrentGoalMessage:
         "Ustaw cel, zanim go wstrzymasz lub wznowisz.",
+      notRecordedTitle: "Nie zapisano zmiany celu",
+      notRecordedMessage: "Agent ma tę zmianę, ale Happier nie mógł jej zapisać.",
       dirtyCloseTitle: "Odrzucić zmiany celu?",
       dirtyCloseBody: "Niezapisane zmiany celu zostaną utracone.",
       emptyPlaceholder: "Jeszcze nic tu nie ma",

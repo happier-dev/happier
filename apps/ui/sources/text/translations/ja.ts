@@ -9846,6 +9846,8 @@ localTailscale: {
       noCurrentGoalTitle: "更新する目標がありません",
       noCurrentGoalMessage:
         "一時停止または再開する前に目標を設定してください。",
+      notRecordedTitle: "目標の変更が記録されていません",
+      notRecordedMessage: "この変更はエージェントに反映されましたが、Happier は記録できませんでした。",
       dirtyCloseTitle: "目標の編集を破棄しますか？",
       dirtyCloseBody: "保存されていない目標の変更は失われます。",
       emptyPlaceholder: "まだ何もありません",

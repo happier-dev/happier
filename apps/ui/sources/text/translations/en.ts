@@ -10294,6 +10294,8 @@ const enSession = {
       'This session is still starting up. Try setting the goal again in a moment.',
     noCurrentGoalTitle: 'No goal to update',
     noCurrentGoalMessage: 'Set a goal before pausing or resuming it.',
+    notRecordedTitle: 'Goal change not recorded',
+    notRecordedMessage: 'The agent has this change, but Happier couldn’t record it.',
     dirtyCloseTitle: 'Discard goal edits?',
     dirtyCloseBody: 'Your unsaved goal changes will be lost.',
     emptyPlaceholder: 'Nothing here yet',

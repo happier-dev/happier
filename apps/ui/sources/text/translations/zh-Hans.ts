@@ -9224,6 +9224,8 @@ export const zhHans: TranslationStructure = {
       notReadyMessage: "此会话仍在启动中。请稍后再尝试设置目标。",
       noCurrentGoalTitle: "没有可更新的目标",
       noCurrentGoalMessage: "请先设置目标，再暂停或继续。",
+      notRecordedTitle: "目标更改未记录",
+      notRecordedMessage: "智能体已收到此更改，但 Happier 未能记录。",
       dirtyCloseTitle: "放弃目标编辑？",
       dirtyCloseBody: "未保存的目标更改将会丢失。",
       emptyPlaceholder: "这里还没有内容",

@@ -9377,6 +9377,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       noCurrentGoalTitle: "Aucun objectif à mettre à jour",
       noCurrentGoalMessage:
         "Définis un objectif avant de le mettre en pause ou de le reprendre.",
+      notRecordedTitle: "Modification de l’objectif non enregistrée",
+      notRecordedMessage: "L’agent a bien reçu cette modification, mais Happier n’a pas pu l’enregistrer.",
       dirtyCloseTitle: "Abandonner les modifications de l’objectif ?",
       dirtyCloseBody: "Tes modifications d’objectif non enregistrées seront perdues.",
       emptyPlaceholder: "Rien ici pour l’instant",

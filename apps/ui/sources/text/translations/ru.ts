@@ -10053,6 +10053,8 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       noCurrentGoalTitle: "Нет цели для обновления",
       noCurrentGoalMessage:
         "Задайте цель, прежде чем приостанавливать или возобновлять ее.",
+      notRecordedTitle: "Изменение цели не записано",
+      notRecordedMessage: "Агент получил это изменение, но Happier не смог его записать.",
       dirtyCloseTitle: "Отменить изменения цели?",
       dirtyCloseBody: "Несохраненные изменения цели будут потеряны.",
       emptyPlaceholder: "Здесь пока ничего нет",

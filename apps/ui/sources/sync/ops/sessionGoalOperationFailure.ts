@@ -1,4 +1,5 @@
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpc';
+import type { SessionGoalControlFailureV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
@@ -7,6 +8,7 @@ export type SessionGoalFailureResult = Readonly<{
     ok: false;
     error: string;
     errorCode?: string;
+    goalControlFailure?: SessionGoalControlFailureV1;
 }>;
 
 export type SessionGoalFailurePresentation = Readonly<{
@@ -69,6 +71,13 @@ export function resolveSessionGoalFailurePresentation(
         return {
             title: t('session.workState.unsupportedTitle'),
             message: t('session.workState.unsupportedMessage'),
+        };
+    }
+    // The Agent already took the change; only Happier's own record of it failed, for a cause this phase doesn't name.
+    if (result.goalControlFailure?.phase === 'host_publication_rejected') {
+        return {
+            title: t('session.workState.notRecordedTitle'),
+            message: t('session.workState.notRecordedMessage'),
         };
     }
     return { title: t('common.error'), message: resolveActionExecutionErrorMessage(result, result.error) };

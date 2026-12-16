@@ -32,4 +32,14 @@ describe('resolveSessionGoalFailurePresentation', () => {
         expect(resolveSessionGoalFailurePresentation({ ok: false, error: 'target_unavailable', errorCode: 'target_unavailable' }))
             .toEqual({ title: 't:common.error', message: 't:errors.actionTargetUnavailable' });
     });
+
+    // Each Agent reports its own code; the closed settlement phase is the shared typed cause.
+    it.each([
+        'agent_work_state_host_unavailable',
+        'session_goal_control_work_state_unavailable',
+    ])('says the Agent has the change when only recording it failed (%s)', (code) => {
+        expect(resolveSessionGoalFailurePresentation({
+            ok: false, error: code, errorCode: code, goalControlFailure: { phase: 'host_publication_rejected' },
+        })).toEqual({ title: 't:session.workState.notRecordedTitle', message: 't:session.workState.notRecordedMessage' });
+    });
 });
