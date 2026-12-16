@@ -196,7 +196,7 @@ describe('Add a Home as a flow sheet', () => {
         {(setChrome) => <Result setChrome={setChrome} />}
       </ModalChromeHost>,
     );
-    return { screen, chrome: chromes.at(-1)! };
+    return { screen, chrome: chromes.at(-1)!, latestChrome: () => chromes.at(-1)! };
   }
 
   it('shows the result\'s address as a copyable field in the body, with Show all Homes bordered', async () => {
@@ -246,7 +246,7 @@ describe('Add a Home as a flow sheet', () => {
     { home: 'that no longer accepts the sign-in', status: 401, cause: 'signed out of this Home', guide: false },
   ])('says why a connected Home $home did not open, naming the Home', async ({ status, cause, guide }) => {
     const { fetchAccountEncryptionIdentity } = await import('@/sync/api/account/apiAccountEncryptionMode');
-    const { screen, chrome } = await renderResult({ id: 'old-home', name: '', serverUrl: 'http://127.0.0.1:57153' }, {
+    const { screen, chrome, latestChrome } = await renderResult({ id: 'old-home', name: '', serverUrl: 'http://127.0.0.1:57153' }, {
       // The switch fails at the Account read every Home switch makes; the Home's HTTP answer is the boundary.
       openConnectedHome: async () => {
         await fetchAccountEncryptionIdentity({ token: 'token', secret: 'secret' }, {
@@ -257,9 +257,13 @@ describe('Add a Home as a flow sheet', () => {
     });
     const footer = await renderScreen(<>{chrome.footer}</>);
     await footer.pressByTestIdAsync('add-home.open-home');
+    // The result heads with the failed open, never "ready" over its cause; the cause stands beneath, once.
+    expect(latestChrome().title).toBe("Couldn't open 127.0.0.1");
+    // The head drops the ready line: published as null, since an undefined subtitle keeps the one before it.
+    expect(latestChrome().subtitle ?? null).toBeNull();
     const text = screen.getTextContent();
-    expect(text).toContain("Couldn't open 127.0.0.1");
     expect(text).toContain(cause);
+    expect(text).not.toContain("Couldn't open");
     expect(text).not.toContain('Operation failed');
     expect(screen.findAllByTestId('home-admission-update').length > 0).toBe(guide);
     await footer.unmount();

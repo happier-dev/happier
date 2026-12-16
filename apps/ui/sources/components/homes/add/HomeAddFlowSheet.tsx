@@ -411,7 +411,7 @@ function AddHomeSheetResult(
   );
   // After a Keep, this device connects somewhere else than the field says: say so once, under the field.
   const connectionAddress = resolveHomeDeviceOnlyAddress(profile);
-  const { opening } = actions;
+  const { opening, openFailure } = actions;
   // The Home by its name; an unnamed Home is "your Home", and its address appears once, in the field.
   const name = useHomeDisplayName(profile);
   const buttonHome = name ?? t('common.homeProductName');
@@ -420,8 +420,10 @@ function AddHomeSheetResult(
       kind: 'card',
       header: 'question',
       screenKey: 'result',
-      title: name ? t('addFlows.homeReady', { home: name }) : t('addFlows.homeReadyUnnamed'),
-      subtitle: name ? t('homeAdd.connectedToHome', { home: name }) : t('addFlows.homeConnectedUnnamed'),
+      // The result heads with what Open did: a failed open never reads "ready" over its cause.
+      title: openFailure?.title ?? (name ? t('addFlows.homeReady', { home: name }) : t('addFlows.homeReadyUnnamed')),
+      // null, not undefined: the chrome merge keeps an undefined subtitle's earlier ready line.
+      subtitle: openFailure ? null : name ? t('homeAdd.connectedToHome', { home: name }) : t('addFlows.homeConnectedUnnamed'),
       headerTop: (
         <HappierFlowResultLine
           stepCount={ADD_HOME_FLOW_STEPS.length}
@@ -453,7 +455,7 @@ function AddHomeSheetResult(
         </ModalCardFooterActions>
       ),
     });
-  }, [buttonHome, name, opening, setChrome, theme]);
+  }, [buttonHome, name, openFailure, opening, setChrome, theme]);
   const facts = props.signedInWith
     ? [{ key: 'signedInWith', label: t('addFlows.resultSignedInWith'), value: props.signedInWith }]
     : [];
@@ -462,7 +464,7 @@ function AddHomeSheetResult(
       <CopyValueField
         testID="add-home.address"
         // Lab s7: the Home's connected dot before its address.
-        leading={<PaneConfirmed label={t('status.connected')} dotOnly />}
+        leading={openFailure ? undefined : <PaneConfirmed label={t('status.connected')} dotOnly />}
         value={address}
         accessibilityLabel={connectionAddress ? t('homeAdd.sharedAddressLabel') : t('setupOnboarding.homeAddressStep.title')}
       />
@@ -474,7 +476,7 @@ function AddHomeSheetResult(
       {facts.length > 0 ? (
         <FactStrip testID="add-home.facts" facts={facts} layout="columns" />
       ) : null}
-      <ConnectedHomeOpenFailure profile={profile} failure={actions.openFailure} />
+      <ConnectedHomeOpenFailure failure={openFailure} />
     </View>
   );
 }

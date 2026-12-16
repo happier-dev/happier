@@ -19,10 +19,35 @@ type ConnectedHomeActionsInput = Readonly<{
     onShowAllHomes?: () => Promise<void>;
 }>;
 
+/**
+ * Why the connected Home did not open, read once from the switch's typed verdict: `title` names the failed open and
+ * heads the result, so it never says "ready"; `cause` is the reason beneath it, with its Details and recovery.
+ */
+export type ConnectedHomeOpenFailureCopy = Readonly<{
+    title: string;
+    cause: string;
+    diagnosticCode: string;
+    diagnosticDetail?: string;
+    updateGuide?: Readonly<{ testID: string; label: string; onPress: () => void }>;
+}>;
+
+function resolveConnectedHomeOpenFailure(profile: ServerProfile, failure: HomeAdmissionFailure): ConnectedHomeOpenFailureCopy {
+    const place = resolveHomeNameOrHost(profile);
+    const title = t('sidebarFooter.homeOpenFailedTitle', { home: place });
+    const copy = resolveHomeAdmissionFailureCopy(failure, { home: place, place });
+    // A verdict without words of its own (a failed attempt) keeps the title as its line.
+    const cause = copy.reason ?? copy.title;
+    return { title, cause, diagnosticCode: copy.diagnosticCode,
+        ...(copy.diagnosticDetail ? { diagnosticDetail: copy.diagnosticDetail } : {}),
+        ...(copy.updateGuide ? { updateGuide: copy.updateGuide } : {}) };
+}
+
 /** Open the connected Home, or show every Home: one press at a time, a failed switch said once, with its cause. */
 export function useConnectedHomeActions(props: ConnectedHomeActionsInput) {
     const [opening, setOpening] = React.useState(false);
-    const [openFailure, setOpenFailure] = React.useState<HomeAdmissionFailure | null>(null);
+    const [verdict, setOpenFailure] = React.useState<HomeAdmissionFailure | null>(null);
+    const openFailure = React.useMemo(() => verdict ? resolveConnectedHomeOpenFailure(props.profile, verdict) : null,
+        [props.profile, verdict]);
     const home = resolveHomeDisplayLabel(props.profile, props.profile.id);
     const open = React.useCallback(async () => {
         if (opening) return;
@@ -54,29 +79,27 @@ export function useConnectedHomeActions(props: ConnectedHomeActionsInput) {
     return { home, opening, openFailure, open, showAll };
 }
 
-/** Why the connected Home did not open, under its address: the Home by name, then the cause in its own words. */
-export function ConnectedHomeOpenFailure(props: Readonly<{ profile: ServerProfile; failure: HomeAdmissionFailure | null }>) {
-    if (!props.failure) return null;
-    const place = resolveHomeNameOrHost(props.profile);
-    const title = t('sidebarFooter.homeOpenFailedTitle', { home: place });
-    const copy = resolveHomeAdmissionFailureCopy(props.failure, { home: place, place });
+/** The cause under the address, with its Details and recovery; the failed open itself heads the result. */
+export function ConnectedHomeOpenFailure(props: Readonly<{ failure: ConnectedHomeOpenFailureCopy | null }>) {
+    const failure = props.failure;
+    if (!failure) return null;
     return <SurfaceStateCard testID="add-home.open-failed" kind="unavailable" size="line" lineLayout="cause"
-        title={title} reason={copy.reason ?? (copy.title === title ? undefined : copy.title)}
-        diagnosticCode={copy.diagnosticCode} diagnosticDetail={copy.diagnosticDetail} action={copy.updateGuide} />;
+        title={failure.cause} diagnosticCode={failure.diagnosticCode} diagnosticDetail={failure.diagnosticDetail}
+        action={failure.updateGuide} />;
 }
 
 /** Shown when a Home joined an already usable set, so changing the device's focus is explicit. */
 export function ConnectedHomePane(props: ConnectedHomeActionsInput) {
     const { home, opening, openFailure, open, showAll } = useConnectedHomeActions(props);
     return <View testID="add-home.connected" style={styles.body}>
-        <Text accessibilityRole="header">{t('homeAdd.connectedToHome', { home })}</Text>
+        <Text accessibilityRole="header">{openFailure?.title ?? t('homeAdd.connectedToHome', { home })}</Text>
         <View style={styles.actions}>
             <RoundButton testID="add-home.open-home" size="small" title={t('homeAdd.openHome', { home })}
                 loading={opening} onPress={() => { void open(); }} />
             {props.onShowAllHomes ? <RoundButton testID="add-home.show-all-homes" size="small" display="secondary"
                 title={t('homeAdd.showAllHomes')} disabled={opening} onPress={() => { void showAll(); }} /> : null}
         </View>
-        <ConnectedHomeOpenFailure profile={props.profile} failure={openFailure} />
+        <ConnectedHomeOpenFailure failure={openFailure} />
     </View>;
 }
 
