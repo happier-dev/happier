@@ -2,7 +2,7 @@ import { TEAM_LOGO_REQUEST_MAX_BODY_BYTES_V1, TeamLogoSetInputV1Schema } from '@
 import { TeamCreateInputV1Schema, TeamErrorV1Schema, TeamPolicySetInputV1Schema, TeamRefInputV1Schema, TeamUpdateInputV1Schema, teamErrorHttpStatusV1, type TeamErrorCodeV1, type TeamErrorV1 } from '@happier-dev/protocol/teams';
 import { TEAM_SUMMARIES_READ_BATCH_PATH_V1, TeamSummariesReadBatchInputV1Schema, TeamSummariesReadBatchResultV1Schema, TeamSummaryV1Schema, TeamsListInputV1Schema, TeamsPageV1Schema } from '@happier-dev/protocol/teams/projections';
 import { TeamSharedResourcesSummaryInputV1Schema, TeamSharedResourcesSummaryV1Schema } from '@happier-dev/protocol/teams/teamShareableResourceKindV1';
-import { TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, TEAM_USAGE_GET_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
+import { TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, TEAM_UPDATE_ACTION_ID_V1, TEAM_USAGE_GET_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { TeamUsageResponseV1Schema, readServerEnabledBit } from '@happier-dev/protocol';
 
 import type { Fastify } from "@/app/api/types";
@@ -237,9 +237,10 @@ export function registerTeamRoutes(
         return reply.send(result.team);
     });
 
-    teamsApp.post(homeDomainActionPathForMethod("teams.update", "POST"), {
+    teamsApp.post(homeDomainActionPathForMethod(TEAM_UPDATE_ACTION_ID_V1, "POST"), {
         preHandler: app.authenticate,
         attachValidation: true,
+        config: { allowAdmittedRemoteMcpAction: TEAM_UPDATE_ACTION_ID_V1 },
         schema: { body: TeamUpdateInputV1Schema, response: { 200: TeamSummaryV1Schema, ...TEAM_ERROR_RESPONSES } },
     }, async (request, reply) => {
         if (request.validationError) return sendTeamError(reply, "invalid_team_input");

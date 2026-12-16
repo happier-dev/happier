@@ -39,7 +39,7 @@ import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import type { ExternalActionDaemonDispatcher } from "@/app/api/socket/externalActionDispatcher";
 import { registerExternalActionRoutes } from "@/app/api/routes/actions/registerExternalActionRoutes";
 import { registerHomeEconomicsRoutes } from "@/app/economics/homeEconomicsRoutes";
-import { TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1 } from "@happier-dev/protocol/teams/actionIdsV1";
+import { TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, TEAM_UPDATE_ACTION_ID_V1 } from "@happier-dev/protocol/teams/actionIdsV1";
 import { PROJECT_SOURCE_LIST_ACTION_ID_V1, PROJECT_SOURCE_READ_ACTION_ID_V1 } from "@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1";
 import { projectSourceRoutes } from "@/app/api/routes/projects/projectSourceRoutes";
 import { createProjectSourceInTx } from "@/app/projects/sources/projectSourceService";
@@ -663,6 +663,76 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
             await sdk.close();
             await otherSdk.close();
             await narrowSdk.close();
+            await app.close();
+        }
+    });
+
+    it("uses the existing Team update approval policy and owner authorization through MCP", async () => {
+        vi.stubEnv("HAPPIER_FEATURE_TEAMS__ENABLED", "1");
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const member = await db.account.create({ data: { encryptionMode: "plain" } });
+        const team = await db.team.create({ data: { name: "Original Team", memberships: { create: [
+            { accountId: owner.id, role: "owner" }, { accountId: member.id, role: "member" },
+        ] } } });
+        const actionId = TEAM_UPDATE_ACTION_ID_V1;
+        const toolName = getActionSpec(actionId).bindings?.mcpToolName;
+        if (!toolName) throw new Error("Expected a Team update tool binding");
+        const issue = async (accountId: string) => (await auth.createApiToken({ accountId,
+            tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(accountId, "Team update"),
+            grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [actionId] } }),
+        })).token;
+        const ownerPat = await issue(owner.id);
+        const memberPat = await issue(member.id);
+        const app = createComposedParityApp();
+        registerTeamRoutes(app);
+        await app.ready();
+        const mcp = async (token: string, method: string, params: object = {}) => {
+            const response = await app.inject(remoteMcpTestRequest({ method: "POST", url: "/mcp",
+                headers: { authorization: `Bearer ${token}` }, payload: { jsonrpc: "2.0", id: 1, method, params },
+            }));
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json().result, response.body).toBeDefined();
+            return response.json().result;
+        };
+        const call = async (token: string, name: string, generic: boolean) => {
+            const input = { v: 1, teamId: team.id, name };
+            return JSON.parse((await mcp(token, "tools/call",
+                generic
+                    ? { name: "action_execute", arguments: { actionId, input } }
+                    : { name: toolName, arguments: input },
+            )).content[0].text);
+        };
+        const currentName = async () => (await db.team.findUniqueOrThrow({ where: { id: team.id } })).name;
+        try {
+            expect(await mcp(ownerPat, "tools/list")).toMatchObject({ tools: expect.arrayContaining([
+                expect.objectContaining({ name: toolName }),
+            ]) });
+            for (const generic of [false, true]) {
+                const name = generic ? "Renamed by generic Action" : "Renamed by named tool";
+                const priorName = await currentName();
+                expect(await call(memberPat, name, generic)).toMatchObject({ errorCode: "team_forbidden" });
+                expect(await currentName()).toBe(priorName);
+                expect(await call(ownerPat, name, generic)).toMatchObject({ id: team.id, name });
+                expect(await currentName()).toBe(name);
+            }
+
+            // Persist the owner's explicit preference through the same settings envelope used by admission.
+            await db.account.update({ where: { id: owner.id }, data: {
+                settings: JSON.stringify({ t: "plain", v: { actionsSettingsV1: {
+                    v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ["mcp"] } },
+                } } }),
+            } });
+            for (const generic of [false, true]) {
+                const name = generic ? "Waiting for generic approval" : "Waiting for named approval";
+                const approval = await call(ownerPat, name, generic);
+                expect(approval).toMatchObject({ errorCode: "approval_required", details: {
+                    artifactId: expect.any(String), status: "open",
+                } });
+                expect(await db.artifact.findUnique({ where: { id: approval.details.artifactId },
+                    select: { accountId: true } })).toEqual({ accountId: owner.id });
+                expect(await currentName()).toBe("Renamed by generic Action");
+            }
+        } finally {
             await app.close();
         }
     });

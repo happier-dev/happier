@@ -22,6 +22,7 @@ export const TEAM_SETUP_RUN_CHILD_ACTION_IDS_V1 = {
 } as const;
 
 export const TEAM_CREATE_ACTION_ID_V1 = 'teams.create';
+export const TEAM_UPDATE_ACTION_ID_V1 = 'teams.update';
 export const TEAM_POLICY_SET_ACTION_ID_V1 = 'teams.policy.set';
 export const TEAM_GROUP_CREATE_ACTION_ID_V1 = 'teams.groups.create';
 export const TEAM_GROUP_UPDATE_ACTION_ID_V1 = 'teams.groups.update';
@@ -57,7 +58,7 @@ export const TEAM_HOME_ACTION_IDS_V1 = [
   TEAM_USAGE_GET_ACTION_ID_V1,
   TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1,
   TEAM_CREATE_ACTION_ID_V1,
-  'teams.update',
+  TEAM_UPDATE_ACTION_ID_V1,
   'teams.logo.set',
   'teams.logo.remove',
   TEAM_POLICY_SET_ACTION_ID_V1,

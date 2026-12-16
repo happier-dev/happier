@@ -60,6 +60,7 @@ import {
   TEAM_POLICY_SET_ACTION_ID_V1,
   TEAM_SETUP_RUN_ACTION_ID_V1,
   TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1,
+  TEAM_UPDATE_ACTION_ID_V1,
 } from '../../teams/actionIdsV1.js';
 import { TeamSetupBatchInputV1Schema, TeamSetupBatchResultV1Schema } from '../../teams/setupBatchV1.js';
 import { resolvePluginLocalizedStringV2Text } from '../../plugins/contributions/publicTypes.js';
@@ -875,7 +876,8 @@ function createTeamActionSpecs(): TeamActionSpecs {
     ] },
   }),
   homeDomainActionRow({
-    id: 'teams.update', approval: {result: 'required',flow: 'deferred'},
+    id: TEAM_UPDATE_ACTION_ID_V1, approval: {result: 'required',flow: 'deferred'},
+    mcp: true,
     title: 'Update Team',
     description: 'Change a Team\'s name or description.',
     safety: 'safe',

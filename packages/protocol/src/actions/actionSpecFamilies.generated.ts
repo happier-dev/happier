@@ -1290,6 +1290,7 @@ export const ACTION_SPEC_MCP_TOOL_BINDINGS: readonly (readonly [name: string, id
   ["teams_usage_get", "teams.usage.get"],
   ["teams_sharedResources_summary", "teams.sharedResources.summary"],
   ["teams_create", "teams.create"],
+  ["teams_update", "teams.update"],
   ["teams_policy_set", "teams.policy.set"],
   ["teams_archive", "teams.archive"],
   ["teams_restore", "teams.restore"],
