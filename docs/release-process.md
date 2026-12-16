@@ -549,8 +549,9 @@ starts a fresh attempt. Hosted dry runs keep the build checkpoint and job summar
 without publishing a maintainer release verdict.
 
 The release graph passes verified product versions to Docker and Homebrew.
-The hosted channel uses the recorded graph outcomes for its final verification,
-promotion, issue updates and release status.
+The release coordinator verifies promoted rolling tags and release targets
+with its read-only GitHub token. The graph uses that result for main promotion,
+issue updates and release status.
 CLI and HStack share one Windows launcher build, also used for their npm packages.
 The npm node publishes the selected CLI, Stack, and server-runner packages through GitHub OIDC.
 

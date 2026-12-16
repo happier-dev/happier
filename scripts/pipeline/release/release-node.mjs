@@ -19,7 +19,7 @@ import { releaseNodeVersion, RELEASE_PRODUCT_MANIFESTS } from './release-graph.m
 import { inspectImmutableReleaseCandidate, resolveImmutableCandidateIdentity } from './lib/immutable-release-candidate.mjs';
 import { formatPublicReleaseChannel, getPublicReleaseRingEntry, normalizePublicReleaseChannel, resolveEmbeddedPolicyForChannel, resolveUiWebBuildEnvForChannel } from './lib/public-release-rings.mjs';
 
-export function rollingProductsForVerification(node, out, admitted) {
+function rollingProductsForVerification(node, out, admitted) {
   return [...new Set([...Object.keys(admitted.resumeRollingComplete ?? {})
     .filter((product) => admitted.resumeRollingComplete[product] === true), ...node.deps.filter((id) => out(id) && !out(id).skipped)
     .map((id) => id === 'mobile:publish-apk' ? 'ui-mobile' : id === 'desktop:promote' ? 'ui-desktop' : id.split(':')[0])])];
@@ -265,8 +265,8 @@ export function createReleaseNodeExecutor({
       }
       result.tag = resolveImmutableCandidateIdentity({ product, version }).sourceTag;
     } else if (id === 'terminal:verify') {
-      const credentials = await secrets();
-      const products = admitted.rollingProducts ?? rollingProductsForVerification(node, out, admitted);
+      const readEnv = { ...buildEnv, GH_TOKEN: env.GH_TOKEN || env.GITHUB_TOKEN };
+      const products = rollingProductsForVerification(node, out, admitted);
       for (const product of products) {
         const tag = `${product}-${channel}`;
         const { sha } = await resolveAuthorizedReleaseSource({
@@ -274,7 +274,7 @@ export function createReleaseNodeExecutor({
         });
         if (sha !== sourceSha) throw new Error(`[release] ${tag} tag does not match ${sourceSha}`);
         const { target_commitish: target } = JSON.parse(execFileSync('gh', ['api',
-          `repos/${repository}/releases/tags/${tag}`], { env: credentials.env, encoding: 'utf8' }));
+          `repos/${repository}/releases/tags/${tag}`], { env: readEnv, encoding: 'utf8' }));
         if (target !== sourceSha) throw new Error(`[release] ${tag} release target does not match ${sourceSha}`);
       }
     } else if (phase === 'verify') {

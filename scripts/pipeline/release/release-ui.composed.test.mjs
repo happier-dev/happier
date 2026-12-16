@@ -200,6 +200,7 @@ test('dev release can finish with iOS still running and desktop unavailable', as
   const started = [];
   const status = await runRelease({
     mode: 'hosted', operationDir,
+    execute: async ({ id }) => { assert.equal(id, 'terminal:verify'); return {}; },
     admit: async () => ({ ...request, uiExpoAction: 'full', desktopMode: 'build_and_publish' }),
     dispatch: async (nodes, { detach, onRun }) => {
       const ids = nodes.map(({ id }) => id);
@@ -241,7 +242,8 @@ test('production only advances after App Store accepts the detached publication 
   const called = [];
   const appStore = 'mobile:publish-app-store';
   const main = 'terminal:main';
-  const options = { mode: 'hosted', operationDir, admit };
+  const options = { mode: 'hosted', operationDir, admit,
+    execute: async ({ id }) => { assert.equal(id, 'terminal:verify'); return { sourceSha }; } };
   const dispatch = (refuse) => async (nodes, { detach, onRun }) => {
     const ids = nodes.map(({ id }) => id);
     called.push(...ids);

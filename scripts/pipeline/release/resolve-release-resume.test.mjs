@@ -1093,6 +1093,7 @@ test('F4 cancelled hosted origin resumes from the runner checkpoint and reattach
   const result = () => ({ sourceSha: SOURCE_SHA, version });
   await assert.rejects(runRelease({
     mode: 'hosted', operationDir: root, admit: () => request,
+    execute: async ({ id }) => { assert.equal(id, 'terminal:verify'); return result(); },
     async dispatch(nodes, { onRun }) {
       if (nodes[0].id === 'npm:publish') {
         onRun(npmRun);

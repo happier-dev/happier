@@ -216,6 +216,7 @@ test('a failed issue snapshot or label update leaves publication and the product
       const operationId = 'rel_issue_failure';
       const status = await runRelease({
         mode: 'hosted', operationDir: join(dir, failure.replace(':', '-')),
+        execute: async ({ id }) => { assert.equal(id, 'terminal:verify'); operations.push(id); return {}; },
         admit: () => ({ environment: 'production', profile: 'hotfix', sourceSha: 'a'.repeat(40),
           controlSha: 'a'.repeat(40), ciRunId: '23', operationId, versions: { cli: '1.2.3' },
           bumpPlan: { publish_cli: true, publish_cli_binaries: true } }),
@@ -235,6 +236,34 @@ test('a failed issue snapshot or label update leaves publication and the product
   }
 });
 
+test('hosted rolling readback executes after promotion in the coordinator', async (t) => {
+  const operationDir = await mkdtemp(join(tmpdir(), 'release-rolling-coordinator-'));
+  t.after(() => rm(operationDir, { recursive: true, force: true }));
+  const finished = new Set();
+  const status = await runRelease({
+    mode: 'hosted', operationDir,
+    admit: () => ({ environment: 'production', profile: 'hotfix', sourceSha: 'a'.repeat(40),
+      operationId: 'rel_rolling_fixture', controlSha: 'a'.repeat(40), ciRunId: '23', versions: { cli: '1.2.3' },
+      bumpPlan: { publish_cli: true, publish_cli_binaries: true } }),
+    async execute(node, { out }) {
+      assert.equal(node.id, 'terminal:verify');
+      assert.deepEqual(out('cli:promote'), { tag: 'cli-stable' });
+      finished.add(node.id);
+      return {};
+    },
+    async dispatch(group) {
+      return Object.fromEntries(group.map(({ id }) => {
+        assert.notEqual(id, 'terminal:verify', 'rolling readback must not dispatch another runner');
+        if (id === 'terminal:main') assert.ok(finished.has('terminal:verify'));
+        finished.add(id);
+        return [id, id === 'cli:promote' ? { tag: 'cli-stable' } : {}];
+      }));
+    },
+  });
+  assert.equal(status.surfaces.find(({ id }) => id === 'terminal:verify').result, 'success');
+  assert.equal(status.terminal, 'complete');
+});
+
 test('hosted status artifact projects complete, npm-pending and failed runner checkpoints for hmaint', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'release-public-status-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -248,6 +277,7 @@ test('hosted status artifact projects complete, npm-pending and failed runner ch
     const operationDir = join(dir, scenario);
     const execution = runRelease({
       mode: 'hosted', operationDir,
+      execute: async ({ id }) => { assert.equal(id, 'terminal:verify'); return {}; },
       admit: () => ({ environment: 'production', profile: 'stable', sourceSha: sha, operationId,
         run: { ...run, controlSha: sha, ciRunId: '23' },
         ...(scenario === 'full-production' && { deployTargets: ['server', 'ui', 'website', 'docs'],
@@ -735,6 +765,7 @@ else writeFileSync(join(process.argv.at(-1), 'ci-summary.json'), JSON.stringify(
     const version = '1.2.3';
     await runRelease({
       mode: 'hosted', platform: 'linux', operationDir: join(root, environment),
+      execute: async ({ id }) => { assert.equal(id, 'terminal:verify'); return {}; },
       admit: async () => ({
         repository, environment, profile, sourceSha: sha, controlSha: sha, ciRunId: '21',
         operationId: 'rel_placement_fixture', deployTargets: ['ui'], uiExpoAction,
@@ -1334,21 +1365,26 @@ test('terminal verification reads remote rolling tags without writing to the sha
   const releaseShaFile = join(dir, 'release-sha');
   await writeFile(releaseShaFile, sourceSha);
   await writeFile(join(dir, 'gh'), `#!/bin/sh
-test "$GH_TOKEN" = scoped-token || exit 1
-echo "{\\"target_commitish\\":\\"$(cat "$RELEASE_SHA_FILE")\\"}"
+test "$GH_TOKEN" = scoped-token && test -z "$RELEASE_BOT_APP_ID" || exit 1
+echo "{\\"target_commitish\\":\\"$(cat "${releaseShaFile}")\\"}"
 `, { mode: 0o755 });
-  const env = { PATH: `${dir}:${process.env.PATH}`, GH_TOKEN: 'scoped-token', RELEASE_SHA_FILE: releaseShaFile };
+  const env = { PATH: `${dir}:${process.env.PATH}`, GH_TOKEN: 'scoped-token', RELEASE_BOT_APP_ID: 'must-not-leak' };
   const { execute } = createReleaseNodeExecutor({ controlRoot: control, env,
-    secrets: async () => ({ env, secretValues: [] }), artifactDir: (id) => join(dir, id.replace(':', '-')) });
+    secrets: async () => assert.fail('rolling readback must not acquire write credentials'),
+    artifactDir: (id) => join(dir, id.replace(':', '-')) });
   const node = RELEASE_NODES.find(({ id }) => id === 'terminal:verify');
-  const admitted = { repository: 'happier-dev/happier', environment: 'dev', sourceSha, rollingProducts: ['cli', 'stack'] };
-  assert.deepEqual(await execute(node, { admitted }), { sourceSha });
+  const admitted = { repository: 'happier-dev/happier', environment: 'dev', sourceSha, resumeRollingComplete: { stack: true } };
+  const context = { admitted, out: (id) => id === 'cli:promote' ? { tag: 'cli-dev' } : undefined };
+  assert.deepEqual(await execute(node, context), { sourceSha });
 
   await writeFile(releaseShaFile, otherSha);
-  await assert.rejects(execute(node, { admitted }), /release target does not match/u);
+  await assert.rejects(execute(node, context), /release target does not match/u);
   await writeFile(releaseShaFile, sourceSha);
+  git(origin, 'tag', '-f', 'stack-dev', otherSha);
+  await assert.rejects(execute(node, context), /stack-dev tag does not match/u);
+  git(origin, 'tag', '-f', 'stack-dev', sourceSha);
   git(origin, 'tag', '-f', 'cli-dev', otherSha);
-  await assert.rejects(execute(node, { admitted }), /cli-dev tag does not match/u);
+  await assert.rejects(execute(node, context), /cli-dev tag does not match/u);
 });
 
 test('zero-suite CLI validation consumes the verified candidate without dispatching', async (t) => {

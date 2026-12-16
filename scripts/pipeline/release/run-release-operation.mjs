@@ -16,7 +16,7 @@ import { dispatchReleaseDeploy } from './release-deploy-node.mjs';
 import { resolveRollingPublishVersion, validateExactRollingPublishVersion } from './lib/rolling-version-allocation.mjs';
 import { getPublicReleaseRingEntry, normalizePublicReleaseChannel, resolveEmbeddedPolicyForChannel, resolveUiWebBuildEnvForChannel } from './lib/public-release-rings.mjs';
 import { devIosNodeIds, npmCandidateNodes, npmProductsForNode, releaseNodeVersion, RELEASE_NODES, RELEASE_PRODUCT_MANIFESTS } from './release-graph.mjs';
-import { createReleaseNodeExecutor, nodeArtifact, rollingProductsForVerification, runReleaseProcess } from './release-node.mjs';
+import { createReleaseNodeExecutor, nodeArtifact, runReleaseProcess } from './release-node.mjs';
 import { signingDependencyProfile } from './install-signing-dependencies.mjs';
 import { runRelease } from './release-runner.mjs';
 import { readHostedReleaseOperationStatus, readHostedReleaseResume, resolveReleaseResume } from './resolve-release-resume.mjs';
@@ -216,7 +216,6 @@ export function projectHostedReleaseNodeInputs(group, request, out) {
       desktopCliVersion: ids.includes('desktop:validate') ? out('cli:validate')?.version : undefined,
       devIosSubmit: group.find(({ id }) => id === 'mobile:dev-ios')?.devIosSubmit,
       storeSubmit: group.filter((node) => node.storeSubmit).map(({ id }) => id),
-      rollingProducts: ids.includes('terminal:verify') ? rollingProductsForVerification(group.find(({ id }) => id === 'terminal:verify'), out, request) : undefined,
       latestVersions: ids.includes('terminal:latest') ? Object.fromEntries(Object.keys(RELEASE_PRODUCT_MANIFESTS)
         .map((product) => [product, out(`${product}:validate`)?.version])) : undefined,
       resetMain: ids.includes('terminal:main') ? request.dispatch?.mode.endsWith('_reset') : undefined,
@@ -606,7 +605,6 @@ export async function admitHostedNodes(input, { repoRoot, output }) {
   }
   const resolved = await resolveVersions({ ...admitted, releaseMessage: context.releaseMessage,
     serverPromotionRetry: context.serverPromotionRetry === true,
-    rollingProducts: context.rollingProducts,
     latestVersions: context.latestVersions,
     resetMain: context.resetMain,
     desktopCliVersion: context.desktopCliVersion, releaseNotesId: context.releaseNotesId,

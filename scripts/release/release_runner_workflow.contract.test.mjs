@@ -47,7 +47,7 @@ test('desktop build workers cache Cargo downloads in separate host namespaces', 
   assert.equal(evaluate(step.if, { placement: 'linux-untrusted' }, {}), false);
 });
 
-test('F2 the release dispatch has an independent node lane for each graph placement', () => {
+test('F2 hosted placements dispatch independently and rolling readback stays in the read-only coordinator', () => {
   const release = workflow('release');
   assert.ok(release.on.workflow_dispatch.inputs.nodes);
   const group = (ids) => evaluate(release.concurrency.group, {
@@ -55,7 +55,12 @@ test('F2 the release dispatch has an independent node lane for each graph placem
   }, {});
   assert.notEqual(group('server:build'), group('ui-web:build'));
   assert.equal(group('server:build'), group('server:build'));
-  for (const placement of new Set(RELEASE_NODES.filter((node) => !node.workflow).map((node) => node.placement))) {
+  const coordinatorNodes = RELEASE_NODES.filter((node) => node.placement === 'coordinator');
+  assert.deepEqual(coordinatorNodes.map(({ id, trusted }) => [id, trusted]), [['terminal:verify', false]]);
+  assert.deepEqual(release.jobs.coordinator.permissions, { contents: 'read', actions: 'read' });
+  assert.equal(release.jobs.coordinator.steps.find(({ id }) => id === 'run').env.GH_TOKEN, '${{ github.token }}');
+  assert.ok(!release.jobs.coordinator.steps.some(({ name }) => name?.includes('Restore Yarn')));
+  for (const placement of new Set(RELEASE_NODES.filter((node) => !node.workflow && node.placement !== 'coordinator').map((node) => node.placement))) {
     const jobs = Object.entries(release.jobs)
       .filter(([id, job]) => id.startsWith('release_node_') && (
         job.if?.includes(`inputs.placement == '${placement}'`) || job.if?.includes(JSON.stringify(placement))
@@ -275,6 +280,10 @@ test('parallel CLI, desktop, APK and OTA chains keep their active release runner
   const otaDispatched = Promise.withResolvers();
   await runRelease({
     mode: 'hosted', operationDir, admit,
+    async execute({ id }) {
+      assert.equal(id, 'terminal:verify');
+      return { sourceSha };
+    },
     async dispatch(nodes, { admitted, out, onRun, detach }) {
       const fields = projectHostedReleaseNodeInputs(nodes, admitted, out);
       const group = evaluate(release.concurrency.group, fields, {});

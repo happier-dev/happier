@@ -8,6 +8,7 @@ import { HostedRunFailedError } from '../deploy/dispatch-and-await-run.mjs';
 import { allowlistReleaseBuildEnv } from '../secrets/load-secrets.mjs';
 
 function runsInPlace(node, mode, platform) {
+  if (node.placement === 'coordinator') return true;
   return mode === 'local' && platform === 'darwin' && node.target !== 'linux-x64' && !node.hosted
     && ['linux-untrusted', 'linux-release-shared', 'darwin', 'desktop-darwin-build'].includes(node.placement);
 }

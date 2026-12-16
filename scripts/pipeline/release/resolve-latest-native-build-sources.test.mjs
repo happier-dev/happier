@@ -138,6 +138,7 @@ test('native baseline uses the hosted graph checkpoint without historical job na
   async function produceCheckpoint(entry, uiExpoAction) {
     const status = await runRelease({
       mode: 'hosted', operationDir,
+      execute: async ({ id }) => { assert.equal(id, 'terminal:verify'); return {}; },
       admit: async () => ({
         operationId, repository, environment: 'production', sourceSha: entry.sourceSha, controlSha: entry.run.head_sha,
         ciRunId: '23', cliVersion: '1.2.3', uiVersion: '1.2.3',

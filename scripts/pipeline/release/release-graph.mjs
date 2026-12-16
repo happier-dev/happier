@@ -137,7 +137,7 @@ const publishesBeforeIssueAdvance = (node) => node.needsReleaseNotes || node.id.
   || [npm.id, uiAssetPublish.id, devIos.id].includes(node.id);
 const rolling = [promote.id, ...componentNodes.filter(({ id }) => id.endsWith(':promote')).map(({ id }) => id),
   'mobile:publish-apk', desktopPromote.id];
-const verifyRolling = { ...shared('terminal:verify', promote.id), deps: rolling, withholdSharedSigningSecrets: true };
+const verifyRolling = { id: 'terminal:verify', placement: 'coordinator', trusted: false, deps: rolling };
 const candidateValidation = [validate.id, ...componentNodes.filter(({ id }) => id.endsWith(':validate')).map(({ id }) => id)];
 const main = { ...shared('terminal:main', verifyRolling.id), deps: [verifyRolling.id, npm.id, ...candidateValidation], withholdSharedSigningSecrets: true };
 const latest = { ...shared('terminal:latest', main.id), deps: [main.id, ...candidateValidation],

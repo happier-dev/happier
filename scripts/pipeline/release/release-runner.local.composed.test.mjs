@@ -213,6 +213,7 @@ test('hosted CLI builds and Darwin signing start as soon as their own inputs are
   const signing = Promise.withResolvers();
   const result = runRelease({
     mode: 'hosted', operationDir,
+    execute: async ({ id }) => { assert.equal(id, 'terminal:verify'); return {}; },
     admit: async () => ({ environment: 'production', sourceSha, controlSha, operationId,
       ciRunId: '23', repository: 'happier-dev/happier', versions: { cli: '1.2.3' },
       bumpPlan: { publish_cli_binaries: true, publish_cli: false } }),
@@ -241,6 +242,7 @@ test('CLI candidate validation gates both rolling and npm, and npm starts during
   const started = new Set();
   const result = runRelease({
     mode: 'hosted', operationDir,
+    execute: async ({ id }) => { assert.equal(id, 'terminal:verify'); return {}; },
     admit: async () => ({ environment: 'production', sourceSha, controlSha, operationId,
       ciRunId: '23', repository: 'happier-dev/happier', versions: { cli: '1.2.3' },
       bumpPlan: { publish_cli_binaries: true, publish_cli: true } }),
@@ -297,6 +299,7 @@ test('hosted CLI, HStack and npm consume the same completed launcher run', async
   const consumers = new Map();
   await runRelease({
     mode: 'hosted', operationDir,
+    execute: async ({ id }) => { assert.equal(id, 'terminal:verify'); return {}; },
     admit: async () => ({ environment: 'preview', sourceSha, controlSha, operationId,
       repository: 'happier-dev/happier', ciRunId: '23', versions: { cli: '1.2.3-alpha.1' },
       bumpPlan: { publish_cli: true, publish_cli_binaries: true, publish_stack: true, npm_publish_stack_needed: true } }),
@@ -386,6 +389,7 @@ test('hosted CLI validation starts while Stack, server and web builds are still 
   const { promise: releaseBuilds, resolve: finishBuilds } = Promise.withResolvers();
   await runRelease({
     mode: 'hosted', operationDir,
+    execute: async ({ id }) => { assert.equal(id, 'terminal:verify'); return {}; },
     admit: async () => ({ environment: 'dev', sourceSha, controlSha, operationId,
       repository: 'happier-dev/happier', ciRunId: '23',
       bumpPlan: { publish_stack: true, publish_server_runtime_needed: true, publish_ui_web_needed: true } }),
