@@ -1641,6 +1641,379 @@ async function acquire(root, floorKiB, t, extra = {}) {
   } };
 }
 
+test('nl3 pressure trial starts through high PSI, pauses on falling headroom, then recovers', linux, async t => {
+  const gib = 1024 * 1024;
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  let available = 75;
+  let psi = 5;
+  const { root, broker } = await fixture(t, { pressureTrial: true,
+    readMemory: () => ({ availableMemoryKiB: available * gib, totalMemoryKiB: 120 * gib,
+      hostAvailableMemoryKiB: available * gib, hostTotalMemoryKiB: 120 * gib, memoryFullPressureAvg10: psi }) });
+  now += 1_000;
+  const incumbent = await (await acquire(root, 55 * gib, t)).admit();
+  assert.equal(broker.status().reservedMemoryKiB, 0);
+  now += 1_000;
+  const healthy = await (await acquire(root, 25 * gib, t)).admit();
+  await healthy.release();
+
+  now += 1_000;
+  available = 10;
+  const falling = await acquire(root, 5 * gib, t, { noWait: true });
+  assert.equal((await falling.next()).reason, 'HSTACK_MEMORY_BUSY');
+  now += 1_000;
+  available = 70;
+  psi = 6;
+  const recovered = await (await acquire(root, 5 * gib, t)).admit();
+  await recovered.release();
+
+  now += 1_000;
+  available = 67;
+  psi = 7;
+  const worsening = await acquire(root, 40 * gib, t, { noWait: true });
+  assert.equal((await worsening.next()).reason, 'HSTACK_MEMORY_BUSY');
+  now += 1_000;
+  const stable = await (await acquire(root, 40 * gib, t)).admit();
+  await stable.release();
+  await incumbent.release();
+});
+
+test('nl3 pressure trial lets independent work start despite an unanswered ordinary offer', { ...linux, timeout: 5000 }, async t => {
+  const gib = 1024 * 1024;
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { root } = await fixture(t, { pressureTrial: true,
+    readMemory: () => ({ availableMemoryKiB: 75 * gib, totalMemoryKiB: 120 * gib }) });
+  const held = await acquire(root, 10 * gib, t);
+  assert.equal((await held.next()).kind, 'reserved');
+  const independent = await (await acquire(root, 5 * gib, t, { noWait: true })).admit();
+  assert.equal((await requestAdmissionSample(root)).activeCount, 2);
+  now += 1_000;
+  await independent.release();
+});
+
+test('nl3 pressure trial sends one capacity notice across unchanged samples to each workspace waiter', { ...linux, timeout: 5000 }, async t => {
+  const clock = captureRecoveryClock(t);
+  const gib = 1024 * 1024;
+  const { root } = await fixture(t, { pressureTrial: true,
+    readMemory: () => ({ availableMemoryKiB: 5 * gib, totalMemoryKiB: 120 * gib }) });
+  const clients = await Promise.all(['a', 'b', 'c'].map(name => acquire(root, 5 * gib, t,
+    { locks: [{ path: join(root, name + '.lock') }] })));
+  const counts = clients.map(() => ({ waits: 0, offers: 0 }));
+  for (const [index, client] of clients.entries()) {
+    const lines = createInterface({ input: client.socket });
+    t.after(() => lines.close());
+    lines.on('line', line => {
+      const { kind } = JSON.parse(line);
+      if (kind === 'capacity-wait') counts[index].waits += 1;
+      if (kind === 'reserved') counts[index].offers += 1;
+    });
+  }
+  const queued = await requestAdmissionSample(root);
+  assert.equal(queued.waitingCount, clients.length);
+  for (let tick = 0; tick < 3; tick += 1) await clock.tick();
+  for (const client of clients) client.socket.write(JSON.stringify({ kind: 'sample' }) + '\n');
+  await Promise.all(clients.map(client => client.next()));
+  assert.ok(counts.every(count => count.waits <= 1 && count.offers === 0), JSON.stringify(counts));
+});
+
+test('nl3 pressure trial paces concurrent compilers from the payload launch while admitting ordinary work', { ...linux, timeout: 5000 }, async t => {
+  const gib = 1024 * 1024;
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { root } = await fixture(t, { pressureTrial: true,
+    readMemory: () => ({ availableMemoryKiB: 80 * gib, totalMemoryKiB: 120 * gib,
+      hostAvailableMemoryKiB: 80 * gib, hostTotalMemoryKiB: 120 * gib, memoryFullPressureAvg10: 5 }) });
+  const compile = { className: 'compilation', cpuCost: 1, reportsCompilerLaunch: true };
+  const first = await (await acquire(root, 10 * gib, t, compile)).admit();
+  const attempt = () => acquire(root, 10 * gib, t, { ...compile, noWait: true });
+  now += 59_000;
+  assert.equal((await (await attempt()).next()).reason, 'HSTACK_MEMORY_BUSY');
+  const ordinary = await (await acquire(root, gib, t)).admit();
+  await ordinary.release();
+
+  await first.report({ kind: 'slot-duration', slotId: first.admitted.slotId, className: 'compilation',
+    admittedAt: first.admitted.admittedAt, payloadStartedAt: now });
+  await requestAdmissionSample(root);
+  now += 57_000;
+  assert.equal((await (await attempt()).next()).reason, 'HSTACK_MEMORY_BUSY');
+  now += 1_000;
+  const later = await (await attempt()).admit();
+  await later.release();
+  await first.release();
+});
+
+test('nl3 pressure trial replays the real client compiler launch through broker succession', { ...linux, timeout: 6000 }, async t => {
+  const gib = 1024 * 1024;
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { root, broker, sampleResources } = await fixture(t, { pressureTrial: true,
+    readMemory: () => ({ availableMemoryKiB: 80 * gib, totalMemoryKiB: 120 * gib }) });
+  const launched = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const nativeWrite = Socket.prototype.write;
+  let originalAdmittedAt;
+  // Delay delivery of the broker's grant, using the existing socket boundary
+  // to make the real client's payload start diverge from admission time.
+  t.mock.method(Socket.prototype, 'write', function (chunk, ...args) {
+    if (originalAdmittedAt === undefined && typeof chunk === 'string' && chunk.startsWith('{')) {
+      const frame = JSON.parse(chunk);
+      if (frame.kind === 'admitted' && frame.slotId) {
+        originalAdmittedAt = frame.admittedAt;
+        now += 59_000;
+      }
+    }
+    return nativeWrite.call(this, chunk, ...args);
+  });
+  const task = runAdmittedTask({ root, className: 'compilation', cpuCost: 1, floorKiB: 10 * gib,
+    repoDir: root, env: {}, readJobPeakKiB: () => null }, async () => {
+    launched.resolve(now);
+    await finish.promise;
+    return 17;
+  });
+  task.catch(launched.reject);
+  let replacement;
+  try {
+    assert.equal(await launched.promise, originalAdmittedAt + 59_000);
+    const attempt = () => acquire(root, 10 * gib, t, { className: 'compilation', cpuCost: 1, noWait: true });
+    assert.equal((await (await attempt()).next()).reason, 'HSTACK_MEMORY_BUSY');
+    now += 57_000;
+    await broker.close();
+    replacement = createAdmissionBroker({ root, pressureTrial: true, sampleResources, readCpuCapacity: () => 128 });
+    await replacement.start();
+    assert.equal((await (await attempt()).next()).reason, 'HSTACK_MEMORY_BUSY');
+    now += 1_000;
+    const concurrent = await (await attempt()).admit();
+    await concurrent.release();
+    finish.resolve();
+    assert.equal(await task, 17);
+  } finally {
+    finish.resolve();
+    await Promise.allSettled([task]);
+    await replacement?.close();
+  }
+});
+
+for (const successorFirst of [false, true]) test(`nl3 pressure trial retains a compiler through succession ${successorFirst ? 'before grant delivery' : 'during scope setup'}`, { ...linux, timeout: 6000 }, async t => {
+  const gib = 1024 * 1024;
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { root, broker, sampleResources } = await fixture(t, { pressureTrial: true,
+    readMemory: () => ({ availableMemoryKiB: 80 * gib, totalMemoryKiB: 120 * gib,
+      hostAvailableMemoryKiB: 80 * gib, hostTotalMemoryKiB: 120 * gib }) });
+  const unit = 'happier-jobs-123-fixture.scope';
+  const scope = `/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/happier.slice/happier-jobs.slice/${unit}`;
+  let limit = 'max';
+  const read = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (path, ...args) => {
+    if (path === '/proc/self/cgroup') return `0::${scope}\n`;
+    if (path === `/sys/fs/cgroup${scope}/memory.max`) return limit;
+    return read(path, ...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+  // Hold the real client's systemctl subprocess at the OS boundary before
+  // it can read back the scope and invoke the payload.
+  const scopeAddress = join(root, 'scope-test');
+  const setup = createServer();
+  setup.listen(scopeAddress);
+  await once(setup, 'listening');
+  await writeFile(join(root, 'systemctl'), `#!${process.execPath}
+const pending = require('node:net').createConnection(${JSON.stringify(scopeAddress)});
+pending.resume();
+`, { mode: 0o755 });
+  const scopeEntry = once(setup, 'connection');
+  const launched = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const stop = new AbortController();
+  let setupPeer;
+  setup.on('connection', socket => { setupPeer = socket; });
+  const grantBuffered = Promise.withResolvers();
+  const bufferedEvents = [];
+  let grantDelivered = false;
+  let control;
+  const nativeEmit = Socket.prototype.emit;
+  if (successorFirst) {
+    const nativeWrite = Socket.prototype.write;
+    t.mock.method(Socket.prototype, 'write', function (chunk, ...args) {
+      if (typeof chunk === 'string' && chunk.startsWith('{')) {
+        const frame = JSON.parse(chunk);
+        if (frame.kind === 'acquire' && frame.resourceClass === 'compilation-cli') control ??= this;
+      }
+      return nativeWrite.call(this, chunk, ...args);
+    });
+    // Keep received control frames pending for the reader while the lifetime
+    // socket, on a separate connection, attaches to the successor.
+    t.mock.method(Socket.prototype, 'emit', function (name, ...args) {
+      if (this === control && !grantDelivered) {
+        const receivedGrant = name === 'data' && String(args[0]).includes('"kind":"admitted"');
+        if (receivedGrant) grantBuffered.resolve();
+        if (name === 'end' || name === 'close' || receivedGrant || (name === 'data' && bufferedEvents.length)) {
+          bufferedEvents.push([name, ...args]);
+          return true;
+        }
+      }
+      return nativeEmit.call(this, name, ...args);
+    });
+  }
+  const deliverGrant = () => {
+    grantDelivered = true;
+    for (const event of bufferedEvents.splice(0)) nativeEmit.apply(control, event);
+  };
+  const task = runAdmittedTask({ root, className: 'compilation-cli', floorKiB: 15 * gib,
+    machine: 'fixture', repoDir: root, cacheBaseDir: root, readJobPeakKiB: () => null,
+    signal: AbortSignal.any([stop.signal, t.signal]),
+    env: { HAPPIER_DEV_TARGET_EXECUTION: '1', PATH: `${root}:/usr/bin:/bin` } }, async () => {
+    launched.resolve(now);
+    await finish.promise;
+    return 17;
+  });
+  let replacement;
+  try {
+    if (successorFirst) await Promise.race([grantBuffered.promise, task]);
+    else [setupPeer] = await Promise.race([scopeEntry, task]);
+    await broker.close();
+    replacement = createAdmissionBroker({ root, pressureTrial: true, sampleResources, readCpuCapacity: () => 128 });
+    await replacement.start();
+    assert.equal((await requestAdmissionSample(root)).activeCount, 1);
+    now += 59_000;
+    const attempt = () => acquire(root, 10 * gib, t, { className: 'compilation', cpuCost: 1, noWait: true });
+    const assertCompilerPending = async () => {
+      const pending = await attempt();
+      const refusal = await pending.next();
+      pending.socket.destroy();
+      assert.equal(refusal.reason, 'HSTACK_MEMORY_BUSY', 'the managed compiler has not launched');
+    };
+    if (successorFirst) {
+      await assertCompilerPending();
+      deliverGrant();
+      [setupPeer] = await Promise.race([scopeEntry, task]);
+    }
+    await assertCompilerPending();
+
+    limit = String(18 * gib * 1024);
+    setupPeer.end();
+    const startedAt = await Promise.race([launched.promise, task]);
+    now = startedAt + 57_000;
+    assert.equal((await (await attempt()).next()).reason, 'HSTACK_MEMORY_BUSY');
+    now += 1_000;
+    const later = await (await attempt()).admit();
+    await later.release();
+    finish.resolve();
+    assert.equal(await task, 17);
+  } finally {
+    finish.resolve();
+    stop.abort();
+    deliverGrant();
+    setupPeer?.destroy();
+    await Promise.allSettled([task, replacement?.close()]);
+    await new Promise(resolve => setup.close(resolve));
+  }
+});
+
+test('nl3 pressure trial round trip preserves a retained slot and real queued arrival', { ...linux, timeout: 6000 }, async t => {
+  const gib = 1024 * 1024;
+  const clock = captureRecoveryClock(t);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  let availableMemoryKiB = 75 * gib;
+  const { root, broker, sampleResources } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB, totalMemoryKiB: 120 * gib }) });
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const stop = new AbortController();
+  const holder = runAdmittedTask({ root, className: 'validation', floorKiB: 40 * gib,
+    repoDir: root, env: {}, readJobPeakKiB: () => null }, async () => {
+    started.resolve();
+    await release.promise;
+    return 17;
+  });
+  holder.catch(started.reject);
+  const arrivals = [];
+  const enqueuedAt = now - headReservationDelayMs;
+  await started.promise;
+  const [holderSlotAddress] = fs.readdirSync(root).filter(name => name.startsWith('slot-'));
+  assert.ok(holderSlotAddress);
+  const nativeWrite = Socket.prototype.write;
+  let pendingSlotAddress;
+  const queueReplies = [];
+  const reconnects = Array.from({ length: 3 }, () => Promise.withResolvers());
+  t.mock.method(Socket.prototype, 'write', function (chunk, ...args) {
+    if (typeof chunk === 'string' && chunk.startsWith('{')) {
+      const frame = JSON.parse(chunk);
+      if (frame.kind === 'reserved' && pendingSlotAddress === undefined) pendingSlotAddress = frame.slotAddress;
+      if (frame.kind === 'acquire' && frame.entry === 'node pressure-retained-waiter.mjs') arrivals.push(frame);
+      if (frame.kind === 'queued' && frame.floorKiB === 90 * gib) {
+        queueReplies.push(frame);
+        reconnects[queueReplies.length - 1]?.resolve();
+      }
+    }
+    return nativeWrite.call(this, chunk, ...args);
+  });
+  const waiter = runAdmittedTask({ root, className: 'validation', floorKiB: 90 * gib,
+    repoDir: root, component: '.', entry: 'node pressure-retained-waiter.mjs',
+    env: { HAPPIER_COMMIT_GATE_ARRIVED_AT: String(enqueuedAt) },
+    readJobPeakKiB: () => null, signal: stop.signal }, async () => 23);
+  waiter.catch(error => { for (const ready of reconnects) ready.reject(error); });
+  let current = broker;
+  async function replace(pressureTrial, nextQueued) {
+    const startupLockFd = openSync(join(root, 'broker-start.lock'), 'a', 0o600);
+    assert.equal(spawnSync('flock', ['--exclusive', '3'], { stdio: ['ignore', 'ignore', 'ignore', startupLockFd] }).status, 0);
+    await current.close();
+    current = createAdmissionBroker({ root, pressureTrial, sampleResources, startupLockFd, readCpuCapacity: () => 128 });
+    await current.start();
+    await nextQueued;
+    assert.ok(fs.existsSync(join(root, holderSlotAddress)));
+    assert.equal((await requestAdmissionSample(root)).activeCount, 1);
+  }
+  try {
+    await reconnects[0].promise;
+    assert.equal(arrivals[0].arrivedAt, enqueuedAt);
+    await replace(true, reconnects[1].promise);
+    await replace(false, reconnects[2].promise);
+    assert.deepEqual(arrivals.map(frame => frame.arrivedAt), [enqueuedAt, enqueuedAt, enqueuedAt]);
+    assert.deepEqual(arrivals.slice(1).map(frame => frame.queueOrder), [queueReplies[0].queueOrder, queueReplies[0].queueOrder]);
+    assert.equal(pendingSlotAddress, undefined);
+    now += 1_000;
+    availableMemoryKiB = 110 * gib;
+    release.resolve();
+    assert.equal(await holder, 17);
+    await clock.tick();
+    assert.equal(await waiter, 23);
+    assert.ok(pendingSlotAddress?.startsWith(root));
+  } finally {
+    stop.abort();
+    release.resolve();
+    await Promise.allSettled([holder, waiter]);
+    await current.close();
+  }
+});
+
+test('nl3 pressure trial keeps the protected head first without pledging its memory', linux, async t => {
+  const gib = 1024 * 1024;
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  let available = 70;
+  const { root, broker } = await fixture(t, { pressureTrial: true,
+    readSlotWorkingSetKiB: () => 25 * gib,
+    readMemory: () => ({ availableMemoryKiB: available * gib, totalMemoryKiB: 120 * gib,
+      hostAvailableMemoryKiB: available * gib, hostTotalMemoryKiB: 120 * gib, memoryFullPressureAvg10: 5 }) });
+  now += 1_000;
+  const incumbent = await (await acquire(root, 10 * gib, t)).admit();
+  now += 1_000;
+  const head = await acquire(root, 80 * gib, t, { queueFirst: true, heldKiB: 30 * gib });
+  await requestAdmissionSample(root);
+  assert.equal(broker.status().head.reservationKiB, 0);
+  const fitting = await (await acquire(root, 5 * gib, t)).admit();
+  now += 1_000;
+  available = 100;
+  await incumbent.release();
+  const admittedHead = await head.admit();
+  await admittedHead.release();
+  await fitting.release();
+});
+
 test('records admission queue wait by class at the broker grant', async (t) => {
   const { root } = await fixture(t);
   const enqueuedAt = Date.now() - 100;
@@ -1677,13 +2050,13 @@ async function observedCpuRequests(root, workerCounts, history = {}) {
   return requests;
 }
 
-async function fixture(t, { readMemory = () => ({ availableMemoryKiB: 100, totalMemoryKiB: 100 }), readProcesses = () => new Map(), admitDisk, checkDisk, cpuCores = 128, readCpuPressure, readSlotWorkingSetKiB = () => null, readSlotMemoryPeakBytes, readSlotCpuUsageUsec, scratchParent = process.env.HAPPIER_ADMISSION_BROKER_TEST_TMP ?? '/tmp' } = {}) {
+async function fixture(t, { pressureTrial, readMemory = () => ({ availableMemoryKiB: 100, totalMemoryKiB: 100 }), readProcesses = () => new Map(), admitDisk, checkDisk, cpuCores = 128, readCpuPressure, readSlotWorkingSetKiB = () => null, readSlotMemoryPeakBytes, readSlotCpuUsageUsec, scratchParent = process.env.HAPPIER_ADMISSION_BROKER_TEST_TMP ?? '/tmp' } = {}) {
   // Unix socket metadata needs a short pathname, independent of the command's
   // potentially deep workspace/custody TMPDIR. This remains a private root.
   const root = await mkdtemp(join(scratchParent, 'happier-broker-test-'));
   const sampleResources = ({ slots }) => readAdmissionMemorySample({ slots,
     readMemory, readProcesses });
-  const broker = createAdmissionBroker({ root, oldLockPath: join(root, 'old-admission.lock'), sampleResources,
+  const broker = createAdmissionBroker({ root, oldLockPath: join(root, 'old-admission.lock'), sampleResources, pressureTrial,
     readCpuCapacity: () => cpuCores, readCpuPressure, readSlotWorkingSetKiB, readSlotMemoryPeakBytes, readSlotCpuUsageUsec,
     ...(admitDisk ? { admitDisk } : {}), ...(checkDisk ? { checkDisk } : {}) });
   await broker.start();
