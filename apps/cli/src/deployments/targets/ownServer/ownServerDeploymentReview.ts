@@ -30,6 +30,7 @@ export function projectOwnServerDeploymentReview(input: Readonly<{
     deferredTelemetryCollectorMachineId?: DeploymentMachineReviewV1['deferredTelemetryCollectorMachineId'];
     referenceAddresses?: readonly DeploymentReferenceAddressV1[];
     storage?: Readonly<{ warnings: readonly Readonly<NonNullable<DeploymentMachineReviewV1['storage']>['warnings'][number]>[] }>;
+    receivingImageStagingDisk?: DeploymentMachineReviewV1['receivingImageStagingDisk'];
     target: DeploymentMachineReviewV1['target'];
     commitSubject?: string;
     onFailure?: DeploymentMachineReviewV1['onFailure'];
@@ -96,6 +97,7 @@ export function projectOwnServerDeploymentReview(input: Readonly<{
         ...(downtime ? { downtime } : {}),
         rollbackStorage: { keepPreviousDeployments: environmentContent.retainPreviousDeployments },
         ...(input.storage ? { storage: { warnings: [...input.storage.warnings] } } : {}),
+        ...(input.receivingImageStagingDisk ? { receivingImageStagingDisk: input.receivingImageStagingDisk } : {}),
         ...(environmentContent.ownServer ? { ownServer: environmentContent.ownServer } : {}),
         ...(preMigrationBackup ? { preMigrationBackup } : {}),
         target: input.target };

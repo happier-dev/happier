@@ -7,14 +7,14 @@ import { createNativeComposeLifecycle } from '@/daemon/local/services/launch/nat
 import { nativeComposeActivationPhases, planNativeComposeActivationSteps } from '@/daemon/local/services/launch/nativeComposeProgress';
 import { nativeRailpackBuildVariableAliases } from '@/daemon/local/services/launch/nativeComposeRailpack';
 import { selectEnvironmentVariableBindingsForPhaseV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
-import { normalizeNativeComposePlatform, resolveNativeComposeImageDistributionRegistry } from '@/daemon/local/services/launch/nativeComposeImageIdentity';
+import { normalizeNativeComposePlatform } from '@/daemon/local/services/launch/nativeComposeImageIdentity';
 import { machineNativeEffectAdmission } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import { createDeploymentExecEnvPortForHost } from '@/deployments/secrets/deploymentExecEnvPort';
 import { prepareEnvironmentSecretBindingsForLaunch } from '@/deployments/secrets/prepareEnvironmentSecretBindingsForLaunch';
 import { isProjectNativeProcessUncertain } from '@/plugins/runtime/lifecycle/contributions/targetProjectNativeAdapters';
 import { createDeploymentSourceMaterializationPort, matchesDeploymentSourceIntentForHost, readDeploymentSourceCommitSubjectForHost } from './exactCommitRelease';
 import { resolveOwnServerDeploymentIdentityForHost } from './paths';
-import { createOwnServerNativeImageAcquisition } from './nativeImageAcquisition';
+import { createOwnServerNativeImageAcquisition, imagesForArchiveDistribution } from './nativeImageAcquisition';
 import { admitOwnServerDeploymentSource, admitOwnServerDeploymentTargetLink } from './ownServerTargetAdmission';
 import { usesCapturedPromotionSource } from '../../storedPromotionCandidate';
 import { requireOpenedDeploymentEnvironmentForHost } from '../../readEnvironmentForHost';
@@ -35,11 +35,6 @@ const requiredServicePlatforms = (basis: OwnServerDeploymentDetailsV1['approvedI
     (basis.runtimeProjections ?? []).flatMap(projection => projection.servicePlatforms
         ?? projection.services.map(service => ({ service, platform: projection.platform })))
         .map(pair => [imageKey(pair.service, pair.platform), pair] as const)).values()];
-const imagesForArchiveDistribution = (images: readonly DeploymentImageV1[], basis: OwnServerDeploymentDetailsV1['approvedInputBasis']) => {
-    const registries = basis.bindings.flatMap(binding => binding.purpose === 'registry' && binding.targetLinkId === basis.targetLinkId
-        ? [{ origin: binding.registryOrigin, access: binding.access }] : []);
-    return images.filter(image => !resolveNativeComposeImageDistributionRegistry(image, registries));
-};
 
 /** Reviewed pins identify bytes, not their presence in the runtime image store.
  * Every reviewed runtime uses the admitted preparation stage for image custody,

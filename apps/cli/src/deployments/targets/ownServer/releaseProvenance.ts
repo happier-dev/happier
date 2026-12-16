@@ -9,6 +9,7 @@ import { readNativeComposeArchiveTransportIdentity, verifyNativeComposeImageArch
 import { resolveDeploymentSourcePathForHost, type DeploymentSourceAdmissionForHost } from './exactCommitRelease';
 import { filesystemPathComparisonKey, isFilesystemPathAbsolute, normalizeFilesystemPathForPolicy } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { readStoragePathIdentity, removeStoragePath } from '@/storage/trash/removeStoragePath';
+import { readStoragePathCapacity } from '@/storage/pathCapacity';
 import { withConfinedWorkspaceSyncParent } from '@/workspaces/sync/workspaceSyncConfinedFileSystem';
 import type { PreparedFilesystemReadFile } from '@/machines/transfer/preparedFilesystemTransferScope';
 import { readOwnServerDeploymentEnvironmentIdForHost, resolveOwnServerDeploymentEnvironmentInstanceIdForHost } from './paths';
@@ -67,6 +68,12 @@ export function readOwnServerImageArchiveOriginHint(archive: Pick<OwnServerDeplo
         || filesystemPathComparisonKey(api.join(root, `${archive.sha256}.tar`), platform)
             !== filesystemPathComparisonKey(archive.holder.path, platform)) return custodyRequired();
     return { environmentId, deploymentId };
+}
+
+/** Observe the cleanup-owned staging filesystem even before its operation directory exists. */
+export async function readOwnServerImageStagingFreeBytesForHost(admission: ArchivePlacement): Promise<number | null> {
+    const capacity = await readStoragePathCapacity(resolveArchiveRoot(admission), { readVolumes: () => [], allowMissingPath: true });
+    return capacity.status === 'known' ? capacity.freeBytes : null;
 }
 
 async function verifyArchiveRoot(admission: ArchivePlacement, sha256: string) {

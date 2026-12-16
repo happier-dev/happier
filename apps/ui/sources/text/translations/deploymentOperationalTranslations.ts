@@ -1,6 +1,8 @@
 import type { SupportedLanguage } from '../_all';
 
 const en = {
+  receivingImageStagingDisk: 'Free space for incoming image archives',
+  receivingImageArchiveSize: ({ size }: { size: string }) => `Image archives: ${size}`,
   imageDistribution: "Built for each server’s platform on the build machine; another platform builds more slowly. Servers pull them from your registry, or copy them from the build machine.",
   migrationTitle: 'Migrations',
   migrationBody: 'Run one command in the candidate service before it starts serving. Rollback never runs it again.',
@@ -38,6 +40,8 @@ export type DeploymentOperationalTranslations = typeof en;
 export const deploymentOperationalTranslations = {
   en,
   ru: {
+    receivingImageStagingDisk: 'Свободное место для входящих архивов образов',
+    receivingImageArchiveSize: ({ size }: { size: string }) => `Архивы образов: ${size}`,
     imageDistribution: "Перед обновлением каждый сервер получает образы для своей платформы. Машина сборки использует нативную сборку или более медленную эмуляцию. Образы передаются через реестр с доступом на отправку и загрузку либо напрямую с машины сборки.",
     migrationTitle: 'Миграции', migrationBody: 'Одна команда выполняется в новом сервисе перед запуском. Откат не запускает её повторно.',
     migrationService: 'Сервис', migrationCommand: 'Команда миграции', migrationArgumentsBody: 'По одному аргументу на строку, начиная с исполняемого файла. Аргументы передаются без оболочки.',
@@ -57,6 +61,8 @@ export const deploymentOperationalTranslations = {
     registryTarget: 'Цель', registryOrigin: 'Адрес реестра', registryAccess: 'Доступ к реестру', registryPull: 'Только загрузка', registryPushPull: 'Отправка и загрузка', registryNone: 'Нет данных доступа к реестру',
   },
   pl: {
+    receivingImageStagingDisk: 'Wolne miejsce na odbierane archiwa obrazów',
+    receivingImageArchiveSize: ({ size }: { size: string }) => `Archiwa obrazów: ${size}`,
     imageDistribution: "Przed wdrożeniem każdy serwer pobiera obrazy dla swojej platformy. Maszyna budująca używa natywnego środowiska lub wolniejszej emulacji. Obrazy trafiają przez rejestr z prawem wysyłania i pobierania albo bezpośrednio z maszyny budującej.",
     migrationTitle: 'Migracje', migrationBody: 'Uruchom jedno polecenie w nowej usłudze przed jej udostępnieniem. Wycofanie go nie powtarza.',
     migrationService: 'Usługa', migrationCommand: 'Polecenie migracji', migrationArgumentsBody: 'Jeden argument w wierszu, zaczynając od programu. Argumenty są przekazywane dosłownie, bez powłoki.',
@@ -75,6 +81,8 @@ export const deploymentOperationalTranslations = {
     registryTitle: 'Rejestry kontenerów', registryBody: 'Użyj zapisanego sekretu dla prywatnych obrazów. Dane dostępu dotyczą tylko wybranego celu i adresu rejestru.', registryTarget: 'Cel', registryOrigin: 'Adres rejestru', registryAccess: 'Dostęp do rejestru', registryPull: 'Tylko pobieranie', registryPushPull: 'Wysyłanie i pobieranie', registryNone: 'Brak danych dostępu do rejestru',
   },
   es: {
+    receivingImageStagingDisk: 'Espacio libre para los archivos de imagen entrantes',
+    receivingImageArchiveSize: ({ size }: { size: string }) => `Archivos de imagen: ${size}`,
     imageDistribution: "Cada servidor obtiene las imágenes de su plataforma antes del despliegue. La máquina de compilación las genera de forma nativa o con emulación, más lenta. Se distribuyen mediante un registro con acceso de subida y descarga, o directamente desde la máquina de compilación.",
     migrationTitle: 'Migraciones', migrationBody: 'Ejecuta un comando en el servicio candidato antes de publicar. La reversión no lo repite.',
     migrationService: 'Servicio', migrationCommand: 'Comando de migración', migrationArgumentsBody: 'Un argumento por línea, empezando por el ejecutable. Se pasan literalmente, sin intérprete de comandos.', migrationPending: 'Comprobar migraciones pendientes',
@@ -92,6 +100,8 @@ export const deploymentOperationalTranslations = {
     registryTitle: 'Registros de contenedores', registryBody: 'Usa un secreto guardado para imágenes privadas. Las credenciales solo se aplican al destino y origen del registro seleccionados.', registryTarget: 'Destino', registryOrigin: 'Origen del registro', registryAccess: 'Acceso al registro', registryPull: 'Solo descargar', registryPushPull: 'Subir y descargar', registryNone: 'Sin credenciales del registro',
   },
   fr: {
+    receivingImageStagingDisk: 'Espace libre pour les archives d’images reçues',
+    receivingImageArchiveSize: ({ size }: { size: string }) => `Archives d’images : ${size}`,
     imageDistribution: "Chaque serveur reçoit les images de sa plateforme avant le déploiement. La machine de compilation utilise le mode natif ou une émulation plus lente. Un registre avec accès en publication et téléchargement distribue les images ; sinon, les serveurs les copient directement depuis cette machine.",
     migrationTitle: 'Migrations', migrationBody: 'Exécutez une commande dans le service candidat avant sa mise en ligne. Un retour arrière ne la relance jamais.', migrationService: 'Service', migrationCommand: 'Commande de migration',
     migrationArgumentsBody: 'Un argument par ligne, en commençant par l’exécutable. Les arguments sont transmis littéralement, sans interpréteur.', migrationPending: 'Vérifier les migrations en attente', migrationPendingBody: 'Commande facultative, un argument par ligne. Le code 0 ignore la migration. Le code 7 la lance. Les autres codes arrêtent le déploiement.',
@@ -109,6 +119,8 @@ export const deploymentOperationalTranslations = {
     registryTitle: 'Registres de conteneurs', registryBody: 'Utilisez un secret enregistré pour les images privées. Les identifiants ne concernent que la cible et l’origine du registre choisies.', registryTarget: 'Cible', registryOrigin: 'Origine du registre', registryAccess: 'Accès au registre', registryPull: 'Télécharger seulement', registryPushPull: 'Publier et télécharger', registryNone: 'Aucun identifiant de registre',
   },
   it: {
+    receivingImageStagingDisk: 'Spazio libero per gli archivi delle immagini in arrivo',
+    receivingImageArchiveSize: ({ size }: { size: string }) => `Archivi delle immagini: ${size}`,
     imageDistribution: "Ogni server riceve le immagini per la sua piattaforma prima del rilascio. La macchina di compilazione usa la modalità nativa o un’emulazione più lenta. Le immagini passano da un registro con accesso in invio e download, oppure direttamente dalla macchina di compilazione.",
     migrationTitle: 'Migrazioni', migrationBody: 'Esegui un comando nel servizio candidato prima di pubblicarlo. Il ripristino del codice non lo ripete.', migrationService: 'Servizio', migrationCommand: 'Comando di migrazione',
     migrationArgumentsBody: 'Un argomento per riga, iniziando dall’eseguibile. Gli argomenti sono passati letteralmente, senza shell.', migrationPending: 'Verifica migrazioni in attesa', migrationPendingBody: 'Comando facoltativo, un argomento per riga. Il codice 0 salta la migrazione. Il codice 7 la avvia. Gli altri codici interrompono il deployment.',
@@ -126,6 +138,8 @@ export const deploymentOperationalTranslations = {
     registryTitle: 'Registri di container', registryBody: 'Usa un segreto salvato per le immagini private. Le credenziali valgono solo per la destinazione e l’origine del registro scelte.', registryTarget: 'Destinazione', registryOrigin: 'Origine del registro', registryAccess: 'Accesso al registro', registryPull: 'Solo download', registryPushPull: 'Invio e download', registryNone: 'Nessuna credenziale del registro',
   },
   pt: {
+    receivingImageStagingDisk: 'Espaço livre para os arquivos de imagem recebidos',
+    receivingImageArchiveSize: ({ size }: { size: string }) => `Arquivos de imagem: ${size}`,
     imageDistribution: "Cada servidor recebe as imagens da sua plataforma antes da implantação. A máquina de compilação usa execução nativa ou emulação, mais lenta. As imagens passam por um registro com acesso de envio e download ou diretamente da máquina de compilação.",
     migrationTitle: 'Migrações', migrationBody: 'Execute um comando no serviço candidato antes de publicar. Reverter o código não o executa novamente.', migrationService: 'Serviço', migrationCommand: 'Comando de migração',
     migrationArgumentsBody: 'Um argumento por linha, começando pelo executável. Os argumentos são passados literalmente, sem shell.', migrationPending: 'Verificar migrações pendentes', migrationPendingBody: 'Comando opcional, um argumento por linha. O código 0 ignora a migração. O código 7 a executa. Os demais códigos interrompem a implantação.',
@@ -143,6 +157,8 @@ export const deploymentOperationalTranslations = {
     registryTitle: 'Registros de contêineres', registryBody: 'Use um segredo salvo para imagens privadas. As credenciais valem apenas para o destino e a origem do registro selecionados.', registryTarget: 'Destino', registryOrigin: 'Origem do registro', registryAccess: 'Acesso ao registro', registryPull: 'Apenas baixar', registryPushPull: 'Enviar e baixar', registryNone: 'Sem credenciais do registro',
   },
   ca: {
+    receivingImageStagingDisk: 'Espai lliure per als arxius d’imatges entrants',
+    receivingImageArchiveSize: ({ size }: { size: string }) => `Arxius d’imatges: ${size}`,
     imageDistribution: "Cada servidor rep les imatges de la seva plataforma abans del desplegament. La màquina de compilació les genera de manera nativa o amb emulació, més lenta. Es distribueixen mitjançant un registre amb accés de pujada i baixada, o directament des de la màquina de compilació.",
     migrationTitle: 'Migracions', migrationBody: 'Executa una ordre al servei candidat abans de publicar. La reversió no la repeteix.', migrationService: 'Servei', migrationCommand: 'Ordre de migració', migrationArgumentsBody: 'Un argument per línia, començant per l’executable. Es passen literalment, sense intèrpret.',
     migrationPending: 'Comprova migracions pendents', migrationPendingBody: 'Ordre opcional, un argument per línia. El codi 0 omet la migració. El codi 7 la posa en marxa. La resta de codis aturen el desplegament.', migrationBackup: 'Fes una còpia de la base abans de migrar', migrationRecovery: 'Si un desplegament falla després de la migració', migrationAsk: 'Pregunta-m’ho', migrationRestore: 'Restaura la còpia i reverteix el codi', migrationCode: 'Reverteix només el codi',
@@ -159,6 +175,8 @@ export const deploymentOperationalTranslations = {
     registryTitle: 'Registres de contenidors', registryBody: 'Utilitza un secret desat per a imatges privades. Les credencials només s’apliquen a la destinació i l’origen del registre seleccionats.', registryTarget: 'Destinació', registryOrigin: 'Origen del registre', registryAccess: 'Accés al registre', registryPull: 'Només baixa', registryPushPull: 'Puja i baixa', registryNone: 'Sense credencials del registre',
   },
   de: {
+    receivingImageStagingDisk: 'Freier Speicher für eingehende Image-Archive',
+    receivingImageArchiveSize: ({ size }: { size: string }) => `Image-Archive: ${size}`,
     imageDistribution: "Vor der Bereitstellung erhält jeder Server die Images für seine Plattform. Die Build-Maschine erstellt sie nativ oder mit langsamerer Emulation. Ein Registry mit Push- und Pull-Zugriff verteilt die Images; andernfalls kopieren die Server sie direkt von der Build-Maschine.",
     migrationTitle: 'Migrationen', migrationBody: 'Ein Befehl läuft im neuen Dienst, bevor er Anfragen bedient. Ein Rollback führt ihn nicht erneut aus.', migrationService: 'Dienst', migrationCommand: 'Migrationsbefehl', migrationArgumentsBody: 'Ein Argument pro Zeile, zuerst die ausführbare Datei. Argumente werden wörtlich und ohne Shell übergeben.',
     migrationPending: 'Ausstehende Migrationen prüfen', migrationPendingBody: 'Optionaler Befehl, ein Argument pro Zeile. Exitcode 0 überspringt die Migration. Exitcode 7 führt sie aus. Alle anderen Codes stoppen das Deployment.', migrationBackup: 'Datenbank vor der Migration sichern', migrationRecovery: 'Wenn ein Deployment nach seiner Migration fehlschlägt', migrationAsk: 'Mich fragen', migrationRestore: 'Backup wiederherstellen und Code zurücksetzen', migrationCode: 'Nur Code zurücksetzen',
@@ -175,6 +193,8 @@ export const deploymentOperationalTranslations = {
     registryTitle: 'Container-Registrys', registryBody: 'Verwende ein gespeichertes Secret für private Images. Zugangsdaten gelten nur für das gewählte Ziel und die Registry-Origin.', registryTarget: 'Ziel', registryOrigin: 'Registry-Origin', registryAccess: 'Registry-Zugriff', registryPull: 'Nur herunterladen', registryPushPull: 'Hoch- und herunterladen', registryNone: 'Keine Registry-Zugangsdaten',
   },
   'zh-Hans': {
+    receivingImageStagingDisk: '接收镜像归档的可用空间',
+    receivingImageArchiveSize: ({ size }: { size: string }) => `镜像归档：${size}`,
     imageDistribution: "部署前，每台服务器会获取适合其平台的镜像。构建机器采用原生构建或较慢的模拟构建。镜像通过具有推送和拉取权限的镜像仓库分发；否则，服务器直接从构建机器复制镜像。",
     migrationTitle: '迁移', migrationBody: '在候选服务开始提供请求前运行一次命令。回滚不会重新运行。', migrationService: '服务', migrationCommand: '迁移命令', migrationArgumentsBody: '每行一个参数，第一行是可执行文件。参数按原样传递，不经过 shell。', migrationPending: '待迁移检查', migrationPendingBody: '可选命令，每行一个参数。退出码 0 跳过迁移，退出码 7 运行迁移。其他退出码会停止部署。',
     registryGenericName: '镜像仓库',
@@ -190,6 +210,8 @@ export const deploymentOperationalTranslations = {
     migrationNone: '未设置迁移命令', registryTitle: '容器注册表', registryBody: '为私有镜像使用已保存的密钥。凭据仅适用于所选目标和注册表来源。', registryTarget: '目标', registryOrigin: '注册表来源', registryAccess: '注册表访问', registryPull: '仅拉取', registryPushPull: '推送和拉取', registryNone: '没有注册表凭据',
   },
   'zh-Hant': {
+    receivingImageStagingDisk: '接收映像檔封存的可用空間',
+    receivingImageArchiveSize: ({ size }: { size: string }) => `映像檔封存：${size}`,
     imageDistribution: "部署前，每台伺服器會取得適合其平台的映像檔。建置機器採用原生建置或較慢的模擬建置。映像檔透過具有推送及提取權限的登錄庫分發；否則，伺服器直接從建置機器複製映像檔。",
     migrationTitle: '遷移', migrationBody: '在候選服務開始處理請求前執行一次命令。回復版本不會重新執行。', migrationService: '服務', migrationCommand: '遷移命令', migrationArgumentsBody: '每行一個引數，第一行是可執行檔。引數按原樣傳遞，不經過 shell。', migrationPending: '待遷移檢查', migrationPendingBody: '選用命令，每行一個引數。結束碼 0 會跳過遷移，結束碼 7 會執行遷移。其他結束碼會停止部署。',
     registryGenericName: '映像檔登錄檔',
@@ -205,6 +227,8 @@ export const deploymentOperationalTranslations = {
     migrationNone: '未設定遷移命令', registryTitle: '容器登錄庫', registryBody: '為私人映像檔使用已儲存的密鑰。憑證僅適用於所選目標和登錄庫來源。', registryTarget: '目標', registryOrigin: '登錄庫來源', registryAccess: '登錄庫存取', registryPull: '僅提取', registryPushPull: '推送和提取', registryNone: '沒有登錄庫憑證',
   },
   ja: {
+    receivingImageStagingDisk: '受信するイメージアーカイブ用の空き容量',
+    receivingImageArchiveSize: ({ size }: { size: string }) => `イメージアーカイブ：${size}`,
     imageDistribution: "公開前に各サーバーが自分のプラットフォーム用のイメージを取得します。ビルドマシンではネイティブ、または低速なエミュレーションでビルドします。プッシュとプルが可能なレジストリで配布し、利用しない場合はビルドマシンから直接コピーします。",
     migrationTitle: 'マイグレーション', migrationBody: '候補サービスの公開前にコマンドを1回実行します。ロールバックでは再実行しません。', migrationService: 'サービス', migrationCommand: 'マイグレーションコマンド', migrationArgumentsBody: '実行ファイルから始めて、1行に1つの引数を入力します。シェルを使わず、そのまま渡します。', migrationPending: '未適用の確認', migrationPendingBody: '任意のコマンド。1行に1つずつ引数を入力します。終了コード0はマイグレーションを省略し、7は実行します。それ以外はデプロイを停止します。',
     registryGenericName: 'レジストリ',

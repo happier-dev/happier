@@ -46,7 +46,7 @@ import { machineNativeEffectAdmission, MachineNativeEffectAdmissionError, type M
 import { isProjectNativeProcessUncertain } from '@/plugins/runtime/lifecycle/contributions/targetProjectNativeAdapters';
 import { createDeploymentSourceMaterializationPort, matchesDeploymentSourceIntentForHost, readDeploymentSourceCommitSubjectForHost } from './exactCommitRelease';
 import { resolveOwnServerDeploymentIdentityForHost } from './paths';
-import { createOwnServerNativeImageAcquisition } from './nativeImageAcquisition';
+import { createOwnServerNativeImageAcquisition, reviewOwnServerReceivingImageStagingDisk } from './nativeImageAcquisition';
 import { assertIrohServicePublications } from './privateServicePublication';
 import { admitOwnServerDeploymentSource, admitOwnServerDeploymentTargetLink, admitOwnServerDeploymentTargetSource,
     selectOwnServerRetainedServingSource } from './ownServerTargetAdmission';
@@ -1222,6 +1222,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             // later mutation CAS owns admission of an edited Environment.
             const commitSubject = readDeploymentSourceCommitSubjectForHost(prepared.source);
             const inputBasis = basis(request, snapshot, native);
+            const receivingImageStagingDisk = content.buildMachineId === host.machineId ? undefined
+                : await reviewOwnServerReceivingImageStagingDisk({ source: prepared.runtime.source, basis: inputBasis,
+                    archives: content.ownServer?.imageArchives });
             return { inputBasis, runtimePlatform: native.platform, reviewedEffect: projectNativeJsonValueForTransport(projectOwnServerDeploymentReview({
                 machineId: host.machineId, environment: snapshot.environment, inputBasis, servingReceipt,
                 ...(prepared.runtime.deferredTelemetryCollectorMachineId
@@ -1230,6 +1233,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 onFailure: content.onFailure,
                 ...(commitSubject === undefined ? {} : { commitSubject }),
                 nativeReview: native.review, ...(native.storage ? { storage: native.storage } : {}),
+                ...(receivingImageStagingDisk ? { receivingImageStagingDisk } : {}),
                 target: { engine: native.engine.kind, ...presentMachineAuthorityV1({ engine: native.engine.kind }).deployment },
             })) };
         } finally {

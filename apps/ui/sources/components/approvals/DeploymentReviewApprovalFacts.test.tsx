@@ -619,6 +619,28 @@ it('asks in place about every point the review flags, in the same words and orde
   expect(places).toEqual([...places].sort((left, right) => left - right));
 });
 
+it('carries receiving image staging space into the saved and immediate deploy reviews', async () => {
+  const carried = { ...machineReview, runtimeMachines: [
+    { machineId: 'builder', review: machineReview },
+    { machineId: 'receiver', review: { ...machineReview, receivingImageStagingDisk: {
+      stagingFreeBytes: 2_000_000_000, archiveBytes: 14_000_000,
+    } } },
+    // A new build has no archive yet, and this disk could not be read.
+    { machineId: 'fresh-receiver', review: { ...machineReview, receivingImageStagingDisk: {
+      stagingFreeBytes: null, archiveBytes: null,
+    } } },
+  ] };
+  const approval = readDeploymentReviewApproval({ preview: { deploymentReview: carried } });
+  expect(approval).not.toBeNull();
+  const immediate = describeDeploymentMachineReviewItems(approval!);
+  expect(immediate.filter(item => item.id.endsWith('.receivingImageStagingDisk')))
+    .toMatchObject([{ id: 'receiver.receivingImageStagingDisk', title: expect.stringMatching(/2.*GB/u) },
+      { id: 'fresh-receiver.receivingImageStagingDisk', title: expect.stringContaining('common.unknown') }]);
+  const screen = await renderScreen(<DeploymentReviewApprovalFacts approval={approval!}
+    serverId={getActiveServerSnapshot().serverId} testID="facts" />);
+  expect(screen.getTextContent()).toMatch(/2.*GB/u);
+});
+
 describe('an Environment update approval (a data Move cutover) reads as what it changes', () => {
   // The Move's cutover request as the Workflow sends it: exact ids, revisions, Compose text and a secret reference.
   const document = 'services:\n  web:\n    image: app:1\n    environment:\n      DATABASE_URL: postgres://happier:${DB_MOVE_PASSWORD}@${DB_MOVE_HOST}:${DB_MOVE_PORT}/app\n';

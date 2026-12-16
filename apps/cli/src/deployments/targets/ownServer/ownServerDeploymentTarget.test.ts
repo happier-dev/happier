@@ -1612,6 +1612,13 @@ describe('own-server target at the Action host boundary', () => {
                 expect(multiReview.inputBasis.runtimeProjections?.map(value => value.machineId)).toEqual(['machine-a', 'machine-b']);
                 expect(multiReview.inputBasis.runtimeProjections?.map(value => value.engineKind)).toEqual(['dockerDesktop', 'dockerDesktop']);
                 expect(routedMembers).toEqual(['machine-a', 'machine-a', 'machine-b']);
+                expect(multiReview.reviewedEffect).toMatchObject({ runtimeMachines: [
+                    { machineId: 'machine-a' },
+                    { machineId: 'machine-b', review: { receivingImageStagingDisk: { stagingFreeBytes: expect.any(Number),
+                        archiveBytes: null } } },
+                ] });
+                expect(reviewed.reviewedEffect).not.toHaveProperty('receivingImageStagingDisk');
+                expect(JSON.stringify(multiReview.reviewedEffect)).not.toContain(root);
                 await expect(router.reviewMember({ request: reviewRequest, machineId: 'publish-host',
                     installationId: 'publish-installation' })).rejects.toMatchObject({ code: 'target_mismatch' });
                 expect(transitionWrites).toBe(0);

@@ -1,11 +1,42 @@
-import { environmentSecretBindingIdentityV1, type DeploymentEnvironmentContentV1, type OwnServerDeploymentImageArchiveV1 } from '@happier-dev/deployments/contracts/v1';
+import { environmentSecretBindingIdentityV1, type DeploymentEnvironmentContentV1, type OwnServerDeploymentImageArchiveV1, type DeploymentImageV1, type OwnServerDeploymentInputBasisV1 } from '@happier-dev/deployments/contracts/v1';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { DeploymentSourceMaterializationV1 } from '@happier-dev/plugin-sdk';
-import { disposeReceivedNativeComposeImageArchive } from '@/daemon/local/services/launch/nativeComposeImageIdentity';
+import { disposeReceivedNativeComposeImageArchive, findNativeComposeImageArchive, normalizeNativeComposePlatform, resolveNativeComposeImageDistributionRegistry } from '@/daemon/local/services/launch/nativeComposeImageIdentity';
 import type { NativeComposeEnvironmentProjectInput } from '@/daemon/local/services/launch/nativeComposeLifecycle';
 import { createDeploymentExecEnvPortForHost } from '@/deployments/secrets/deploymentExecEnvPort';
 import { prepareEnvironmentSecretBindingsForLaunch } from '@/deployments/secrets/prepareEnvironmentSecretBindingsForLaunch';
+import type { DeploymentMachineReviewV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import type { OwnServerDeploymentRuntimeAcquisition } from './ownServerDeploymentTarget';
+import { readOwnServerImageStagingFreeBytesForHost } from './releaseProvenance';
+
+export const imagesForArchiveDistribution = (images: readonly DeploymentImageV1[], basis: Pick<OwnServerDeploymentInputBasisV1, 'bindings' | 'targetLinkId'>) => {
+    const registries = basis.bindings.flatMap(binding => binding.purpose === 'registry' && binding.targetLinkId === basis.targetLinkId
+        ? [{ origin: binding.registryOrigin, access: binding.access }] : []);
+    return images.filter(image => !resolveNativeComposeImageDistributionRegistry(image, registries));
+};
+
+/** Project the receiving disk and exact retained archive sizes. A fresh build has
+ * no archive size, and a Docker engine can keep imported data on its own disk. */
+export async function reviewOwnServerReceivingImageStagingDisk(input: Readonly<{
+    source: OwnServerDeploymentRuntimeAcquisition['source'];
+    basis: OwnServerDeploymentInputBasisV1;
+    archives?: readonly OwnServerDeploymentImageArchiveV1[];
+}>): Promise<DeploymentMachineReviewV1['receivingImageStagingDisk']> {
+    const pairs = input.basis.servicePlatforms ?? [];
+    const images = pairs.map(pair => input.basis.images.find(image => image.service === pair.service
+        && normalizeNativeComposePlatform(image.platform) === normalizeNativeComposePlatform(pair.platform)));
+    const pinned = images.filter(image => image !== undefined);
+    const archiveImages = imagesForArchiveDistribution(pinned, input.basis);
+    const allPinned = pairs.length > 0 && pinned.length === pairs.length;
+    if (allPinned && !archiveImages.length) return undefined;
+    const sizes = archiveImages.map(image => findNativeComposeImageArchive(input.archives, image)?.sizeBytes);
+    const exactSizes = sizes.filter(size => size !== undefined);
+    const total = exactSizes.reduce((sum, size) => sum + size, 0);
+    const archiveBytes = allPinned && exactSizes.length === sizes.length && Number.isSafeInteger(total) ? total : null;
+    const stagingFreeBytes = await readOwnServerImageStagingFreeBytesForHost(input.source);
+    return { stagingFreeBytes, archiveBytes };
+}
+
 
 /** Both deploy and rollback lend the native owner the current exact binding.
  * Merely constructing this facade never opens registry credential material. */

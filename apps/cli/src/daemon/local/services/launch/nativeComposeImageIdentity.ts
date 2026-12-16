@@ -26,6 +26,14 @@ export type NativeComposeImageArchive = Readonly<{
     sha256: string;
 }>;
 
+export function findNativeComposeImageArchive<T extends Pick<NativeComposeImageArchive, 'image'>>(
+    archives: readonly T[] | undefined, image: DeploymentImageV1,
+): T | undefined {
+    return archives?.find(candidate => candidate.image.service === image.service
+        && normalizeNativeComposePlatform(candidate.image.platform) === normalizeNativeComposePlatform(image.platform)
+        && candidate.image.configDigest === image.configDigest && candidate.image.manifestDigest === image.manifestDigest);
+}
+
 export async function readNativeComposeArchiveTransportIdentity(path: string): Promise<Readonly<{ sizeBytes: number; sha256: string }>> {
     const sizeBytes = (await stat(path)).size;
     const manifestHash = await resolveTransferPayloadManifestHash(createFileTransferPayloadSource({ filePath: path, sizeBytes }));
@@ -789,9 +797,7 @@ export function createNativeComposeImageIdentity(input: Readonly<{
                 await request.pull(registry ?? null, reference);
                 return await locate(references, image) ?? refuse('deployment_image_identity_unavailable');
             }
-            const archive = request.acquisition?.archives?.find(candidate => candidate.image.service === image.service
-                && normalizeNativeComposePlatform(candidate.image.platform) === normalizeNativeComposePlatform(image.platform) && candidate.image.configDigest === image.configDigest
-                && candidate.image.manifestDigest === image.manifestDigest);
+            const archive = findNativeComposeImageArchive(request.acquisition?.archives, image);
             if (!archive) throw new PluginError({ code: request.acquisition?.operation === 'rollback' ? 'rollback_image_unavailable' : 'deployment_image_unavailable',
                 message: 'The exact platform image is unavailable' });
             const received = await archive.acquire();

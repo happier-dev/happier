@@ -140,6 +140,11 @@ const machineReview = {
       ),
     }),
   ),
+  /** The receiving daemon's archive filesystem. Absent for older reviews and registry-only transfers. */
+  receivingImageStagingDisk: z.optional(z.strictObject({
+    stagingFreeBytes: z.nullable(z.number().check(z.int(), z.nonnegative())),
+    archiveBytes: z.nullable(z.number().check(z.int(), z.nonnegative())),
+  })),
   ownServer: z.optional(OwnServerEnvironmentConfigurationV1Schema),
   /** Canonical P45 pre-migration backup owner and availability when `ownServer.migration` is configured. */
   preMigrationBackup: z.optional(DeploymentPreMigrationBackupReviewV1Schema),

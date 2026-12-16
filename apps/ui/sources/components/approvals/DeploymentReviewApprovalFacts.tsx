@@ -325,6 +325,15 @@ const field = (path: string, title: string, value: string | null | undefined, ex
 const sentences = (...parts: readonly (string | null | false | undefined)[]) => parts.filter(Boolean).join(' ') || undefined;
 
 /** Where one Machine runs it: its name and engine, then (beneath) what the engine cannot do, in words. */
+function describeReceivingImageStagingDisk(fact: DeploymentMachineReviewV1['receivingImageStagingDisk']) {
+  if (!fact) return null;
+  const bytes = (value: number | null) => value === null
+    ? t('common.unknown') : formatHappierDataBytes(value, { kind: 'storage' });
+  return { title: t('projects.deployments.settingsSections.receivingImageStagingDisk'),
+    value: bytes(fact.stagingFreeBytes),
+    detail: t('projects.deployments.settingsSections.receivingImageArchiveSize', { size: bytes(fact.archiveBytes) }) };
+}
+
 function describeMachine(name: string | null, review: DeploymentMachineReviewV1): Readonly<{ value: string | null; note?: string }> {
   const { target } = review;
   const value = joinHappierFacts(name, describeEngine(target.engine)) || null;
@@ -436,7 +445,11 @@ function describeReviewFields(
     ...machines.flatMap((machine, index) => [
       ...(() => {
         const where = describeMachine(valueNameOf(machine.id), machine.review);
-        return field(`where.${index}`, t('projects.deployments.review.whereTitle'), where.value, { note: where.note });
+        const staging = describeReceivingImageStagingDisk(machine.review.receivingImageStagingDisk);
+        return [
+          ...field(`where.${index}`, t('projects.deployments.review.whereTitle'), where.value, { note: where.note }),
+          ...(staging ? field(`receivingImageStagingDisk.${index}`, staging.title, staging.value, { note: staging.detail }) : []),
+        ];
       })(),
       ...field(`services.${index}`,
         multiple && nameOf(machine.id)
@@ -704,12 +717,15 @@ function MachineRisks(props: Readonly<{ machine: ReviewMachine; name: string | n
 export function describeDeploymentMachineReviewItems(approval: DeploymentReviewApproval): readonly HappierDecisionBlockItem[] {
   return readMachines(approval.review).flatMap(({ id, review }, index) => {
     const key = id ?? String(index);
+    const staging = describeReceivingImageStagingDisk(review.receivingImageStagingDisk);
     return [
       ...describeMachineReviewWarnings(review).map((warning): HappierDecisionBlockItem => ({
         id: `${key}.${warning.id}`, tone: 'warning', glyph: reviewGlyph(warning.glyph),
         title: joinHappierFacts(warning.subject, warning.fact),
         ...(warning.names || warning.detail ? { detail: joinHappierFacts(warning.names, warning.detail) } : {}),
       })),
+      ...(staging ? [{ id: `${key}.receivingImageStagingDisk`, glyph: reviewGlyph('cube'),
+        title: joinHappierFacts(staging.title, staging.value), detail: staging.detail }] : []),
       ...review.services.map((service): HappierDecisionBlockItem => ({
         id: `${key}.service.${service.name}`, glyph: reviewGlyph('cube'),
         title: joinHappierFacts(service.name, describeService(service) || null),
