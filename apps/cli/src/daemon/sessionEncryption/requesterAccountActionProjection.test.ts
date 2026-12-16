@@ -14,7 +14,7 @@ import { TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protoco
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
-import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, ExternalActionExecutionAuthorizationV1Schema,
+import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, ExternalActionExecutionAuthorizationV1Schema,
   projectDeploymentPreparationAdmissionV1, createDeploymentCandidatePublicationV1, deriveWorkspaceSyncRelationshipId,
   projectExternalActionDeploymentNativeEnvelopeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -39,7 +39,7 @@ import { createHostActionOperationRuntime } from '../actionOperations/createHost
 import { deriveAccountMachineKeyFromRecoverySecret, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
-import { openExternalActionRequesterAccountContextV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { projectExternalActionRequesterInvocationV1, openExternalActionRequesterAccountContextV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import * as installationStore from '@/daemon/identity/store';
 import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { createServerUrlServerFeaturesSnapshotStore } from '@/features/serverFeaturesSnapshotStore';
@@ -53,7 +53,12 @@ import { publishServerHttpRuntimeOrigin, resolveServerHttpBaseUrl, runWithServer
 import { encodeRequesterCredentials } from '@/persistence';
 import { createActionExecutor, computeExternalActionRequestEnvelopeDigestV1,
   sealExternalActionRequestV2, openExternalActionRequestV2, openExternalActionResponseV2 } from '@happier-dev/protocol/actions';
-import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { restoreLocalRequesterAccountContentRoot } from './restoreLocalRequesterAccountContentRoot';
+import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { prepareAccountSettingsV2Content } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
+import { projectExternalActionAccountMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
+import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
 import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, ExternalActionRequestEnvelopeSchema, parseExternalActionDaemonDispatchResultV1,
@@ -143,6 +148,112 @@ function bootstrap(credentials: StoredCredentials, isCurrent = async () => true)
 }
 
 describe('admitted requester Action projection', () => {
+  it.each([null, 1])('lists the owner’s terminals under legacy custody with Account write stamp %s', async accountScopedWriteV2At => {
+    await withConfiguredDaemonTestHome({ prefix: 'terminal-list-legacy-' }, async () => {
+      const accountId = 'terminal-list-owner';
+      const machineId = 'owned-machine';
+      const serverId = 'terminal-list-profile';
+      const serverIdentityId = 'srv_terminal_list';
+      const serverHttpBaseUrl = 'https://terminal-list.test';
+      const installation = await installationStore.readOrCreateInstallationIdentity();
+      const secret = new Uint8Array(32).fill(41);
+      const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId, session: 'terminal-list-session', tokenEpoch: 0,
+        provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
+      const terminal = persistence.decodeStoredCredentials({ token, secret: Buffer.from(secret).toString('base64') });
+      if (terminal?.encryption?.type !== 'legacy') throw new Error('Expected legacy Terminal credentials');
+      const currentness = {
+        mode: 'e2ee' as const, version: 1, settingsVersion: 1, signingKeyFingerprint: 'fixture-signing-fingerprint',
+        contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(nacl.box.keyPair.fromSecretKey(
+          deriveAccountMachineKeyFromRecoverySecret(secret)).publicKey),
+        accountScopedWriteV2At, updatedAt: 1,
+      };
+      const writePolicy = admitAccountWritePolicy(currentness);
+      const content = prepareAccountSettingsV2Content({ credentials: terminal, raw: { experiments: true },
+        envelopeKind: 'encrypted', writePolicy, randomBytes: nacl.randomBytes });
+      const accountMaterial = resolveCliAccountScopedCryptoMaterial(terminal);
+      if (!accountMaterial) throw new Error('Missing terminal Account material');
+      const material = projectExternalActionAccountMaterialV2(accountMaterial);
+      const authentication = { kind: 'terminal', tokenEpoch: 0 } as const;
+      const binding = { accountId, authentication, serverIdentityId, actionId: 'machines.terminal.list',
+        requestId: 'terminal-list-request', target: { kind: 'machine', machineId } } as const;
+      const envelope = sealExternalActionRequestV2({ writePolicy, binding, material, randomBytes: nacl.randomBytes,
+        projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, input: { serverId, machineId, machineShell: true } });
+      const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-home-root', binding: {
+        ...binding, custodianAccountId: accountId, accountEncryptionMode: 'e2ee', machineId,
+        installationId: installation.installationId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+      } });
+      const purpose = { kind: 'external_action' } as const;
+      const invocation = projectExternalActionRequesterInvocationV1({ actionId: binding.actionId,
+        context: { actionCaller: { kind: 'host' }, surface: 'cli', authority: 'present_user' },
+        account: { accountId, serverId, serverIdentityId }, target: binding.target, authentication: { kind: 'terminal' },
+      });
+      if (!invocation) throw new Error('Missing terminal list invocation');
+      const wire = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose, invocation,
+        credentials: encodeRequesterCredentials(terminal, { requesterAccountId: accountId, targetOwnerAccountId: accountId }),
+        installationPublicKey: Buffer.from(installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes });
+      vi.spyOn(axios, 'get').mockImplementation(async (url: string, options) => {
+        expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
+        if (url === serverHttpBaseUrl + '/v1/account/encryption/currentness') return { status: 200, data: currentness };
+        if (url === serverHttpBaseUrl + '/v2/account/settings') return { status: 200, data: { content, version: 1 } };
+        throw new Error('Unexpected requester GET');
+      });
+      vi.spyOn(axios, 'post').mockImplementation(async (url: string) => {
+        expect(url).toBe(serverHttpBaseUrl + bindExternalActionExecutionAuthorizationVerifyHttpPathV1(binding.actionId));
+        return { status: 200, data: { ok: true } };
+      });
+      let admittedSettings: unknown;
+      const result = await executeExternalAction({ actionId: binding.actionId, envelope, surface: 'cli',
+        principal: { accountId, authentication, authority: 'account_automation' },
+        currentMachineId: machineId, currentAccountId: accountId, currentServerId: serverId,
+        currentInstallationId: installation.installationId, executionAuthorization: wire,
+        externalActionMachineRequestPrivateKey: installation.privateKey,
+        verifyExecutionAuthorization: request => verifyExternalActionExecutionAuthorizationCurrent({ ...request,
+          installationId: installation.installationId, privateKey: installation.privateKey, serverHttpBaseUrl }),
+        resolveTarget: createDaemonExternalActionTargetResolver({ credentials: terminal }),
+        executor: createActionExecutor(createUnavailableActionTransportDeps()),
+        prepareRequesterAccountContext: request => requesterAccountOwner.prepareInstalledRequesterAccountActionContext({
+          authorization: request.authorization, purpose, machineId, serverId, serverHttpBaseUrl, ownCredentials: terminal,
+          resolveAuthenticatedOwnAccountId: async () => accountId,
+          resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId }),
+          createExecutor: admitted => {
+            admittedSettings = admitted.accountSettingsContext;
+            return createActionExecutor({
+              ...createUnavailableActionTransportDeps(), actionAutomations: createEmptyActionAutomationPort(accountId),
+              machineTerminalAction: async request => {
+                expect(request).toMatchObject({ actionId: binding.actionId, input: { machineId, machineShell: true } });
+                return { ok: true, terminals: [] };
+              },
+            });
+          },
+        }),
+      });
+      expect(result).toMatchObject({ kind: 'response', response: { v: 2 } });
+      if (result.kind !== 'response') throw new Error('Expected protected terminal list response');
+      expect(admittedSettings).toMatchObject({ source: 'network', settingsVersion: 1, settings: { experiments: true } });
+      expect(openExternalActionResponseV2({ envelope: result.response, request: envelope, binding, material }))
+        .toMatchObject({ ok: true, result: { ok: true, terminals: [] } });
+    });
+  });
+
+  it('restores a projected legacy Terminal only from its own active, matching predecessor', async () => {
+    const secret = new Uint8Array(32).fill(41);
+    const installed: StoredCredentials = { token: 'installed', encryption: { type: 'legacy', secret } };
+    const requester = persistence.decodeStoredCredentials(encodeRequesterCredentials({ ...installed, token: 'requester' }));
+    if (requester?.encryption?.type !== 'dataKey') throw new Error('Expected projected Terminal credentials');
+    const restore = (credentials: StoredCredentials, owner = 'owner') => restoreLocalRequesterAccountContentRoot({
+      requester, requesterAccountId: 'owner', readInstalledCredentials: async () => credentials,
+      resolveInstalledAccountId: async () => owner,
+    });
+    expect(await restore(installed, 'other')).toBe(requester);
+    expect(await restore({ ...installed, accountE2eeCustody: 'historical' })).toBe(requester);
+    expect(await restore({ ...installed, encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) } })).toBe(requester);
+    expect(await restore({ ...installed, encryption: { type: 'legacy', secret, recoveryLocator: new Uint8Array(32).fill(14),
+      legacyContentKey: deriveAccountMachineKeyFromRecoverySecret(secret) } })).toBe(requester);
+    expect(await restore(installed)).toMatchObject({ token: requester.token, encryption: {
+      type: 'dataKey', machineKey: requester.encryption.machineKey, contentRoot: expect.any(Uint8Array),
+    } });
+  });
+
   it('uses the admitted requester Settings for the same fresh Session instead of reading Home again', async () => {
     const reads: string[] = [];
     const serverHttpBaseUrl = 'https://requester-home.test';

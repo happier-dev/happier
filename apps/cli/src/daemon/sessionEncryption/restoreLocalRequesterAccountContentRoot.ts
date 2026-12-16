@@ -1,5 +1,7 @@
+import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import tweetnacl from 'tweetnacl';
 
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { preserveStoredCredentialsHostContext, readAccountE2eeCustody, type StoredCredentials } from '@/persistence';
 
 /** The predecessor requester projection omits the local Account root.
@@ -14,13 +16,16 @@ export async function restoreLocalRequesterAccountContentRoot(input: Readonly<{
   const encryption = requester.encryption;
   if (encryption?.type !== 'dataKey' || encryption.contentRoot || !input.readInstalledCredentials) return requester;
   const installed = await input.readInstalledCredentials();
-  const installedEncryption = installed?.encryption;
-  if (!installed || installedEncryption?.type !== 'dataKey' || !installedEncryption.contentRoot
-    || readAccountE2eeCustody(installed) !== 'active'
-    || !tweetnacl.verify(encryption.machineKey, installedEncryption.machineKey)) return requester;
+  if (!installed || readAccountE2eeCustody(installed) !== 'active') return requester;
+  const material = resolveCliAccountScopedCryptoMaterial(installed, 'exclude');
+  if (!material?.contentRoot || material.type === 'contentRoot') return requester;
+  const installedKey = resolveAccountContentSecretKey(material);
+  const samePredecessorKey = tweetnacl.verify(encryption.machineKey, installedKey);
+  installedKey.fill(0);
+  if (!samePredecessorKey) return requester;
   if (requester.token !== installed.token
     && await input.resolveInstalledAccountId(installed) !== input.requesterAccountId) return requester;
   return preserveStoredCredentialsHostContext(requester, {
-    ...requester, encryption: { ...encryption, contentRoot: installedEncryption.contentRoot },
+    ...requester, encryption: { ...encryption, contentRoot: material.contentRoot },
   });
 }
