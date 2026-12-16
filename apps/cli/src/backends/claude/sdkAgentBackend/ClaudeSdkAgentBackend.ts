@@ -13,7 +13,7 @@ import { buildClaudeEffortCliArgs } from '../utils/claudeEffort';
 import { probeClaudeInstalledRuntimeCapabilities, resolveClaudeHelpProbeTimeoutMs } from '../sessionControls/probeClaudeInstalledRuntimeCapabilities';
 import { ClaudeTurnChangeTracker } from '../utils/ClaudeTurnChangeTracker';
 import { isClaudeExplicitDiffToolInput } from '../utils/isClaudeExplicitDiffToolInput';
-import { createClaudeSdkResultError } from './failure';
+import { createClaudeSdkResultFailure } from './failure';
 import type { AcpPermissionHandler } from '@/agent/acp/AcpBackend';
 import { readNonBlankOpaqueIdentifier } from '@/utils/opaqueIdentifiers';
 import {
@@ -621,7 +621,7 @@ export class ClaudeSdkAgentBackend implements AgentBackend {
       const answersPending = pending !== null && !pending.answered
         && (namesPending || (answeredUuids.length === 0 && !isClaudeTaskNotificationResult(result)));
 
-      if (result.subtype === 'success') {
+      if (result.subtype === 'success' && !result.is_error) {
         if (answersPending) pending.answered = true;
         this.settlePendingTurnIfAnswerComplete();
         this.emitIdleIfProviderBackgroundWorkComplete();
@@ -633,6 +633,7 @@ export class ClaudeSdkAgentBackend implements AgentBackend {
         this.ignoreNextNonSuccessResult = false;
         if (!namesPending) return;
       }
+      const { error, detail } = createClaudeSdkResultFailure(result);
       // A failure in the turn answering this prompt, or in a turn Claude ran on its own while this
       // prompt waited for its background work, ends the prompt: that turn would carry the answer.
       if (pending && (answersPending || pending.answered)) {
@@ -640,9 +641,9 @@ export class ClaudeSdkAgentBackend implements AgentBackend {
         this.pendingTurnCompletion = null;
         this.turnChangeTracker.resetTurn();
         this.suppressedExplicitDiffCallIds.clear();
-        pending.reject(createClaudeSdkResultError(result));
+        pending.reject(error);
       }
-      this.emit({ type: 'status', status: 'error', detail: String(result.subtype) });
+      this.emit({ type: 'status', status: 'error', detail });
       return;
     }
   }

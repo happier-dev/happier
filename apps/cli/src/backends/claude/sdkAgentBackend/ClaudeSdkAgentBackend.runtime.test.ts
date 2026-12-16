@@ -47,10 +47,19 @@ describe('ClaudeSdkAgentBackend runtime bootstrap', () => {
   });
 
   it.each([
-    { error: { type: 'overloaded_error', message: 'API Error: 529 Overloaded.' }, kind: 'capacity', limitCategory: 'capacity' },
-    { error: { type: 'usage_limit_reached', message: 'Usage limit reached' }, kind: 'usage_limit', limitCategory: 'usage_limit' },
-    { error: { type: 'authentication_error', message: 'OAuth token has expired' }, kind: 'auth_expired', limitCategory: 'auth_invalid' },
-  ])('preserves $kind classification when an SDK result rejects the turn', async ({ error, kind, limitCategory }) => {
+    { name: 'capacity error', error: { type: 'overloaded_error', message: 'API Error: 529 Overloaded.' },
+      kind: 'capacity', limitCategory: 'capacity', detail: 'error_during_execution' },
+    { name: 'usage error', error: { type: 'usage_limit_reached', message: 'Usage limit reached' },
+      kind: 'usage_limit', limitCategory: 'usage_limit', detail: 'error_during_execution' },
+    { name: 'authentication error', error: { type: 'authentication_error', message: 'OAuth token has expired' },
+      kind: 'auth_expired', limitCategory: 'auth_invalid', detail: 'error_during_execution' },
+    { name: 'usage error with success subtype', error: undefined,
+      kind: 'usage_limit', limitCategory: 'usage_limit', detail: 'usage_limit',
+      terminal: { subtype: 'success', api_error_status: 429, result: "You've hit your session limit" } },
+    { name: 'unclassified error with success subtype', error: undefined,
+      kind: null, limitCategory: null, detail: 'error_during_execution',
+      terminal: { subtype: 'success', result: 'Raw provider diagnostic' } },
+  ])('preserves failure diagnostics for $name', async ({ error, kind, limitCategory, detail, terminal }) => {
     const releaseResult = createDeferred<void>();
     // query is the Claude subprocess transport boundary; the provider classifiers stay real.
     queryMock.mockImplementation((params: { prompt: AsyncIterable<SDKMessage> }) => ({
@@ -59,21 +68,27 @@ describe('ClaudeSdkAgentBackend runtime bootstrap', () => {
         for await (const _prompt of params.prompt) {
           await releaseResult.promise;
           yield { type: 'result', subtype: 'error_during_execution', is_error: true, num_turns: 1,
-            session_id: 'sess_failure', error };
+            session_id: 'sess_failure', error, ...terminal };
         }
       },
       interrupt: vi.fn(async () => {}),
     }));
     const { ClaudeSdkAgentBackend } = await import('./ClaudeSdkAgentBackend');
     const backend = new ClaudeSdkAgentBackend({ cwd: '/tmp', modelId: 'default', permissionHandler: noToolsPermissionHandler() });
+    const errorDetails: Array<string | undefined> = [];
+    backend.onMessage((message) => {
+      if (message.type === 'status' && message.status === 'error') errorDetails.push(message.detail);
+    });
     try {
       const { sessionId } = await backend.startSession();
       await backend.sendPrompt(sessionId, 'hi');
       const failure = expect(backend.waitForResponseComplete()).rejects.toMatchObject({
-        runtimeAuthClassification: { kind, limitCategory, serviceId: 'claude-subscription' },
+        message: expect.stringContaining(detail),
+        runtimeAuthClassification: kind === null ? null : { kind, limitCategory, serviceId: 'claude-subscription' },
       });
       releaseResult.resolve();
       await failure;
+      expect(errorDetails).toEqual([detail]);
     } finally {
       releaseResult.resolve();
       await backend.dispose();
