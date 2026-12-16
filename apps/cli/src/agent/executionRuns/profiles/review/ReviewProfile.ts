@@ -137,7 +137,9 @@ export const ReviewProfile: ExecutionRunIntentProfile = bindScmExecutionRunProfi
           ...(params.start.sessionId ? { sessionId: params.start.sessionId } : {}), resultId: input.resultId, inputId });
       }
     }
+    const reviewRound = ReviewRoundBindingV1Schema.safeParse(input.reviewRound);
     const provenance = { reviewedRuns: [{ runId: params.start.runId, callId: params.start.callId,
+      ...(reviewRound.success ? { reviewRound: reviewRound.data } : {}),
       backendId: params.start.backendId, status: completed.status, hasOutput: findings?.success === true,
       reviewOutcome: findings?.success ? findings.data.reviewOutcome ?? 'complete' : 'unavailable', comparisonId: comparison.id }],
       narrationMode: 'continued_review', comparisonFreshness: 'unchanged' } satisfies ScmDiffSummaryReviewProvenance;

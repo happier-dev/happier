@@ -45,6 +45,7 @@ export function resolveReviewRunOutput(params: Readonly<{
                 ...(anchor.kind === 'line' ? { startLine: anchor.line, endLine: anchor.line }
                     : anchor.kind === 'range' ? { startLine: anchor.startLine, endLine: anchor.endLine } : {}),
                 comment: { id: comment.id, state: comment.state, serverRevision: comment.serverRevision,
+                    ...(comment.reviewId ? { reviewId: comment.reviewId } : {}),
                     ...(comment.projectId ? { projectId: comment.projectId } : {}), ...(comment.workspace ? { workspace: comment.workspace } : {}),
                     ...(comment.sessionId ? { sessionId: comment.sessionId } : {}), ...(comment.runId ? { runId: comment.runId } : {}) },
             } satisfies ReviewOverlayFinding;

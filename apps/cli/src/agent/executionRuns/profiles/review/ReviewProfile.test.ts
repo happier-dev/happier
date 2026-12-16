@@ -351,6 +351,9 @@ describe('ReviewProfile', () => {
         expect.arrayContaining(['review.triage', 'review.walkthrough', 'review.explain_findings', 'review.new_round']));
       const saved = await scmDiffSummaryResultStore.read({ cwd, sessionId: start.sessionId!, resultId: output.resultId! });
       expect(saved.success && saved.result.output).toEqual(output);
+      expect(saved.success && saved.result.output.producer?.reviewedRuns).toMatchObject([
+        { runId: start.runId, reviewRound: { reviewId: 'review-with-walkthrough', roundOrdinal: 1 } },
+      ]);
     } finally { await rm(cwd, { recursive: true, force: true }); }
     });
   });

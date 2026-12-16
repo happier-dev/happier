@@ -9,6 +9,8 @@ import { ScmDiffSummaryResultSchema } from '@happier-dev/protocol/scm';
 import { createDeferred, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import type { ToolCallMessage } from '@happier-dev/session-core/messages';
 import { createReducer } from '@happier-dev/session-core/reducer';
+import { createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { ReviewGetHttpResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { buildReviewCommentFixture, storePlainReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installSessionActionFixture, installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
@@ -82,7 +84,85 @@ async function refresh() {
     await act(async () => notifyExecutionRunActivity({ serverId: scope.serverId, sessionId: params.host.sessionId }, { runId: 'review-run' }));
 }
 
+function serveTwoRounds(reviewId: string) {
+    const accountId = scope.accountId;
+    const contentArtifact = createPlainArtifactHttpFixture({
+        id: reviewId, sourceServerId: scope.serverId, title: 'Review with two rounds', isDecrypted: true,
+        header: { kind: 'review.v1', v: 1, reviewId, title: 'Review with two rounds' },
+        body: JSON.stringify({ v: 1, rounds: [
+            { ordinal: 1, state: 'partial', startedAt: 1, finishedAt: 3, reviewerIds: ['reviewer'],
+                runs: [{ kind: 'execution', runId: 'review-run', machineId: 'initial-machine', sessionId: params.host.sessionId }] },
+            { ordinal: 2, state: 'completed', startedAt: 4, finishedAt: 6, reviewerIds: ['reviewer'],
+                runs: [{ kind: 'execution', runId: 'later-run', machineId: 'later-machine', sessionId: params.host.sessionId }] },
+        ] }),
+        ownerAccountId: accountId, access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 2,
+        seq: 2, createdAt: 1, updatedAt: 6,
+    }, accountId);
+    harness.artifacts(scope.serverId).replaceStoredRow(contentArtifact);
+    const detail = {
+        review: { reviewId, sourceKind: 'direct', subjectKind: 'comparison', state: 'completed',
+            projectSourceId: null, workflowId: null, workflowRunId: null, currentRoundOrdinal: 2,
+            startedAt: 4, finishedAt: 6, createdAt: 1, updatedAt: 6, counts: { total: 1, needsDecision: 1 } },
+        human: { reviewId, roundOrdinal: 2, requests: [], verdicts: [], needsYou: {
+            reviewId, roundOrdinal: 2, reason: 'review_needs_you', needsYou: false,
+            requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false,
+        } },
+    };
+    harness.answer(scope.serverId, 'POST /v1/reviews/get', { body: detail });
+    const getDetail = 'POST /v1/reviews/get?includeContentArtifact=true';
+    const detailBody = ReviewGetHttpResponseV1Schema.parse({
+        ...detail, contentArtifact: projectArtifactBoundaryReadRow(contentArtifact),
+    });
+    return { getDetail, detailBody };
+}
+
 describe('a walkthrough reads findings before declaring a review complete', () => {
+    it.each([['bound', 'partial'], ['bound refused', 'partial'], ['bound without findings', 'partial'], ['unbound', 'done']] as const)(
+        'reopens a %s walkthrough with its correct Review result', async (binding, expected) => {
+            const reviewId = 'retained-walkthrough-review';
+            const restored = response(binding !== 'bound without findings');
+            const legacyBound = binding === 'bound' || binding === 'bound refused';
+            const payload = ReviewFindingsV2Schema.parse(restored.structuredMeta?.payload);
+            boundary.read = async () => ({ ...restored, structuredMeta: { kind: 'review_findings.v2', payload: {
+                ...payload, findings: payload.findings.map(finding => legacyBound
+                    ? { ...finding, comment: { id: 'durable-finding', reviewId, state: 'open', serverRevision: 1 } }
+                    : finding),
+            } } });
+            const { getDetail, detailBody } = serveTwoRounds(reviewId);
+            const heldDetail = createDeferred<void>();
+            harness.answer(scope.serverId, getDetail, binding === 'bound refused'
+                ? { status: 404, body: { error: 'review_not_found' } }
+                : { body: detailBody, ...(binding === 'bound' ? { respondAfter: heldDetail.promise } : {}) });
+            const producer = binding === 'bound without findings' ? {
+                ...params.producer, reviewedRuns: params.producer.reviewedRuns.map(run => ({
+                    ...run, reviewRound: { reviewId, roundOrdinal: 1 },
+                })),
+            } : params.producer;
+            const hook = await renderHook(() => useWalkthroughReview({ ...params, producer }));
+            await waitForHomeGovernance(() => expect(hook.getCurrent()?.readStateByRunId['review-run']).toBe('readable'));
+            if (binding === 'bound') {
+                try {
+                    await waitForHomeGovernance(() => expect(harness.requests.some(request =>
+                        request.path === '/v1/reviews/get?includeContentArtifact=true')).toBe(true));
+                    expect(hook.getCurrent()?.progress.review).toEqual({ state: 'waiting', kind: 'loading' });
+                } finally {
+                    await act(async () => heldDetail.resolve());
+                }
+            }
+            if (binding === 'bound refused') {
+                await waitForHomeGovernance(() => expect(hook.getCurrent()?.progress.review)
+                    .toEqual({ state: 'waiting', kind: 'unavailable' }));
+                harness.answer(scope.serverId, getDetail, { body: detailBody });
+                await act(async () => hook.getCurrent()!.retry());
+            }
+            await waitForHomeGovernance(() => expect(hook.getCurrent()?.progress.review.state).toBe(expected));
+            expect(hook.getCurrent()?.overlay.summary.total).toBe(binding === 'bound without findings' ? 0 : 1);
+            if (binding === 'unbound') {
+                expect(harness.requests.filter(request => request.path.startsWith('/v1/reviews/get'))).toHaveLength(0);
+            }
+        },
+    );
+
     it('does no historical follow-up work on an ordinary append and applies an exact reviewer answer', async () => {
         const runIds = ['review-run', 'other-review'];
         const sessionId = params.host.sessionId;
@@ -374,15 +454,29 @@ describe('a walkthrough reads findings before declaring a review complete', () =
     });
 
     it.each([
-        { commentIds: [], state: 'complete', finishedEngines: 1, total: 0, readFails: false },
-        { commentIds: ['saved-finding'], state: 'complete', finishedEngines: 1, total: 1, readFails: false },
-        { commentIds: ['saved-finding'], state: 'unavailable', finishedEngines: 0, total: 0, readFails: true },
-    ] as const)('retains saved review truth when the public Run read is unavailable ($state, $total)', async ({ commentIds, state, finishedEngines, total, readFails }) => {
+        { commentIds: [], state: 'complete', finishedEngines: 1, total: 0, readFails: false, reviewId: null },
+        { commentIds: ['saved-finding'], state: 'complete', finishedEngines: 1, total: 1, readFails: false, reviewId: null },
+        { commentIds: ['saved-finding'], state: 'unavailable', finishedEngines: 0, total: 0, readFails: true, reviewId: null },
+        { commentIds: ['saved-finding'], state: 'partial', total: 1, readFails: false, reviewId: 'restored-comment-review' },
+    ] as const)('retains saved review truth when the public Run read is unavailable ($state, $total)', async row => {
+        const { commentIds, state, total, readFails, reviewId } = row;
+        if (reviewId) {
+            const { getDetail, detailBody } = serveTwoRounds(reviewId);
+            harness.answer(scope.serverId, getDetail, { body: detailBody });
+        }
         const comments = commentIds.map(id => ({ ...buildReviewCommentFixture({ id, accountId: scope.accountId,
-            sessionId: params.host.sessionId, runId: 'review-run', body: 'Saved finding\n\nA durable finding body.' }),
+            sessionId: params.host.sessionId, runId: 'review-run', body: 'Saved finding\n\nA durable finding body.',
+            ...(reviewId ? { reviewId } : {}) }),
             findingId: 'saved-finding-id', findingSeverity: 'high' as const }));
         harness.answer(scope.serverId, '/v1/reviews/comments', readFails ? { status: 503, body: { error: 'unavailable' } }
-            : { body: { items: comments.map(storePlainReviewCommentFixture), cursor: null } });
+            : { body: { items: reviewId ? [] : comments.map(storePlainReviewCommentFixture), cursor: null } });
+        if (reviewId) {
+            // Legacy Session queries do not carry the Review key. The saved ID resolves
+            // through the existing exact comment read before its Review is opened.
+            harness.answer(scope.serverId, '/v1/reviews/comments/saved-finding', {
+                body: { comment: storePlainReviewCommentFixture(comments[0]!) },
+            });
+        }
         // Same saved publication shape as a completed review whose retained host was lost.
         const result = ScmDiffSummaryResultSchema.parse({ resultId: 'saved-review', revision: 4, canUndo: true,
             output: { success: true, resultId: 'saved-review', revision: 4, sourceKey: comparison.id,
@@ -400,9 +494,16 @@ describe('a walkthrough reads findings before declaring a review complete', () =
         const hook = await renderHook(() => useWalkthroughReview({ ...params, comparison: saved.comparison ?? null,
             walkthrough: saved.outputs?.walkthrough ?? null, producer: saved.producer }));
         await waitForHomeGovernance(() => expect(hook.getCurrent()?.readStateByRunId['review-run']).toBe('failed'));
-        await waitForHomeGovernance(() => expect(hook.getCurrent()?.overlay.summary).toMatchObject({ state, total, finishedEngines, runningEngines: 0 }));
-        expect(hook.getCurrent()?.progress.review.state).toBe(state === 'complete' ? 'done' : 'waiting');
+        await waitForHomeGovernance(() => expect(hook.getCurrent()?.overlay.summary.total).toBe(total));
         if (total) expect(hook.getCurrent()?.overlay.tail[0]?.finding).toMatchObject({ title: 'Saved finding', summary: 'A durable finding body.' });
+        await waitForHomeGovernance(() => expect(hook.getCurrent()?.progress.review.state)
+            .toBe(state === 'partial' ? 'partial' : state === 'complete' ? 'done' : 'waiting'));
+        expect(hook.getCurrent()?.overlay.summary).toMatchObject({
+            state, total, runningEngines: 0, ...('finishedEngines' in row ? { finishedEngines: row.finishedEngines } : {}),
+        });
+        if (reviewId === null) {
+            expect(harness.requests.filter(request => request.path.startsWith('/v1/reviews/get'))).toHaveLength(0);
+        }
         if (readFails) {
             harness.answer(scope.serverId, '/v1/reviews/comments', { body: { items: comments.map(storePlainReviewCommentFixture), cursor: null } });
             await act(async () => { await hook.getCurrent()?.retry(); });

@@ -11,6 +11,7 @@ import type { ReviewFindingsV2 } from '@happier-dev/protocol/messages/structured
 import type { ScmComparison } from '@happier-dev/protocol/scm/comparison';
 import type { ScmDiffSummaryOutputState, ScmDiffSummaryReviewRun, ScmDiffSummaryWalkthrough } from '@happier-dev/protocol/scm/diffSummary';
 
+import { useReviewDetail } from '@/components/reviews/useReviewDetail';
 import { readReviewPayload } from '@/components/sessions/reviews/findings/readReviewPayload';
 import { resolveReviewRunOutput, resolveReviewRunStatus } from '@/components/sessions/reviews/findings/resolveReviewRunStatus';
 import { useReviewRunsComments } from '@/components/sessions/reviews/findings/useReviewRunComments';
@@ -189,6 +190,11 @@ export function useWalkthroughReview(params: Readonly<{
         ? [[read.runId, reviewRunCommentsTargetFromFindings(read.payload).reviewId]] : [])), [runReads]);
 
     const producerRuns = producer?.kind === 'review' ? producer.reviewedRuns ?? NO_PRODUCER_RUNS : NO_PRODUCER_RUNS;
+    const admittedRound = React.useMemo(() => {
+        const first = producerRuns[0]?.reviewRound;
+        return first && producerRuns.length === runIds.length && producerRuns.every(run => run.reviewRound?.reviewId === first.reviewId
+            && run.reviewRound?.roundOrdinal === first.roundOrdinal) ? first : undefined;
+    }, [producerRuns, runIds.length]);
     const reviewEntriesIndex = React.useMemo(
         () => indexWalkthroughReviewEntries({ runIds, runReads, producerRuns, commentRunIds }),
         [runIds, runReads, producerRuns, commentRunIds],
@@ -201,6 +207,36 @@ export function useWalkthroughReview(params: Readonly<{
         ])],
     ])), [runIds, reviewEntriesIndex]);
     const comments = useReviewRunsComments({ scope: sessionId ? scope : null, sessionId, runIds: commentRunIds, reviewIdsByRunId, commentIdsByRunId, enabled: Boolean(sessionId) && commentRunIds.length > 0 });
+    const outputs = React.useMemo(() => runIds.map(runId => {
+        const commentIndex = reviewEntriesIndex.commentIndexByRunId.get(runId);
+        return resolveReviewRunOutput({ payload: reviewEntriesIndex.readByRunId.get(runId)?.payload,
+            recorded: reviewEntriesIndex.recordedByRunId.get(runId), comments: commentIndex === undefined ? undefined : comments[commentIndex] });
+    }), [runIds, reviewEntriesIndex, comments]);
+    const addressedReviewId = React.useMemo(() => {
+        if (admittedRound) return admittedRound.reviewId;
+        if (producerRuns.some(run => run.reviewRound)) return undefined;
+        const ids = new Set(outputs.flatMap(output => output.findings.flatMap(finding =>
+            finding.comment?.reviewId ? [finding.comment.reviewId] : [])));
+        return ids.size === 1 ? ids.values().next().value : undefined;
+    }, [admittedRound, producerRuns, outputs]);
+    const detail = useReviewDetail(addressedReviewId ?? '', { scope, enabled: Boolean(scope && addressedReviewId), includeRecord: true });
+    const record = detail.data?.record;
+    const roundState = React.useMemo(() => {
+        if (admittedRound) return record?.rounds.find(round => round.ordinal === admittedRound.roundOrdinal)?.state;
+        // An older finding names its Review but not its round. A retained Run can
+        // appear in several rounds, so only a single exact match supplies state.
+        const matching = record?.rounds.filter(round => {
+            const recordedRuns = new Set([
+                ...round.runs.flatMap(run => run.kind === 'execution' ? [run.runId] : []),
+                ...(round.reviewerOutcomes ?? []).flatMap(outcome => outcome.runId ? [outcome.runId] : []),
+            ]);
+            return runIds.every(runId => recordedRuns.has(runId));
+        });
+        return matching?.length === 1 ? matching[0]?.state : undefined;
+    }, [admittedRound, record, runIds]);
+    const roundReadState = addressedReviewId && !roundState
+        ? detail.status === 'ready' || detail.status === 'error' ? 'unavailable' : 'loading'
+        : undefined;
     const followUpKeys = React.useMemo(() => runIds.map(runId => {
         const runRef = reviewEntriesIndex.readByRunId.get(runId)?.payload?.runRef;
         return runRef ? reviewFollowUpParentKey(runRef) : null;
@@ -208,10 +244,11 @@ export function useWalkthroughReview(params: Readonly<{
     const followUps = useSessionReviewFollowUps(sessionId, followUpKeys);
     const retry = React.useCallback(async () => {
         setRetryVersion(version => version + 1);
+        if (addressedReviewId) await detail.refresh();
         if (scope && sessionId) await Promise.all(commentRunIds.map(runId => loadReviewRunComments({ scope, sessionId, runId,
             ...(reviewIdsByRunId[runId] ? { reviewId: reviewIdsByRunId[runId] } : {}),
             commentIds: commentIdsByRunId[runId] }).catch(() => undefined)));
-    }, [scope, sessionId, commentRunIds, reviewIdsByRunId, commentIdsByRunId]);
+    }, [addressedReviewId, detail.refresh, scope, sessionId, commentRunIds, reviewIdsByRunId, commentIdsByRunId]);
 
     return React.useMemo(() => {
         if (runIds.length === 0) return null;
@@ -230,7 +267,7 @@ export function useWalkthroughReview(params: Readonly<{
             const runRef = payload?.runRef ?? { runId, callId: read?.run?.callId ?? recorded?.callId ?? runId, backendId: recorded?.backendId ?? '' };
             const commentIdx = reviewEntriesIndex.commentIndexByRunId.get(runId);
             const snapshot = commentIdx === undefined ? undefined : comments[commentIdx];
-            const output = resolveReviewRunOutput({ payload, recorded, comments: snapshot });
+            const output = outputs[index]!;
             outputReadStateByRunId[runId] = output.readState;
             const findings = payload ? resolveEffectiveReviewFindings({ runRef, initialFindings: payload.findings, followUps: followUps[index] }).findings : output.findings;
             const anchorsByFindingId: Record<string, ReviewCommentAnchorV1> = {};
@@ -254,6 +291,8 @@ export function useWalkthroughReview(params: Readonly<{
             stops: walkthrough?.value?.stops ?? [],
             reviewerLabelByRunId,
             readStateByRunId: outputReadStateByRunId,
+            roundState,
+            roundReadState,
         });
         const narrationMode = producer?.kind === 'review' ? producer.narrationMode ?? null : null;
         const producerRunId = producer?.kind === 'review' ? producer.runId ?? null : null;
@@ -282,5 +321,5 @@ export function useWalkthroughReview(params: Readonly<{
             comparisonFreshness: producer?.kind === 'review' ? producer.comparisonFreshness ?? null : null,
             retry,
         };
-    }, [comments, comparison, followUps, producer, reviewEntriesIndex, runIds, runReads, walkthrough, retry]);
+    }, [comments, comparison, followUps, outputs, producer, reviewEntriesIndex, roundReadState, roundState, runIds, runReads, walkthrough, retry]);
 }

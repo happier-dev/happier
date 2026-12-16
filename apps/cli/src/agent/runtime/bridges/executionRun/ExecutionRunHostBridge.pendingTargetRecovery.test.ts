@@ -2000,12 +2000,15 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     const review = runState({ intent: 'review', status: 'succeeded', runClass: 'bounded', retentionPolicy: 'ephemeral', finishedAtMs: 2,
       backendId: narrator, backendTarget: { kind: 'builtInAgent', agentId: narrator },
       launch: { cwd: directory, modelId },
-      intentInput: { cwd: directory, comparisonId: captured.comparison.id },
+      intentInput: { cwd: directory, comparisonId: captured.comparison.id,
+        reviewRound: { reviewId: 'original-review', roundOrdinal: 1 } },
       structuredMeta: { kind: 'review_findings.v2', payload: { runRef: { runId: 'run-1', callId: 'call-1', backendId: narrator },
         summary: 'One finding', overviewMarkdown: 'Review completed.', findings: [finding], questions: [], assumptions: [], generatedAtMs: 2,
         reviewedFingerprint: 'host-reviewed-basis', commentIds: ['persisted-comment-1'], materialization: { kind: 'complete' } } } });
     harness.runs.set('run-1', review);
-    harness.runs.set('run-2', { ...review, runId: 'run-2', callId: 'call-2', sidechainId: 'sidechain-2', status: 'running', structuredMeta: undefined });
+    harness.runs.set('run-2', { ...review, runId: 'run-2', callId: 'call-2', sidechainId: 'sidechain-2',
+      status: 'running', structuredMeta: undefined, intentInput: { cwd: directory, comparisonId: captured.comparison.id,
+        reviewRound: { reviewId: 'later-review', roundOrdinal: 2 } } });
     const acted = await harness.manager.applyAction('run-1', { actionId: 'review.walkthrough', input: {
       reviewRunIds: ['run-1', 'run-2'], comparisonId: captured.comparison.id, narrator: { engineId: narrator, modelId },
       launchFailures: [{ engineId: 'failed-engine', errorCode: 'engine_unavailable', error: 'Engine never started' }],
@@ -2054,8 +2057,9 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     expect(nativeOpen.mock.calls.map(([request]) => request.kind)).toEqual(['create']);
     expect(harness.manager.get(result.runId)?.intentInput).toMatchObject({ reviewNarration: { provenance: {
       narrationMode: 'seeded_narrator', reviewedRuns: [{ runId: 'run-1', status: 'succeeded',
+        reviewRound: { reviewId: 'original-review', roundOrdinal: 1 },
         reviewedFingerprint: 'host-reviewed-basis', commentIds: ['persisted-comment-1'], materialization: { kind: 'complete' } },
-        { runId: 'run-2', status: 'cancelled', hasOutput: false }],
+        { runId: 'run-2', status: 'cancelled', hasOutput: false, reviewRound: { reviewId: 'later-review', roundOrdinal: 2 } }],
       launchFailures: [{ engineId: 'failed-engine', errorCode: 'engine_unavailable', error: 'Engine never started' }],
     } } });
     expect(acted).toMatchObject({ result: { comparison: captured.comparison } });

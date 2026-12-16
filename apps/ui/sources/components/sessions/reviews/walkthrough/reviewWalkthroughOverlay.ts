@@ -1,3 +1,4 @@
+import type { ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import type { ReviewFinding} from '@happier-dev/protocol/reviews/ReviewFinding';
 import type { ReviewFindingOverlayEntry, ReviewFindingsOverlay} from '@happier-dev/protocol/reviews/projectReviewFindingsOverlay';
 import type { ScmDiffSummaryWalkthrough } from '@happier-dev/protocol/scm/diffSummary';
@@ -73,6 +74,8 @@ export function buildWalkthroughReviewOverlay(params: Readonly<{
     /** The reviewer's name for each review Run ("Codex"); several Runs may share a backend. */
     reviewerLabelByRunId: Readonly<Record<string, string>>;
     readStateByRunId?: Readonly<Record<string, 'ready' | 'loading' | 'unavailable'>>;
+    roundState?: ReviewArtifactV1['rounds'][number]['state'];
+    roundReadState?: 'loading' | 'unavailable';
 }>): WalkthroughReviewOverlay {
     const viewOf = (entry: ReviewFindingOverlayEntry): WalkthroughFindingView => ({
         key: entry.key,
@@ -142,8 +145,12 @@ export function buildWalkthroughReviewOverlay(params: Readonly<{
         && (review.reviewOutcome === undefined || review.reviewOutcome === 'complete') && !review.findingsTruncated);
     const failed = reviews.filter((review) => !running.includes(review) && !finished.includes(review));
     const readStates = Object.values(params.readStateByRunId ?? {});
-    const state = readStates.includes('unavailable') ? 'unavailable' : readStates.includes('loading') ? 'loading'
-        : running.length > 0 ? 'running' : failed.length > 0 ? 'partial' : params.overlay.status === 'incomplete' ? 'partial' : 'complete';
+    const roundState = params.roundState;
+    const reviewing = roundState === undefined ? running.length > 0 : roundState === 'running';
+    const incomplete = roundState === undefined ? failed.length > 0 : roundState !== 'completed';
+    const state = params.roundReadState === 'unavailable' || readStates.includes('unavailable') ? 'unavailable'
+        : params.roundReadState === 'loading' || readStates.includes('loading') ? 'loading'
+        : reviewing ? 'running' : incomplete || params.overlay.status === 'incomplete' ? 'partial' : 'complete';
     const viewsByReference = new Map([...byReference.entries()].flatMap(([reference, matches]) => (
         matches.length === 1 ? [[reference, matches[0]!] as const] : [])));
     return {

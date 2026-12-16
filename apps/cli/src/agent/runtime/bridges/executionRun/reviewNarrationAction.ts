@@ -1,5 +1,6 @@
 import { ReviewWalkthroughRequestSchema, ReviewExplainFindingsRequestSchema } from '@happier-dev/protocol/reviews/reviewNarration';
 import { ReviewFollowUpV1Schema } from '@happier-dev/protocol/messages/structured/reviewFollowUpV1';
+import { ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { ReviewPublicationEvidenceSchema } from '@happier-dev/protocol/reviews/reviewPublicationEvidence';
 import { resolveEffectiveReviewFindingFollowUps } from '@happier-dev/protocol/reviews/resolveEffectiveReviewFindings';
 import { projectReviewFindingsOverlay } from '@happier-dev/protocol/reviews/projectReviewFindingsOverlay';
@@ -123,7 +124,6 @@ async function provenance(host: Host, runs: readonly ExecutionRunState[], compar
   launchFailures?: ReviewWalkthroughRequest['launchFailures'],
   fingerprint?: WorktreeChangeFingerprintResult): Promise<ScmDiffSummaryReviewProvenance> {
   const current = fingerprint ?? await readWorktreeChangeFingerprint(host.cwd);
-  const reviews = runs.map(run => readReview(run, host.runs));
   const comparisonFreshness = runs.some(run => {
     const input = readScmDiffSummaryIntent(run.intentInput);
     return (typeof input.comparisonId === 'string' && input.comparisonId !== comparisonId)
@@ -133,10 +133,16 @@ async function provenance(host: Host, runs: readonly ExecutionRunState[], compar
     return input.comparisonId === comparisonId && typeof input.reviewedFingerprint === 'string'
       && current.kind === 'available' && input.reviewedFingerprint === current.fingerprint;
   }) ? 'unchanged' : 'unknown';
-  return { narrationMode, comparisonFreshness, ...(launchFailures?.length ? { launchFailures } : {}), reviewedRuns: reviews.map(review => ({ ...review.runRef,
-    ...ReviewPublicationEvidenceSchema.parse(review),
-    status: review.status ?? 'failed', hasOutput: review.hasOutput, ...(review.reviewOutcome ? { reviewOutcome: review.reviewOutcome } : {}),
-    ...(review.comparisonId ? { comparisonId: review.comparisonId } : {}) })) };
+  return { narrationMode, comparisonFreshness, ...(launchFailures?.length ? { launchFailures } : {}),
+    reviewedRuns: runs.map(run => {
+      const review = readReview(run, host.runs);
+      const reviewRound = ReviewRoundBindingV1Schema.safeParse(readScmDiffSummaryIntent(run.intentInput).reviewRound);
+      return { ...review.runRef, ...ReviewPublicationEvidenceSchema.parse(review),
+        status: review.status ?? 'failed', hasOutput: review.hasOutput, ...(review.reviewOutcome ? { reviewOutcome: review.reviewOutcome } : {}),
+        ...(review.comparisonId ? { comparisonId: review.comparisonId } : {}),
+        ...(reviewRound.success ? { reviewRound: reviewRound.data } : {}) };
+    }),
+  };
 }
 
 function findingsContext(host: Host, runs: readonly ExecutionRunState[], request: ReviewWalkthroughRequest): string {

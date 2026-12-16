@@ -1912,6 +1912,14 @@ Record is created; later rounds retain the Record's admitted Source. The status
 field is optional for existing readers, and this unreleased 0.3 producer and
 consumer change requires matching source without a migration or wire epoch.
 
+Unreleased 0.3 Walkthroughs optionally retain each Run's admitted
+`reviewRound` in the existing Review provenance. The addressed Review's exact
+round supplies its lifecycle, while finding content and availability still come
+from the Runs. Older saved Walkthroughs remain readable. An earlier finding
+can identify a Review when exactly one round holds all the named Runs.
+Walkthroughs without an exact binding keep the existing Run-derived status.
+The CLI and UI 0.2 releases did not have this provenance schema.
+
 Review rounds optionally retain `reviewerAgentIds`, keyed by admitted reviewer
 slot, beside `reviewerDisplayNames`. Settled `reviewerOutcomes` carry the same
 optional qualified contribution key as `agentId`. Session admission obtains both

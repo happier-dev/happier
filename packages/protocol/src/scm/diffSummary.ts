@@ -5,6 +5,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 
 import { ScmBackendPreferenceSchema } from './backendIdentity.js';
 import { ScmComparisonSchema, ScmComparisonSourceSchema, scmComparisonSourceSupportsCommitPlan, type ScmComparison } from './comparison.js';
+import { ReviewRoundBindingV1Schema } from '../reviews/reviewRoundBindingV1.js';
 import { ReviewLaunchFailureSchema } from '../reviews/reviewLaunchFailure.js';
 import { ReviewPublicationEvidenceSchema } from '../reviews/reviewPublicationEvidence.js';
 import { ExecutionRunTransportErrorCodeSchema } from '../execution/runs/runPrimitives.js';
@@ -285,6 +286,7 @@ export const ScmDiffSummaryReviewRunSchema = lazyZodSchema(() => z.strictObject(
   ...ReviewPublicationEvidenceSchema.shape,
   runId: z.string().check(z.minLength(1)), callId: z.string().check(z.minLength(1)), backendId: z.string().check(z.minLength(1)),
   status: z.enum(['running', 'succeeded', 'failed', 'cancelled', 'timeout']),
+  reviewRound: z.optional(ReviewRoundBindingV1Schema),
   hasOutput: z.boolean(), comparisonId: z.optional(z.string().check(z.minLength(1))),
   reviewOutcome: z.optional(z.enum(['complete', 'partial', 'failed', 'unavailable'])),
 }));
