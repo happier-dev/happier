@@ -49,6 +49,8 @@ const exceptions = new Set<string>([...DECISION_ACTION_IDS, ...TOKEN_CONVERSATIO
 const presentUserApiSpecs = listActionSpecs().filter(spec => spec.surfaces.api === true
     && spec.requiredAuthority === 'present_user' && !exceptions.has(spec.id));
 const controlActionId = 'teams.list' as const;
+const { verifyExternalActionExecutionAuthorizationCurrent } = await import('../../../../../../cli/src/api/externalActionExecutionAuthorization');
+const { runExternalActionPhase } = await import('../../../../../../cli/src/daemon/externalActions/externalActionPhase');
 
 function createAuthenticatedApp() {
     const app = Fastify({ logger: false });
@@ -237,6 +239,15 @@ describe('present-user API catalog with genuinely issued PATs', () => {
                 } else {
                     expect(response.statusCode, response.body).toBe(403);
                     expect(ExternalActionHttpErrorSchema.parse(response.json())).toMatchObject({ error: 'present_user_required' });
+                }
+                if (actionId === controlActionId || actionId === 'discussion.create') {
+                    // Verify through the receiving daemon's actual HTTP client and
+                    // phase mapper. The raw response above already proves Home's code.
+                    const current = await runExternalActionPhase('effect_root_currentness', machine.id,
+                        () => verifyExternalActionExecutionAuthorizationCurrent({ authorization, effectActionId: actionId,
+                            target, privateKey: keys.secretKey, installationId, serverHttpBaseUrl: endpoint }));
+                    expect(current, actionId).toMatchObject(actionId === controlActionId
+                        ? { ok: true, value: true } : { ok: false, executionFailure: { errorCode: 'present_user_required' } });
                 }
                 const domainPath = '/v1/account/encryption/currentness';
                 // This domain read is a valid installed-codec purpose for this

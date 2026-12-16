@@ -7,7 +7,7 @@ import { HttpStatusError } from './httpStatusError';
 
 const verifyPath = new RegExp(`^${EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_VERIFY_HTTP_PATH_TEMPLATE_V1.replace(':actionId', '[^/]+')}$`);
 type SignedHomeRefusalCode = 'action_forbidden' | 'credential_scope_denied' | 'invalid_token'
-    | 'approval_stale' | 'workflow_requester_confirmation_required';
+    | 'approval_stale' | 'workflow_requester_confirmation_required' | 'present_user_required';
 
 /** Redacted recovery for a signed request whose admitted HTTP purpose was not matched. */
 export function readHomeAuthorizationRefusalDetails(phase: string): Readonly<{
@@ -52,6 +52,11 @@ export function readSignedHomeAuthorizationHttpError(status: 401 | 403, payload:
         payload && typeof payload === 'object' && 'authorizationRefusal' in payload ? payload.authorizationRefusal : undefined,
     );
     const phase = parsedPhase.success ? parsedPhase.data : undefined;
+    if (status === 403 && response?.error === 'present_user_required') {
+        return new SignedHomeAuthorizationHttpError(status, {
+            ...projectExternalActionHttpFailureV1(response), errorCode: response.error,
+        }, phase);
+    }
     const domainPreparationRefusal = phase === 'deployment_domain_preparation'
         && status === 403 && responseCode === 'credential_scope_denied';
     const bindingRefusal = path && verifyPath.test(path) && (

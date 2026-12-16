@@ -29,7 +29,7 @@ import { DaemonAgentInstallStartRequestSchema, DaemonAgentInstallReadRequestSche
 import { buildMachineAgentsDetectRequest, MachineAcpInventoryRequestSchema } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { mintExternalActionExecutionAuthorization } from './externalActionAuthorizationHttp';
 import { projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
-import { projectRelayedHomeAuthorizationFailure, SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
+import { projectRelayedHomeAuthorizationFailure, readSignedHomeAuthorizationHttpError, SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { ExternalActionMachineNpmProfileAdmissionResponseV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import type { MachineNpmProfileAdmissionResponseV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { observeManagedChildApprovalExecution } from './managedChildApproval';
@@ -3888,6 +3888,10 @@ export async function verifyExternalActionExecutionAuthorizationCurrent(input: R
       validateStatus: () => true,
     });
     traceExternalActionInnerStage('requester.root_verification.http', { httpStatus: response.status });
+    if (response.status === 403) {
+      const refusal = readSignedHomeAuthorizationHttpError(response.status, response.data, path);
+      if (refusal?.code === 'present_user_required') throw refusal;
+    }
     if (response.status === 409 && input.authorization.binding.actionId === 'workflow.run.start') {
       const refusal = ExternalActionHttpErrorSchema.safeParse(response.data);
       if (refusal.success && 'code' in refusal.data && (refusal.data.code === 'approval_stale'
