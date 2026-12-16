@@ -452,7 +452,6 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     // has succeeded. The new broker uses resourceClass for the gate footprint.
     const diskClass = resourceClass === 'gate-entry-loads' ? 'validation' : resolveAdmissionDiskClass(className);
     const request = { kind: 'acquire', className: diskClass, resourceClass, floorKiB,
-      ...(isTypeScriptCompilationClass(resourceClass) ? { reportsCompilerLaunch: true } : {}),
       ...(measurementKiB ? { compilerMemoryMeasurement: true } : compilerScopeBudget ? {
         compilerBudget: { reserveKiB: hostFloorKiB, scopeLimitKiB: compilerScopeBudget.scopeLimitKiB },
       } : {}),
@@ -474,7 +473,6 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     }
     let selectedFloorKiB = floorKiB;
     let selectedCompilerScopeBudget = compilerScopeBudget;
-    let reportCompilerLaunch = false;
     let selectedWorkers;
     let selectedCpuCores;
     let releaseAddress;
@@ -519,7 +517,6 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
           // The releases this waiter holds as the overdue head; resent if the broker is succeeded.
           if (response.kind === 'held') Object.assign(request, { heldKiB: response.memoryKiB, heldCpuCores: response.cpuCores });
           if (response.kind === 'reserved') {
-            reportCompilerLaunch = response.reportCompilerLaunch === true;
             if (response.backfill) {
               console.error(`[preferred-execution] admitted as a backfill (class=${className}, floorKiB=${response.floorKiB}, borrowedKiB=${response.backfill.borrowedKiB}, headStartInMs=${response.backfill.headStartInMs})`);
             }
@@ -586,11 +583,8 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
                 });
               }
               // A successor can use this identity's local duration and peak history.
-              // A successor can attach here before the original grant reaches
-              // the control reader. The slot identity carries the pending report.
-              if (request.entry !== undefined || measurementKiB || managedCompilerBudget || reportCompilerLaunch) socket.write(JSON.stringify({ kind: 'slot-identity', className: request.className,
+              if (request.entry !== undefined || measurementKiB || managedCompilerBudget) socket.write(JSON.stringify({ kind: 'slot-identity', className: request.className,
                 resourceClass: request.resourceClass, projects: request.projects, component: request.component, entry: request.entry,
-                ...(reportCompilerLaunch ? { reportsCompilerLaunch: true } : {}),
                 ...(settleStalledPayload ? { canSettleStall: true } : {}),
                 ...(measurementKiB ? { compilerMemoryMeasurement: true } : {}),
                 ...(managedCompilerBudget ? { compilerBudget: true } : {}),
@@ -664,12 +658,6 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
             const initialOomCount = compilerScope ? readProcessJobScopeOomCount() : null;
             const initialCpuUsec = ownsScope && request.entry !== undefined ? readProcessJobScopeCpuUsageUsec() : null;
             const startedAt = performance.now();
-            if (reportCompilerLaunch && admittedDuration) {
-              // This is the existing payload boundary, after applying and
-              // reading back the worker scope. A successor replays this frame.
-              admittedDuration.payloadStartedAt = Date.now();
-              void report(admittedDuration);
-            }
             payload = run(acquiredEnv, reportProgress).then(async result => {
               payloadSettled = true;
               if (cancellation.signal.reason instanceof StalledAdmission) throw cancellation.signal.reason;
