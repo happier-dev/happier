@@ -321,6 +321,79 @@ describe('exact-machine workflow materialization effects', () => {
     } });
   });
 
+  it.each(['finish', 'code'] as const)('admits a Session-origin %s without an Agent selection', async (kind) => {
+    const host = sessionAdmissionHost('run-machine');
+    const admitted = await materializeWorkflowAcceptedSnapshotV1({
+      ...await host({ machineId: 'run-machine', directory: '/repo' }), admission: { kind: 'user' },
+      definition: { version: 1, defaults: {}, blocks: [kind === 'finish'
+        ? { kind, id: 'done-quiet', outcome: 'no_work' }
+        : { kind, id: 'code-inline', code: 'return { checked: true };' }] },
+      context: { source: { kind: 'inline' }, inputs: {}, machineId: 'run-machine',
+        executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId: 'run-machine', directory: '/repo', checkoutRootPath: '/repo' } },
+        origin: { kind: 'direct', originSessionId: sessionId }, authorization: { principal: { kind: 'host' } } },
+    });
+    expect(admitted, JSON.stringify(admitted)).toMatchObject({ ok: true,
+      snapshot: { materializedLeaves: [{ kind, selection: {} }] } });
+    if (!admitted.ok) throw new Error(JSON.stringify(admitted));
+    expect(admitted.snapshot.materializedLeaves[0]?.selection.agentTarget).toBeUndefined();
+  });
+
+  it.each([
+    { kind: 'finish', session: 'unavailable' }, { kind: 'code', session: 'unavailable' },
+    { kind: 'finish', session: 'other-machine' }, { kind: 'code', session: 'other-machine' },
+  ] as const)('refuses a Session-origin $kind when its Session is $session', async ({ kind, session }) => {
+    const host = sessionAdmissionHost(session === 'other-machine' ? 'other-machine' : 'run-machine');
+    if (session === 'unavailable') {
+      const readHttp = vi.mocked(axios.get).getMockImplementation()!;
+      // Home hides inaccessible Sessions from exact reads and tag/prefix lookup.
+      vi.mocked(axios.get).mockImplementation(async (url, config) => {
+        const path = new URL(String(url)).pathname;
+        if (path === `/v2/sessions/${sessionId}`) return { status: 404, data: { error: 'Session not found' } };
+        if (path === '/v2/sessions' || path === '/v2/sessions/archived') {
+          return { status: 200, data: { sessions: [], nextCursor: null, hasNext: false } };
+        }
+        return readHttp(url, config);
+      });
+      vi.spyOn(axios, 'post').mockImplementation(async (url) => {
+        expect(String(url).startsWith('http://127.0.0.1:41371/')).toBe(true);
+        if (String(url).endsWith('/v2/sessions/lookup-by-tags')) return { status: 200, data: { sessions: [] } };
+        if (String(url).endsWith('/v2/sessions/query')) return { status: 200, data: {
+          sessions: [], nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+        } };
+        throw new Error(`unexpected_session_lookup:${url}`);
+      });
+    }
+    const admitted = await materializeWorkflowAcceptedSnapshotV1({
+      ...await host({ machineId: 'run-machine', directory: '/repo' }), admission: { kind: 'user' },
+      definition: { version: 1, defaults: {}, blocks: [kind === 'finish'
+        ? { kind, id: 'done-quiet', outcome: 'no_work' }
+        : { kind, id: 'code-inline', code: 'return { checked: true };' }] },
+      context: { source: { kind: 'inline' }, inputs: {}, machineId: 'run-machine',
+        executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId: 'run-machine', directory: '/repo', checkoutRootPath: '/repo' } },
+        origin: { kind: 'direct', originSessionId: sessionId }, authorization: { principal: { kind: 'host' } } },
+    });
+    expect(admitted, JSON.stringify(admitted)).toMatchObject({ ok: false,
+      error: { code: 'target_unavailable', reason: 'session_unavailable' } });
+  });
+
+  it('still requires an Agent selection for a Session-origin Agent step that creates a Session', async () => {
+    const host = sessionAdmissionHost('run-machine');
+    const admitted = await materializeWorkflowAcceptedSnapshotV1({
+      ...await host({ machineId: 'run-machine', directory: '/repo' }), admission: { kind: 'user' },
+      definition: { version: 1, defaults: {}, blocks: [{ kind: 'step', id: 'agent-missing',
+        document: { text: 'Start new work', references: [], attachments: [] },
+        execution: { conversation: { kind: 'fresh' } } }] },
+      context: { source: { kind: 'inline' }, inputs: {}, machineId: 'run-machine',
+        executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId: 'run-machine', directory: '/repo', checkoutRootPath: '/repo' } },
+        origin: { kind: 'direct', originSessionId: sessionId }, authorization: { principal: { kind: 'host' } } },
+    });
+    expect(admitted, JSON.stringify(admitted)).toMatchObject({ ok: false,
+      error: { code: 'target_unavailable', reason: 'selection_unavailable', blockId: 'agent-missing' } });
+  });
+
   it('keeps a connected authentication override on admission and replay despite native sign-out', async () => {
     const connectedServices = { v: 2 as const, bindingsByServiceId: {
       'test.agent/auth': { source: 'connected' as const, selection: 'profile' as const, profileId: 'step-profile' },
@@ -467,7 +540,15 @@ describe('exact-machine workflow materialization effects', () => {
     const host = sessionAdmissionHost('other-machine');
     const controller = new AbortController();
     const aborted = new Error('session_admission_aborted');
-    vi.mocked(axios.get).mockImplementation(async () => { controller.abort(aborted); throw aborted; });
+    const readHttp = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (url, config) => {
+      // Cancel the Session read while the independent currentness read succeeds.
+      if (String(url).endsWith(`/v2/sessions/${sessionId}`)) {
+        controller.abort(aborted);
+        throw aborted;
+      }
+      return readHttp(url, config);
+    });
     const context = await host({ machineId: 'run-machine', directory: '/repo', signal: controller.signal });
     await expect(materializeWorkflowAcceptedSnapshotV1({ ...context,
       definition: { version: 1, defaults: {}, blocks: [{ kind: 'action', id: 'notify', actionId: 'notify_me', input: {} }] },

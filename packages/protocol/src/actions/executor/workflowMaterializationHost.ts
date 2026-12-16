@@ -235,7 +235,8 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
             throwIfAborted(target.signal);
             if (!authorized || authorized.machineId !== machineId) return unavailable('session_unavailable');
           }
-          if (leaf.kind === 'wait' || leaf.kind === 'workflow') return true;
+          // These leaves do not launch an Agent.
+          if (leaf.kind === 'wait' || leaf.kind === 'workflow' || leaf.kind === 'code' || leaf.kind === 'finish') return true;
           if (leaf.actionId) return (await readActionContract(leaf.actionId)) !== null || unavailable('action_unavailable');
           const selection = leaf.selection;
           // Bound Session steps continue that Session's own Agent. Synthetic
