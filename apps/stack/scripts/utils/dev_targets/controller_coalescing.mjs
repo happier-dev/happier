@@ -5,6 +5,7 @@ import { createConnection, createServer } from 'node:net';
 import { constants } from 'node:os';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveReleasedSpawn } from '../proc/released_spawn.mjs';
 
 const entry = fileURLToPath(import.meta.url);
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -178,7 +179,8 @@ async function attach(address, request) {
   try { socket = await connect(address); }
   catch (error) {
     if (!['ENOENT', 'ECONNREFUSED'].includes(error.code)) throw error;
-    bootstrap = spawn('/bin/sh', ['-c', 'umask 077; exec 8>"$1"; flock -x 8 || exit; exec "$2" "$3" --serve "$4"',
+    const start = resolveReleasedSpawn();
+    bootstrap = start('/bin/sh', ['-c', 'umask 077; exec 8>"$1"; flock -x 8 || exit; exec "$2" "$3" --serve "$4"',
       'hstack-coalesce-bootstrap', address + '.lock', process.execPath, entry, address], {
       detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     });

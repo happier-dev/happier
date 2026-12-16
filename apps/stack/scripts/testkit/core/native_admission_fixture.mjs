@@ -169,6 +169,7 @@ esac
     copyFile(join(sourceRoot, 'apps/stack/scripts/utils/proc/native_process_priority.sh'), join(proc, 'native_process_priority.sh')),
     copyFile(join(sourceRoot, 'apps/stack/scripts/utils/proc/native_admission_client.sh'), join(proc, 'native_admission_client.sh')),
     copyFile(join(sourceRoot, 'apps/stack/scripts/utils/dev_targets/native_command_policy.sh'), join(targets, 'native_command_policy.sh')),
+    copyFile(join(sourceRoot, 'apps/stack/scripts/utils/proc/released_spawn.mjs'), join(proc, 'released_spawn.mjs')),
     copyFile(join(sourceRoot, 'apps/stack/scripts/utils/dev_targets/controller_coalescing.mjs'), join(targets, 'controller_coalescing.mjs')),
     copyFile(join(sourceRoot, 'apps/stack/scripts/utils/dev_targets/execution_provenance.mjs'), join(targets, 'execution_provenance.mjs')),
     copyFile(join(sourceRoot, 'apps/stack/scripts/utils/dev_targets/native_dispatch_recovery.sh'), join(targets, 'native_dispatch_recovery.sh')),

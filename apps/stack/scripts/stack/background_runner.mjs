@@ -1,6 +1,6 @@
-import { execFileSync, spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { resolveReleasedSpawn } from '../utils/proc/released_spawn.mjs';
 import { releaseChildFromLauncher, spawnChildWithLauncherLifeline } from '../utils/execution_host/foreground_child.mjs';
 import { completeSourceRestart, publishSourceRestartFailure, registerSourceRestartRunner } from '../runtime/shared/pending_source_start.mjs';
 import { SOURCE_RESTART_RUNNER_READY, SOURCE_RESTART_RUNNER_ACTIVATE, SOURCE_RESTART_RUNNER_ACTIVATED } from '../runtime/shared/source_restart_runner.mjs';
@@ -8,24 +8,8 @@ import { SOURCE_RESTART_RUNNER_READY, SOURCE_RESTART_RUNNER_ACTIVATE, SOURCE_RES
 import { killProcessTree } from '../utils/proc/proc.mjs';
 
 function resolvePreparedReloadSpawn({ background, env }) {
-  if (!background || env.HAPPIER_DEV_TARGET_EXECUTION === '1' || env.HAPPIER_STACK_PREPARED_SOURCE_RELOAD !== '1'
-    || process.platform !== 'linux' || !process.env.INVOCATION_ID) return spawn;
-  try {
-    const cgroup = /^0::(.*)$/mu.exec(readFileSync('/proc/self/cgroup', 'utf8'))?.[1];
-    const unit = /\/user@\d+\.service\/(?:[^/]+\/)*([^/]+\.service)$/u.exec(cgroup ?? '')?.[1];
-    if (!unit) return spawn;
-    const properties = new Set(execFileSync('systemctl', ['--user', 'show',
-      '--property=Transient,ExitType,KillMode', '--', unit], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim().split('\n'));
-    if (!properties.has('Transient=yes') || !properties.has('ExitType=main')
-      || !(properties.has('KillMode=control-group') || properties.has('KillMode=mixed'))) return spawn;
-  } catch {
-    return spawn;
-  }
-  // The transient service kills its cgroup when its command exits. A sibling
-  // scope lets the released controller keep serving. The scope exec preserves
-  // the runner PID and IPC lifeline, so pre-readiness cancellation still works.
-  return (command, args, options) => spawn('systemd-run',
-    ['--user', '--scope', '--quiet', '--expand-environment=no', '--', command, ...args], options);
+  if (!background || env.HAPPIER_DEV_TARGET_EXECUTION === '1' || env.HAPPIER_STACK_PREPARED_SOURCE_RELOAD !== '1') return spawn;
+  return resolveReleasedSpawn();
 }
 
 // A background runner outlives start, but Ctrl-C must still cancel it while
