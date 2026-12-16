@@ -24,6 +24,13 @@ installPopoverCommonModuleMocks({
 vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const { useCollectionSpaceHeader } = await import('./useCollectionSpaceHeader');
+const { CollectionList, CollectionShellColumnScope } = await import('./CollectionList');
+const { CoreCollectionScope } = await import('./CoreCollectionScope');
+const { List } = await import('@happier-dev/plugin-ui/components');
+
+const NO_ROWS: readonly Readonly<{ id: string }>[] = [];
+const rowKey = (row: Readonly<{ id: string }>) => row.id;
+const renderNoRow = () => <></>;
 
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); viewport.width = 1440; viewport.height = 1000; });
 
@@ -131,6 +138,47 @@ it.each([true, false])('keeps the Save as space form visible and interactive wit
             expect(document.querySelector('[data-testid="review-space-membership:manual_only"]')?.getAttribute('aria-checked')).toBe('true');
             expect(document.activeElement).toBe(name);
         }
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+// Reviews with no rows yet, opened cold (QA 2026-12-15): the form stayed unplaced and invisible, so no press reached it.
+it('places the New space form of a column whose list has no rows', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => new DOMRect(100, 120, 340, 250));
+    const base = createDefaultCollectionSpaceV1('review');
+    function Column() {
+        const [filters, setFilters] = React.useState<ReviewListFilterV1>(base.filter);
+        const header = useCollectionSpaceHeader({ entityKind: 'review', testIDPrefix: 'review-space', defaultName: 'Reviews',
+            view: { spaces: [base], selectedSpaceId: base.id, selectedSpace: base, activeSpace: base,
+                spacesEnabled: true, spacesReady: true, spaceSettingsScope: { serverId: 'home', accountId: 'alice' },
+                filters, setFilters: next => { setFilters(next); return true; } },
+            registry: reviewListFilterFieldsV1, bindings: {}, defaultIcon: base.icon });
+        return <CollectionList titleControl={<>{header.titleControl}{header.overlays}</>}
+            scrollContent={<CoreCollectionScope><List accessibilityLabel="Reviews" items={NO_ROWS} keyForItem={rowKey} renderItem={renderNoRow} /></CoreCollectionScope>} />;
+    }
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const press = async (id: string) => {
+        const control = document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+        expect(control, id).not.toBeNull();
+        await act(async () => control!.click());
+        await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    };
+    try {
+        await act(async () => root.render(<HappierUiPlatformProvider platform={{ platform: 'web', colorScheme: 'light' }}>
+            <CollectionShellColumnScope><Column /></CollectionShellColumnScope>
+        </HappierUiPlatformProvider>));
+        expect(document.querySelectorAll('[data-testid="review-space-title"]')).toHaveLength(1);
+        await press('review-space-title');
+        await press('review-space-menu-new');
+        const popover = document.querySelector('[data-testid="review-space-form"]')?.closest<HTMLElement>('[data-testid^="popover-"]');
+        expect(popover).toBeTruthy();
+        expect(getComputedStyle(popover!).opacity).toBe('1');
+        expect(getComputedStyle(popover!).pointerEvents).toBe('auto');
     } finally {
         await act(async () => root.unmount());
         container.remove();

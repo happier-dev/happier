@@ -1,10 +1,10 @@
-import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentType, type ReactElement, type ReactNode, type RefObject } from 'react';
+import { createContext, Fragment, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentType, type ReactElement, type ReactNode, type RefObject } from 'react';
 import { CollectionFoldedSearchContext, useHappierSearchDisclosure, type HappierSearchDisclosureToggle } from './searchDisclosure.js';
 import {
   HappierColumnLeadContext,
   HappierColumnScrollHeadContext,
   useClaimHappierColumnOffer,
-  useHappierColumnOfferClaims,
+  useHappierColumnHeadOffer,
   type HappierColumnOffer,
   type HappierColumnScrollHeadParts,
 } from './columnScrollHead.js';
@@ -968,18 +968,20 @@ function HappierCollectionListImpl(props: HappierCollectionListProps): ReactElem
   // One scroll per navigation column (owner 2026-12-10): what stands above the title (the shell's destination rows in
   // the `sidebarTop` placement) scrolls away, the title row sticks, and everything under it scrolls with the rows. A
   // list scrolling its own rows draws its head in the host scroller; one whose rows own their scrolling offers the head
-  // to that virtualizer, and draws it above the rows itself only while nothing claims it.
+  // to that virtualizer, and draws it above the rows itself only while nothing claims it (`useHappierColumnHeadOffer`).
   const leadOffer = useContext(HappierColumnLeadContext);
   const lead = useClaimHappierColumnOffer(leadOffer, scrollHeadHost !== null);
   const sentinelRef = useRef<View>(null);
-  const [headClaimed, claimHead] = useHappierColumnOfferClaims();
   const offersHead = scrollHeadHost !== null && props.scrollContent !== undefined;
+  const headOfferState = useHappierColumnHeadOffer(offersHead);
   const leadBlock = scrollHeadHost === null ? null : (<>{lead}<View ref={sentinelRef} style={stickyHeadSentinelStyle} /></>);
   const renderHead = (pinned: boolean) => scrollHeadHost === null ? null : (
-    <HappierColumnStickyHead useStyle={scrollHeadHost.useStyle} sentinelRef={sentinelRef} pinned={pinned}>{titleRow}</HappierColumnStickyHead>
+    <HappierColumnStickyHead useStyle={scrollHeadHost.useStyle} sentinelRef={sentinelRef} pinned={pinned}>
+      <Fragment key={headOfferState.handoffKey}>{titleRow}</Fragment>
+    </HappierColumnStickyHead>
   );
   const headOffer: HappierColumnOffer<HappierColumnScrollHeadParts> | null = offersHead
-    ? { value: { lead: leadBlock, renderHead, below: belowTitle }, claim: claimHead } : null;
+    ? { value: { lead: leadBlock, renderHead, below: <Fragment key={headOfferState.handoffKey}>{belowTitle}</Fragment> }, claim: headOfferState.claim } : null;
   const body = scrollHeadHost !== null && !offersHead ? (
     <Scroller style={[scrollerStyle, surfaceStyle]}>
       {leadBlock}
@@ -989,7 +991,7 @@ function HappierCollectionListImpl(props: HappierCollectionListProps): ReactElem
       <View style={footerStyle} />
     </Scroller>
   ) : (<>
-    {offersHead && headClaimed ? null : (<>{lead}{titleRow}{belowTitle}</>)}
+    {offersHead && !headOfferState.drawsOwn ? null : (<>{lead}{titleRow}{belowTitle}</>)}
     {offersHead ? (
       <HappierColumnScrollHeadContext.Provider value={headOffer}>{props.scrollContent}</HappierColumnScrollHeadContext.Provider>
     ) : props.scrollContent !== undefined ? props.scrollContent : (

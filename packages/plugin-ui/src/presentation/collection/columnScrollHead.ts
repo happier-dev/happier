@@ -5,6 +5,7 @@ import {
   useCallback,
   useContext,
   useLayoutEffect,
+  useRef,
   useState,
   type ReactElement,
   type ReactNode,
@@ -60,10 +61,50 @@ export function useHappierColumnOfferClaims(): readonly [
   return [claims > 0, claim] as const;
 }
 
+/** @internal A column list's side of its head offer: whether it draws the head itself now, and what the drawer needs. */
+export type HappierColumnHeadOfferState = Readonly<{
+  drawsOwn: boolean;
+  /** Changes when the list's own head gives way to a drawer's: the key of the title row and the lines under it. */
+  handoffKey: number;
+  claim: () => () => void;
+}>;
+
+/**
+ * The offerer's side of a column's head. The head holds its owner's refs (the anchor of a menu or form opened from the
+ * title, the focus boundary of its search), so it is mounted once: the list waits for its layout effect, which runs
+ * after its drawer's claim and before paint, and draws its own head only when nobody claimed. A claim on first mount
+ * then costs no further render, and a hidden Activity, whose layout effects do not run, never mounts a second head.
+ *
+ * A drawer that arrives while the list's own head stands draws beside it for that one commit (`useClaimHappierColumnOffer`).
+ * React clears a shared ref when the own head leaves, after the drawer's attached to it, so `handoffKey` remounts the
+ * drawer's title row and lines in that same commit and their refs attach last.
+ */
+export function useHappierColumnHeadOffer(offered: boolean): HappierColumnHeadOfferState {
+  const claims = useRef(0);
+  const [releases, setReleases] = useState(0);
+  const [own, setOwn] = useState({ draws: false, handoffKey: 0 });
+  const claim = useCallback(() => {
+    claims.current += 1;
+    setOwn((current) => current.draws ? { draws: false, handoffKey: current.handoffKey + 1 } : current);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      claims.current -= 1;
+      setReleases((count) => count + 1);
+    };
+  }, []);
+  // After every claim of the commit: a drawer replaced by another in one commit never brings the own head back.
+  useLayoutEffect(() => {
+    if (offered && claims.current === 0) setOwn((current) => current.draws ? current : { ...current, draws: true });
+  }, [offered, releases]);
+  return { drawsOwn: own.draws, handoffKey: own.handoffKey, claim };
+}
+
 /**
  * The drawer's side: holds `offer` while `enabled` (a presented, vertical scroll) and returns its value from its first
- * enabled render, so a hidden drawer draws nothing the offerer also draws. The claim lands in a layout effect and the
- * offerer drops its own copy in the same commit, before paint. Drawing only once held left the drawer one commit
+ * enabled render, so a hidden drawer draws nothing the offerer also draws. The claim lands in a layout effect, and an
+ * offerer already drawing its own copy drops it before paint. Drawing only once held left the drawer one commit
  * without its head each time it was presented: a retained column's list flipped its header out and back, and Legend's
  * header-size adjustment moved the reader (live 2026-12-10, Sessions scrollTop 300 → 143).
  */

@@ -16,6 +16,8 @@ import { DiffFilesListView, type DiffFilesListViewHandle } from '@/components/ui
 import { installClampedWebScrollGeometry, readVirtualizedWebRowTop, VIRTUALIZED_WEB_SCROLLER_SELECTOR } from '@/dev/testkit/legend/webScrollGeometry';
 import { useScmDiffExpandedKeys } from '@/components/workspaces/scm/review/useScmDiffExpandedKeys';
 import { HappierColumnScrollHeadContext, type HappierColumnOffer, type HappierColumnScrollHeadParts } from '@happier-dev/plugin-ui/presentation';
+import { RetainedActivity } from '@/components/ui/presentation/RetainedActivity';
+import { CollectionShellColumnSurfaceContext } from '../../collection/CollectionList';
 
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
 
@@ -387,6 +389,36 @@ describe('VirtualizedList web DOM integration', () => {
         expect(headless).toBe(0);
         expect(container.querySelectorAll('[data-testid="title"]')).toHaveLength(1);
         expect(container.querySelector('[data-testid="offerer-head"]')).toBeNull();
+    });
+
+    // The shell keeps the Sessions column in an Activity: hiding it disconnects the list's claim on the head, showing it
+    // claims again. The title's menus and the space form hang from this ref.
+    it('keeps the one title and the ref on it when a column its shell retained is shown again', async () => {
+        const title = React.createRef<HTMLDivElement>();
+        const render = async (visible: boolean) => {
+            await act(async () => root.render(
+                <RetainedActivity visible={visible}>
+                    <CollectionShellColumnSurfaceContext.Provider value="plane">
+                        <div id="virtualized-list-host" style={{ display: 'flex', flexDirection: 'column', height: 400 }}>
+                            <CollectionList titleControl={<div ref={title} data-testid="title" data-row-height="36" />}
+                                scrollContent={<VirtualizedList data={[{ id: 'a' }, { id: 'b' }]} estimatedItemSize={56}
+                                    keyExtractor={(item) => item.id}
+                                    renderItem={({ item }) => <div data-row-height="56" data-testid={`row-${item.id}`} />} />}
+                            />
+                        </div>
+                    </CollectionShellColumnSurfaceContext.Provider>
+                </RetainedActivity>,
+            ));
+            await flushLegendWork();
+        };
+        await render(true);
+        expect(container.querySelectorAll('[data-testid="title"]')).toHaveLength(1);
+        await render(false);
+        await render(true);
+        // Checked after the return, so this names the retained column whatever the first open did to the ref.
+        const shown = container.querySelectorAll('[data-testid="title"]');
+        expect(shown).toHaveLength(1);
+        expect(title.current).toBe(shown[0]);
     });
 
     it('keeps a column head\'s list bounded to its viewport and its rows mounted when the head\'s height changes', async () => {

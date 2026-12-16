@@ -1,4 +1,4 @@
-import { act, type ReactNode } from 'react';
+import { act, createRef, useLayoutEffect, type ReactNode } from 'react';
 import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -160,6 +160,69 @@ describe('HappierCollectionList (list presentation)', () => {
       label = label.parentElement;
     }
     mount.unmount();
+  });
+
+  describe('the title a column head offers to its list', () => {
+    const columnHost: HappierCollectionListHost = {
+      ...host,
+      scrollHead: { useStyle: () => ({ surface: {}, ruleColor: 'rgb(4, 5, 6)' }) },
+    };
+    const columnRows = (kind: 'flat' | 'sections', items: readonly Readonly<{ id: string }>[] = [{ id: 'a' }]) =>
+      NATIVE_COLLECTION_VIRTUALIZER.render({
+        ...(kind === 'flat'
+          ? { kind: 'flat', items } as const
+          : { kind: 'sections', sections: [{ key: 'recent', data: items }], renderSectionHeader: () => null } as const),
+        keyForItem: (item: Readonly<{ id: string }>) => item.id,
+        renderItem: (item: Readonly<{ id: string }>) => <Text testID={`row-${item.id}`}>{item.id}</Text>,
+        role: 'list', testID: 'column-rows', onHandle: () => undefined,
+      });
+    // What a menu or a form opened from the title hangs from, and how often the title's content was mounted.
+    const setup = () => {
+      const anchor = createRef<View>();
+      const count = { mounts: 0 };
+      function Title() {
+        useLayoutEffect(() => { count.mounts += 1; }, []);
+        return <View ref={anchor} testID="title-anchor" />;
+      }
+      const column = (scrollContent: ReactNode) => (
+        <HappierCollectionList host={columnHost} titleControl={<Title />} scrollContent={scrollContent} />
+      );
+      const shown = (container: HTMLElement) => [...container.querySelectorAll<HTMLElement>('[data-testid="title-anchor"]')];
+      return { anchor, count, column, shown };
+    };
+
+    it.each([
+      { kind: 'flat', items: [{ id: 'a' }], rows: 'ungrouped' },
+      { kind: 'flat', items: [], rows: 'no' },
+      { kind: 'sections', items: [{ id: 'a' }], rows: 'grouped' },
+    ] as const)('mounts once with $rows rows, and its ref holds the title the list draws', ({ kind, items }) => {
+      const { anchor, count, column, shown } = setup();
+      const mount = mountThroughReactNativeWeb(column(columnRows(kind, items)));
+      expect(shown(mount.container)).toHaveLength(1);
+      expect(mount.container.querySelector('[data-testid="column-rows"]')!.contains(shown(mount.container)[0]!)).toBe(true);
+      expect(anchor.current).toBe(shown(mount.container)[0]);
+      expect(count.mounts).toBe(1);
+      mount.unmount();
+    });
+
+    it('stays one title, held by its ref, from a state that draws no list to rows and back', async () => {
+      const { anchor, column, shown } = setup();
+      const state = <View testID="state" />;
+      const mount = mountThroughReactNativeWeb(column(state));
+      // Nothing claims the head: the list draws it above the state.
+      expect(shown(mount.container)).toHaveLength(1);
+      expect(anchor.current).toBe(shown(mount.container)[0]);
+      for (const kind of ['flat', 'sections'] as const) {
+        await mount.render(column(columnRows(kind)));
+        expect(shown(mount.container), kind).toHaveLength(1);
+        expect(mount.container.querySelector('[data-testid="column-rows"]')!.contains(shown(mount.container)[0]!), kind).toBe(true);
+        expect(anchor.current, kind).toBe(shown(mount.container)[0]);
+        await mount.render(column(state));
+        expect(shown(mount.container), kind).toHaveLength(1);
+        expect(anchor.current, kind).toBe(shown(mount.container)[0]);
+      }
+      mount.unmount();
+    });
   });
 
   it('shows filters only while they have something to act on', async () => {
