@@ -6203,6 +6203,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         cursorSessionIdCopied: 'Cursor 工作階段 ID 已複製到剪貼簿',
         grokSessionId: "Grok 工作階段 ID",
         grokSessionIdCopied: "Grok 工作階段 ID 已複製到剪貼簿",
+        gooseSessionId: 'goose 工作階段 ID',
+        gooseSessionIdCopied: 'goose 工作階段 ID 已複製到剪貼簿',
         metadataCopied: '中繼資料已複製到剪貼簿',
         failedToCopyMetadata: '複製中繼資料失敗',
         failedToKillSession: '終止工作階段失敗',
@@ -9724,6 +9726,7 @@ settingsSession: {
             copilotSubtitleExperimental: 'GitHub Copilot CLI（實驗）',
             cursorSubtitleExperimental: 'Cursor Agent CLI（實驗）',
             grokSubtitleExperimental: "Grok Build CLI（實驗）",
+            gooseSubtitleExperimental: 'goose 命令列（實驗）',
         },
     },
 };
