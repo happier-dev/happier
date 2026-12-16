@@ -14,6 +14,7 @@ import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import {
     createPluginDaemonDatabaseOwner,
     createStablePluginDaemonDatabaseHost,
+    type PluginDaemonDatabaseLimitsPolicy,
 } from './daemonDatabase';
 
 const observedWorkerRequests = vi.hoisted((): unknown[] => []);
@@ -337,7 +338,7 @@ describe('W98A-5 plugin daemon SQLite incremental vacuum and retention reclamati
                 migrations: [{ version: 1, id: 'create-events' }],
                 incumbentQueryFixtureId: 'events-v1',
             },
-        ] as const;
+        ];
         const binding = {
             pluginId,
             occurrenceId: 'seed',
@@ -346,7 +347,7 @@ describe('W98A-5 plugin daemon SQLite incremental vacuum and retention reclamati
         };
         const capturePath = join(paths.storageDir, pluginId, 'databases', 'capture.sqlite');
         const observedCommittedBytes: number[] = [];
-        const limitsPolicy = {
+        const limitsPolicy: PluginDaemonDatabaseLimitsPolicy = {
             protocolMaximumDatabaseBytes: maximumDatabaseBytes,
             resolvePluginLimits: () => ({
                 maximumDatabaseBytes,
@@ -356,7 +357,7 @@ describe('W98A-5 plugin daemon SQLite incremental vacuum and retention reclamati
                 maximumResultRows: 100,
                 maximumAffectedRows: 1_000,
                 maximumElapsedMs: 10_000,
-                readGrowthAllowance: async (committedBytes: number) => {
+                readGrowthAllowance: async (committedBytes = 0) => {
                     observedCommittedBytes.push(committedBytes);
                     return {
                         availableBytes: Math.max(0, maximumDatabaseBytes - committedBytes),
@@ -799,7 +800,7 @@ describe('W98A-5 plugin daemon SQLite incremental vacuum and retention reclamati
 
             // Pre-upgrade retention already deleted the 95 expired rows while auto_vacuum=NONE.
             legacyRaw.exec('BEGIN IMMEDIATE');
-            const deleted = legacyRaw.prepare('DELETE FROM events WHERE at < ?').run(86_400_000);
+            const deleted = legacyRaw.prepare('DELETE FROM events WHERE at < ?').run(86_400_000) as { changes?: number | bigint };
             expect(deleted.changes).toBe(95);
             legacyRaw.exec('COMMIT');
         } finally {
@@ -1003,7 +1004,7 @@ describe('W98A-5 plugin daemon SQLite incremental vacuum and retention reclamati
 
             // Pre-upgrade deletion removes 500 rows, leaving ~1 MiB of live surviving rows and ~1 MiB freelist.
             legacyRaw.exec('BEGIN IMMEDIATE');
-            const deleted = legacyRaw.prepare('DELETE FROM events WHERE at < ?').run(86_400_000);
+            const deleted = legacyRaw.prepare('DELETE FROM events WHERE at < ?').run(86_400_000) as { changes?: number | bigint };
             expect(deleted.changes).toBe(500);
             legacyRaw.exec('COMMIT');
         } finally {
@@ -1156,7 +1157,7 @@ describe('W98A-5 plugin daemon SQLite incremental vacuum and retention reclamati
             legacyRaw.exec('COMMIT');
 
             legacyRaw.exec('BEGIN IMMEDIATE');
-            const deleted = legacyRaw.prepare('DELETE FROM events WHERE at < ?').run(86_400_000);
+            const deleted = legacyRaw.prepare('DELETE FROM events WHERE at < ?').run(86_400_000) as { changes?: number | bigint };
             expect(deleted.changes).toBe(95);
             legacyRaw.exec('COMMIT');
         } finally {
