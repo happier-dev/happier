@@ -2,6 +2,7 @@ import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { StorageState } from '@/sync/store/types';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -64,7 +65,7 @@ vi.mock('@/sync/domains/state/storage', async () => {
 const { getStorage } = await import('@/sync/domains/state/storageStore');
 const { useWorkflowTriggerSets } = await import('./useWorkflowTriggerSets');
 
-function createLifetime(serverId: string, accountId: string): ServerAccountScopeLifetime {
+function createLifetime(serverId: string, accountId: string): ServerAccountScopeLifetime & Readonly<{ retire(): void }> {
     const retireListeners = new Set<() => void>();
     let current = true;
     return {
@@ -79,7 +80,12 @@ function createLifetime(serverId: string, accountId: string): ServerAccountScope
             for (const listener of retireListeners) listener();
             retireListeners.clear();
         },
-    } as ServerAccountScopeLifetime;
+    };
+}
+
+/** The mocked store's own revision field, read by its `selectFocusedAccountTriggerRevision`; the real state has no such key. */
+function setFocusedTriggerRevision(focusedTriggerRevision: number): void {
+    getStorage().setState({ focusedTriggerRevision } as Partial<StorageState>);
 }
 
 describe('useWorkflowTriggerSets perf contracts (W2-10)', () => {
@@ -382,7 +388,7 @@ describe('useWorkflowTriggerSets perf contracts (W2-10)', () => {
         const activeLifetime = createLifetime('home-1', 'acc-1');
         mocks.activeLifetime = activeLifetime;
         mocks.settledFocusedRead = false;
-        getStorage().setState({ focusedTriggerRevision: 1 });
+        setFocusedTriggerRevision(1);
 
         let firstSignal: AbortSignal | undefined;
         let resolveFirst!: (value: unknown) => void;
@@ -411,7 +417,7 @@ describe('useWorkflowTriggerSets perf contracts (W2-10)', () => {
 
         // An invalidation arrives while Walk 1 is still in flight.
         await React.act(async () => {
-            getStorage().setState({ focusedTriggerRevision: 2 });
+            setFocusedTriggerRevision(2);
         });
         await flushHookEffects({ cycles: 2 });
 
@@ -425,7 +431,7 @@ describe('useWorkflowTriggerSets perf contracts (W2-10)', () => {
         expect(hook.getCurrent().status).toBe('ready');
 
         await hook.unmount();
-        getStorage().setState({ focusedTriggerRevision: 1 });
+        setFocusedTriggerRevision(1);
         activeLifetime.retire();
     });
 
