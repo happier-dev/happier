@@ -1664,6 +1664,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       }
     }
     let openedSeed: WorkflowRunExecutionSeedV1['source'];
+    let revisionlessSavedReplaySource: WorkflowDefinitionV1 | undefined;
     if (seededSource && seedAddress && fromOccurrencePath) {
       const source = seededSource;
       if (occurrenceReplay) {
@@ -1678,6 +1679,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         if (!targetRevision && normalizedInline && matchesWorkflowAcceptedDefinitionV1(source.accepted.authoredDefinition, normalizedInline)) {
           throw workflowError('currentness_conflict');
         }
+        if (targetRevision && !sourceRevision) revisionlessSavedReplaySource = source.accepted.authoredDefinition;
       }
       const locate = createWorkflowAuthoredOccurrenceLocatorV1(source.accepted.authoredDefinition, source.accepted.frozenChildren);
       const cut = locate(fromOccurrencePath);
@@ -1872,6 +1874,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const resolvedDefinition = (await resolvedDefinitionPromise)!;
       if (resolvedDefinition.kind === 'existing') return resolvedDefinition;
       let { definition, definitionValidation, metadata, source } = resolvedDefinition;
+      if (revisionlessSavedReplaySource && sameStrictJsonValue(revisionlessSavedReplaySource, definition)) {
+        throw workflowError('currentness_conflict');
+      }
       if (!materializationPromise) {
         throw workflowError('target_unavailable', actionStartTargetUnavailableV1(args.context,
           'workflow_materialization_context', 'materialization_owner_unavailable').details);

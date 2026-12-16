@@ -6216,7 +6216,8 @@ describe('shared Account workflow run owner', () => {
     expect(openedIds).not.toContain('publish-attempt');
   });
 
-  it('carries forward inherited prefix outputs when replaying a Run that was itself a replay (R11)', async () => {
+  it.each(['inline', 'saved_changed', 'saved_unchanged', 'saved_stale_revision'] as const)(
+    'carries forward inherited prefix outputs when replaying a Run that was itself a replay (R11; target: %s)', async target => {
     if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
     const snapshot = acceptedSnapshotResult.snapshot;
     const draft = validateWorkflowDefinition({ ...definition, blocks: ['Prepare', 'Evaluate', 'Report'] }).normalizedDefinition!;
@@ -6242,6 +6243,9 @@ describe('shared Account workflow run owner', () => {
     });
 
     const replayBSource = runSnapshot();
+    const savedRevision = { headerVersion: 2, bodyVersion: 2 };
+    let selectedSavedRevision = savedRevision;
+    let selectedSavedDefinition = draft;
     replayBSource.run = { ...replayBSource.run, id: replayBId, state: 'failed', sourceArtifactId: 'def-1' };
     replayBSource.keyCensus = { ...replayBSource.keyCensus, runId: replayBId };
     replayBSource.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
@@ -6249,6 +6253,8 @@ describe('shared Account workflow run owner', () => {
       binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: replayBId },
       acceptedSnapshot: WorkflowAcceptedSnapshotV1Schema.parse({
         ...snapshot,
+        // B was a draft replay: its accepted source has no comparable saved revision.
+        source: { kind: 'inline', sourceArtifactId: 'def-1' },
         definition: draft,
         authoredDefinition: draft,
         executionSeed: {
@@ -6334,6 +6340,8 @@ describe('shared Account workflow run owner', () => {
           throw new Error('unexpected_storage_operation');
         },
       }),
+      definitions: { get: async () => ({ definitionId: 'def-1', revision: selectedSavedRevision,
+        definition: selectedSavedDefinition, metadata: { title: 'Release notes' } }) },
       prepareWorkspace: async () => ({ ok: true, workspaceTarget: snapshot.workspaceTarget }),
       resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
     });
@@ -6358,7 +6366,26 @@ describe('shared Account workflow run owner', () => {
         project: { machineId: 'machine-a', directory: '/repo' } },
     };
 
-    await expect(owner.execute({ actionId: 'workflow.run.start', input, context })).resolves.toMatchObject({ admission: 'created' });
+    let selectedInput = input;
+    if (target !== 'inline') {
+      selectedSavedDefinition = target === 'saved_unchanged' ? draft : revisedDraft;
+      if (target === 'saved_stale_revision') selectedSavedRevision = { headerVersion: 3, bodyVersion: 3 };
+      selectedInput = WorkflowRunStartRequestV1Schema.parse({ ...input, source: {
+        ...input.source,
+        // Target revision selects the authorized saved definition, not these inline bytes.
+        definition: draft,
+        replay: { runId: replayBId, intent: 'from_occurrence', fromOccurrencePath: { scope: [], blockId: report!.id },
+          sourceAttemptId: reportBIndex.id, targetRevision: savedRevision },
+      } });
+    }
+    if (target === 'saved_unchanged' || target === 'saved_stale_revision') {
+      await expect(owner.execute({ actionId: 'workflow.run.start', input: selectedInput, context }))
+        .rejects.toMatchObject({ code: 'currentness_conflict' });
+      expect(written).toBeUndefined();
+      return;
+    }
+    await expect(owner.execute({ actionId: 'workflow.run.start', input: selectedInput, context }))
+      .resolves.toMatchObject({ admission: 'created' });
     const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({
       mode: 'plain',
       binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: replayCId },
