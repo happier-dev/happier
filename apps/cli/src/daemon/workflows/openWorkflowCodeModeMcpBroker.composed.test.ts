@@ -444,11 +444,15 @@ describe('openWorkflowCodeModeMcpBroker requester environment', () => {
     { run: 'a Run whose step admission disagrees with its claim', accountId: 'owner',
       machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner' }, custodian: false,
       stepAdmission: { actorAccountId: 'guest', custodianAccountId: 'owner' } },
+    // The step's admission was decided for another Machine, even though it names the claim's actor.
+    { run: 'a Run whose step admission names another Machine', accountId: 'owner',
+      machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner' }, custodian: false, stepMachineId: 'machine-2' },
     // A requester's runtime whose context lost its attribution and that holds no operation context.
     { run: 'a requester runtime with no attribution or operation context', accountId: 'guest', machineAdmission: undefined,
       custodian: false, bare: true },
   ] as Array<{ run: string; accountId: string; machineAdmission?: { actorAccountId: string; custodianAccountId: string };
-    custodian: boolean; bare?: boolean; own?: boolean; stepAdmission?: { actorAccountId: string; custodianAccountId: string } }>)('gives a claimed workflow of $run only the Machine environment that person may read', async ({ accountId, machineAdmission, custodian, bare, own, stepAdmission }) => {
+    custodian: boolean; bare?: boolean; own?: boolean; stepAdmission?: { actorAccountId: string; custodianAccountId: string };
+    stepMachineId?: string }>)('gives a claimed workflow of $run only the Machine environment that person may read', async ({ accountId, machineAdmission, custodian, bare, own, stepAdmission, stepMachineId }) => {
     vi.stubEnv(MACHINE_ONLY, MACHINE_VALUE);
     await withConfiguredDaemonTestHome({ prefix: 'workflow-mcp-claimed-env-' }, async () => {
     const { installationId } = await readOrCreateInstallationIdentity();
@@ -468,7 +472,7 @@ describe('openWorkflowCodeModeMcpBroker requester environment', () => {
           authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } } },
         // A claimed host Run carries its own Machine admission (workflowActionContext.ts admittedHostWorkflowRequester).
         ...(machineAdmission && !own ? (admission => ({ machineAdmission: admission, admittedHostWorkflowRequester: admission,
-          verifyMachineAdmissionCurrent: async () => true }))({ ...(stepAdmission ?? machineAdmission), machineId: 'machine-1', installationId,
+          verifyMachineAdmissionCurrent: async () => true }))({ ...(stepAdmission ?? machineAdmission), machineId: stepMachineId ?? 'machine-1', installationId,
           role: custodian ? 'manage' as const : 'use' as const, encryptionMode: 'plain' as const }) : {}) },
       installedAccountId: accountId, installedCredentials: credentials,
       ...(bare ? {} : { installedSavedSecretOperationContext: operationContext }), ...(own ? { machineOwnRuntime: true } : {}),

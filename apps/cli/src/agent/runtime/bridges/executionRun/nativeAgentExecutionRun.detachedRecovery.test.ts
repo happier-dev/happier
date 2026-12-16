@@ -707,7 +707,8 @@ it.each([
         agent: { catalogEntry: { toolDelivery: 'native_mcp' } } as never,
         createInvocationServices: async () => ({ ...unavailable, exec }),
     });
-    const opened = await factory({ services: unavailable, signal: lifetime.signal }).then(bound => ({ bound }), (error: unknown) => ({ error }));
+    const opened = await Promise.resolve(factory({ services: unavailable, signal: lifetime.signal }))
+        .then(bound => ({ bound }), (error: unknown) => ({ error }));
     if ('bound' in opened) onTestFinished(() => opened.bound.dispose());
     if (custodian) expect(opened).toMatchObject({ bound: { mcpServers: { child_ref: expect.any(Object) } } });
     else {

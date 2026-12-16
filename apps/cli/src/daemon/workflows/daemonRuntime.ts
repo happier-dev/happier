@@ -952,15 +952,18 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
   const claimed = operationContext.machineAdmission;
   const sameAdmission = (other?: Readonly<{ actorAccountId: string; custodianAccountId: string }>) => !other
     || other.actorAccountId === claimed?.actorAccountId && other.custodianAccountId === claimed.custodianAccountId;
+  // The step carries the claim's full Machine admission (role and encryption mode, decided for one Machine).
+  // It must name the claim's actor and custodian, and this Machine and installation.
+  const stepAdmission = params.context.machineAdmission ?? params.context.admittedHostWorkflowRequester;
   const claimedRunSource = params.machineOwnRuntime !== true && !requester ? async () => {
-    if (!claimed || !params.homeServerIdentityId || !installation || !sameAdmission(params.context.machineAdmission)
-      || !sameAdmission(params.context.admittedHostWorkflowRequester)) {
+    if (!claimed || !stepAdmission || !params.homeServerIdentityId || !installation
+      || stepAdmission.machineId !== params.machineId || stepAdmission.installationId !== installation.installationId
+      || !sameAdmission(params.context.machineAdmission) || !sameAdmission(params.context.admittedHostWorkflowRequester)) {
       return { kind: 'requester' as const, identity: { kind: 'unknown' as const, reason: 'requester_authority_unavailable' as const } };
     }
-    const admission = { ...claimed, machineId: params.machineId, installationId: installation.installationId };
     return { kind: 'requester' as const, identity: selectHostRequesterExecutionIdentity({
-      actionContext: { ...params.context, machineAdmission: admission,
-        ...(params.context.admittedHostWorkflowRequester ? { admittedHostWorkflowRequester: admission } : {}) },
+      actionContext: { ...params.context, machineAdmission: stepAdmission,
+        ...(params.context.admittedHostWorkflowRequester ? { admittedHostWorkflowRequester: stepAdmission } : {}) },
       hostHomeServerIdentityId: params.homeServerIdentityId,
       hostExecutionTarget: { machineId: params.machineId, installationId: installation.installationId } }) };
   } : undefined;
