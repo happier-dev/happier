@@ -1,4 +1,13 @@
 import { expect, it, vi } from 'vitest';
+import { CHECKLIST_IDS } from '@/capabilities/checklistIds';
+import { executionRunsCapability } from '@/capabilities/registry/toolExecutionRuns';
+import { createCapabilitiesService } from '@/capabilities/service';
+import { createDaemonControlApp } from '@/daemon/controlServer';
+import { captureProcessBirthWitness } from '@/daemon/processIdentity';
+import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
+import { enableLocalSessionRpcCalls, registerLocalSessionRpcTarget } from '@/session/transport/rpc/localSessionRpcChannel';
+import * as processCustody from '@/subprocess/supervision/processCustody';
+import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { doesExternalActionConsumeRequesterAccountContentV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
@@ -10,7 +19,7 @@ import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRun
 import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { resolveSocketRpcSameAccountSessionAuthorizationV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
 import { registerExecutionRunActionRpcHandlers } from '@/rpc/handlers/executionRuns/actionRpcRegistration';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -56,6 +65,82 @@ it('preserves the native Session principal for a same-Account local-channel Run 
       expect(native.opens).toHaveLength(1);
     } finally { await bridge.stop(parsed.runId); }
   } });
+});
+
+it('retains the authenticated local root when a child Run cannot reconstruct requester identity from its Session', { timeout: 75_000 }, async () => {
+  await withAdmittedSessionRun({ directOwner: true, parentRuntime: true, parentActive: true,
+    parentMetadata: { machineId: 'admitted-machine' }, run: async fixture => {
+      const { sessionId } = fixture.session;
+      const installation = fixture.requesterWorkAttributionV1;
+      const serverIdentityId = fixture.session.getServerIdentityId()!;
+      const target = { kind: 'machine' as const, machineId: installation.machineId };
+      const context = { sessionId, cwd: fixture.directory, runtimeAccountId: installation.accountId,
+        serverId: installation.serverId, serverUrl: fixture.serverHttpBaseUrl, machineId: installation.machineId,
+        readHomeServerIdentityId: () => serverIdentityId,
+        readRequesterWorkAttributionV1: async () => null, readPromptCredentials: async () => fixture.credentials };
+      const bridge = fixture.bridge!;
+      const receiver = createExecutionRunRpcActionExecutor({ manager: bridge, context,
+        policy: resolveExecutionRunPolicy({}), isExecutionRunsEnabled: () => true });
+      const rpc = new RpcHandlerManager({ scopePrefix: sessionId, scopeKind: 'session', localMachineId: installation.machineId,
+        encryptionMode: 'plain' });
+      registerExecutionRunActionRpcHandlers(rpc, { defaultSessionId: sessionId, ...context, executor: receiver });
+      // Replace the OS observation only. The local socket, admission and both Action owners stay real.
+      vi.spyOn(processCustody, 'resolveProcessCustodyPeerIdentityExecutable').mockReturnValue('fixture-peer-identity');
+      vi.spyOn(processCustody, 'observeLocalIpcPeerIdentity').mockResolvedValue({ pid: process.pid, uid: process.getuid?.() ?? null });
+      const birth = await captureProcessBirthWitness(process.pid);
+      enableLocalSessionRpcCalls();
+      const retire = await registerLocalSessionRpcTarget({ sessionId, credentialToken: fixture.credentials.token,
+        handleRequest: (request, localActionContext) => rpc.handleRequest(request, undefined, 'local_session_channel', localActionContext),
+        cancelRequest: requestId => rpc.cancelTransportRequest(requestId), readTrustedCaller: async () => birth });
+      const controlToken = 'fixture-local-root-control';
+      const capabilities = createCapabilitiesService({
+        capabilities: [executionRunsCapability],
+        checklists: { [CHECKLIST_IDS.NEW_SESSION]: [], [CHECKLIST_IDS.MACHINE_DETAILS]: [] },
+        buildContext: async () => { throw new Error('Effectful capability discovery is unavailable'); },
+      });
+      const executor = createCliActionExecutor({
+        token: fixture.credentials.token, credentials: fixture.credentials, sessionId, mode: 'plain', ctx: null,
+        serverId: installation.serverId, serverHttpBaseUrl: fixture.serverHttpBaseUrl,
+        machineActionDirectTargetTransport: { machineId: installation.machineId,
+          invoke: async method => {
+            if (method === RPC_METHODS.CAPABILITIES_DESCRIBE) return capabilities.describe();
+            throw new Error(`Attached Run called unexpected Machine method ${method}`);
+          } },
+      });
+      const app = createDaemonControlApp({ machineId: installation.machineId, controlToken, getChildren: () => [],
+        stopSession: async () => { throw new Error('Unexpected Session stop'); },
+        spawnSession: async () => { throw new Error('Parent Session is already hosted'); },
+        requestShutdown: () => {}, onHappySessionWebhook: () => {}, externalActionApi: {
+          currentServerId: installation.serverId, currentAccountId: installation.accountId,
+          currentServerHttpBaseUrl: fixture.serverHttpBaseUrl, executor,
+          resolvePluginExecutionOriginContext: async () => ({ serverIdentityId, machineId: installation.machineId }),
+          resolveInstallationId: () => installation.installationId, resolveTarget: async () => target,
+          verifyPat: async () => { throw new Error('Local root does not use a PAT'); },
+        } });
+      const native = createNativeSessionBoundary();
+      fixture.nativeOpen.mockImplementation(native.open);
+      try {
+        const response = await app.inject({ method: 'POST', url: '/actions/root/execute',
+          headers: { 'x-happier-daemon-token': controlToken }, payload: { actionId: EXECUTION_RUN_START_ACTION_ID_V1, target,
+            input: { sessionId, intent: 'delegate', instructions: 'Answer the task.', permissionMode: 'read_only',
+              retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+              backendTarget: { kind: 'agent', identity: fixture.agentIdentity }, modelSelection: null, connectedServices: null },
+          } });
+        expect(response.statusCode, response.body).toBe(200);
+        const result = response.json();
+        expect(result, JSON.stringify({ response: result, daemon: fixture.daemonObservations })).toMatchObject({ ok: true, result: { runId: expect.any(String) } });
+        const { runId } = ExecutionRunStartResponseSchema.parse(result.result);
+        try {
+          expect(bridge.get(runId)?.nativeRequester).toMatchObject({ kind: 'isolated', separationRequired: false,
+            requester: { ...installation, serverId: serverIdentityId } });
+          await Promise.race([native.waitForInputs(1), bridge.waitForTerminal(runId)]);
+          expect(native.opens).toHaveLength(1);
+        } finally { await bridge.stop(runId); }
+      } finally {
+        await app.close();
+        await retire();
+      }
+    } });
 });
 
 it('issues one OpenCode server fork through the native Run adapter without preparing Replay', async () => {

@@ -148,6 +148,8 @@ type AdmittedSessionRunOptions = Readonly<{
   parentMetadata?: Partial<import('@/api/types').Metadata>;
   /** Consume ordinary host startup's captured Account reader and runtime controls. */
   parentRuntime?: boolean;
+  /** Home reports the parent as hosted, so a Session-bound Start does not resume it. */
+  parentActive?: boolean;
   verifiedRunPendingSender?: 'authenticatedAccount' | 'authenticatedMachine';
   /** Home's admitted receipt and author for a different sender in the same Run. */
   runPendingSender?: 'shared editor' | 'unverified owner' | 'plugin caller';
@@ -932,7 +934,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     metadataLayoutVersion: 1, metadata: parentTuple.sharedMetadata.ciphertext,
     metadataVersion: initialParentSession.metadataVersion, ownerMetadata: parentTuple.ownerMetadata,
     agentState: parentTuple.agentState, agentStateVersion: initialParentSession.agentStateVersion,
-    encryptionMode: 'plain', share: null, ...parentTurn });
+    encryptionMode: 'plain', share: null, ...(options?.parentActive ? { active: true } : {}), ...parentTurn });
   const session = source === 'admitted Workflow' ? undefined : createTestApiSessionClient(ApiSessionClient, token,
     parentTuple ? { ...initialParentSession, metadataLayoutVersion: 1,
       ownerMetadata: parentTuple.ownerMetadataValue, ownerMetadataEnvelope: parentTuple.ownerMetadata } : initialParentSession,

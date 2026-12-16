@@ -158,6 +158,10 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       ...(opts?.workflowRunId ? { executionRunWorkflowRunId: opts.workflowRunId } : {}),
       ...(opts?.workflowScope ? { executionRunWorkflowScope: opts.workflowScope } : {}),
       ...(opts?.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: opts.requesterWorkAttributionV1 } : {}),
+      // The attribution above is projected from this authenticated root; the
+      // receiving Run admits the requester from the root itself.
+      ...(opts?.runtimeAccountContext?.authenticatedLocalRootCustody
+        ? { authenticatedLocalRootCustody: opts.runtimeAccountContext.authenticatedLocalRootCustody } : {}),
   });
 
   const admitExecutionRunContext = async (opts?: ExecutionRunActionTransportOptions): Promise<LocalSessionRpcActionContext | null> => {
