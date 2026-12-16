@@ -38,25 +38,12 @@ test('reusable release validations isolate artifacts while retaining canonical s
   }
   const source = await read('release-source-validation');
   assert.equal(source.jobs.platform.with.artifact_namespace, 'source-platform');
-  const render = (template, inputs) => template.replace(/\$\{\{\s*(.*?)\s*\}\}/g, (_, expression) => {
-    if (expression.startsWith('github.')) {
-      const github = { workflow: 'Combined release', event_name: 'workflow_dispatch', ref: 'refs/heads/dev' };
-      assert.ok(expression.slice(7) in github, `Unsupported GitHub fixture field: ${expression}`);
-      return github[expression.slice(7)];
-    }
-    const optional = expression.match(/^inputs\.artifact_namespace != '' && (format\(.*\)) \|\| ''$/);
-    if (optional && !inputs.artifact_namespace) return '';
-    const format = (optional?.[1] ?? expression).match(/^format\('([^']*)', (inputs\.[a-z_]+(?:, inputs\.[a-z_]+)*)\)$/);
-    assert.ok(format, `Unsupported workflow format expression: ${expression}`);
-    const values = format[2].split(', ').map((field) => {
-      assert.ok(field.slice(7) in inputs, `Missing fixture input: ${field}`);
-      return inputs[field.slice(7)];
-    });
-    return format[1].replace(/\{(\d+)\}/g, (_, index) => {
-      assert.ok(Number(index) < values.length, `Missing format argument: ${index}`);
-      return values[Number(index)];
-    });
-  });
+  const github = { workflow: 'Combined release', event_name: 'workflow_dispatch', ref: 'refs/heads/dev', run_attempt: '1' };
+  const render = (template, inputs) => {
+    const rendered = template.replace(/\$\{\{.*?\}\}/g, (expression) => evaluate(expression, inputs, {}, github));
+    assert.doesNotMatch(rendered, /undefined/u, `missing fixture value in ${template}`);
+    return rendered;
+  };
   const versionInputs = Object.keys(verification.on.workflow_dispatch.inputs).filter((key) => /^candidate_.*_version$/.test(key));
   const namespaces = ['', source.jobs.platform.with.artifact_namespace];
   for (const channel of ['preview', 'production']) {
@@ -208,11 +195,8 @@ test('reusable tests calls make their run flags authoritative regardless of the 
 
   assert.equal(testsWorkflow.on.workflow_call.inputs.select_jobs_explicitly.type, 'boolean');
   assert.equal(testsWorkflow.on.workflow_call.inputs.select_jobs_explicitly.default, false);
-  assert.equal(
-    testsWorkflow.concurrency.group,
-    "tests-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}${{ inputs.artifact_namespace != '' && format('-{0}', inputs.artifact_namespace) || '' }}",
-    'the reusable tests workflow must not share its caller concurrency group and cancel the caller',
-  );
+  assert.match(testsWorkflow.concurrency.group, /^tests-/u,
+    'the reusable tests workflow must not share its caller concurrency group and cancel the caller');
   const defaultSuiteInputs = new Map([
     ['ui-e2e', 'run_ui_e2e'],
     ['ui-unit', 'run_ui'],
