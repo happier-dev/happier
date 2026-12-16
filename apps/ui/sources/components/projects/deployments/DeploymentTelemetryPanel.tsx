@@ -18,7 +18,6 @@ import {
   CaptureQueries,
   CaptureTraces,
   CapturedRequestLogs,
-  CapturedRequestSlowest,
   CapturedRequestWaterfall,
   captureSummaryFailed,
   countCapturedQueryExecutions,
@@ -606,16 +605,18 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
       sourceScope: { serverId, machineId: collectorId },
     }));
   } : null;
-  const captureWindow = state.window;
+  const canInvestigateEndpoint = endpointDemand !== null && state.window != null;
+  const investigateEndpoint = useEventCallback(({ serviceName, method, route }: DatabaseCaptureEndpointV1) => {
+    const window = state.window;
+    if (!endpointDemand || !window) return;
+    void openBrief(signal => endpointDemand.endpointFinding({ serviceName, method, route }, window.since, window.until, signal));
+  });
   const endpointActions = React.useMemo<readonly CaptureEndpointAction[]>(() => [
     ...(canAddCheck ? [{ id: 'add-check', label: t('deploymentTelemetry.addCheck'), onSelect: setAddingCheck }] : []),
-    ...(endpointDemand && captureWindow ? [{
-      id: 'send-to-agent', label: t('deploymentTelemetry.request.investigate'),
-      onSelect: ({ serviceName, method, route }: DatabaseCaptureEndpointV1) => {
-        void openBrief(signal => endpointDemand.endpointFinding({ serviceName, method, route }, captureWindow.since, captureWindow.until, signal));
-      },
+    ...(canInvestigateEndpoint ? [{
+      id: 'send-to-agent', label: t('deploymentTelemetry.request.investigate'), onSelect: investigateEndpoint,
     }] : []),
-  ], [canAddCheck, endpointDemand, openBrief, captureWindow]);
+  ], [canAddCheck, canInvestigateEndpoint, investigateEndpoint, locale]);
 
   const traceDetail = React.useMemo<CaptureListDetail<DatabaseCaptureSummaryV1>>(() => ({
     openId: openTraceId,
@@ -1143,8 +1144,7 @@ export function TelemetryRequestDetail(props: Readonly<{
           action={{ label: t('common.retry'), onPress: () => setAttempt(value => value + 1) }} />
       ) : (
         <>
-          <CapturedRequestSlowest trace={read.trace} locale={locale} />
-          <CapturedRequestWaterfall trace={read.trace} locale={locale} title={t('deploymentTelemetry.request.waterfall')} />
+          <CapturedRequestWaterfall trace={read.trace} locale={locale} title={t('deploymentTelemetry.request.waterfall')} showSlowest />
           <CapturedRequestLogs trace={read.trace} locale={locale} readBody={readBody} />
         </>
       )}

@@ -9,6 +9,7 @@ import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } 
 import { createDeploymentReadControllerV1, createDeploymentReceiptArtifactHeaderV1 } from '@happier-dev/deployments';
 import { HOSTED_ANALYTICS_QUERY_PATH_V1, HostedAnalyticsQueryInputV1Schema, type HostedAnalyticsQueryOperationV1 } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { VERCEL_DEPLOYMENT_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
+import { CaptureEndpoints } from '@happier-dev/plugins-telemetry/capture-views';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm';
@@ -526,6 +527,39 @@ describe('Environment Telemetry tabs', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('keeps one endpoint action model through rolling windows and investigates the latest window', async () => {
+    const finite = collector(call => answers(call));
+    const capture = collector(call => answers(call));
+    const transport = createTelemetryCaptureFixtureTransport(capture.invoke);
+    const clock = vi.spyOn(Date, 'now');
+    clock.mockReturnValue(request.at + 60_000);
+    const screen = await renderScreen(panel(finite.invoke, setUpDetail(), { active: true }, transport));
+    const actions = () => screen.findAll(node => node.type === CaptureEndpoints)[0]?.props.actions;
+    try {
+      await settle();
+      const initial = actions();
+      expect(initial).toContainEqual(expect.objectContaining({ id: 'send-to-agent' }));
+
+      const windows = [2, 3].map(minutes => request.at + minutes * 60_000);
+      const models = new Set([initial]);
+      for (const until of windows) {
+        clock.mockReturnValue(until);
+        await act(async () => transport.invalidate());
+        await settle();
+        models.add(actions());
+      }
+      await reportCollectionLayout(screen, 'telemetry.capture.endpoints');
+      const menu = screen.findAll(node => node.props.triggerAccessibilityLabel === 'Actions for POST /checkout'
+        && Array.isArray(node.props.items) && typeof node.props.onSelect === 'function')[0];
+      if (!menu) throw new Error('Expected actions for the selected route');
+      await act(async () => { menu.props.onSelect('send-to-agent'); });
+      expect(finite.calls).toContainEqual(expect.objectContaining({ actionId: DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1,
+        input: expect.objectContaining({ until: windows.at(-1), endpoint: { serviceName: checkout.serviceName,
+          method: checkout.method, route: checkout.route } }) }));
+      expect(models.size).toBe(1);
+    } finally { clock.mockRestore(); await screen.unmount(); }
+  });
+
   it('does not use finite first-page reads while following collector capture', async () => {
     let route = '/checkout';
     const before = { serviceName: checkout.serviceName, method: checkout.method, route };
@@ -865,14 +899,21 @@ describe('Environment Telemetry tabs', () => {
         { ...query, id: 'wire-b', source: 'wire' },
         { ...query, id: 'sdk-c', source: 'otlp', spanId: 'unpaired', parentSpanId: request.spanId, spanKind: 3 },
       ] }));
-    const reads = createTelemetryCaptureReads(invoke, { scope: lifetime.scope, collectorMachineId: 'collector',
+    const capture = createTelemetryCaptureReads(invoke, { scope: lifetime.scope, collectorMachineId: 'collector',
       environmentId: source.environmentId, serverIdentityId: source.serverId });
+    let repeatedQueryReads = 0;
+    const reads = { ...capture, async trace(...args: Parameters<typeof capture.trace>) {
+      const trace = await capture.trace(...args);
+      return { ...trace, get repeatedQueries() { repeatedQueryReads++; return trace.repeatedQueries; } };
+    } };
     const screen = await renderScreen(<AppPresentationPlatformProvider><CoreCollectionScope>
       <TelemetryRequestDetail reads={reads} lifetime={lifetime} active request={request} locale="en" />
     </CoreCollectionScope></AppPresentationPlatformProvider>);
     try {
       await settle();
       expect(screen.getTextContent()).toContain('3 queries');
+      expect(screen.findByTestId('telemetry.request.slowest')).not.toBeNull();
+      expect(repeatedQueryReads).toBe(1);
     } finally { await screen.unmount(); }
   });
 

@@ -2,7 +2,6 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { DATABASE_CAPTURE_RESOURCE_REF_V1 } from '@happier-dev/database-protocol';
-import { PluginServiceListFieldResourceResultV1Schema } from '@happier-dev/plugin-sdk/ui';
 import {
   TELEMETRY_LAST_ISSUE_SEEN_FACT_ID,
   TELEMETRY_LATEST_ISSUE_ENTRY_FACT_ID,
@@ -28,23 +27,12 @@ import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/
 import { getPreferredLanguage, t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { serviceFactsFailure } from './serviceFactsFailure';
+import { useServiceColumnResourceRows } from './useServiceColumnResourceRows';
 
 const RESOURCE = {
   pluginId: DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId,
   localId: TELEMETRY_OPEN_ISSUES_FIELD.source.resource,
 };
-
-function readExceptionFacts(snapshot: PluginUiResourceSnapshot | null) {
-  if (snapshot?.value?.contentType !== 'application/json') return null;
-  try {
-    const parsed = PluginServiceListFieldResourceResultV1Schema.safeParse(
-      JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(snapshot.value.bytes)),
-    );
-    return parsed.success ? parsed.data.items[0]?.facts ?? null : null;
-  } catch {
-    return null;
-  }
-}
 
 /** The latest issue facts follow the selected Account and remain readable when the collector is offline. */
 export const TelemetryExceptionSummary = React.memo(function TelemetryExceptionSummary(props: Readonly<{
@@ -53,7 +41,6 @@ export const TelemetryExceptionSummary = React.memo(function TelemetryExceptionS
   lifetime: ServerAccountScopeLifetime | null;
   retainedLastSeen?: number | null;
 }>) {
-  const router = useRouter();
   const { projection, accountLifetime } = useAppShellPluginUiDeclarationSources();
   const serverId = props.lifetime?.scope.serverId;
   const lifetimeScope = props.lifetime?.scope;
@@ -68,49 +55,58 @@ export const TelemetryExceptionSummary = React.memo(function TelemetryExceptionS
       launchInput: { entity: 'service', serverId, environmentIds: [props.environmentId], includeTrend: false },
     })
     : null, [accountLifetime, declaration, lifetimeScope, projection, props.environmentId, serverId]);
-  const render = (snapshot: PluginUiResourceSnapshot | null, refresh?: () => Promise<void>) => {
-    const facts = readExceptionFacts(snapshot);
-    const count = facts?.[TELEMETRY_OPEN_ISSUES_FIELD.id]?.value;
-    const savedLastSeen = facts?.[TELEMETRY_LAST_ISSUE_SEEN_FACT_ID]?.value;
-    const entrySegment = facts?.[TELEMETRY_LATEST_ISSUE_ENTRY_FACT_ID]?.value;
-    const entry = typeof entrySegment === 'string' ? readTriageEntryRouteSegmentV1(entrySegment) : null;
-    const { retainedLastSeen } = props;
-    const lastSeen = retainedLastSeen == null ? savedLastSeen
-      : typeof savedLastSeen === 'number' ? Math.max(savedLastSeen, retainedLastSeen) : retainedLastSeen;
-    // Getting ready owns the empty state until either source has seen an exception.
-    if (typeof lastSeen !== 'number') return null;
-    return <SectionRowBleedContext.Provider value={PAGE_LIST_METRICS.rowPaddingHorizontalPx}>
-      <View style={styles.edge}>
-        <Item testID="project-deployments.telemetry.exceptions.summary"
-          title={typeof count === 'number' ? t('deploymentTelemetry.exceptionSummary.openCount', { count }) : t('deploymentTelemetry.sheet.exceptions')}
-          subtitle={t('deploymentTelemetry.exceptionSummary.lastSeen', {
-            time: formatWithCachedDateTimeFormatter(lastSeen, getPreferredLanguage(), { dateStyle: 'medium', timeStyle: 'short' }),
-          })}
-          mode="info"
-          showChevron={false}
-          showDivider={false}
-          // The action is wider than a value: on a phone it moves beneath the summary (DESIGN "Phones recompose").
-          accessoryLayout="adaptive"
-          rightElementOutsidePressable
-          rightElement={entry ? <TextLinkButton testID="project-deployments.telemetry.exceptions.open-triage"
-            label={t('deploymentTelemetry.exceptionSummary.openTriage')}
-            onPress={() => router.push(buildPluginAppPageRoutePath(buildTriageEntryPageV1(entry)) as never)} /> : undefined}
-        />
-        {snapshot?.error || snapshot?.freshness === 'stale' ? <SurfaceFreshnessLine
-          {...serviceFactsFailure(projection, RESOURCE.pluginId, snapshot.error)}
-          action={refresh ? { label: t('common.retry'), onPress: refresh } : undefined}
-        /> : null}
-      </View>
-    </SectionRowBleedContext.Provider>;
-  };
+
   // The Telemetry tab mounts no other contextual Resource consumer, so the summary brings the access boundary itself;
   // without it the store owner is missing and only the retained timestamp would ever show (R188).
   return binding ? <PluginContextualResourceStoreProvider>
     <PluginContextualResourceState active={props.active} binding={binding} resource={RESOURCE}>
-      {(snapshot, controls) => render(snapshot, controls.refresh)}
+      {(snapshot, controls) => <ExceptionSummaryContent snapshot={snapshot} refresh={controls.refresh}
+        retainedLastSeen={props.retainedLastSeen} projection={projection} />}
     </PluginContextualResourceState>
-  </PluginContextualResourceStoreProvider> : render(null);
+  </PluginContextualResourceStoreProvider> : <ExceptionSummaryContent snapshot={null}
+    retainedLastSeen={props.retainedLastSeen} projection={projection} />;
 });
+
+function ExceptionSummaryContent({ snapshot, refresh, retainedLastSeen, projection }: Readonly<{
+  snapshot: PluginUiResourceSnapshot | null;
+  refresh?: () => Promise<void>;
+  retainedLastSeen?: number | null;
+  projection: ReturnType<typeof useAppShellPluginUiDeclarationSources>['projection'];
+}>) {
+  const router = useRouter();
+  const facts = useServiceColumnResourceRows(snapshot?.value)?.[0]?.facts;
+  const count = facts?.[TELEMETRY_OPEN_ISSUES_FIELD.id]?.value;
+  const savedLastSeen = facts?.[TELEMETRY_LAST_ISSUE_SEEN_FACT_ID]?.value;
+  const entrySegment = facts?.[TELEMETRY_LATEST_ISSUE_ENTRY_FACT_ID]?.value;
+  const entry = typeof entrySegment === 'string' ? readTriageEntryRouteSegmentV1(entrySegment) : null;
+  const lastSeen = retainedLastSeen == null ? savedLastSeen
+    : typeof savedLastSeen === 'number' ? Math.max(savedLastSeen, retainedLastSeen) : retainedLastSeen;
+  // Getting ready owns the empty state until either source has seen an exception.
+  if (typeof lastSeen !== 'number') return null;
+  return <SectionRowBleedContext.Provider value={PAGE_LIST_METRICS.rowPaddingHorizontalPx}>
+    <View style={styles.edge}>
+      <Item testID="project-deployments.telemetry.exceptions.summary"
+        title={typeof count === 'number' ? t('deploymentTelemetry.exceptionSummary.openCount', { count }) : t('deploymentTelemetry.sheet.exceptions')}
+        subtitle={t('deploymentTelemetry.exceptionSummary.lastSeen', {
+          time: formatWithCachedDateTimeFormatter(lastSeen, getPreferredLanguage(), { dateStyle: 'medium', timeStyle: 'short' }),
+        })}
+        mode="info"
+        showChevron={false}
+        showDivider={false}
+        // The action is wider than a value: on a phone it moves beneath the summary (DESIGN "Phones recompose").
+        accessoryLayout="adaptive"
+        rightElementOutsidePressable
+        rightElement={entry ? <TextLinkButton testID="project-deployments.telemetry.exceptions.open-triage"
+          label={t('deploymentTelemetry.exceptionSummary.openTriage')}
+          onPress={() => router.push(buildPluginAppPageRoutePath(buildTriageEntryPageV1(entry)) as never)} /> : undefined}
+      />
+      {snapshot?.error || snapshot?.freshness === 'stale' ? <SurfaceFreshnessLine
+        {...serviceFactsFailure(projection, RESOURCE.pluginId, snapshot.error)}
+        action={refresh ? { label: t('common.retry'), onPress: refresh } : undefined}
+      /> : null}
+    </View>
+  </SectionRowBleedContext.Provider>;
+}
 
 const styles = StyleSheet.create({
   // The page's text edge, so the summary starts under the same line as the page title and its sections' titles.

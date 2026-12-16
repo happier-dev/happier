@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { PluginServiceListFieldResourceResultV1Schema, type AdmittedPluginListFilterFieldV1 } from '@happier-dev/plugin-sdk/ui';
+import { type AdmittedPluginListFilterFieldV1 } from '@happier-dev/plugin-sdk/ui';
 import { isPluginUiResourceReadAuthorityLost } from '@happier-dev/plugin-ui/advanced';
 import type { PluginUiResourceSnapshot } from '@happier-dev/plugin-ui/hostApi';
 import { createPluginMountedResourceDemand } from '@/components/plugins/surfaces/pluginMountedResourceDemand';
@@ -15,6 +15,7 @@ import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { t } from '@/text';
 import { serviceFactsFailure } from './serviceFactsFailure';
+import { useServiceColumnResourceRows } from './useServiceColumnResourceRows';
 import { projectServiceColumnResourceValues, type ServiceColumnValue } from './serviceColumnResourceValues';
 export type { ServiceColumnValue } from './serviceColumnResourceValues';
 
@@ -141,15 +142,7 @@ function ServiceColumnResourcePublication(props: Readonly<{ owner: Owner; demand
     if (!authorityLost) return;
     for (const demand of props.demands) props.owner.publish(demand.key, null);
   }, [authorityLost, props.owner, props.demands]);
-  const rows = React.useMemo(() => {
-    if (!content) return null;
-    let input: unknown;
-    if (content.contentType === 'application/json') {
-      try { input = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(content.bytes)); } catch { input = undefined; }
-    }
-    const parsed = PluginServiceListFieldResourceResultV1Schema.safeParse(input);
-    return parsed.success ? parsed.data.items : null;
-  }, [content]);
+  const rows = useServiceColumnResourceRows(content);
   React.useEffect(() => {
     if (!rows) return;
     const fields = new Map<string, ReadonlyMap<string, ServiceColumnValue>>();

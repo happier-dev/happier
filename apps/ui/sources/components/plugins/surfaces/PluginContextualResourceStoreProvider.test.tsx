@@ -1382,16 +1382,27 @@ it.each(['retained sample', 'offline collector'] as const)('offers the latest Ac
         </TelemetryCaptureFixtureProvider>;
     }
     const unpublish = publishCommittedAppShellPluginUiProjection(() => projection);
-    const screen = await renderScreen(<AppShellPluginUiProjectionValueProvider value={{
+    const mountedSurface = () => <AppShellPluginUiProjectionValueProvider value={{
         pluginUiProjection: projection, accountLifetime: lifetime,
         pluginBrowserProjection: null, phase: 'current', interactionEnabled: true, serverId: lifetime.scope.serverId, machineId: null,
         platform: 'web', clientExecutableActivation: { status: 'ready' }, reloadConnectedAccountProjection() {}, reloadClientExecutables() {},
     }}>
         {surface}
-    </AppShellPluginUiProjectionValueProvider>);
+    </AppShellPluginUiProjectionValueProvider>;
+    const screen = await renderScreen(mountedSurface());
     try {
         await vi.waitFor(() => expect(screen.findByTestId('project-deployments.telemetry.exceptions.open-triage')).not.toBeNull());
         expect(screen.getTextContent()).toContain(t('deploymentTelemetry.exceptionSummary.openCount', { count: 1 }));
+        if (scenario === 'retained sample') {
+            const decodes = vi.spyOn(TextDecoder.prototype, 'decode');
+            try {
+                const retainedLastSeen = 1_796_000_000_000;
+                surface = <TelemetryExceptionSummary active environmentId="env-billing" lifetime={lifetime} retainedLastSeen={retainedLastSeen} />;
+                await screen.update(mountedSurface());
+                expect(screen.getTextContent()).toContain(t('deploymentTelemetry.exceptionSummary.openCount', { count: 1 }));
+                expect(decodes.mock.results.filter(result => typeof result.value === 'string' && result.value.includes(entry))).toHaveLength(0);
+            } finally { decodes.mockRestore(); }
+        }
     } finally { await screen.unmount(); unpublish(); await harness.dispose(); }
 });
 

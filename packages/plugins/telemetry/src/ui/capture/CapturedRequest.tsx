@@ -30,7 +30,7 @@ import type {
   DatabaseCaptureTraceGetResultV1,
 } from '@happier-dev/database-protocol';
 
-import { failedStep, projectWaterfall, slowestSteps } from '../traceWaterfall.js';
+import { failedStep, projectWaterfall, slowestSteps, type WaterfallV1 } from '../traceWaterfall.js';
 import { captureStepKind } from './model.js';
 import { formatTelemetryMetric } from '../widgets/telemetryWidgetModel.js';
 
@@ -82,13 +82,14 @@ export function CapturedRequestSlowest({
   trace: CapturedTraceV1;
   locale: string;
 }>): React.ReactElement | null {
+  const waterfall = React.useMemo(() => projectWaterfall(trace.summaries, trace.repeatedQueries), [trace]);
+  return <SlowestSteps waterfall={waterfall} locale={locale} />;
+}
+
+function SlowestSteps({ waterfall, locale }: Readonly<{ waterfall: WaterfallV1; locale: string }>) {
   const text = usePluginTranslation();
   const theme = usePluginTheme();
-  const steps = React.useMemo(
-    () =>
-      slowestSteps(projectWaterfall(trace.summaries, trace.repeatedQueries)),
-    [trace],
-  );
+  const steps = React.useMemo(() => slowestSteps(waterfall), [waterfall]);
   if (steps.length === 0) return null;
   return (
     <ItemGroup
@@ -145,11 +146,13 @@ export function CapturedRequestWaterfall({
   title,
   description,
   flag,
+  showSlowest,
 }: Readonly<{
   trace: CapturedTraceV1;
   locale: string;
   title: string;
   description?: string;
+  showSlowest?: boolean;
   flag?: Readonly<{ spanId: string; label: string }>;
 }>): React.ReactElement {
   const text = usePluginTranslation();
@@ -158,7 +161,7 @@ export function CapturedRequestWaterfall({
     () => projectWaterfall(trace.summaries, trace.repeatedQueries),
     [trace],
   );
-  return (
+  const timeline = (
     <ItemGroup title={title} description={description}>
       {waterfall.domain === null ? (
         <Item
@@ -219,6 +222,10 @@ export function CapturedRequestWaterfall({
       )}
     </ItemGroup>
   );
+  return showSlowest ? <>
+    <SlowestSteps waterfall={waterfall} locale={locale} />
+    {timeline}
+  </> : timeline;
 }
 
 /** "Logs from this request": the request's own lines, oldest first. */
