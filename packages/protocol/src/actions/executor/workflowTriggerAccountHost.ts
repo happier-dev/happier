@@ -1353,7 +1353,7 @@ export function createAccountWorkflowTriggerActions(params: WorkflowTriggerAccou
     runNow: (input, caller) => withOperationHistory(owner => owner.runNow(input, caller)),
     readWorkflowSummaries: ids => withOperationHistory(owner => owner.readWorkflowSummaries(ids)),
     removeForWorkflow: (workflow, caller) => withOperationHistory(owner => owner.removeForWorkflow(workflow, caller)),
-    prepareSessionInitialTriggers: input => withOperationHistory(owner => owner.prepareSessionInitialTriggers(input)),
+    prepareSessionInitialTriggers: input => writeWithAccountWitness(owner => owner.prepareSessionInitialTriggers(input)),
     sessionList: (input, caller) => withOperationHistory(owner => owner.sessionList(input, caller)),
     sessionAdd: (input, caller) => withOperationHistory(owner => owner.sessionAdd(input, caller)),
     sessionRemove: (input, caller) => withOperationHistory(owner => owner.sessionRemove(input, caller)),

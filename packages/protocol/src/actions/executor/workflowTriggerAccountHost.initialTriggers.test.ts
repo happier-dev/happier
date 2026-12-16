@@ -20,10 +20,11 @@ const modes: AdmittedAutomationAccountEncryptionV1[] = [
 it.each(modes)('serializes a sealed initial Session trigger through the strict birth DTO ($witness.mode)', async current => {
   const unexpectedWrite = async (): Promise<never> => { throw new Error('Initial triggers commit only with Session birth'); };
   let nextId = 0;
+  let authorityReads = 0;
   // Automation HTTP persistence is the boundary. Account sealing, trigger
   // preparation and the strict Session birth DTO stay real.
   const params: WorkflowTriggerAccountHostParams = {
-    resolveEncryption: async () => current, randomBytes: length => new Uint8Array(length).fill(3),
+    resolveEncryption: async () => { authorityReads += 1; return current; }, randomBytes: length => new Uint8Array(length).fill(3),
     newId: () => `initial-${++nextId}`, resolveWorkflow: async () => ({ definition }),
     automations: { list: async () => ({ automations: [], nextCursor: null }),
       listDetails: async () => ({ automations: [], nextCursor: null }), get: async () => null,
@@ -32,10 +33,18 @@ it.each(modes)('serializes a sealed initial Session trigger through the strict b
   const prepared = await createAccountWorkflowTriggerActions(params).prepareSessionInitialTriggers({
     project: { machineId: 'machine-one', directory: '/workspace' }, preparedFinalSessionId: 'born-session',
     initialTriggers: [{ target: { kind: 'inline', definition },
-      trigger: { kind: 'sessionLifecycle', enabled: true, events: ['sessionStarted'], policy: { kind: 'firstMatch' } } }],
+      trigger: { kind: 'sessionLifecycle', enabled: true, events: ['sessionStarted'], policy: { kind: 'firstMatch' } } },
+    { target: { kind: 'inline', definition },
+      trigger: { kind: 'sessionLifecycle', enabled: true, events: ['parentTurnCompleted'], policy: { kind: 'firstMatch' } } }],
     caller: { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home', serverIdentityId: 'portable-home' },
   });
-  const admission = SessionInitialTriggerAdmissionV1Schema.parse(JSON.parse(JSON.stringify(prepared[0])));
+  const births = prepared.map(row => SessionInitialTriggerAdmissionV1Schema.parse(JSON.parse(JSON.stringify(row))));
+  expect(births.map(row => row.triggers[0]?.trigger)).toMatchObject([
+    { kind: 'sessionLifecycle', events: ['sessionStarted'] },
+    { kind: 'sessionLifecycle', events: ['parentTurnCompleted'] },
+  ]);
+  expect(authorityReads).toBe(1);
+  const admission = births[0]!;
   const trigger = admission.triggers[0]!;
   expect(trigger.trigger).toMatchObject({ kind: 'sessionLifecycle', enabled: true, events: ['sessionStarted'], policy: { kind: 'firstMatch' } });
   if (!('triggerDefinitionEnvelope' in trigger.trigger)) throw new Error('Expected sealed birth trigger');
