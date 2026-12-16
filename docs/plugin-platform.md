@@ -822,6 +822,11 @@ trusted plugin code; invocation still follows the person's ordinary Action polic
 Invocation presentation scopes do not choose Environment or Machine authority;
 the admitted subject's owner derives that scope at execution.
 
+The saved observer records a failed contributed Action as an `unknown`
+result for that check. Evidence identifies the qualified check kind and uses
+a known diagnostic code or a generic failure reason. Probe vantage is recorded
+only when the check supplies an observation. Other checks keep their schedule.
+
 In unreleased 0.3 source, finite results carry secret-free observer facts in
 `result.cause`, including HTTP status/expected status and the observer's vantage.
 Forge evidence remains readable text; consumers do not parse JSON from its prose.

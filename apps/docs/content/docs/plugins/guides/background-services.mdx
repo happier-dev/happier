@@ -560,6 +560,10 @@ schema, rather than recreating it. The result contains `status`, `observedAt`,
 optional `latencyMs` and fenced evidence; response bodies and credentials do not
 belong in evidence.
 
+If a contributed Action fails, the observer records an `unknown` result for
+that check. It evaluates the check again at its next scheduled observation.
+Other checks continue on their own schedules.
+
 The root SDK also exports `HealthCheckResultV1`, its finite
 `HealthCheckStatusV1`, and the built-in `HealthCheckKindV1` vocabulary with
 `HEALTH_CHECK_KINDS_V1`. These are forwarded from the same Protocol owner as

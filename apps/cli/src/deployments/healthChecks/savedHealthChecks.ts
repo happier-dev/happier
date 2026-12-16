@@ -6,6 +6,7 @@ import { readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plug
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import { deploymentUnavailableDiagnostic } from '../deploymentFailure';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { MachineServicesDetailResultV1Schema, type AccountSettings, type ActionExecutorContext } from '@happier-dev/protocol';
 import { dispatchOriginalAccountAction, projectChildExternalActionRequesterInvocation } from '@/api/externalActionExecutionAuthorization';
@@ -382,11 +383,18 @@ export function createSavedHealthChecksHost(input: Readonly<{
                     const readContributed = async (check: HealthCheckDefinitionV1, admittedActions: ActionsService | null | undefined) => {
                         if (!admittedActions) return unavailable('source_unavailable');
                         const kind = contributions.get(check.checkId)!;
-                        const result = await admittedActions.execute({ pluginId: kind.pluginId, localId: kind.action }, {
-                            sourceInstanceId: request.sourceInstanceId, checkId: check.checkId,
-                        }, { signal });
-                        signal.throwIfAborted();
-                        return { checkId: check.checkId, result: HealthCheckResultV1Schema.parse(result) };
+                        try {
+                            const result = await admittedActions.execute({ pluginId: kind.pluginId, localId: kind.action }, {
+                                sourceInstanceId: request.sourceInstanceId, checkId: check.checkId,
+                            }, { signal });
+                            signal.throwIfAborted();
+                            return { checkId: check.checkId, result: HealthCheckResultV1Schema.parse(result) };
+                        } catch (error) {
+                            signal.throwIfAborted();
+                            const reason = readUnexpectedActionErrorDiagnosticV1(error).errorCode ?? 'health_check_action_failed';
+                            return { checkId: check.checkId, result: finiteHealthCheckResult({ observer }, check.kind,
+                                (input.now ?? Date.now)(), undefined, 'unknown', { reason }) };
+                        }
                     };
                     const readHeartbeat: Parameters<typeof readSavedEndpointCheck>[2] = async (checkId, value) => {
                         const receipt = await input.readHeartbeatReceipt?.({ caller, sourceInstanceId: request.sourceInstanceId,

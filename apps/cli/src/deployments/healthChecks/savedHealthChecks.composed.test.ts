@@ -17,6 +17,7 @@ import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
 import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import { createPluginHttpFixture } from '@happier-dev/plugin-sdk/testing';
@@ -290,6 +291,119 @@ describe('saved source finite native producer binding', () => {
         expect(f.readStoredDefinitions).toHaveBeenCalledTimes(1);
         await expect(service.read({ sourceInstanceId: 'health:subject', checkIds: ['missing'] }))
             .rejects.toMatchObject({ code: 'health_check_kind_unavailable' });
+    });
+
+    it('keeps contributed sibling checks on schedule after one Action fails', async () => {
+        const environment = createDeploymentEnvironmentHeaderV1({ id: 'environment', serverId: 'server', controllerMachineId: 'subject' });
+        const kind = { pluginId: 'com.example.health', localId: 'external-health' };
+        const sourceConfig: HealthCheckSourceConfigV1 = { v: 1,
+            subject: { kind: 'environment', environmentId: environment.id },
+            checks: [{ ...definition('provider-a', {}), kind }, { ...definition('provider-b', {}), kind }],
+        };
+        const f = await adopted(sourceConfig);
+        let now = 1000;
+        const host = createSavedHealthChecksHost({ serverId: 'server', homeServerIdentityId: 'server',
+            sourceAccountId: 'check-owner', resolveAdoptedDefinitionSet: () => f.owner, readObserver: () => f.observer,
+            openDomainArtifact: async () => null, now: () => now,
+            readKinds: () => [{ pluginId: kind.pluginId, id: kind.localId, title: 'External health',
+                action: 'observe-health', configSchema: { type: 'object', additionalProperties: false, properties: {} } }],
+        });
+        const responseSentinel = 'remote-response-data';
+        const credentialSentinel = 'monitor_credential_sentinel';
+        const invoked: Array<{ checkId: string; at: number }> = [];
+        const actionExecutor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+            async invokeContributedAction({ input, context }) {
+                expect(context.admittedSavedHealthCheck).toMatchObject({ accountId: 'check-owner',
+                    environment, source: sourceConfig, sourceInstanceId: 'health:subject', observer: f.observer });
+                const checkId = (input as { checkId: string }).checkId;
+                invoked.push({ checkId, at: now });
+                if (checkId === 'provider-a' && (now === 2000 || now === 4000)) {
+                    return { ok: false, errorCode: now === 2000 ? credentialSentinel : 'ETIMEDOUT',
+                        error: responseSentinel };
+                }
+                return { ok: true, result: { status: now === 2000 ? 'down' : 'up', observedAt: now,
+                    evidence: { v: 1, items: [{ source: { kind: 'alert', label: 'External monitor' },
+                        author: { kind: 'process' }, text: 'External monitor observation' }] } } };
+            },
+        });
+        const createServices = createPluginInvocationServicesFactory({
+            loggerSink: { write() {} }, healthChecks: host,
+            http: { bind: () => createPluginHttpFixture({ request: async () => { throw new Error('Unexpected HTTP probe'); } }) },
+            actionExecutor: { execute: (actionId, input, context) => actionId === 'deployments.environments.get'
+                ? Promise.resolve({ ok: true, result: { ok: true, environment, targetLinks: [] } })
+                : actionExecutor.execute(actionId, input, context) },
+            invokeContributedAction: async () => { throw new Error('Expected the canonical Action executor'); },
+        });
+        const seed = { ...f.seed, approvalContext: { serverId: 'server', serverIdentityId: 'server' } };
+        const services = createServices(seed, createPluginInvocationServiceBinding(seed.occurrenceId, 'saved-health'));
+        const service = services.healthChecks;
+        expect(services.availability('healthChecks')).toMatchObject({ status: 'available' });
+        const cursors = new Map<string, AccountKvEntry>();
+        const wakes: number[] = [];
+        const checkpoints: Array<JsonValue | undefined> = [];
+        let parked: unknown;
+        const context = { ...f.seed, materialization: f.seed.resolveCurrentPluginMaterializationRef!(),
+            services: { healthChecks: service, storage: { account: { kv: {
+                async get(key: string) { return cursors.get(key) ?? null; },
+                async set(key: string, value: JsonValue) {
+                    const version = (cursors.get(key)?.version ?? 0) + 1;
+                    cursors.set(key, { version, value });
+                    return { version };
+                },
+            } } }, actions: { async execute(id: string, input: unknown) {
+                if (id === 'automation.event.sources.list') {
+                    const projection = f.owner.readPublicProjection();
+                    if (projection.kind !== 'available') throw new Error('Fixture adoption is unavailable');
+                    return { ...projection, kind: 'page', nextCursor: null };
+                }
+                if (id === 'automation.event.source.status.report') {
+                    if (typeof input === 'object' && input && 'state' in input && input.state === 'attention') {
+                        parked = input;
+                        f.invocationAbort.abort();
+                    }
+                    return { kind: 'reported' };
+                }
+                if (id === 'automation.event.admit') {
+                    const request = AutomationEventAdmitInputV1Schema.parse(input);
+                    return { results: request.definitions.map(() => ({ kind: 'admitted', checkpointSafe: true, runId: 'run' })) };
+                }
+                throw new Error(`Unexpected observer Action ${id}`);
+            } }, events: { host: { subscribe: () => ({ dispose() {} }) } } },
+        } as unknown as BackgroundServiceContext;
+        try {
+            await runCheckpointedPluginEventObserverV1({ context, source: createHealthCheckSourceAdapter(() => now),
+                now: () => now, async sleep(delay) {
+                    wakes.push(delay);
+                    checkpoints.push(cursors.values().next().value?.value);
+                    if (wakes.length === 4) f.invocationAbort.abort();
+                    else now += delay;
+                },
+            });
+            expect(parked).toBeUndefined();
+            expect(wakes).toEqual([1000, 1000, 1000, 1000]);
+            expect(invoked.map(value => `${value.at}:${value.checkId}`).sort()).toEqual(
+                [1000, 2000, 3000, 4000].flatMap(at => [`${at}:provider-a`, `${at}:provider-b`]));
+            expect(checkpoints).toMatchObject(['up', 'down', 'up', 'up'].map((status, index) => ({
+                current: { checks: expect.arrayContaining([
+                    expect.objectContaining({ checkId: 'provider-a', result: expect.objectContaining({
+                        status: index % 2 === 1 ? 'unknown' : status, observedAt: (index + 1) * 1000,
+                        ...(index % 2 === 1 ? { evidence: { v: 1, items: [expect.objectContaining({
+                            source: { kind: 'alert', label: buildQualifiedPluginContributionKey(kind) },
+                            text: expect.stringContaining(index === 1 ? 'health_check_action_failed' : 'ETIMEDOUT'),
+                        })] } } : {}),
+                    }) }),
+                    expect.objectContaining({ checkId: 'provider-b', result: expect.objectContaining({ status, observedAt: (index + 1) * 1000 }) }),
+                ]) },
+            })));
+            const retained = JSON.stringify(checkpoints);
+            expect(retained).not.toContain(responseSentinel);
+            expect(retained).not.toContain(credentialSentinel);
+            expect(retained).not.toContain('checked from');
+            expect(retained).not.toContain('\"vantage\"');
+        } finally {
+            f.invocationAbort.abort();
+            f.abort.abort();
+        }
     });
 
     it.each([
