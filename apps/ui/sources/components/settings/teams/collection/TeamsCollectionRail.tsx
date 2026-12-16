@@ -1,6 +1,6 @@
 import { usePageCreateButton } from '@/components/navigation/mobile/chrome/usePageCreateButton';
 import * as React from 'react';
-import { useGlobalSearchParams, usePathname, useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
+import { usePathname, useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { Icon } from '@/components/ui/icons/Icon';
@@ -13,13 +13,12 @@ import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { TeamRow, teamRailRowHasSubtitle } from '../TeamRow';
-import { teamCredentialCreatePath, teamDetailPath, teamsCreatePath } from '../teamsRoutes';
+import { teamDetailPath, teamsCreatePath } from '../teamsRoutes';
 import type { TeamsDirectoryUnavailableHome } from '../teamsDirectoryViewState';
 import { teamsDirectoryHomeAction, teamsDirectoryHomeReason, teamsUnavailableHomeStateKind } from '../teamsDirectoryViewState';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import {
-    readTeamCredentialSourceHint,
     resolveSelectedTeamAddress,
 } from './teamsCollection';
 import { useTeamsCollection } from './useTeamsCollection';
@@ -76,14 +75,9 @@ const TeamDraftRow = React.memo(function TeamDraftRow() {
 export const TeamsCollectionRail = React.memo(function TeamsCollectionRail(props: Readonly<{ isDirectoryIndex?: boolean }>) {
     const router = useRouter();
     const pathname = usePathname().replace(/\/+$/, '');
-    const params = useGlobalSearchParams();
-    const sourceHint = React.useMemo(
-        () => (pathname === '/settings/teams' ? readTeamCredentialSourceHint(params) : null),
-        [params, pathname],
-    );
     const [query, setQuery] = React.useState('');
     const selected = React.useMemo(() => resolveSelectedTeamAddress(pathname), [pathname]);
-    const collection = useTeamsCollection({ sourceHint, query, selectedAddress: selected });
+    const collection = useTeamsCollection({ query, selectedAddress: selected });
     const { active } = collection;
 
     const selectedKey = selected ? teamAddressKey(selected) : null;
@@ -93,11 +87,11 @@ export const TeamsCollectionRail = React.memo(function TeamsCollectionRail(props
         const result = runGuardedNavigation(() => router.replace(href as never));
         if (result !== true) fireAndForget(result, { tag: 'TeamsCollectionRail.open' });
     }, [router]);
-    const addButton = useTeamsCollectionAddButton({ shown: collection.showCreateTeam && sourceHint === null,
+    const addButton = useTeamsCollectionAddButton({ shown: collection.showCreateTeam,
         canCreate: collection.canCreateTeam, onPress: () => open(teamsCreatePath()) });
     const openTeam = React.useCallback((address: TeamAddress) => {
-        open(sourceHint ? teamCredentialCreatePath(address, sourceHint) : teamDetailPath(address));
-    }, [open, sourceHint]);
+        open(teamDetailPath(address));
+    }, [open]);
 
     // The new Team's row appears only where a Home offers this viewer creation; a refused create
     // page explains itself, and the rail adds no draft that cannot become a Team.
@@ -142,13 +136,13 @@ export const TeamsCollectionRail = React.memo(function TeamsCollectionRail(props
             density="compact" showChevron={false} pressableStyle={collectionListStyles.row} onPress={active.loadMore} />);
     }
     const unavailableHomes = active.unavailableHomes.filter((home) => home.reason !== 'loading');
-    // The directory page beside this rail explains settled failures. The credential picker
-    // and open Team pages depend on the rail to report failures of the active list.
-    const directoryPageReportsFailure = props.isDirectoryIndex && sourceHint === null;
+    // The directory page beside this rail explains settled failures. Open Team pages depend on
+    // the rail to report failures of the active list.
+    const directoryPageReportsFailure = props.isDirectoryIndex === true;
     if (!directoryPageReportsFailure && unavailableHomes.length > 0) {
         add('unavailable-homes', () => <UnavailableHomesRail homes={unavailableHomes} onRetry={active.refresh} />);
     }
-    if (sourceHint === null && collection.offerArchived && !activeUnknown) {
+    if (collection.offerArchived && !activeUnknown) {
         add('toggle-archived', () => (
             <Item testID="teams-directory-toggle-archived"
                 title={collection.showArchived ? t('teams.directory.hideArchived') : t('teams.directory.showArchived')}

@@ -9,7 +9,6 @@ import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { teamAddressKey, type TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { resolveTeamsCollectionRows } from './teamsCollection';
 
-import type { TeamCredentialSourceHint } from '../teamsRoutes';
 import type { TeamsDirectoryRow } from '../teamsDirectoryViewState';
 import { resolveTeamsCreateGuidance, type TeamsCreateAnswer, type TeamsCreateGuidance } from './teamsCreateGuidance';
 
@@ -68,19 +67,14 @@ const TEAMS_SEARCH_THRESHOLD = 8;
  * ever shown when every admitted Home actually said so.
  */
 export function useTeamsCollection(options: Readonly<{
-    sourceHint: TeamCredentialSourceHint | null;
     query: string;
     selectedAddress?: TeamAddress | null;
 }>): TeamsCollection {
-    const { sourceHint } = options;
     const [showArchived, setShowArchived] = React.useState(false);
 
-    const active = useTeamsDirectory({
-        archived: 'active',
-        ...(sourceHint ? { serverIds: [sourceHint.serverId] } : {}),
-    });
+    const active = useTeamsDirectory({ archived: 'active' });
     const createEligibility = useHomeGovernanceEligibilitySnapshots(active.scopes);
-    const archived = useTeamsDirectory({ archived: 'archived', enabled: sourceHint === null && showArchived });
+    const archived = useTeamsDirectory({ archived: 'archived', enabled: showArchived });
     const selected = useTeamBinding(options.selectedAddress?.serverId ?? '', options.selectedAddress?.teamId ?? '');
     // The routed Team joins the list only once the directory has answered: alone, before that, it would read as
     // the whole set, and the rest would be inserted around it when the list arrives.
@@ -145,7 +139,7 @@ export function useTeamsCollection(options: Readonly<{
     // routed Team alone is not the set), and not under a directory that could not be read at all.
     const archiveEmpty = archived.answered && !archived.hasMore
         && archived.unavailableHomes.length === 0 && archivedRows.length === 0;
-    const offerArchived = sourceHint === null && active.scopes.length > 0 && active.answered && !archiveEmpty;
+    const offerArchived = active.scopes.length > 0 && active.answered && !archiveEmpty;
 
     // Only a current answer from a Home that offers Teams can explain creation.
     const createGuidance = React.useMemo(() => resolveTeamsCreateGuidance({

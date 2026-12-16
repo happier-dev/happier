@@ -18346,11 +18346,12 @@ const shareSheetTranslations = { es: {
         credentials: {
             poolPaidCredits: "Los miembros del equipo con acceso a este grupo pueden usar tus créditos de pago.",
             title: 'Quién puede usarlo',
-            levels: { canUse: 'Puede usarlo' },
-            help: { use: 'sus agentes pasan por tu máquina; nunca lo ven' },
-            description: 'Elige un equipo. Luego eliges por qué máquina pasa el uso y quién del equipo lo recibe.',
+            levels: { canUse: "Dejar que lo usen", giveValue: "Darles el valor" },
+            help: { use: 'sus agentes pasan por tu máquina; nunca lo ven', value: "también pueden copiar el valor y usarlo sin tu máquina" },
+            description: "Añade un equipo. Los agentes de sus miembros pueden usarlo enseguida.",
             footnote: 'Los agentes de los miembros lo usan a través de tu máquina. Nunca lo ven.',
             searchPlaceholder: 'Añadir un equipo',
+            reasons: { choosePlacement: "Elige la máquina por la que pasa el uso.", adminChooses: "Un administrador del equipo elige quién del equipo puede usarlo.", alreadyShared: "Ya está compartido con este equipo.", openShared: "Abrir", sourceUnavailable: "Este equipo no puede recibir esta credencial ahora." },
         },
         folders: {
             title: "Compartir carpeta",

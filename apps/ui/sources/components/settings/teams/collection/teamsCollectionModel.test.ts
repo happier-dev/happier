@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest';
 import type { TeamsDirectoryRow } from '../teamsDirectoryViewState';
 
 import {
-    readTeamCredentialSourceHint,
     resolveSelectedTeamAddress,
     resolveSelectedTeamMember,
     resolveTeamsCollectionLanding,
@@ -53,51 +52,6 @@ describe('resolveSelectedTeamAddress', () => {
         expect(resolveSelectedTeamAddress('/settings/teams')).toBeNull();
         expect(resolveSelectedTeamAddress('/settings/teams/new')).toBeNull();
         expect(resolveSelectedTeamAddress('/settings/agents/claude')).toBeNull();
-    });
-});
-
-describe('readTeamCredentialSourceHint', () => {
-    it('reads a complete share-with-Team source and nothing partial', () => {
-        expect(readTeamCredentialSourceHint({
-            credentialSourceKind: 'connected_account',
-            credentialSourceServerId: 'home-a',
-            credentialSourcePluginId: 'plugin',
-            credentialSourceLocalId: 'local',
-            credentialSourceAccountId: 'acct',
-        })).toEqual({
-            kind: 'connected_account',
-            serverId: 'home-a',
-            account: { service: { pluginId: 'plugin', localId: 'local' }, accountId: 'acct' },
-        });
-        expect(readTeamCredentialSourceHint({
-            credentialSourceKind: 'connected_pool',
-            credentialSourceServerId: 'home-a',
-            credentialSourcePluginId: 'plugin',
-            credentialSourceLocalId: 'local',
-            credentialSourceGroupId: 'group',
-        })).toEqual({
-            kind: 'connected_pool',
-            serverId: 'home-a',
-            service: { pluginId: 'plugin', localId: 'local' },
-            groupId: 'group',
-        });
-        expect(readTeamCredentialSourceHint({
-            credentialSourceKind: 'provider_connection',
-            credentialSourceServerId: 'home-a',
-            credentialSourceConnectionId: 'conn',
-            credentialSourceSlotId: 'slot',
-            credentialSourceMachineId: 'machine',
-            credentialSourceConnectionSecurityFingerprint: 'fp',
-        })).toEqual({
-            kind: 'provider_connection',
-            serverId: 'home-a',
-            machineId: 'machine',
-            connectionId: 'conn',
-            credentialSlotId: 'slot',
-            connectionSecurityFingerprint: 'fp',
-        });
-        expect(readTeamCredentialSourceHint({ credentialSourceKind: 'provider_connection', credentialSourceServerId: 'home-a' })).toBeNull();
-        expect(readTeamCredentialSourceHint({})).toBeNull();
     });
 });
 

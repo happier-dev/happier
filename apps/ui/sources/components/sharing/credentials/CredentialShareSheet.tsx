@@ -5,13 +5,15 @@ import { useUnistyles } from 'react-native-unistyles';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useSessionAccessDirectory } from '@/components/sessions/access/useSessionAccessDirectory';
+import { TeamCredentialBrokerPlacementSection } from '@/components/settings/teams/credentials/teamCredentialEditorDraft';
 import {
-  teamCredentialCreatePath,
+  teamCredentialDetailPath,
   type TeamCredentialSourceHint,
 } from '@/components/settings/teams/teamsRoutes';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import { Icon } from '@/components/ui/icons/Icon';
+import { Modal } from '@/modal';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -20,25 +22,28 @@ import { t } from '@/text';
 import { ShareSheet } from '@happier-dev/plugin-ui/components';
 import { presentShareSheet, type ShareSheetAnchor } from '../presentShareSheet';
 import type {
-  ShareLevelPresentation,
+  ShareGrantRowModel,
   ShareSheetActions,
   ShareSheetAdapter,
   ShareSheetModel,
+  ShareSheetSectionContext,
 } from '../shareSheetTypes';
+import { CredentialTeamOfferResolver, useCredentialTeamShareController } from './useCredentialTeamShareController';
 
 const NO_TEAM_CONTEXTS: readonly [] = [];
 const NO_OPERATIONS = Object.freeze({});
-const NO_GRANTS: ShareSheetModel['grants'] = [];
+const TEAM_ONLY_PRINCIPAL_KINDS = Object.freeze(['team'] as const);
 
 /**
- * A credential's meaning of the one share sheet: one level, "Can use it". Recipients' agents use it
- * through the owner's machine and never see it; giving the value itself is not offered here.
+ * A credential's meaning of the one share sheet. "Let them use it": the Team's agents use it through
+ * your machine and never see it. "Give them the value": members can also take the value itself, which
+ * only a source whose owner supports direct export offers; elsewhere the row is locked with that
+ * owner's reason.
  */
-function createCredentialShareAdapter(source: TeamCredentialSourceHint): ShareSheetAdapter {
-  const canUse: ShareLevelPresentation = {
-    label: t('shareSheet.credentials.levels.canUse'),
-    help: t('shareSheet.credentials.help.use'),
-  };
+function createCredentialShareAdapter(
+  source: TeamCredentialSourceHint,
+  details: React.RefObject<((row: ShareGrantRowModel, context: ShareSheetSectionContext) => React.ReactNode) | null>,
+): ShareSheetAdapter {
   const description = credentialBrokeredSourceUseMessage(source.kind === 'connected_account' ? source.account.service
     : source.kind === 'connected_pool' ? source.service : undefined) ?? t('shareSheet.credentials.description');
   return {
@@ -49,28 +54,31 @@ function createCredentialShareAdapter(source: TeamCredentialSourceHint): ShareSh
     // Credentials go to Teams only (the directory below lists no people), so the field says so.
     searchPlaceholder: t('shareSheet.credentials.searchPlaceholder'),
     levels: {
-      view: canUse,
-      edit: { label: canUse.label },
-      admin: { label: canUse.label },
+      view: { label: t('shareSheet.credentials.levels.canUse'), help: t('shareSheet.credentials.help.use') },
+      edit: { label: t('shareSheet.credentials.levels.giveValue'), help: t('shareSheet.credentials.help.value') },
     },
-    showsLevelLock: () => true,
+    showsLevelLock: (row) => row.level.kind === 'locked',
+    renderGrantDetails: (row, context) => details.current?.(row, context) ?? null,
   };
 }
 
-const TEAM_ONLY_PRINCIPAL_KINDS = Object.freeze(['team'] as const);
+function teamIdOf(grant: Readonly<{ kind: string }>): string | null {
+  return grant.kind === 'team' ? (grant as Readonly<{ kind: 'team'; teamId: string }>).teamId : null;
+}
 
 /**
- * Adding a Team opens that Team's existing credential offer with this source chosen: the offer owns
- * where use runs (broker placement), the audience and the one create write (teams.credentials.create).
+ * Adding a Team offers this credential to it in place (teams.credentials.create); the Team's
+ * credential page stays the entry for everything else about it (Groups, members, limits).
  */
 function CredentialShareModal(
   props: CustomModalInjectedProps &
     Readonly<{ scope: ServerAccountScope; source: TeamCredentialSourceHint }>,
 ) {
   const router = useRouter();
+  const { onClose, scope, source } = props;
   const [query, setQuery] = React.useState('');
   const directory = useSessionAccessDirectory({
-    scope: props.scope,
+    scope,
     availability: 'available',
     contextTeams: NO_TEAM_CONTEXTS,
     operations: NO_OPERATIONS,
@@ -78,61 +86,96 @@ function CredentialShareModal(
     revision: 0,
     enabled: true,
   });
-  // Credentials are offered to Teams (their members and Groups are chosen in the offer).
   const sections = directory.sections;
-  const [adapter] = React.useState(() => createCredentialShareAdapter(props.source));
-  const { onClose, scope, source } = props;
-  const actions = React.useMemo<ShareSheetActions>(
-    () => ({
+  const controller = useCredentialTeamShareController({ scope });
+  const details = React.useRef<((row: ShareGrantRowModel, context: ShareSheetSectionContext) => React.ReactNode) | null>(null);
+  details.current = (row) => {
+    const teamId = teamIdOf(row.grant);
+    const brokerPresentation = teamId === null ? undefined : controller.placementRows.get(teamId);
+    if (teamId === null || brokerPresentation === undefined) return null;
+    return (
+      <TeamCredentialBrokerPlacementSection
+        scope={scope}
+        testIDPrefix={`credential-share-placement:${teamId}`}
+        // Inside the Team's row: one labelled field on the row's text edge, with the row's hint under it.
+        presentation="field"
+        brokerPresentation={brokerPresentation}
+        savedPlacement={null}
+        placement={null}
+        disabled={false}
+        onChange={(placement) => controller.choosePlacement(teamId, placement)}
+      />
+    );
+  };
+  const [adapter] = React.useState(() => createCredentialShareAdapter(source, details));
+  const openResource = React.useCallback((teamId: string, resourceId: string) => {
+    onClose();
+    router.push(teamCredentialDetailPath({ serverId: scope.serverId, teamId }, resourceId) as never);
+  }, [onClose, router, scope.serverId]);
+  const sectionsRef = React.useRef(sections);
+  sectionsRef.current = sections;
+  const actions = React.useMemo<ShareSheetActions>(() => {
+    const withTeam = (grant: Readonly<{ kind: string }>, run: (teamId: string) => void) => {
+      const teamId = teamIdOf(grant);
+      if (teamId !== null) run(teamId);
+    };
+    return {
       setQuery,
       retryDirectory: directory.retry,
       loadMore: directory.loadMore,
-      addPrincipal: (principal) => {
-        if (principal.kind !== 'team') return;
-        onClose();
-        router.push(
-          teamCredentialCreatePath(
-            { serverId: scope.serverId, teamId: principal.teamId },
-            source,
-          ) as never,
-        );
+      addPrincipal: (principal) => withTeam(principal, (teamId) => {
+        const presentation = sectionsRef.current.flatMap((section) => section.candidates)
+          .find((candidate) => teamIdOf(candidate.principal.ref) === teamId)?.principal;
+        if (presentation) controller.add(presentation);
+      }),
+      retryMutation: (grant) => withTeam(grant, controller.retry),
+      setAccessLevel: (grant, level) => withTeam(grant, (teamId) => {
+        if (level === 'view' || level === 'edit') void controller.setLevel(teamId, level);
+      }),
+      requestRemove: (grant) => withTeam(grant, (teamId) => controller.requestRemove(teamId)),
+      confirmRemove: (grant) => withTeam(grant, (teamId) => void controller.remove(teamId)),
+      cancelRemove: (grant) => withTeam(grant, (teamId) => controller.setConfirmingRemove(teamId, false)),
+      explain: (reason) => {
+        const action = reason.action;
+        Modal.alert(t('shareSheet.credentials.title'), reason.message, action
+          ? [{ text: t('common.cancel'), style: 'cancel' }, { text: action.label, onPress: action.onPress }]
+          : undefined);
       },
-      retryMutation: () => {},
-      setAccessLevel: () => {},
-      requestRemove: () => {},
-      confirmRemove: () => {},
-      cancelRemove: () => {},
-      explain: () => {},
-    }),
-    [
-      directory.loadMore,
-      directory.retry,
-      onClose,
-      router,
-      scope.serverId,
-      source,
-    ],
-  );
+    };
+  }, [controller, directory.loadMore, directory.retry]);
   const model = React.useMemo<ShareSheetModel>(
     () => ({
       revision: 0,
       editable: true,
       stale: false,
       owner: null,
-      grants: NO_GRANTS,
+      grants: controller.grants,
       directory: { query, sections },
     }),
-    [query, sections],
+    [controller.grants, query, sections],
   );
   return (
-    <ShareSheet host={SHARE_SHEET_HOST}
-      model={model}
-      actions={actions}
-      adapter={adapter}
-      presentation="full"
-      onRequestClose={onClose}
-      testID="credential-share"
-    />
+    <>
+      {controller.resolvingTeamIds.map((teamId) => (
+        <CredentialTeamOfferResolver
+          key={teamId}
+          scope={scope}
+          teamId={teamId}
+          source={source}
+          onResolved={controller.resolve}
+          onOpenResource={openResource}
+        />
+      ))}
+      <ShareSheet host={SHARE_SHEET_HOST}
+        model={model}
+        actions={actions}
+        adapter={adapter}
+        presentation="full"
+        onRequestClose={onClose}
+        openRowRequest={controller.openRowRequest}
+        testID="credential-share"
+      />
+    </>
   );
 }
 

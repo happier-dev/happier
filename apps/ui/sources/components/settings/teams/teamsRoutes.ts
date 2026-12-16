@@ -43,29 +43,6 @@ export function teamsDirectoryPath(): '/settings/teams' {
     return '/settings/teams';
 }
 
-/** Opens Team selection for an exact connected-account source. */
-export function teamsDirectoryShareCredentialPath(source: TeamCredentialSourceHint): `/settings/teams?${string}` {
-    const query = new URLSearchParams({
-        credentialSourceKind: source.kind,
-        credentialSourceServerId: source.serverId,
-        ...(source.kind === 'provider_connection'
-            ? {
-                credentialSourceConnectionId: source.connectionId,
-                credentialSourceSlotId: source.credentialSlotId,
-                credentialSourceMachineId: source.machineId,
-                credentialSourceConnectionSecurityFingerprint: source.connectionSecurityFingerprint,
-            }
-            : {
-                credentialSourcePluginId: source.kind === 'connected_account' ? source.account.service.pluginId : source.service.pluginId,
-                credentialSourceLocalId: source.kind === 'connected_account' ? source.account.service.localId : source.service.localId,
-                ...(source.kind === 'connected_account'
-                    ? { credentialSourceAccountId: source.account.accountId }
-                    : { credentialSourceGroupId: source.groupId }),
-            }),
-    });
-    return `${teamsDirectoryPath()}?${query.toString()}`;
-}
-
 export function teamsCreatePath(options?: Readonly<{ administrationServerId?: string }>): '/settings/teams/new' | `/settings/teams/new?${string}` {
     const serverId = options?.administrationServerId?.trim();
     const base = `${teamsDirectoryPath()}/new` as const;
@@ -229,35 +206,13 @@ export function teamCredentialsPath(address: TeamAddress): `/settings/teams/${st
 }
 
 /**
- * Offering a source to this Team. It sits beside the list rather than under a
- * resource because no resource exists yet; the draft it owns belongs to this
- * route, so leaving and returning starts a new offer rather than resurrecting a
- * half-configured one.
+ * Offering a source to this Team, from the Team's own Credentials page. It sits
+ * beside the list rather than under a resource because no resource exists yet;
+ * the draft it owns belongs to this route, so leaving and returning starts a new
+ * offer rather than resurrecting a half-configured one.
  */
-export function teamCredentialCreatePath(
-    address: TeamAddress,
-    source?: TeamCredentialSourceHint,
-): `/settings/teams/${string}/${string}/credentials/new${'' | `?${string}`}` {
-    const path = `${teamCredentialsPath(address)}/new` as const;
-    if (!source) return path;
-    const query = new URLSearchParams({
-        credentialSourceKind: source.kind,
-        ...(source.kind === 'provider_connection'
-            ? {
-                credentialSourceConnectionId: source.connectionId,
-                credentialSourceSlotId: source.credentialSlotId,
-                credentialSourceMachineId: source.machineId,
-                credentialSourceConnectionSecurityFingerprint: source.connectionSecurityFingerprint,
-            }
-            : {
-                credentialSourcePluginId: source.kind === 'connected_account' ? source.account.service.pluginId : source.service.pluginId,
-                credentialSourceLocalId: source.kind === 'connected_account' ? source.account.service.localId : source.service.localId,
-                ...(source.kind === 'connected_account'
-                    ? { credentialSourceAccountId: source.account.accountId }
-                    : { credentialSourceGroupId: source.groupId }),
-            }),
-    });
-    return `${path}?${query.toString()}`;
+export function teamCredentialCreatePath(address: TeamAddress): `/settings/teams/${string}/${string}/credentials/new` {
+    return `${teamCredentialsPath(address)}/new`;
 }
 
 export function teamCredentialDetailPath(address: TeamAddress, resourceId: string): `/settings/teams/${string}/${string}/credentials/${string}` {

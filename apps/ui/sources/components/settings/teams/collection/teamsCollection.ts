@@ -1,7 +1,5 @@
 import { teamAddressKey, type TeamAddress } from '@/sync/domains/teams/teamAddress';
 
-import { firstRouteParam } from '../teamRouteParams';
-import type { TeamCredentialSourceHint } from '../teamsRoutes';
 import type { TeamsDirectoryRow } from '../teamsDirectoryViewState';
 import { createHappierCollectionVisitMemory, resolveHappierCollectionInitialKey } from '@happier-dev/plugin-ui/presentation';
 
@@ -105,33 +103,4 @@ export function resolveTeamMembersCollectionLanding(
         keys: membershipIds,
         lastVisited: lastVisited && teamAddressKey(lastVisited.address) === teamAddressKey(address) ? lastVisited.membershipId : null,
     });
-}
-
-type RouteParam = string | string[] | undefined;
-
-/** The share-with-Team source a Teams route carries (`teamsDirectoryShareCredentialPath`), or null when incomplete. */
-export function readTeamCredentialSourceHint(params: Readonly<Record<string, RouteParam>>): TeamCredentialSourceHint | null {
-    const read = (key: string) => firstRouteParam(params[key]).trim();
-    const serverId = read('credentialSourceServerId');
-    const kind = read('credentialSourceKind');
-    if (!serverId) return null;
-    if (kind === 'provider_connection') {
-        const connectionId = read('credentialSourceConnectionId');
-        const credentialSlotId = read('credentialSourceSlotId');
-        const machineId = read('credentialSourceMachineId');
-        const connectionSecurityFingerprint = read('credentialSourceConnectionSecurityFingerprint');
-        return connectionId && credentialSlotId && machineId && connectionSecurityFingerprint
-            ? { kind: 'provider_connection', serverId, machineId, connectionId, credentialSlotId, connectionSecurityFingerprint }
-            : null;
-    }
-    const pluginId = read('credentialSourcePluginId');
-    const localId = read('credentialSourceLocalId');
-    if (!pluginId || !localId) return null;
-    const service = { pluginId, localId };
-    if (kind === 'connected_pool') {
-        const groupId = read('credentialSourceGroupId');
-        return groupId ? { kind: 'connected_pool', serverId, service, groupId } : null;
-    }
-    const accountId = read('credentialSourceAccountId');
-    return accountId ? { kind: 'connected_account', serverId, account: { service, accountId } } : null;
 }

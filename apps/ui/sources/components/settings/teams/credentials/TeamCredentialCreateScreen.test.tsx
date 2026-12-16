@@ -166,15 +166,17 @@ function answerRequestPolicySupport(serverId: string, modelId: string): void {
 // Load the real screen graph outside individual interaction deadlines.
 const { TeamCredentialCreateScreen } = await import('./TeamCredentialCreateScreen');
 
-async function renderCreate(
-    serverId: string,
-    sourceHint?: Readonly<
-        | { kind: 'connected_account'; pluginId: string; localId: string; accountId: string }
-        | { kind: 'connected_pool'; pluginId: string; localId: string; groupId: string }
-        | { kind: 'provider_connection'; machineId: string; connectionId: string; credentialSlotId: string; connectionSecurityFingerprint: string }
-    >,
-) {
-    return renderScreen(<TeamCredentialCreateScreen serverId={serverId} teamId="team-1" sourceHint={sourceHint} />);
+async function renderCreate(serverId: string) {
+    return renderScreen(<TeamCredentialCreateScreen serverId={serverId} teamId="team-1" />);
+}
+
+async function chooseFirstSource(screen: Awaited<ReturnType<typeof renderCreate>>): Promise<void> {
+    await waitForTestId(screen, 'team-credential-create-source');
+    await vi.waitFor(() => expect(screen.findByTestId('team-credential-create-source')?.props.disabled).not.toBe(true));
+    await screen.pressByTestIdAsync('team-credential-create-source');
+    const picker = shownModals.find((modal) => modal.chrome?.testID === 'team-credential-source-picker:modal');
+    const step = picker?.props?.rootStep as { sections: { options: { id: string }[] }[] };
+    await act(async () => { (picker?.props?.onSelect as (id: string) => void)(step.sections[0]!.options[0]!.id); });
 }
 
 async function waitForTestId(
@@ -278,10 +280,8 @@ describe('TeamCredentialCreateScreen', () => {
         const candidate = teamCredentialSourceCandidateFixture({ directExportSupport: 'unsupported' });
         harness.answer(serverId, SOURCES_PATH, { body: { candidates: [candidate],
             supportedKinds: ['connected_pool'], brokerPresentation: emptyBrokerPresentation() } });
-        if (candidate.source.kind !== 'connected_pool') throw new Error('expected pool fixture');
-        const screen = await renderCreate(serverId, { kind: 'connected_pool',
-            pluginId: candidate.source.target.service.pluginId, localId: candidate.source.target.service.localId,
-            groupId: candidate.source.target.groupId });
+        const screen = await renderCreate(serverId);
+        await chooseFirstSource(screen);
         await waitForTestId(screen, 'team-credential-create-ceiling:brokered_only');
         expect(screen.findByTestId('team-credential-create-ceiling:direct_allowed')).toBeNull();
         expect(screen.getTextContent()).toContain('teams.credentials.edit.directUnsupported');
@@ -294,10 +294,8 @@ describe('TeamCredentialCreateScreen', () => {
         const candidate = teamCredentialSourceCandidateFixture({ directExportSupport: 'unsupported' });
         harness.answer(serverId, SOURCES_PATH, { body: { candidates: [candidate],
             supportedKinds: ['connected_pool'], brokerPresentation: emptyBrokerPresentation() } });
-        if (candidate.source.kind !== 'connected_pool') throw new Error('expected pool fixture');
-        const screen = await renderCreate(serverId, { kind: 'connected_pool',
-            pluginId: candidate.source.target.service.pluginId, localId: candidate.source.target.service.localId,
-            groupId: candidate.source.target.groupId });
+        const screen = await renderCreate(serverId);
+        await chooseFirstSource(screen);
         await waitForTestId(screen, 'team-credential-create-ceiling:brokered_only');
         expect(screen.getTextContent()).toContain('teams.credentials.limits.accessFirst');
         expect(screen.getTextContent()).not.toContain('teams.credentials.limits.directOnly');
@@ -730,159 +728,6 @@ describe('TeamCredentialCreateScreen', () => {
         expect(everyoneDetail()).toBe('teams.credentials.delivery.both');
         await screen.pressByTestIdAsync('team-credential-create-ceiling:brokered_only');
         expect(everyoneDetail()).toBe('teams.credentials.delivery.brokered');
-    });
-
-    it('keeps the connected-account source selected when entered from its Settings detail', async () => {
-        const serverId = await addHome();
-        answerViewer(serverId, true);
-        const candidate = teamCredentialSourceCandidateFixture({
-            source: {
-                v: 1,
-                kind: 'connected_account',
-                target: {
-                    kind: 'account',
-                    account: {
-                        service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' },
-                        accountId: 'work',
-                    },
-                },
-                credentialIncarnation: 'credential-life-1',
-            },
-            candidateId: 'candidate-account-1',
-            label: 'Work account',
-            memberCount: null,
-        });
-        harness.answer(serverId, SOURCES_PATH, {
-            body: { candidates: [candidate], supportedKinds: ['connected_account'], brokerPresentation: emptyBrokerPresentation() },
-        });
-
-        const screen = await renderCreate(serverId, {
-            kind: 'connected_account', pluginId: 'happier.agent.codex', localId: 'openai-codex', accountId: 'work',
-        });
-        await waitForTestId(screen, 'team-credential-create-review-source');
-        await vi.waitFor(() => expect(screen.findByTestId('team-credential-create-name')?.props.value).toBe('Work account'));
-
-        expect(screen.findByTestId('team-credential-create-name')?.props.value).toBe('Work account');
-    });
-
-    it('keeps the Pool source selected when entered from its Settings detail', async () => {
-        const serverId = await addHome();
-        answerViewer(serverId, true);
-        const candidate = teamCredentialSourceCandidateFixture({});
-        harness.answer(serverId, SOURCES_PATH, {
-            body: {
-                candidates: [candidate],
-                supportedKinds: ['connected_pool'],
-                brokerPresentation: {
-                    selectedTarget: null,
-                    eligibleTargets: [{ machineId: 'machine-broker', displayName: 'Office Mac', availability: 'offline' }],
-                    selectedPool: null,
-                    eligiblePools: [],
-                },
-            },
-        });
-
-        const screen = await renderCreate(serverId, {
-            kind: 'connected_pool',
-            pluginId: candidate.source.kind === 'connected_pool' ? candidate.source.target.service.pluginId : '',
-            localId: candidate.source.kind === 'connected_pool' ? candidate.source.target.service.localId : '',
-            groupId: candidate.source.kind === 'connected_pool' ? candidate.source.target.groupId : '',
-        });
-        await waitForTestId(screen, 'team-credential-create-review-source');
-        await vi.waitFor(() => expect(screen.findByTestId('team-credential-create-name')?.props.value).toBe(candidate.label));
-
-        expect(screen.findByTestId('team-credential-create-name')?.props.value).toBe(candidate.label);
-    });
-
-    it('re-resolves a Provider connection hint to its exact current pinned candidate', async () => {
-        const serverId = await addHome();
-        answerViewer(serverId, true);
-        answerProviderConnections(providerOffer('pc_work', 'Work Provider'));
-        harness.answer(serverId, SOURCES_PATH, {
-            body: { candidates: [], supportedKinds: ['provider_connection'], brokerPresentation: emptyBrokerPresentation() },
-        });
-
-        const screen = await renderCreate(serverId, {
-            kind: 'provider_connection', machineId: 'machine-a', connectionId: 'pc_work', credentialSlotId: 'apiKey', connectionSecurityFingerprint: 'connection-security:v1:pc_work',
-        });
-        await waitForTestId(screen, 'team-credential-create-review-source');
-        await vi.waitFor(() => expect(screen.findByTestId('team-credential-create-name')?.props.value).toBe('Work Provider'));
-
-        expect(screen.findByTestId('team-credential-create-name')?.props.value).toBe('Work Provider');
-        const describeRequest = providerHarness.state.requests.find(
-            (request) => request.method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE,
-        );
-        expect(describeRequest?.payload).not.toHaveProperty('connectionId');
-    });
-
-    it('does not preselect a Provider hint from a different Machine incarnation', async () => {
-        const serverId = await addHome();
-        answerViewer(serverId, true);
-        answerProviderConnections(providerOffer('pc_work', 'Work Provider'));
-        harness.answer(serverId, SOURCES_PATH, {
-            body: { candidates: [], supportedKinds: ['provider_connection'], brokerPresentation: emptyBrokerPresentation() },
-        });
-
-        const screen = await renderCreate(serverId, {
-            kind: 'provider_connection', machineId: 'machine-stale', connectionId: 'pc_work', credentialSlotId: 'apiKey', connectionSecurityFingerprint: 'connection-security:v1:pc_work',
-        });
-        await waitForTestId(screen, 'team-credential-create-source');
-        await vi.waitFor(() => expect(providerHarness.state.requests.some(
-            (request) => request.method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE,
-        )).toBe(true));
-
-        const describeRequest = providerHarness.state.requests.find(
-            (request) => request.method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE,
-        );
-        expect(describeRequest?.payload).toMatchObject({ machineId: 'machine-a' });
-        expect(screen.findByTestId('team-credential-create-name')?.props.value).toBe('');
-        await screen.pressByTestIdAsync('team-credential-create-source');
-        const picker = shownModals.find((modal) => modal.chrome?.testID === 'team-credential-source-picker:modal');
-        expect(picker?.props?.selectedOptionId).toBeNull();
-    });
-
-    it('does not preselect a hinted source this Account can no longer offer', async () => {
-        const serverId = await addHome();
-        answerViewer(serverId, true);
-        answerProviderConnections(providerOffer('pc_work', 'Work Provider'));
-        harness.answer(serverId, SOURCES_PATH, {
-            body: { candidates: [], supportedKinds: ['provider_connection'], brokerPresentation: emptyBrokerPresentation() },
-        });
-
-        const screen = await renderCreate(serverId, {
-            kind: 'provider_connection', machineId: 'machine-a', connectionId: 'pc_retired', credentialSlotId: 'apiKey', connectionSecurityFingerprint: 'connection-security:v1:pc_retired',
-        });
-        await waitForTestId(screen, 'team-credential-create-source');
-        await vi.waitFor(() => expect(screen.findByTestId('team-credential-create-source')?.props.disabled).not.toBe(true));
-
-        await screen.pressByTestIdAsync('team-credential-create-source');
-        const picker = shownModals.find((modal) => modal.chrome?.testID === 'team-credential-source-picker:modal');
-        expect(picker?.props?.selectedOptionId).toBeNull();
-        expect(screen.findByTestId('team-credential-create-name')?.props.value).toBe('');
-    });
-
-    it('does not preselect a Provider hint after its connection fingerprint rotates', async () => {
-        const serverId = await addHome();
-        answerViewer(serverId, true);
-        answerProviderConnections(providerOffer('pc_work', 'Work Provider', 'connection-security:v1:current'));
-        harness.answer(serverId, SOURCES_PATH, {
-            body: { candidates: [], supportedKinds: ['provider_connection'], brokerPresentation: emptyBrokerPresentation() },
-        });
-
-        const screen = await renderCreate(serverId, {
-            kind: 'provider_connection',
-            machineId: 'machine-a',
-            connectionId: 'pc_work',
-            credentialSlotId: 'apiKey',
-            connectionSecurityFingerprint: 'connection-security:v1:retired',
-        });
-        await waitForTestId(screen, 'team-credential-create-source');
-        await vi.waitFor(() => expect(screen.findByTestId('team-credential-create-source')?.props.disabled).not.toBe(true));
-
-        expect(screen.findByTestId('team-credential-create-name')?.props.value).toBe('');
-        await screen.pressByTestIdAsync('team-credential-create-source');
-        const picker = shownModals.at(-1);
-        expect(picker?.props?.selectedOptionId).toBeNull();
     });
 
     it('reaches audience principals through the canonical chooser rather than an inline roster', async () => {

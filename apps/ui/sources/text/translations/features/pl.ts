@@ -18438,11 +18438,12 @@ const shareSheetTranslations = { pl: {
         credentials: {
             poolPaidCredits: "Członkowie zespołu z dostępem do tej puli mogą korzystać z Twoich płatnych kredytów.",
             title: 'Kto może go używać',
-            levels: { canUse: 'Może używać' },
-            help: { use: 'ich agenci działają przez twoją maszynę; nigdy go nie widzą' },
-            description: 'Wybierz zespół. Potem wybierzesz, przez którą maszynę idzie użycie i kto w zespole je dostaje.',
+            levels: { canUse: "Pozwól używać", giveValue: "Przekaż wartość" },
+            help: { use: 'ich agenci działają przez twoją maszynę; nigdy go nie widzą', value: "mogą też skopiować wartość i używać jej bez twojej maszyny" },
+            description: "Dodaj zespół. Agenci jego członków mogą od razu z niego korzystać.",
             footnote: 'Agenci członków używają go przez twoją maszynę. Nigdy go nie widzą.',
             searchPlaceholder: 'Dodaj zespół',
+            reasons: { choosePlacement: "Wybierz maszynę, przez którą idzie użycie.", adminChooses: "Administrator zespołu wybiera, kto w zespole może go używać.", alreadyShared: "Już udostępnione temu zespołowi.", openShared: "Otwórz", sourceUnavailable: "Ten zespół nie może teraz przyjąć tych danych logowania." },
         },
         folders: {
             title: "Udostępnianie folderu",

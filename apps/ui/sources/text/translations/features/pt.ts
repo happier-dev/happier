@@ -18396,11 +18396,12 @@ const shareSheetTranslations = { pt: {
         credentials: {
             poolPaidCredits: "Os membros da equipe com acesso a este pool podem usar seus créditos pagos.",
             title: 'Quem pode usar',
-            levels: { canUse: 'Pode usar' },
-            help: { use: 'os agentes deles passam pela tua máquina; nunca o veem' },
-            description: 'Escolhe uma equipa. Depois escolhes por que máquina passa o uso e quem na equipa o recebe.',
+            levels: { canUse: "Deixar usar", giveValue: "Dar-lhes o valor" },
+            help: { use: 'os agentes deles passam pela tua máquina; nunca o veem', value: "também podem copiar o valor e usá-lo sem a tua máquina" },
+            description: "Adiciona uma equipa. Os agentes dos membros podem usá-lo de imediato.",
             footnote: 'Os agentes dos membros usam pela sua máquina. Eles nunca veem o valor.',
             searchPlaceholder: 'Adicionar uma equipa',
+            reasons: { choosePlacement: "Escolhe a máquina por onde passa o uso.", adminChooses: "Um administrador da equipa escolhe quem na equipa o pode usar.", alreadyShared: "Já partilhado com esta equipa.", openShared: "Abrir", sourceUnavailable: "Esta equipa não pode receber esta credencial agora." },
         },
         folders: {
             title: "Partilha da pasta",

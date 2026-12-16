@@ -93,6 +93,30 @@ describe('ShareSheet full presentation', () => {
         await vi.waitFor(() => expect(screen.findByTestId('document-share-search-empty')).not.toBeNull());
     });
 
+    it('says a loading Team directory once, on its Browse row, and leaves Suggested Teams out until Teams arrive', async () => {
+        vi.useFakeTimers();
+        const team = presentSharePrincipal({ ref: { kind: 'team', teamId: 'platform' }, name: 'Platform' });
+        const rows = [{ principal: team, addition: { kind: 'allowed' as const }, operation: { kind: 'idle' as const } }];
+        const render = (arrived: boolean) => <SelectionList testID="directory-test" inputValue="" onSelect={noop} onRequestClose={noop}
+            rootStep={buildShareSheetSelectionStep({ host: SHARE_SHEET_HOST, model: { ...model, revision: arrived ? 1 : 0, directory: {
+                query: '', sections: [{ kind: 'team', title: 'Teams', candidates: arrived ? rows : [], status: arrived ? 'idle' : 'loading',
+                    resolved: arrived, cursor: null, hasMore: false, loadingMore: false, resolveCandidates: async () => arrived ? rows : [] }],
+            } }, actions, adapter, presentation: 'full', idPrefix: '', onExpand: noop })} />;
+        const screen = await renderScreen(render(false));
+        await flushHookEffects();
+        await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+        expect(screen.findByTestId('document-share-browse:team')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(t('common.loading'));
+        // The Browse row says it; a headless Suggested Teams section would say it a second time, out of the row column.
+        expect(screen.findByTestId('directory-test:section:directory:team')).toBeNull();
+
+        await screen.update(render(true));
+        await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+        await vi.waitFor(() => expect(screen.findByTestId('directory-test:section:directory:team')).not.toBeNull());
+        expect(screen.getTextContent()).toContain('Platform');
+        expect(screen.getTextContent()).not.toContain(t('common.loading'));
+    });
+
     it('keeps a selected grant while folded directories become searched asynchronous results across kinds', async () => {
         const chosen = presentSharePrincipal({ ref: { kind: 'account', accountId: 'chosen' }, name: 'Shared person' });
         const candidate = presentSharePrincipal({ ref: { kind: 'account', accountId: 'other' }, name: 'Shared colleague' });

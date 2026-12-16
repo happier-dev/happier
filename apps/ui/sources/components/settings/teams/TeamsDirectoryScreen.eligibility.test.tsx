@@ -11,7 +11,6 @@ import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const routerPush = vi.hoisted(() => vi.fn());
-const routeParams = vi.hoisted(() => ({ current: {} as Record<string, string> }));
 const virtualizedBoundary = vi.hoisted(() => ({ props: null as Record<string, unknown> | null }));
 
 // Native recycling is the boundary; keep the app's list normalization and adapters real.
@@ -25,7 +24,7 @@ installSettingsViewCommonModuleMocks({
     router: async () => ({
         useRouter: () => ({ push: routerPush, replace: vi.fn(), back: vi.fn() }),
         useNavigation: () => ({ setOptions: vi.fn() }),
-        useLocalSearchParams: () => routeParams.current,
+        useLocalSearchParams: () => ({}),
     }),
 });
 
@@ -64,7 +63,6 @@ beforeEach(async () => {
     await harness.reset();
     await harness.selectHomes([]);
     routerPush.mockReset();
-    routeParams.current = {};
     virtualizedBoundary.props = null;
 });
 
@@ -114,35 +112,6 @@ describe('TeamsDirectoryScreen Team-creation eligibility', () => {
             publishAppliedActiveServerSnapshot(previousHome, false);
             launch.dispose();
         }
-    });
-
-    it('continues a connected-account Share with Team intent into that Team create route', async () => {
-        const home = await harness.addHome({
-            name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'member-a', teamsEnabled: true,
-        });
-        await harness.selectHomes([home]);
-        harness.answer(home, ELIGIBILITY_PATH, { body: { teamsEnabled: true, createTeam: false, createTeamForChosenAccount: false } });
-        harness.answer(home, TEAMS_LIST_PATH, {
-            body: { items: [teamSummaryFixture({ id: 'alpha', name: 'Alpha' })], nextCursor: null },
-        });
-        routeParams.current = {
-            credentialSourceKind: 'connected_account',
-            credentialSourceServerId: home,
-            credentialSourcePluginId: 'openai-codex',
-            credentialSourceLocalId: 'openai-codex',
-            credentialSourceAccountId: 'work',
-        };
-
-        const screen = await renderDirectory();
-        await vi.waitFor(() => expect(collectRenderedTestIds(screen.tree.toJSON()))
-            .toContain(`teams-row:${home}:alpha`));
-        screen.pressByTestId(`teams-row:${home}:alpha`);
-
-        expect(routerPush).toHaveBeenCalledWith(
-            `/settings/teams/${home}/alpha/credentials/new?credentialSourceKind=connected_account&credentialSourcePluginId=openai-codex&credentialSourceLocalId=openai-codex&credentialSourceAccountId=work`,
-        );
-        expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('teams-directory-toggle-archived');
-        expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('teams-directory-new');
     });
 
     it('searches the retained cross-Home directory inside one virtualized scroll owner', async () => {

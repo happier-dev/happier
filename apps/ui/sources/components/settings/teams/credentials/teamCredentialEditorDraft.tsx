@@ -2,7 +2,10 @@ import * as React from 'react';
 import type { TeamCredentialBrokerPlacementV1, TeamCredentialDeliveryModeV1, TeamCredentialRouteV1, TeamCredentialRequestPolicyV1, TeamCredentialRequestProtocolKindV1, TeamCredentialResourceReplacementV1, TeamCredentialResourceSummaryV1, TeamCredentialSourceBindingV1, TeamCredentialUsageCapabilitiesV1, TeamCredentialUsageLimitMetricV1, TeamCredentialUsageLimitPeriodV1, TeamCredentialUsageLimitSubjectKindV1, TeamCredentialUsageLimitV1 } from '@happier-dev/protocol/teams';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { useUnistyles } from 'react-native-unistyles';
+import { HappierField } from '@happier-dev/plugin-ui/presentation';
 import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { Eyebrow } from '@/components/ui/text/Eyebrow';
 import {
     buildMachinePoolRowPresentations,
@@ -464,6 +467,11 @@ export const TeamCredentialBrokerPlacementSection = React.memo(function TeamCred
     title?: string;
     /** Recipient-safe Pool labels are opened by the mounted owner, never by this draft module. */
     poolDisplayNames?: Readonly<Record<string, string | null>>;
+    /**
+     * `field`: the Machine as a labelled field that opens its chooser, for a choice made inside another row
+     * (a Team's row in the Share sheet). A page's own section otherwise.
+     */
+    presentation?: 'section' | 'field';
 }>) {
     const {
         brokerPresentation,
@@ -475,6 +483,8 @@ export const TeamCredentialBrokerPlacementSection = React.memo(function TeamCred
         scope,
         testIDPrefix,
     } = props;
+    const { theme } = useUnistyles();
+    const pluginTheme = usePluginUiTheme(theme);
     const activeScope = useActiveServerAccountScope();
     const homeMachines = useMachineListForServer(scope.serverId);
     const pickerRows = useMachineAdministrationTargetPickerRows();
@@ -537,12 +547,14 @@ export const TeamCredentialBrokerPlacementSection = React.memo(function TeamCred
         onClear: () => onChange(null),
     });
 
-    return (
-        <>
+    const machineLabel = props.title ?? t('teams.credentials.detail.brokerLabel');
+    const field = props.presentation === 'field';
+    const machineSelector = (
             <MachineAdministrationTargetSelector
                 selection={machineSelection.selection}
                 testIDPrefix={testIDPrefix}
-                groupTitle={props.title ?? t('teams.credentials.detail.brokerLabel')}
+                {...(field ? { presentation: 'field' as const, chipLabel: machineLabel } : {})}
+                groupTitle={machineLabel}
                 unselectedTitle={t('teams.credentials.detail.brokerNone')}
                 missingTargetTitle={t('teams.credentials.detail.brokerUnnamedMachine')}
                 missingTargetSubtitle={null}
@@ -561,6 +573,11 @@ export const TeamCredentialBrokerPlacementSection = React.memo(function TeamCred
                     unnamedTitle: t('teams.credentials.detail.brokerUnnamedMachine'),
                 })}
             />
+    );
+
+    return (
+        <>
+            {field ? <HappierField label={machineLabel} theme={pluginTheme}>{machineSelector}</HappierField> : machineSelector}
             {/* A section with nothing to choose, load or clear is not shown. */}
             {poolChoicesVisible || draftPoolPlacement !== null ? <ItemGroup
                 title={t('machinePools.myTitle')}

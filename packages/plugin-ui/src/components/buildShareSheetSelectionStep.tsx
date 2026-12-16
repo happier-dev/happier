@@ -182,8 +182,9 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
             }];
         });
     };
-    const sourceSection = (source: ShareDirectorySectionModel): SelectionListSectionDescriptor => buildDirectorySelectionSection({
-        loadingLabel: host.text('common.loading'), source, id: `directory:${source.kind}`, title: input.directoryKind
+    // A directory says it is loading once: on its Browse row when it has one, otherwise in its own section.
+    const sourceSection = (source: ShareDirectorySectionModel, browseSaysLoading: boolean): SelectionListSectionDescriptor => buildDirectorySelectionSection({
+        ...(browseSaysLoading ? {} : { loadingLabel: host.text('common.loading') }), source, id: `directory:${source.kind}`, title: input.directoryKind
             ? source.title : host.suggestions(source.title),
         resolverKey: JSON.stringify([source.resolverKey ?? source.kind, [...excluded], source.resolveCandidates ? undefined : model.revision]),
         // A directory step is the section, so its first load shows a skeleton row. On the root, suggestions
@@ -248,7 +249,12 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
         // A settled refusal (the Home answered and asking again cannot change it) says why in place of the
         // directory: no Retry, no suggestions and no Browse into a list that cannot answer.
         const refusal = source.status === 'error' && source.error && !source.error.retryable ? source.error : undefined;
-        if (suggestionsShown && !refusal) suggestionSections.push(sourceSection(source));
+        // A searchable directory (a resolver) is always one Browse away: a query's page says nothing about everyone
+        // else. A fixed people list already shown as suggestions needs Browse only for its next page.
+        const browsable = !refusal && (source.resolveCandidates !== undefined || source.hasMore
+            || (source.candidates.length > 0 && !(kind === 'account' && suggestionsShown)));
+        const browseRow = !input.directoryKind && !input.tabbed && browsable;
+        if (suggestionsShown && !refusal) suggestionSections.push(sourceSection(source, browseRow));
         const controls: SelectionListOption[] = [];
         const failure = source.status === 'error' && source.error
             && (input.directoryKind !== undefined || failureOwner.get(source.error.message) === kind) ? source.error : undefined;
@@ -262,11 +268,7 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
         } : { id: `retry:${kind}`, label: failure.message, labelLines: 0,
             rightAccessoryOutsidePressable: true, rightAccessory: () => <ShareRowAction useHost={host.useGrantRowPresentation} label={host.text('common.retry')}
                 testID={`${idPrefix}${ns}-directory-retry:${kind}`} onPress={() => actions.retryDirectory(kind)} /> };
-        // A searchable directory (a resolver) is always one Browse away: a query's page says nothing about everyone
-        // else. A fixed people list already shown as suggestions needs Browse only for its next page.
-        const browsable = !refusal && (source.resolveCandidates !== undefined || source.hasMore
-            || (source.candidates.length > 0 && !(kind === 'account' && suggestionsShown)));
-        if (!input.directoryKind && !input.tabbed && browsable) controls.push({ id: `browse:${kind}`,
+        if (browseRow) controls.push({ id: `browse:${kind}`,
             label: host.text(kind === 'account' ? 'shareSheet.browsePeople' : kind === 'team' ? 'shareSheet.browseTeams' : 'shareSheet.browseGroups'),
             icon: () => <host.Icon name="users" />,
             ...(source.status === 'loading' || source.status === 'refreshing' ? { subtitle: host.text('common.loading') } : {}),

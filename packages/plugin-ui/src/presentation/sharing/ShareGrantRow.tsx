@@ -156,18 +156,20 @@ export function HappierShareGrantRow(props: HappierShareGrantRowProps) {
   // Choosing a level applies it at once, so what each offered level allows is said beside the choice, not behind Details.
   const meanings = levels?.flatMap(level => level.help ? [{ label: level.label, text: level.help }] : []) ?? [];
   const request = removal?.kind === 'allowed' ? removal.request : undefined;
+  // One column on the row's text edge: a level to choose (with the way out at its end), then what this grant
+  // still needs (the caller's details) with why its level is held under it, and removal last.
   return <View style={{ gap: 8 }}>
-    {props.lockedReason ? <Text tone="secondary">{props.lockedReason}</Text> : null}
-    {/* The level and the way out share one line: choose a level, or remove access at its end. */}
-    {levels || request ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-      {levels ? <Choice accessibilityLabel={props.levelsAccessibilityLabel ?? ''} disabled={props.busy}
-        choices={levels.map(level => ({ ...level, disabled: props.busy || level.disabled }))} /> : null}
-      {request ? action({ tone: 'destructive', ...request }, props.busy, !levels) : null}
+    {levels ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+      <Choice accessibilityLabel={props.levelsAccessibilityLabel ?? ''} disabled={props.busy}
+        choices={levels.map(level => ({ ...level, disabled: props.busy || level.disabled }))} />
+      {request ? action({ tone: 'destructive', ...request }, props.busy) : null}
     </View> : null}
     {meanings.length ? <HappierShareLevelMeanings host={host} levels={meanings} variant="meta" /> : null}
     {props.details}
+    {props.lockedReason ? <Text tone="secondary">{props.lockedReason}</Text> : null}
     {props.error ? <Text accessibilityLiveRegion="polite" tone="secondary">{props.error}</Text> : null}
     {props.retry ? action(props.retry, false, true) : null}
+    {request && !levels ? action({ tone: 'destructive', ...request }, props.busy, true) : null}
     {removal?.kind === 'confirming' ? <>
       {removal.consequences.map(consequence => <Text key={consequence} testID={removal.consequenceTestID}
         accessibilityLiveRegion="polite" tone="secondary">{consequence}</Text>)}

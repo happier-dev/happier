@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Redirect, useLocalSearchParams, useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
+import { Redirect, useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { DestinationBodyLoading } from '@/components/appShell/workspace/DestinationBodyLoading';
 import { useRouteLaunchCurtainHold } from '@/components/appShell/workspace/useRouteLaunchCurtainHold';
 
@@ -19,13 +19,12 @@ import { teamAddressKey, type TeamAddress } from '@/sync/domains/teams/teamAddre
 import { t } from '@/text';
 
 import { TeamRow } from './TeamRow';
-import { teamCredentialCreatePath, teamDetailPath, teamsCreatePath, type TeamCredentialSourceHint } from './teamsRoutes';
+import { teamDetailPath, teamsCreatePath } from './teamsRoutes';
 import type { TeamsDirectoryRow, TeamsDirectoryUnavailableHome } from './teamsDirectoryViewState';
 import { teamsDirectoryHomeAction, teamsDirectoryHomeReason, teamsUnavailableHomeReason, teamsUnavailableHomeStateKind } from './teamsDirectoryViewState';
 import { useTeamsCollectionAddButton } from './collection/TeamsCollectionRail';
 import {
     readLastVisitedTeamsCollectionTeam,
-    readTeamCredentialSourceHint,
     resolveTeamsCollectionLanding,
 } from './collection/teamsCollection';
 import { useTeamsCollection, type TeamsCollection } from './collection/useTeamsCollection';
@@ -157,44 +156,26 @@ const TeamsEmptyState = React.memo(function TeamsEmptyState(props: Readonly<{
 });
 
 /**
- * `/settings/teams`. Beside the Teams rail a Team is always open, so the index lands on one (or,
- * when sharing a credential, asks which Team to share it with); where no rail shows, the index is
- * the Teams page and each row pushes its Team.
+ * `/settings/teams`. Beside the Teams rail a Team is always open, so the index lands on one; where
+ * no rail shows, the index is the Teams page and each row pushes its Team.
  */
 export const TeamsDirectoryScreen = React.memo(function TeamsDirectoryScreen() {
     const view = useHappierCollectionIndexView();
-    const params = useLocalSearchParams();
-    const sourceHint = React.useMemo(() => readTeamCredentialSourceHint(params), [params]);
 
-    if (view === 'pending') return <DestinationBodyLoading routeServerId={sourceHint?.serverId} />;
-    if (view === 'land') return <TeamsCollectionLanding sourceHint={sourceHint} />;
-    return <TeamsDirectoryPage sourceHint={sourceHint} />;
+    if (view === 'pending') return <DestinationBodyLoading />;
+    if (view === 'land') return <TeamsCollectionLanding />;
+    return <TeamsDirectoryPage />;
 });
 
 /** Beside the rail: land on a Team, or explain the collection when there is none to land on. */
-const TeamsCollectionLanding = React.memo(function TeamsCollectionLanding(props: Readonly<{
-    sourceHint: TeamCredentialSourceHint | null;
-}>) {
+const TeamsCollectionLanding = React.memo(function TeamsCollectionLanding() {
     const router = useRouter();
-    const collection = useTeamsCollection({ sourceHint: props.sourceHint, query: '' });
+    const collection = useTeamsCollection({ query: '' });
     const { active } = collection;
-    const waiting = !props.sourceHint && active.kind === 'loading' && active.rows.length === 0;
-    const landing = props.sourceHint || waiting
+    const waiting = active.kind === 'loading' && active.rows.length === 0;
+    const landing = waiting
         ? null
         : resolveTeamsCollectionLanding(active.rows, readLastVisitedTeamsCollectionTeam());
-
-    if (props.sourceHint) {
-        // Sharing a credential: the rail beside this page is the choice.
-        return (
-            <ItemList>
-                <PageHeader
-                    testID="teams-share-header"
-                    title={t('teams.credentials.create.title')}
-                    description={t('teams.directory.chooseTeamToShare')}
-                />
-            </ItemList>
-        );
-    }
 
     // The index stays visible during the transition to the chosen Team's lazy route.
     if (waiting || landing) return <>
@@ -217,30 +198,25 @@ const TeamsCollectionLanding = React.memo(function TeamsCollectionLanding(props:
 });
 
 /** The Teams page where no rail shows (phones, narrow windows): the list is the page. */
-const TeamsDirectoryPage = React.memo(function TeamsDirectoryPage(props: Readonly<{
-    sourceHint: TeamCredentialSourceHint | null;
-}>) {
+const TeamsDirectoryPage = React.memo(function TeamsDirectoryPage() {
     const router = useRouter();
-    const { sourceHint } = props;
     const [query, setQuery] = React.useState('');
-    const collection = useTeamsCollection({ sourceHint, query });
+    const collection = useTeamsCollection({ query });
     const active = collection.active;
     const waiting = active.kind === 'loading' && active.unavailableHomes.every(home => home.reason === 'loading');
-    useRouteLaunchCurtainHold(waiting, sourceHint?.serverId);
+    useRouteLaunchCurtainHold(waiting);
 
     const openTeam = React.useCallback(
         (address: TeamAddress) => {
-            router.push((sourceHint
-                ? teamCredentialCreatePath(address, sourceHint)
-                : teamDetailPath(address)) as never);
+            router.push(teamDetailPath(address) as never);
         },
-        [router, sourceHint],
+        [router],
     );
 
     const createTeam = React.useCallback(() => router.push(teamsCreatePath() as never), [router]);
-    const addButton = useTeamsCollectionAddButton({ shown: collection.showCreateTeam && sourceHint === null,
+    const addButton = useTeamsCollectionAddButton({ shown: collection.showCreateTeam,
         canCreate: collection.canCreateTeam, onPress: createTeam });
-    const rows = useTeamsDirectoryRows({ collection, sourceHint, openTeam, createTeam, waiting });
+    const rows = useTeamsDirectoryRows({ collection, openTeam, createTeam, waiting });
 
     const renderRow = React.useCallback(
         ({ item }: Readonly<{ item: TeamsDirectoryVirtualizedRow }>) => item.render(),
@@ -257,8 +233,8 @@ const TeamsDirectoryPage = React.memo(function TeamsDirectoryPage(props: Readonl
                 <>
                     <PageHeader
                         testID="teams-directory-header"
-                        title={sourceHint ? t('teams.credentials.create.title') : t('teams.title')}
-                        description={sourceHint ? t('teams.directory.chooseTeamToShare') : t('teams.pages.directory')}
+                        title={t('teams.title')}
+                        description={t('teams.pages.directory')}
                         actions={addButton}
                     />
                     {collection.searchable ? (
@@ -283,12 +259,11 @@ const TeamsDirectoryPage = React.memo(function TeamsDirectoryPage(props: Readonl
 
 function useTeamsDirectoryRows(input: Readonly<{
     collection: TeamsCollection;
-    sourceHint: TeamCredentialSourceHint | null;
     openTeam: (address: TeamAddress) => void;
     createTeam: () => void;
     waiting: boolean;
 }>): readonly TeamsDirectoryVirtualizedRow[] {
-    const { collection, sourceHint, openTeam, createTeam, waiting } = input;
+    const { collection, openTeam, createTeam, waiting } = input;
     const {
         active,
         archived,
@@ -388,7 +363,7 @@ function useTeamsDirectoryRows(input: Readonly<{
             ));
         }
 
-        if (sourceHint === null && collection.offerArchived) {
+        if (collection.offerArchived) {
             add('toggle-archived', () => (
                 // A quiet button under the list, as on a Team's Groups and the Home's Teams, not a row among the Teams.
                 <ItemGroup surface="none">
@@ -406,7 +381,7 @@ function useTeamsDirectoryRows(input: Readonly<{
             ));
         }
 
-        if (showArchived && sourceHint === null) {
+        if (showArchived) {
             if (visibleArchivedRows.length > 0) {
                 addTeamChunks('archived', t('teams.directory.archivedSection'), visibleArchivedRows);
             } else if (archivedPending) {
@@ -446,7 +421,7 @@ function useTeamsDirectoryRows(input: Readonly<{
         }
 
         return result;
-    }, [active, archived, archivedPending, collection, createTeam, normalizedQuery, openTeam, showArchived, sourceHint, toggleArchived, visibleActiveRows, visibleArchivedRows, waiting]);
+    }, [active, archived, archivedPending, collection, createTeam, normalizedQuery, openTeam, showArchived, toggleArchived, visibleActiveRows, visibleArchivedRows, waiting]);
 }
 
 const teamsDirectoryRowKey = (item: Readonly<{ key: string }>) => item.key;
