@@ -347,6 +347,27 @@ function createMountRecord(input: Readonly<{
     });
 }
 
+type MountedCommandEntry = CurrentUiContextMountRecord['semanticCommands'][number];
+
+function readSharedEffectKey(entry: MountedCommandEntry): string | undefined {
+    return entry.command.kind === 'hostLocal' ? entry.command.sharedEffectKey : undefined;
+}
+
+/** Eligible presenters for the same qualified effect produce one descriptor. */
+function selectMountCommands(record: CurrentUiContextMountRecord, eligible: (entry: MountedCommandEntry, index: number) => boolean) {
+    let effects: Set<string> | undefined;
+    return record.projection.commands.filter((_descriptor, index) => {
+        const entry = record.semanticCommands[index]!;
+        if (!eligible(entry, index)) return false;
+        const key = readSharedEffectKey(entry);
+        if (key === undefined) return true;
+        effects ??= new Set();
+        if (effects.has(key)) return false;
+        effects.add(key);
+        return true;
+    });
+}
+
 /** The single composer admits only the actual foreground overlay's descriptors. Background pages stay withheld. */
 function currentMountProjection(record: CurrentUiContextMountRecord | null, area: string, modalId: string | null,
     modalVisible: boolean): CurrentUiContextMountProjection | null {
@@ -356,25 +377,25 @@ function currentMountProjection(record: CurrentUiContextMountRecord | null, area
     if (area === 'modal' && modalId !== null && record.owner.modalId === modalId) {
         const ids = new Set(foreground.map(entry => entry.id));
         const authorCount = record.enrichment.commands?.length ?? 0;
-        return { ...record.projection, commands: record.projection.commands.filter((entry, index) => index < authorCount || ids.has(entry.id)) };
+        return { ...record.projection, commands: selectMountCommands(record, (entry, index) => index < authorCount || ids.has(entry.id)) };
     }
     if (foreground.length) {
         const ids = new Set(foreground.map(entry => entry.id));
-        return { commands: record.projection.commands.filter(entry => ids.has(entry.id)) };
+        return { commands: selectMountCommands(record, entry => ids.has(entry.id)) };
     }
     if (area === 'modal') return null;
     if (area === 'workspace') {
         // The focused workspace's own content is current; the page behind it and that page's host controls are not.
         const authorCount = record.owner.workspaceHosted ? record.enrichment.commands?.length ?? 0 : 0;
-        const commands = record.projection.commands.filter((entry, index) => index < authorCount
-            || record.semanticCommands[index]?.workspaceHosted === true);
+        const commands = selectMountCommands(record, (entry, index) => index < authorCount || entry.workspaceHosted === true);
         return record.owner.workspaceHosted === true
             ? { ...record.projection, commands }
             : commands.length ? { commands } : null;
     }
-    if (record.semanticCommands.every(entry => entry.foreground === undefined)) return record.projection;
-    const backgroundIds = new Set(record.semanticCommands.filter(entry => entry.foreground === undefined).map(entry => entry.id));
-    return { ...record.projection, commands: record.projection.commands.filter(entry => backgroundIds.has(entry.id)) };
+    if (record.semanticCommands.every(entry => entry.foreground === undefined && readSharedEffectKey(entry) === undefined)) {
+        return record.projection;
+    }
+    return { ...record.projection, commands: selectMountCommands(record, entry => entry.foreground === undefined) };
 }
 
 /**

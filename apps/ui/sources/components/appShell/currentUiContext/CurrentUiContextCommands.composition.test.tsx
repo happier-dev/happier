@@ -1182,9 +1182,11 @@ describe('mounted current-context descendant commands', () => {
         await screen.update(tree('second'));
         expect(screen.findByTestId('request-slot:peek')).toBeNull();
         await open();
+        // Retry only appears after the real request body has acquired its Account scope.
+        await vi.waitFor(() => expect(screen.findByTestId('collection-request-peek.retry')).not.toBeNull());
         await act(async () => { await TokenStorage.setCredentialsForServerUrl(server.serverUrl,
             { serverId: server.id }, { ...credentials, secret: 'renewed-peek-test-secret' }); });
-        expect(screen.findByTestId('request-slot:peek')).toBeNull();
+        await vi.waitFor(() => expect(screen.findByTestId('request-slot:peek')).toBeNull());
     });
     it('publishes only admitted About and Developer disclosures and navigation through the same mounted commands', async () => {
         // Exercise the released-build dev-mode admission, not the test runner's development build.

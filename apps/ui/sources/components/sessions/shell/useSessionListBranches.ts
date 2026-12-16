@@ -139,12 +139,13 @@ export function useSessionListBranches(
     const collapsed = React.useMemo(() => Object.fromEntries([...branches].map(([nodeId, branch]) => [
         nodeId, resolveSessionListBranchCollapsed(choices[branch.key], branch.defaultCollapsed),
     ])), [branches, choices]);
+    const storageKey = React.useCallback((nodeId: string) => branches.get(nodeId)?.key, [branches]);
     const open = React.useMemo(() => new Set(Object.keys(collapsed).filter(nodeId => !collapsed[nodeId])), [collapsed]);
     const onOpenChange = React.useCallback((nodeId: string, isOpen: boolean) => setCollapsed(nodeId, !isOpen), [setCollapsed]);
     const title = React.useCallback((item: Extract<SessionListIndexItem, { type: 'session' | 'workflow_run' }>) => {
         const branch = branches.get(buildSessionListIndexNodeId(item));
         return branch ? parentFacts.get(branch.key)?.title : undefined;
     }, [branches, parentFacts]);
-    return React.useMemo(() => ({ collapsed, open, onOpenChange, setCollapsed, title }),
-        [collapsed, open, onOpenChange, setCollapsed, title]);
+    return React.useMemo(() => ({ collapsed, open, onOpenChange, setCollapsed, storageKey, title }),
+        [collapsed, open, onOpenChange, setCollapsed, storageKey, title]);
 }

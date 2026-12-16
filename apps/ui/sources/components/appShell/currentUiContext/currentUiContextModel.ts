@@ -41,6 +41,8 @@ export type CurrentUiContextHostCommand = Readonly<{
     kind: 'hostLocal';
     /** Stable first-party command identity; never serialized with the opaque descriptor. */
     key?: string;
+    /** Same device-local effect from another presenter, qualified by its state owner. */
+    sharedEffectKey?: string;
     /** The existing presenter's lifetime scope; private and never serialized. */
     contextKey?: string;
     /** Presentation demand stays with the mounted menu that owns these commands. */

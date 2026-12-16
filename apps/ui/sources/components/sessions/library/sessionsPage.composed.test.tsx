@@ -22,6 +22,11 @@ import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppR
 import { serveSessionActionHome } from '@/dev/testkit/harness/sessionActionHome';
 import { t } from '@/text';
 
+// The test renderer has no native viewport. Paint the sidebar's real rows through the recycler boundary.
+vi.mock('@legendapp/list/react-native', async () =>
+    (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
+
+
 installDisconnectedServerSocketBoundary(configureConnectedServerSocketBoundary);
 await initializeRealAppRuntimeForTests();
 
@@ -484,3 +489,144 @@ it.each([{ session: null, scene: 'first-run' }, { session: 'finished', scene: 'a
         }
     },
 );
+
+it('folds a Folder in the sidebar and unfolds the same Folder through the Sessions route', async () => {
+    const { SESSION_ORGANIZATION_SNAPSHOT_VERSION } = await import('@happier-dev/protocol/sessions/organization/constants');
+    const folder = (folderId: string, name: string, parentFolderId: string | null) => ({
+        folderId, folderKey: folderId, parentFolderId, parentFolderKey: parentFolderId, sortKey: null,
+        display: { t: 'plain', v: { name, icon: null } }, archivedAt: null, createdAt: 1, updatedAt: 1,
+    });
+    const homes = await serveSessionActionHome({
+        homes: [{ key: 'folders', serverUrl: 'https://sessions-fold-command.test', accountId: 'folders', currentAccount: true,
+            settings: { sessionSpacesEnabled: false, sessionListLayoutV1: 'projects', collectionDisplayPreferencesV1: { sessions: { groupBy: 'sectionsAndFolders' } } } }],
+        route(request) {
+            if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
+                return Response.json(createRootLayoutFeaturesResponse({ features: {
+                    sessions: { enabled: true, folders: { enabled: true }, filteredListing: { enabled: true } },
+                } }));
+            }
+            if (request.path === '/v2/session-organization') {
+                // The Home's organization snapshot produces the nested Folder and its Session assignment.
+                return Response.json({ snapshot: {
+                    schemaVersion: SESSION_ORGANIZATION_SNAPSHOT_VERSION, version: 1, pins: [], tags: [], tagAssignments: [],
+                    orderEntries: [], labels: [], folders: [folder('project-section', 'Project section', null),
+                        folder('release-folder', 'Release folder', 'project-section')],
+                    folderAssignments: [{ sessionId: 'filed-session', folderId: 'release-folder' }],
+                } });
+            }
+            if (request.path === '/v2/sessions/query' || request.path === '/v2/sessions' || request.path === '/v2/sessions/active') {
+                return Response.json(createSessionListSourceFixture({
+                    sessions: [record('filed-session', true)], hasNext: false, nextCursor: null,
+                    attentionNextCursor: null, attentionHasNext: false,
+                }));
+            }
+            if (request.path === WORKFLOW_RUN_STORAGE_HTTP_PATH && request.method === 'POST') {
+                expect(request.accountId).toBe('folders');
+                expect(request.body).toMatchObject({ operation: 'list' });
+                return Response.json({ runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} });
+            }
+            return createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search,
+                { method: request.method, headers: request.headers }) ?? undefined;
+        },
+    });
+    let disposeExecutor: (() => void) | undefined;
+    try {
+        disposeExecutor = await installRealActionExecutorModuleLoader();
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { CorePluginUiPresentationScope } = await import('@/components/plugins/surfaces/CorePluginUiPresentationScope');
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { useCurrentUiContextComposedCommands } = await import('@/components/appShell/currentUiContext/CurrentUiContextCommands');
+        const { useOptionalCurrentUiContextReader, usePublishCurrentUiContext } =
+            await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+        const { CommandPaletteProvider } = await import('@/components/appShell/commandPalette/CommandPaletteProvider');
+        const { SessionsListPaneContent } = await import('@/components/sessions/shell/SessionsListPaneContent');
+        const { SESSION_LIST_SURFACE_OWNER_SIDEBAR } = await import('@/components/sessions/shell/surface/sessionListSurfaceOwnership');
+        const { default: SessionsRoute } = await import('@/app/(app)/sessions');
+        const { collapsedGroupsState } = await import('@/sync/domains/state/disclosureUiState');
+        const { buildSessionListIndexNodeId } = await import('@/sync/domains/sessionList/sessionListIndex');
+        const { t } = await import('@/text');
+        let reader: ReturnType<typeof useOptionalCurrentUiContextReader> = null;
+        function PublishCommands() {
+            reader = useOptionalCurrentUiContextReader();
+            const commands = useCurrentUiContextComposedCommands();
+            usePublishCurrentUiContext(React.useMemo(() => ({ commands }), [commands]));
+            return null;
+        }
+        const { serverId } = homes;
+        const row = buildSessionListIndexNodeId({ type: 'session', serverId, sessionId: 'filed-session' });
+        const tree = (surface: 'sidebar' | 'library' | 'both') => <CorePluginUiPresentationScope>
+            <CommandPaletteProvider>
+                <PublishCommands />
+                {surface !== 'library' && <SessionsListPaneContent fallbackGuidanceVariant="sidebar"
+                    surfaceOwnership={{ ownerKey: SESSION_LIST_SURFACE_OWNER_SIDEBAR, visible: true, interactive: true, dataActive: true }} />}
+                {surface !== 'sidebar' && <DestinationInstanceHost tabId="folders-library" ref={{ kind: 'sessionsLibrary', params: {} }}
+                    pathname="/sessions" focused visible stackOwned><SessionsRoute /></DestinationInstanceHost>}
+            </CommandPaletteProvider>
+        </CorePluginUiPresentationScope>;
+        const screen = await renderMountedCurrentUiContext(tree('sidebar'), { withModalProvider: true });
+        const executor = createDefaultActionExecutor();
+        const context = { surface: 'ui', serverId, expectedAccountId: 'folders' } as const;
+        const before = collapsedGroupsState.readAll();
+        const changedKeys = () => {
+            const after = collapsedGroupsState.readAll();
+            return Object.keys({ ...before, ...after }).filter(key => before[key] !== after[key]);
+        };
+        const folderCommands = (label: string) =>
+            reader?.readCurrentUiContext()?.commands.filter(item => item.title === label + ' · Release folder') ?? [];
+        const invoke = async (label: string) => {
+            await waitForHomeGovernance(() => expect(folderCommands(label), screen.getTextContent()).toHaveLength(1));
+            const [command] = folderCommands(label);
+            await act(async () => {
+                expect(await executor.execute('ui.current_context.command.invoke', { commandId: command!.id }, context))
+                    .toMatchObject({ ok: true });
+            });
+        };
+        try {
+            await invoke(t('common.collapse'));
+            const changes = changedKeys();
+            expect(changes).toHaveLength(1);
+            const [key] = changes;
+            expect(collapsedGroupsState.readAll()[key!]).toBe(true);
+            await waitForHomeGovernance(() => {
+                expect(screen.findHostByTestId('session-folder-header-release-folder'), screen.getTextContent()).not.toBeNull();
+                expect(folderCommands(t('common.expand'))).toHaveLength(1);
+            });
+            // Keep the sidebar mounted and data-active while the Sessions destination opens beside it.
+            await screen.update(tree('both'));
+            await waitForHomeGovernance(async () => {
+                await measureMountedCollections(screen);
+                expect(screen.findHostByTestId('session-folder-header-release-folder'), screen.getTextContent()).not.toBeNull();
+                expect(screen.root.findAll(node => typeof node.type === 'string'
+                    && typeof node.props.testID === 'string'
+                    && node.props.testID.startsWith('sessions-library-row:header:')
+                    && node.props.testID.includes('release-folder')), screen.getTextContent()).not.toHaveLength(0);
+                expect(homes.httpRequests.some(request =>
+                    request.path === WORKFLOW_RUN_STORAGE_HTTP_PATH && request.method === 'POST' && request.accountId === 'folders',
+                )).toBe(true);
+            });
+            expect(screen.findHostByTestId('sessions-library:retry')).toBeNull();
+            expect(screen.findHostByTestId('sessions-library-row:' + row)).toBeNull();
+            expect(folderCommands(t('common.expand')), 'the Library and sidebar show one command for the same Folder').toHaveLength(1);
+
+            await screen.update(tree('library'));
+            await waitForHomeGovernance(() =>
+                expect(folderCommands(t('common.expand')), 'the healthy Sessions route exposes its Expand command').toHaveLength(1));
+            await invoke(t('common.expand'));
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId('sessions-library-row:' + row)).not.toBeNull());
+            expect(collapsedGroupsState.readAll()[key!]).toBe(false);
+            expect(changedKeys()).toEqual(before[key!] === false ? [] : [key]);
+        } finally {
+            await screen.unmount();
+            for (const key of changedKeys()) {
+                const previous = before[key];
+                if (previous === undefined) collapsedGroupsState.remove(key);
+                else collapsedGroupsState.set(key, previous);
+            }
+        }
+    } finally {
+        disposeExecutor?.();
+        standardCleanup();
+        await homes.dispose();
+    }
+});

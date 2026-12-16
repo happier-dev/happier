@@ -38,6 +38,7 @@ export function useSessionListFoldCommands(input: Readonly<{
         collapsed: Readonly<Record<string, boolean>>;
         setCollapsed: (key: string, value: boolean) => void;
         title: (item: Extract<SessionListIndexItem, { type: 'session' | 'workflow_run' }>) => string | undefined;
+        storageKey: (nodeId: string) => string | undefined;
     }>;
     collapseContextKey: string;
     active: boolean;
@@ -75,6 +76,7 @@ export function useSessionListFoldCommands(input: Readonly<{
             const operation = group.collapsed ? 'expand' : 'collapse';
             return {
                 key: `session.list.group.${operation}:${group.collapseKey}`,
+                sharedEffectKey: branches?.storageKey(group.collapseKey),
                 title: `${t(`common.${operation}`)} · ${group.title}`,
                 invoke: () => headers.setCollapsed(group.collapseKey, !group.collapsed),
             };
@@ -91,12 +93,13 @@ export function useSessionListFoldCommands(input: Readonly<{
             const operation = collapsed ? 'expand' : 'collapse';
             result.push({
                 key: `session.list.group.${operation}:${key}`,
+                sharedEffectKey: branches.storageKey(key),
                 title: `${t(`common.${operation}`)} · ${title}`,
                 invoke: () => branches.setCollapsed(key, !collapsed),
             });
         }
         return result;
     }, [active, branches, groups, headers]);
-    // Unchanged titles keep their command addresses; the definitions owner dedupes by key and title.
+    // Mirrored branches carry the same qualified storage key into command composition.
     useCurrentUiContextLocalCommands(commands, { contextKey: collapseContextKey });
 }

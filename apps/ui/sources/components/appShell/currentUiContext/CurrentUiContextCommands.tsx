@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { canActivateCurrentUiContextMount, type CurrentUiContextMountedEnrichment, type CurrentUiContextMountedCommand } from './currentUiContextModel';
+import { canActivateCurrentUiContextMount, type CurrentUiContextMountedEnrichment, type CurrentUiContextMountedCommand, type CurrentUiContextHostCommand } from './currentUiContextModel';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { CurrentUiContextBridge, useCurrentUiContextMountPublisher, useOptionalCurrentUiContextReader } from './CurrentUiContextProvider';
 import { useModalContentId } from '@/modal/ModalProvider';
@@ -36,6 +36,7 @@ export type CurrentUiContextLocalCommand = Readonly<{
     key: string;
     title: string;
     description?: string;
+    sharedEffectKey?: string;
     setCommandPalettePresented?: (presented: boolean, modalId?: string | null) => void;
     setting?: Extract<CurrentUiContextMountedCommand, { kind: 'hostLocal' }>['setting'];
     invoke(input: PluginUiJsonValueV1 | undefined, context: ActionExecutorContext,
@@ -281,12 +282,13 @@ export function useCurrentUiContextLocalCommandDefinitions(
         title: string;
         description?: string;
         setting?: CurrentUiContextLocalCommand['setting'];
-        command: CurrentUiContextMountedCommand;
+        command: CurrentUiContextHostCommand;
         lifetime: { mounted: boolean };
     }>;
     const previous = React.useRef<Readonly<{ isCurrent: () => boolean; contextKey?: string; rows: readonly Definition[] }> | null>(null);
-    const definitionKey = JSON.stringify(commands.map(({ key, title, description, setting, setCommandPalettePresented }) => ({ key, title, description, setting,
-        paletteDemand: setCommandPalettePresented !== undefined })));
+    const definitionKey = JSON.stringify(commands.map(({ key, title, description, setting, sharedEffectKey, setCommandPalettePresented }) => ({
+        key, title, description, setting, sharedEffectKey, paletteDemand: setCommandPalettePresented !== undefined,
+    })));
     const definitions = React.useMemo(() => {
         const prior = previous.current?.isCurrent === isCurrent && previous.current.contextKey === contextKey ? previous.current.rows : [];
         const priorByKey = new Map<string, Definition[]>();
@@ -296,8 +298,9 @@ export function useCurrentUiContextLocalCommandDefinitions(
             if (matches) matches.push(row);
             else priorByKey.set(key, [row]);
         }
-        const rows = commands.map(({ key, title, description, setting, setCommandPalettePresented }) => {
+        const rows = commands.map(({ key, title, description, setting, sharedEffectKey, setCommandPalettePresented }) => {
             const kept = priorByKey.get(key)?.find(row => row.title === title && row.description === description
+                && row.command.sharedEffectKey === sharedEffectKey
                 && (row.setting === setting || row.setting?.anchor === setting?.anchor && areServerAccountScopesEqual(row.setting?.scope, setting?.scope)));
             if (kept) return kept;
             const lifetime = { mounted: false };
@@ -306,6 +309,7 @@ export function useCurrentUiContextLocalCommandDefinitions(
                 kind: 'hostLocal' as const,
                 key,
                 ...(contextKey === undefined ? {} : { contextKey }),
+                ...(sharedEffectKey === undefined ? {} : { sharedEffectKey }),
                 isMounted: () => lifetime.mounted,
                 ...(setCommandPalettePresented ? {
                     setCommandPalettePresented: (presented: boolean, modalId?: string | null) => {
