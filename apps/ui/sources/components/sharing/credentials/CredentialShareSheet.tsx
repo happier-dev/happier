@@ -36,9 +36,9 @@ const TEAM_ONLY_PRINCIPAL_KINDS = Object.freeze(['team'] as const);
 
 /**
  * A credential's meaning of the one share sheet. "Let them use it": the Team's agents use it through
- * your machine and never see it. "Give them the value": members can also take the value itself, which
- * only a source whose owner supports direct export offers; elsewhere the row is locked with that
- * owner's reason.
+ * the machine that holds it, and Happier doesn't give them the value. "Give them the value": members can
+ * also copy the value, and removing access doesn't erase copies. Only a source whose owner supports direct
+ * export offers that; elsewhere the row is locked with that owner's reason.
  */
 function createCredentialShareAdapter(
   source: TeamCredentialSourceHint,

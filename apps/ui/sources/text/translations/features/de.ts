@@ -18221,7 +18221,7 @@ const shareSheetTranslations = { de: {
             poolPaidCredits: "Teammitglieder mit Zugriff auf diesen Pool können deine bezahlten Guthaben nutzen.",
             title: 'Wer es nutzen kann',
             levels: { canUse: "Nutzen lassen", giveValue: "Wert weitergeben" },
-            help: { use: 'ihre Agenten laufen über deine Maschine; sie sehen es nie', value: "sie können den Wert auch kopieren und ohne deine Maschine nutzen" },
+            help: { use: 'ihre Agenten nutzen es über die Maschine, auf der es liegt; den Wert erhalten sie nicht', value: 'sie können den Wert auch kopieren; den Zugriff zu entfernen löscht keine Kopien' },
             description: "Füge ein Team hinzu. Die Agenten seiner Mitglieder können es sofort nutzen.",
             searchPlaceholder: 'Team hinzufügen',
             reasons: { choosePlacement: "Wähle die Maschine, über die die Nutzung läuft.", adminChooses: "Ein Team-Admin wählt, wer im Team es nutzen kann.", alreadyShared: "Bereits mit diesem Team geteilt.", openShared: "Öffnen", sourceUnavailable: "Dieses Team kann diese Zugangsdaten gerade nicht übernehmen." },

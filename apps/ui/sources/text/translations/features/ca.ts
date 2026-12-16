@@ -18425,7 +18425,7 @@ const shareSheetTranslations = { ca: {
             poolPaidCredits: "Els membres de l’equip amb accés a aquest pool poden fer servir els teus crèdits de pagament.",
             title: 'Qui el pot fer servir',
             levels: { canUse: "Deixa'ls fer-lo servir", giveValue: "Dona'ls el valor" },
-            help: { use: 'els seus agents passen per la teva màquina; mai no el veuen', value: "també poden copiar el valor i fer-lo servir sense la teva màquina" },
+            help: { use: 'els seus agents el fan servir a través de la màquina que el guarda; no reben el valor', value: 'també poden copiar el valor; treure l’accés no n’esborra les còpies' },
             description: "Afegeix un equip. Els agents dels seus membres el poden fer servir de seguida.",
             searchPlaceholder: 'Afegeix un equip',
             reasons: { choosePlacement: "Tria la màquina per on passa l’ús.", adminChooses: "Un administrador de l’equip tria qui de l’equip el pot fer servir.", alreadyShared: "Ja està compartit amb aquest equip.", openShared: "Obre", sourceUnavailable: "Ara mateix aquest equip no pot rebre aquesta credencial." },

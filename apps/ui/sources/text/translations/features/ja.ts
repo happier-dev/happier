@@ -18347,7 +18347,7 @@ const shareSheetTranslations = { ja: {
             poolPaidCredits: "このプールにアクセスできるチームメンバーは、あなたの有料クレジットを利用できます。",
             title: '使える人',
             levels: { canUse: "使用を許可", giveValue: "値を渡す" },
-            help: { use: 'エージェントはあなたのマシン経由で実行し、内容は見えません', value: "値をコピーして、あなたのマシンなしでも使えます" },
+            help: { use: 'エージェントは、これを保持しているマシン経由で使います。値は渡りません', value: '値のコピーもできます。アクセスを削除してもコピーは消えません' },
             description: "チームを追加します。メンバーのエージェントはすぐに使えます。",
             searchPlaceholder: 'チームを追加',
             reasons: { choosePlacement: "利用を通すマシンを選んでください。", adminChooses: "チーム内で使える人はチーム管理者が選びます。", alreadyShared: "このチームとはすでに共有しています。", openShared: "開く", sourceUnavailable: "このチームは現在この認証情報を受け取れません。" },
