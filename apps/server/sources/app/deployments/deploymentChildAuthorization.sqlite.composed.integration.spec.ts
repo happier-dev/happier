@@ -4859,6 +4859,58 @@ describe('deployment children retain their controller Action authority', () => {
         expect(stale.response.json()).toMatchObject({ code: 'source_changed' });
     });
 
+    it.each(['managed', 'own server'] as const)('mints API-token Backup and Restore only on the exact %s target', async kind => {
+        const f = await fixture();
+        const foreign = await fixture();
+        const managed = kind === 'managed';
+        const machine = managed ? f.controller : f.member;
+        await db.deployment.update({ where: { id: f.receipt.id }, data: { state: 'succeeded' } });
+        await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { activeDeploymentId: f.receipt.id } });
+        const link = managed ? await db.deploymentTargetLink.create({ data: {
+            environmentId: f.environment.id, createdByAccountId: f.account.id, role: 'data', sourceKind: 'plugin',
+            pluginId: 'happier.deployment.neon', contributionLocalId: 'neon', targetKind: 'neon', state: 'provisioned',
+            ...await f.content('deployment-target-link.v1'),
+        } }) : f.link;
+        const api = await auth.createApiToken({ accountId: f.account.id, tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(f.account.id, 'Backup') });
+        const metadataGrant = { ...API_TOKEN_FULL_GRANT_V1,
+            actions: { ids: ['deployments.environments.get'], families: [] } };
+        const metadataToken = await auth.createApiToken({ accountId: f.account.id, tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(f.account.id, 'Environment metadata'), grant: metadataGrant });
+        const target = { kind: 'machine' as const, machineId: machine.id };
+        const common = { serverId, environmentId: f.environment.id, targetLinkId: link.id,
+            machineId: machine.id, installationId: machine.installationId, expectedRevision: f.environmentRevision,
+            ...(!managed ? { deploymentId: f.receipt.id } : {}) };
+        const run = { ...common, configRevision: 1 };
+        const backupOperationId = crypto.randomUUID();
+        const snapshotId = 'a'.repeat(64);
+        const mint = (actionId: 'deployments.backups.run' | 'deployments.backups.verify' | 'deployments.backups.restore', input: unknown,
+            credentialId = api.tokenId, grant = API_TOKEN_FULL_GRANT_V1) => {
+            const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input };
+            return auth.mintExternalActionExecutionAuthorization({ accountId: f.account.id, serverIdentityId: serverId,
+                principalId: f.account.id, credentialId, grant,
+                actionId, machineId: machine.id, target, requestId: envelope.requestId,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) }, { input });
+        };
+        await expect(mint('deployments.backups.run', { ...run, targetLinkId: foreign.link.id })).rejects.toMatchObject({
+            code: 'credential_scope_denied',
+        });
+        for (const [actionId, input] of [
+            ['deployments.backups.run', run],
+            ['deployments.backups.verify', { ...run, backupOperationId, snapshotId, level: 'manifestReadBack' }],
+            ['deployments.backups.restore', { ...common, mode: 'prepare', source: { kind: 'repository', backupOperationId, snapshotId } }],
+        ] as const) {
+            const admitted = mint(actionId, input).then(({ token }) => auth.verifyExternalActionExecutionAuthorization(token));
+            await expect(admitted).resolves.toMatchObject({
+                accountId: f.account.id, custodianAccountId: f.account.id, credentialId: api.tokenId, environmentId: f.environment.id,
+                deploymentNativeAdmission: { actionId, targetLinkId: link.id, installationId: machine.installationId },
+            });
+        }
+        await expect(mint('deployments.backups.run', run, metadataToken.tokenId, metadataGrant)).rejects.toMatchObject({
+            code: 'credential_scope_denied', grantReason: 'action_not_granted',
+        });
+    });
+
     it('admits backup inventory for an Environment viewer while preserving write and foreign-target refusals', async () => {
         const f = await fixture('team', 'account');
         const foreign = await fixture();

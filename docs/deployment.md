@@ -4641,7 +4641,11 @@ on failure. Public `deployments.backups.inventory`, `deployments.backups.run`,
 `deployments.backups.verify` and `deployments.backups.prune` consume the same
 configured destination opener and native runner. Their shared input builder names
 the exact Environment, serving deployment, target installation and configuration
-revision for UI and agent callers. Inventory asks restic for that Environment's
+revision. A managed database uses its exact target link when it has no serving
+receipt. In 0.3 development, an API credential also needs a grant for the Action
+and target. Home binds the same exact native Backup or Restore admission as for
+a signed caller. If an approval is required, the person decides it in Happier.
+Inventory asks restic for that Environment's
 owned snapshots and reads matching retained operation evidence at an exact target
 lookup; it never scans an Account's backup inventory. Missing retained capture
 evidence is reported as unknown verification, and missing native size remains unknown.

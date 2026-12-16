@@ -1023,8 +1023,8 @@ const selection = {
   machineId: 'runtime',
   installationId: 'installed-runtime',
   targetLinkId: 'current-target',
-  deploymentId: 'backup-capture-receipt',
-  restoreBackupId: 'backup',
+  deploymentId: 'serving-deployment',
+  source: { kind: 'repository' as const, backupOperationId: 'backup', snapshotId: 'snapshot' },
   expectedRevision: 3,
 };
 const prepared = await context.services.actions.execute(
@@ -1045,6 +1045,11 @@ const outcome = await context.services.actions.execute(
   { signal: context.signal },
 );
 ```
+
+For a managed PostgreSQL link without a serving deployment, supply its exact
+`targetLinkId` and omit `deploymentId`. A personal access token needs a grant
+for the Action and its target. Choose **Encryption access** if the operation
+needs to open encrypted Account content.
 
 Both calls keep normal scoped Action approval. An `approval_request_created`
 result belongs to the host approval flow; the plugin cannot approve itself.

@@ -2086,8 +2086,10 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     && !isDeploymentMetadataEnvironmentActionIdV1(value.actionId)
     && value.actionId !== DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1
     && value.actionId !== DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1
+    && !(native && 'kind' in native && (native.kind === 'backup' || native.kind === 'restore')
+      && ('authentication' in value || value.accountId === value.custodianAccountId))
     && !('authentication' in value && (value.deploymentChildRoot === true || value.actionId === 'deployments.teardown'
-      || value.actionId === 'deployments.restart' || value.actionId === 'deployments.backups.restore' || isDeploymentBackupActionIdV1(value.actionId) || value.actionId === 'deployments.receipts.observe')))
+      || value.actionId === 'deployments.restart' || value.actionId === 'deployments.receipts.observe')))
     || value.target.kind !== 'machine')) {
     context.addIssue({ code: 'custom', path: ['environmentId'], message: 'Environment admission binds only Environment-scoped Actions on their admitted host' });
   }
