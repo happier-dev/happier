@@ -940,7 +940,6 @@ const sdkToolchainPathsTouched = paths => paths.some(path =>
   || (!TEST_OR_DOC.test(path) && SDK_TOOLCHAIN_PROTOCOL_INPUTS.some(input => path === input || path.startsWith(input + '/'))));
 
 const WEBSITE_REPLAY_OUTPUTS = new Set(WEBSITE_ACTION_CATALOG_PATHS.slice(2, 5));
-export const isWebsiteActionCatalogOutput = path => WEBSITE_REPLAY_OUTPUTS.has(path);
 
 const AUTO_APPROVAL_OUTPUT = 'packages/protocol/src/tools/autoApprovedNames.generated.ts';
 const ACTION_ROUTING_ENTRY = 'packages/protocol/scripts/generateActionSpecFamilies.mjs';
@@ -956,7 +955,7 @@ const isRuntimeGeneratedOutput = path => path === AUTO_APPROVAL_OUTPUT || path =
   || path === SDK_TOOLCHAIN_OUTPUT || ACTION_ROUTING_OUTPUTS.includes(path);
 
 export function isRollingGeneratedOutput(path) {
-  return isWebsiteActionCatalogOutput(path) || WORKFLOW_STARTERS_OUTPUTS.includes(path) || path === SDK_API_CENSUS;
+  return WEBSITE_REPLAY_OUTPUTS.has(path) || WORKFLOW_STARTERS_OUTPUTS.includes(path) || path === SDK_API_CENSUS;
 }
 const CLI_REPLAY_OUTPUT = /^(?:apps\/cli\/src\/plugins\/projection\/registry\/sources\/generatedBundled(?:PluginManifests|ActionCliHelp|CliHelpFacts|ActionCliCommandPaths)\.ts|apps\/cli\/assets\/bundled-plugin-manifests\/[a-z0-9-]+\.json)$/u;
 
@@ -1209,27 +1208,6 @@ async function prepareGeneratedOutputInputs(dir, env) {
 
 function registeredGeneratedOutputChecks(git, tree, paths, base) {
   return selectGeneratedOutputChecks(paths, path => git(['ls-tree', '--name-only', tree, '--', path]).length > 0, { git, base, tree });
-}
-
-function publicationGeneratedChecks({ website, ...checks }) {
-  return checks;
-}
-
-export function needsRegisteredGeneration({ repo, tree, paths }) {
-  const selected = registeredGeneratedOutputChecks(gitAt(repo), tree, paths);
-  return Object.values(publicationGeneratedChecks(selected)).some(Boolean);
-}
-
-export function registeredReplayOutputs({ repo, tree, paths }) {
-  const selected = registeredGeneratedOutputChecks(gitAt(repo), tree, paths);
-  return paths.filter(path => (selected.dto && isActionDtoOutput(path))
-    || (selected.workflowStarters && WORKFLOW_STARTERS_OUTPUTS.includes(path))
-    || (selected.api && (path === SDK_API_CENSUS || path === `${SDK_ROOT}/src/index.browser.ts`))
-    || (selected.toolchain && path === SDK_TOOLCHAIN_OUTPUT));
-}
-
-export async function renderRegisteredGeneratedOutputs(options) {
-  return await renderSelectedGeneratedOutputs(options) ?? [];
 }
 
 const PLUGIN_TRANSLATION_DIR = 'apps/ui/sources/text/bundledPluginTranslations';
@@ -1583,16 +1561,16 @@ async function renderSelectedGeneratedOutputs(options) {
 }
 
 async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir = repo, recordInputs, recordGeneratorVerdict,
-  protocolParity, protocolOnly = false, render = false, rollingBroad = false, rollingFamilies, productFamilies }) {
+  protocolParity, protocolOnly = false, skipProtocolExports = false, render = false, rollingFamilies, productFamilies }) {
   const git = gitAt(repo);
   const selected = selectGeneratedOutputChecks(paths, path => {
+    if (skipProtocolExports && path === PROTOCOL_EXPORTS_ENTRY) return false;
     recordInputs?.([path]);
     return git(['ls-tree', '--name-only', tree, '--', path]).length > 0;
   });
   const { website, api, toolchain, dto, protocolExports, workflowStarters } = protocolOnly
     ? { protocolExports: selected.protocolExports }
-    : productFamilies ?? (rollingFamilies ? Object.fromEntries(rollingFamilies.map(family => [family, selected[family]]))
-      : render || rollingBroad ? publicationGeneratedChecks(selected) : selected);
+    : productFamilies ?? (rollingFamilies ? Object.fromEntries(rollingFamilies.map(family => [family, selected[family]])) : selected);
   if (!website && !api && !toolchain && !dto && !protocolExports && !workflowStarters) return;
   const capturePaths = generatedOutputInputs(git, tree, { website, api, toolchain, dto, protocolExports, workflowStarters });
   recordInputs?.(capturePaths);
@@ -1673,7 +1651,7 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir 
       await generated({ name: 'Website actions catalog', entry: WEBSITE_ACTION_CATALOG_ENTRY, writeArgs: [],
         owns: () => path => WEBSITE_REPLAY_OUTPUTS.has(path),
         parseDrift(detail) {
-          const stale = /^Stale generated website data: (.+)\. Run `pnpm run generate:actions`\.$/u.exec(detail)?.[1];
+          const stale = /^Stale generated website data: (.+)\. Run `pnpm run generate:actions`\.$/mu.exec(detail)?.[1];
           return stale?.split(', ').map(path => `apps/website/${path}`);
         },
       });
@@ -1710,15 +1688,14 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir 
     if (api) {
       await generated({ name: 'Plugin SDK API projections', entry: `${SDK_ROOT}/scripts/apiSurfaceCli.mjs`,
         checkArgs: ['--check-source-projections'],
-        writeArgs: rollingFamilies ? ['--write-source-api'] : ['--write-source-projections'],
-        owns: () => path => path === SDK_API_CENSUS || (!rollingFamilies && path === SDK_BROWSER_OUTPUT),
+        writeArgs: ['--write-source-api'],
+        owns: () => path => path === SDK_API_CENSUS,
         parseDrift: (_, result) => sdkGeneratedOutputFindings(result, dir),
       });
     }
     if (toolchain) {
       await generated({ name: 'Plugin SDK toolchain projection', entry: SDK_TOOLCHAIN_ENTRY,
-        checkArgs: ['--check-source-output'], writeArgs: ['--write-source-output'],
-        owns: () => path => path === SDK_TOOLCHAIN_OUTPUT,
+        checkArgs: ['--check-source-output'],
         parseDrift: (_, result) => sdkGeneratedOutputFindings(result, dir),
       });
     }
@@ -1762,15 +1739,23 @@ function generatedOutputInputs(git, tree, { website, api, toolchain, dto, protoc
     ...(workflowStarters ? WORKFLOW_STARTERS_INPUTS : [])])];
 }
 
-/** Run the rolling freshness consumers in one candidate capture. Parent
- * parity still opens only the separately selected parent inputs. */
-export async function checkRollingGeneratedFreshness({ repo, base, tree, paths, env, onCheck, rollingOwnsOutputs = false }) {
+/** Identify packets that may need a capture without opening tree inputs. */
+export function mayCheckGeneratedFreshness(paths) {
+  const { selected, sharedRoots, generatorChanged } = selectBundledManifestChecks(paths);
+  return selected.size > 0 || sharedRoots.size > 0 || generatorChanged
+    || Object.values(selectGeneratedOutputChecks(paths, () => true)).some(Boolean);
+}
+
+/** Run the freshness consumers in one candidate capture. Parent parity
+ * still opens only the separately selected parent inputs. */
+export async function checkRollingGeneratedFreshness({ repo, base, tree, paths, env, onCheck,
+  rollingOwnsOutputs = false, skipProtocolExports = false }) {
   const git = gitAt(repo);
   const manifestCheck = 'bundled plugin manifest freshness';
   const generatedCheck = 'generated output freshness';
   const manifest = await prepareBundledManifestCheck({ repo, git, base, tree, paths, env, includeOutputChanges: true });
   const generated = await prepareGeneratedOutputCheck({ repo, tree, paths, env,
-    rollingBroad: true, protocolOnly: rollingOwnsOutputs });
+    protocolOnly: rollingOwnsOutputs, skipProtocolExports });
   async function check({ dir, readerEnv } = {}) {
     const findings = [];
     let failedCheck;

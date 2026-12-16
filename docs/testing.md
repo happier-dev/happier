@@ -168,6 +168,11 @@ lock. Both runtime files publish with their source. The rolling writer handles
 the remaining projections. It renders bundled manifests before the website Action catalog so the catalog
 can read their declarations in the same captured tree.
 
+When publishing to another ref, include refreshed generated files in the packet.
+The publisher checks freshness on the tree it would publish, including after a
+concurrent update to the ref. If it refuses the packet, regenerate the reported
+outputs against the new parent and retry.
+
 ### Routed development worktrees
 
 Start each new packet in a detached sparse worktree. Run this from the

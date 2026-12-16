@@ -5,8 +5,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { commitLane } from '../board/postBoardEntry.mjs';
 import { commitLockfile, DEPENDENCY_INPUT } from './commitLockfile.mjs';
-import { BUNDLED_MANIFEST_ASSET, changedBundledManifestFindings, commitPluginManifests,
-  selectBundledManifestChecks } from './commitPluginManifests.mjs';
+import { BUNDLED_MANIFEST_ASSET, changedBundledManifestFindings, commitPluginManifests } from './commitPluginManifests.mjs';
 import { COMMIT_SOURCE_PATH, commitChangedPaths, commitLocalImportClosure,
   canReuseCommitImportCheck, commitProducerClosure, createRevisionViewReader, gitIn,
   recordedCommitImportInputsUnchanged } from './commitProducerClosure.mjs';
@@ -326,8 +325,7 @@ async function finalizeAdmittedCommit({
   const originalTree = git(['rev-parse', `${candidate}^{tree}`]).trim();
   const changedRows = commitChangedPaths({ repo, base, tree: originalTree });
   const changedPaths = changedRows.map(({ path }) => path);
-  const { isRollingGeneratedOutput, isWebsiteActionCatalogOutput, needsRegisteredGeneration, registeredReplayOutputs,
-    renderRegisteredGeneratedOutputs, renderBundledManifestPublication, renderRuntimeGeneratedOutputs,
+  const { isRollingGeneratedOutput, checkRollingGeneratedFreshness, mayCheckGeneratedFreshness, renderRuntimeGeneratedOutputs,
     runtimeGeneratedInputsChanged, recordedGeneratedInputsChanged, rollingGeneratedInputsChanged,
     defersSharedBundledPluginRender, isRollingDeferredPluginOutput,
     isProductGeneratedOutput, renderRegisteredProductOutputs, renderBundledProductOutputs } = await import('./commitTreeEntryLoads.mjs');
@@ -340,22 +338,11 @@ async function finalizeAdmittedCommit({
     ]) };
   }
   const usesRollingWriter = targetRef === 'refs/heads/v0.3';
-  const excludedOutputs = rollingGeneratedOutputs ? [] : changedPaths.filter(usesRollingWriter
-    ? isRollingGeneratedOutput : isWebsiteActionCatalogOutput);
+  const excludedOutputs = usesRollingWriter && !rollingGeneratedOutputs
+    ? changedPaths.filter(isRollingGeneratedOutput) : [];
   const suppliedProducts = usesRollingWriter && !rollingGeneratedOutputs
     ? changedPaths.filter(isProductGeneratedOutput) : [];
-  const generated = !usesRollingWriter && needsRegisteredGeneration({ repo, tree: originalTree, paths: changedPaths });
-  const { selected, sharedRoots, generatorChanged } = selectBundledManifestChecks(changedPaths, { includeOutputChanges: false });
-  const renderManifests = !usesRollingWriter && !mergeParents.length
-    && (selected.size > 0 || sharedRoots.size > 0 || generatorChanged);
-  const mayGenerate = generated || renderManifests;
   const readHead = () => git(['rev-parse', '--verify', targetRef]).trim();
-  let manifestOutputs = [];
-  if (renderManifests && changedPaths.some(path => BUNDLED_MANIFEST_ASSET.test(path))) {
-    const { planBundledManifestPublication } = await import('./commitTreeEntryLoads.mjs');
-    const plan = await planBundledManifestPublication({ repo, tree: originalTree, paths: changedPaths });
-    manifestOutputs = plan?.outputs.filter(path => changedPaths.includes(path)) ?? [];
-  }
   let scratch;
   let syncIndex = false;
   let published = false;
@@ -385,7 +372,6 @@ async function finalizeAdmittedCommit({
   };
   const replay = {};
   const prepare = async (head, retainedOutputs = [], intervening, preparedRuntime, preparedBundle, previousRuntime) => {
-    const prepareStarted = performance.now();
     if (rollingGeneratedOutputs && head !== base && !intervening) {
       const moved = commitChangedPaths({ repo, base, tree: head }).map(({ path }) => path);
       if (!rollingGeneratedInputs || await rollingGeneratedInputsChanged({ repo, tree: head, paths: moved,
@@ -396,11 +382,7 @@ async function finalizeAdmittedCommit({
     let commit = candidate;
     let tree = originalTree;
     const env = { ...process.env, GIT_INDEX_FILE: join(scratch, 'index') };
-    const exclude = [
-      ...excludedOutputs.filter(path => !retainedOutputs.includes(path)),
-      ...(generated ? registeredReplayOutputs({ repo, tree: originalTree, paths: changedPaths }) : []),
-      ...manifestOutputs,
-    ];
+    const exclude = excludedOutputs.filter(path => !retainedOutputs.includes(path));
     if (head !== base) {
       if (mergeParents.length) return { gate: refusal('merge_base_moved', [`Expected ${base}; found ${head}.`]) };
       try {
@@ -425,25 +407,6 @@ async function finalizeAdmittedCommit({
         return stale(conflicts.length ? `Patch conflicts with HEAD in: ${conflicts.join(', ')}.` : 'Patch could not be applied to HEAD.');
       }
       tree = git(['write-tree'], { env }).trim();
-    }
-    if (mayGenerate) reportCommitPublicationSegment('patch-replayed', { candidate, head, tree,
-      elapsedMs: Math.round(performance.now() - prepareStarted) });
-    if (generated) {
-      const outputs = await renderRegisteredGeneratedOutputs({ repo, tree, paths: changedPaths, env: process.env });
-      tree = replaceOutputs(tree, outputs.map(([path, output]) => {
-        if (typeof path !== 'string' || path.startsWith('/') || path.split('/').some(part => !part || part === '.' || part === '..')
-          || /[\t\r\n\0]/u.test(path)) throw new Error(`Invalid generated path: ${path}`);
-        return [path, output === null ? null : decodeOutput(output)];
-      }), env);
-    }
-    if (renderManifests) {
-      const packet = await renderBundledManifestPublication({ repo, tree, paths: changedPaths, env: process.env });
-      if (packet?.findings?.length) return { gate: refusal('bundled manifest generation', packet.findings) };
-      const files = packet?.files ?? [];
-      tree = replaceOutputs(tree, files.map(([path, content]) => {
-        if (!BUNDLED_MANIFEST_ASSET.test(path)) throw new Error(`Unexpected bundled manifest output: ${path}`);
-        return [path, decodeOutput({ mode: '100644', content })];
-      }), env);
     }
     // Reject invalid merged source before the first expensive render. Only the
     // renderer's delta still needs parsing on this pass. Replays use the normal gate.
@@ -530,14 +493,11 @@ async function finalizeAdmittedCommit({
         }
       } else tree = replaceOutputs(tree, runtime.entries, env);
     }
-    const checksStarted = performance.now();
     const importFindings = rollingGeneratedOutputs ? [] : undefined;
     const replayGate = await runCommitGate({ repo, base: head, tree, syntaxBase, env: process.env, replay, intervening, importFindings, git,
       onCheck: (check, elapsedMs) => reportCommitPublicationSegment('replay-check', {
         candidate, head, tree, check, elapsedMs,
       }) });
-    if (mayGenerate) reportCommitPublicationSegment('replay-checked', { candidate, head, tree,
-      verdict: replayGate.verdict, elapsedMs: Math.round(performance.now() - checksStarted) });
     if (replayGate.verdict !== 'pass') {
       const changedTooling = currentTooling('replay-check');
       if (changedTooling) return changedTooling;
@@ -552,6 +512,18 @@ async function finalizeAdmittedCommit({
       }
       return { gate: replayGate };
     }
+    if (!usesRollingWriter) {
+      const paths = replay.checked.paths.map(({ path }) => path);
+      if (intervening) {
+        // Defer both tree planning and generator checks past the writer lock.
+        if (mayCheckGeneratedFreshness(paths)) return;
+      } else {
+        const failure = await checkRollingGeneratedFreshness({
+          repo, base: head, tree, paths, env: process.env, skipProtocolExports: Boolean(replay.protocolInputs),
+        });
+        if (failure) return { gate: refusal(failure.check, failure.findings) };
+      }
+    }
     if (head !== base || tree !== originalTree) {
       if (tree === git(['rev-parse', `${head}^{tree}`]).trim()) return stale('Patch is already present in HEAD.');
       const [name, email, date] = git(['show', '-s', '--format=%an%x00%ae%x00%aI', candidate]).trimEnd().split('\0');
@@ -563,7 +535,7 @@ async function finalizeAdmittedCommit({
     }
     return { commit, head, tree, retainedOutputs, runtime, importFindings };
   };
-  const workerFree = !sign && !mayGenerate && !mergeParents.length
+  const workerFree = !sign && !mergeParents.length
     && (rollingGeneratedOutputs ? Boolean(rollingGeneratedInputs)
       : changedPaths.every(path => !BUNDLED_MANIFEST_ASSET.test(path) || excludedOutputs.includes(path)));
   const packetPaths = new Set(changedPaths);

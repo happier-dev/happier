@@ -8,8 +8,8 @@ import { delimiter, dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { renderIndexedBundledDeclaration } from '../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
-import { finalizeFrozenCommit, runCommitGate } from './commitGate.mjs';
-import { checkCommitGeneratedOutputFreshness, checkRollingGeneratedFreshness, renderRegisteredGeneratedOutputs } from './commitTreeEntryLoads.mjs';
+import { finalizeFrozenCommit } from './commitGate.mjs';
+import { checkRollingGeneratedFreshness } from './commitTreeEntryLoads.mjs';
 import { withCommittedCommitGate } from './commitGateBootstrap.mjs';
 import { commitGateLockPath, withCommitLock } from './commitWriterLock.mjs';
 
@@ -597,6 +597,47 @@ test('website Action catalog follows source publication without a publication wo
   assert.equal(posts.length, 2, 'a new failure after recovery should post again');
 });
 
+test('publication refuses a stale website catalog when its checker also warns about an unmapped family', async t => {
+  allowFixtureCapture(t);
+  const input = 'apps/ui/sources/keyboard/publicationFixture.txt';
+  const catalog = 'apps/website/src/r11/generated/actions-catalog.js';
+  const { repo, git, base, commit } = fixture(t, {
+    [input]: 'before\n',
+    [catalog]: 'before\n',
+    'apps/website/package.json': '{"name":"@fixture/website"}',
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
+    'apps/website/scripts/generate-actions-catalog.mjs': `
+      import { readFileSync } from 'node:fs';
+      if (!process.argv.includes('--check')) throw new Error('expected catalog check mode');
+      const source = readFileSync(${JSON.stringify(input)}, 'utf8');
+      if (source.trim() === 'broken') {
+        console.error('fixture catalog generator failed');
+        process.exit(1);
+      }
+      if (source !== readFileSync(${JSON.stringify(catalog)}, 'utf8')) {
+        console.warn('Action families without a browsing area (filed under App): fixture');
+        console.error('Stale generated website data: ${catalog.slice('apps/website/'.length)}. Run \`pnpm run generate:actions\`.');
+        process.exit(1);
+      }
+    `,
+  });
+  const broken = commit(input, 'broken\n');
+  await assert.rejects(finalizeFrozenCommit({ repo, candidate: broken }), /Website actions catalog did not complete/u);
+  const stale = commit(input, 'after\n');
+  const refused = await finalizeFrozenCommit({ repo, candidate: stale });
+  assert.equal(refused.gate?.verdict, 'refused', JSON.stringify(refused));
+  assert.equal(refused.gate.check, 'generated output freshness');
+  assert.deepEqual(refused.gate.findings, [catalog]);
+  assert.equal(git('rev-parse', 'HEAD'), base);
+
+  const corrected = commit(catalog, 'after\n');
+  const published = await finalizeFrozenCommit({ repo, candidate: corrected });
+  assert.equal(published.commit, corrected, JSON.stringify(published));
+});
+
 for (const [indirect, staleCopy] of [[false, false], [true, false], [false, true]]) {
   test('a bundled plugin locale edit (' + (indirect ? 'manifest import' : 'Resource') + ') publishes both product outputs or reports stale bytes (' + staleCopy + ')', async t => {
     allowFixtureCapture(t);
@@ -1084,7 +1125,8 @@ for (const [family, entry, input, outputs] of standaloneProductFixtures) {
   });
 }
 
-test('commit publication refuses a bundled manifest with stale section lengths in the candidate tree', t => {
+test('commit publication refuses a bundled manifest with stale section lengths in the candidate tree', async t => {
+  allowFixtureCapture(t);
   const codec = 'apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
   const manifest = 'apps/cli/assets/bundled-plugin-manifests/scm-github.json';
   const valid = renderIndexedBundledDeclaration({
@@ -1096,7 +1138,11 @@ test('commit publication refuses a bundled manifest with stale section lengths i
     resultSchema: { valuesByActionId: {} },
   });
   const malformed = valid.replace('"sectionBytes":{"inputSchema":2', '"sectionBytes":{"inputSchema":3');
-  const { repo, base, git, commit, publish } = fixture(t, {
+  const { repo, base, git, commit } = fixture(t, {
+    'apps/cli/package.json': '{"name":"@fixture/cli"}',
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': 'export {};',
     [codec]: readFileSync(new URL('../../' + codec, import.meta.url)),
     'apps/cli/assets/bundled-plugin-manifests/untouched.json': malformed,
   });
@@ -1104,56 +1150,63 @@ test('commit publication refuses a bundled manifest with stale section lengths i
   const control = commit(manifest, valid);
   assert.equal(readFileSync(join(repo, manifest), 'utf8'), valid);
 
-  const refusal = publish(candidate);
-  assert.equal(refusal.status, 10, refusal.stdout + refusal.stderr);
-  assert.match(refusal.stderr, /scm-github\.json: Invalid bundled plugin declaration section lengths/u);
+  const refusal = await finalizeFrozenCommit({ repo, candidate });
+  assert.equal(refusal.gate?.check, 'bundled plugin declaration assets', JSON.stringify(refusal));
+  assert.match(refusal.gate.findings.join('\n'), /scm-github\.json: Invalid bundled plugin declaration section lengths/u);
   assert.equal(git('rev-parse', 'HEAD'), base);
 
   writeFileSync(join(repo, manifest), malformed);
-  const accepted = publish(control);
-  assert.equal(accepted.status, 0, accepted.stdout + accepted.stderr);
+  const accepted = await finalizeFrozenCommit({ repo, candidate: control });
+  assert.equal(accepted.commit, control, JSON.stringify(accepted));
   assert.equal(git('rev-parse', 'HEAD'), control);
 });
 
-test('commit publication refuses a validly indexed asset with an invalid declaration from the writer', t => {
+test('commit publication refuses a validly indexed stale asset until the packet supplies fresh bytes', async t => {
+  allowFixtureCapture(t);
   const codec = 'apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
   const asset = 'apps/cli/assets/bundled-plugin-manifests/design.json';
   const source = 'packages/plugins/design/src/manifest.ts';
-  const failureWriter = new URL('./bundledPluginPublicationFailure.mjs', import.meta.url).href;
-  const diagnostic = 'contributes.registrySources.0.kinds.0: unsupported registry kind';
-  const render = kind => renderIndexedBundledDeclaration({
-    summary: {
-      v: 1, manifest: { contributes: { registrySources: [{ kinds: [kind] }] } }, inputHintsByActionId: {},
-      declarationDigest: kind, canonicalDeclarationDigest: kind,
-    },
+  const render = title => renderIndexedBundledDeclaration({
+    summary: { v: 1, manifest: { title }, inputHintsByActionId: {},
+      declarationDigest: title, canonicalDeclarationDigest: title },
     inputSchema: { valuesByActionId: {} }, resultSchema: { valuesByActionId: {} },
   });
-  const { base, git, commit, publish } = fixture(t, {
+  const old = render('old');
+  const fresh = render('fresh');
+  const { repo, base, git, commit } = fixture(t, {
     'apps/cli/package.json': '{"name":"@fixture/cli"}',
     'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
     'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
     'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
-    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
     'packages/plugins/design/package.json': '{"name":"@happier-dev/plugins-design"}',
-    [source]: 'export const kind = "app";',
+    [source]: 'export const title = "old";',
     [codec]: readFileSync(new URL('../../' + codec, import.meta.url)),
-    [asset]: render('app'),
+    [asset]: old,
     'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': `
-      import { writeBundledPluginPublicationFailures } from ${JSON.stringify(failureWriter)};
-      const output = process.argv[process.argv.indexOf('--daemon-output-root') + 1];
-      writeBundledPluginPublicationFailures(output, [{
-        packageName: '@happier-dev/plugins-design', pluginId: 'happier.design',
-        diagnostic: { code: 'plugin_manifest_invalid', message: ${JSON.stringify(diagnostic)} },
-      }]);
+      import { readFileSync } from 'node:fs';
+      if (!process.argv.includes('check')) throw new Error('expected manifest check mode');
+      const source = readFileSync(${JSON.stringify(source)}, 'utf8');
+      const projected = source.includes('"fresh"') ? ${JSON.stringify(fresh)} : ${JSON.stringify(old)};
+      if (readFileSync(${JSON.stringify(asset)}, 'utf8') !== projected) {
+        class BundledManifestDriftError extends Error {
+          name = 'BundledManifestDriftError';
+        }
+        throw new BundledManifestDriftError(${JSON.stringify(asset)});
+      }
     `,
   });
-  commit(source, 'export const kind = "asset";');
-  const candidate = commit(asset, render('asset'));
-  const result = publish(candidate);
-  assert.equal(result.status, 10, result.stdout + result.stderr);
-  assert.match(result.stderr, /bundled manifest generation/u);
-  assert.ok(result.stderr.includes(diagnostic), result.stderr);
+  const stale = commit(asset, fresh);
+  const refused = await finalizeFrozenCommit({ repo, candidate: stale });
+  assert.equal(refused.gate?.verdict, 'refused', JSON.stringify(refused));
+  assert.equal(refused.gate.check, 'bundled plugin manifest freshness');
+  assert.match(refused.gate.findings.join('\n'), /design\.json/u);
   assert.equal(git('rev-parse', 'HEAD'), base);
+
+  commit(source, 'export const title = "fresh";');
+  const corrected = commit(asset, fresh);
+  const published = await finalizeFrozenCommit({ repo, candidate: corrected });
+  assert.equal(published.commit, corrected, JSON.stringify(published));
+  assert.equal(git('show', 'HEAD:' + asset), fresh.trim());
 });
 
 test('existing migrations are immutable, including adding a sibling file in an existing directory', t => {
@@ -1529,20 +1582,31 @@ test('a queued candidate replays from Git objects onto a new parent and conflict
   assert.equal(git('rev-parse', 'HEAD'), head);
 });
 
-for (const alreadySupportsWrite of [true, false]) {
-  const turn = alreadySupportsWrite ? 'a current writer' : 'a packet from before the writer upgrade';
-  test(`publication regenerates the SDK API census with ${turn}`, async t => {
+for (const upgradeWriter of [false, true]) {
+  const turn = upgradeWriter ? 'a writer upgrade' : 'a current writer';
+  test(`publication refuses an SDK API census made stale by a concurrent parent with ${turn}`, async t => {
     allowFixtureCapture(t);
     const first = 'packages/plugin-sdk/scripts/publicationSpecFirst.mjs';
     const second = 'packages/plugin-sdk/scripts/publicationSpecSecond.mjs';
     const output = 'packages/plugin-sdk/API.md';
     const generator = 'packages/plugin-sdk/scripts/apiSurfaceCli.mjs';
-    const sourceWriter = `
+    const writer = (legacy = false) => `
         import { readFileSync, writeFileSync } from 'node:fs';
-        if (!process.argv.includes('--write-source-projections')) throw new Error('expected source projection write');
         const read = name => readFileSync(new URL(name, import.meta.url), 'utf8').match(/= (\\d+)/u)[1];
-        writeFileSync(new URL('../API.md', import.meta.url),
-          read('./publicationSpecFirst.mjs') + ' ' + read('./publicationSpecSecond.mjs') + '\\n');
+        const target = new URL('../API.md', import.meta.url);
+        const second = read('./publicationSpecSecond.mjs');
+        const first = ${legacy} || second === '0' ? '0' : read('./publicationSpecFirst.mjs');
+        const census = first + ' ' + second + '\\n';
+        if (process.argv.includes('--write-source-projections')) {
+          writeFileSync(target, census);
+        } else if (process.argv.includes('--check-source-projections')) {
+          if (readFileSync(target, 'utf8') !== census) {
+            console.error('SdkGeneratedOutputDriftError: ' + Buffer.from(${JSON.stringify(output)}).toString('hex'));
+            process.exitCode = 1;
+          }
+        } else {
+          throw new Error('expected SDK API census mode');
+        }
     `;
     const { repo, base, git, commit } = fixture(t, {
       'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
@@ -1553,26 +1617,39 @@ for (const alreadySupportsWrite of [true, false]) {
       [first]: 'export const first = 0;\n',
       [second]: 'export const second = 0;\n',
       [output]: '0 0\n',
-      [generator]: alreadySupportsWrite ? sourceWriter : "throw new Error('unknown source census write mode');",
+      [generator]: writer(upgradeWriter),
     });
-    const makePacket = (source, content, census) => {
-      git('read-tree', base);
-      commit(source, content);
-      return commit(output, census);
-    };
-    const queued = makePacket(first, 'export const first = 1;\n', '1 0\n');
-    const refreshed = makePacket(second, 'export const second = 2;\n', '0 2\n');
-    const winner = alreadySupportsWrite ? refreshed : commit(generator, sourceWriter);
-    writeFileSync(join(repo, output), 'local uncommitted content\n');
+    const firstChange = 'export const first = 1;\n';
+    const queued = commit(first, firstChange);
+    git('read-tree', base);
+    if (upgradeWriter) commit(generator, writer());
+    commit(second, 'export const second = 2;\n');
+    const winner = commit(output, '0 2\n');
+    const dirtyOutput = 'local uncommitted content\n';
+    writeFileSync(join(repo, output), dirtyOutput);
     const result = await finalizeFrozenCommit({ repo, candidate: queued }, undefined, async (_, publish) => {
       if (git('rev-parse', 'HEAD') === base) git('update-ref', 'HEAD', winner, base);
       return await publish();
     });
 
-    assert.ok(result.commit, JSON.stringify(result));
+    assert.equal(result.gate?.verdict, 'refused', JSON.stringify(result));
+    assert.equal(result.gate.check, 'generated output freshness');
+    assert.deepEqual(result.gate.findings, [output]);
+    assert.equal(git('rev-parse', 'HEAD'), winner);
+    assert.equal(git('show', 'HEAD:' + output), '0 2');
+    assert.equal(readFileSync(join(repo, output), 'utf8'), dirtyOutput);
+
+    git('read-tree', winner);
+    commit(first, firstChange);
+    commit(output, '1 2\n');
+    const corrected = git('commit-tree', git('write-tree'), '-p', winner,
+      '-m', 'fix(tooling): refresh SDK API census\n\nLane: FIXTURE');
+    writeFileSync(join(repo, output), dirtyOutput);
+    const published = await finalizeFrozenCommit({ repo, candidate: corrected });
+    assert.equal(published.commit, corrected, JSON.stringify(published));
     assert.equal(git('rev-parse', 'HEAD^'), winner);
-    assert.equal(git('show', `HEAD:${output}`), '1 2');
-    assert.equal(readFileSync(join(repo, output), 'utf8'), 'local uncommitted content\n');
+    assert.equal(git('show', 'HEAD:' + output), '1 2');
+    assert.equal(readFileSync(join(repo, output), 'utf8'), dirtyOutput);
   });
 }
 
@@ -1814,264 +1891,6 @@ test('publication rechecks a removed export when the parent adds an importer', a
   assert.equal(result.gate?.check, 'local import closure', JSON.stringify(result));
   assert.match(result.gate.findings.join('\n'), /publicationSpecImporter.*removed/u);
   assert.equal(git('rev-parse', ref), parent);
-});
-
-test('publication validates a bundled manifest against replayed transitive workspace inputs', async t => {
-  // The tiny committed fixture exercises Git and generation, independent of
-  // the developer worker's production scratch-space admission threshold.
-  allowFixtureCapture(t);
-  const input = 'packages/database-protocol/src/actionIds.ts';
-  const companion = 'packages/protocol/src/actionNames.ts';
-  const asset = 'apps/cli/assets/bundled-plugin-manifests/klipy.json';
-  const codec = 'apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
-  const failureWriter = new URL('./bundledPluginPublicationFailure.mjs', import.meta.url).href;
-  const render = id => renderIndexedBundledDeclaration({
-    summary: { v: 1, manifest: {}, inputHintsByActionId: {},
-      declarationDigest: id, canonicalDeclarationDigest: id },
-    inputSchema: { valuesByActionId: {} }, resultSchema: { valuesByActionId: {} },
-  });
-  const { repo, git, base, commit } = fixture(t, {
-    'apps/cli/package.json': '{"name":"@fixture/cli","dependencies":{"@happier-dev/protocol":"workspace:*"}}',
-    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
-    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
-    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
-    'packages/database-protocol/package.json': '{"name":"@happier-dev/database-protocol"}',
-    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
-    'packages/plugins/klipy/package.json': '{"name":"@happier-dev/plugins-klipy","dependencies":{"@happier-dev/database-protocol":"workspace:*"}}',
-    'packages/plugins/klipy/src/manifest.ts': 'export {};',
-    [codec]: readFileSync(new URL('../../' + codec, import.meta.url)),
-    [input]: 'export const id = "old";\n',
-    [companion]: 'export const name = "initial";\n',
-    [asset]: render('old-initial'),
-    'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': `
-      import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-      import { dirname, join } from 'node:path';
-      import { writeBundledPluginPublicationFailures } from ${JSON.stringify(failureWriter)};
-      const output = process.argv[process.argv.indexOf('--daemon-output-root') + 1];
-      const read = path => readFileSync(path, 'utf8').split('"')[1];
-      const id = read(${JSON.stringify(input)}) + '-' + read(${JSON.stringify(companion)});
-      if (id === 'revised-initial') {
-        writeBundledPluginPublicationFailures(output, [{
-          packageName: '@happier-dev/plugins-klipy', pluginId: 'happier.klipy',
-          diagnostic: { code: 'plugin_manifest_invalid', message: 'Unrecognized key packageContent' },
-        }]);
-      } else {
-        const asset = join(output, ${JSON.stringify(asset)});
-        mkdirSync(dirname(asset), { recursive: true });
-        writeFileSync(asset, ${JSON.stringify(render('revised-newer'))});
-        writeBundledPluginPublicationFailures(output, []);
-      }
-    `,
-  });
-  const candidate = commit(input, 'export const id = "revised";\n');
-  git('read-tree', base);
-  const unrelated = commit('shared.txt', 'unrelated newer commit\n');
-  git('read-tree', base);
-  const winner = commit(companion, 'export const name = "newer";\n');
-  writeFileSync(join(repo, input), 'export const id = "dirty";\n');
-  git('update-ref', 'HEAD', unrelated, base);
-  const invalid = await finalizeFrozenCommit({ repo, candidate, dry: true });
-  assert.equal(invalid.gate.check, 'bundled manifest generation');
-  assert.match(invalid.gate.findings.join('\n'), /Unrecognized key packageContent/u);
-  assert.equal(git('rev-parse', 'HEAD'), unrelated);
-  git('update-ref', 'HEAD', winner, unrelated);
-  const replay = await finalizeFrozenCommit({ repo, candidate, dry: true });
-  assert.ok(replay.commit, JSON.stringify(replay));
-  assert.equal(git('show', `${replay.tree}:${asset}`), render('revised-newer').trim());
-  git('update-ref', 'HEAD', base, winner);
-  let publicationTurns = 0;
-  const result = await finalizeFrozenCommit({ repo, candidate }, undefined, async (_, publish) => {
-    publicationTurns += 1;
-    if (git('rev-parse', 'HEAD') === base) git('update-ref', 'HEAD', winner, base);
-    return await publish();
-  });
-  assert.ok(result.commit, JSON.stringify(result));
-  assert.equal(publicationTurns, 2, 'the stale render is discarded before publishing the replacement');
-  assert.equal(git('rev-parse', 'HEAD^'), winner);
-  assert.equal(git('show', `HEAD:${asset}`), render('revised-newer').trim());
-  assert.equal(readFileSync(join(repo, input), 'utf8'), 'export const id = "dirty";\n');
-});
-
-test('publication leaves gate-owned projections fresh after an Action edit and dependency refresh on the published tip', async t => {
-  allowFixtureCapture(t);
-  const actions = 'packages/protocol/src/actions/specs/fixture.ts';
-  const output = 'packages/protocol/src/tools/autoApprovedNames.generated.ts';
-  const map = 'packages/plugin-sdk/src/actions/actionTypeMap.generated.ts';
-  const website = 'apps/website/src/r11/generated/actions-catalog-entries.js';
-  const workflow = 'apps/website/src/r11/generated/workflow-starters.js';
-  const protocol = 'packages/protocol/src/plugins/ui/hostProvidedProtocolSubpaths.generated.ts';
-  const toolchain = 'packages/plugin-sdk/src/ui/build/publicToolchainCompatibility.generated.ts';
-  const census = 'packages/plugin-sdk/API.md';
-  const browser = 'packages/plugin-sdk/src/index.browser.ts';
-  const workflowInput = 'packages/protocol/src/workflows/builtins/fixture.ts';
-  const toolchainInput = 'packages/protocol/src/plugins/publicToolchainFactsV1.ts';
-  const sdkInput = 'packages/plugin-sdk/src/fixture.ts';
-  const companion = 'packages/protocol/src/actions/specs/companion.ts';
-  const ancestor = 'export const extra = [];\n';
-  const winnerInput = 'export const extra = ["fixture.latest"];\n';
-  const original = 'export const names = ["fixture.read"];\n';
-  const updated = 'export const names = ["fixture.read", "fixture.add"];\n';
-  // These subprocess fixtures implement each generator's real write/check mode.
-  const generator = ({ outputs, command, report }) => `
-    import { readFileSync, writeFileSync } from 'node:fs';
-    const fromRoot = path => new URL('../../../' + path, import.meta.url);
-    const value = readFileSync(fromRoot(${JSON.stringify(actions)}), 'utf8')
-      + readFileSync(fromRoot(${JSON.stringify(companion)}), 'utf8');
-    const outputs = ${JSON.stringify(outputs)};
-    if (${command ? `process.argv.includes(${JSON.stringify(command)})` : '!process.argv.includes("--check")'}) {
-      for (const path of outputs) writeFileSync(fromRoot(path), value);
-    } else if (outputs.some(path => readFileSync(fromRoot(path), 'utf8') !== value)) {
-      console.error(${report});
-      process.exitCode = 1;
-    }
-  `;
-  const sdkDrift = outputs => JSON.stringify('SdkGeneratedOutputDriftError: '
-    + outputs.map(path => Buffer.from(path).toString('hex')).join(','));
-  const { repo, git, commit } = fixture(t, {
-    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
-    'packages/cli-common/registerSourceRuntime.mjs': '',
-    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
-    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
-    'packages/plugin-sdk/package.json': '{"name":"@happier-dev/plugin-sdk","dependencies":{"@happier-dev/protocol":"workspace:*"}}',
-    [actions]: original,
-    [companion]: ancestor,
-    [output]: original,
-    [map]: original,
-    [website]: original,
-    [workflow]: original,
-    [protocol]: original,
-    [toolchain]: original,
-    [census]: original,
-    [browser]: original,
-    [workflowInput]: original,
-    [toolchainInput]: original,
-    [sdkInput]: original,
-    'apps/website/package.json': '{"name":"@happier-dev/website"}',
-    'apps/website/scripts/generate-actions-catalog.mjs': generator({
-      outputs: [website],
-      report: JSON.stringify('Stale generated website data: src/r11/generated/actions-catalog-entries.js. Run `pnpm run generate:actions`.'),
-    }),
-    'apps/website/scripts/generate-workflow-starters.mjs': generator({
-      outputs: [workflow],
-      report: JSON.stringify('Stale generated workflow starter files: workflow-starters.js. Re-run the generator.'),
-    }),
-    'packages/plugin-sdk/scripts/apiSurfaceCli.mjs': generator({
-      outputs: [census, browser], command: '--write-source-projections', report: sdkDrift([census, browser]),
-    }),
-    'packages/plugin-sdk/scripts/generatePublicToolchainCompatibility.mjs': generator({
-      outputs: [toolchain], command: '--write-source-output', report: sdkDrift([toolchain]),
-    }),
-    'packages/protocol/scripts/generate-exports.mjs': generator({
-      outputs: [protocol], command: '--write',
-      report: JSON.stringify('Protocol exports are stale (package.json exports or the generated Plugin UI host modules). Run pnpm --filter @happier-dev/protocol generate:exports.'),
-    }),
-    'packages/protocol/scripts/hostProvidedModules.mjs': `
-      export const HOST_PROVIDED_SUBPATHS_FILE = ${JSON.stringify(protocol.slice('packages/protocol/'.length))};
-      export const HOST_PROVIDED_MODULES_FILE = 'src/plugins/ui/hostProvidedProtocolModules.generated.ts';
-      export const HOST_PROVIDED_MODULE_LOADERS_FILE = 'src/plugins/ui/hostProvidedProtocolModuleLoaders.generated.ts';
-    `,
-    'packages/plugin-sdk/scripts/generateActionTypeMap.mjs': `
-      import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-      import { dirname } from 'node:path';
-      import { fileURLToPath } from 'node:url';
-      const file = path => fileURLToPath(new URL('../../../' + path, import.meta.url));
-      const source = readFileSync(file(${JSON.stringify(actions)}), 'utf8')
-        + readFileSync(file(${JSON.stringify(companion)}), 'utf8');
-      if (process.argv.includes('--write')) {
-        const paths = [file(${JSON.stringify(output)}), file(${JSON.stringify(map)})];
-        for (const path of paths) writeFileSync(path, source);
-        const cache = file('packages/plugin-sdk/node_modules/.cache/happier-action-type-map.json');
-        mkdirSync(dirname(cache), { recursive: true });
-        writeFileSync(cache, JSON.stringify({ version: 1, outputPath: paths[1], outputDigests: paths.map(path => [path, 'fixture']) }));
-      } else if (source !== readFileSync(file(${JSON.stringify(output)}), 'utf8')) {
-        console.error('ActionDtoDriftError: is stale ' + Buffer.from('${output}').toString('hex'));
-        process.exitCode = 1;
-      }
-    `,
-  });
-  git('update-index', '--chmod=+x', website);
-  git('commit', '-qm', 'website catalog is executable');
-  const base = git('rev-parse', 'HEAD');
-  for (const scenario of ['authored', 'generated', 'refresh']) {
-    const withFixedOutput = scenario === 'generated';
-    git('read-tree', base);
-    commit(toolchainInput, updated);
-    commit(workflowInput, updated);
-    commit(sdkInput, updated);
-    const authored = commit(actions, updated);
-    const queued = withFixedOutput ? commit(output, updated + ancestor) : authored;
-    git('read-tree', base);
-    commit(companion, winnerInput);
-    const winner = commit(output, original + winnerInput);
-    if (scenario === 'refresh') {
-      git('update-ref', 'HEAD', winner);
-      const { withDependencyRefreshLock } = await import('../../apps/stack/scripts/utils/proc/dependency_refresh.mjs');
-      const { promise: acquired, resolve: reportAcquired } = Promise.withResolvers();
-      const { promise: released, resolve: releaseWriter } = Promise.withResolvers();
-      const invocationId = '1234567890abcdef1234567890abcdef';
-      const writer = withDependencyRefreshLock({ installDir: repo, env: { ...process.env, INVOCATION_ID: invocationId } }, async () => {
-        reportAcquired();
-        await released;
-      });
-      await Promise.race([acquired, writer]);
-      const notice = process.env.HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS;
-      process.env.HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS = '0';
-      const output = process.stderr.write.bind(process.stderr);
-      let waitNotice;
-      let refLockHeld = false;
-      let waitedUnderRefLock = false;
-      const stderr = t.mock.method(process.stderr, 'write', (chunk, ...args) => {
-        if (String(chunk).includes('waiting for dependency refresh lock')) {
-          waitNotice = String(chunk);
-          waitedUnderRefLock ||= refLockHeld;
-          releaseWriter();
-        }
-        return output(chunk, ...args);
-      });
-      const publication = { lostWriterTurns: 2, preparationMs: 2000 };
-      try {
-        const result = await finalizeFrozenCommit({ repo, candidate: queued, publication }, undefined,
-          (options, run) => withCommitLock(options, async () => {
-            refLockHeld = true;
-            try { return await run(); }
-            finally { refLockHeld = false; }
-          }));
-        assert.ok(result.commit, JSON.stringify(result));
-        assert.ok(waitNotice, 'the busy dependency writer was observed');
-        assert.ok(waitNotice.includes(`invocation=${invocationId}`), waitNotice);
-        assert.equal(waitedUnderRefLock, false, 'the dependency writer can finish with the ref unlocked');
-      } finally {
-        releaseWriter();
-        await writer;
-        publication.releasePreparation?.();
-        stderr.mock.restore();
-        if (notice === undefined) delete process.env.HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS;
-        else process.env.HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS = notice;
-      }
-      assert.equal(git('show', `HEAD:${map}`), (updated + winnerInput).trim());
-      continue;
-    }
-    let publicationTurns = 0;
-    const result = await finalizeFrozenCommit({ repo, candidate: queued }, undefined, async (_, publish) => {
-      publicationTurns += 1;
-      git('update-ref', 'HEAD', winner);
-      return await publish();
-    });
-    assert.ok(result.commit, JSON.stringify(result));
-    assert.equal(publicationTurns, 2);
-    assert.equal(git('rev-parse', 'HEAD^'), winner);
-    assert.equal(git('show', `HEAD:${output}`), (updated + winnerInput).trim());
-    assert.equal(git('show', `HEAD:${map}`), (updated + winnerInput).trim());
-    for (const path of [workflow, protocol, toolchain, census, browser]) {
-      assert.equal(git('show', `HEAD:${path}`), (updated + winnerInput).trim(), path);
-    }
-    assert.equal(git('show', `HEAD:${website}`), original.trim());
-    assert.match(git('ls-tree', 'HEAD', '--', website), /^100755 blob /u);
-    const paths = git('diff', '--name-only', 'HEAD^', 'HEAD').split('\n');
-    assert.deepEqual(await checkCommitGeneratedOutputFreshness({
-      repo, tree: result.tree, paths, env: process.env,
-    }), [website]);
-  }
 });
 
 test('a queued migration checks the new parent for a timestamp collision', t => {
@@ -2325,7 +2144,7 @@ test('an exclusive holder is visible and a blocked writer reports its wait once'
   assert.equal(existsSync(marker), false);
 });
 
-const protectedRenderTest = (outcome, refuses) => test('after two moved parents a rendering packet ' + outcome, async t => {
+function protectedRenderFixture(t, refuses = false) {
   allowFixtureCapture(t);
   const input = 'packages/protocol/src/actions/specs/example.ts';
   const dto = 'packages/plugin-sdk/src/actions/dtos/example.generated.ts';
@@ -2351,9 +2170,16 @@ const protectedRenderTest = (outcome, refuses) => test('after two moved parents 
         JSON.stringify({ version: 1, outputPath: outputs[1], outputDigests: outputs.map(path => [path, 'fixture']) }));
     `,
   });
-  const candidate = commit(input, source('after'));
-  git('read-tree', base);
+  const expected = source('after');
+  const candidate = commit(input, expected);
   const ref = 'refs/heads/v0.3';
+  git('update-ref', ref, base);
+  return { repo, git, base, commit, candidate, ref, dto, expected };
+}
+
+const protectedRenderTest = (outcome, refuses) => test('after two moved parents a rendering packet ' + outcome, async t => {
+  const { repo, git, base, commit, candidate, ref, dto, expected } = protectedRenderFixture(t, refuses);
+  git('read-tree', base);
   const parents = [];
   let parent = base;
   for (let round = 1; round <= 3; round++) {
@@ -2361,7 +2187,6 @@ const protectedRenderTest = (outcome, refuses) => test('after two moved parents 
     parent = git('commit-tree', tree, '-p', parent, '-m', 'Competing writer ' + round);
     parents.push(parent);
   }
-  git('update-ref', ref, base);
   let turns = 0;
   let protectedChecks;
   const logs = [];
@@ -2385,7 +2210,7 @@ const protectedRenderTest = (outcome, refuses) => test('after two moved parents 
   } else {
     assert.ok(result.commit, JSON.stringify(result));
     assert.equal(git('rev-parse', result.commit + '^'), parents[2]);
-    assert.equal(git('show', result.commit + ':' + dto), source('after'));
+    assert.equal(git('show', result.commit + ':' + dto), expected);
   }
   assert.ok(protectedChecks.some(line => line.includes('"segment":"progress-turn"')));
   assert.ok(protectedChecks.every(line => !line.includes('"check":"syntax"')));
@@ -2393,3 +2218,51 @@ const protectedRenderTest = (outcome, refuses) => test('after two moved parents 
 
 protectedRenderTest('prepares and publishes in its next turn', false);
 protectedRenderTest('returns its renderer refusal in its next turn', true);
+
+test('protected v0.3 preparation releases the ref lock while a dependency writer finishes', async t => {
+  const { repo, git, candidate, ref, dto, expected } = protectedRenderFixture(t);
+  const { withDependencyRefreshLock } = await import('../../apps/stack/scripts/utils/proc/dependency_refresh.mjs');
+  const { promise: acquired, resolve: reportAcquired } = Promise.withResolvers();
+  const { promise: release, resolve: releaseWriter } = Promise.withResolvers();
+  const invocationId = '1234567890abcdef1234567890abcdef';
+  const writer = withDependencyRefreshLock({ installDir: repo, env: { ...process.env, INVOCATION_ID: invocationId } }, async () => {
+    reportAcquired();
+    await release;
+  });
+  const publication = { lostWriterTurns: 2, preparationMs: 2000 };
+  const notice = process.env.HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS;
+  let refLockHeld = false;
+  const waits = [];
+  const write = process.stderr.write.bind(process.stderr);
+  const stderr = t.mock.method(process.stderr, 'write', (chunk, ...args) => {
+    if (String(chunk).includes('waiting for dependency refresh lock')) {
+      waits.push({ line: String(chunk), refLockHeld });
+      releaseWriter();
+    }
+    return write(chunk, ...args);
+  });
+  process.env.HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS = '0';
+  try {
+    await Promise.race([acquired, writer]);
+    const result = await finalizeFrozenCommit({ repo, candidate, ref, publication }, undefined,
+      (options, run) => withCommitLock(options, async () => {
+        refLockHeld = true;
+        try {
+          return await run();
+        } finally {
+          refLockHeld = false;
+        }
+      }));
+    assert.ok(result.commit, JSON.stringify(result));
+    assert.ok(waits.some(({ line }) => line.includes('invocation=' + invocationId)));
+    assert.ok(waits.every(wait => !wait.refLockHeld));
+    assert.equal(git('show', ref + ':' + dto), expected);
+  } finally {
+    releaseWriter();
+    await writer;
+    publication.releasePreparation?.();
+    stderr.mock.restore();
+    if (notice === undefined) delete process.env.HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS;
+    else process.env.HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS = notice;
+  }
+});
