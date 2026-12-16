@@ -8,7 +8,10 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import { createBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { WORKFLOW_LIBRARY_VIEW_ACTION_IDS, WORKFLOW_RUN_VIEW_ACTION_IDS } from '@happier-dev/protocol/actions/scopeActionIdsV1';
 import { SIDE_CHAT_ACTION_IDS } from '@happier-dev/protocol/actions/sideChatActionIds';
-import { APP_ICON_LIST_ACTION_ID_V1, APP_ICON_SET_ACTION_ID_V1, BILLING_CHECKOUT_OPEN_ACTION_ID_V1, SUPPORTER_CODE_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { APP_ICON_LIST_ACTION_ID_V1, APP_ICON_SET_ACTION_ID_V1, BILLING_CHECKOUT_OPEN_ACTION_ID_V1, SUPPORTER_CODE_APPLY_ACTION_ID_V1, SUPPORTER_RING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import { PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
+import { SUPPORTER_RING_PATH_V1 } from '@happier-dev/protocol/plans/supporterV1';
 import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { describe, expect, it } from 'vitest';
 import { createActionExecutor, getActionSpec, RPC_METHODS, RPC_ERROR_CODES, UiActionDispatchRequestV1Schema, ActionIdSchema } from '@happier-dev/protocol';
@@ -169,7 +172,6 @@ describe('client Action reverse delivery', () => {
     { actionId: 'billing.restore', input: {},
       execution: { ok: false, errorCode: 'billing_restore_unavailable', error: 'billing_restore_unavailable' } },
     { actionId: 'billing.refresh', input: {}, execution: { ok: true, result: { ok: true } } },
-    { actionId: 'supporter.ring.set', input: { visible: true }, execution: { ok: true, result: { visible: true } } },
     { actionId: 'session.retention.leaving.list', input: {},
       execution: { ok: true, result: { count: 1, sessions: [{ id: 'due-session', title: 'Private title', leavesAt: 1000 }] } } },
     { actionId: 'clipboard.write', input: { text: 'mounted clipboard' },
@@ -210,6 +212,41 @@ describe('client Action reverse delivery', () => {
     await expect(actions.execute(actionId, input, { ...context, surface: 'agent', defaultSessionId: 'background-session',
       actionCaller: { kind: 'session', sessionId: 'background-session', starterDepth: 0, turnDepth: 0 },
     })).resolves.toEqual(execution);
+  });
+
+  it('writes supporter.ring.set to the Account Home from a standalone CLI and a background Session', async () => {
+    const actionId = SUPPORTER_RING_SET_ACTION_ID_V1;
+    const homeWrites: unknown[] = [];
+    const clientDeliveries: string[] = [];
+    const actions = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({
+        v: 1, approvalWaivedSurfaces: { [actionId]: ['cli', 'agent'] },
+      }),
+      // Substitute the Home HTTP response at the existing transport port.
+      homeDomainAction: async ({ actionId, input, context }) => {
+        homeWrites.push({
+          accountId: context.runtimeAccountId, serverId: context.serverId,
+          request: bindHomeDomainActionHttpRequestV1(actionId, input),
+        });
+        return input;
+      },
+      clientActionExecute: async ({ actionId }) => {
+        clientDeliveries.push(actionId);
+        throw new Error('Unexpected answering App for the Supporter ring write');
+      },
+    });
+    const context = { authority: 'account_automation', serverId: 'home', runtimeAccountId: 'alice' } as const;
+    await expect(actions.execute(actionId, { visible: true }, { ...context, surface: 'cli' }))
+      .resolves.toEqual({ ok: true, result: { visible: true } });
+    await expect(actions.execute(actionId, { visible: false }, {
+      ...context, surface: 'agent', actionCaller: iconSessionCaller, actionRequestAttributionV1: iconRequester('alice'),
+    })).resolves.toEqual({ ok: true, result: { visible: false } });
+    expect(homeWrites).toEqual([true, false].map(visible => ({
+      accountId: 'alice', serverId: 'home',
+      request: { method: 'PUT', path: SUPPORTER_RING_PATH_V1, body: { visible } },
+    })));
+    expect(clientDeliveries).toEqual([]);
   });
 
   it.each([{ all: true }, { sessionId: 'target-session', seqs: [2] }] as const)(
@@ -490,8 +527,6 @@ describe('client Action reverse delivery', () => {
 
   it.each([
     { actionId: 'session.messages.pins', input: { op: 'read', sessionId: 'target-session' }, result: { status: 'ready', sessionId: 'target-session', pins: [] } },
-    { actionId: 'projects.sources.moveToTeam', input: { serverId: 'home', sourceId: 'source',
-      expectedRevision: 1, teamId: 'team', requestKey: 'move-1' }, result: { kind: 'held', childOperations: [] } },
     { actionId: 'links.openExternal', input: { url: 'https://example.test/docs' }, result: { status: 'opened' } },
     { actionId: 'file.view.preference.set', input: { mutation: { kind: 'select',
       selector: { kind: 'extension', value: '.md' }, viewer: { kind: 'builtin' } } },
@@ -499,7 +534,7 @@ describe('client Action reverse delivery', () => {
   ] as const)('routes $actionId from a background Agent through the Account answering client', async ({ actionId, input, result }) => {
     const methods: string[] = [];
     const caller = createActionExecutor({
-    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"session.messages.pins": Object.keys(ActionSurfaceSchema.shape), "projects.sources.moveToTeam": Object.keys(ActionSurfaceSchema.shape), "links.openExternal": Object.keys(ActionSurfaceSchema.shape), "file.view.preference.set": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }), ...createUnavailableActionTransportDeps(),
+    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"session.messages.pins": Object.keys(ActionSurfaceSchema.shape), "links.openExternal": Object.keys(ActionSurfaceSchema.shape), "file.view.preference.set": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }), ...createUnavailableActionTransportDeps(),
 
       clientActionExecute: createClientActionReverseDispatcher(() => ({
         hasConnectedClientRpcHandler: () => true,
@@ -517,6 +552,62 @@ describe('client Action reverse delivery', () => {
       .toEqual({ ok: true, result });
     expect(methods).toEqual([RPC_METHODS.UI_ACTION_EXECUTE]);
   });
+
+  it('routes projects.sources.moveToTeam to the Account answering client only after a person approves the background Agent request', async () => {
+    const actionId = PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1;
+    const input = { serverId: 'home', sourceId: 'source', expectedRevision: 1,
+      teamId: 'team', requestKey: 'move-1', clientId: 'chosen-app' };
+    const result = { kind: 'held', childOperations: [] } as const;
+    const artifactId = 'source-move-approval';
+    const methods: string[] = [];
+    let stored: ReturnType<typeof ApprovalRequestV2Schema.parse> | null = null;
+    const actions = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({
+        v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] },
+      }),
+      clientActionExecute: createClientActionReverseDispatcher(() => ({
+        hasConnectedClientRpcHandler: method => method === RPC_METHODS.UI_ACTION_EXECUTE,
+        callConnectedClientRpc: async (method, payload, options) => {
+          methods.push(method);
+          expect(options.principalAccountId).toBe('alice');
+          expect(options.answeringClient).toEqual({ clientId: 'chosen-app', requireSingle: true });
+          expect(UiActionDispatchRequestV1Schema.parse(payload)).toMatchObject({
+            actionId, input: { serverId: 'home', sourceId: 'source', expectedRevision: 1,
+              teamId: 'team', requestKey: 'move-1' }, context: { defaultSessionId: iconSessionId },
+          });
+          options.onIssued();
+          return { ok: true, result: { v: 1, execution: { ok: true, result } } };
+        },
+      })),
+      approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId }; },
+      approvalsGet: async () => stored,
+      approvalsUpdate: async ({ request }) => {
+        if (!stored) throw new Error('Missing Source move approval');
+        const transition = decideApprovalRequestTransition(stored, request);
+        if (!transition.ok) return transition;
+        stored = ApprovalRequestV2Schema.parse(request);
+        return { ok: true };
+      },
+      isApprovalExecutionOriginCurrent: async () => true,
+    });
+    const account = { serverId: 'home', serverIdentityId: 'stable-home', runtimeAccountId: 'alice' } as const;
+    await expect(actions.execute(actionId, input, {
+      ...account, surface: 'agent', authority: 'account_automation', actionRequestId: 'source-move',
+      actionCaller: iconSessionCaller, actionRequestAttributionV1: iconRequester('alice'),
+      defaultSessionMachineId: 'alice-machine',
+    })).resolves.toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId, actionId } });
+    expect(stored).toMatchObject({ status: 'open', actionId, actionArgs: input,
+      approval: { flow: 'deferred', result: 'required' }, deciderRequirement: 'person' });
+    expect(methods).toEqual([]);
+
+    await expect(actions.execute('approval.request.decide', { artifactId, decision: 'approve' }, {
+      ...account, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+    })).resolves.toMatchObject({ ok: true });
+    expect(stored).toMatchObject({ status: 'executed', execution: { ok: true, result } });
+    expect(methods).toEqual([RPC_METHODS.UI_ACTION_EXECUTE]);
+  });
+
   it.each([
     { clientId: 'app-b', clients: ['app-a', 'app-b'], expected: 'opened' },
     { clientId: undefined, clients: ['app-b'], expected: 'opened' },
