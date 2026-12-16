@@ -967,7 +967,7 @@ workerTest('runs the exact worker trees in RED/GREEN order and retires the execu
           assert.equal(componentRelativeDir, 'apps/cli');
           assert.equal(validationKind, 'source-test');
           assert.equal(requiredTools, 'go');
-          assert.equal(preparationScope, 'host-native');
+          assert.equal(preparationScope, undefined, 'an opaque CLI command does not prove that it omits placed Sessions');
           assert.ok(existsSync(join(repoDir, 'node_modules')));
           assert.ok(existsSync(join(repoDir, 'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts')));
           writeFileSync(join(repoDir, 'apps/cli/natives-prepared'), 'fixture native owner ran');

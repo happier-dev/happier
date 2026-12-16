@@ -178,8 +178,18 @@ async function runAdmittedPhase([name, tree, revision, expected, requestedAt, ..
           join(source, 'apps/stack/scripts/utils/dev_targets/remote_validation_workspace.mjs'),
         ).href);
         let preparationScope = requestedPreparationScope;
-        if (cli && !tests.length) preparationScope = 'host-native';
-        else if (cli && flags.includes('--regular-tests')) {
+        if (cli && !tests.length) {
+          const { argv, environment } = readExactTreeCommand(command);
+          const commandPolicy = join(source, 'apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
+          if (isDirectVitestCommand(argv, cwd) && existsSync(commandPolicy)) {
+            // Inspect the selected tree's installed Vitest and target consumers.
+            const { resolvePackageCommandPolicy } = await import(pathToFileURL(commandPolicy).href);
+            const policy = await resolvePackageCommandPolicy(argv, {
+              repoRoot: source, cwd, env: { ...env, ...environment },
+            });
+            preparationScope = policy.preparationScope || requestedPreparationScope;
+          }
+        } else if (cli && flags.includes('--regular-tests')) {
           // Only the submitted tree knows its target consumers. Older trees prepare all targets.
           preparationScope = sourceTestNativeScope?.(preparationComponent,
             tests.map(file => join(cwd, file)), join(source, preparationComponent));
