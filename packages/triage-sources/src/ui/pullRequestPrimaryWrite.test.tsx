@@ -7,7 +7,9 @@ import { Action, defineUiSurface } from '@happier-dev/plugin-ui';
 import type { PluginActionExecution } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { createPluginUiActionControlTestHost, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import type { PluginUiTestkitHostHandlers } from '@happier-dev/plugin-sdk/testing';
 
+import { MERGE_MESSAGE_STRIPPING_UNAVAILABLE } from '../mergeMessage.js';
 import { useTriagePullRequestPrimaryWriteV1 } from './pullRequestPrimaryWrite.js';
 import type { TriageDetailPrimaryWriteV1 } from './evidenceDisclosure.js';
 
@@ -24,7 +26,8 @@ const operations = TriagePullRequestOperationsV1Schema.parse({ readiness: 'block
       actionRef: { pluginId: 'example.source', localId: 'dequeue' }, variants: [{ id: 'only', input: { queueId: 'q-7' } }] }],
 });
 
-async function mount(input: Parameters<typeof useTriagePullRequestPrimaryWriteV1>[0], actionHost?: ReturnType<typeof createPluginUiActionControlTestHost>, scmIncludeCoAuthoredBy?: boolean) {
+async function mount(input: Parameters<typeof useTriagePullRequestPrimaryWriteV1>[0], actionHost?: ReturnType<typeof createPluginUiActionControlTestHost>,
+  scmIncludeCoAuthoredBy?: boolean, executeAction?: PluginUiTestkitHostHandlers['executeAction']) {
   let write: TriageDetailPrimaryWriteV1 | null = null;
   let controller!: ReturnType<typeof useTriagePullRequestPrimaryWriteV1>;
   let rerender!: () => void;
@@ -45,7 +48,10 @@ async function mount(input: Parameters<typeof useTriagePullRequestPrimaryWriteV1
     surface: defineUiSurface(() => <Probe />),
     surfaceContext: createSurfaceContextFixture(),
     adapter: createPluginUiRnwSemanticSurfaceAdapter(scmIncludeCoAuthoredBy === undefined ? {} : { scmIncludeCoAuthoredBy }),
-    ...(actionHost ? { handlers: { actionControl: actionHost.handler } } : {}),
+    handlers: {
+      ...(actionHost ? { actionControl: actionHost.handler } : {}),
+      ...(executeAction ? { executeAction } : {}),
+    },
   }); });
   return { read: () => { if (!write) throw new Error('Expected source write'); return write; },
     rerender: (next?: Parameters<typeof useTriagePullRequestPrimaryWriteV1>[0]) => act(async () => {
@@ -92,6 +98,44 @@ describe('portable source primary write', () => {
       signal: expect.any(AbortSignal),
     }]);
     expect(observed).toEqual([{ execution: { status: 'success', result: { outcome } }, admitted: outcome }]);
+    expect(await mounted?.getByText('Host merge confirmed')).toBeDefined();
+  });
+
+  it('explains how to merge after the preview fails and writes only after the person disables removal', async () => {
+    const previewAction = { pluginId: 'example.source', localId: 'triage/read-overview' };
+    const offeredInput = { revision: 'reviewed-head', method: 'squash', stripAgentCoAuthorTrailers: false };
+    const supported = TriagePullRequestOperationsV1Schema.parse({ ...operations, primary: { ...operations.primary,
+      variants: [operations.primary.variants[0], { ...operations.primary.variants[1], input: offeredInput,
+        mergeMessageActionRef: previewAction }],
+    } });
+    const outcome = TriageSourceOperationOutcomeV1Schema.parse({ kind: 'applied', effect: 'changed',
+      confirmedState: null, confirmedEntryRef: null,
+      presentation: { title: 'Host merge confirmed', description: 'The source confirmed the change.', tone: 'secondary' } });
+    const mergeInputs: unknown[] = [];
+    const host = createPluginUiActionControlTestHost(async request => {
+      mergeInputs.push(request.input);
+      return { ok: true, result: { outcome } };
+    });
+    const previewInputs: unknown[] = [];
+    const readPreview: NonNullable<PluginUiTestkitHostHandlers['executeAction']> = async ({ action, input }) => {
+      previewInputs.push({ action, input });
+      return { kind: 'unavailable', failure: MERGE_MESSAGE_STRIPPING_UNAVAILABLE };
+    };
+    await mount({ operations: supported, signal: new AbortController().signal,
+      execute: async () => { throw new Error('Merge must use host confirmation'); } }, host, false, readPreview);
+    await act(async () => { await host.press('Host merge'); });
+    expect(mergeInputs).toEqual([]);
+    expect(previewInputs).toEqual([{ action: previewAction,
+      input: { ...offeredInput, stripAgentCoAuthorTrailers: true, prepareMergeMessage: true } }]);
+    const message = "Turn off “Remove agent co-author credits” to merge with GitHub's default message. The agent co-author credits stay in it.";
+    expect.soft(await mounted?.queryByText(message)).toBeDefined();
+
+    const toggle = await mounted!.getByRole('switch', { name: 'Remove agent co-author credits' });
+    expect(toggle.state?.checked).toBe(true);
+    await act(async () => { await mounted!.press(toggle); });
+    await act(async () => { await host.press('Host merge'); });
+    expect(mergeInputs).toEqual([offeredInput]);
+    expect(previewInputs).toHaveLength(1);
     expect(await mounted?.getByText('Host merge confirmed')).toBeDefined();
   });
 

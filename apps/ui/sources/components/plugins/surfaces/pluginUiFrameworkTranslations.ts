@@ -11,6 +11,7 @@ import { t } from '@/text';
  */
 export function resolvePluginUiFrameworkTranslations(): Readonly<Record<string, string>> {
     return {
+        'happier.triage.operation.mergeWithoutPreview': t('ui.pluginUi.mergeWithoutPreview', { switchLabel: '{switchLabel}' }),
         'happier.plugin-ui.capture.notCaptured': t('ui.pluginUi.captureNotCaptured'),
         'happier.plugin-ui.capture.maskedParameters': t('ui.pluginUi.captureMaskedParameters'),
         'happier.plugin-ui.capture.queryError': t('ui.pluginUi.captureQueryError'),

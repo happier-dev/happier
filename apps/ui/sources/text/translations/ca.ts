@@ -3793,6 +3793,7 @@ export const ca: TranslationStructure = {
                 add: "Afegeix un paràmetre",
                 clear: "Esborra els paràmetres",
               },
+              mergeWithoutPreview: ({ switchLabel }) => `Desactiva «${switchLabel}» per fusionar amb el missatge predeterminat de GitHub. El missatge manté els crèdits de coautoria de l’agent.`,
               captureNotCaptured: "No capturat",
               captureMaskedParameters: "Paràmetres emmascarats",
               captureQueryError: "Error",

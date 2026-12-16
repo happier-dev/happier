@@ -3767,6 +3767,7 @@ export const zhHans: TranslationStructure = {
         add: "添加参数",
         clear: "清除参数",
       },
+      mergeWithoutPreview: ({ switchLabel }) => `关闭“${switchLabel}”即可使用 GitHub 的默认消息合并。消息中会保留代理的共同作者署名。`,
       captureNotCaptured: "未采集",
       captureMaskedParameters: "已脱敏参数",
       captureQueryError: "错误",

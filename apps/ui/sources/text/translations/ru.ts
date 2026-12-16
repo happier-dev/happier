@@ -3814,6 +3814,7 @@ export const ru: TranslationStructure = {
         add: "Добавить параметр",
         clear: "Сбросить параметры",
       },
+      mergeWithoutPreview: ({ switchLabel }) => `Отключите «${switchLabel}», чтобы выполнить слияние с сообщением GitHub по умолчанию. Указание агента как соавтора останется в сообщении.`,
       captureNotCaptured: "Не записано",
       captureMaskedParameters: "Скрытые параметры",
       captureQueryError: "Ошибка",

@@ -3389,6 +3389,7 @@ const enUi = {
       add: "Add parameter",
       clear: "Clear parameters",
     },
+    mergeWithoutPreview: ({ switchLabel }: { switchLabel: string }) => `Turn off “${switchLabel}” to merge with GitHub's default message. The agent co-author credits stay in it.`,
     captureNotCaptured: "Not captured",
     captureMaskedParameters: "Masked parameters",
     captureQueryError: "Error",

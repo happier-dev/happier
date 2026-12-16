@@ -3784,6 +3784,7 @@ export const it: TranslationStructure = {
         add: "Aggiungi parametro",
         clear: "Cancella i parametri",
       },
+      mergeWithoutPreview: ({ switchLabel }) => `Disattiva «${switchLabel}» per eseguire il merge con il messaggio predefinito di GitHub. I crediti di coautore dell’agente restano nel messaggio.`,
       captureNotCaptured: "Non acquisito",
       captureMaskedParameters: "Parametri mascherati",
       captureQueryError: "Errore",

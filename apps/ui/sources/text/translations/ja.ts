@@ -3948,6 +3948,7 @@ export const ja: TranslationStructure = {
         add: "パラメーターを追加",
         clear: "パラメーターをクリア",
       },
+      mergeWithoutPreview: ({ switchLabel }) => `「${switchLabel}」をオフにすると、GitHub の既定メッセージでマージできます。エージェントの共同著者表記はメッセージに残ります。`,
       captureNotCaptured: "未記録",
       captureMaskedParameters: "マスク済みパラメータ",
       captureQueryError: "エラー",

@@ -6,7 +6,8 @@ import { readTriageSourceOperationOutcomeV1, type SessionPullRequestNativeStatus
   type TriageSourceOperationOutcomeV1 } from '@happier-dev/triage-protocol/v1';
 
 import type { TriageDetailPrimaryWriteV1 } from './evidenceDisclosure.js';
-import { prepareTriageMergeMessageV1, triageMergeMessageChoiceOfferedV1, useTriageMergeMessageDraftV1, withTriageMergeMessageChoiceV1 } from './mergeMessageDraft.js';
+import { prepareTriageMergeMessageV1, triageMergeMessageChoiceOfferedV1, triageMergeMessageToggleLabelV1,
+  useTriageMergeMessageDraftV1, withTriageMergeMessageChoiceV1 } from './mergeMessageDraft.js';
 
 export type TriagePullRequestPrimaryWriteInputV1 = Readonly<{
   operations: TriagePullRequestOperationsV1 | undefined;
@@ -33,7 +34,7 @@ export type TriagePullRequestPrimaryWriteControllerV1 = Readonly<{
 
 type Feedback = Readonly<{ kind: 'source'; value: TriageSourceOperationOutcomeV1 }>
   | Readonly<{ kind: 'approval' | 'unreadable' }>
-  | Readonly<{ kind: 'transport'; value: PluginActionExecution }>;
+  | Readonly<{ kind: 'transport'; value: PluginActionExecution; recoveryHint?: string }>;
 type Record = Readonly<{ signal: AbortSignal; pending: boolean; blocked: boolean; feedback: Feedback | null }>;
 const actionKey = (offer: TriagePullRequestOperationOfferV1) => JSON.stringify([offer.actionRef.pluginId, offer.actionRef.localId]);
 
@@ -145,7 +146,8 @@ export function useTriagePullRequestPrimaryWriteV1(input: TriagePullRequestPrima
           ? { ...failure, status: 'error', retryable: true, effectAttempted: false,
             message: text('happier.triage.operation.prepareMergeMessageTimeout', 'Couldn’t read the merge message. Try again.') }
           : failure;
-        retire({ kind: 'transport', value });
+        retire({ kind: 'transport', value, recoveryHint: text('happier.triage.operation.mergeWithoutPreview',
+          "Turn off “{switchLabel}” to merge with GitHub's default message. The agent co-author credits stay in it.", { switchLabel: triageMergeMessageToggleLabelV1(text) }) });
         return null;
       }
     };
@@ -194,7 +196,9 @@ export function useTriagePullRequestPrimaryWriteV1(input: TriagePullRequestPrima
     {...(recovery ? { action: recovery } : {})} />;
   else if (feedback?.kind === 'transport' && (feedback.value.status === 'error' || feedback.value.status === 'outcomeUnknown')) {
     node = <Banner title={feedback.value.status === 'outcomeUnknown' ? 'Outcome unknown' : 'Change not completed'}
-      description={feedback.value.message} tone="warning" {...(recovery ? { action: recovery } : {})} />;
+      description={feedback.value.message} tone="warning"
+      {...(feedback.recoveryHint ? { points: [[feedback.recoveryHint]] } : {})}
+      {...(recovery ? { action: recovery } : {})} />;
   }
   return { ...primary, alternatives: input.operations.alternatives.map(offer),
     unmetRequirements: input.operations.unmetRequirements,

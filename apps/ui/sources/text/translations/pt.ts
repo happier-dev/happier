@@ -4004,6 +4004,7 @@ export const pt: TranslationStructure = {
         add: "Adicionar parâmetro",
         clear: "Limpar parâmetros",
       },
+      mergeWithoutPreview: ({ switchLabel }) => `Desative «${switchLabel}» para mesclar com a mensagem padrão do GitHub. Os créditos de coautoria do agente permanecem na mensagem.`,
       captureNotCaptured: "Não capturado",
       captureMaskedParameters: "Parâmetros mascarados",
       captureQueryError: "Erro",

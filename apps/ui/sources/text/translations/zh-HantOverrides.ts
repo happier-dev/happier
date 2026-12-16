@@ -2161,6 +2161,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         add: "新增參數",
         clear: "清除參數",
       },
+      mergeWithoutPreview: ({ switchLabel }) => `關閉「${switchLabel}」即可使用 GitHub 的預設訊息合併。訊息中會保留代理程式的共同作者署名。`,
       captureNotCaptured: "未擷取",
       captureMaskedParameters: "已遮罩參數",
       captureQueryError: "錯誤",
