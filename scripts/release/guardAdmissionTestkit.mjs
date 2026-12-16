@@ -39,6 +39,20 @@ export function everyTruthyPathRequires(expression, requiredAtom) {
 
 // Expected GitHub-owned admission contexts. The contracts prove every listed
 // caller path requires its own actor admission before reaching the child.
+export function hasCliNodeAdmission(job) {
+  const steps = job.steps ?? [];
+  const checkout = steps.findIndex(step => step.uses?.startsWith('actions/checkout@')
+    && step.with?.repository === '${{ job.workflow_repository }}'
+    && step.with?.ref === '${{ job.workflow_sha }}' && step.with?.['persist-credentials'] === false);
+  const admission = steps.findIndex(step => step.if === undefined && step['continue-on-error'] !== true
+    && step.run === 'node scripts/pipeline/release/run-release-operation.mjs --admit-node'
+    && step.env?.WORKFLOW_REF === '${{ job.workflow_ref }}'
+    && step.env?.WORKFLOW_REPOSITORY === '${{ job.workflow_repository }}'
+    && step.env?.CONTROL_SHA === '${{ job.workflow_sha }}');
+  return checkout >= 0 && admission > checkout && job['continue-on-error'] !== true
+    && !/secrets\s*(?:\.|\[)/.test(JSON.stringify(job));
+}
+
 export function inheritedCallerAdmission(file, workflows = {}) {
   const callers = {
     'build-tauri.yml': ['release.yml', 'promote-ui.yml'],
@@ -51,7 +65,7 @@ export function inheritedCallerAdmission(file, workflows = {}) {
   const releaseRefs = ["refs/heads/v0.3", "refs/heads/dev", "refs/heads/preview", "refs/heads/main"];
   const deployRefs = ["refs/heads/deploy/preview/ui", "refs/heads/deploy/preview/server", "refs/heads/deploy/preview/website", "refs/heads/deploy/preview/docs", "refs/heads/deploy/production/ui", "refs/heads/deploy/production/server", "refs/heads/deploy/production/website", "refs/heads/deploy/production/docs"];
   let rootAdmission = '((github.event_name == \'workflow_dispatch\' && contains(fromJSON(\'["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]\'), github.ref)) || (github.event_name == \'schedule\' && github.ref == \'refs/heads/dev\')) && github.triggering_actor == github.actor && github.workflow_ref == format(\'{0}/.github/workflows/release.yml@{1}\', github.repository, github.ref)';
-  if (['release-channel.yml', 'release-channel-plan.yml', 'publish-cli-binaries.yml', 'publish-hstack-binaries.yml', 'publish-runner-binaries.yml', 'publish-server-runtime.yml', 'publish-ui-web.yml', 'publish-docker.yml', 'release-npm.yml', 'publish-github-release.yml', 'tests.yml', 'release-source-validation.yml', 'release-verify.yml'].includes(file)) rootAdmission = `((${rootAdmission}) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v0.3' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/nightly-alpha.yml@{1}', github.repository, github.ref)))`;
+  if (['release-channel.yml', 'release-channel-plan.yml', 'publish-hstack-binaries.yml', 'publish-runner-binaries.yml', 'publish-server-runtime.yml', 'publish-ui-web.yml', 'publish-docker.yml', 'release-npm.yml', 'publish-github-release.yml', 'tests.yml', 'release-source-validation.yml', 'release-verify.yml'].includes(file)) rootAdmission = `((${rootAdmission}) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v0.3' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/nightly-alpha.yml@{1}', github.repository, github.ref)))`;
   return callers.map(caller => caller === 'release.yml' ? `${String(JSON.stringify(workflows[file])).includes("github.repository == 'happier-dev/happier'") ? "github.repository == 'happier-dev/happier' && " : ''}${rootAdmission}` : `${caller === 'release.yml' && String(JSON.stringify(workflows[file])).includes("github.repository == 'happier-dev/happier'") ? "github.repository == 'happier-dev/happier' && " : ''}github.event_name == '${caller === 'deploy-on-deploy-branch.yml' ? 'push' : 'workflow_dispatch'}' && ${caller === 'release.yml' ? 'github.triggering_actor == github.actor && ' : ''}github.workflow_ref == format('{0}/.github/workflows/${caller}@{1}', github.repository, github.ref) && contains(fromJSON('${JSON.stringify(caller === 'deploy-on-deploy-branch.yml' ? deployRefs : releaseRefs)}'), github.ref)`)
     .map(clause => callers.length > 1 ? `(${clause})` : clause).join(' || ');
 }

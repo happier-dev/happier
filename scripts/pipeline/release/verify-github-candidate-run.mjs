@@ -146,7 +146,7 @@ async function listRunArtifacts(baseUrl, repository, runId, token) {
 }
 
 /** @param {string[]} [argv] */
-export async function main(argv = process.argv.slice(2)) {
+export async function main(argv = process.argv.slice(2), environment = process.env) {
   const { values } = parseArgs({
     args: argv,
     options: {
@@ -167,7 +167,7 @@ export async function main(argv = process.argv.slice(2)) {
   const expectedHeadSha = String(values['expected-head-sha'] ?? '').trim().toLowerCase();
   const channel = String(values.channel ?? '').trim();
   const artifactName = String(values['artifact-name'] ?? '').trim();
-  const token = String(process.env.GITHUB_TOKEN ?? '').trim();
+  const token = String(environment.GITHUB_TOKEN ?? '').trim();
   if (!/^[^/\s]+\/[^/\s]+$/.test(repository)) throw new Error('[release] --repository must be owner/repo');
   if (!/^[0-9]+$/.test(runIdText)) throw new Error('[release] --run-id must contain decimal digits');
   if (!expectedWorkflowPath) throw new Error('[release] --expected-workflow-path is required');

@@ -295,3 +295,21 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   try { admitReleaseFromEnvironment(process.env); }
   catch (error) { process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`); process.exitCode = 1; }
 }
+
+/** Admission for the consumed CLI graph. The channel planner and trusted gates supply
+ * the exact prepared source and evidence. The graph carries their result across placements.
+ * @param {Parameters<typeof admitRelease>[0] & {
+ *   sourceSha: string; controlSha: string; selected: boolean; mutagenResult?: string;
+ * }} input
+ */
+export function admitCliRelease(input) {
+  if (!FULL_COMMIT_SHA.test(input.sourceSha) || !FULL_COMMIT_SHA.test(input.controlSha)
+      || input.sourceSha !== input.plannedSourceSha) {
+    throw new Error('[release] CLI graph requires the exact admitted source and workflow control');
+  }
+  admitRelease(input);
+  if (input.selected && !input.dryRun && input.mutagenResult !== 'success') {
+    throw new Error('[release] CLI publication requires the signed Mutagen engine gate');
+  }
+  return input;
+}

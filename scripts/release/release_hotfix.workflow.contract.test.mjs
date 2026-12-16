@@ -55,7 +55,10 @@ test('CLI and plugin artifact publishers consume admitted hotfix contracts while
   const channel = await workflow('release-channel.yml');
   const release = Object.values(root.jobs).find(job => job.uses === './.github/workflows/release-channel.yml');
   const forwarded = evaluate(release.with.shared_source_contracts_production, {}, {source_validation: {outputs: {source_contracts_production: proof}}});
-  for (const id of ['publish_cli_binaries', 'publish_npm']) {
+  const candidateRequest = channel.jobs.publish_cli_binaries.steps.find(step => step.id === 'run').env.CLI_RELEASE_REQUEST;
+  const contracts = candidateRequest.match(/"sourceContractsResult": \$\{\{ (.+?) \}\}/)[1];
+  assert.equal(evaluate(contracts.replace(/^toJSON\((.*)\)$/u, '$1'), {environment: 'production', shared_source_contracts_production: forwarded}), 'success');
+  for (const id of ['publish_npm']) {
     const job = channel.jobs[id];
     const result = evaluate(job.with.source_contracts_result, {environment: 'production', shared_source_contracts_production: forwarded});
     assert.equal(result, 'success', id);

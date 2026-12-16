@@ -1,4 +1,4 @@
-import { everyTruthyPathRequires, inheritedCallerAdmission } from './guardAdmissionTestkit.mjs';
+import { everyTruthyPathRequires, hasCliNodeAdmission, inheritedCallerAdmission } from './guardAdmissionTestkit.mjs';
 import assert from 'node:assert/strict';
 import { access, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
@@ -19,7 +19,8 @@ const guardAction = YAML.parse(await readFile(new URL('../../.github/actions/rel
 // These artifact builders execute candidate source even when they download it
 // rather than check it out. Keep this independent of their credential settings.
 const candidateBuilders = {
-  'publish-cli-binaries.yml': ['build_native'],
+  'release.yml': ['cli_node_build_native'],
+  'publish-cli-binaries.yml': ['build_native'], // Historical synthetic mutation fixtures.
   'publish-hstack-binaries.yml': ['build_candidate', 'build_windows_service_launcher'],
   'publish-runner-binaries.yml': ['build_candidate'],
   'publish-server-runtime.yml': ['build_native'],
@@ -112,6 +113,7 @@ function guardedByActor(jobs, id, seen = new Set()) {
   const job = jobs[id];
   if (!job) return false;
   if (hasActorGuard(job)) return true;
+  if (id === 'admit_cli_graph_node') return hasCliNodeAdmission(job);
   if (job.steps?.some((step) => step.uses === './.github/actions/release-actor-guard')) return false;
   const guarded = (dependency) => guardedByActor(jobs, dependency, new Set(seen));
   // GitHub adds implicit success() unless a status function occurs in `if`.

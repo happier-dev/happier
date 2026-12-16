@@ -217,13 +217,13 @@ test('manual dev reuses environment and pins the dispatched dev commit behind ac
   const defaults = Object.fromEntries(Object.entries(inputs).map(([key, spec]) => [key, spec.default ?? '']));
   assert.doesNotThrow(() => validateReleaseEntryInputs({ ...defaults, environment: 'dev' }));
   const event = { event_name: 'workflow_dispatch', sha: 'a'.repeat(40), ref: 'refs/heads/dev' };
-  assert.equal(evaluate(entry.jobs.prepare_release_candidate.if, { environment: 'dev' }, {}, event), true);
-  assert.equal(evaluate(entry.jobs.prepare_release_candidate.if, { environment: 'production' }, {}, event), false);
-  assert.equal(evaluate(entry.jobs.release_preflight.if, { environment: 'dev' }, {}, event), false);
+  assert.equal(evaluate(entry.jobs.prepare_release_candidate.if, { environment: 'dev', deploy_targets: '' }, {}, event), true);
+  assert.equal(evaluate(entry.jobs.prepare_release_candidate.if, { environment: 'production', deploy_targets: '' }, {}, event), false);
+  assert.equal(evaluate(entry.jobs.release_preflight.if, { environment: 'dev', deploy_targets: '' }, {}, event), false);
   const source = entry.jobs.prepare_release_candidate.steps.find(step => step.id === 'identity');
-  assert.equal(evaluate(source.env.SOURCE, { environment: 'dev' }, {}, event, {resolve: {outputs: {source_sha: ''}}}), event.sha);
+  assert.equal(evaluate(source.env.SOURCE, { environment: 'dev', deploy_targets: '' }, {}, event, {resolve: {outputs: {source_sha: ''}}}), event.sha);
   const resume = entry.jobs.prepare_release_candidate.steps.find(step => step.id === 'resolve');
-  assert.equal(evaluate(resume.with.expected_source_sha, { environment: 'dev' }, {}, event), event.sha);
+  assert.equal(evaluate(resume.with.expected_source_sha, { environment: 'dev', deploy_targets: '' }, {}, event), event.sha);
   const admission = entry.jobs.prepare_release_candidate;
   assert.ok(admission.steps.some(step => step.uses === './.github/actions/release-actor-guard'));
   const guard = admission.steps.find(step => step.name === 'Reject cross-repository or untrusted nightly control');

@@ -1,5 +1,5 @@
 name: RELEASE — Publish
-run-name: ${{ inputs.hmaint_operation_id != '' && format('RELEASE — Publish ({0}, {1})', inputs.hmaint_operation_id, inputs.hmaint_attempt_id) || ((github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && 'RELEASE — Publish (dev)' || 'RELEASE — Publish (manual)') }}
+run-name: ${{ startsWith(inputs.deploy_targets, 'cli-graph/') && format('RELEASE node ({0}, {1}, {2}, {3})', inputs.hmaint_operation_id, inputs.deploy_targets, inputs.authorized_promotion_source_sha, inputs.hmaint_attempt_id) || inputs.hmaint_operation_id != '' && format('RELEASE — Publish ({0}, {1})', inputs.hmaint_operation_id, inputs.hmaint_attempt_id) || ((github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && 'RELEASE — Publish (dev)' || 'RELEASE — Publish (manual)') }}
 on:
   workflow_dispatch:
     inputs:
@@ -163,7 +163,7 @@ permissions:
   packages: write
   pull-requests: read
 concurrency:
-  group: release-unified-${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && 'dev' || inputs.environment }}
+  group: ${{ startsWith(inputs.deploy_targets, 'cli-graph/') && format('release-cli-node-{0}-{1}', inputs.hmaint_operation_id, inputs.deploy_targets) || format('release-unified-{0}', (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && 'dev' || inputs.environment) }}
   cancel-in-progress: false
 jobs:
   release_preflight:
@@ -339,7 +339,7 @@ jobs:
             args+=(--authorized-sha "$AUTHORIZED_PROMOTION_SOURCE_SHA")
           fi
           node scripts/pipeline/github/resolve-authorized-release-source.mjs "${args[@]}"
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.environment != 'dev' }}
+    if: ${{ !startsWith(inputs.deploy_targets, 'cli-graph/') && github.event_name == 'workflow_dispatch' && inputs.environment != 'dev' }}
   performance:
     name: Collect informational release performance
     needs:
@@ -398,7 +398,7 @@ jobs:
       environment: production
   prepare_release_candidate:
     name: Admit dev release and bind its exact candidate
-    if: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) }}
+    if: ${{ !startsWith(inputs.deploy_targets, 'cli-graph/') && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -658,7 +658,7 @@ jobs:
       release_message: ${{ needs.prepare_release_candidate.outputs.release_message }}
   scheduled_idle_status:
     name: Project terminal nightly release status
-    if: ${{ always() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && needs.prepare_release_candidate.outputs.decision != 'publish' }}
+    if: ${{ always() && !startsWith(inputs.deploy_targets, 'cli-graph/') && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && needs.prepare_release_candidate.outputs.decision != 'publish' }}
     needs:
       - prepare_release_candidate
       - nightly_waiting_for_ci
@@ -714,7 +714,6 @@ jobs:
       - prepare_release_candidate
       - plan_dev
       - prepare_ui_mobile
-      - prepare_cli_production
       - prepare_stack_production
       - prepare_server_production
       - prepare_runner_production
@@ -766,38 +765,11 @@ jobs:
       candidate_version: ${{ inputs.candidate_version }}
       candidate_source_sha: ${{ inputs.candidate_source_sha }}
       plugin_versions: ${{ needs.release_preflight.outputs.plugin_versions }}
-      shared_prepared_cli_version: ${{ needs[format('prepare_cli_{0}', matrix.channel == 'dev' && 'production' || matrix.channel)].outputs.version }}
       shared_prepared_stack_version: ${{ needs[format('prepare_stack_{0}', matrix.channel == 'dev' && 'production' || matrix.channel)].outputs.version }}
       shared_prepared_server_version: ${{ needs[format('prepare_server_{0}', matrix.channel == 'dev' && 'production' || matrix.channel)].outputs.version }}
       shared_prepared_runner_version: ${{ needs[format('prepare_runner_{0}', matrix.channel == 'dev' && 'production' || matrix.channel)].outputs.version }}
       shared_prepared_ui_web_version: ${{ needs[format('prepare_ui_web_{0}', matrix.channel == 'dev' && 'production' || matrix.channel)].outputs.version }}
     if: ${{ always() && needs.source_validation.result == 'success' && (needs.release_preflight.result == 'success' || needs.plan_dev.result == 'success') }}
-  prepare_cli_production:
-    name: Prepare unsigned cli for production
-    if: ${{ !cancelled() && (((github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && needs.plan_dev.result == 'success' && fromJSON(needs.plan_dev.outputs.plan_json).publish_cli_binaries_needed == 'true' && fromJSON(needs.plan_dev.outputs.plan_json).resume_cli_version == '') || (!(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && needs.release_preflight.result == 'success' && needs.plan_production.result == 'success' && inputs.dry_run != true && inputs.resume_run_id == '' && fromJSON(needs.plan_production.outputs.plan_json).publish_cli_binaries_needed == 'true')) }}
-    needs:
-      - release_preflight
-      - plan_production
-      - prepare_release_candidate
-      - plan_dev
-    permissions:
-      attestations: write
-      artifact-metadata: write
-      actions: write
-      contents: write
-      id-token: write
-      issues: write
-      packages: write
-      pull-requests: read
-    uses: ./.github/workflows/publish-cli-binaries.yml
-    secrets: inherit
-    with:
-      preparation_only: true
-      channel: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && 'dev' || 'stable' }}
-      source_ref: ${{ needs.prepare_release_candidate.outputs.source_sha || needs.release_preflight.outputs.source_sha }}
-      authorized_sha: ${{ needs.prepare_release_candidate.outputs.source_sha || needs.release_preflight.outputs.source_sha }}
-      allow_stable: ${{ !(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) }}
-      publish_rolling: false
   prepare_stack_production:
     name: Prepare unsigned stack for production
     if: ${{ !cancelled() && (((github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && needs.plan_dev.result == 'success' && fromJSON(needs.plan_dev.outputs.plan_json).publish_stack == 'true' && fromJSON(needs.plan_dev.outputs.plan_json).resume_stack_version == '') || (!(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && needs.release_preflight.result == 'success' && needs.plan_production.result == 'success' && inputs.dry_run != true && inputs.resume_run_id == '' && fromJSON(needs.plan_production.outputs.plan_json).publish_stack == 'true')) }}
@@ -894,3 +866,955 @@ jobs:
       publish_release: false
       release_message: ${{ needs.prepare_release_candidate.outputs.release_message }}
       release_notes_id: ${{ inputs.release_notes_id }}
+
+  admit_cli_graph_node:
+    name: Admit CLI graph node
+    timeout-minutes: 10
+    if: ${{ github.event_name == 'workflow_dispatch' && startsWith(inputs.deploy_targets, 'cli-graph/') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      request: ${{ steps.admit.outputs.request }}
+    steps:
+      - name: Checkout trusted workflow control
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+      - name: Bind exact node request to the release App and control SHA
+        id: admit
+        env:
+          CLI_WORKFLOW_INPUTS: ${{ toJSON(inputs) }}
+          CLI_REQUEST_FILE: ${{ runner.temp }}/request.json
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_REF: ${{ job.workflow_ref }}
+          CONTROL_SHA: ${{ job.workflow_sha }}
+        run: node scripts/pipeline/release/run-release-operation.mjs --admit-node
+      - name: Save admitted node identity for resume
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-node-identity
+          path: ${{ runner.temp }}/request.json
+          if-no-files-found: error
+
+  cli_node_prepare:
+    timeout-minutes: 45
+    needs: [admit_cli_graph_node]
+    if: ${{ needs.admit_cli_graph_node.result == 'success' && fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'cli:build' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      cliproxyapi_sdk_version: ${{ steps.cliproxyapi_sdk.outputs.version }}
+    steps:
+      - name: Checkout trusted workflow control bytes
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.4.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v4.4.0
+        with:
+          node-version-file: .node-version
+      - name: Checkout admitted candidate as inert data
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).sourceSha }}
+          path: .candidate-source
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Package exact candidate source as inert transport data
+        env:
+          SOURCE_SHA: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).sourceSha }}
+        run: |
+          set -euo pipefail
+          git -C .candidate-source archive \
+            --format=tar.gz \
+            --output "${RUNNER_TEMP}/cli-source-${SOURCE_SHA}.tar.gz" \
+            HEAD
+      - name: Upload exact candidate source transport
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cli-source-${{ fromJSON(needs.admit_cli_graph_node.outputs.request).sourceSha }}
+          path: ${{ runner.temp }}/cli-source-${{ fromJSON(needs.admit_cli_graph_node.outputs.request).sourceSha }}.tar.gz
+          if-no-files-found: error
+          retention-days: 2
+      - name: Select one stable CLIProxyAPI SDK for the native matrix
+        id: cliproxyapi_sdk
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module -e '
+            import { appendFileSync } from "node:fs";
+            import { resolveCliProxyApiStableSdk } from "./scripts/pipeline/release/lib/cliproxyapi-managed-runtime-input.mjs";
+            const version = await resolveCliProxyApiStableSdk({
+              repoRoot: ".candidate-source",
+              githubToken: process.env.GH_TOKEN,
+            });
+            appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`);
+          '
+
+  cli_node_build_native:
+    if: ${{ needs.admit_cli_graph_node.result == 'success' && fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'cli:build' }}
+    name: Build and verify CLI (${{ matrix.platform_key }})
+    needs: [admit_cli_graph_node, cli_node_prepare]
+    runs-on: ${{ matrix.runner }}
+    permissions: {}
+    env:
+      HAPPIER_BUILD_DEFAULT_PROFILE_JSON: '{"accountService":{"url":"https://api.happier.dev"},"home":{"url":"https://api.happier.dev","webappUrl":"https://cloud.happier.dev"},"personalHome":{"value":"offer"}}'
+      HAPPIER_EMBEDDED_POLICY_ENV: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).embeddedPolicy }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform_key: linux-x64
+            runner: ubuntu-24.04
+            platform_os: linux
+            cli_target: linux-x64
+            bun_target: bun-linux-x64-baseline
+            iroh_addon_target: linux-x64
+            go_target: linux-amd64
+            wrapper_name: happier-cliproxyapi-managed
+          - platform_key: linux-arm64
+            runner: ubuntu-24.04-arm
+            platform_os: linux
+            cli_target: linux-arm64
+            bun_target: bun-linux-arm64
+            iroh_addon_target: linux-arm64
+            go_target: linux-arm64
+            wrapper_name: happier-cliproxyapi-managed
+          - platform_key: darwin-x64
+            runner: macos-15-intel
+            platform_os: macos
+            cli_target: darwin-x64
+            bun_target: bun-darwin-x64
+            iroh_addon_target: darwin-x64
+            go_target: darwin-amd64
+            wrapper_name: happier-cliproxyapi-managed
+          - platform_key: darwin-arm64
+            runner: macos-15
+            platform_os: macos
+            cli_target: darwin-arm64
+            bun_target: bun-darwin-arm64
+            iroh_addon_target: darwin-arm64
+            go_target: darwin-arm64
+            wrapper_name: happier-cliproxyapi-managed
+          - platform_key: windows-x64
+            runner: windows-2022
+            platform_os: windows
+            cli_target: windows-x64
+            bun_target: bun-windows-x64
+            iroh_addon_target: win32-x64
+            go_target: windows-amd64
+            wrapper_name: happier-cliproxyapi-managed.exe
+    steps:
+      - name: Download exact candidate source transport
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4.3.0
+        with:
+          name: cli-source-${{ fromJSON(needs.admit_cli_graph_node.outputs.request).sourceSha }}
+          path: ${{ runner.temp }}/cli-source
+
+      - name: Materialize candidate source without repository authority
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).sourceSha }}
+        run: |
+          set -euo pipefail
+          archive="${RUNNER_TEMP}/cli-source/cli-source-${SOURCE_SHA}.tar.gz"
+          test -f "$archive"
+          tar -xzf "$archive" -C "$GITHUB_WORKSPACE"
+          test -f "$GITHUB_WORKSPACE/apps/cli/package.json"
+          test -f "$GITHUB_WORKSPACE/scripts/pipeline/run.mjs"
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v4.4.0
+        with:
+          node-version-file: .node-version
+
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: apps/stack/scripts/provision/.bun-version
+
+      - name: Setup pinned Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.94.1 --profile minimal
+          rustup default 1.94.1
+          rustc --version | grep -F 'rustc 1.94.1 '
+
+      - name: Setup pinned Go toolchain and module cache
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v6.5.0
+        with:
+          go-version-file: packages/plugins/cliproxyapi/managed-runtime/go.mod
+          cache: true
+          cache-dependency-path: packages/plugins/cliproxyapi/managed-runtime/go.sum
+
+      - name: Install dependencies
+        env:
+          npm_config_production: "false"
+          HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
+        uses: ./.github/actions/install-pnpm-dependencies
+        with:
+          args: --frozen-lockfile
+          cross-target-optionals: 'true'
+
+      - name: Build and load the target Iroh lifecycle addon
+        shell: bash
+        env:
+          BUN_TARGET: ${{ matrix.bun_target }}
+          IROH_COMPILED_SMOKE_SUFFIX: ${{ matrix.platform_key == 'windows-x64' && '.exe' || '' }}
+        run: |
+          set -euo pipefail
+          pnpm --filter @happier-dev/iroh-native... run build
+          pnpm --filter @happier-dev/iroh-native run build:native
+          pnpm --filter @happier-dev/iroh-native run verify:native
+          pnpm --filter @happier-dev/iroh-native run verify:native:bun
+          HAPPIER_IROH_REQUIRE_NODE_ADDON=1 pnpm --filter @happier-dev/iroh-native run verify:native:lifecycle
+          IROH_COMPILED_SMOKE="${GITHUB_WORKSPACE}/dist/iroh-native-compiled-smoke${IROH_COMPILED_SMOKE_SUFFIX}"
+          bun build --compile --target "$BUN_TARGET" \
+            packages/iroh-native/scripts/verify-node-addon-load.mjs \
+            --outfile "$IROH_COMPILED_SMOKE"
+          "$IROH_COMPILED_SMOKE" --package-root "$GITHUB_WORKSPACE/packages/iroh-native"
+
+      - name: Verify Windows endpoint-key security and active-stream shutdown
+        if: matrix.platform_key == 'windows-x64'
+        shell: bash
+        run: pnpm --filter @happier-dev/iroh-native run verify:native:windows
+
+      - name: Run retained source conformance harness
+        shell: bash
+        working-directory: packages/plugins/cliproxyapi/managed-runtime
+        run: |
+          set -euo pipefail
+          go vet ./...
+          go test ./...
+
+      - name: Run native process-custody tests
+        shell: bash
+        working-directory: apps/cli/native/processcustody
+        run: |
+          set -euo pipefail
+          go test ./...
+
+      - name: Run Linux race and reachable vulnerability checks
+        if: matrix.platform_key == 'linux-x64'
+        shell: bash
+        working-directory: packages/plugins/cliproxyapi/managed-runtime
+        run: |
+          set -euo pipefail
+          go test -race -count=1 ./...
+          go tool govulncheck ./...
+
+      - name: Resolve wrapper output path
+        shell: bash
+        env:
+          WRAPPER_NAME: ${{ matrix.wrapper_name }}
+        run: |
+          set -euo pipefail
+          node -e 'const fs=require("fs");const path=require("path");fs.appendFileSync(process.env.GITHUB_ENV,`WRAPPER_PATH=${path.join(process.env.RUNNER_TEMP,process.env.WRAPPER_NAME)}\n`)'
+
+      - name: Build wrapper through its one package-owned definition
+        shell: bash
+        env:
+          HAPPIER_VERSION: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}
+          GO_TARGET: ${{ matrix.go_target }}
+        run: |
+          set -euo pipefail
+          pnpm --filter @happier-dev/plugins-cliproxyapi run managed-runtime:build \
+            --target "$GO_TARGET" \
+            --output "${WRAPPER_PATH}"
+          node -e 'const fs=require("fs");if(!fs.statSync(process.argv[1]).isFile())process.exit(1)' "${WRAPPER_PATH}"
+
+      - name: Record exact Go module graph and embedded build provenance
+        shell: bash
+        working-directory: packages/plugins/cliproxyapi/managed-runtime
+        env:
+          PLATFORM_KEY: ${{ matrix.platform_key }}
+          CLIPROXYAPI_SDK_VERSION: ${{ needs.cli_node_prepare.outputs.cliproxyapi_sdk_version }}
+        run: |
+          set -euo pipefail
+          PROVENANCE_DIR="${GITHUB_WORKSPACE}/dist/provenance"
+          mkdir -p "${PROVENANCE_DIR}"
+          go mod graph | LC_ALL=C sort > "${PROVENANCE_DIR}/${PLATFORM_KEY}.module-graph.txt"
+          go list -m -f '{{.Path}} {{.Version}}' all | LC_ALL=C sort > \
+            "${PROVENANCE_DIR}/${PLATFORM_KEY}.module-list.txt"
+          go version -m "${WRAPPER_PATH}" | tail -n +2 > "${PROVENANCE_DIR}/${PLATFORM_KEY}.binary-build-info.txt"
+          awk -F '\t' -v version="$CLIPROXYAPI_SDK_VERSION" '
+            previous_is_sdk && $2 == "=>" { replaced = 1 }
+            { previous_is_sdk = ($2 == "dep" && $3 == "github.com/router-for-me/CLIProxyAPI/v8") }
+            previous_is_sdk && $4 == version { matches++ }
+            END { exit (matches != 1 || replaced) }
+          ' \
+            "${PROVENANCE_DIR}/${PLATFORM_KEY}.binary-build-info.txt"
+
+      - name: Compile x64 GUI service launcher with the installed MSVC toolchain
+        if: matrix.platform_key == 'windows-x64'
+        shell: cmd
+        run: call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 && node scripts\pipeline\release\build-windows-service-launcher.mjs
+      - name: Test native service launcher lifecycle
+        if: matrix.platform_key == 'windows-x64'
+        shell: pwsh
+        run: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File packages/cli-common/native/windows/service-launcher.test.ps1
+
+      - name: Build exact native CLI archive from the wrapper
+        shell: bash
+        env:
+          RELEASE_CHANNEL: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).channel }}
+          RELEASE_VERSION: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}
+          CLI_TARGET: ${{ matrix.cli_target }}
+        run: |
+          set -euo pipefail
+          node scripts/pipeline/run.mjs release-build-cli-binaries \
+            --channel "$RELEASE_CHANNEL" \
+            --version "$RELEASE_VERSION" \
+            --targets "$CLI_TARGET" \
+            --cliproxyapi-managed-runtime-executable "${WRAPPER_PATH}"
+
+      - name: Smoke-test exact native CLI archives
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}
+          CLI_TARGET: ${{ matrix.cli_target }}
+        run: |
+          set -euo pipefail
+          for PRODUCT in happier happier-memory-runtime happier-voice-runtime happier-difftastic; do
+            ARCHIVE="${GITHUB_WORKSPACE}/dist/release-assets/cli/${PRODUCT}-v${RELEASE_VERSION}-${CLI_TARGET}.tar.gz"
+            node --input-type=module -e '
+              import { smokeTestArchive } from "./scripts/pipeline/release/verify-artifacts.mjs";
+              await smokeTestArchive({ archivePath: process.argv[1] });
+            ' "$ARCHIVE"
+          done
+
+      - name: Run retained conformance harness against the packaged wrapper
+        shell: bash
+        working-directory: packages/plugins/cliproxyapi/managed-runtime
+        env:
+          RELEASE_VERSION: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}
+          CLI_TARGET: ${{ matrix.cli_target }}
+          PLATFORM_KEY: ${{ matrix.platform_key }}
+          IROH_ADDON_TARGET: ${{ matrix.iroh_addon_target }}
+          WRAPPER_NAME: ${{ matrix.wrapper_name }}
+          GO_TARGET: ${{ matrix.go_target }}
+          IROH_COMPILED_SMOKE_SUFFIX: ${{ matrix.platform_key == 'windows-x64' && '.exe' || '' }}
+        run: |
+          set -euo pipefail
+          ARCHIVE="${GITHUB_WORKSPACE}/dist/release-assets/cli/happier-v${RELEASE_VERSION}-${CLI_TARGET}.tar.gz"
+          EXTRACT_DIR="${RUNNER_TEMP}/packaged-${PLATFORM_KEY}"
+          rm -rf "${EXTRACT_DIR}"
+          node "${GITHUB_WORKSPACE}/scripts/pipeline/release/node-archive.mjs" \
+            --extract-archive-path "${ARCHIVE}" \
+            --extract-dir "${EXTRACT_DIR}"
+          PACKAGED_PAYLOAD_PATH="${EXTRACT_DIR}/happier-v${RELEASE_VERSION}-${CLI_TARGET}"
+          test -d "${PACKAGED_PAYLOAD_PATH}"
+          PACKAGED_IROH_ROOT="${PACKAGED_PAYLOAD_PATH}/node_modules/@happier-dev/iroh-native"
+          test -f "${PACKAGED_IROH_ROOT}/native/happier-iroh-native-lifecycle.${IROH_ADDON_TARGET}.node"
+          node "${PACKAGED_IROH_ROOT}/scripts/generate-native-release-evidence.mjs" \
+            --manifest-path "${GITHUB_WORKSPACE}/packages/iroh-native/rust/Cargo.toml" \
+            --output-dir "${PACKAGED_IROH_ROOT}/release-evidence" \
+            --check
+          node "${PACKAGED_IROH_ROOT}/scripts/verify-node-addon-load.mjs" --package-root "$PACKAGED_IROH_ROOT"
+          bun "${PACKAGED_IROH_ROOT}/scripts/verify-node-addon-load.mjs" --package-root "$PACKAGED_IROH_ROOT"
+          PACKAGED_IROH_SMOKE="${PACKAGED_PAYLOAD_PATH}/iroh-native-compiled-smoke${IROH_COMPILED_SMOKE_SUFFIX}"
+          cp "${GITHUB_WORKSPACE}/dist/iroh-native-compiled-smoke${IROH_COMPILED_SMOKE_SUFFIX}" "$PACKAGED_IROH_SMOKE"
+          "$PACKAGED_IROH_SMOKE"
+          PACKAGED_WRAPPER_PATH="$(find "${EXTRACT_DIR}" -type f -name "$WRAPPER_NAME" -print)"
+          CUSTODY_NAME="happier-process-custody"
+          if [ "${RUNNER_OS}" = "Windows" ]; then CUSTODY_NAME="${CUSTODY_NAME}.exe"; fi
+          PACKAGED_CUSTODY_PATH="$(find "${EXTRACT_DIR}" -type f -name "$CUSTODY_NAME" -print)"
+          PACKAGED_LICENSE_PATH="$(find "${EXTRACT_DIR}" -type f -name 'CLIProxyAPI-LICENSE' -print)"
+          PACKAGED_NOTICES_PATH="$(find "${EXTRACT_DIR}" -type f -name 'CLIProxyAPI-THIRD-PARTY-NOTICES' -print)"
+          test "$(printf '%s\n' "${PACKAGED_WRAPPER_PATH}" | sed '/^$/d' | wc -l | tr -d ' ')" = "1"
+          test "$(printf '%s\n' "${PACKAGED_CUSTODY_PATH}" | sed '/^$/d' | wc -l | tr -d ' ')" = "1"
+          test "$(printf '%s\n' "${PACKAGED_LICENSE_PATH}" | sed '/^$/d' | wc -l | tr -d ' ')" = "1"
+          test "$(printf '%s\n' "${PACKAGED_NOTICES_PATH}" | sed '/^$/d' | wc -l | tr -d ' ')" = "1"
+          cmp \
+            "licenses/CLIProxyAPI-LICENSE" \
+            "${PACKAGED_LICENSE_PATH}"
+          GOOS_VALUE="${GO_TARGET%-*}"
+          GOARCH_VALUE="${GO_TARGET#*-}"
+          go run ./tools/notices \
+            --binary "${PACKAGED_WRAPPER_PATH}" \
+            --goos "${GOOS_VALUE}" \
+            --goarch "${GOARCH_VALUE}" \
+            --output "${PACKAGED_NOTICES_PATH}" \
+            --check
+          go version -m "${PACKAGED_WRAPPER_PATH}" | tail -n +2 > \
+            "${GITHUB_WORKSPACE}/dist/provenance/${PLATFORM_KEY}.packaged-binary-build-info.txt"
+          cmp \
+            "${GITHUB_WORKSPACE}/dist/provenance/${PLATFORM_KEY}.binary-build-info.txt" \
+            "${GITHUB_WORKSPACE}/dist/provenance/${PLATFORM_KEY}.packaged-binary-build-info.txt"
+          if [ "${RUNNER_OS}" = "Windows" ]; then
+            PACKAGED_WRAPPER_PATH="$(cygpath -w "${PACKAGED_WRAPPER_PATH}")"
+          else
+            test -x "${PACKAGED_WRAPPER_PATH}"
+            test -x "${PACKAGED_CUSTODY_PATH}"
+          fi
+          HAPPIER_CLIPROXYAPI_EXECUTABLE="${PACKAGED_WRAPPER_PATH}" \
+            HAPPIER_CLIPROXYAPI_WRAPPER_BUILD_VERSION="$RELEASE_VERSION" \
+            go test ./conformance -run '^TestPackagedWrapper$' -count=1 -v
+
+      - name: Exercise packaged workspace confinement through the CLI owner
+        if: matrix.platform_os == 'macos' || matrix.platform_os == 'windows'
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}
+          CLI_TARGET: ${{ matrix.cli_target }}
+          PLATFORM_KEY: ${{ matrix.platform_key }}
+          HAPPIER_RUN_NATIVE_CONFINED_WORKSPACE_SYNC_REAL_INTEGRATION: "1"
+        run: |
+          set -euo pipefail
+          PACKAGED_PAYLOAD_PATH="${RUNNER_TEMP}/packaged-${PLATFORM_KEY}/happier-v${RELEASE_VERSION}-${CLI_TARGET}"
+          CUSTODY_NAME="happier-process-custody"
+          if [ "${RUNNER_OS}" = "Windows" ]; then CUSTODY_NAME="${CUSTODY_NAME}.exe"; fi
+          PACKAGED_CUSTODY_PATH="$(find "${PACKAGED_PAYLOAD_PATH}" -type f -name "$CUSTODY_NAME" -print)"
+          test "$(printf '%s\n' "${PACKAGED_CUSTODY_PATH}" | sed '/^$/d' | wc -l | tr -d ' ')" = "1"
+          STAGED_CUSTODY_DIR="${GITHUB_WORKSPACE}/apps/cli/tools/unpacked"
+          STAGED_CUSTODY_PATH="${STAGED_CUSTODY_DIR}/${CUSTODY_NAME}"
+          mkdir -p "${STAGED_CUSTODY_DIR}"
+          cp "${PACKAGED_CUSTODY_PATH}" "${STAGED_CUSTODY_PATH}"
+          if [ "${RUNNER_OS}" != "Windows" ]; then chmod 755 "${STAGED_CUSTODY_PATH}"; fi
+          pnpm --filter @happier-dev/cli exec vitest run \
+            --config vitest.config.ts \
+            src/workspaces/sync/workspaceSyncNativeConfinedFileSystem.test.ts \
+            -t 'uses the staged native helper for read, abort preservation, and committed deletion'
+
+      - name: Upload exact unsigned native archive and provenance
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4.6.2
+        with:
+          name: cli-native-${{ matrix.platform_key }}-${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}-${{ fromJSON(needs.admit_cli_graph_node.outputs.request).sourceSha }}
+          path: |
+            dist/release-assets/cli/happier-v${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}-${{ matrix.cli_target }}.tar.gz
+            dist/release-assets/cli/happier-memory-runtime-v${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}-${{ matrix.cli_target }}.tar.gz
+            dist/release-assets/cli/happier-voice-runtime-v${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}-${{ matrix.cli_target }}.tar.gz
+            dist/release-assets/cli/happier-difftastic-v${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}-${{ matrix.cli_target }}.tar.gz
+            dist/provenance/${{ matrix.platform_key }}.module-graph.txt
+            dist/provenance/${{ matrix.platform_key }}.module-list.txt
+            dist/provenance/${{ matrix.platform_key }}.binary-build-info.txt
+            dist/provenance/${{ matrix.platform_key }}.packaged-binary-build-info.txt
+          if-no-files-found: error
+          retention-days: 7
+
+
+  cli_node_attest_native:
+    if: ${{ needs.admit_cli_graph_node.result == 'success' && fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'cli:build' }}
+    name: Attest CLI candidate leaf (${{ matrix.platform_key }})
+    needs: [admit_cli_graph_node, cli_node_prepare, cli_node_build_native]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform_key: linux-x64
+            cli_target: linux-x64
+          - platform_key: linux-arm64
+            cli_target: linux-arm64
+          - platform_key: darwin-x64
+            cli_target: darwin-x64
+          - platform_key: darwin-arm64
+            cli_target: darwin-arm64
+          - platform_key: windows-x64
+            cli_target: windows-x64
+    steps:
+      - name: Checkout trusted workflow control bytes
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.4.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Download exact unsigned native leaf as data
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4.3.0
+        with:
+          name: cli-native-${{ matrix.platform_key }}-${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}-${{ fromJSON(needs.admit_cli_graph_node.outputs.request).sourceSha }}
+          path: ${{ runner.temp }}/cli-attestation-${{ matrix.platform_key }}
+
+      - name: Select exact archive for attestation
+        env:
+          CANDIDATE_DATA_DIR: ${{ runner.temp }}/cli-attestation-${{ matrix.platform_key }}
+          RELEASE_VERSION: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}
+          CLI_TARGET: ${{ matrix.cli_target }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/attestation-leaf
+          for product in happier happier-memory-runtime happier-voice-runtime happier-difftastic; do
+            archive="${product}-v${RELEASE_VERSION}-${CLI_TARGET}.tar.gz"
+            matches=()
+            while IFS= read -r match; do matches+=("$match"); done < <(
+              find "$CANDIDATE_DATA_DIR" -type f -name "$archive" -print
+            )
+            test "${#matches[@]}" = "1"
+            cp "${matches[0]}" "dist/attestation-leaf/$archive"
+          done
+          test "$(find dist/attestation-leaf -mindepth 1 -maxdepth 1 -type f | wc -l | tr -d ' ')" = "4"
+
+      - name: Attest exact unsigned native archive from trusted control
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.0
+        with:
+          subject-path: |
+            dist/attestation-leaf/happier-v${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}-${{ matrix.cli_target }}.tar.gz
+            dist/attestation-leaf/happier-memory-runtime-v${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}-${{ matrix.cli_target }}.tar.gz
+            dist/attestation-leaf/happier-voice-runtime-v${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}-${{ matrix.cli_target }}.tar.gz
+            dist/attestation-leaf/happier-difftastic-v${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}-${{ matrix.cli_target }}.tar.gz
+
+
+  cli_node_finalize_darwin:
+    needs: [admit_cli_graph_node]
+    if: ${{ needs.admit_cli_graph_node.result == 'success' && fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'cli:sign-darwin' }}
+    name: Sign and notarize CLI (both architectures)
+    timeout-minutes: 240
+    runs-on: macos-15
+    environment: release-shared
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout trusted workflow control bytes
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.4.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v4.4.0
+        with:
+          node-version-file: .node-version
+
+
+      - name: Install isolated signing dependencies
+        uses: ./.github/actions/install-signing-dependencies
+      - name: Require Apple signing and notarization credentials
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_API_KEY_ID APPLE_API_ISSUER_ID APPLE_API_PRIVATE_KEY; do
+            if [ -z "${!name:-}" ]; then
+              echo "Missing required macOS payload signing/notarization secret: ${name}" >&2
+              exit 1
+            fi
+          done
+
+      - name: Setup Apple code signing identity
+        id: apple_id
+        uses: ./.github/actions/setup-apple-codesigning
+        with:
+          certificate: ${{ secrets.APPLE_CERTIFICATE }}
+          certificate-password: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+
+      - name: Ensure x64 archive smoke execution through Rosetta
+        run: softwareupdate --install-rosetta --agree-to-license
+      - name: Download exact unsigned Darwin leaf
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4.3.0
+        with:
+          name: cli-native-darwin-arm64-${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}-${{ fromJSON(needs.admit_cli_graph_node.outputs.request).sourceSha }}
+          path: ${{ runner.temp }}/cli-unsigned-darwin-arm64
+          github-token: ${{ github.token }}
+          run-id: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).dependencies['cli:build'].run.id }}
+
+      - name: Sign, notarize, and verify exact native CLI archive
+        env:
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+          CANDIDATE_DATA_DIR: ${{ runner.temp }}/cli-unsigned-darwin-arm64
+          RELEASE_VERSION: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}
+          CLI_TARGET: darwin-arm64
+          PLATFORM_KEY: darwin-arm64
+          APPLE_SIGNING_IDENTITY: ${{ steps.apple_id.outputs.identity }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${GITHUB_WORKSPACE}/dist/release-assets/cli" "${GITHUB_WORKSPACE}/dist/notary"
+          for PRODUCT in happier happier-memory-runtime happier-voice-runtime happier-difftastic; do
+            archive_name="${PRODUCT}-v${RELEASE_VERSION}-${CLI_TARGET}.tar.gz"
+            matches=()
+            while IFS= read -r match; do matches+=("$match"); done < <(
+              find "$CANDIDATE_DATA_DIR" -type f -name "$archive_name" -print
+            )
+            test "${#matches[@]}" = "1"
+            ARCHIVE="${GITHUB_WORKSPACE}/dist/release-assets/cli/${archive_name}"
+            cp "${matches[0]}" "$ARCHIVE"
+            PAYLOAD="${PRODUCT}-v${RELEASE_VERSION}-${CLI_TARGET}"
+            SUFFIX="$PRODUCT"
+            if [ "$PRODUCT" = happier ]; then SUFFIX=cli; fi
+            EVIDENCE="${GITHUB_WORKSPACE}/dist/notary/${PLATFORM_KEY}.${SUFFIX}.json"
+            NOTARIZE_ARGS=(--archive "$ARCHIVE" --expected-payload "$PAYLOAD" --identity "$APPLE_SIGNING_IDENTITY" --out "$EVIDENCE")
+            if [ "$PRODUCT" = happier ]; then
+              NOTARIZE_ARGS+=(--refresh-cli-runtime-asset-manifest)
+            fi
+            node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/notarize-standalone-binary.mjs "${NOTARIZE_ARGS[@]}"
+            VERIFY_DIR="${RUNNER_TEMP}/${PRODUCT}-verify-${PLATFORM_KEY}"
+            node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/node-archive.mjs \
+              --extract-archive-path "$ARCHIVE" \
+              --extract-dir "$VERIFY_DIR"
+            node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/notarize-standalone-binary.mjs \
+              --verify-evidence \
+              --payload "${VERIFY_DIR}/${PAYLOAD}" \
+              --evidence "$EVIDENCE"
+            node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module -e '
+              import { smokeTestArchive } from "./scripts/pipeline/release/verify-artifacts.mjs";
+              await smokeTestArchive({ archivePath: process.argv[1] });
+            ' "$ARCHIVE"
+          done
+
+      - name: Assemble exact signed Darwin leaf handoff
+        env:
+          RELEASE_VERSION: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}
+          CLI_TARGET: darwin-arm64
+          PLATFORM_KEY: darwin-arm64
+        run: |
+          set -euo pipefail
+          rm -rf dist/signed-leaf
+          mkdir -p dist/signed-leaf
+          for PRODUCT in happier happier-memory-runtime happier-voice-runtime happier-difftastic; do
+            SUFFIX="$PRODUCT"
+            if [ "$PRODUCT" = happier ]; then SUFFIX=cli; fi
+            cp "dist/release-assets/cli/${PRODUCT}-v${RELEASE_VERSION}-${CLI_TARGET}.tar.gz" dist/signed-leaf/
+            cp "dist/notary/${PLATFORM_KEY}.${SUFFIX}.json" dist/signed-leaf/
+            cp "dist/notary/${PLATFORM_KEY}.${SUFFIX}.json.notary-log.json" dist/signed-leaf/
+          done
+          test "$(find dist/signed-leaf -maxdepth 1 -type f | wc -l | tr -d ' ')" = "12"
+
+      - name: Upload exact signed Darwin leaf and evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4.6.2
+        with:
+          name: cli-signed-darwin-arm64-${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}-${{ fromJSON(needs.admit_cli_graph_node.outputs.request).sourceSha }}
+          path: dist/signed-leaf
+          if-no-files-found: error
+          retention-days: 7
+      - name: Download exact unsigned Darwin leaf
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4.3.0
+        with:
+          name: cli-native-darwin-x64-${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}-${{ fromJSON(needs.admit_cli_graph_node.outputs.request).sourceSha }}
+          path: ${{ runner.temp }}/cli-unsigned-darwin-x64
+          github-token: ${{ github.token }}
+          run-id: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).dependencies['cli:build'].run.id }}
+
+      - name: Sign, notarize, and verify exact native CLI archive
+        env:
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+          CANDIDATE_DATA_DIR: ${{ runner.temp }}/cli-unsigned-darwin-x64
+          RELEASE_VERSION: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}
+          CLI_TARGET: darwin-x64
+          PLATFORM_KEY: darwin-x64
+          APPLE_SIGNING_IDENTITY: ${{ steps.apple_id.outputs.identity }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${GITHUB_WORKSPACE}/dist/release-assets/cli" "${GITHUB_WORKSPACE}/dist/notary"
+          for PRODUCT in happier happier-memory-runtime happier-voice-runtime happier-difftastic; do
+            archive_name="${PRODUCT}-v${RELEASE_VERSION}-${CLI_TARGET}.tar.gz"
+            matches=()
+            while IFS= read -r match; do matches+=("$match"); done < <(
+              find "$CANDIDATE_DATA_DIR" -type f -name "$archive_name" -print
+            )
+            test "${#matches[@]}" = "1"
+            ARCHIVE="${GITHUB_WORKSPACE}/dist/release-assets/cli/${archive_name}"
+            cp "${matches[0]}" "$ARCHIVE"
+            PAYLOAD="${PRODUCT}-v${RELEASE_VERSION}-${CLI_TARGET}"
+            SUFFIX="$PRODUCT"
+            if [ "$PRODUCT" = happier ]; then SUFFIX=cli; fi
+            EVIDENCE="${GITHUB_WORKSPACE}/dist/notary/${PLATFORM_KEY}.${SUFFIX}.json"
+            NOTARIZE_ARGS=(--archive "$ARCHIVE" --expected-payload "$PAYLOAD" --identity "$APPLE_SIGNING_IDENTITY" --out "$EVIDENCE")
+            if [ "$PRODUCT" = happier ]; then
+              NOTARIZE_ARGS+=(--refresh-cli-runtime-asset-manifest)
+            fi
+            node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/notarize-standalone-binary.mjs "${NOTARIZE_ARGS[@]}"
+            VERIFY_DIR="${RUNNER_TEMP}/${PRODUCT}-verify-${PLATFORM_KEY}"
+            node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/node-archive.mjs \
+              --extract-archive-path "$ARCHIVE" \
+              --extract-dir "$VERIFY_DIR"
+            node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/notarize-standalone-binary.mjs \
+              --verify-evidence \
+              --payload "${VERIFY_DIR}/${PAYLOAD}" \
+              --evidence "$EVIDENCE"
+            node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module -e '
+              import { smokeTestArchive } from "./scripts/pipeline/release/verify-artifacts.mjs";
+              await smokeTestArchive({ archivePath: process.argv[1] });
+            ' "$ARCHIVE"
+          done
+
+      - name: Assemble exact signed Darwin leaf handoff
+        env:
+          RELEASE_VERSION: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}
+          CLI_TARGET: darwin-x64
+          PLATFORM_KEY: darwin-x64
+        run: |
+          set -euo pipefail
+          rm -rf dist/signed-leaf
+          mkdir -p dist/signed-leaf
+          for PRODUCT in happier happier-memory-runtime happier-voice-runtime happier-difftastic; do
+            SUFFIX="$PRODUCT"
+            if [ "$PRODUCT" = happier ]; then SUFFIX=cli; fi
+            cp "dist/release-assets/cli/${PRODUCT}-v${RELEASE_VERSION}-${CLI_TARGET}.tar.gz" dist/signed-leaf/
+            cp "dist/notary/${PLATFORM_KEY}.${SUFFIX}.json" dist/signed-leaf/
+            cp "dist/notary/${PLATFORM_KEY}.${SUFFIX}.json.notary-log.json" dist/signed-leaf/
+          done
+          test "$(find dist/signed-leaf -maxdepth 1 -type f | wc -l | tr -d ' ')" = "12"
+
+      - name: Upload exact signed Darwin leaf and evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4.6.2
+        with:
+          name: cli-signed-darwin-x64-${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}-${{ fromJSON(needs.admit_cli_graph_node.outputs.request).sourceSha }}
+          path: dist/signed-leaf
+          if-no-files-found: error
+          retention-days: 7
+      - name: Clean Apple signing material
+        if: always()
+        env:
+          APPLE_KEYCHAIN_PATH: ${{ steps.apple_id.outputs.keychain-path }}
+          APPLE_CERTIFICATE_PATH: ${{ steps.apple_id.outputs.certificate-path }}
+        run: |
+          set -euo pipefail
+          security delete-keychain "$APPLE_KEYCHAIN_PATH" >/dev/null 2>&1 || true
+          rm -f "$APPLE_CERTIFICATE_PATH"
+  cli_node_admit_publication:
+    needs: [admit_cli_graph_node]
+    if: ${{ needs.admit_cli_graph_node.result == 'success' && contains(fromJSON('["cli:publish","cli:promote"]'), fromJSON(needs.admit_cli_graph_node.outputs.request).node) }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout trusted workflow control bytes
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.4.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v4.4.0
+        with:
+          node-version-file: .node-version
+      - name: Admit Qualified V4 CLI payload publication
+        env:
+          RELEASE_CHANNEL: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).channel }}
+          SOURCE_SHA: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).sourceSha }}
+        run: |
+          set -euo pipefail
+          case "$RELEASE_CHANNEL" in
+            stable) deploy_environment="production" ;;
+            preview|dev) deploy_environment="preview" ;;
+            alpha) deploy_environment="alpha" ;;
+            *) echo "Unsupported CLI release channel: $RELEASE_CHANNEL" >&2; exit 1 ;;
+          esac
+          deploy_branch="deploy/${deploy_environment}/server"
+          baseline_ref="refs/qualified-v4-payload-baseline"
+          candidate_ref="refs/qualified-v4-payload-candidate"
+          git fetch --no-tags origin "$SOURCE_SHA"
+          git update-ref "$candidate_ref" FETCH_HEAD
+          set +e
+          git ls-remote --exit-code --heads origin "refs/heads/${deploy_branch}" >/dev/null
+          baseline_status=$?
+          set -e
+          case "$baseline_status" in
+            0) git fetch --no-tags origin "refs/heads/${deploy_branch}:${baseline_ref}" ;;
+            2) ;;
+            *) echo "Unable to resolve deployed server migration baseline ${deploy_branch}." >&2; exit "$baseline_status" ;;
+          esac
+          node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/release/qualified-connected-accounts-v4-activation-admission.mjs \
+            --admission-kind payload-publication \
+            --baseline-ref "$baseline_ref" \
+            --candidate-ref "$candidate_ref" \
+            --summary-file "$GITHUB_STEP_SUMMARY"
+  cli_node_publish_or_promote:
+    if: ${{ needs.admit_cli_graph_node.result == 'success' && contains(fromJSON('["cli:publish","cli:promote"]'), fromJSON(needs.admit_cli_graph_node.outputs.request).node) }}
+    needs: [admit_cli_graph_node, cli_node_admit_publication]
+    runs-on: ubuntu-24.04
+    environment: release-shared
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout trusted workflow control bytes
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.4.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v4.4.0
+        with:
+          node-version-file: .node-version
+      - uses: ./.github/actions/bootstrap-minisign
+      - uses: ./.github/actions/install-signing-dependencies
+      - name: Setup Bun for CLI publication
+        if: fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'cli:publish'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: apps/stack/scripts/provision/.bun-version
+      - name: Download exact unsigned native matrix
+        if: fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'cli:publish' && !fromJSON(needs.admit_cli_graph_node.outputs.request).historicalCandidate
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4.3.0
+        with:
+          pattern: cli-native-*-${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}-${{ fromJSON(needs.admit_cli_graph_node.outputs.request).sourceSha }}
+          path: ${{ runner.temp }}/cli-unsigned-matrix
+          github-token: ${{ github.token }}
+          run-id: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).dependencies['cli:build'].run.id }}
+          merge-multiple: true
+
+      - name: Download exact signed Darwin leaves
+        if: fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'cli:publish' && !fromJSON(needs.admit_cli_graph_node.outputs.request).historicalCandidate
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4.3.0
+        with:
+          pattern: cli-signed-*-${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}-${{ fromJSON(needs.admit_cli_graph_node.outputs.request).sourceSha }}
+          path: ${{ runner.temp }}/cli-signed-darwin
+          github-token: ${{ github.token }}
+          run-id: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).dependencies['cli:sign-darwin'].run.id }}
+          merge-multiple: true
+
+      - name: Assemble prepared archive directory from exact leaf handoffs
+        if: fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'cli:publish' && !fromJSON(needs.admit_cli_graph_node.outputs.request).historicalCandidate
+        shell: bash
+        env:
+          UNSIGNED_DATA_DIR: ${{ runner.temp }}/cli-unsigned-matrix
+          SIGNED_DATA_DIR: ${{ runner.temp }}/cli-signed-darwin
+          RELEASE_VERSION: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}
+        run: |
+          set -euo pipefail
+          ARTIFACTS_DIR="${GITHUB_WORKSPACE}/dist/release-assets/cli"
+          rm -rf "$ARTIFACTS_DIR"
+          mkdir -p "$ARTIFACTS_DIR"
+          for product in happier happier-memory-runtime happier-voice-runtime happier-difftastic; do
+            suffix="$product"
+            if [ "$product" = happier ]; then suffix=cli; fi
+            for target in linux-x64 linux-arm64 darwin-x64 darwin-arm64 windows-x64; do
+              data_dir="$UNSIGNED_DATA_DIR"
+              case "$target" in darwin-*) data_dir="$SIGNED_DATA_DIR" ;; esac
+              archive="${product}-v${RELEASE_VERSION}-${target}.tar.gz"
+              matches=()
+              while IFS= read -r match; do matches+=("$match"); done < <(
+                find "$data_dir" -type f -name "$archive" -print
+              )
+              test "${#matches[@]}" = "1"
+              cp "${matches[0]}" "$ARTIFACTS_DIR/$archive"
+            done
+            for target in darwin-x64 darwin-arm64; do
+              evidence="${target}.${suffix}.json"
+              matches=()
+              while IFS= read -r match; do matches+=("$match"); done < <(
+                find "$SIGNED_DATA_DIR" -type f -name "$evidence" -print
+              )
+              test "${#matches[@]}" = "1"
+              cp "${matches[0]}" "$ARTIFACTS_DIR/$evidence"
+            done
+          done
+          test "$(find "$ARTIFACTS_DIR" -maxdepth 1 -type f -name '*.tar.gz' | wc -l | tr -d ' ')" = "20"
+          test "$(find "$ARTIFACTS_DIR" -maxdepth 1 -type f -name '*.json' | wc -l | tr -d ' ')" = "8"
+          test "$(find "$ARTIFACTS_DIR" -mindepth 1 -maxdepth 1 -type f | wc -l | tr -d ' ')" = "28"
+
+      - name: Download exact signed candidate-native matrix
+        if: fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'cli:publish' && fromJSON(needs.admit_cli_graph_node.outputs.request).historicalCandidate
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4.3.0
+        with:
+          artifact-ids: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).historicalCandidate.artifactId }}
+          path: ${{ runner.temp }}/cli-promoted-candidate
+          merge-multiple: true
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).historicalCandidate.runId }}
+
+      - name: Verify exact signed candidate-native matrix
+        if: fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'cli:publish' && fromJSON(needs.admit_cli_graph_node.outputs.request).historicalCandidate
+        shell: bash
+        env:
+          CANDIDATE_DATA_DIR: ${{ runner.temp }}/cli-promoted-candidate
+          RELEASE_VERSION: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}
+        run: |
+          set -euo pipefail
+          test "$(find "$CANDIDATE_DATA_DIR" -mindepth 1 -maxdepth 1 -type f -name '*.tar.gz' | wc -l | tr -d ' ')" = "20"
+          test "$(find "$CANDIDATE_DATA_DIR" -mindepth 1 -maxdepth 1 -type f -name '*.json' | wc -l | tr -d ' ')" = "8"
+          test "$(find "$CANDIDATE_DATA_DIR" -mindepth 1 -maxdepth 1 -type f | wc -l | tr -d ' ')" = "36"
+          test "$(find "$CANDIDATE_DATA_DIR" -mindepth 1 -maxdepth 1 ! -type f | wc -l | tr -d ' ')" = "0"
+          node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/verify-artifacts.mjs \
+            --artifacts-dir "$CANDIDATE_DATA_DIR" \
+            --checksums "$CANDIDATE_DATA_DIR/checksums-happier-v${RELEASE_VERSION}.txt" \
+            --public-key apps/website/public/happier-release.pub \
+            --require-all-artifacts-checksummed \
+            --require-signature \
+            --skip-archive-admission \
+            --skip-smoke
+
+      - name: Assemble exact promoted candidate envelope
+        if: fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'cli:publish' && fromJSON(needs.admit_cli_graph_node.outputs.request).historicalCandidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARTIFACTS_DIR="${GITHUB_WORKSPACE}/dist/release-assets/cli"
+          CANDIDATE_DATA_DIR="${RUNNER_TEMP}/cli-promoted-candidate"
+          rm -rf "$ARTIFACTS_DIR"
+          mkdir -p "$ARTIFACTS_DIR"
+          cp -a "$CANDIDATE_DATA_DIR/." "$ARTIFACTS_DIR/"
+          test "$(find "$ARTIFACTS_DIR" -mindepth 1 -maxdepth 1 -type f | wc -l | tr -d ' ')" = "36"
+
+      - name: Create GitHub App token
+        id: app_token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v1.12.0
+        with:
+          app-id: ${{ secrets.RELEASE_BOT_APP_ID }}
+          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
+      - name: Execute admitted CLI publication node
+        env:
+          GH_TOKEN: ${{ steps.app_token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          CLI_NODE_REQUEST: ${{ needs.admit_cli_graph_node.outputs.request }}
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PASSPHRASE: ${{ secrets.MINISIGN_PASSPHRASE }}
+        run: node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/release-node.mjs
+  cli_node_verify:
+    needs: [admit_cli_graph_node]
+    if: ${{ needs.admit_cli_graph_node.result == 'success' && fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'cli:verify' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout trusted workflow control bytes
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.4.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v4.4.0
+        with:
+          node-version-file: .node-version
+      - uses: ./.github/actions/bootstrap-minisign
+      - uses: ./.github/actions/install-signing-dependencies
+      - name: Verify the exact immutable CLI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLI_NODE_REQUEST: ${{ needs.admit_cli_graph_node.outputs.request }}
+        run: node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/release-node.mjs

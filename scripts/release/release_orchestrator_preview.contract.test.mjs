@@ -43,7 +43,8 @@ test('release workflow only promotes and publishes the exact prepared candidate 
   for (const environment of ['production']) {
     assert.equal(evaluate(jobs.publish_npm.with.source_ref, { environment }, {}), environment === 'production' ? 'main' : 'preview');
   }
-  assert.equal(jobs.publish_cli_binaries.with.source_ref, '${{ needs.plan.outputs.source_sha }}');
+  const cliRequest = jobs.publish_cli_binaries.steps.find(step => step.id === 'run').env.CLI_RELEASE_REQUEST;
+  assert.ok(cliRequest.includes('"plannedSourceSha": ${{ toJSON(needs.plan.outputs.source_sha) }}'));
   assert.match(raw, /deploy_ui:[\s\S]*?bump:\s*none/);
   for (const required of ["inputs.dry_run != true", "inputs.environment == 'production'", "needs.release_verify.result == 'success'"]) {
     assert.ok(everyTruthyPathRequires(jobs.sync_dev.if, (atom) => atom === required), `dev synchronization requires ${required}`);

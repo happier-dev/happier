@@ -642,10 +642,22 @@ export async function main(argv = process.argv.slice(2), environment = process.e
   if (cliManifest && !retained.cli) {
     const cliRun = await readActionsRun(input.cliCandidateBuildRunId);
     const { workflowPath } = parseWorkflowRunPath(asRecord(cliRun).path);
-    if (
-      input.cliCandidateBuildRunId !== input.candidateBuildRunId
-      || workflowPath === '.github/workflows/publish-cli-binaries.yml'
-    ) {
+    if (workflowPath === '.github/workflows/release.yml'
+      && input.cliCandidateBuildRunId !== input.candidateBuildRunId) {
+      validateActionsRun(cliRun, {
+        repository: input.repository, runId: input.cliCandidateBuildRunId, currentRunId: input.currentRunId,
+        label: 'build', expectedWorkflowPaths: ['.github/workflows/release.yml'],
+      });
+      const { actor, head_repository: headRepository, display_title: displayTitle, event } = asRecord(cliRun);
+      const prefix = 'RELEASE node (';
+      const suffix = `, cli-graph/cli:build, ${input.candidateSourceSha}, ${validatedCandidates.versions.cli})`;
+      if (event !== 'workflow_dispatch' || asRecord(actor).login !== 'happier-release-bot[bot]'
+          || asRecord(headRepository).full_name !== input.repository || typeof displayTitle !== 'string'
+          || !displayTitle.startsWith(prefix) || !displayTitle.endsWith(suffix)) {
+        throw new Error('[release] CLI build does not match the admitted graph node');
+      }
+    } else if (input.cliCandidateBuildRunId !== input.candidateBuildRunId
+      || workflowPath === '.github/workflows/publish-cli-binaries.yml') {
       validateCandidateRun(cliRun, {
         repository: input.repository,
         runId: input.cliCandidateBuildRunId,

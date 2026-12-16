@@ -28,7 +28,7 @@ test('the Iroh package owns one pinned Rust command and existing CI consumes it'
 
 test('native packaging smoke builds the Iroh workspace dependency closure before verification', async () => {
   for (const [file, stepName] of [
-    ['publish-cli-binaries.yml', 'Build and load the target Iroh lifecycle addon'],
+    ['release.yml', 'Build and load the target Iroh lifecycle addon'],
     ['publish-server-runtime.yml', 'Build and load the target Iroh lifecycle addon'],
     ['tests.yml', 'Prepare the native Iroh runtime through its package owner'],
   ]) {
@@ -45,7 +45,7 @@ test('native packaging smoke builds the Iroh workspace dependency closure before
 
 test('CLI native release matrix builds and loads the Iroh addon from the packaged payload', async () => {
   const [workflow, builder, packageJsonSource] = await Promise.all([
-    read('.github/workflows/publish-cli-binaries.yml'),
+    read('.github/workflows/release.yml'),
     read('scripts/pipeline/release/build-cli-binaries.mjs'),
     read('packages/iroh-native/package.json'),
   ]);

@@ -367,7 +367,8 @@ test('shared verification retains independent run provenance and signed artifact
     assert.ok(identity, `${product} retains its full manifest and build/publication run check`);
     assert.match(identity.run, /verify-release-candidate-identity\.mjs/);
     assert.equal(identity.env.CANDIDATE_BUILD_RUN_ID, '${{ inputs.candidate_build_run_id }}');
-    assert.equal(identity.env.PUBLICATION_RUN_ID, '${{ inputs.publication_run_id }}');
+    assert.equal(identity.env.PUBLICATION_RUN_ID, product === 'cli'
+      ? '${{ inputs.cli_publication_run_id || inputs.publication_run_id }}' : '${{ inputs.publication_run_id }}');
     assert.equal(identity.env[`CANDIDATE_${product.toUpperCase()}_VERSION`], `\${{ inputs.candidate_${product}_version }}`);
     for (const other of ['cli', 'stack', 'server', 'runner', 'ui_web']) {
       assert.equal(identity.env[`VERIFY_${other.toUpperCase()}_RELEASE`], product === other ? `\${{ inputs.verify_${product}_release }}` : 'false');

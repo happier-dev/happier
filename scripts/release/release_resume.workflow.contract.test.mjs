@@ -155,7 +155,6 @@ test('one trusted reusable workflow resolves prior release candidates by exact r
 });
 
 for (const [name, buildJobs] of [
-  ['publish-cli-binaries.yml', ['prepare', 'build_native', 'finalize_darwin', 'publish']],
   ['publish-hstack-binaries.yml', ['prepare', 'build_candidate', 'finalize_darwin', 'finalize_publish']],
   ['publish-runner-binaries.yml', ['prepare', 'build_candidate', 'finalize_publish']],
   ['publish-server-runtime.yml', ['build_native', 'finalize_darwin', 'finalize_publish']],
@@ -199,7 +198,7 @@ test('shared dev resume pins the prior source, reuses candidates, and records fu
   assert.equal(root.jobs.plan_dev.with.admission_json, '${{ toJSON(needs.prepare_release_candidate.outputs) }}');
   assert.equal(root.jobs.release_channels.with.shared_plan_json, "${{ needs[format('plan_{0}', matrix.channel)].outputs.plan_json }}");
   for (const [jobName, output] of [
-    ['publish_cli_binaries', 'cli_version'], ['publish_hstack_binaries', 'stack_version'],
+    ['publish_hstack_binaries', 'stack_version'],
     ['publish_server_runtime', 'server_version'], ['publish_runner_binaries', 'runner_version'],
   ]) {
     assert.equal(channel.jobs[jobName].with.resume_version, `\${{ needs.plan.outputs.resume_${output} }}`);
@@ -251,6 +250,9 @@ test('full release resume binds the prior run to the same operation and authoriz
   }
   assert.match(parsed.jobs.publish_ui_web.if, /needs\.plan\.outputs\.publish_ui_web_needed/);
   assert.ok(needs(parsed.jobs.deploy_ui).includes('plan'));
+  const cliRequest = parsed.jobs.publish_cli_binaries.steps.find(step => step.id === 'run').env.CLI_RELEASE_REQUEST;
+  assert.match(cliRequest, /"resumeVersion": .*needs\.plan\.outputs\.resume_cli_version/);
+  assert.match(cliRequest, /"resumeRunId": .*inputs\.resume_run_id/);
   const uiPromotion = workflow('promote-ui.yml');
   for (const [input, output] of [
     ['resume_desktop_artifacts', 'desktop_artifacts'],
@@ -267,7 +269,6 @@ test('full release resume binds the prior run to the same operation and authoriz
     assert.match(String(parsed.jobs.deploy_ui.with[output]), /needs\.plan\.outputs\.resume_deploy_ui_expo_action == needs\.plan\.outputs\.deploy_ui_expo_action/);
   }
   for (const [jobName, output] of [
-    ['publish_cli_binaries', 'cli_version'],
     ['publish_hstack_binaries', 'stack_version'],
     ['publish_server_runtime', 'server_version'],
     ['publish_runner_binaries', 'runner_version'],
@@ -375,7 +376,7 @@ test('a resumed dev release rebuilds only the candidates its origin run did not 
       plan[`resume_${product}_version`] = product === resumed ? '0.3.0-dev.1' : '';
     }
     const jobNeeds = { plan_dev: { result: 'success', outputs: { plan_json: JSON.stringify(plan) } } };
-    for (const product of Object.keys(products)) {
+    for (const product of Object.keys(products).filter(product => product !== 'cli')) {
       const prepared = evaluate(jobs[`prepare_${product}_production`].if, { inputs, github, needs: jobNeeds });
       assert.equal(Boolean(prepared), product !== resumed, `${product} while ${resumed} is resumed`);
       const publisher = Object.values(channelJobs).find(job => job.with?.prepared_version === `\${{ inputs.shared_prepared_${product}_version }}`);

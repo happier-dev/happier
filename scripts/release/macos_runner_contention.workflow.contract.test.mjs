@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import YAML from 'yaml';
 const root=new URL('../../',import.meta.url).pathname;
-for(const name of ['publish-cli-binaries.yml','publish-hstack-binaries.yml','publish-server-runtime.yml']) test(`${name}: one macOS signing allocation keeps both notarization paths`,()=>{
-const job=YAML.parse(readFileSync(`${root}/.github/workflows/${name}`,'utf8')).jobs.finalize_darwin;
+for(const name of ['release.yml','publish-hstack-binaries.yml','publish-server-runtime.yml']) test(`${name}: one macOS signing allocation keeps both notarization paths`,()=>{
+const job=YAML.parse(readFileSync(`${root}/.github/workflows/${name}`,'utf8')).jobs[name === 'release.yml' ? 'cli_node_finalize_darwin' : 'finalize_darwin'];
 assert.equal(job['runs-on'],'macos-15');assert.equal(job.strategy,undefined);
 assert.ok(job.steps.some(s=>s.uses==='./.github/actions/install-signing-dependencies'));
 for(const arch of ['darwin-arm64','darwin-x64']){
@@ -69,8 +69,8 @@ test('credential-bearing signing tooling uses the repository frozen dependency l
   const source=action+(existsSync(installerPath)?readFileSync(installerPath,'utf8'):'');
   assert.match(source,/--frozen-lockfile/);
   assert.doesNotMatch(source,/execFileSync\('npm'/);
-  for (const name of ['publish-cli-binaries.yml','publish-hstack-binaries.yml','publish-server-runtime.yml']) {
-    const job=YAML.parse(readFileSync(`${root}/.github/workflows/${name}`,'utf8')).jobs.finalize_darwin;
+  for (const name of ['release.yml','publish-hstack-binaries.yml','publish-server-runtime.yml']) {
+    const job=YAML.parse(readFileSync(`${root}/.github/workflows/${name}`,'utf8')).jobs[name === 'release.yml' ? 'cli_node_finalize_darwin' : 'finalize_darwin'];
     for (const step of job.steps.filter(step=>step.name?.includes('Sign, notarize'))) {
       assert.equal(step.env?.NODE_OPTIONS,undefined,'artifact smoke children must not inherit the control source loader');
       const commands=step.run.split('\n').filter(line=>/^\s*node\s/.test(line));

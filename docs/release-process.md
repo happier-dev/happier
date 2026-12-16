@@ -1137,50 +1137,29 @@ isolated signing dependency installer. Candidate builds retain their full build
 dependencies and no publication credentials. Source identity, notarization
 evidence and Minisign verification remain required before publication.
 
-### Reusing an exact CLI native candidate
+### Building and resuming the CLI release
 
-Use **PUBLISH — CLI Binaries (GitHub)** with `candidate_only=true` to build,
-sign, and retain one five-target native matrix without creating or changing a
-GitHub Release. The run uploads
-`cli-candidate-native-<channel>-<version>-<source_sha>` for seven days.
-Dispatch candidate creation from the target channel branch (`dev`, `preview`,
-or `main`): the checked-out source must equal the workflow run head. Candidate
-creation uses the normal rolling allocator, so dev and preview artifacts are
-born with their final `-dev.<n>` or `-preview.<n>` version rather than the raw
-package version.
+The CLI release graph builds the exact admitted source on the five native
+targets. It signs and notarizes the two Darwin leaves, publishes the immutable
+version, and verifies the signed candidate before the channel can promote its
+rolling tag. The existing channel verification profile still decides which
+compatibility suites run before promotion. Source admission still requires
+the migration consolidation check and publication still requires Qualified V4
+payload approval where applicable.
 
-To publish those exact native archives later, supply all three candidate
-identity inputs together:
+The `release.yml` node dispatch is internal to the release App. It uses the
+exact control SHA and candidate version from the coordinator. Resume through
+the ordinary release entry using `resume_run_id` for the original operation.
+The coordinator reattaches to the origin's matching node runs and keeps the
+exact candidate version. If the origin proved the immutable candidate under
+the requested verification profile, resume can proceed to rolling promotion
+without repeating those nodes.
 
-- `candidate_run_id`
-- `candidate_version`
-- `candidate_source_sha`
-
-For the unified preview release, supply that same triple to **RELEASE — Publish
-(preview + production)**. The release workflow binds the supplied source SHA to
-the promoted `preview` source, then forwards the complete identity to the sole
-CLI publisher. Candidate reuse is rejected for production releases. Leave all
-three values empty when a fresh native matrix should be built by the ordinary
-release path. Post-publication release verification retains the selected prior
-run as the CLI manifest's build identity; server and stack manifests remain
-bound to the current release run.
-
-Before download, the publisher asks GitHub for the exact run and artifact. The
-run must be a successful direct dispatch of the canonical CLI producer in the
-same repository, on the requested channel branch and source SHA; the artifact
-must be the sole non-expired exact-name match from that run. Download then uses
-the admitted immutable artifact ID rather than a caller-selected name.
-
-Repository control children select authored workspace exports through the canonical
-source loader; packaged-artifact smoke processes receive no source-loader arguments.
-
-The signed checksum manifest covers all five archives and both Darwin
-notarization evidence JSON files. Promotion verifies the complete nine-file
-envelope with workflow-control verifier bytes and the trusted workflow-control
-public key, then publishes that same envelope without rebuilding, regenerating
-checksums, or re-signing. Missing, extra, expired, unsigned, or modified bytes
-fail closed. Ordinary publishing still builds and signs a fresh matrix when
-the candidate inputs are empty.
+The historical `candidate_run_id`, `candidate_version`, and
+`candidate_source_sha` inputs still identify previously admitted signed CLI
+candidate bundles in supported channels. The coordinator fetches the exact
+historical run and immutable artifact ID. Publication verifies that envelope
+with the trusted control public key before using the existing archives.
 
 Deploy branches typically include `deploy/<env>/ui`, `deploy/<env>/server`, `deploy/<env>/website`, and `deploy/<env>/docs` (depending on what changed and which options you select).
 

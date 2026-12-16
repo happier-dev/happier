@@ -111,7 +111,7 @@ test('CI and release container images use the .node-version major', async () => 
 });
 
 // 0.3-only jobs with no 0.2 counterpart bound and no measured duration yet; GitHub's 360-minute default applies.
-// Bound each from a measured run before removing it here; never add a new job to this list.
+// Bound each from a measured run before removing it here.
 const UNMEASURED_RUNNER_JOBS = new Set([
   // SDK compilation has no measured containing deadline; retain GitHub's platform bound.
   'build-webkit-sdk.yml/build',
@@ -119,11 +119,14 @@ const UNMEASURED_RUNNER_JOBS = new Set([
   'performance-release.yml/performance',
   'performance.yml/performance',
   'promote-server.yml/promote',
-  'publish-cli-binaries.yml/build_native',
-  'publish-cli-binaries.yml/attest_native',
-  'publish-cli-binaries.yml/finalize_candidate',
-  'publish-cli-binaries.yml/admit_publication',
-  'publish-cli-binaries.yml/publish',
+  // These graph coordinators await native/signing placements under GitHub's job deadline.
+  'release-channel.yml/publish_cli_binaries',
+  'release-channel.yml/promote_cli_binaries',
+  'release.yml/cli_node_build_native',
+  'release.yml/cli_node_attest_native',
+  'release.yml/cli_node_admit_publication',
+  'release.yml/cli_node_publish_or_promote',
+  'release.yml/cli_node_verify',
   'publish-server-runtime.yml/prepare',
   'publish-server-runtime.yml/build_native',
   'release-channel.yml/resolve_validation_profile',

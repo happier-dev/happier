@@ -8,7 +8,6 @@ import { parse } from 'yaml';
 import { evaluate } from './releaseConditionsTestkit.mjs';
 
 const publishers = {
-  'cli-binaries': ['build_native'],
   'hstack-binaries': ['build_windows_service_launcher', 'build_candidate'],
   'runner-binaries': ['build_candidate'],
   'server-runtime': ['prepare_ui', 'build_native'],

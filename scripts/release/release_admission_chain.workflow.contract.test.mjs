@@ -135,7 +135,7 @@ test('Runner preparation preserves fresh source transport and verified resume wi
 });
 
 test('publisher preparation keeps the pinned Node toolchain for both fresh and resumed tooling', () => {
-  for (const product of ['cli-binaries', 'hstack-binaries', 'ui-web', 'server-runtime', 'runner-binaries']) {
+  for (const product of ['hstack-binaries', 'ui-web', 'server-runtime', 'runner-binaries']) {
     const prepare = workflow(`publish-${product}.yml`).jobs.prepare;
     for (const [retry_version, resume_version, expected] of [['', '', 1], ['', '1.2.3', 1], ['1.2.3', '', 0]]) {
       const admitted = evaluate(prepare.if, { retry_version, resume_version }, {trusted_ref_guard: {result:'success'}});

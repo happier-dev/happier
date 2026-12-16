@@ -12,8 +12,8 @@ async function loadWorkflow(name) {
 }
 
 test('CLI native builders install the complete cross-target optional native package set', async () => {
-  const { workflow } = await loadWorkflow('publish-cli-binaries.yml');
-  const install = workflow.jobs.build_native.steps.find(
+  const { workflow } = await loadWorkflow('release.yml');
+  const install = workflow.jobs.cli_node_build_native.steps.find(
     (step) => step.uses === './.github/actions/install-pnpm-dependencies',
   );
 
@@ -107,7 +107,7 @@ test('Apple certificate import and identity resolution have one reusable workflo
   );
   for (const [workflowName, actionPath] of [
     ['build-tauri.yml', './.github/actions/setup-apple-codesigning'],
-    ['publish-cli-binaries.yml', './.github/actions/setup-apple-codesigning'],
+    ['release.yml', './.github/actions/setup-apple-codesigning'],
     ['publish-hstack-binaries.yml', './.github/actions/setup-apple-codesigning'],
     ['publish-server-runtime.yml', './.github/actions/setup-apple-codesigning'],
   ]) {
@@ -122,8 +122,8 @@ test('Apple certificate import and identity resolution have one reusable workflo
 });
 
 test('every exact re-extracted finalized CLI product executes through the canonical smoke on its native signing runner', async () => {
-  const { workflow } = await loadWorkflow('publish-cli-binaries.yml');
-  const finalize = workflow.jobs?.finalize_darwin;
+  const { workflow } = await loadWorkflow('release.yml');
+  const finalize = workflow.jobs?.cli_node_finalize_darwin;
   const buildStep = finalize?.steps?.find((step) => step.uses === './.github/actions/install-signing-dependencies');
   const signingStep = finalize?.steps?.find((step) => String(step.name ?? '').includes('Sign, notarize'));
   assert.ok(buildStep, 'the isolated installer supplies the canonical archive smoke closure');

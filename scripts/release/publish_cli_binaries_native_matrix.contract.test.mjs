@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { evaluate } from './releaseConditionsTestkit.mjs';
 import { spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -13,7 +12,7 @@ import { resolveCliProxyApiStableSdk } from '../pipeline/release/lib/cliproxyapi
 import { collectPublisherExternalActionUses } from './workflowSecurityTestkit.mjs';
 
 const repoRootPath = fileURLToPath(new URL('../../', import.meta.url));
-const workflowPath = new URL('../../.github/workflows/publish-cli-binaries.yml', import.meta.url);
+const workflowPath = new URL('../../.github/workflows/release.yml', import.meta.url);
 const packagedConformancePath = new URL(
   '../../packages/plugins/cliproxyapi/managed-runtime/conformance/packaged_test.go',
   import.meta.url,
@@ -33,7 +32,7 @@ const cliTargets = ['linux-x64', 'linux-arm64', 'darwin-x64', 'darwin-arm64', 'w
 
 test('CLI wrapper provenance accepts only the SDK selected before the native matrix', async () => {
   const workflow = YAML.parse(await readFile(workflowPath, 'utf8'));
-  const step = workflow.jobs.build_native.steps.find(
+  const step = workflow.jobs.cli_node_build_native.steps.find(
     ({ name }) => name === 'Record exact Go module graph and embedded build provenance',
   );
   const workspace = await mkdtemp(join(tmpdir(), 'cli-wrapper-sdk-'));
@@ -87,14 +86,14 @@ test('CLI publisher resolves the stable SDK once and rejects a different release
 
 test('CLI optional products survive native upload and attestation selection', async () => {
   const workflow = YAML.parse(await readFile(workflowPath, 'utf8'));
-  const upload = workflow.jobs.build_native.steps.find((step) => usesAction(step, 'actions/upload-artifact'));
-  const attest = workflow.jobs.attest_native.steps.find((step) => usesAction(step, 'actions/attest'));
+  const upload = workflow.jobs.cli_node_build_native.steps.find((step) => usesAction(step, 'actions/upload-artifact'));
+  const attest = workflow.jobs.cli_node_attest_native.steps.find((step) => usesAction(step, 'actions/attest'));
   for (const product of cliProducts) {
-    const archive = `${product}-v\${{ needs.prepare.outputs.version }}-\${{ matrix.cli_target }}.tar.gz`;
+    const archive = `${product}-v\${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}-\${{ matrix.cli_target }}.tar.gz`;
     assert.ok(upload.with.path.split('\n').includes(`dist/release-assets/cli/${archive}`), product);
     assert.ok(attest.with['subject-path'].split('\n').includes(`dist/attestation-leaf/${archive}`), product);
   }
-  const select = workflow.jobs.attest_native.steps.find((step) => step.name === 'Select exact archive for attestation');
+  const select = workflow.jobs.cli_node_attest_native.steps.find((step) => step.name === 'Select exact archive for attestation');
   const workspace = await mkdtemp(join(tmpdir(), 'cli-attest-products-'));
   try {
     const input = join(workspace, 'input');
@@ -114,8 +113,7 @@ test('CLI optional products survive native upload and attestation selection', as
 });
 
 for (const [jobName, stepName] of [
-  ['finalize_candidate', 'Assemble bounded candidate-native matrix from exact leaf handoffs'],
-  ['publish', 'Assemble prepared archive directory from exact leaf handoffs'],
+  ['cli_node_publish_or_promote', 'Assemble prepared archive directory from exact leaf handoffs'],
 ]) {
   test(`${jobName} assembles every optional product with signed Darwin bytes and rejects missing or duplicate leaves`, async () => {
     const workflow = YAML.parse(await readFile(workflowPath, 'utf8'));
@@ -167,7 +165,7 @@ for (const [jobName, stepName] of [
 
 test('CLI matrix verification explicitly selects the complete main checksum envelope', async () => {
   const workflow = YAML.parse(await readFile(workflowPath, 'utf8'));
-  for (const jobName of ['finalize_candidate', 'publish']) {
+  for (const jobName of ['cli_node_publish_or_promote']) {
     const steps = workflow.jobs[jobName].steps.filter((step) => String(step.run ?? '').includes('verify-artifacts.mjs'));
     assert.ok(steps.length > 0);
     for (const step of steps) {
@@ -180,7 +178,7 @@ test('CLI matrix verification explicitly selects the complete main checksum enve
 
 test('Darwin leaf handoff retains archives, evidence, and notary logs for every CLI product', async () => {
   const workflow = YAML.parse(await readFile(workflowPath, 'utf8'));
-  const handoff = workflow.jobs.finalize_darwin.steps.find((step) => step.name === 'Assemble exact signed Darwin leaf handoff');
+  const handoff = workflow.jobs.cli_node_finalize_darwin.steps.find((step) => step.name === 'Assemble exact signed Darwin leaf handoff');
   const workspace = await mkdtemp(join(tmpdir(), 'cli-darwin-products-'));
   try {
     await mkdir(join(workspace, 'dist/release-assets/cli'), { recursive: true });
@@ -237,7 +235,8 @@ function usesPinnedPublishAction(step, actionName) {
 test('privileged CLI binary publishing pins every external action to its reviewed full commit SHA', async () => {
   const raw = await readFile(workflowPath, 'utf8');
   const workflow = YAML.parse(raw);
-  const externalUses = await collectPublisherExternalActionUses(workflow);
+  const jobs = Object.fromEntries(Object.entries(workflow.jobs).filter(([id]) => id.startsWith('cli_node_') || id === 'admit_cli_graph_node'));
+  const externalUses = await collectPublisherExternalActionUses({ jobs });
   const observedActions = new Set();
 
   for (const use of externalUses) {
@@ -292,7 +291,7 @@ test('managed wrapper notices and workflows use the Go version from go.mod', asy
   assert.ok(noticeLines.includes(`source: https://go.dev/dl/go${goVersion}.src.tar.gz`));
 
   for (const [name, workflowRaw, jobName] of [
-    ['publishing', publishWorkflowRaw, 'build_native'],
+    ['publishing', publishWorkflowRaw, 'cli_node_build_native'],
     ['ordinary CI', testsWorkflowRaw, 'cliproxyapi-managed-runtime'],
   ]) {
     const workflow = YAML.parse(workflowRaw);
@@ -311,7 +310,7 @@ test('CLI binary publishing builds and validates each released target on its nat
   const raw = await readFile(workflowPath, 'utf8');
   const packagedConformance = await readFile(packagedConformancePath, 'utf8');
   const workflow = YAML.parse(raw);
-  const build = workflow.jobs?.build_native;
+  const build = workflow.jobs?.cli_node_build_native;
   assert.ok(build, 'expected build_native job');
   assert.deepEqual(
     build.strategy?.matrix?.include?.map(({ platform_key, runner, cli_target, go_target }) => ({
@@ -338,7 +337,7 @@ test('CLI binary publishing builds and validates each released target on its nat
     (step) => step.name === 'Download exact candidate source transport',
   );
   assert.ok(usesPinnedPublishAction(sourceDownload, 'actions/download-artifact'));
-  assert.equal(sourceDownload?.with?.name, 'cli-source-${{ needs.prepare.outputs.source_sha }}');
+  assert.equal(sourceDownload?.with?.name, 'cli-source-${{ fromJSON(needs.admit_cli_graph_node.outputs.request).sourceSha }}');
 
   const setupGo = build.steps.find((step) => usesPinnedPublishAction(step, 'actions/setup-go'));
   assert.equal(setupGo?.with?.['go-version-file'], 'packages/plugins/cliproxyapi/managed-runtime/go.mod');
@@ -492,13 +491,13 @@ test('CLI binary publishing builds and validates each released target on its nat
   assert.match(buildRuns, /\bgo mod graph\b/);
   assert.match(buildRuns, /\bgo list -m -f\b/);
   assert.match(buildRuns, /\bgo version -m "\$\{WRAPPER_PATH\}"/);
-  const prepare = workflow.jobs.prepare;
+  const prepare = workflow.jobs.cli_node_prepare;
   assert.equal(prepare.outputs.cliproxyapi_sdk_version, '${{ steps.cliproxyapi_sdk.outputs.version }}');
   const sdkSelections = prepare.steps.filter(({ id }) => id === 'cliproxyapi_sdk');
   assert.equal(sdkSelections.length, 1);
-  assert.ok(build.if.includes(sdkSelections[0].if.slice(4, -3).trim()));
+  assert.ok(build.needs.includes('cli_node_prepare'));
   const provenance = build.steps.find(({ name }) => name === 'Record exact Go module graph and embedded build provenance');
-  assert.equal(provenance.env.CLIPROXYAPI_SDK_VERSION, '${{ needs.prepare.outputs.cliproxyapi_sdk_version }}');
+  assert.equal(provenance.env.CLIPROXYAPI_SDK_VERSION, '${{ needs.cli_node_prepare.outputs.cliproxyapi_sdk_version }}');
   assert.match(buildRuns, /\bgo version -m "\$\{PACKAGED_WRAPPER_PATH\}"/);
   assert.doesNotMatch(
     buildRuns,
@@ -517,9 +516,9 @@ test('CLI binary publishing builds and validates each released target on its nat
   );
   assert.match(buildRuns, /\bcmp\b[\s\S]*?binary-build-info/);
   const wrapperBuildStep = build.steps.find((step) => String(step.name).includes('one package-owned definition'));
-  assert.equal(wrapperBuildStep?.env?.HAPPIER_VERSION, '${{ needs.prepare.outputs.version }}');
+  assert.equal(wrapperBuildStep?.env?.HAPPIER_VERSION, '${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}');
   assert.deepEqual(build.permissions, {});
-  const attest = workflow.jobs?.attest_native;
+  const attest = workflow.jobs?.cli_node_attest_native;
   assert.ok(attest, 'expected trusted native attestation owner');
   assert.equal(attest.permissions?.['id-token'], 'write');
   assert.equal(attest.permissions?.attestations, 'write');
@@ -528,7 +527,7 @@ test('CLI binary publishing builds and validates each released target on its nat
     attest.steps.some((step) => (
       usesPinnedPublishAction(step, 'actions/attest')
       && String(step.with?.['subject-path'] ?? '').split('\n').includes(
-        'dist/attestation-leaf/happier-v${{ needs.prepare.outputs.version }}-${{ matrix.cli_target }}.tar.gz',
+        'dist/attestation-leaf/happier-v${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}-${{ matrix.cli_target }}.tar.gz',
       )
     )),
     'the trusted artifact-only job must attest the exact archive the native builder produced',
@@ -536,15 +535,15 @@ test('CLI binary publishing builds and validates each released target on its nat
   const upload = build.steps.find((step) => usesPinnedPublishAction(step, 'actions/upload-artifact'));
   assert.equal(
     upload?.with?.name,
-    'cli-native-${{ matrix.platform_key }}-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}',
+    'cli-native-${{ matrix.platform_key }}-${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}-${{ fromJSON(needs.admit_cli_graph_node.outputs.request).sourceSha }}',
   );
 });
 
 test('Apple release credentials exist only in the separate trusted Darwin finalizer', async () => {
   const raw = await readFile(workflowPath, 'utf8');
   const workflow = YAML.parse(raw);
-  const build = workflow.jobs?.build_native;
-  const darwin = workflow.jobs?.finalize_darwin;
+  const build = workflow.jobs?.cli_node_build_native;
+  const darwin = workflow.jobs?.cli_node_finalize_darwin;
   assert.ok(build, 'expected build_native job');
   assert.ok(darwin, 'expected finalize_darwin job');
 
@@ -599,320 +598,6 @@ test('Apple release credentials exist only in the separate trusted Darwin finali
   assert.equal(cleanup?.env?.APPLE_KEYCHAIN_PATH, '${{ steps.apple_id.outputs.keychain-path }}');
   assert.equal(cleanup?.env?.APPLE_CERTIFICATE_PATH, '${{ steps.apple_id.outputs.certificate-path }}');
   assert.match(String(cleanup?.run ?? ''), /rm -f "\$APPLE_CERTIFICATE_PATH"/);
-});
-
-test('CLI binary publishing aggregates one exact source/version matrix before signing, attesting, and publishing', async () => {
-  const raw = await readFile(workflowPath, 'utf8');
-  const workflow = YAML.parse(raw);
-  const prepare = workflow.jobs?.prepare;
-  const publish = workflow.jobs?.publish;
-  assert.ok(prepare, 'expected prepare job');
-  assert.ok(publish, 'expected publish job');
-  assert.deepEqual(
-    publish.needs,
-    ['prepare', 'build_native', 'finalize_darwin', 'admit_publication'],
-  );
-
-  const prepareRuns = prepare.steps.map((step) => String(step.run ?? '')).join('\n');
-  assert.match(prepareRuns, /publish-cli-binaries[\s\S]*?--resolve-version-only[\s\S]*?--github-output "\$GITHUB_OUTPUT"/);
-  assert.ok(prepare.outputs?.source_sha);
-  assert.ok(prepare.outputs?.version);
-
-  const publishCheckout = publish.steps.find((step) => usesPinnedPublishAction(step, 'actions/checkout'));
-  assert.equal(publishCheckout?.with?.ref, '${{ job.workflow_sha }}');
-  assert.ok(publish.steps.some((step) => usesPinnedPublishAction(step, 'actions/download-artifact')));
-  assert.equal(
-    publish.steps.some((step) => usesPinnedPublishAction(step, 'actions/attest')),
-    false,
-    'the later aggregator must not claim that it built the native archives',
-  );
-  assert.equal(publish.permissions?.['id-token'], undefined);
-  assert.equal(publish.permissions?.attestations, undefined);
-
-  const publishRuns = publish.steps.map((step) => String(step.run ?? '')).join('\n');
-  assert.match(
-    publishRuns,
-    /publish-cli-binaries\.mjs[\s\S]*?--version "\$RELEASE_VERSION"[\s\S]*?--authorized-sha "\$AUTHORIZED_SHA"[\s\S]*?--prepared-artifacts[\s\S]*?--skip-smoke/,
-  );
-});
-
-test('CLI candidate-only mode finalizes one signed native matrix without a GitHub Release write', async () => {
-  const raw = await readFile(workflowPath, 'utf8');
-  const workflow = YAML.parse(raw);
-  const candidateOnlyDispatch =
-    workflow.on?.workflow_dispatch?.inputs?.candidate_only;
-  const candidateOnlyCall =
-    workflow.on?.workflow_call?.inputs?.candidate_only;
-  assert.deepEqual(candidateOnlyDispatch, {
-    description: 'Build and sign one candidate-native matrix without publishing GitHub Releases',
-    required: true,
-    default: false,
-    type: 'boolean',
-  });
-  assert.equal(candidateOnlyCall, undefined, 'reusable callers must not create candidates');
-
-  const jobs = workflow.jobs;
-  const candidate = jobs?.finalize_candidate;
-  assert.ok(candidate, 'expected finalize_candidate job');
-  assert.deepEqual(candidate.needs, ['prepare', 'build_native', 'finalize_darwin']);
-  assert.equal(
-    candidate.if,
-    "${{ inputs.preparation_only != true && !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_only == true) }}",
-  );
-  assert.equal(
-    jobs.publish.if,
-    "${{ inputs.preparation_only != true && always() && inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_only != true && needs.admit_publication.result == 'success' }}",
-  );
-  for (const [candidate_only, trusted, expected] of [[false, 'success', true], [true, 'success', false], [false, 'failure', false]]) {
-    assert.equal(evaluate(jobs.promote_existing.if,
-      { preparation_only: false, retry_version: '1.2.3', resume_version: '', candidate_only },
-      { trusted_ref_guard: {result: trusted} }), expected);
-  }
-  assert.equal(candidate.permissions?.contents, 'read');
-  assert.equal(candidate.permissions?.['id-token'], undefined);
-  assert.equal(candidate.permissions?.attestations, undefined);
-
-  const versionStep = jobs.prepare.steps.find(
-    (step) => step.name === 'Allocate one release version for the native matrix',
-  );
-  assert.equal(versionStep?.env?.CANDIDATE_ONLY, undefined);
-  assert.match(
-    String(versionStep?.run ?? ''),
-    /if \[ -n "\$PROMOTE_CANDIDATE_VERSION" \][\s\S]*?else[\s\S]*?publish-cli-binaries[\s\S]*?--resolve-version-only/,
-    'candidate creation must allocate the exact channel-qualified version that promotion will publish',
-  );
-  assert.doesNotMatch(
-    String(versionStep?.run ?? ''),
-    /apps\/cli\/package\.json|candidate_version=/,
-    'dev and preview candidates must not use the unqualified package version',
-  );
-
-  const checkout = candidate.steps.find(
-    (step) => usesPinnedPublishAction(step, 'actions/checkout'),
-  );
-  assert.equal(checkout?.with?.ref, '${{ job.workflow_sha }}');
-  assert.ok(candidate.steps.some(
-    (step) => usesPinnedPublishAction(step, 'actions/download-artifact'),
-  ));
-  const uploadSteps = candidate.steps.filter(
-    (step) => usesPinnedPublishAction(step, 'actions/upload-artifact'),
-  );
-  assert.equal(uploadSteps.length, 1, 'candidate finalizer uploads one bounded matrix artifact');
-  assert.equal(
-    uploadSteps[0]?.with?.name,
-    'cli-candidate-native-${{ inputs.channel }}-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}',
-  );
-  assert.equal(uploadSteps[0]?.with?.path, 'dist/release-assets/cli');
-  assert.equal(uploadSteps[0]?.with?.['if-no-files-found'], 'error');
-
-  const candidateRuns = candidate.steps
-    .map((step) => String(step.run ?? ''))
-    .join('\n');
-  assert.match(
-    candidateRuns,
-    /find "\$ARTIFACTS_DIR" -maxdepth 1 -type f -name '\*\.tar\.gz'[\s\S]*?= "20"/,
-  );
-  assert.match(
-    candidateRuns,
-    /prepare-binary-assets\.mjs[\s\S]*?--finalize-prepared-only[\s\S]*?--artifacts-dir "\$\{GITHUB_WORKSPACE\}\/dist\/release-assets\/cli"/,
-    'candidate-only mode must reuse the sole complete-matrix checker/checksum/signer',
-  );
-  assert.match(
-    candidateRuns,
-    /--require-all-artifacts-checksummed[\s\S]*?--require-signature/,
-    'the signed candidate envelope must cover all notarization evidence and component envelopes as well as native archives',
-  );
-  assert.match(
-    JSON.stringify(candidate.steps),
-    /MINISIGN_SECRET_KEY.*secrets\.MINISIGN_SECRET_KEY/,
-    'candidate-only mode must fail closed unless signing material is present',
-  );
-  assert.doesNotMatch(
-    JSON.stringify(candidate),
-    /create-github-app-token|GH_TOKEN|publish-cli-binaries|publish-release|promote-rolling/,
-    'candidate-only mode must not contain a GitHub Release writer',
-  );
-
-  const guardSource = JSON.stringify(jobs.prepare) + await readFile(new URL('../pipeline/release/validate-cli-publisher-inputs.sh', import.meta.url), 'utf8');
-  assert.match(guardSource, /CANDIDATE_ONLY/);
-  assert.match(guardSource, /RETRY_VERSION/);
-  assert.match(
-    guardSource,
-    /Candidate-only mode cannot promote an existing release/,
-    'candidate-only plus retry must fail closed before any recovery publisher can run',
-  );
-  assert.match(guardSource, /Candidate-only mode requires a direct workflow dispatch/);
-  const trustedRefStep = jobs.prepare.steps.find(
-    (step) => step.name === 'Validate publisher inputs',
-  );
-  assert.equal(trustedRefStep?.env?.TOP_LEVEL_WORKFLOW_REF, '${{ github.workflow_ref }}');
-  assert.match(guardSource, /Candidate-only mode cannot run through a reusable workflow caller/);
-  assert.match(guardSource, /Candidate-only channel must match the workflow branch/);
-  assert.match(guardSource, /dev:\$WORKFLOW_REPOSITORY\/\.github\/workflows\/publish-cli-binaries\.yml@refs\/heads\/dev/);
-  assert.match(guardSource, /preview:\$WORKFLOW_REPOSITORY\/\.github\/workflows\/publish-cli-binaries\.yml@refs\/heads\/preview/);
-  assert.match(guardSource, /stable:\$WORKFLOW_REPOSITORY\/\.github\/workflows\/publish-cli-binaries\.yml@refs\/heads\/main/);
-  const candidateHeadGuard = jobs.prepare.steps.find(
-    (step) => step.name === 'Enforce candidate source equals workflow head',
-  );
-  assert.ok(candidateHeadGuard);
-  assert.equal(candidateHeadGuard?.if, "${{ inputs.retry_version == '' && inputs.resume_version == '' && (inputs.candidate_only == true) }}");
-  assert.equal(candidateHeadGuard?.env?.GITHUB_WORKFLOW_HEAD_SHA, '${{ github.sha }}');
-  assert.match(candidateHeadGuard?.run ?? '', /git -C \.candidate-source rev-parse HEAD/);
-});
-
-test('CLI publishing can promote one exact signed candidate run without rebuilding native targets', async () => {
-  const raw = await readFile(workflowPath, 'utf8');
-  const workflow = YAML.parse(raw);
-
-  for (const inputName of ['candidate_run_id', 'candidate_version', 'candidate_source_sha']) {
-    assert.equal(
-      workflow.on?.workflow_dispatch?.inputs?.[inputName]?.type,
-      'string',
-      `manual CLI publishing must accept exact ${inputName}`,
-    );
-    assert.equal(
-      workflow.on?.workflow_call?.inputs?.[inputName]?.type,
-      'string',
-      `reusable CLI publishing must accept exact ${inputName}`,
-    );
-  }
-  const guardRuns = workflow.jobs.prepare.steps
-    .map((step) => String(step.run ?? ''))
-    .join('\n') + await readFile(new URL('../pipeline/release/validate-cli-publisher-inputs.sh', import.meta.url), 'utf8');
-  assert.match(
-    guardRuns,
-    /Candidate promotion requires run ID, version, and source SHA together/,
-    'partial candidate identity must fail before any build or publisher job',
-  );
-  assert.match(
-    guardRuns,
-    /Candidate-only mode cannot also promote a prior candidate/,
-    'candidate creation and promotion must be mutually exclusive',
-  );
-  assert.match(
-    guardRuns,
-    /Candidate promotion cannot re-project an existing release/,
-    'candidate promotion and immutable-release recovery must be mutually exclusive',
-  );
-  assert.match(guardRuns, /\^\[0-9\]\+\$/);
-  assert.match(guardRuns, /\^\[0-9a-f\]\{40\}\$/);
-
-  const prepare = workflow.jobs.prepare;
-  const sourceCheckout = prepare.steps.find(
-    (step) => step.name === 'Checkout exact source as inert data',
-  );
-  assert.equal(
-    sourceCheckout?.with?.ref,
-    "${{ inputs.candidate_source_sha != '' && inputs.candidate_source_sha || steps.channel_meta.outputs.source_ref }}",
-  );
-  assert.equal(sourceCheckout?.with?.path, '.candidate-source');
-  const versionStep = prepare.steps.find(
-    (step) => step.name === 'Allocate one release version for the native matrix',
-  );
-  assert.match(
-    String(versionStep?.run ?? ''),
-    /PROMOTE_CANDIDATE_VERSION[\s\S]*?echo "version=\$\{PROMOTE_CANDIDATE_VERSION\}"/,
-    'candidate promotion must retain the version embedded in its native archives',
-  );
-
-  const build = workflow.jobs.build_native;
-  assert.equal(
-    build.if,
-    "${{ inputs.prepared_version == '' && !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_run_id == '') }}",
-    'selecting a prior candidate must make every native builder job unreachable',
-  );
-
-  const publish = workflow.jobs.publish;
-  assert.deepEqual(
-    publish.needs,
-    ['prepare', 'build_native', 'finalize_darwin', 'admit_publication'],
-  );
-  assert.match(
-    workflow.jobs.admit_publication.if,
-    /inputs\.candidate_run_id != '' && needs\.build_native\.result == 'skipped' && needs\.finalize_darwin\.result == 'skipped'/,
-    'secret-free admission must accept a prior candidate only when native building and signing stayed skipped',
-  );
-  assert.equal(publish.permissions?.actions, 'read');
-
-  const provenanceStep = prepare.steps.find(
-    (step) => step.name === 'Verify exact candidate run provenance',
-  );
-  assert.equal(provenanceStep?.if, "${{ inputs.retry_version == '' && inputs.resume_version == '' && (inputs.candidate_run_id != '') }}");
-  assert.match(
-    String(provenanceStep?.run ?? ''),
-    /verify-github-candidate-run\.mjs[\s\S]*?--expected-workflow-path "\.github\/workflows\/publish-cli-binaries\.yml"[\s\S]*?--channel "\$RELEASE_CHANNEL"[\s\S]*?--expected-head-sha "\$CANDIDATE_SOURCE_SHA"[\s\S]*?--artifact-name "\$CANDIDATE_ARTIFACT_NAME"/,
-    'promotion must bind the artifact to one successful producer run and its exact artifact name',
-  );
-  assert.equal(provenanceStep?.env?.RELEASE_CHANNEL, '${{ inputs.channel }}');
-  assert.equal(provenanceStep?.env?.CANDIDATE_SOURCE_SHA, '${{ inputs.candidate_source_sha }}');
-  assert.equal(
-    provenanceStep?.env?.CANDIDATE_ARTIFACT_NAME,
-    'cli-candidate-native-${{ inputs.channel }}-${{ inputs.candidate_version }}-${{ inputs.candidate_source_sha }}',
-  );
-  assert.equal(
-    prepare.outputs?.candidate_artifact_id,
-    '${{ steps.candidate_provenance.outputs.artifact_id }}',
-  );
-
-  const candidateDownload = publish.steps.find(
-    (step) => step.name === 'Download exact signed candidate-native matrix',
-  );
-  assert.ok(
-    usesPinnedPublishAction(candidateDownload, 'actions/download-artifact'),
-    'candidate promotion must use the reviewed immutable artifact downloader',
-  );
-  assert.equal(candidateDownload?.if, "inputs.candidate_run_id != ''");
-  assert.equal(
-    candidateDownload?.with?.['artifact-ids'],
-    '${{ needs.prepare.outputs.candidate_artifact_id }}',
-    'download must use the immutable artifact ID admitted from the trusted run',
-  );
-  assert.equal(candidateDownload?.with?.['merge-multiple'], true);
-  assert.equal(candidateDownload?.with?.['run-id'], '${{ inputs.candidate_run_id }}');
-  assert.equal(candidateDownload?.with?.repository, '${{ github.repository }}');
-  assert.equal(candidateDownload?.with?.['github-token'], '${{ github.token }}');
-
-  const candidateVerification = publish.steps.find(
-    (step) => step.name === 'Verify exact signed candidate-native matrix',
-  );
-  assert.equal(candidateVerification?.if, "inputs.candidate_run_id != ''");
-  const verifyRuns = String(candidateVerification?.run ?? '');
-  assert.match(verifyRuns, /-name '\*\.tar\.gz'[\s\S]*?= "20"/);
-  assert.match(verifyRuns, /-name '\*\.json'[\s\S]*?= "8"/);
-  assert.match(verifyRuns, /-type f[\s\S]*?= "36"/);
-  assert.match(
-    verifyRuns,
-    /scripts\/pipeline\/release\/verify-artifacts\.mjs[\s\S]*?--public-key apps\/website\/public\/happier-release\.pub[\s\S]*?--require-all-artifacts-checksummed[\s\S]*?--require-signature[\s\S]*?--skip-smoke/,
-    'trusted workflow-control bytes and key must verify every candidate payload before publication',
-  );
-
-  const candidateAssembly = publish.steps.find(
-    (step) => step.name === 'Assemble exact promoted candidate envelope',
-  );
-  assert.equal(candidateAssembly?.if, "inputs.candidate_run_id != ''");
-  assert.match(String(candidateAssembly?.run ?? ''), /cp -a "\$CANDIDATE_DATA_DIR\/\." "\$ARTIFACTS_DIR\/"/);
-  assert.match(String(candidateAssembly?.run ?? ''), /-type f[\s\S]*?= "36"/);
-
-  const publishRuns = publish.steps.map((step) => String(step.run ?? '')).join('\n');
-  assert.doesNotMatch(
-    publishRuns,
-    /release-build-cli-binaries|managed-runtime:build/,
-    'the exact-candidate publisher must contain no native rebuild command',
-  );
-  const exactPublish = publish.steps.find(
-    (step) => step.name === 'Publish authenticated exact candidate matrix',
-  );
-  assert.equal(exactPublish?.if, "inputs.candidate_run_id != ''");
-  assert.match(
-    String(exactPublish?.run ?? ''),
-    /publish-cli-binaries\.mjs[\s\S]*?--version "\$RELEASE_VERSION"[\s\S]*?--authorized-sha "\$AUTHORIZED_SHA"[\s\S]*?--finalized-artifacts[\s\S]*?--skip-smoke/,
-  );
-  assert.doesNotMatch(
-    JSON.stringify(exactPublish?.env ?? {}),
-    /MINISIGN_SECRET_KEY|MINISIGN_PASSPHRASE/,
-    'candidate promotion must have no signing key and therefore cannot re-sign the envelope',
-  );
-
 });
 
 test('ordinary CI runs the pinned Go source on macOS, Linux, and Windows and compiles Windows arm64', async () => {
@@ -1008,26 +693,4 @@ test('the plugin package ships its managed runtime while the CLI payload remains
     false,
     'Go source/build inputs must not become a second npm binary distribution surface',
   );
-});
-
-
-test('CLI candidate input admission accepts a matching direct workflow and refuses a different channel', async () => {
-  const workflow = YAML.parse(await readFile(workflowPath, 'utf8'));
-  const admission = workflow.jobs.prepare.steps.find((step) => step.name === 'Validate publisher inputs');
-  const workflowRef = 'happier-dev/happier/.github/workflows/publish-cli-binaries.yml@refs/heads/dev';
-  const context = {
-    inputs: { channel: 'dev', candidate_only: 'true', retry_version: '', resume_version: '', candidate_run_id: '', candidate_version: '', candidate_source_sha: '' },
-    github: { event_name: 'workflow_dispatch', workflow_ref: workflowRef },
-    job: { workflow_repository: 'happier-dev/happier', workflow_ref: workflowRef },
-  };
-  const environment = Object.fromEntries(Object.entries(admission.env).map(([key, value]) => {
-    const [, scope, field] = /^\$\{\{ (inputs|github|job)\.([a-z_]+) \}\}$/.exec(value);
-    return [key, context[scope][field]];
-  }));
-  for (const [channel, expected] of [['dev', 0], ['stable', 1]]) {
-    const result = spawnSync('bash', ['-c', admission.run], {
-      encoding: 'utf8', env: { PATH: process.env.PATH, ...environment, CHANNEL: channel },
-    });
-    assert.equal(result.status, expected, `${channel}: ${result.stderr}`);
-  }
 });

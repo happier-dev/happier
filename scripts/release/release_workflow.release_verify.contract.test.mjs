@@ -28,7 +28,8 @@ test('release workflow verifies immutable candidates before promoting preview or
   const candidateVerify = workflow.jobs.verify_release_candidates;
   const releaseVerify = workflow.jobs.release_verify;
 
-  assert.equal(workflow.jobs.publish_cli_binaries.with.publish_rolling, false);
+  const cliCandidate = workflow.jobs.publish_cli_binaries.steps.find(step => step.id === 'run');
+  assert.match(cliCandidate.env.CLI_RELEASE_REQUEST, /"phase": "candidate"/);
   assert.equal(workflow.jobs.publish_hstack_binaries.with.publish_rolling, false);
   assert.equal(workflow.jobs.publish_runner_binaries.with.publish_rolling, false);
   assert.equal(workflow.jobs.publish_server_runtime.with.publish_rolling, false);
@@ -500,7 +501,7 @@ test('one bound candidate identity flows through every publisher and post-public
     const job = workflow.jobs[jobName];
     assert.ok(job.needs.includes('plan'), `${jobName} must consume the prepared candidate`);
     assert.match(
-      JSON.stringify(job.with),
+      JSON.stringify(job.with ?? job.steps.find(step => step.id === 'run').env),
       /needs\.plan\.outputs\.source_sha/,
       `${jobName} must use the immutable candidate SHA rather than a mutable branch`,
     );
@@ -529,11 +530,10 @@ test('one bound candidate identity flows through every publisher and post-public
     identity.env.CANDIDATE_BUILD_RUN_ID,
     '${{ needs.plan.outputs.build_run_id }}',
   );
-  assert.equal(
-    identity.env.CLI_CANDIDATE_BUILD_RUN_ID,
-    '${{ inputs.candidate_run_id }}',
-    'an exact prior CLI candidate should retain its original build run identity during verification',
-  );
+  const provenance = workflow.jobs.verify_candidates.with;
+  assert.equal(provenance.cli_candidate_build_run_id, '${{ inputs.candidate_run_id || needs.publish_cli_binaries.outputs.cli_build_run_id }}');
+  assert.equal(provenance.cli_publication_run_id, '${{ needs.publish_cli_binaries.outputs.cli_publication_run_id }}');
+  assert.equal(identity.env.RETAINED_CLI_VERSION, '${{ needs.publish_cli_binaries.outputs.version || needs.plan.outputs.resume_cli_version }}');
   assert.equal(identity.env.PUBLICATION_RUN_ID, '${{ github.run_id }}');
 });
 
@@ -598,7 +598,9 @@ test('release workflow consumes the public validation profile, projects exact-ca
     /node --input-type=module|require\('\.\/release-source\/apps\//,
     'workflow YAML must not parse or re-project release-note data',
   );
-  for (const jobName of ['publish_cli_binaries', 'publish_hstack_binaries', 'publish_server_runtime', 'publish_ui_web']) {
+  assert.match(workflow.jobs.publish_cli_binaries.steps.find(step => step.id === 'run').env.CLI_RELEASE_REQUEST,
+    /"releaseMessage": .*needs\.trusted_decisions\.outputs\.release_notes_github_markdown/);
+  for (const jobName of ['publish_hstack_binaries', 'publish_server_runtime', 'publish_ui_web']) {
     assert.equal(
       workflow.jobs[jobName].with.release_message,
       '${{ needs.trusted_decisions.outputs.release_notes_github_markdown }}',

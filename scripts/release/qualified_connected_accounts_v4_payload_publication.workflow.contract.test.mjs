@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import YAML from 'yaml';
 
 const binaryWorkflowPath = new URL(
-  '../../.github/workflows/publish-cli-binaries.yml',
+  '../../.github/workflows/release.yml',
   import.meta.url,
 );
 const npmWorkflowPath = new URL(
@@ -57,58 +57,19 @@ function assertPayloadAdmissionInvocation(step, expectedChannelExpression, {
   assert.doesNotMatch(source, /\b(?:case|git|baseline_ref|deploy_environment)\b/);
 }
 
-test('CLI binary publication uses secret-free source admission and immutable retry admission', async () => {
-  const workflow = YAML.parse(await readFile(binaryWorkflowPath, 'utf8'));
-  const admissionJob = workflow.jobs?.admit_publication;
-  const publish = workflow.jobs?.publish;
-  const promoteExisting = workflow.jobs?.promote_existing;
-
-  const finalAdmission = findStep(
-    admissionJob,
-    'Re-admit Qualified V4 CLI payload publication',
-  );
-  assertPayloadAdmissionStep(finalAdmission, '${{ inputs.channel }}');
-  assert.ok(
-    admissionJob.steps.indexOf(finalAdmission)
-      > admissionJob.steps.findIndex((step) => step.name === 'Checkout trusted workflow control bytes'),
-    'publication admission must execute from trusted workflow control bytes',
-  );
-  assert.match(String(finalAdmission.run ?? ''), /git update-ref "\$candidate_ref" FETCH_HEAD/);
-  assert.match(String(finalAdmission.run ?? ''), /--candidate-ref "\$candidate_ref"/);
-  assert.equal(admissionJob.environment, undefined);
-  assert.doesNotMatch(
-    JSON.stringify(admissionJob),
-    /secrets\.|create-github-app-token|MINISIGN/,
-    'candidate source admission must remain outside the publication-secret job',
-  );
-  assert.ok(
-    publish.needs.includes('admit_publication'),
-    'external publication must depend on the separate admission result',
-  );
-  assert.equal(findStep(publish, 'Re-admit Qualified V4 CLI payload publication'), undefined);
-
-  const retryAdmission = findStep(
-    promoteExisting,
-    'Admit Qualified V4 immutable CLI payload publication',
-  );
-  assertPayloadAdmissionStep(retryAdmission, '${{ inputs.channel }}');
-  const retrySource = String(retryAdmission.run ?? '');
-  assert.match(
-    retrySource,
-    /git fetch --no-tags --depth=1 origin "\$AUTHORIZED_SHA"[\s\S]*git update-ref refs\/qualified-v4-payload-candidate FETCH_HEAD/,
-  );
-  assert.match(
-    retrySource,
-    /--candidate-ref refs\/qualified-v4-payload-candidate/,
-  );
-  assert.ok(
-    promoteExisting.steps.indexOf(retryAdmission)
-      > promoteExisting.steps.findIndex((step) => step.name === 'Authorize release actor'),
-  );
-  assert.ok(
-    promoteExisting.steps.indexOf(retryAdmission)
-      < promoteExisting.steps.findIndex((step) => step.name === 'Recover rolling projection from immutable bytes'),
-  );
+test('CLI publication and rolling promotion consume the distinct secret-free Qualified V4 admission', async () => {
+  const { jobs } = YAML.parse(await readFile(binaryWorkflowPath, 'utf8'));
+  const admission = jobs.cli_node_admit_publication;
+  const publication = jobs.cli_node_publish_or_promote;
+  const step = findStep(admission, 'Admit Qualified V4 CLI payload publication');
+  assertPayloadAdmissionStep(step, '${{ fromJSON(needs.admit_cli_graph_node.outputs.request).channel }}');
+  assert.match(step.run, /git update-ref "\$candidate_ref" FETCH_HEAD/);
+  assert.match(step.run, /--candidate-ref "\$candidate_ref"/);
+  assert.equal(admission.environment, undefined);
+  assert.doesNotMatch(JSON.stringify(admission), /secrets\.|create-github-app-token|MINISIGN/);
+  assert.ok(admission.needs.includes('admit_cli_graph_node'));
+  assert.ok(publication.needs.includes('cli_node_admit_publication'));
+  assert.match(admission.if, /cli:publish.*cli:promote/);
 });
 
 test('npm CLI publication checks the deployed server baseline only at final publication', async () => {

@@ -69,7 +69,6 @@ function transitivelyNeeds(jobs, jobName, dependency, seen = new Set()) {
 }
 
 const signedPublishers = [
-  ['publish-cli-binaries.yml', 'publish-cli-binaries'],
   ['publish-hstack-binaries.yml', 'publish-hstack-binaries'],
   ['publish-runner-binaries.yml', 'publish-runner-binaries'],
   ['publish-server-runtime.yml', 'publish-server-runtime'],
@@ -82,7 +81,7 @@ test('reachable release graph has one CLI GitHub Release writer for every signed
   assert.ok(workflow('release.yml').on.workflow_dispatch, 'root retains manual dispatch authority');
   assert.ok(workflow('release-channel.yml').on.workflow_call, 'channel execution must be reusable');
   assert.equal(workflow('release-channel.yml').on.workflow_dispatch, undefined, 'channel execution is not a competing dispatcher');
-  assert.ok(reachable.has('publish-cli-binaries.yml'), 'signed CLI publisher must remain reachable');
+  assert.ok(reachable.has('release.yml'), 'signed CLI publication must remain reachable');
 
   const cliTag = /^(?:cli-v|cli-(?:stable|preview|dev))(?:$|\$\{\{)/;
   const competingWriters = reachableWorkflowEdges(['release.yml', 'nightly-alpha.yml'])
@@ -99,7 +98,7 @@ test('reachable release graph has one CLI GitHub Release writer for every signed
   assert.deepEqual(
     competingWriters,
     [],
-    'signed CLI tags must be written only by publish-cli-binaries.yml; remove every reachable generic mirror',
+    'signed CLI tags must have exactly one reachable publisher',
   );
   const npmWorkflow = workflow('release-npm.yml');
   assert.ok(npmWorkflow.jobs['publish-cli'], 'npm CLI package publication must remain active');
@@ -112,15 +111,6 @@ test('reachable release graph has one CLI GitHub Release writer for every signed
 
 test('signed publishers bind trusted control checkouts to the called workflow repository and SHA', () => {
   const expectedControlCheckouts = {
-    'publish-cli-binaries.yml': {
-      prepare: 'Checkout workflow repo',
-      attest_native: 'Checkout trusted workflow control bytes',
-      finalize_darwin: 'Checkout trusted workflow control bytes',
-      finalize_candidate: 'Checkout trusted workflow control bytes',
-      admit_publication: 'Checkout trusted workflow control bytes',
-      publish: 'Checkout trusted workflow control bytes',
-      promote_existing: 'Checkout trusted workflow control bytes',
-    },
     'publish-hstack-binaries.yml': {
       prepare: 'Checkout trusted workflow control bytes',
       finalize_darwin: 'Checkout trusted workflow control bytes',
@@ -181,9 +171,6 @@ test('signed publishers bind trusted control checkouts to the called workflow re
 
 test('signed publishers keep authorized product source checkouts distinct from control bytes', () => {
   const expectedSourceCheckouts = {
-    'publish-cli-binaries.yml': {
-      prepare: 'Checkout exact source as inert data',
-    },
     'publish-hstack-binaries.yml': {
       prepare: 'Checkout exact source as inert data',
     },
@@ -329,7 +316,6 @@ test('standalone publisher credential-bearing shells receive untrusted values on
   );
 
   for (const name of [
-    'publish-cli-binaries.yml',
     'publish-hstack-binaries.yml',
     'publish-runner-binaries.yml',
     'publish-server-runtime.yml',
@@ -475,13 +461,12 @@ test('preview release forwards one complete CLI candidate identity and binds it 
 
   const cliPublisher = jobs.publish_cli_binaries;
   assert.equal(cliPublisher.permissions.actions, 'read');
-  assert.equal(cliPublisher.with.candidate_run_id, '${{ inputs.candidate_run_id }}');
-  assert.equal(cliPublisher.with.candidate_version, '${{ inputs.candidate_version }}');
-  assert.equal(cliPublisher.with.candidate_source_sha, '${{ inputs.candidate_source_sha }}');
-  assert.equal(
-    cliPublisher.with.authorized_sha,
-    '${{ needs.plan.outputs.source_sha }}',
-  );
+  const request = cliPublisher.steps.find(step => step.id === 'run').env.CLI_RELEASE_REQUEST;
+  for (const [field, input] of [['candidateRunId', 'candidate_run_id'], ['candidateVersion', 'candidate_version'],
+    ['candidateSourceSha', 'candidate_source_sha']]) {
+    assert.ok(request.includes(`"${field}": \${{ toJSON(inputs.${input}) }}`));
+  }
+  assert.ok(request.includes('"plannedSourceSha": \${{ toJSON(needs.plan.outputs.source_sha) }}'));
 });
 
 test('server candidate is secret-free and the privileged finalizer consumes only the frozen candidate identity', () => {
@@ -501,224 +486,35 @@ test('server candidate is secret-free and the privileged finalizer consumes only
   assert.doesNotMatch(finalizerSource, /steps\.channel_meta\.outputs\.source_ref/);
 });
 
-test('CLI candidate finalization cannot write a GitHub Release', () => {
-  const jobs = workflow('publish-cli-binaries.yml').jobs;
-  const candidate = jobs.finalize_candidate;
-  assert.ok(candidate);
-  assert.deepEqual(candidate.needs, ['prepare', 'build_native', 'finalize_darwin']);
-  assert.equal(candidate.permissions?.contents, 'read');
-  assert.equal(candidate.permissions?.['id-token'], undefined);
-  assert.equal(candidate.permissions?.attestations, undefined);
-  assert.equal(
-    (candidate.steps ?? []).some(
-      (step) => usesAction(step, 'actions/create-github-app-token'),
-    ),
-    false,
-  );
-  const candidateSource = JSON.stringify(candidate);
-  assert.doesNotMatch(candidateSource, /GH_TOKEN|publish-cli-binaries|publish-release|promote-rolling/);
-  assert.match(candidateSource, /finalize-prepared-only/);
-  assert.match(candidateSource, /actions\/upload-artifact/);
-});
+test('CLI graph placement keeps source builds separate from signing and publication', () => {
+  const { jobs } = workflow('release.yml');
+  const prepare = jobs.cli_node_prepare;
+  const build = jobs.cli_node_build_native;
+  const attest = jobs.cli_node_attest_native;
+  const darwin = jobs.cli_node_finalize_darwin;
+  const publish = jobs.cli_node_publish_or_promote;
 
-test('CLI candidate code is separated from every standalone signing and publishing secret', () => {
-  const jobs = workflow('publish-cli-binaries.yml').jobs;
-  const candidateCodeJobs = ['build_native', 'admit_publication'];
-  const preparation = jobs.prepare;
-  assert.equal(preparation.environment, undefined);
-  for (const step of preparation.steps) {
-    assert.doesNotMatch(JSON.stringify(step), /secrets\.APPLE_|secrets\.MINISIGN_|create-github-app-token/);
-    if (/secrets\.RELEASE_BOT_/.test(JSON.stringify(step))) {
-      assert.equal(step.uses, './.github/actions/release-actor-guard');
-    }
-  }
-  for (const jobName of candidateCodeJobs) {
-    const job = jobs[jobName];
-    assert.ok(job, `missing candidate-code job ${jobName}`);
-    const source = JSON.stringify(job);
-    assert.equal(job.environment, undefined, `${jobName} must not enter the signing environment`);
-    assert.doesNotMatch(
-      source,
-      /secrets\.APPLE_|secrets\.MINISIGN_|secrets\.RELEASE_BOT_|create-github-app-token/,
-      `${jobName} executes candidate-controlled source and therefore must remain secret-free`,
-    );
-  }
-
-  assert.doesNotMatch(
-    JSON.stringify(jobs.build_native),
-    /APPLE_(?:CERTIFICATE|CERTIFICATE_PASSWORD|API_KEY_ID|API_ISSUER_ID|API_PRIVATE_KEY)/,
-    'the five-leaf native builder must never cross the Apple signing trust boundary',
-  );
-
-  for (const jobName of ['finalize_darwin', 'finalize_candidate', 'publish']) {
-    const job = jobs[jobName];
-    assert.ok(job, `missing privileged finalizer ${jobName}`);
-    const checkouts = (job.steps ?? []).filter((step) => usesAction(step, 'actions/checkout'));
-    assert.equal(checkouts.length, 1, `${jobName} must have exactly one trusted control checkout`);
-    assert.equal(checkouts[0].with?.ref, '${{ job.workflow_sha }}', `${jobName} checkout authority`);
-    assert.equal(checkouts[0].with?.path, undefined, `${jobName} must execute trusted control at the workspace root`);
-    assert.doesNotMatch(
-      JSON.stringify(job),
-      /uses":"\.\/\.release-control|node \.release-control|pnpm --dir \.release-control/,
-      `${jobName} must not leave candidate source as the workspace execution owner`,
-    );
-  }
-});
-
-test('CLI Darwin archives are finalized as two exact source/version-bound leaves with required evidence', () => {
-  const jobs = workflow('publish-cli-binaries.yml').jobs;
-  const darwin = jobs.finalize_darwin;
-  assert.ok(darwin);
-  assert.deepEqual(darwin.needs, ['prepare', 'build_native', 'attest_native']);
-  assert.equal(darwin['runs-on'], 'macos-15');
-  const signingSteps = darwin.steps.filter((step) => String(step.name).startsWith('Sign, notarize'));
-  assert.deepEqual(signingSteps.map((step) => step.env.PLATFORM_KEY).sort(), ['darwin-arm64', 'darwin-x64']);
-  for (const signing of signingSteps) {
-    const platform = signing.env.PLATFORM_KEY;
-    assert.equal(signing.env.CLI_TARGET, platform);
-    assert.equal(signing.env.RELEASE_VERSION, '${{ needs.prepare.outputs.version }}');
-    const download = darwin.steps.find((step) => step.with?.name === `cli-native-${platform}-\${{ needs.prepare.outputs.version }}-\${{ needs.prepare.outputs.source_sha }}`);
-    const upload = darwin.steps.find((step) => step.with?.name === `cli-signed-${platform}-\${{ needs.prepare.outputs.version }}-\${{ needs.prepare.outputs.source_sha }}`);
-    assert.ok(download && upload, `${platform} must retain exact immutable input and evidence output`);
-    assert.ok(darwin.steps.indexOf(download) < darwin.steps.indexOf(signing));
-    assert.ok(darwin.steps.indexOf(signing) < darwin.steps.indexOf(upload));
-    assert.equal(signing.env.CANDIDATE_DATA_DIR, download.with.path);
-    assert.equal(upload.with['if-no-files-found'], 'error');
-    assert.match(signing.run, /notarize-standalone-binary\.mjs/);
-    assert.match(signing.run, /--refresh-cli-runtime-asset-manifest/);
-    assert.match(signing.run, /--verify-evidence/);
-    assert.match(signing.run, /for PRODUCT in happier happier-memory-runtime happier-voice-runtime happier-difftastic; do/);
-    assert.match(signing.run, /EVIDENCE="\$\{GITHUB_WORKSPACE\}\/dist\/notary\/\$\{PLATFORM_KEY\}\.\$\{SUFFIX\}\.json"/);
-  }
-
-  for (const jobName of ['finalize_candidate', 'publish']) {
-    const jobSource = JSON.stringify(jobs[jobName]);
-    assert.match(jobSource, /cli-signed-/, `${jobName} must consume the trusted Darwin leaf handoff`);
-    const assembly = jobs[jobName].steps.find((step) => String(step.name).startsWith('Assemble') && String(step.run).includes('SIGNED_DATA_DIR'));
-    assert.match(assembly.run, /for target in darwin-x64 darwin-arm64; do\s+evidence="\$\{target\}\.\$\{suffix\}\.json"/);
-    assert.match(assembly.run, /find "\$SIGNED_DATA_DIR" -type f -name "\$evidence"/);
-  }
-});
-
-test('CLI preparation never executes candidate source with the GitHub token', () => {
-  const prepare = workflow('publish-cli-binaries.yml').jobs.prepare;
-  const sourceCheckout = prepare.steps.find(
-    (step) => step.name === 'Checkout exact source as inert data',
-  );
-  assert.ok(sourceCheckout);
-  assert.equal(sourceCheckout.with?.path, '.candidate-source');
-  assert.notEqual(sourceCheckout.with?.ref, '${{ job.workflow_sha }}');
-
-  const tokenSteps = prepare.steps.filter((step) => (
-    JSON.stringify(step.env ?? {}).includes('${{ github.token }}')
-  ));
-  assert.ok(tokenSteps.length > 0, 'trusted version/provenance control still needs read authority');
-  for (const step of tokenSteps) {
-    assert.doesNotMatch(
-      JSON.stringify(step),
-      /\.candidate-source|uses":"\.\//,
-      `GitHub-token step must execute only trusted workflow-SHA control: ${step.name}`,
-    );
-  }
-  const source = JSON.stringify(prepare);
-  assert.doesNotMatch(source, /uses":"\.\/\.candidate-source/);
-  assert.doesNotMatch(source, /working-directory":"\.candidate-source/);
-  assert.doesNotMatch(source, /node \.candidate-source|pnpm --dir \.candidate-source/);
-});
-
-test('CLI candidate base versions cross the privileged shell only as canonical data', async () => {
-  const jobs = workflow('publish-cli-binaries.yml').jobs;
-  const readBaseVersion = jobs.prepare.steps.find(
-    (step) => step.name === 'Read candidate base version as data',
-  );
-  assert.ok(readBaseVersion, 'candidate base-version reader');
-  const readRun = String(readBaseVersion.run ?? '');
-  assert.match(
-    readRun,
-    /normalizeRollingBaseVersion/,
-    'the workflow must reuse the release allocator\'s canonical base-version validator',
-  );
-  assert.match(
-    readRun,
-    /normalizeRollingBaseVersion\(value\)\s*!==\s*value/,
-    'candidate package versions must be exact canonical base semver, not merely normalizable',
-  );
-  assert.doesNotMatch(
-    readRun,
-    /\.candidate-source\/scripts/,
-    'candidate-controlled source must remain inert while its package version is validated',
-  );
-
-  const { normalizeRollingBaseVersion } = await import(
-    '../pipeline/release/lib/rolling-version-allocation.mjs'
-  );
-  assert.equal(normalizeRollingBaseVersion('1.2.3'), '1.2.3');
-  for (const maliciousVersion of [
-    '1.2.3\nmalicious_key=$(touch /tmp/happier-release-pwned)',
-    '1.2.3; touch /tmp/happier-release-pwned',
-  ]) {
-    assert.throws(
-      () => normalizeRollingBaseVersion(maliciousVersion),
-      /Invalid version/,
-      `candidate version must reject shell payload: ${JSON.stringify(maliciousVersion)}`,
-    );
-  }
-
-  const allocate = jobs.prepare.steps.find(
-    (step) => step.name === 'Allocate one release version for the native matrix',
-  );
-  assert.ok(allocate, 'privileged version allocator');
-  assert.equal(
-    allocate.env?.CANDIDATE_BASE_VERSION,
-    '${{ steps.candidate_base.outputs.base_version }}',
-  );
-  assert.match(String(allocate.run ?? ''), /--base-version "\$CANDIDATE_BASE_VERSION"/);
-  assert.doesNotMatch(
-    String(allocate.run ?? ''),
-    /\$\{\{\s*steps\.candidate_base\.outputs\.base_version\s*\}\}/,
-    'candidate data must never be expression-interpolated into privileged shell source',
-  );
-  assert.equal(jobs.prepare.outputs?.base_version, '${{ steps.candidate_base.outputs.base_version }}');
-  const publishers = workflow('publish-cli-binaries.yml').jobs.publish.steps.filter(
-    (step) => String(step.run ?? '').includes('publish-cli-binaries.mjs'),
-  );
-  assert.equal(publishers.length, 2);
-  for (const publisher of publishers) {
-    assert.equal(
-      publisher.env?.CANDIDATE_BASE_VERSION,
-      '${{ needs.prepare.outputs.base_version }}',
-    );
-    assert.match(String(publisher.run), /--base-version "\$CANDIDATE_BASE_VERSION"/);
-  }
-});
-
-test('CLI candidate builders have no OIDC or attestation authority', () => {
-  const jobs = workflow('publish-cli-binaries.yml').jobs;
-  const build = jobs.build_native;
   assert.deepEqual(build.permissions, {});
-  assert.doesNotMatch(
-    JSON.stringify(build),
-    /id-token|attestations|artifact-metadata|actions\/attest/,
-  );
-  assert.match(JSON.stringify(build), /cli-source-.*needs\.prepare\.outputs\.source_sha/);
+  assert.doesNotMatch(JSON.stringify(build), /secrets\.|id-token|attestations|artifact-metadata|actions\/checkout/);
+  const sourceUpload = prepare.steps.find(step => usesAction(step, 'actions/upload-artifact'));
+  const sourceDownload = build.steps.find(step => usesAction(step, 'actions/download-artifact'));
+  assert.equal(sourceUpload.with.name, sourceDownload.with.name);
 
-  const attest = jobs.attest_native;
-  assert.ok(attest, 'trusted artifact-only attestation owner');
-  assert.deepEqual(attest.needs, ['prepare', 'build_native']);
-  assert.equal(attest.permissions?.['id-token'], 'write');
-  assert.equal(attest.permissions?.attestations, 'write');
-  assert.equal(attest.permissions?.['artifact-metadata'], 'write');
-  const checkouts = attest.steps.filter((step) => usesAction(step, 'actions/checkout'));
-  assert.equal(checkouts.length, 1);
-  assert.equal(checkouts[0].with?.ref, '${{ job.workflow_sha }}');
-  assert.match(JSON.stringify(attest), /actions\/download-artifact/);
+  for (const job of [attest, darwin, publish]) {
+    assert.ok(job.needs.includes('admit_cli_graph_node'));
+    const checkouts = job.steps.filter(step => usesAction(step, 'actions/checkout'));
+    assert.equal(checkouts.length, 1);
+    assert.deepEqual(checkouts.map(step => step.with.ref), ['${{ job.workflow_sha }}']);
+    assert.equal(checkouts[0].with['persist-credentials'], false);
+  }
+  assert.equal(attest.permissions['id-token'], 'write');
   assert.match(JSON.stringify(attest), /actions\/attest/);
-  assert.doesNotMatch(
-    JSON.stringify(attest),
-    /Checkout exact source|install-pnpm-dependencies|release-build-cli-binaries|managed-runtime:build/,
-  );
+  assert.doesNotMatch(JSON.stringify(attest), /managed-runtime:build|release-build-cli-binaries|install-pnpm-dependencies/);
+  assert.equal(darwin['runs-on'], 'macos-15');
+  assert.equal(darwin.environment, 'release-shared');
+  assert.equal(publish.environment, 'release-shared');
+  assert.ok(publish.steps.some(step => step.id === 'app_token'));
 });
-
 
 test('rolling promotion validates and authorizes on one runner for all signed publishers', () => {
   for (const [name] of signedPublishers) {
@@ -768,7 +564,7 @@ test('release cron leads heavy nightly CI by at least three hours without changi
 test('actor guard uses the publisher token action pin', () => {
   const guard = YAML.parse(readFileSync(new URL('../../.github/actions/release-actor-guard/action.yml', import.meta.url), 'utf8'));
   const action = guard.runs.steps.find(step => step.uses?.startsWith('actions/create-github-app-token@'));
-  const publisher = workflow('publish-cli-binaries.yml').jobs.promote_existing.steps.find(step => step.id === 'app_token');
+  const publisher = workflow('release.yml').jobs.cli_node_publish_or_promote.steps.find(step => step.id === 'app_token');
   assert.equal(action.uses, publisher.uses);
 });
 

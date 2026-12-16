@@ -110,11 +110,8 @@ test('publish-docker supports workflow_call and is wired from release workflow',
   assert.equal(evaluate(serverJob.if, { environment: 'production' }, serverNeeds), true);
   serverNeeds.plan.outputs.publish_server_runtime_needed = 'false';
   assert.equal(evaluate(serverJob.if, { environment: 'production' }, serverNeeds), false);
-  assert.match(
-    release,
-    /publish_cli_binaries:[\s\S]*?uses:\s+\.\/\.github\/workflows\/publish-cli-binaries\.yml/,
-    'release-channel.yml should publish CLI binary artifacts before Docker images consume them',
-  );
+  const cliPublisher = YAML.parse(release).jobs.publish_cli_binaries;
+  assert.ok(cliPublisher.steps.some(step => step.run === 'node scripts/pipeline/release/run-release-operation.mjs'));
   assert.match(release, /publish_docker:/);
   const dockerJob = channelJobs.publish_docker;
   const standardRelease = { environment: 'production', validation_profile: 'integrated' };

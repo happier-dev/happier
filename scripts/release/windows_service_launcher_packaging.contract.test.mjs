@@ -17,7 +17,7 @@ test('cli-common declares native launcher resources through the canonical files 
 });
 
 test('CLI native Windows publication compiles and tests the GUI launcher before packaging', () => {
-  const job = workflow('publish-cli-binaries').jobs.build_native;
+  const job = workflow('release').jobs.cli_node_build_native;
   const windows = job.strategy.matrix.include.find((entry) => entry.platform_key === 'windows-x64');
   assert.ok(windows);
   assert.equal(windows.runner, 'windows-2022', 'the hard-coded VS2022 toolchain must use its supported image');

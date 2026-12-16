@@ -11,9 +11,9 @@ const ts = require('typescript');
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const pnpm = JSON.parse(readFileSync(join(root, 'package.json'))).packageManager.startsWith('pnpm@');
 const workflow = name => YAML.parse(readFileSync(join(root, '.github/workflows', name), 'utf8'));
-const binaryPublishers = ['cli-binaries', 'hstack-binaries', 'server-runtime', ...(pnpm ? ['runner-binaries'] : [])];
+const binaryPublishers = ['hstack-binaries', 'server-runtime', ...(pnpm ? ['runner-binaries'] : [])];
 const publishers = [...binaryPublishers, 'ui-web'];
-const promotionJobs = publishers.map(name => [`publish-${name}.yml`, 'promote_existing']);
+const promotionJobs = [...publishers.map(name => [`publish-${name}.yml`, 'promote_existing']), ['release.yml', 'cli_node_publish_or_promote']];
 if (pnpm) promotionJobs.push(['build-tauri.yml', 'promote_stable_feed']);
 else promotionJobs.push(['publish-server-runtime.yml', 'promote_existing_fresh_runner_retry']);
 
@@ -53,8 +53,10 @@ test('npm runners retain Ubuntu 22 only for the existing Sapling job path', () =
 });
 
 test('inert publisher candidates need only their exact tree', () => {
-  for (const name of publishers) {
-    const step = workflow(`publish-${name}.yml`).jobs.prepare.steps.find(step => ['.candidate-source', 'authorized-source'].includes(step.with?.path));
+  const prepares = [...publishers.map(name => [name, workflow(`publish-${name}.yml`).jobs.prepare]),
+    ['cli', workflow('release.yml').jobs.cli_node_prepare]];
+  for (const [name, job] of prepares) {
+    const step = job.steps.find(step => ['.candidate-source', 'authorized-source'].includes(step.with?.path));
     assert.ok(step, name);
     assert.equal(step.with['fetch-depth'], 1, name);
     assert.equal(step.with['persist-credentials'], false, name);

@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { everyTruthyPathRequires, inheritedCallerAdmission } from './guardAdmissionTestkit.mjs';
+import { everyTruthyPathRequires, hasCliNodeAdmission, inheritedCallerAdmission } from './guardAdmissionTestkit.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, cpSync, mkdtempSync, mkdirSync, symlinkSync, writeFileSync, rmSync } from 'node:fs';
@@ -18,6 +18,7 @@ function admitted(file, id, seen = new Set(), inheritedContext = true) {
   seen = new Set([...seen, key]);
   const job = workflows[file]?.jobs?.[id];
   if (!job) return false;
+  if (file === 'release.yml' && id === 'admit_cli_graph_node') return hasCliNodeAdmission(job);
   if (job.steps?.some(step => step.uses === './.github/actions/release-actor-guard'
     && (step.if === undefined || step.if === '${{ !(' + inheritedCallerAdmission(file, workflows) + ') }}') && step['continue-on-error'] !== true)) return true;
   const dependencies = needs(job);

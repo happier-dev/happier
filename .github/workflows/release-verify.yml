@@ -172,6 +172,10 @@ on:
         required: false
         default: ""
         type: string
+      cli_publication_run_id:
+        required: false
+        default: ""
+        type: string
       publication_run_id:
         required: true
         type: string
@@ -377,7 +381,7 @@ jobs:
           CANDIDATE_SOURCE_SHA: ${{ inputs.candidate_source_sha }}
           CANDIDATE_BUILD_RUN_ID: ${{ inputs.candidate_build_run_id }}
           CLI_CANDIDATE_BUILD_RUN_ID: ${{ inputs.cli_candidate_build_run_id }}
-          PUBLICATION_RUN_ID: ${{ inputs.publication_run_id }}
+          PUBLICATION_RUN_ID: ${{ inputs.cli_publication_run_id || inputs.publication_run_id }}
           CURRENT_RUN_ID: ${{ github.run_id }}
           RETAINED_CLI_VERSION: ${{ inputs.retained_cli_version }}
           RETAINED_STACK_VERSION: ${{ inputs.retained_stack_version }}

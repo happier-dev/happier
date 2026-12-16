@@ -35,7 +35,7 @@ test('admission reaches its CI decision owner and requested publishers run for f
     const admitted = evaluate(admission.if ?? '${{ true }}', inputs, needs);
     if (!dry_run) assert.equal(admitted, true, `admission must reach admit-release.mjs: ${scenario}`);
     needs.plan.result = admitted || dry_run ? 'success' : 'failure';
-    for (const [id, job] of publishers) assert.equal(evaluate(job.if, inputs, needs), !dry_run, `${id}: ${scenario}`);
+    for (const [id, job] of publishers) assert.equal(evaluate(job.if, inputs, needs), !dry_run || id === 'publish_cli_binaries', `${id}: ${scenario}`);
   }
 });
 
