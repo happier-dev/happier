@@ -157,13 +157,15 @@ export function useContextualStartComposer(source: ContextualStartSource, admiss
 export type ContextualStartComposerModel = ReturnType<typeof useContextualStartComposer>;
 
 /** The same placement presentation and admissibility for a combined composer or Review's stepped body. */
-export function ContextualStartWhere({ model, presentation = 'inline' }: Readonly<{
+export function ContextualStartWhere({ model, presentation = 'inline', part }: Readonly<{
     model: Pick<ContextualStartComposerModel, 'where' | 'admissible'> & Readonly<{ source: Pick<ContextualStartSource, 'enabled' | 'busy'> }>;
     /** `chip`: bordered chips on one line, for a sheet footer's Machine (lab `start-sheet`). */
-    presentation?: 'inline' | 'chip' }>) {
+    presentation?: 'inline' | 'chip';
+    /** One half of a place the person chooses, for a sheet that keeps the Machine in its footer and the folder in its body. */
+    part?: 'machine' | 'folder' }>) {
     const { source, where } = model;
     const busy = !source.enabled || source.busy === true;
-    return where ? <WorkflowProjectTargetControl presentation={presentation} accountLifetime={where.accountLifetime}
+    return where ? <WorkflowProjectTargetControl presentation={presentation} part={part} accountLifetime={where.accountLifetime}
         target={where.target} machineName={where.machineName} machineHomeDir={where.machineHomeDir}
         machines={busy || model.admissible.machine === 'fixed' ? undefined : where.machines}
         directoryEditable={!busy && model.admissible.folder === 'select'}
@@ -279,7 +281,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
         const addedSection: SelectionListSectionDescriptor[] = addedOptions.length > 0
             ? [{ kind: 'static', id: 'who:added', options: addedOptions }] : [];
         const addRow: SelectionListOption | null = addAgent ? {
-            id: 'who:add-agent', testID: 'contextual-start-add-agent',
+            id: 'who:add-agent', testID: 'contextual-start-add-agent', command: true,
             icon: <Icon name="plus" size={ICON_SIZE.md} color={theme.colors.text.secondary} />,
             label: t('session.collaboration.discussion.secondOpinion.addAgent'),
             subtitle: t('session.collaboration.discussion.controls.addAgentLine'),
@@ -289,7 +291,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
         const decorate = (option: SelectionListOption): SelectionListOption => {
             const detail = details?.get(option.id);
             // A row that chooses nothing (an Agent not ready on the Machine) opens its detail itself: its setup.
-            if (detail && !option.onSelect && !option.openStep) return { ...option,
+            if (detail && !option.onSelect && !option.openStep) return { ...option, command: true,
                 onSelect: () => setDetailId(current => current === option.id ? null : option.id) };
             if (detail) return { ...option, rightAccessoryOutsidePressable: true,
                 rightAccessory: <TextLinkButton testID={`contextual-start-change:${option.id}`} tone="strong" size="meta"
@@ -354,7 +356,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
         const stateRows = agentSections.flatMap(section => section.kind === 'static'
             ? section.options.filter(option => isState(option) && option.id !== 'sessions:more') : []);
         const showAll: SelectionListOption = {
-            id: 'who:show-all', testID: 'second-opinion.reviewers-more',
+            id: 'who:show-all', testID: 'second-opinion.reviewers-more', command: true,
             // An empty mark slot, so the label shares the rows' title edge.
             icon: <View style={styles.markSlot} />,
             label: t('session.collaboration.discussion.secondOpinion.showAllReviewers', { count: candidates.length }),
@@ -443,7 +445,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
                     selection={{ kind: 'multiple', selectedIds: display.selectedIds }}
                     onSelect={() => undefined} onRequestClose={() => { if (whoCommandScope) setWhoEditing(false); }}
                     listAccessibilityLabel={whoLabel ?? t('agentStart.chips.engineTitle')}
-                    optionsHostInlineControls selectionMark="check" surface="none" disableTransitions
+                    optionsHostInlineControls selectionMark="trailingCheckbox" surface="none" disableTransitions
                 />
             </View>
             {/* Add and Change open the recipe here, under the list; it never covers the form. */}

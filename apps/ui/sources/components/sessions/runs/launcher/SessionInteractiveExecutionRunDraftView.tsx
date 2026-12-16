@@ -1352,24 +1352,27 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         onSelect: comparisonReview.fields.onSelectNarrator }), [comparisonReview.fields]);
     const sheetFooterChange = props.sheet?.onFooterChange;
     const sheetCancel = props.sheet?.onCancel;
-    // A start whose place is fixed reads it as the footer's one chip (lab `start-sheet`). A start that chooses its
-    // folder (a global start, a Hunt's selector) asks for it first, above what it reviews, as the phone does (U8 R9 B2).
-    const machineInFooter = sheetHosted && !phoneSheet && contextualComposer.admissible.folder === 'fixed';
+    // The sheet's Machine is its footer's one chip beside Start, on every width (plan 04 Start anatomy; lab `start-sheet`).
+    // A folder the person chooses, with its checkout, leads the body: the footer has room for one chip. A host's selector
+    // (a Hunt's) keeps the whole place in its body, beside the choices it returns (U8 R9 B2).
+    const folderFixed = contextualComposer.admissible.folder === 'fixed';
+    const machineInFooter = sheetHosted && (folderFixed || !selectingReviewInput);
     const footerStartDisabled = unavailable || !editable || !mountedComposerRef;
     const footerWhereModel = React.useMemo(() => ({ where: contextualComposer.where, admissible: contextualComposer.admissible,
         source: { enabled: contextualSource.enabled, busy: contextualSource.busy } }),
     [contextualComposer.where, contextualComposer.admissible, contextualSource.enabled, contextualSource.busy]);
     const footerMachineOffline = machineOffline;
     const footerMachine = React.useMemo(() => machineInFooter ? <View style={styles.footerWhere}>
-        <ContextualStartWhere model={footerWhereModel} presentation="chip" />
+        <ContextualStartWhere model={footerWhereModel} presentation="chip" part={folderFixed ? undefined : 'machine'} />
         {footerMachineOffline ? <Text testID="review-start-footer-machine-offline" variant="meta" style={styles.footerState}>{t('status.offline')}</Text> : null}
-    </View> : null, [machineInFooter, footerWhereModel, footerMachineOffline, styles.footerWhere, styles.footerState]);
+    </View> : null, [machineInFooter, folderFixed, footerWhereModel, footerMachineOffline, styles.footerWhere, styles.footerState]);
     React.useLayoutEffect(() => {
         if (!sheetFooterChange || !sheetCancel) return;
-        sheetFooterChange(<ModalCardFooterActions lead={footerMachine}
+        // A phone keeps the chip and Start on one row (lab `start-sheet` 390); Save as workflow waits in Advanced there.
+        sheetFooterChange(<ModalCardFooterActions lead={footerMachine} leadBeside
             cancel={phoneSheet ? undefined : { onPress: sheetCancel, testID: 'review-execution-run-launch-cancel' }}>
             {/* The link holds its own start alignment; its wrapper takes the footer's centre line. */}
-            {selectingReviewInput ? null : <View><TextLinkButton testID="review-start-footer-save-as-workflow" size="meta"
+            {selectingReviewInput || phoneSheet ? null : <View><TextLinkButton testID="review-start-footer-save-as-workflow" size="meta"
                 label={t('workflows.run.saveAsWorkflow')} disabled={!editable} onPress={saveMountedReviewAsWorkflow} /></View>}
             {/* A host selection settles through the same composer submission; it returns the input and starts nothing. */}
             <RoundButton testID={selectingReviewInput ? 'review-start-footer-use-selection' : 'review-start-footer-start'}
@@ -1461,14 +1464,16 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                     />
                 </View>
             ) : null}
-            {(choosingReviewWorkspace || sheetHosted) && !machineInFooter ? <ContextualStartWhere model={contextualComposer} /> : null}
+            {(choosingReviewWorkspace || sheetHosted) && !(machineInFooter && folderFixed)
+                ? <ContextualStartWhere model={contextualComposer} part={machineInFooter ? 'folder' : undefined} /> : null}
             {intent === 'review' && !credentialSelectionOnly ? <ReviewStartBody input={actionInput}
                 onChange={setActionInput} source={contextualSource} choices={options.backendChoices}
                 inheritedModel={reviewInheritedModel}
                 consumerSessionId={props.sessionId} session={session} stepControls={reviewStepControls}
                 transcriptAvailable={props.sessionId !== null} walkthrough={comparisonReview.fields.walkthrough}
                 disabled={!editable} details={agentDetails}
-                credentials={reviewOptions.controls} onSaveAsWorkflow={sheetHosted ? undefined : saveMountedReviewAsWorkflow}
+                credentials={reviewOptions.controls}
+                onSaveAsWorkflow={sheetHosted && (!phoneSheet || selectingReviewInput) ? undefined : saveMountedReviewAsWorkflow}
                 subject={reviewSubject} more={sheetMore}
                 narrator={reviewNarrator}>
                 {startQuestion}

@@ -394,6 +394,74 @@ describe.each([['a search field', 'Search'], ['no search field', undefined]])('a
     });
 });
 
+// Who reviews: each option is known by its own logo, so the box ends the row, after a control the row hosts.
+describe('a checkbox list whose options keep their own mark', () => {
+    function mountWho(selectionMark: 'checkbox' | 'trailingCheckbox') {
+        const runs = { toggled: vi.fn(), changed: vi.fn(), showAll: vi.fn() };
+        const logo = (id: string) => <View testID={`logo:${id}`} />;
+        const dom = mount(<SelectionList testID="who" selectionMark={selectionMark} optionsHostInlineControls
+            rootStep={{ id: 'root', inputPlaceholder: 'Search', sections: [{ kind: 'static', id: 's', options: [
+                { id: 'claude', label: 'Claude', icon: logo('claude'), rightAccessoryOutsidePressable: true,
+                    rightAccessory: () => <TextLinkButton testID="change" label="Change" onPress={runs.changed} /> },
+                { id: 'codex', label: 'Codex', icon: logo('codex') },
+                { id: 'show-all', label: 'Show all', icon: logo('show-all'), command: true, onSelect: runs.showAll },
+            ] }] }}
+            selection={{ kind: 'multiple', selectedIds: new Set(['codex']) }}
+            onSelect={runs.toggled} onRequestClose={() => {}} keyboardHintsEnabled={false} disableTransitions />);
+        const row = (id: string) => dom.must(`who:root:option:${id}`);
+        const input = () => dom.must('who:header:input');
+        const onRow = (id: string) => document.getElementById(input().getAttribute('aria-activedescendant') ?? '')?.contains(row(id)) === true;
+        const reach = (id: string, arrow: 'ArrowUp' | 'ArrowDown') => {
+            let presses = 0;
+            do dom.key(input(), arrow); while (!onRow(id) && ++presses < 4);
+            expect(onRow(id)).toBe(true);
+        };
+        return { ...dom, ...runs, row, input, reach,
+            box: (id: string) => dom.get(`who:root:option-checkbox:${id}`) };
+    }
+
+    it('keeps each logo at the start of its row and draws its box at the end', () => {
+        const who = mountWho('trailingCheckbox');
+        for (const id of ['claude', 'codex']) {
+            expect(who.row(id).getAttribute('role')).toBe('checkbox');
+            expect(who.must(`logo:${id}`).compareDocumentPosition(who.box(id)!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        }
+        expect(['claude', 'codex'].map((id) => who.row(id).getAttribute('aria-checked'))).toEqual(['false', 'true']);
+    });
+
+    it('chooses the row once when its box is pressed beside a control, without taking focus or a Tab stop', () => {
+        const who = mountWho('trailingCheckbox');
+        who.input().focus();
+        const target = who.box('claude')!.querySelector<HTMLElement>('[tabindex]')!;
+        expect(who.row('claude').contains(target)).toBe(false);
+        expect(target.getAttribute('tabindex')).toBe('-1');
+        expect(target.closest('[aria-hidden="true"]')).not.toBeNull();
+        const down = new MouseEvent('pointerdown', { bubbles: true, cancelable: true });
+        act(() => { target.dispatchEvent(down); });
+        expect(down.defaultPrevented).toBe(true);
+        who.click(target);
+        expect(who.toggled.mock.calls.map(([id]) => id)).toEqual(['claude']);
+        who.click(who.must('change'));
+        expect(who.changed).toHaveBeenCalledTimes(1);
+        expect(who.toggled).toHaveBeenCalledTimes(1);
+        // Tab goes from the row to its control, never to the box.
+        who.reach('claude', 'ArrowUp');
+        who.key(who.input(), 'Tab');
+        expect(who.must('change').contains(document.activeElement)).toBe(true);
+    });
+
+    it.each(['checkbox', 'trailingCheckbox'] as const)('leaves a command row a button with its own icon and no box (%s)', (mark) => {
+        const who = mountWho(mark);
+        expect(who.row('show-all').getAttribute('role')).toBe('button');
+        expect(who.row('show-all').hasAttribute('aria-checked')).toBe(false);
+        expect(who.get('logo:show-all')).not.toBeNull();
+        expect(who.box('show-all')).toBeNull();
+        who.reach('show-all', 'ArrowDown');
+        who.key(who.input(), ' ');
+        expect(who.showAll).toHaveBeenCalledTimes(1);
+    });
+});
+
 describe('SelectionList multiple selection without inline controls', () => {
     const options = [{ id: 'a', label: 'Alpha', disabled: true }, { id: 'b', label: 'Bravo' }, { id: 'c', label: 'Charlie' }];
     const list = (selectedIds: ReadonlySet<string>, onSelect: (id: string) => void) => (

@@ -29,10 +29,11 @@ export const SelectionListOptionPresentationContext =
  *   the one choice of a single-choice list, and every chosen row of a multiple-choice list;
  * - `'enter'`: a command list (⌘K) marks the row the keyboard is on with the ↵ that runs it;
  * - `'checkbox'`: every row of a multiple-choice list opens with its box, checked or not, and carries no trailing check;
+ * - `'trailingCheckbox'`: the same list whose options keep their own leading mark, so the box ends the row;
  * - `null`: card presentation keeps its corner overlay, rows that draw their own state (`'none'`)
  *   and a row rendered outside a body keep their own tree.
  */
-export type SelectionListRowMark = 'check' | 'enter' | 'checkbox' | null;
+export type SelectionListRowMark = 'check' | 'enter' | 'checkbox' | 'trailingCheckbox' | null;
 export const SelectionListSelectedMarkContext = React.createContext<SelectionListRowMark>(null);
 
 /**

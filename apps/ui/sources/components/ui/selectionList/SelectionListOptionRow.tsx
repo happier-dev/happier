@@ -18,6 +18,7 @@ import {
   HappierControlsInTabOrderContext,
   HappierListRowFollowedContext,
   HappierListRowPrecedesSelectedContext,
+  HappierPressable,
   resolveThemeSurfaceAddress,
   useHappierThemeSurfaceOverridesEnabled,
 } from '@happier-dev/plugin-ui/presentation';
@@ -302,10 +303,15 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
   );
   // How the body asks a row to mark itself (see the presentation context). Custom `content` rows draw their own tree.
   const rowMark = React.useContext(SelectionListSelectedMarkContext);
-  const isCheckbox = rowMark === 'checkbox' && props.option.content === undefined;
-  const icon = isCheckbox ? <SelectionCheckGlyph state={isSelected ? 'checked' : 'unchecked'} />
-    : renderSelectionListAccessory(props.option.icon)
-    ?? (props.reservesLeadingSlot === true ? <View style={leadingSlotStyles.slot} /> : undefined);
+  // A checkbox list's rows are ruled records with the box in the leading column, unless their options keep a mark of
+  // their own there: then the box ends the row. A command row (Show all) is a button of either list, without a box.
+  const opensWithBoxColumn = rowMark === 'checkbox' && props.option.content === undefined;
+  const endsWithBox = rowMark === 'trailingCheckbox' && props.option.content === undefined && props.option.command !== true;
+  const isCheckbox = endsWithBox || (opensWithBoxColumn && props.option.command !== true);
+  const boxGlyph = isCheckbox ? <SelectionCheckGlyph state={isSelected ? 'checked' : 'unchecked'} /> : undefined;
+  const icon = (opensWithBoxColumn ? boxGlyph : undefined)
+    ?? renderSelectionListAccessory(props.option.icon)
+    ?? (opensWithBoxColumn || props.reservesLeadingSlot === true ? <View style={leadingSlotStyles.slot} /> : undefined);
   const visualState = { selected: isSelected };
   const rightAccessory = renderSelectionListAccessory(
     props.option.rightAccessory,
@@ -534,7 +540,7 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
       ? isSelected
       : rowMark === 'enter'
         ? props.isFocused
-        : false);
+        : endsWithBox);
   const selectedMark = marksRow ? (
     <View
       testID={
@@ -545,7 +551,9 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
               props.stepId,
               rowMark === 'enter'
                 ? 'option-enter-mark'
-                : 'option-selected-mark',
+                : endsWithBox
+                  ? 'option-checkbox'
+                  : 'option-selected-mark',
               props.option.id,
             )
       }
@@ -559,6 +567,21 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
           size={ICON_SIZE.sm}
           color={theme.colors.text.tertiary}
         />
+      ) : endsWithBox ? (
+        // Beside a control of its own the row's trailing edge is outside its press target, so the box presses the row
+        // itself, for a pointer only: the row is the one checkbox the keyboard and assistive technology meet.
+        rightAccessoryOutsidePressable && props.measureMode !== true ? (
+          <HappierPressable
+            accessible={false}
+            tabIndex={-1}
+            preserveFocusOnPress
+            disabled={props.option.disabled === true}
+            hitReach={{ left: SELECTION_LIST_SELECTED_MARK_GAP_PX / 2 }}
+            onPress={() => { handlePress(); }}
+          >
+            {boxGlyph}
+          </HappierPressable>
+        ) : boxGlyph
       ) : (
         <Icon
           name="check"
@@ -854,10 +877,10 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
   // Everything the option owns, in reading order. In `listbox` mode these are
   // the wrapper's direct children exactly as they have always been; in `grid`
   // mode they are the contents of the option's one cell.
-  // A checkbox row is a record of a list, parted by the rule at its text edge, though it sits in a grid cell.
+  // A row of a checkbox list is a record, parted by the rule at its text edge, though it sits in a grid cell.
   // A single-column row states its place in its section; the row's anatomy (`Item`) decides whether it draws.
   // A menu's rows part by space alone, its active row the one fill (lab workflow-canvas-v2-1205 canvas-palette).
-  const orderedRow = props.followed === undefined || isCard || (isGridCell && !isCheckbox) || optionPresentation === 'menu' ? row : (
+  const orderedRow = props.followed === undefined || isCard || (isGridCell && !opensWithBoxColumn) || optionPresentation === 'menu' ? row : (
     <HappierListRowFollowedContext.Provider value={props.followed}>
       <HappierListRowPrecedesSelectedContext.Provider value={props.nextFocused === true || (selectionTakesFill && props.nextSelected === true)}>
         {row}

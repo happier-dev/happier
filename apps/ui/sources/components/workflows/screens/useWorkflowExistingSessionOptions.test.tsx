@@ -382,12 +382,17 @@ describe('Workflow existing Session options', () => {
         const hook = await renderHook(() => useWorkflowExistingSessionOptions({ serverId: 'home-a', machineId: null }));
         try {
             expect(hook.getCurrent().existingSessions).toMatchObject([
-                { sessionId: 'twin-1', agentId: 'claude', contextLabel: 'Claude · Studio' },
-                { sessionId: 'twin-2', agentId: 'claude', contextLabel: 'Claude · Studio' },
+                { sessionId: 'twin-1', agentId: 'claude', contextLabel: 'Claude on Studio' },
+                { sessionId: 'twin-2', agentId: 'claude', contextLabel: 'Claude on Studio' },
             ]);
             await act(async () => { storage.setState({ machineListByServerId: { 'home-a': [machine('Laptop')] } }); });
             expect(hook.getCurrent().sessionDropCandidates.map(option => option.contextLabel))
-                .toEqual(['Claude · Laptop', 'Claude · Laptop']);
+                .toEqual(['Claude on Laptop', 'Claude on Laptop']);
+            // A same-named Machine keeps the suffix that tells it apart, in brackets inside the phrase.
+            await act(async () => { storage.setState({ machineListByServerId: { 'home-a': [machine('Laptop'),
+                createMachineFixture({ id: 'machine-b', metadata: { ...createMachineFixture().metadata!, displayName: 'Laptop' } })] } }); });
+            expect(hook.getCurrent().sessionDropCandidates.map(option => option.contextLabel))
+                .toEqual(['Claude on Laptop (machine-a)', 'Claude on Laptop (machine-a)']);
         } finally { await hook.unmount(); storage.setState(previous); }
     });
 });

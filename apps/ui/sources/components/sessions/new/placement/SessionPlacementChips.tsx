@@ -211,6 +211,11 @@ export function SessionPlacementChips(
     presentation?: 'chips' | 'fields';
     /** `chips`: the host row's look; `bordered` where the row's other chips are bordered (an editor header). */
     chipVariant?: 'composer' | 'bordered';
+    /**
+     * `chips`: one half of the place, for a host that parts them (a Review sheet: the Machine beside Start, the folder
+     * in its body). What follows from the place, the checkout and the outcome line, stays with the folder.
+     */
+    part?: 'machine' | 'folder';
     /** `fields`: the row's label and its consequence. */
     title?: string;
     subtitle?: string;
@@ -248,7 +253,7 @@ export function SessionPlacementChips(
   const managedPresence = useMachineManagedPresence(props.serverId || null, props.isolationWorkKind ? props.machine : null);
   // A held cloud preset runs the work on a new machine from it, so the line names the preset, not the Machine's policy.
   const placementPreset = props.managedPlacementPreset ? { presetId: props.managedPlacementPreset.presetId } : null;
-  const outcomeLine = props.isolationWorkKind && (props.machine || placementPreset) ? (
+  const outcomeLine = props.part !== 'machine' && props.isolationWorkKind && (props.machine || placementPreset) ? (
     <SessionIsolationOutcomeLine serverId={props.serverId || null}
       outcome={describeSessionIsolationOutcome({ machineName: props.machine ? getMachineDisplayName(props.machine) : null,
         snapshot: isolationSnapshot, outcome: isolationOutcome, offline: presence.reachability === 'unreachable',
@@ -362,7 +367,7 @@ export function SessionPlacementChips(
   if (props.chipVariant === 'bordered') {
     return withOutcome(outcomeLine,
       <View style={styles.row}>
-        <SelectionListFilterChip filter={{
+        {props.part === 'folder' ? null : <SelectionListFilterChip filter={{
           id: 'session-placement-machine',
           label: t('newSession.wizardSection.machine'),
           valueLabel: machineLabel ?? t('agentInput.runOn'),
@@ -373,8 +378,8 @@ export function SessionPlacementChips(
           onOpenChange: (next) => setOpen(next ? 'machine' : null),
           renderPopoverContent: (context) => renderPlacementContent(machinePopover, context),
           testID: 'agent-input-machine-chip',
-        }} />
-        <SelectionListFilterChip filter={{
+        }} />}
+        {props.part === 'machine' ? null : <SelectionListFilterChip filter={{
           id: 'session-placement-folder',
           label: codeTitle,
           valueLabel: folderLabel,
@@ -385,14 +390,14 @@ export function SessionPlacementChips(
           onOpenChange: (next) => setOpen(next ? 'folder' : null),
           renderPopoverContent: (context) => renderPlacementContent(pathPopover, context),
           testID: 'agent-input-path-chip',
-        }} />
-        {props.trailing}
+        }} />}
+        {props.part === 'machine' ? null : props.trailing}
       </View>);
   }
 
   return withOutcome(outcomeLine,
     <View style={styles.row}>
-      {createMachineActionChip({
+      {props.part === 'folder' ? null : createMachineActionChip({
         anchorRef: machineAnchor,
         machineName: machineLabel,
         tint: chip.iconColor,
@@ -403,7 +408,7 @@ export function SessionPlacementChips(
         disabled: !machineChoosable,
       })}
       {/* Until a Machine is chosen the folder stays in place, disabled, so nothing jumps. */}
-      <AgentInputFolderChip
+      {props.part === 'machine' ? null : <AgentInputFolderChip
         anchorRef={folderAnchor}
         state={folderState}
         tint={chip.iconColor}
@@ -411,8 +416,8 @@ export function SessionPlacementChips(
         textStyle={chip.textStyle}
         onPress={() => setOpen('folder')}
         layout="wrap"
-      />
-      {props.trailing}
+      />}
+      {props.part === 'machine' ? null : props.trailing}
       {popovers}
     </View>);
 }

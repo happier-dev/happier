@@ -362,9 +362,9 @@ describe('Discussion Invite source composition', () => {
             .find(option => option.id === 'session:same-id')!;
         expect(option.label).toBe(getSessionName(row, home));
         expect(option.label).toBe('Release review');
-        expect(option.subtitle).toContain('Codex');
-        expect(option.subtitle).toContain('review-box');
-        expect(option.subtitle).toContain(formatRelativeTimeShort(session.meaningfulActivityAt!, Date.now()));
+        // Who it is, then how recently it worked (lab dpRev: "Pi on NLDW4 · 2 m ago").
+        expect(option.subtitle).toBe(`${t('session.transcriptNavigation.agentOnMachine', { agent: 'Codex', machine: 'review-box' })}`
+            + ` · ${formatRelativeTimeShort(session.meaningfulActivityAt!, Date.now())}`);
         // How a session takes part is said once, beside the section title, not repeated on every row.
         expect(option.subtitle).not.toContain('Answers with its own setup');
         // The row leads with the Agent's own mark, the identity its byline names, not a generic robot.

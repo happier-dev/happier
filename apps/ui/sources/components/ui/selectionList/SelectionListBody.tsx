@@ -170,7 +170,7 @@ export type SelectionListBodyProps = Readonly<{
      */
     optionPresentation?: SelectionListOptionPresentation;
     /** See `SelectionListProps.selectionMark`. */
-    selectionMark?: 'check' | 'enter' | 'checkbox' | 'none';
+    selectionMark?: 'check' | 'enter' | 'checkbox' | 'trailingCheckbox' | 'none';
     /** See `SelectionListProps.bodyHeader`. Ignored by the measure mirror. */
     bodyHeader?: React.ReactNode;
     /** See `SelectionListProps.bodyFooter`. Ignored by the measure mirror. */

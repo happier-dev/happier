@@ -196,6 +196,8 @@ type WorkflowProjectTargetControlProps = Readonly<{
      * (`renderRow`), each a bordered field select.
      */
     presentation?: 'chip' | 'field' | 'inline' | 'value' | 'rows' | 'sentence';
+    /** `chip` and `inline`: one half of the place, for a host that parts them (see `SessionPlacementChips`). */
+    part?: 'machine' | 'folder';
     /** `rows`: draws one labelled row of the host's track. */
     renderRow?: WorkflowWhereRowRenderer;
     /** `sentence`: the host draws the Machine and folder triggers (the workflow's sentence, round 1116c). */
@@ -243,6 +245,7 @@ export const WorkflowProjectTargetControl = React.forwardRef<
             machineHomeDir={machineHomeDir ?? null}
             onChange={props.onChange}
             testIDPrefix={testIDPrefix}
+            {...(props.part === undefined ? {} : { part: props.part })}
             // One owner, two presentations by context (owner rulings 2026-11-13): chips in chip rows,
             // bordered where the editor header's other chips are; a labelled field row in forms.
             {...(props.presentation === 'rows' && props.renderRow !== undefined ? {
@@ -272,13 +275,14 @@ export const WorkflowProjectTargetControl = React.forwardRef<
     if (props.presentation === 'chip') {
         if (editor) return <View testID={`${testIDPrefix}-where-chips`} style={styles.row}>{editor}</View>;
         // Read-only: the place reads as one quiet chip that cannot be chosen.
-        const summary = formatWorkflowWhereSummary({ target, machineName: props.machineName, machineHomeDir });
+        const summary = props.part === 'machine' ? props.machineName
+            : formatWorkflowWhereSummary({ target, machineName: props.machineName, machineHomeDir });
         return (
             <SelectionListFilterChip
                 filter={{
                     id: 'workflow-where',
                     label: t('workflows.page.where.label'),
-                    valueLabel: summary ?? t('workflows.page.where.choose'),
+                    valueLabel: summary ?? (props.part === 'machine' ? t('agentInput.runOn') : t('workflows.page.where.choose')),
                     icon: <WhereChipIcon />,
                     muted: summary === null,
                     disabled: true,
@@ -341,7 +345,15 @@ export const WorkflowProjectTargetControl = React.forwardRef<
     if (props.presentation !== 'field') {
         return (
             <View testID={`${testIDPrefix}-machine-row`} style={styles.row}>
-                {editable ? editor : (
+                {editable ? editor : props.part === 'folder' ? (
+                    // The host's other half already names the Machine.
+                    <Text testID={`${testIDPrefix}-project-directory-readonly`} style={styles.fixed} numberOfLines={2}>
+                        {target === undefined || target === null ? t('newSession.folder.chooseMachineFirst')
+                            : isWorkflowProjectTarget(target) ? <Text style={styles.fixedPath}>{formatPathRelativeToHome(target.directory, machineHomeDir, {
+                                homeLabel: t('workspacePresentation.homeFolder'),
+                            })}</Text> : t('newSession.folder.noFolder')}
+                    </Text>
+                ) : (
                     // A fixed place is a fact of the start, said in one quiet line (lab flRun: the
                     // Session's Machine), not a field that looks like it could be chosen.
                     <Text style={styles.fixed} numberOfLines={2}>
@@ -577,6 +589,7 @@ function WorkflowWhereChips(props: WorkflowWhereInput & Readonly<{
     testIDPrefix: string;
     presentation?: 'chips' | 'fields';
     chipVariant?: 'composer' | 'bordered';
+    part?: 'machine' | 'folder';
     title?: string;
     subtitle?: string;
     rowTestID?: string;
@@ -618,6 +631,7 @@ function WorkflowWhereChips(props: WorkflowWhereInput & Readonly<{
             {...(scope === undefined ? {} : { currentUiContextCommandScope: scope })}
             {...(props.presentation === undefined ? {} : { presentation: props.presentation })}
             {...(props.chipVariant === undefined ? {} : { chipVariant: props.chipVariant })}
+            {...(props.part === undefined ? {} : { part: props.part })}
             {...(props.title === undefined ? {} : { title: props.title })}
             {...(props.subtitle === undefined ? {} : { subtitle: props.subtitle })}
             {...(props.rowTestID === undefined ? {} : { rowTestID: props.rowTestID })}

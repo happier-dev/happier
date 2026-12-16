@@ -393,8 +393,11 @@ export type SelectionListProps = Readonly<{
      * `'checkbox'`: a multiple selection of records whose rows also host controls of their own
      * (`optionsHostInlineControls`): every row opens with its box, announced as a checkbox, in place of the
      * option's `icon`, and has no trailing check.
+     * `'trailingCheckbox'`: the same checkbox list for options known by their own mark (who reviews: an agent's logo,
+     * a person's avatar): the `icon` stays, the box ends the row, and rows part by space like the form around them.
+     * In both, a `command` row (Show all, Add an agent) is a button and has no box.
      */
-    selectionMark?: 'check' | 'enter' | 'checkbox' | 'none';
+    selectionMark?: 'check' | 'enter' | 'checkbox' | 'trailingCheckbox' | 'none';
     /**
      * Content a picker shows above its rows (a pane title, a status line, a notice) that must scroll
      * WITH the rows. It renders inside the body's one scroll owner, before the first section, and

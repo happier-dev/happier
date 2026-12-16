@@ -34,6 +34,11 @@ export function ModalCardFooterActions(props: Readonly<{
   /** A control in the note's place (a Review start's Machine chip); it wins over `noteAction` and `note`. */
   lead?: React.ReactNode;
   /**
+   * The lead is a compact control (a Machine chip) that keeps its place at the start of the actions' row on a phone
+   * sheet too, beside one primary, as a wide footer draws it. A lead of words takes its own line there instead.
+   */
+  leadBeside?: boolean;
+  /**
    * What the person must read before the primary (why it cannot be pressed, or what it asks), where its own line may be
    * out of view. A phone sheet keeps it on its own line above the actions, where a note has no room; elsewhere it takes
    * the note's place.
@@ -80,8 +85,13 @@ export function ModalCardFooterActions(props: Readonly<{
   // start's Machine chip), centred on its own line above the actions; only Cancel leaves for the head's X.
   // A wide footer's lead is never cut to fit (a Connect primary carries an account name of any length): measured at its
   // natural width against the room beside the actions, it takes its own full-width line above them when it does not fit.
+  // A compact control beside a phone sheet's one primary stands where a wide footer puts it (lab `start-sheet` 390).
+  const leadOnRow = Boolean(props.lead) && phoneSheet && props.leadBeside === true && actions.length === 1 && !status;
   const wideLead = props.lead && !phoneSheet ? props.lead : null;
   const leadFit = useWideLeadFit(wideLead !== null);
+  if (leadOnRow) return <HappierModalCardFooterActions phoneSheet={false} gap={theme.space.s8} note={props.lead}>
+    {actions}
+  </HappierModalCardFooterActions>;
   const ownLine = status && phoneSheet ? status : noteAction && phone ? noteAction
     : phoneSheet && props.lead ? <View style={{ alignSelf: 'center', maxWidth: '100%' }}>{props.lead}</View>
     : wideLead && leadFit.stacked ? <View testID="modal-card-footer:lead-line" style={{ alignSelf: 'flex-start', maxWidth: '100%' }}>{wideLead}</View>

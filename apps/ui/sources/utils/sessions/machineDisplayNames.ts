@@ -118,9 +118,15 @@ export function getMachineSentenceName(
         return t('machine.thisMachineInSentence');
     }
     if (displayName) return keepHyphenatedNameTogether(displayName);
-    // A sentence carries the suffix that tells a same-named Machine apart in brackets, not after a list separator.
-    const parts = getMachineDisplayNameParts(machine, inventory);
-    return keepHyphenatedNameTogether(parts.hint ? `${parts.name} (${parts.hint})` : parts.name);
+    return keepHyphenatedNameTogether(formatMachinePhraseName(getMachineDisplayNameParts(machine, inventory)));
+}
+
+/**
+ * A machine's name inside a phrase or sentence ("Claude on Build box (3ca2)"): the suffix that tells a same-named
+ * Machine apart goes in brackets, not after a list separator that would read as another fact.
+ */
+export function formatMachinePhraseName(parts: Readonly<{ name: string; hint: string | null }>): string {
+    return parts.hint ? `${parts.name} (${parts.hint})` : parts.name;
 }
 
 /**

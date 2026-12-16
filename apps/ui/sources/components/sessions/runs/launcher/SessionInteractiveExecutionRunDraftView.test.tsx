@@ -34,7 +34,8 @@ import { ComposerSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui/compo
 import type { RoleOverrideRecordV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import type { NativeComposerInputHandle } from '@/components/ui/forms/nativeComposerInput';
 
-import { changeTextTestInstance, createMachineFixture, createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { changeTextTestInstance, createMachineFixture, createSessionFixture, flattenTestStyle, renderScreen, standardCleanup } from '@/dev/testkit';
+import { SheetDismissProvider } from '@/modal/components/card/sheetDragDismiss';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -1394,6 +1395,37 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             reviewers: [{ kind: 'engine', engineId: 'claude' }] }]);
         expect(accepted).toHaveBeenCalledOnce();
         expect(home.requests.filter(request => request.path.includes('/session_1/resume'))).toEqual([]);
+    });
+
+    it('keeps a global Review sheet\'s Machine in its footer and the folder it chooses in its body', async () => {
+        let footer: React.ReactNode = null;
+        await mount({ sessionId: null, intent: 'review', sheet: { onFooterChange: next => { footer = next; }, onCancel: vi.fn() },
+            initialActionInput: { target: { kind: 'detached' }, reviewers: [{ kind: 'engine', engineId: 'claude' }] } });
+        await waitFor(() => expect(screen.findByTestId('agent-input-path-chip')).not.toBeNull());
+        const footerScreen = await renderScreen(<>{footer}</>);
+        expect(footerScreen.findByTestId('agent-input-machine-chip')).not.toBeNull();
+        expect(footerScreen.findByTestId('agent-input-path-chip')).toBeNull();
+        expect(screen.findByTestId('agent-input-machine-chip')).toBeNull();
+        await footerScreen.unmount();
+    });
+
+    it('keeps the Machine and Start on one footer row of a phone sheet, with Save as workflow in Advanced', async () => {
+        let footer: React.ReactNode = null;
+        const phoneSheet = (content: React.ReactElement) => <SheetDismissProvider isBottomSheet onDismiss={() => {}}>{content}</SheetDismissProvider>;
+        await mount({ sessionId: null, intent: 'review', sheet: { onFooterChange: next => { footer = next; }, onCancel: vi.fn() },
+            initialActionInput: { target: { kind: 'detached' }, reviewers: [{ kind: 'engine', engineId: 'claude' }] } }, phoneSheet);
+        await waitFor(() => expect(screen.findByTestId('agent-input-path-chip')).not.toBeNull());
+        const footerScreen = await renderScreen(phoneSheet(<>{footer}</>));
+        // The nearest box that holds both is the row they share.
+        let shared = footerScreen.findByTestId('agent-input-machine-chip');
+        expect(shared).not.toBeNull();
+        while (shared && !(typeof shared.type === 'string'
+            && shared.findAll(node => node.props.testID === 'review-start-footer-start').length > 0)) shared = shared.parent;
+        expect(flattenTestStyle(shared?.props.style).flexDirection).toBe('row');
+        expect(footerScreen.findByTestId('review-start-footer-save-as-workflow')).toBeNull();
+        await screen.pressByTestIdAsync('review-start-advanced:header');
+        expect(screen.findByTestId('review-start-save-as-workflow')).not.toBeNull();
+        await footerScreen.unmount();
     });
 
     it('A2: retains comparison-bound placement on a detached Start', async () => {

@@ -120,6 +120,28 @@ describe('ContextualStartComposerBody Who list (lab flows `ask`)', () => {
     await screen.unmount();
   });
 
+  it('draws a box on each agent that can be chosen, and none on one that only opens its setup', async () => {
+    const base = source({ models: 1, sessions: 0, bots: 0 });
+    const current: ContextualStartSource = { ...base, sections: base.sections.map((entry) =>
+      entry.category === 'newAgent' ? { ...entry, section: { kind: 'static', id: 'agents-models', options: [
+        ...options('model', 1), { id: 'not-ready', testID: 'not-ready-agent', label: 'Not ready agent' },
+      ] } } : entry) };
+    function SetupWho() {
+      const model = useContextualStartComposer(current, ADMISSIBLE);
+      return <ContextualStartComposerBody model={model} details={new Map([
+        ['not-ready', () => <View testID="agent-setup" />],
+      ])} />;
+    }
+    const screen = await renderScreen(<SetupWho />);
+    const boxes = (id: string) => screen.findAll((node) => typeof node.type === 'string'
+      && String(node.props.testID ?? '').endsWith(`:option-checkbox:${id}`));
+    expect(boxes('model:0')).toHaveLength(1);
+    expect(boxes('not-ready')).toHaveLength(0);
+    await screen.pressByTestIdAsync('not-ready-agent');
+    expect(screen.findByTestId('agent-setup')).not.toBeNull();
+    await screen.unmount();
+  });
+
   it('keeps selected dynamic people editable beside a selected Session', async () => {
     function MixedWho() {
       const [aliceSelected, setAliceSelected] = React.useState(true);

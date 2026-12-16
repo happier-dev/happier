@@ -17,7 +17,7 @@ import * as React from 'react';
 import { readRelativeTimeShortRefreshAtMs } from '@/utils/time/formatShortRelativeTime';
 import { Message } from "@happier-dev/session-core/messages";
 import { storage, useSession, useSessionStatusPendingFacts } from '@/sync/domains/state/storage';
-import { getSettledMachineDisplayName } from './machineDisplayNames';
+import { formatMachineDisplayNameParts, formatMachinePhraseName, getMachineDisplayNameParts, getSettledMachineDisplayName, isMachineDisplayNamePending } from './machineDisplayNames';
 import { getActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
@@ -686,6 +686,8 @@ export function getSessionWorkContextParts(session: SessionDisplayNameSource, se
     agentLabel: string | null;
     machineId: string | null;
     locationLabel: string | null;
+    /** The Machine as a phrase names it ("Build box (3ca2)"); `null` when the location is a workspace, not a Machine. */
+    machinePhrase: string | null;
 }> {
     const state = storage.getState();
     const ownerMetadata = readDisplayOwnerMetadata(session);
@@ -694,7 +696,9 @@ export function getSessionWorkContextParts(session: SessionDisplayNameSource, se
     const machineId = target?.machineId ?? ownerMetadata?.machineId ?? null;
     const machine = machineId ? state.machineListByServerId[home]?.find(item => item.id === machineId)
         ?? (home === getActiveServerId() ? state.machines[machineId] : undefined) : undefined;
-    const machineName = getSettledMachineDisplayName(machine) ?? readSessionOwnerHostName(session);
+    const settledMachine = machine && !isMachineDisplayNamePending(machine) ? getMachineDisplayNameParts(machine) : null;
+    const host = readSessionOwnerHostName(session);
+    const machineName = settledMachine ? formatMachineDisplayNameParts(settledMachine) : host;
     const agentId = readSessionPresentationAgentId({
         metadataLayoutVersion: session.metadataLayoutVersion,
         metadata: 'ownerMetadataView' in session || 'agentState' in session
@@ -706,15 +710,20 @@ export function getSessionWorkContextParts(session: SessionDisplayNameSource, se
         ? resolveSessionWorkspaceDisplayPresentation({ serverId: home, metadata: ownerMetadata,
             machineTarget: target, workspaceRefs: readProjectWorkspaceRefs(state), workspacePathDisplayModeV1: 'name' }).displayTitle
         : null;
-    return { agentId, agentLabel: agent, machineId, locationLabel: machineName || workspace || null };
+    return { agentId, agentLabel: agent, machineId, locationLabel: machineName || workspace || null,
+        machinePhrase: (settledMachine ? formatMachinePhraseName(settledMachine) : host) || null };
 }
 
-/** Compact Work identity: Agent · named machine, otherwise the workspace owner's display name. */
+/** Compact Work identity: "Agent on Machine", otherwise what it has of the Agent and the workspace owner's display name. */
 export function getSessionWorkContext(session: SessionDisplayNameSource, serverId?: string | null): string | null {
     return formatSessionWorkContext(getSessionWorkContextParts(session, serverId));
 }
 
-export function formatSessionWorkContext(parts: Readonly<{ agentLabel: string | null; locationLabel: string | null }>): string | null {
+export function formatSessionWorkContext(parts: Readonly<{ agentLabel: string | null; locationLabel: string | null;
+    machinePhrase?: string | null }>): string | null {
+    if (parts.agentLabel && parts.machinePhrase) {
+        return t('session.transcriptNavigation.agentOnMachine', { agent: parts.agentLabel, machine: parts.machinePhrase });
+    }
     return [parts.agentLabel, parts.locationLabel].filter(Boolean).join(' · ') || null;
 }
 

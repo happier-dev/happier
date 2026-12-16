@@ -196,6 +196,11 @@ type SelectionListOptionBase = Readonly<{
      * owner draws the same check and selected state as for the list's own selection.
      */
     selected?: boolean;
+    /**
+     * The row runs something in a list of choices ("Show all", "Add an agent", "Retry") instead of being one of
+     * them: a checkbox list draws no box on it and announces it as a button.
+     */
+    command?: boolean;
     /** Disable the row entirely. */
     disabled?: boolean;
     /** Show the canonical row-level pending affordance while retaining row identity. */

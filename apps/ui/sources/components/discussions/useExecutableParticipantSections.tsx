@@ -210,8 +210,9 @@ export function useExecutableParticipantSectionsFromDiscovery(input: ExecutableP
         id: `session:${candidate.selection.session.sessionId}`,
         testID: `discussion-invite-session-${candidate.selection.session.sessionId}`,
         label: candidate.label ?? t('session.collaboration.discussion.participants.session'),
-        subtitle: readinessSubtitle(candidate.readiness, [candidate.lastActivityAt == null ? null
-          : formatRelativeTimeShort(candidate.lastActivityAt, Date.now()), candidate.contextLabel].filter(Boolean).join(' · ')),
+        // Who it is, then how recently it worked (lab dpRev `two`: "Pi on NLDW4 · 2 m ago").
+        subtitle: readinessSubtitle(candidate.readiness, [candidate.contextLabel, candidate.lastActivityAt == null ? null
+          : formatRelativeTimeShort(candidate.lastActivityAt, Date.now())].filter(Boolean).join(' · ')),
         icon: sessionMark(candidate.agentId, candidate.machineId),
         ...(candidate.bot ? { titleAccessory: (
           <StatusPill variant="neutral" hideDot labelVariant="phrase" label={t('sessionsList.conditionBot')} />
@@ -235,6 +236,7 @@ export function useExecutableParticipantSectionsFromDiscovery(input: ExecutableP
       label,
       subtitle: '',
       icon,
+      command: true,
       onHighlight: () => onReadinessSessionChange?.(null),
       onPressIn: () => onReadinessSessionChange?.(null),
       ...extra,
