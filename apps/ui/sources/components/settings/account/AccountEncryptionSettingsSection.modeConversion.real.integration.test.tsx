@@ -23,6 +23,7 @@ import { sealAutomationStoredActionDefinitionTemplateV1 } from '@happier-dev/pro
 import { resolveValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { randomUUID } from 'node:crypto';
 import { createActionExecutor, RPC_METHODS } from '@happier-dev/protocol';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -62,8 +63,13 @@ installDisconnectedServerSocketBoundary();
 const { installRealActionExecutorModuleLoader } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
 const { authGetTokenAtEndpoint } = await import('@/auth/flows/getToken');
 const { enrollCreatedAccountPq } = await import('@/auth/flows/enrollCreatedAccountPq');
-const { AuthProvider } = await import('@/auth/context/AuthContext');
-const { deriveRecoveryContentKey, isLegacyAuthCredentials, TokenStorage, withAccountE2eeCustody } = await import('@/auth/storage/tokenStorage');
+const { AuthProvider, getCurrentAuth, setCurrentAuth } = await import('@/auth/context/AuthContext');
+const { deriveRecoveryContentKey, isLegacyAuthCredentials, readAccountE2eeCustody, TokenStorage, withAccountE2eeCustody } = await import('@/auth/storage/tokenStorage');
+const { refreshStoredCredentialsForServer } = await import('@/auth/storage/refreshStoredCredentials');
+const {
+    ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1, ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1,
+} = await import('@happier-dev/protocol/auth/refreshCredential');
+const { resolveAuthCredentialsScopeKey } = await import('@/auth/storage/resolveAuthCredentialsScopeKey');
 const { readOriginalRecoveryContentKey } = await import('@/auth/encryption/readOriginalRecoveryContentKey');
 const { prepareAccountRecoveryKeyRotation } = await import('./prepareAccountRecoveryKeyRotation');
 const { createServerFetchAtEndpoint } = await import('@/sync/http/client');
@@ -156,7 +162,7 @@ async function withCurrentAccount(run: (fixture: Readonly<{
     scope: { serverId: string; accountId: string };
     credentials: AuthCredentials;
     request: ReturnType<typeof createServerFetchAtEndpoint>;
-}>) => Promise<void>, signIn: 'recovery' | 'rotated' | 'data-key' = 'recovery',
+}>) => Promise<void>, signIn: 'recovery' | 'rotated' | 'data-key' | 'linked-device' = 'recovery',
     beforeRotation?: (fixture: CurrentAccount) => Promise<void>) {
     browser.activate();
     setRuntimeFetch(homeFetch);
@@ -178,13 +184,15 @@ async function withCurrentAccount(run: (fixture: Readonly<{
         storage.setState({ isDataReady: true });
         expect(await enrollCreatedAccountPq({ endpointUrl: homeUrl, canonicalServerUrl: homeUrl,
             serverId: account.serverId, serverIdentityId: homeId }, token)).toBe(true);
-        if (signIn === 'data-key') {
+        if (signIn === 'data-key' || signIn === 'linked-device') {
             const scope = { serverId: account.serverId, accountId };
             expect(await readConnectedAccountCatalog(scope, 'purposes')).toMatchObject({ status: 'ready' });
             const context = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
             try { await context.mutateRawSettings(withFixtureSettingsSecret); } finally { context.dispose(); }
             await account.dispose();
-            credentials = { token, encryption: deriveRecoveryContentKey(secret) };
+            // A linked device receives the Account content root with its data key; the plain data-key fixture omits it.
+            credentials = { token, encryption: { ...deriveRecoveryContentKey(secret),
+                ...(signIn === 'linked-device' ? { contentRoot: encodeBase64(deriveAccountContentRootV2(secret)) } : {}) } };
             account = await restore(credentials);
         }
         if (signIn === 'rotated') {
@@ -319,6 +327,108 @@ it('turns encryption off from Settings for an enrolled Account with purposes', a
             await expect(fetchAccountEncryptionCurrentness(downgraded, { request })).resolves.toMatchObject({ mode: 'plain' });
         });
     });
+});
+
+type PublishedAuth = NonNullable<ReturnType<typeof getCurrentAuth>>;
+
+/** Renews the stored credential through the Home, then converts while the published Auth lags behind it. */
+async function convertWithRenewedStoreAndLaggingAuth(afterCommit: (published: Readonly<{
+    previous: PublishedAuth;
+    renewed: AuthCredentials;
+}>) => void | Promise<void>, prepare?: (scope: CurrentAccount['scope']) => Promise<void>) {
+    let observed: Readonly<{ alerts: unknown[]; renewed: boolean; custody: string; committedWithRenewedBearer: boolean }> | undefined;
+    await withCurrentAccount(async fixture => {
+        const { scope } = fixture;
+        await prepare?.(scope);
+        const refreshTarget = { serverUrl: homeUrl, serverId: scope.serverId, serverIdentityId: homeId };
+        const requestRefresh = (path: string, init: RequestInit) => homeFetch(new URL(path, homeUrl), init);
+        // A linked device claims its refresh credential once, then renews through the real Home and token store.
+        const credentials = await refreshStoredCredentialsForServer({
+            ...refreshTarget, credentials: fixture.credentials, bootstrap: true, request: requestRefresh,
+        });
+        if (!credentials?.refreshCredential) throw new Error('Expected the Home to bootstrap a refresh credential');
+        expect(homeRequests).toContain(`POST ${ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1} 200`);
+        await withEncryptionSettings({ ...fixture, credentials }, async (toggle, alert) => {
+            const previous = getCurrentAuth();
+            if (!previous?.credentials) throw new Error('Expected the mounted Account credential');
+            expect(previous.credentials.token === credentials.token).toBe(true);
+            const renewed = await refreshStoredCredentialsForServer({
+                ...refreshTarget, credentials, force: true, request: requestRefresh,
+            });
+            if (!renewed) throw new Error('Expected the Home to renew the stored credential');
+            expect(homeRequests).toContain(`POST ${ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1} 200`);
+            expect(renewed.token === credentials.token).toBe(false);
+            expect(resolveAuthCredentialsScopeKey(renewed) === resolveAuthCredentialsScopeKey(credentials)).toBe(true);
+            let committedWithRenewedBearer = false;
+            setRuntimeFetch(async (input, init) => {
+                const response = await homeFetch(input, init);
+                if (init?.method === 'POST' && new URL(String(input)).pathname === '/v1/account/encryption/migrate' && response.ok) {
+                    committedWithRenewedBearer = new Headers(init.headers).get('authorization') === `Bearer ${renewed.token}`;
+                    await afterCommit({ previous, renewed });
+                }
+                return response;
+            });
+            try {
+                await toggle(false);
+                expect(migrations, JSON.stringify({ alerts: alert.mock.calls, requests: homeRequests.slice(-30) })).toEqual([200]);
+                const stored = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: scope.serverId });
+                if (!stored) throw new Error('Expected the device to retain the credential');
+                observed = { alerts: alert.mock.calls, renewed: stored.token === renewed.token,
+                    custody: readAccountE2eeCustody(stored), committedWithRenewedBearer };
+            } finally {
+                setRuntimeFetch(homeFetch);
+            }
+        });
+    }, 'linked-device');
+    if (!observed) throw new Error('Expected the conversion to settle');
+    return observed;
+}
+
+function withTokenClaims(token: string, claims: Record<string, unknown>): string {
+    const [header, payload, signature] = token.split('.');
+    if (!header || !payload || !signature) throw new Error('Expected a signed Home bearer');
+    const current = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as Record<string, unknown>;
+    return [header, Buffer.from(JSON.stringify({ ...current, ...claims })).toString('base64url'), signature].join('.');
+}
+
+it('retains the renewed credential as historical after conversion while Auth publication catches up', async () => {
+    const observed = await convertWithRenewedStoreAndLaggingAuth(({ previous }) => {
+        // The Account capture can see the renewed store before the Auth effect publishes it.
+        setCurrentAuth(previous);
+    });
+    // The committed conversion is reported as completed, not as a failure.
+    expect(observed).toEqual({ alerts: [], renewed: true, custody: 'historical', committedWithRenewedBearer: true });
+});
+
+it.each(['Account', 'sign-in', 'encryption material'] as const)(
+    'does not install custody when the published Auth holds a different %s after the conversion commits',
+    async change => {
+        let otherAccountToken: string | undefined;
+        const observed = await convertWithRenewedStoreAndLaggingAuth(({ previous, renewed }) => {
+            const credentials: AuthCredentials = change === 'Account'
+                ? { ...renewed, token: otherAccountToken! }
+                : change === 'sign-in'
+                    ? { ...renewed, token: withTokenClaims(renewed.token, { sid: `${randomUUID()}` }) }
+                    : { ...renewed, encryption: deriveRecoveryContentKey(nacl.randomBytes(32)) };
+            expect(resolveAuthCredentialsScopeKey(credentials) === resolveAuthCredentialsScopeKey(renewed)).toBe(false);
+            setCurrentAuth({ ...previous, credentials });
+        }, async () => {
+            if (change !== 'Account') return;
+            const other = await authGetTokenAtEndpoint({ endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId,
+                secret: nacl.randomBytes(32), requireKeyChallengeV2: true });
+            otherAccountToken = other.token;
+        });
+        expect({ reported: observed.alerts.length > 0, renewed: observed.renewed, custody: observed.custody })
+            .toEqual({ reported: true, renewed: true, custody: 'active' });
+    },
+);
+
+it('does not install custody after the conversion commits once this Home is no longer the applied runtime', async () => {
+    const observed = await convertWithRenewedStoreAndLaggingAuth(async ({ previous }) => {
+        setCurrentAuth(previous);
+        await disconnectActiveServerConnection();
+    });
+    expect({ renewed: observed.renewed, custody: observed.custody }).toEqual({ renewed: true, custody: 'active' });
 });
 
 it('reports readers awaiting encryption setup after Settings commits an encrypted conversion', async () => {

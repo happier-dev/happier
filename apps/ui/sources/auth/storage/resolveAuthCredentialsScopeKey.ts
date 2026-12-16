@@ -43,6 +43,14 @@ function fingerprintBearerScope(token: string): string {
     return fingerprintCredentialPart(token);
 }
 
+/**
+ * Whether two bearers belong to the same sign-in. Renewal changes only the lifetime claims of a
+ * signed sid-bearing bearer; opaque and legacy bearers still compare exactly. Key material is not compared.
+ */
+export function isSameAuthBearerSignIn(left: string, right: string): boolean {
+    return left === right || fingerprintBearerScope(left) === fingerprintBearerScope(right);
+}
+
 function fingerprintAuthCredentials(credentials: AuthCredentials): string {
     // Reclassified custody is a new Account mode admission scope for the same material.
     const custody = readAccountE2eeCustody(credentials) === 'historical' ? ['historical'] : [];

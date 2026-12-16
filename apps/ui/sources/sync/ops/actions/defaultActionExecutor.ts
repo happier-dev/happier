@@ -2482,10 +2482,14 @@ function deferActionPort<T>(create: () => T): () => T {
                     const snapshot = await getServerFeaturesSnapshot({ serverId: accountContext.serverId });
                     return { sessionDraftSyncEnabled: resolveRuntimeFeatureDecisionFromSnapshot({ featureId: 'sessions.drafts', settings, snapshot })?.state === 'enabled' };
                   },
-                  persistCredentials: (...args) => {
+                  persistCredentials: async (...args) => {
                     const auth = getCurrentAuth();
-                    if (!auth || auth.credentials?.token !== accountContext.credentials.token) throw new Error('Account credential owner changed');
-                    return auth.loginWithCredentials(...args);
+                    // A same-sign-in renewal may reach the store before Auth publishes it; a committed conversion still installs.
+                    const { isCapturedActiveServerCredentialAdmitted } = await import('@/sync/runtime/orchestration/connectionManager');
+                    if (!auth?.credentials || !isCapturedActiveServerCredentialAdmitted(accountContext.serverId, accountContext.credentials, auth.credentials)) {
+                      throw new Error('Account credential owner changed');
+                    }
+                    return await auth.loginWithCredentials(...args);
                   },
                 });
                 return result === 'interaction_opened' ? { status: 'interaction_opened' }

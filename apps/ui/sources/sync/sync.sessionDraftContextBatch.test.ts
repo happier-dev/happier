@@ -197,6 +197,71 @@ describe('Session draft collection context batching', () => {
         expect(sessionReads).toEqual([]);
     });
 
+    it('keeps a new-session draft readable and acknowledged when a renewed bearer of the same sign-in switches the Account mode', async () => {
+        await disconnectActiveServerConnection();
+        const accountId = 'draft-renewal-plain';
+        // Renewal reissues the same signed sign-in claims with a new lifetime; another sign-in has its own sid.
+        const signIn = (sid: string, jti: string) => {
+            const [header, payload, signature] = createAccountTokenForTests(accountId, { currentAccount: true }).split('.');
+            const claims = JSON.parse(Buffer.from(payload!, 'base64url').toString('utf8')) as Record<string, unknown>;
+            return [header, Buffer.from(JSON.stringify({ ...claims, sid, jti })).toString('base64url'), signature].join('.');
+        };
+        const credentials = { token: signIn('draft-renewal-sign-in', 'first') };
+        const renewed = { token: signIn('draft-renewal-sign-in', 'renewed') };
+        const home = await network.addHome('https://draft-renewal-plain.example.test', accountId, { credentials, encryptionMode: 'plain' });
+        type DraftRecord = import('@happier-dev/protocol/drafts/sessionDraftsV2').SessionDraftRecordV2;
+        let records: DraftRecord[] = [];
+        network.setHttpResponder(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse({ features: {
+                sessions: { drafts: { enabled: true } }, encryption: { plaintextStorage: { enabled: true }, accountOptOut: { enabled: true } },
+            } }));
+            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === '/v1/account/profile') return Response.json({ ...profileDefaults, id: home.accountId });
+            if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+            if (path === '/v2/account/session-drafts/list') {
+                const { addressKinds } = JSON.parse(String(init?.body)) as { addressKinds?: string[] };
+                return Response.json({ items: records.filter(record => !addressKinds || addressKinds.includes(record.address.kind)) });
+            }
+            if (path === '/v2/account/session-drafts/read') return Response.json({ status: 'absent' });
+            if (path === '/v1/artifacts') return Response.json([]);
+            if (path === '/v1/friends') return Response.json({ friends: [] });
+            if (path === '/v1/kv') return Response.json({ items: [] });
+            if (path === '/v2/changes') return Response.json({ changes: [], nextCursor: 0 });
+            return createEmptyAccountBootstrapHttpResponse(path, init);
+        });
+        setRuntimeFetch(network.request);
+        await upsertAndActivateServer({ serverUrl: home.serverUrl });
+        await restoreConnectionToActiveServer(credentials);
+        await flushHookEffects({ cycles: 12, turns: 2 });
+        const scope = getActiveServerAccountScope();
+        if (!scope) throw new Error('Expected the real active draft Account');
+        const cipher = createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('plain'),
+            getSessionContext: () => ({ mode: 'plain' }), randomBytes: length => new Uint8Array(length) });
+        const author = drafts.createSessionDraftRepository({ storage: { getString: () => undefined, getAllKeys: () => [], set: () => {}, delete: () => {} },
+            scope, cipher, syncEnabled: false });
+        const address = { kind: 'newSession', draftId: '00000000-0000-4000-8000-000000000301' } as const;
+        author.writeNewSessionDraft({ scope, draftId: address.draftId, patch: { text: 'kept across renewal' }, materializationIntent: 'userEdit' });
+        const document = author.getSessionDraftSnapshot(scope, address)!.document;
+        records = [{ address, content: await cipher.seal(address, document), revision: 0, createdAt: 1, updatedAt: 1 }];
+        const { sync } = await import('./syncEngine');
+        sync.reconfigureSessionDraftRepositoryForAccountMode(credentials, 'plain');
+        await drafts.ensureSessionDraftRepositoryHydrated(scope);
+        expect(drafts.listNewSessionDraftEncryptionMigrationCandidates(scope)).toMatchObject([{ address, baseRevision: 0 }]);
+
+        expect(() => sync.reconfigureSessionDraftRepositoryForAccountMode({ token: signIn('another-sign-in', 'first') }, 'plain'))
+            .toThrow('Session draft repository scope is unavailable');
+        // A committed mode switch activates drafts with the caller's renewed credential, while Sync keeps the bearer it applied.
+        sync.reconfigureSessionDraftRepositoryForAccountMode(renewed, 'plain');
+        await drafts.acknowledgeNewSessionDraftEncryptionMigration(scope, [{
+            address, content: await cipher.seal(address, document), revision: 1, createdAt: 1, updatedAt: 2,
+        }]);
+        expect(drafts.listNewSessionDraftEncryptionMigrationCandidates(scope)).toMatchObject([{
+            address, baseRevision: 1, document: { composer: { text: { value: 'kept across renewal' } } },
+        }]);
+        await disconnectActiveServerConnection();
+    });
+
     it('retries only the drafts a census could not open on later sync passes instead of re-listing the Account', async () => {
         await disconnectActiveServerConnection();
         const accountId = 'draft-gap-plain';

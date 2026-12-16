@@ -114,7 +114,7 @@ import {
 import { MetadataSchema, type AgentState, type Metadata } from '@happier-dev/session-core/state';
 import { InvalidateSync, SupersededOperationError } from '@/utils/sessions/sync';
 import { createScopedBatchResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
-import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
+import { isSameAuthBearerSignIn, resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { captureSessionReactionAccountLifetime } from '@/sync/api/session/sessionMessageReactions';
 import { PauseController } from '@/utils/timing/pauseController';
 import { userRequestLeaseOwner } from '@/sync/runtime/connectivity/userRequestLease';
@@ -3483,7 +3483,9 @@ class Sync {
         accountMode: 'plain' | 'e2ee',
     ): void {
         const scope = getActiveServerAccountScope();
-        if (!scope || credentials.token !== this.credentials?.token) {
+        // A mode switch may carry new key material; a renewed bearer of the engine's sign-in is still its own.
+        const engineCredentials = this.credentials;
+        if (!scope || !engineCredentials || !isSameAuthBearerSignIn(credentials.token, engineCredentials.token)) {
             throw new Error('Session draft repository scope is unavailable');
         }
         const appliedTarget = this.getAppliedTransportTarget();
@@ -3492,7 +3494,7 @@ class Sync {
             : () => false;
         const draftEncryption = this.encryption;
         const isDraftScopeCurrent = () => appliedTransportIsCurrent()
-            && this.credentials?.token === credentials.token
+            && this.credentials === engineCredentials
             && this.encryption === draftEncryption
             && areServerAccountScopesEqual(getActiveServerAccountScope(), scope);
         const configured = this.sessionDraftRepositoryConfiguration;
@@ -11790,7 +11792,7 @@ class Sync {
     };
 
     public reconfigureAuthoringMemoryForAccountMode(credentials: AuthCredentials, _accountMode: 'plain' | 'e2ee'): void {
-        if (!this.pendingSettingsScope || credentials.token !== this.credentials?.token) {
+        if (!this.pendingSettingsScope || !this.credentials || !isSameAuthBearerSignIn(credentials.token, this.credentials.token)) {
             throw new Error('Authoring memory Account/Home is unavailable');
         }
         // The next access re-reads persisted currentness after the atomic switch.
