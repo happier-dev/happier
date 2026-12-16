@@ -403,6 +403,33 @@ describe.skipIf(process.platform === 'win32')('herdr-core terminal host', () => 
     });
   });
 
+  it('does not take the person\'s shell screen as a cleared composer after a send', async () => {
+    await withHerdrCoreApi(async (api) => {
+      const session = { pid: 5200, name: 'happier', argv: ['happier', 'claude'], cwd: '/repo' };
+      const terminal = api.addTerminal({ address: 't7', pid: 5150, argv: ['bash', '-l'], foreground: session });
+      const adapter = createHerdrCoreTerminalHostAdapter({
+        socketPath: api.socketPath, actionTimeoutMs: 200,
+        promptSubmitVerification: {
+          // Runs after the delivery check and before the send: the person suspends the session (Ctrl+Z)
+          // in that window, so verification reads their shell, whose screen never shows the prompt.
+          shouldVerifyAfterSubmit: () => {
+            terminal.foreground = { pid: 5150, name: 'bash', argv: ['bash', '-l'], cwd: '/repo' };
+            api.screen.text = '$ ';
+            return true;
+          },
+          isPromptStagedBeforeSubmit: () => true,
+          isPromptStillPendingAfterSubmit: ({ promptText, screenText }) => screenText.includes(promptText),
+        },
+      });
+      const handle = await adapter.adoptExistingHost!({
+        kind: 'herdr_core', sessionName: 'adopted-t7-5150-5200', terminalId: 't7', socketPath: api.socketPath,
+        attachMetadata: { attachStrategy: 'terminal_host', topology: 'shared', locality: 'same_machine', maxClients: null, requiresLocalAttachmentInfo: true, liveProbe: 'required' },
+      });
+      expect(await adapter.injectUserPrompt(handle, prompt('from the app', { timeoutMs: 150 })))
+        .toMatchObject({ status: 'failed', reason: 'verification_failed' });
+    });
+  });
+
   it('drops only its own finished record once the session terminal has ended', async () => {
     await withHerdrCoreApi(async (api) => {
       const adapter = adapterFor(api.socketPath);

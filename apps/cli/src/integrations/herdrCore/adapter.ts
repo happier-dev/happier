@@ -212,6 +212,18 @@ export function createHerdrCoreTerminalHostAdapter(params: Readonly<{
     return sessionHoldsForeground(terminal, handle.sessionName) ? terminal : 'not_foreground';
   }
 
+  /**
+   * The session program's screen, or null while the person's own program is in front: each read
+   * re-checks the foreground, so a suspension between requests never passes off the shell's screen
+   * as the session's.
+   */
+  async function readSessionScreen(handle: TerminalHostHandle): Promise<string | null> {
+    const terminal = await resolveDeliveryTerminal(handle);
+    if (terminal === 'not_foreground') return null;
+    if (!terminal) throw new HerdrCoreApiError('not_found', 'The session terminal is gone.');
+    return await clientFor(handle).read(terminal.address);
+  }
+
   /** Remove a finished runner record or stop the managed runner if it is still running. */
   async function closeOwnTerminal(handle: TerminalHostHandle, options: Readonly<{ onlyFinished: boolean }>): Promise<void> {
     const address = handle.terminalId?.trim();
@@ -233,7 +245,8 @@ export function createHerdrCoreTerminalHostAdapter(params: Readonly<{
       if (!terminal || terminal === 'not_foreground') return { stable: false, currentInput: '', observedAt: Date.now() };
       const first = await clientFor(handle).read(terminal.address);
       await new Promise((resolve) => setTimeout(resolve, 50));
-      const currentInput = await clientFor(handle).read(terminal.address);
+      const currentInput = await readSessionScreen(handle);
+      if (currentInput === null) return { stable: false, currentInput: '', observedAt: Date.now() };
       return { stable: first === currentInput, currentInput, observedAt: Date.now() };
     } catch {
       return { stable: false, currentInput: '', observedAt: Date.now() };
@@ -435,10 +448,13 @@ export function createHerdrCoreTerminalHostAdapter(params: Readonly<{
         remainingTimeoutMs: () => remainingTerminalHostDeadlineMs(submissionDeadline),
         ...(policy?.shouldVerifyAfterSubmit(input.text)
           ? {
-            verifyAfterSubmit: async ({ promptText }) => policy.isPromptStillPendingAfterSubmit({
-              promptText,
-              screenText: await clientFor(handle).read(address),
-            }),
+            verifyAfterSubmit: async ({ promptText }) => {
+              const screenText = await readSessionScreen(handle);
+              // The person's shell is in front: its screen says nothing about the composer, so the
+              // prompt stays pending and is re-observed once the session is back.
+              if (screenText === null) return true;
+              return policy.isPromptStillPendingAfterSubmit({ promptText, screenText });
+            },
           }
           : {}),
         submitEnter: async ({ remainingTimeoutMs }) => {

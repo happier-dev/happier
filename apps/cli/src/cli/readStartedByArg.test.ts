@@ -12,4 +12,12 @@ describe('readStartedByArg', () => {
     expect(readStartedByArg(['claude', '--', '--started-by=daemon'])).toEqual({ present: false, value: null });
     expect(readStartedByArg(['claude', '--', '--started-by', 'daemon'])).toEqual({ present: false, value: null });
   });
+
+  it('does not read a provider option value as the wrapper option', () => {
+    const optionValueCount = (argv: readonly string[], index: number) => (argv[index] === '--append-system-prompt' ? 1 : 0);
+    expect(readStartedByArg(['claude', '--append-system-prompt', '--started-by=daemon'], optionValueCount))
+      .toEqual({ present: false, value: null });
+    expect(readStartedByArg(['claude', '--append-system-prompt', 'x', '--started-by', 'daemon'], optionValueCount))
+      .toEqual({ present: true, value: 'daemon' });
+  });
 });

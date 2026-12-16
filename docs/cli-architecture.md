@@ -1839,7 +1839,9 @@ A session command started inside an `hc` terminal adopts that terminal, as an in
 is adopted. `terminal/runtime/inheritedHerdrCoreRuntime.ts` runs at CLI dispatch after the Herdr
 check (a Herdr pane is the innermost terminal when both are present) and only when a session is
 actually started (not for `--help`/`--version`), no host mode was passed in, and the run is not
-daemon-started (a daemon started in an `hc` terminal passes its variables on to headless runners). herdr-core sets `HC_TERMINAL_ID` and `HC_TERMINAL_SOCKET` in every terminal, and programs
+daemon-started (a daemon started in an `hc` terminal passes its variables on to headless runners;
+`--started-by` is read with the provider's option arity, so a provider option's value is never taken
+for it). herdr-core sets `HC_TERMINAL_ID` and `HC_TERMINAL_SOCKET` in every terminal, and programs
 it did not start (a tmux server, for example) can inherit them, so adoption requires the core to
 report the terminal live and its root program to be an OS ancestor of the process
 (`terminal/runtime/processAncestry.ts`, shared with native client custody). A process running in an
@@ -1851,7 +1853,9 @@ keeps a program Core later starts at that address from counting as the session's
 it. The process group is the runner's, which Claude shares: prompts, keys and screen reads go
 through only while that group holds the terminal's foreground (herdr-core reports the foreground
 process group), so when the person suspends the session to their shell (Ctrl+Z) a prompt is
-deferred as `terminal_busy` and controls are refused instead of reaching the shell. Nothing is
+deferred as `terminal_busy` and controls are refused instead of reaching the shell. Every screen
+read re-checks the foreground, so post-submit verification keeps a prompt pending rather than
+reading the shell's screen as a cleared composer. Nothing is
 written to the terminal (no label). The
 runtime mode `herdr_core` makes it the active unified host regardless of the Claude **Terminal
 host** setting, and the launcher passes it as the borrowed current terminal: Claude runs as the
