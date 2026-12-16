@@ -76,11 +76,12 @@ import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/cre
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { readDaemonTerminalPtyConfig } from '@/terminal/pty/config';
 import { resolveDaemonTerminalLaunch } from '@/terminal/pty/launch';
 import { resolveAdmittedRequesterAccountReadRuntime } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { DaemonTerminalListResponseV1Schema } from '@happier-dev/protocol/daemon/terminal';
 import { discoverLocalServiceRunTargets } from '@/daemon/local/services/launch/runTargets';
 import { createAgentIsolationOperationContext } from '@/daemon/agentIsolation/agentIsolationSessionContext';
@@ -107,6 +108,15 @@ function registerMachineTerminalRpcHandlers(params: Parameters<typeof registerUn
   return registerUnadmittedMachineTerminalRpcHandlers({ ...params, deps: {
     serverId: 'home', resolveHostHomeServerIdentityId: async () => 'stable-home', ...params.deps,
   } });
+}
+
+function describeTerminalEnsureRefusal(result: unknown): string {
+  if (!result || typeof result !== 'object') return 'Terminal Ensure returned no structured result';
+  const code = (key: 'errorCode' | 'error') => {
+    const value: unknown = Reflect.get(result, key);
+    return typeof value === 'string' && /^[a-z][a-z0-9_]*$/.test(value) ? value : 'unavailable';
+  };
+  return `Terminal Ensure errorCode=${code('errorCode')} error=${code('error')}`;
 }
 
 /** Explicit authenticated network input, never synthesized for an absent caller. */
@@ -1954,7 +1964,17 @@ describe('registerMachineTerminalRpcHandlers', () => {
     }
     const workspace = { id: 'accepted', serverId: options.homeServerId ?? 'home', machineId: 'machine', rootPath: options.acceptedRoot ?? (options.acceptedRootTrailingSlash ? `${root}/` : root), createdAtMs: 1,
       ...(options.unenriched ? {} : { projectKey: 'project' }) };
-    const get = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
+    const profileId = options.daemonProfileId ?? 'home';
+    const hostHomeServerIdentityId = options.daemonProfileId ? workspace.serverId : 'stable-home';
+    const get = vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+      const path = new URL(String(url)).pathname;
+      return {
+        status: 200,
+        data: path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1
+          ? createAccountEncryptionCurrentnessFixture({ version: 1, updatedAt: 1 })
+          : { mode: 'plain', updatedAt: 1 },
+      };
+    });
     const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
       if (String(url).endsWith('/project-trust/read')) return { status: 200, data: { status: 'absent' } };
       if (!String(url).includes(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/`)) throw new Error('unexpected network request');
@@ -1981,8 +2001,8 @@ describe('registerMachineTerminalRpcHandlers', () => {
     },
       config: { bufferMaxBytes: 1000, bufferMaxEvents: 10,
         urlParseBufferLimit: 1000, maxWriteChunkBytes: 1000, defaultCols: 80, defaultRows: 24 } });
-    const operationRuntime = createHostActionOperationRuntime({ serverId: 'home', machineId: 'machine',
-      custodyBinding: { serverId: 'home', installationId: 'installation' },
+    const operationRuntime = createHostActionOperationRuntime({ serverId: profileId, machineId: 'machine',
+      custodyBinding: { serverId: options.daemonProfileId ? workspace.serverId : profileId, installationId: 'installation' },
       resolveAccountId: async () => 'owner', generateOperationId: () => 'operation' });
     const preference = createWorkspaceExecutionConfigClientV1({ mode: 'plain', material: null, isCurrent: () => true,
       randomBytes: length => new Uint8Array(length), transport: {
@@ -1996,10 +2016,10 @@ describe('registerMachineTerminalRpcHandlers', () => {
         provenance: AuthTokenProvenanceSchema.parse({ v: 1, kind: 'terminal', authority: 'account_automation' }) })).toString('base64url')}.signature`
       : `requester:${root}`;
     const runtime = {
-      serverId: options.daemonProfileId ?? 'home', machineId: 'machine', accountId: 'owner', credentials: { token, encryption: null,
+      serverId: profileId, machineId: 'machine', accountId: 'owner', credentials: { token, encryption: null,
         ...(options.machineComposition ? { credentialProvenance: 'stored_session' as const } : {}) }, serverHttpBaseUrl: 'https://home.example',
       operationRuntime, terminalSessions: sessionManager,
-      resolveHostHomeServerIdentityId: async () => 'stable-home',
+      resolveHostHomeServerIdentityId: async () => hostHomeServerIdentityId,
       workerAdmission: createProjectWorkerAdmission({ machineId: 'machine', admissionDrain,
         readPolicy: async () => ({ status: 'ready', policy: { accepting: true, runAtMost: null }, source: 'stored', metadataVersion: 1 }) }),
       resolveWorkspaceExecutionConfig: async () => preference,
@@ -2031,22 +2051,24 @@ describe('registerMachineTerminalRpcHandlers', () => {
       rpcHandlerManager: registrar as unknown as RpcHandlerManager,
       handlers: { spawnSession: async () => ({ type: 'error', errorCode: 'UNEXPECTED', errorMessage: 'not installed' }),
         stopSession: async () => true, requestShutdown() {} },
-      deps: { currentMachineId: 'machine', currentServerId: 'home', workingDirectory: root,
-        resolveHostHomeServerIdentityId: async () => 'stable-home',
+      deps: { currentMachineId: 'machine', currentServerId: profileId, workingDirectory: root,
+        resolveHostHomeServerIdentityId: async () => hostHomeServerIdentityId,
         actionOperations: operationRuntime, actionsSettingsProvider,
         accountReadRuntime: async () => runtime,
         createProjectFiniteRuntime: async ports => ({ ...runtime, ...ports }),
       },
     }) : registerMachineTerminalRpcHandlers({ rpcHandlerManager: { registerHandler(method, handler) { handlers.set(method, handler); } },
       deps: { ...(options.daemonProfileId ? { serverId: options.daemonProfileId } : {}),
+        resolveHostHomeServerIdentityId: async () => hostHomeServerIdentityId,
         env: {}, workingDirectory: root, sessionManager, admissionDrain, accountReadRuntime: async () => runtime, projectFiniteRuntime: async () => runtime,
         projectScriptExecutor: (boundRuntime, context) => createCliActionExecutorHarness({ token: runtime.credentials.token, credentials: runtime.credentials, mode: 'plain', ctx: null,
           isCredentialCurrent: async () => current.accountCredentials,
           sessionId: 'cli-global', serverId: runtime.serverId, serverHttpBaseUrl: runtime.serverHttpBaseUrl,
+          ...(options.daemonProfileId ? { serverIdentityId: hostHomeServerIdentityId } : {}),
           actionsSettingsProvider,
         }, { projectAction: createProjectFiniteAction({ ...boundRuntime,
           requesterIdentity: boundRuntime.requesterIdentity ?? selectHostRequesterExecutionIdentity({ rpcContext: context,
-            hostHomeServerIdentityId: 'stable-home' }) }, context) }).executor,
+            hostHomeServerIdentityId }) }, context) }).executor,
       } });
     if ('getFiniteTerminalSessions' in registration) sessionManager = registration.getFiniteTerminalSessions();
     const automationIngress = { ...ingress, callerAuthority: 'account_automation' as const };
@@ -2216,6 +2238,7 @@ describe('registerMachineTerminalRpcHandlers', () => {
           machineAdmission, callerAuthority: 'account_automation' });
       try {
         const ran = await h.invoke();
+        expect(ran, describeTerminalEnsureRefusal(ran)).toMatchObject({ ok: true, terminalId: expect.any(String) });
         if (!ran || typeof ran !== 'object' || !('terminalId' in ran) || typeof ran.terminalId !== 'string') throw new Error('finite run did not attach');
         const terminalId = ran.terminalId;
         h.provider.spawned[0]!.pty.emitBytes(Buffer.from('cap-b-ok', 'utf8'));
@@ -2256,9 +2279,15 @@ describe('registerMachineTerminalRpcHandlers', () => {
             resolve();
           }
         });
+        onTestFinished(unsubscribe);
       });
       const pending = h.invoke();
-      await review;
+      const first = await Promise.race([
+        review.then(() => ({ stage: 'setup_review' as const })),
+        pending.then(result => ({ stage: 'terminal_response' as const, result })),
+      ]);
+      const refusal = first.stage === 'terminal_response' ? describeTerminalEnsureRefusal(first.result) : undefined;
+      expect(first.stage, refusal).toBe('setup_review');
       expect(h.operationRuntime.store.get({ accountId: 'owner', machineId: 'machine' }, 'operation')).toMatchObject({
         state: 'accepted', setupReview: { code: 'project_setup_consent_required' },
       });
