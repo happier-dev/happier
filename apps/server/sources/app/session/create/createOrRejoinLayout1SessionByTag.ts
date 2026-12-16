@@ -292,15 +292,16 @@ async function tryCreateAccountLocalSessionInTx(
     authentication: SessionAccessAuthentication,
     presetPoolSelections?: SessionLifecyclePoolSelections,
 ): Promise<Layout1SessionCreateOutcome | TransactionResult<Layout1SessionCreateOutcome> | null> {
-    // A tag rejoin admits no newborn lifecycle Run. Detect it before the
-    // prospective census; read its content under the ordinary Account fence.
-    const existingTag = await tx.session.findUnique({
+    // A tag rejoin admits no newborn lifecycle Run. Where newborns are censused, detect it before
+    // the census. Its content is read once, under the ordinary Account fence below.
+    const censusesNewborns = getDbProviderFromEnv(process.env, "postgres") !== "sqlite";
+    const existingTag = censusesNewborns ? await tx.session.findUnique({
         where: { accountId_tag: { accountId: prepared.accountId, tag: prepared.tag } },
         select: { id: true },
-    });
+    }) : undefined;
     // A newborn lifecycle Run needs the complete existing publication admission.
     // Compose that owner before taking content admission, in this same transaction.
-    if (!existingTag && getDbProviderFromEnv(process.env, "postgres") !== "sqlite"
+    if (censusesNewborns && !existingTag
         && (await readNewbornSessionCreationLifecycleAudienceInTx(tx, prepared)).hasAdmissionCandidates) {
         const audience = await acquireLayout1SessionCreatePublicationAdmissionInTx(tx, prepared);
         return createOrRejoinAdmittedLayout1SessionInTx(tx, prepared, authentication,
@@ -308,7 +309,7 @@ async function tryCreateAccountLocalSessionInTx(
     }
     const invariants = await ensureLayout1SessionCreateInvariantsInTx(tx, prepared);
     if (!invariants.ok) return { kind: "rejected", rejection: invariants.rejection };
-    const existing = existingTag ? await tx.session.findUnique({
+    const existing = existingTag !== null ? await tx.session.findUnique({
         where: { accountId_tag: { accountId: prepared.accountId, tag: prepared.tag } },
     }).then(decodeSessionStoredContent) : null;
     if (existing) {
