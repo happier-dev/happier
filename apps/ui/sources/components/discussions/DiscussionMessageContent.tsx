@@ -6,7 +6,7 @@ import type { TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { encodeBase64 } from '@/encryption/base64';
 
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
-import { resolvePublicPackAssetStoreReference } from '@/components/store/catalog/resolvePublicPackAssetStoreReference';
+import { resolvePublicPackAssetStoreReference, type PublicPackListing } from '@/components/store/catalog/resolvePublicPackAssetStoreReference';
 import { MarkdownView, type MarkdownInlineReferences } from '@/components/markdown/MarkdownView';
 import { Text } from '@/components/ui/text/Text';
 import { referenceChipFill } from '@/components/ui/referenceChip/referenceChipFill';
@@ -14,7 +14,7 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { LinkedGifView } from '@/components/expressions/LinkedGifView';
-import { PackListingCallout, type PublicPackListing } from '@/components/expressions/PackListingCallout';
+import { PackListingCallout } from '@/components/expressions/PackListingCallout';
 import { View } from 'react-native';
 
 import { projectDiscussionMessageReferences } from './discussionTimelineProjection';

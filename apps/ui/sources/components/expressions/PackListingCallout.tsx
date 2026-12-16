@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { buildStoreListingRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
-import type { StoreListingReference } from '@/components/settings/plugins/model/storeListingSelection';
+import type { PublicPackListing } from '@/components/store/catalog/resolvePublicPackAssetStoreReference';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { MODAL_AWARE_FLOATING_POPOVER_PORTAL_OPTIONS, Popover } from '@/components/ui/popover';
@@ -13,8 +13,6 @@ import { useRegistryItem } from '@/registries/useRegistryItem';
 import { t } from '@/text';
 
 import { assetPackKindWord } from './assetPackKindWord';
-
-export type PublicPackListing = Extract<StoreListingReference, { type: 'registryItem'; kind: 'asset' }>;
 
 /** Room for a pack name and one button, not the popover width cap. */
 const CALLOUT_MAX_WIDTH_PX = 320;
@@ -42,7 +40,7 @@ export function PackListingCallout(props: Readonly<{
         router.push(buildStoreListingRoute(listing) as Href);
     }, [listing, onClose, router]);
     return (
-        <Popover open anchorRef={props.anchorRef as React.RefObject<View>} placement="bottom" anchorAlignVertical="start"
+        <Popover open anchorRef={props.anchorRef as React.RefObject<View>} placement="bottom"
             gap={theme.space.s4} onRequestClose={onClose} portal={PORTAL_OPTIONS}>
             {() => (
                 <FloatingOverlay surfaceChrome="theme" scrollEnabled={false}>

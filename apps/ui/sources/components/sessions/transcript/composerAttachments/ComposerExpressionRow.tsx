@@ -5,10 +5,10 @@ import { formatExpressionFallbackV1 } from '@happier-dev/protocol/expressions/ex
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 import { LinkedGifView } from '@/components/expressions/LinkedGifView';
-import { PackListingCallout, type PublicPackListing } from '@/components/expressions/PackListingCallout';
+import { PackListingCallout } from '@/components/expressions/PackListingCallout';
 import { useExactPackAssetUris } from '@/components/expressions/useExactPackAssetUris';
 import { packAssetKey } from '@/components/store/catalog/resolveAssetPackPickerData';
-import { resolvePublicPackAssetStoreReference } from '@/components/store/catalog/resolvePublicPackAssetStoreReference';
+import { resolvePublicPackAssetStoreReference, type PublicPackListing } from '@/components/store/catalog/resolvePublicPackAssetStoreReference';
 import { MediaPicture } from '@/components/ui/media/MediaPicture';
 import { Text } from '@/components/ui/text/Text';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';

@@ -6,10 +6,13 @@ import {
 
 import type { StoreListingReference } from '@/components/settings/plugins/model/storeListingSelection';
 
+/** A listing reference's `kind` is one union, not a discriminant, so `Extract` on it would leave `never`. */
+export type PublicPackListing = Extract<StoreListingReference, { type: 'registryItem' }> & Readonly<{ kind: 'asset' }>;
+
 /** Private Artifact packs have no public Store listing. */
 export function resolvePublicPackAssetStoreReference(
     reference: RegistryAssetMessageReferenceV1,
-): Extract<StoreListingReference, { type: 'registryItem'; kind: 'asset' }> | null {
+): PublicPackListing | null {
     const publication = readRegistryPublishedAssetReferenceV1(reference);
     if (!publication) return null;
     return {
