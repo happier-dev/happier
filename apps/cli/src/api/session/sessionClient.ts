@@ -191,6 +191,7 @@ import type { AdmittedSessionOwnerRead } from '@/daemon/agentIsolation/agentIsol
 import { registerLocalSessionRpcTarget } from '@/session/transport/rpc/localSessionRpcChannel';
 import { SESSION_CAPABILITY_NOTICE_SIDECAR_KEY } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { readPublishedDaemonProcessBirth } from '@/persistence';
+import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { readStartedByArg } from '@/cli/readStartedByArg';
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
 import { findTranscriptEncryptedMessageByLocalIdV2 } from './transcriptMessageLookup';
@@ -1542,8 +1543,8 @@ export class ApiSessionClient extends EventEmitter {
                 } else {
                     // Exact 0.2 journal ingress uses retained owner material, never a fresh Machine DEK.
                     const credentials = await this.readCurrentOwnerCredentials();
-                    if (!credentials?.encryption) throw new Error('Predecessor request settlement requires retained owner encryption material');
-                    const material = credentials.encryption;
+                    const material = credentials ? resolveCliAccountScopedPredecessorMaterial(credentials) : null;
+                    if (!material) throw new Error('Predecessor request settlement requires retained owner encryption material');
                     value = decrypt(material.type === 'legacy' ? material.secret : material.machineKey,
                         material.type === 'legacy' ? 'legacy' : 'dataKey', decodeBase64(mutation.content.c));
                 }

@@ -15,6 +15,8 @@ import { createPermissionRequestCoordinator } from '@/agent/permissions/permissi
 import { DeferredApiSessionClient } from '@/agent/runtime/startup/DeferredApiSessionClient';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
+import { readStoredCredentialsForServerId, writeAccountE2eeCustodyForServerId, writeCredentialsLegacy } from '@/persistence';
 import { createAccountEncryptionCurrentnessFixture, createPlainSessionFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createApiSessionSocketStub, createSessionRuntimeActivityHomeStub, createSessionTranscriptHomeStub, type ApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createInitialHostRuntimeActivityMutation } from '@/agent/runtime/session/activity/createHostRuntimeActivityProjection';
@@ -772,10 +774,11 @@ describe('ApiSessionClient exact request settlement recovery', () => {
 
   // Ciphertexts produced by the actual 0.2 encrypt owner at ef2000e8d157643da689b1fbfd5ef9a7b55340bd.
   // They are persisted journal ingress, not ciphertext produced by this reader.
-  it.each(['legacy', 'dataKey'] as const)('replays predecessor %s settlement with retained bound-owner material', async variant => {
+  it.each(['legacy', 'dataKey', 'retained-dataKey'] as const)('replays predecessor %s settlement with retained bound-owner material', async variant => {
     vi.stubEnv('HAPPIER_HOME_DIR', await mkdtemp(join(tmpdir(), 'happier-predecessor-settlement-')));
     reloadConfiguration();
     const ciphertexts = {"legacy":"PVundZ+EN1NAPaDEC2Cyrhw/3cNhYO63qaVlh6XU9kerX2ZQ4qyOLy4gwsphZDld/tRvjAgfxPrj/d0nE7Wrw97U0Nx15XQ/owAdHiKY/b3V6ikynnCek8A1TIXxHQXm8GMvF0KFMBIJXjcN5UCyS+AVNlILgoaGm1SXaz7G0OrFYbVYmLghjy4iFpZBnbZhWQxNhIJi6lDVVUFdqb8ZmzMRvySBA4OmttBbZ68te1bNTV2aZ6v+ZS/UeUlNgu0xhvvgnLzpu9JpB9HIQhzFc3nBnxLsT+pq3JYbivpSvaYq3QpmLrT7fm7/E4R+QJmeXR0dZMkYwQsJzxI8X5sqivI4Lmulkm4HuAeTcqSMFT2wPF1x3SlCiiU2O2kf18TtPFzcL/YvGNEUC7ObAXi4WguKFYVv9AgwwPsqBP97/Q==","dataKey":"AENl3ov7jyQNweXAEPumFzsKDa+4BB+BeHeCLsOi4u+LWKGphWqGVZShRKup2QJl0yQF7ABSt0PXUIgtUzhvOmYs9q3Ahf3hz9tmYXK1FUfJoUTAytKFioBHUKAn1snmsfv/+/PYQ/Zq2pDvzLPTbZdtYm7Y3PDjP3p2+qBKsbiyv0GrYJhnN+TnpQbIDr1xZY72FQMlw+b4firmNoO0KF/gDZkeax2WbpRP3G54H5877eQoqU0AisPVDIhF4MW+9uhgWSHpi4WDXmAgdxDrQkSJWwtvuOxiHSq1aH2IqLuJSb4h8gTG1zPte4/M2QCXuHI7iXOqdXB2DNhlob42ym400fa83v+GJQy/KG2E29xlE2MiEaE7r4LUoNmdlM9lCAruWaREez4VPwVhIJNn5snmvHs="};
+    const content = { t: 'encrypted' as const, c: ciphertexts[variant === 'legacy' ? 'legacy' : 'dataKey'] };
     const request = { tool: 'Bash', arguments: { command: 'predecessor private work' }, createdAt: 10 };
     const background = { ...request, createdAt: 30 };
     const session = createOwnerSession({ id: `predecessor-settlement-${variant}`,
@@ -791,27 +794,59 @@ describe('ApiSessionClient exact request settlement recovery', () => {
     await writeFile(persistence.paths.queuePath, JSON.stringify({ v: 1, mutations: [{
       kind: 'agent_state_request_settlement', mutationId, createdAt: 20, attempts: 0, nextAttemptAt: 0,
       payload: { v: 1, source: 'agent_state_request_settlement', sessionId: session.id, mutationId,
-        content: { t: 'encrypted', c: ciphertexts[variant] } },
+        content },
     }] }));
+    const originalDataKey = new Uint8Array(32).fill(4);
+    const recoverySecret = new Uint8Array(32).fill(9);
+    const rotated = { type: 'legacy' as const, secret: recoverySecret, recoveryLocator: new Uint8Array(32).fill(8) };
+    const predecessorEncryption = {
+      type: 'dataKey' as const, publicKey: new Uint8Array(32).fill(2), machineKey: originalDataKey,
+    };
     const encryption = variant === 'legacy' ? ownerCredentials.encryption
-      : { type: 'dataKey' as const, publicKey: new Uint8Array(32).fill(2), machineKey: new Uint8Array(32).fill(4) };
-    const wrongEncryption = variant === 'legacy'
-      ? { type: 'legacy' as const, secret: new Uint8Array(32).fill(9) }
-      : { type: 'dataKey' as const, publicKey: new Uint8Array(32).fill(2), machineKey: new Uint8Array(32).fill(9) };
+      : variant === 'dataKey' ? predecessorEncryption : rotated;
+    const wrongEncryption = variant === 'legacy' ? { type: 'legacy' as const, secret: recoverySecret }
+      : variant === 'dataKey' ? { ...predecessorEncryption, machineKey: recoverySecret } : rotated;
     const wrongKeyClient = createClient(session, [createSocket()], { metadataAuthority: { kind: 'owner',
       credentials: { token: 'tok', encryption: wrongEncryption } } });
     await wrongKeyClient.flushDurableMutationDelivery();
     const retained = JSON.parse(await readFile(persistence.paths.queuePath, 'utf8'));
     expect(retained.mutations).toContainEqual(expect.objectContaining({
-      payload: expect.objectContaining({ content: { t: 'encrypted', c: ciphertexts[variant] } }),
+      payload: expect.objectContaining({ content }),
     }));
     await expect(readFile(persistence.paths.deadLetterPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
     expect(JSON.parse(row.agentState ?? '{}').requests.foreground).toEqual(request);
     await wrongKeyClient.close();
     clients.splice(clients.indexOf(wrongKeyClient), 1);
+    const serverId = configuration.activeServerId;
+    const isRetainedOwner = (stored: Awaited<ReturnType<typeof readStoredCredentialsForServerId>>) =>
+      stored?.token === 'tok' && stored.encryption?.type === 'legacy'
+      && stored.accountE2eeCustody === 'historical'
+      && stored.encryption.legacyContentKey !== undefined
+      && Buffer.from(stored.encryption.legacyContentKey).equals(originalDataKey);
+    let readRetainedOwner = false;
+    const readCurrentCredentials = variant === 'retained-dataKey' ? async () => {
+      const stored = await readStoredCredentialsForServerId(serverId);
+      readRetainedOwner ||= isRetainedOwner(stored);
+      return stored;
+    } : undefined;
+    if (readCurrentCredentials) {
+      // Rotated native password sign-in saves the original content key beside the replacement secret.
+      await writeCredentialsLegacy({ ...rotated, token: 'tok', legacyContentKey: originalDataKey });
+      await expect(fetchAccountEncryptionCurrentness({ token: 'tok', serverBaseUrl: serverUrl }))
+        .rejects.toMatchObject({ code: 'account_mode_downgrade_unverified' });
+      // The Plain Home is admitted after the person's explicit decision to keep the older keys.
+      await expect(writeAccountE2eeCustodyForServerId(serverId, 'tok', 'historical')).resolves.toBe(true);
+      expect(isRetainedOwner(await readStoredCredentialsForServerId(serverId))).toBe(true);
+    }
     const client = createClient(session, [createSocket()], { metadataAuthority: { kind: 'owner',
-      credentials: { token: 'tok', encryption } } });
+      credentials: { token: 'tok', encryption }, readCurrentCredentials } });
     try {
+      if (readCurrentCredentials) {
+        await expect.poll(async () => {
+          await client.flushDurableMutationDelivery();
+          return readRetainedOwner;
+        }).toBe(true);
+      }
       await expect.poll(async () => {
         await client.flushDurableMutationDelivery();
         return JSON.parse(row.agentState ?? '{}');
