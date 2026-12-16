@@ -1511,12 +1511,14 @@ Working-set sample windows live in the broker root's
 `identity-kernel-peaks.json`. Old scalar lifetime peaks are ignored. The host
 operator can archive that reconstructible file beside the original when migrating
 to this policy. An offered job keeps its reservation through launcher setup.
-The client reports payload start on its existing slot connection. Older
-clients that cannot report start keep the estimate on a new admission.
-A successor measures already-running scopes when it adopts them. The broker charges the larger of the observed
-working-set peak and the scope's lifetime `memory.peak`, including on broker
-succession. The latter can include file cache and stays out of identity
-history. Resident pages count once. Missing current scope data retains the
+The client reports payload start on its existing slot connection. For older
+clients, the existing stall observer can also establish CPU progress between
+scope readings. A successor measures running scopes when it adopts them.
+Resident pages count once. Keep room for the largest rise from a current
+working set back to its observed peak across the running jobs. Peaks from
+different times do not add up. The scope's lifetime `memory.peak` includes
+reclaimable file cache and serves only as completion telemetry.
+Missing current scope data retains the
 grant or any higher observed peak. Before each subsequent fitting offer, the
 broker samples memory and pressure again. Waiters that cannot fit still
 share the same observation.

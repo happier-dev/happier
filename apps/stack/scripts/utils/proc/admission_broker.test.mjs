@@ -1633,7 +1633,7 @@ async function acquire(root, floorKiB, t, extra = {}) {
     cpuCost: HEAVYWEIGHT_COMMAND_RESOURCES[extra.commandClass ?? extra.className ?? 'native-source-test']?.cpuCores ?? 'host', floorKiB,
     pid: process.pid, repoDir: root, cacheBaseDir: root, locks: [], env: {}, ...extra });
   t.after(() => client.socket.destroy());
-  return { ...client, admit: async (beforeReady, expectedKind = 'admitted', startPayload = true) => {
+  return { ...client, admit: async (beforeReady, expectedKind = 'admitted', startPayload = true, reportsPayloadStart = true) => {
     const reserved = await client.next();
     assert.equal(reserved.kind, 'reserved');
     await beforeReady?.();
@@ -1651,7 +1651,7 @@ async function acquire(root, floorKiB, t, extra = {}) {
     t.after(release);
     server.listen(reserved.slotAddress);
     await once(server, 'listening');
-    client.socket.write(JSON.stringify({ kind: 'ready' }) + '\n');
+    client.socket.write(JSON.stringify({ kind: 'ready', ...(reportsPayloadStart ? { reportsPayloadStart } : {}) }) + '\n');
     const admitted = await client.next();
     assert.equal(admitted.kind, expectedKind);
     // A slot line from the client (as runAdmittedTask writes working-set and completion metadata).
@@ -1680,6 +1680,33 @@ test('a measured launcher keeps the grant until payload start on its own slot', 
   await held.release();
 });
 
+for (const reportsStart of [false, true]) test(reportsStart
+  ? 'a current client retains the launch bound through launcher CPU work until payload start'
+  : 'a legacy client releases the launch bound only after its scope shows sustained work', linux, async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  let cpuUsec = 100;
+  const { root } = await fixture(t, {
+    readSlotCpuUsageUsec: () => cpuUsec, readSlotWorkingSetKiB: () => 12,
+  });
+  const held = await (await acquire(root, 60, t, { pid: 23001 })).admit(undefined, 'admitted', false, reportsStart);
+  for (const progress of [false, false, true]) {
+    now += 60_000;
+    if (progress) cpuUsec += 60_000_000;
+    t.mock.timers.tick(60_000);
+    const measured = progress && !reportsStart;
+    await sampleHolderWorkingSet(root, t, measured ? 12 : 0);
+    assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, measured ? 12 : 60);
+  }
+  if (reportsStart) {
+    await held.report({ kind: 'slot-started' });
+    await sampleHolderWorkingSet(root, t, 12);
+    assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 12);
+  }
+  await held.release();
+});
+
 test('the admitted task opens measured capacity from inside its real payload', linux, async t => {
   const { root } = await fixture(t, {
     readMemory: () => ({ availableMemoryKiB: 88, totalMemoryKiB: 100 }),
@@ -1688,36 +1715,45 @@ test('the admitted task opens measured capacity from inside its real payload', l
   const result = await runAdmittedTask({ root, floorKiB: 60, repoDir: root, env: {},
     className: 'validation', component: '.', entry: 'node measured-worker.mjs' }, async () => {
     const next = await acquire(root, 80, t, { noWait: true, pid: 23002 });
-    const holder = await next.admit();
-    assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 96);
+    const holder = await next.admit(undefined, 'admitted', false);
+    assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 92,
+      'charge the measured payload without file cache plus the entire pending launch');
     await holder.release();
     return 0;
   });
   assert.equal(result, 0);
 });
 
-test('three measured jobs on nl1 leave a 4.5 GiB start free while keeping their previous peaks', linux, async t => {
+test('three measured jobs on nl1 leave a 4.5 GiB start free while protecting the largest rebound', linux, async t => {
   const gib = 1024 * 1024;
-  // The three outer classes are from nl1. Use the broker's total 49.5 GiB
-  // reservation, with rounded scope peaks and 10 GiB of resident working set.
+  // The three outer classes are from nl1. Their 49.5 GiB grants have
+  // distinct working-set peaks and 10 GiB of current resident memory.
   const usage = new Map([[23001, 4.5], [23002, 2.5], [23003, 3]]);
-  const peak = new Map([[23001, 9], [23002, 8], [23003, 13]]);
   let free = 80;
   const { root, broker } = await fixture(t, {
     readMemory: () => ({ availableMemoryKiB: (free - 8) * gib, totalMemoryKiB: 100 * gib,
       hostAvailableMemoryKiB: free * gib, hostTotalMemoryKiB: 125 * gib }),
     readSlotWorkingSetKiB: pid => usage.has(pid) ? usage.get(pid) * gib : null,
-    readSlotMemoryPeakBytes: pid => peak.has(pid) ? peak.get(pid) * gib * 1024 : null,
+    readSlotMemoryPeakBytes: () => 16 * gib * 1024,
   });
   const holders = [];
   for (const [pid, floor, className] of [[23001, 17, 'compilation'], [23002, 12, 'compilation-ui-tsrs'], [23003, 20.5, 'validation']]) {
     holders.push(await (await acquire(root, floor * gib, t, { pid, className })).admit());
   }
-  free = 46;
+  for (const [pid, peak] of [[23001, 9], [23002, 8], [23003, 13]]) {
+    const current = usage.get(pid);
+    usage.set(pid, peak);
+    await sampleHolderWorkingSet(root, t, (10 - current + peak) * gib, holders.length);
+    usage.set(pid, current);
+  }
+  free = 26;
   const start = await (await acquire(root, 4.5 * gib, t, { pid: 23005, queueFirst: true, noWait: true })).admit();
-  assert.equal(broker.status().reservedMemoryKiB, 34.5 * gib, 'the measured peaks and the unmeasured start stay charged');
-  const late = await acquire(root, 14 * gib, t, { pid: 23006, noWait: true });
-  assert.equal((await late.next()).reason, 'HSTACK_MEMORY_BUSY', 'past peaks above current use still count');
+  assert.equal(broker.status().reservedMemoryKiB, 24.5 * gib, '10 resident, 10 for regrowth and 4.5 for launch');
+  const late = await acquire(root, 4 * gib, t, { pid: 23006, noWait: true });
+  assert.equal((await late.next()).reason, 'HSTACK_MEMORY_BUSY', 'leave room for the largest late rebound');
+  await holders.pop().release();
+  assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 17 * gib,
+    'the next largest rebound replaces the departed job’s allowance');
   await start.release();
   for (const holder of holders) await holder.release();
 });
@@ -2757,7 +2793,7 @@ test('twenty simultaneous requests preserve five unmeasured reservations through
   for (const holder of holders) await holder.release();
 });
 
-test('a recovered slot keeps its scope peak above current usage before its recorded median duration', linux, async t => {
+test('a recovered slot keeps its working-set peak without the lifetime file cache', linux, async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   let availableMemoryKiB = 100;
@@ -2787,12 +2823,15 @@ test('a recovered slot keeps its scope peak above current usage before its recor
     readSlotMemoryPeakBytes: () => 16 * 1024, readCpuCapacity: () => 128 });
   t.after(() => replacement.close());
   await replacement.start();
-  assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 16,
-    'the successor measures the recovered scope before assuming its full bound');
+  assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 12,
+    'the successor charges the working set rather than the cache-inclusive peak');
+  workingSetKiB = 8;
+  await sampleHolderWorkingSet(root, t, 8);
+  assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 12, 'a late rebound is still covered');
 
   const next = await acquire(root, 80, t, { noWait: true });
   assert.equal((await next.next()).kind, 'reserved', 'the next offer fits within the recorded median');
-  assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 96);
+  assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 92);
 });
 
 for (const status of [0, 1]) {
@@ -6550,7 +6589,7 @@ test('a managed compiler shares reserve with active growth without dropping the 
   await first.release();
 });
 
-async function sampleHolderWorkingSet(root, t, expectedKiB) {
+async function sampleHolderWorkingSet(root, t, expectedKiB, holders = 1) {
   // A provisional offer takes a fresh sample without starting another payload.
   const observer = await acquire(root, 1, t, { pid: 999999, cpuCost: 1, noWait: true });
   const sample = await observer.next();
@@ -6558,7 +6597,7 @@ async function sampleHolderWorkingSet(root, t, expectedKiB) {
   assert.equal(sample.creditedResidentMemoryKiB, expectedKiB);
   observer.socket.end();
   await once(observer.socket, 'close');
-  while ((await requestAdmissionSample(root)).activeCount > 1) {
+  while ((await requestAdmissionSample(root)).activeCount > holders) {
     t.signal.throwIfAborted();
     await new Promise(setImmediate);
   }

@@ -674,7 +674,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               slotServer.listen(response.slotAddress, ready);
             });
             readySent = true;
-            control.write(JSON.stringify({ kind: 'ready',
+            control.write(JSON.stringify({ kind: 'ready', reportsPayloadStart: true,
               ...(compilerScopeBudget || pinnedHostFloorKiB > 0 ? { recheckHostMemoryFloor: true } : {}) }) + '\n');
           }
           if (response.kind === 'admitted' && response.inheritedSlot !== undefined) {
