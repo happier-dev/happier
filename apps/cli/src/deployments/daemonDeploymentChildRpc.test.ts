@@ -1,3 +1,4 @@
+import { Session } from 'node:inspector/promises';
 import axios, { AxiosHeaders } from 'axios';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { DeploymentChildRpcV1Schema, getActionSpec } from '@happier-dev/protocol';
@@ -218,6 +219,7 @@ describe('installed deployment child ingress', () => {
                 if (refusal === 'source' && path.includes('/v1/projects/sources/')) return { status: 403, data: { error: 'forbidden' } };
                 if (path.includes('/v1/projects/sources/')) return { status: 200, data: { ok: true, canManage: true,
                     source: { id: selected.projectSourceId, revision: selected.sourceRevision, name: 'Source', audience: [], createdByAccountId: 'bob',
+                        owner: { kind: 'account', accountId: 'bob' },
                         repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
                             repository: { nameWithOwner: 'owner/source', cloneUrl: 'https://github.com/owner/source.git' }, protocol: 'https' } } } };
                 if (refusal === 'home' && path.endsWith('/receipts/deployment')
@@ -325,7 +327,28 @@ describe('installed deployment child ingress', () => {
                 expect(await handler(job, ingress)).toMatchObject({ ok: false, errorCode: 'action_forbidden' });
                 expect(nativeAcquisitions).toBe(0);
             }
-            const result = await execute();
+            const inspector = create ? new Session() : undefined;
+            const factoryCalls = new Map<string, number>();
+            inspector?.connect();
+            const result = await (async () => {
+                try {
+                    if (inspector) {
+                        await inspector.post('Profiler.enable');
+                        await inspector.post('Profiler.startPreciseCoverage', { callCount: true });
+                    }
+                    const outcome = await execute();
+                    if (inspector) {
+                        const { result: scripts } = await inspector.post('Profiler.takePreciseCoverage');
+                        for (const script of scripts) {
+                            for (const fn of script.functions) {
+                                const calls = fn.ranges[0]?.count ?? 0;
+                                if (calls > 0) factoryCalls.set(fn.functionName, (factoryCalls.get(fn.functionName) ?? 0) + calls);
+                            }
+                        }
+                    }
+                    return outcome;
+                } finally { inspector?.disconnect(); }
+            })();
             if (kind === 'prepare') {
                 const refused = scenario.role === 'use' && scenario.sourceOverride !== 'none'
                     && !('controllerRoot' in scenario && scenario.controllerRoot);
@@ -335,6 +358,13 @@ describe('installed deployment child ingress', () => {
                 expect(nativeAcquisitions).toBe(refused || fork ? 0 : 1);
                 expect(stagedArtifacts).toHaveLength(create ? 1 : 0);
                 if (create) {
+                    expect(factoryCalls.get('createDaemonDeploymentActionDeps')).toBe(1);
+                    const unrelatedFactories = [
+                        'createDeploymentRestoreActionForHost', 'createDeploymentTemplateInstantiationForHost',
+                        'createDeploymentMoveToRepositoryForHost', 'createDeploymentBackupConfigureForHost',
+                        'createCliNotificationCatalogForHost',
+                    ];
+                    expect(unrelatedFactories.filter(name => factoryCalls.has(name))).toEqual([]);
                     const calls = vi.mocked(axios.request).mock.calls.filter(([request]) =>
                         new URL(request.url!).pathname.endsWith('/secret-launch-admission'));
                     expect(calls).toHaveLength(1);

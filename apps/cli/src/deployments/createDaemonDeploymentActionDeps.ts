@@ -305,8 +305,6 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
     runActionOperation?: ActionExecutorDeps['runActionOperation'];
 }>) {
     const artifacts = host.accountArtifacts ?? createCredentialedAccountArtifactStore(host.credentials);
-    const notificationCatalog = createCliNotificationCatalogForHost({ ...host,
-        resolvePluginNotifications: createHostPluginNotificationChannels });
     const definitionRole = (context: ActionExecutorContext) => resolveDeploymentDefinitionRoleForHost(context, host);
     const copyEnvironmentChildren = (plan: NonNullable<import('@happier-dev/protocol').DeploymentEnvironmentCreateInputV1['copyPlan']>):
         HostReviewedChildrenPreparationV1['children'] => [
@@ -1145,7 +1143,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             if (input.serverId !== host.serverId) return failure('server_scope_mismatch');
             const reviewedCommitment = creationReview?.definitionCommitment;
             if (input.definition?.from === 'catalogApp') return reviewedCommitment !== undefined
-                ? failure('approval_stale') : templates.prepareCreate(input, context, creationReview);
+                ? failure('approval_stale') : getTemplates().prepareCreate(input, context, creationReview);
             const defaultsHost = atHome(() => creationDefaultsHost(context));
             const createHost = previewCreateHost(context);
             const admittedPreview = await resolveEnvironmentCreatePreviewForHost({ input, context }, createHost);
@@ -1483,7 +1481,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
     const repositoryFiles = (cwd: string, context: ActionExecutorContext): RepositoryFilesPullRequestHost =>
         createAdmittedCheckoutRepositoryFiles({ root: cwd, context, ...(host.scmRegistry ? { registry: host.scmRegistry } : {}),
             resolveRemovalRuntime: host.resolveRepositoryRemovalRuntime });
-    const moveToRepository = createDeploymentMoveToRepositoryForHost({ ...host, assertCurrent, requireDefinitionManage,
+    const createMoveToRepository = () => createDeploymentMoveToRepositoryForHost({ ...host, assertCurrent, requireDefinitionManage,
         ...sharedRepositoryWorkspace, repositoryFiles,
         // A definition Move consumes only Environment content; Home admits no target-link reads for it.
         readEnvironment: request => readDeploymentEnvironmentForHost(request, { readMetadata: readEnvironmentMetadata, open, assertCurrent }),
@@ -1514,7 +1512,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             return { contentArtifactId: created.artifactId, contentHeaderVersion: created.revision.headerVersion,
                 contentBodyVersion: created.revision.bodyVersion };
         } });
-    const templates = createDeploymentTemplateInstantiationForHost({ ...host, storage, headers, assertCurrent, readInstallation,
+    let templates: ReturnType<typeof createDeploymentTemplateInstantiationForHost> | undefined;
+    const getTemplates = () => templates ??= createDeploymentTemplateInstantiationForHost({ ...host, storage, headers, assertCurrent, readInstallation,
         sharedRepositoryWorkspace, repositoryFiles,
         async deploy(input, context, admittedTemplateSource) {
             const prepared = await deps.prepareDeploymentAction({ actionId: 'deployments.deploy', input, context, admittedTemplateSource });
@@ -1900,7 +1899,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         await settleDeploymentCleanup('plugin_runtime_registry_lease', activeLease ? () => activeLease.release() : undefined, 'deployment.registry_lease.cleanup');
     }
     };
-    const deploymentRestore = createDeploymentRestoreActionForHost({ ...host, assertCurrent,
+    const createDeploymentRestore = () => createDeploymentRestoreActionForHost({ ...host, assertCurrent,
         readPreparation: host.readOperation, restore: target.restore, nativeSnapshot,
         readBackupOperations: readRetainedBackupOperations,
         async checkData(request, input, context) {
@@ -1911,7 +1910,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 environment, installationId: input.installationId, request, context,
                 signal: context.signal ?? new AbortController().signal, operationId: context.operationAcceptance!.operationId });
         } });
-    const deploymentBackupConfigure = createDeploymentBackupConfigureForHost({ ...host,
+    const createDeploymentBackupConfigure = () => createDeploymentBackupConfigureForHost({ ...host,
         readMachine: (machineId, options) => readOwnMachine(machineId, options?.signal),
         artifacts, assertCurrent,
         resolveRequestHeaders: headers,
@@ -2026,7 +2025,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         };
                         let observations: ReturnType<typeof readObservations> | undefined;
                         // This borrowed promise ends with this finite read; destination inspection remains provider-owned.
-                        let channelsRead: ReturnType<typeof notificationCatalog.readChannels> | undefined;
+                        let channelsRead: ReturnType<ReturnType<typeof createCliNotificationCatalogForHost>['readChannels']> | undefined;
                         return await Promise.all(environments.map(async ({ scope, environment: admitted }) => {
                             const subject = { kind: 'environment' as const, environmentId: scope.environment.environmentId };
                             const sourceInstanceId = createHealthCheckSourceInstanceIdV1(subject);
@@ -2099,7 +2098,9 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                                             controllerOnline, observerMachineId, observerOnline,
                                             resolveDestinations: async savedChannels => {
                                                 // The Account catalog is read once; each provider decides its own saved destination.
-                                                const channels = await (channelsRead ??= notificationCatalog.readChannels(currentContext, { maintainSource: false }));
+                                                const channels = await (channelsRead ??= createCliNotificationCatalogForHost({ ...host,
+                                                    resolvePluginNotifications: createHostPluginNotificationChannels,
+                                                }).readChannels(currentContext, { maintainSource: false }));
                                                 if ('errorCode' in channels) return { ok: false, errorCode: channels.errorCode };
                                                 const destinations = await Promise.all(savedChannels
                                                     .map(channel => readSavedHealthAlertDestinationAvailabilityForHost({ channel, signal: currentContext.signal }, {
@@ -2136,8 +2137,9 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 } };
             }
         }) satisfies NonNullable<ActionExecutorDeps['projectReadinessRead']>,
-        deploymentRestore,
-        prepareDeploymentRestore: deploymentRestore.prepare,
+        deploymentRestore: (...args: Parameters<ReturnType<typeof createDeploymentRestore>>) => createDeploymentRestore()(...args),
+        prepareDeploymentRestore: (...args: Parameters<ReturnType<typeof createDeploymentRestore>['prepare']>) =>
+            createDeploymentRestore().prepare(...args),
         async prepareDeploymentTeardown(request: Parameters<NonNullable<ActionExecutorDeps['prepareDeploymentTeardown']>>[0]) {
             if ('detachKeepRunning' in request.input) return { input: request.input, preview: deploymentTeardownDetachPreview };
             if ('dataCreation' in request.input || 'contentArtifactId' in request.input) return dataTeardown.prepare(request);
@@ -2402,7 +2404,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             }
             if (actionId === DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1) {
                 const selected = DeploymentBackupConfigureInputV1Schema.safeParse(input);
-                return selected.success ? deploymentBackupConfigure(selected.data, context) : failure('invalid_parameters');
+                return selected.success ? createDeploymentBackupConfigure()(selected.data, context) : failure('invalid_parameters');
             }
             if (actionId === DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 && 'projection' in input && input.projection === 'previewHead') {
                 const selected = DeploymentActionInputSchemasV1[actionId].safeParse(input);
@@ -2744,7 +2746,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 const intent = DeploymentEnvironmentCreateIntentInputV1Schema.safeParse(input);
                 if (!intent.success) return actionInputValidationFailure(intent.error);
                 if (intent.data.mode !== 'preview') return intent.data.definition?.from === 'catalogApp'
-                    ? templates.instantiateCreate(intent.data, context, creationReview)
+                    ? getTemplates().instantiateCreate(intent.data, context, creationReview)
                     : actionInputIssueFailure({ code: 'invalid_value', path: ['mode'], acceptedValues: ['preview'] });
                 const prepared = await prepareEnvironmentCreate({ input: intent.data, context });
                 return 'errorCode' in prepared ? prepared : DeploymentEnvironmentCreatePreviewV1Schema.parse({
@@ -2808,7 +2810,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     }),
                 });
             }
-            if (actionId === 'deployments.publish.prepare') return templates.preparePublishEntry(DeploymentActionInputSchemasV1[actionId].parse(input), context);
+            if (actionId === 'deployments.publish.prepare') return getTemplates().preparePublishEntry(DeploymentActionInputSchemasV1[actionId].parse(input), context);
             if (isDeploymentNativeReadActionIdV1(actionId)) return nativeReads(actionId, input, context);
             if (actionId !== 'deployments.deploy') return storage(actionId, input, context, creationReview);
             const parsed = DeploymentDeployInputV1Schema.safeParse(input);
@@ -2914,14 +2916,14 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 });
             } catch (error) { return failure(context.signal?.aborted ? 'cancelled' : errorCode(error), error); }
         }) satisfies NonNullable<ActionExecutorDeps['deploymentAction']>,
-        async deploymentTemplateInstantiate(...args: Parameters<typeof templates.instantiate>) {
-            try { await requireDefinitionManage(args[1]); return await templates.instantiate(...args); }
+        async deploymentTemplateInstantiate(...args: Parameters<ReturnType<typeof getTemplates>['instantiate']>) {
+            try { await requireDefinitionManage(args[1]); return await getTemplates().instantiate(...args); }
             catch (error) { return failure(errorCode(error), error); }
         },
-        deploymentMoveToRepository: moveToRepository,
+        deploymentMoveToRepository: (...args: Parameters<ReturnType<typeof createMoveToRepository>>) => createMoveToRepository()(...args),
         prepareDeploymentEnvironmentCreate: prepareEnvironmentCreate,
         async prepareDeploymentTemplateInstantiation({ input, context, executeCanonicalAction }: Parameters<NonNullable<ActionExecutorDeps['prepareDeploymentTemplateInstantiation']>>[0]) {
-            try { await requireDefinitionManage(context); return await templates.prepare(input, context, executeCanonicalAction); }
+            try { await requireDefinitionManage(context); return await getTemplates().prepare(input, context, executeCanonicalAction); }
             catch (error) { return failure(errorCode(error), error); }
         },
         resolveEnvironmentApprovalScope: storageDeps.resolveEnvironmentApprovalScope,
