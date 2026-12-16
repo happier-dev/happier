@@ -47,6 +47,10 @@ export function useSessionDraftHydrationAdmission(props: SessionDraftHydrationAd
     localScopeRef.current = localScope;
     const ready = localScopeKey === null && collectionReady && (!lifetime || lifetime.isCurrent())
         && (props.lifetime == null || areServerAccountScopesEqual(lifetime?.scope, activeLifetime?.scope));
+    // A fresh New Session draft passes `addresses: []`: there is no stored draft to restore, so
+    // the composer shell can mount immediately while repository preparation warms in the background.
+    const hasNoAddressesToHydrate = props.addresses !== undefined && props.addresses.length === 0
+        && (localScopeKey !== null || (lifetime !== null && lifetime.isCurrent()));
     const addressKey = props.addresses?.map(canonicalSessionDraftAddressV2).sort().join('\u0000') ?? null;
     const addresses = React.useRef(props.addresses);
     addresses.current = props.addresses;
@@ -62,13 +66,15 @@ export function useSessionDraftHydrationAdmission(props: SessionDraftHydrationAd
         const requestedLocalScope = localScopeRef.current;
         if (requestedLocalScope && localScopeKey !== null) {
             fireAndForget(Promise.resolve().then(() => prepareLocalSessionDraftScope(requestedLocalScope)).then(() => {
-                if (mounted) setAdmitted({ lifetime, localScopeKey, addressKey });
+                if (mounted && requestedAddresses.length > 0) setAdmitted({ lifetime, localScopeKey, addressKey });
             }), { tag: 'SessionDraftHydrationBoundary.prepareLocal' });
             return () => { mounted = false; };
         }
         if (!lifetime?.isCurrent()) return;
         fireAndForget(Promise.resolve().then(() => sync.prepareSessionDraftSurface(lifetime, requestedAddresses)).then((hydrated) => {
-            if (mounted && hydrated && lifetime.isCurrent()) setAdmitted({ lifetime, localScopeKey, addressKey });
+            if (mounted && hydrated && lifetime.isCurrent() && requestedAddresses.length > 0) {
+                setAdmitted({ lifetime, localScopeKey, addressKey });
+            }
         }), { tag: 'SessionDraftHydrationBoundary.prepare' });
         return () => { mounted = false; };
     }, [addressKey, lifetime, localScopeKey, ready]);
@@ -78,10 +84,11 @@ export function useSessionDraftHydrationAdmission(props: SessionDraftHydrationAd
         addressKey: typeof addressKey;
     }> | null>(null);
     React.useLayoutEffect(() => {
-        if (ready || (admitted?.lifetime === lifetime && admitted?.localScopeKey === localScopeKey && admitted?.addressKey === addressKey)) {
+        if (ready || hasNoAddressesToHydrate
+            || (admitted?.lifetime === lifetime && admitted?.localScopeKey === localScopeKey && admitted?.addressKey === addressKey)) {
             admittedScope.current = { lifetime, localScopeKey, addressKey };
         }
-    }, [addressKey, admitted, lifetime, localScopeKey, ready]);
+    }, [addressKey, admitted, hasNoAddressesToHydrate, lifetime, localScopeKey, ready]);
     // This is a first-hydration barrier, not custody revocation. A later pending
     // publication cannot unmount an admitted editor and erase its consumed seed
     // or edits. A changed canonical Account lifetime or explicit local scope retires admission.
@@ -92,5 +99,5 @@ export function useSessionDraftHydrationAdmission(props: SessionDraftHydrationAd
     const surfaceReady = admitted !== null && admitted.lifetime === lifetime
         && admitted.localScopeKey === localScopeKey && admitted.addressKey === addressKey
         && (localScopeKey !== null || lifetime?.isCurrent());
-    return ready || surfaceReady || retainsCustody;
+    return ready || hasNoAddressesToHydrate || surfaceReady || retainsCustody;
 }

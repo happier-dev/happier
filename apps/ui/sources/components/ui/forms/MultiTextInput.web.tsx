@@ -100,12 +100,99 @@ function sameChipPresentation(left: ComposerEditorReference, right: ComposerEdit
     return left.ref === right.ref && left.label === right.label && left.state === right.state
         && Boolean(left.onOpen) === Boolean(right.onOpen) && sameThumbnail(left.thumbnail, right.thumbnail);
 }
+
+function sameReferenceLayout(
+    left: readonly ComposerEditorReference[] | undefined,
+    right: readonly ComposerEditorReference[] | undefined,
+): boolean {
+    if (left === right) return true;
+    const leftLength = left?.length ?? 0;
+    const rightLength = right?.length ?? 0;
+    if (leftLength !== rightLength) return false;
+    if (leftLength === 0) return true;
+    for (let index = 0; index < leftLength; index += 1) {
+        const a = left![index]!;
+        const b = right![index]!;
+        if (a.ref !== b.ref || a.token !== b.token || a.label !== b.label || a.start !== b.start || a.end !== b.end || a.state !== b.state) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function sameDecorationTreatment(
+    left: ComposerEditorDecoration['treatment'],
+    right: ComposerEditorDecoration['treatment'],
+): boolean {
+    if (left === right) return true;
+    return typeof left === 'object' && typeof right === 'object'
+        && left.kind === right.kind && left.url === right.url;
+}
+
+function sameDecorationLayout(
+    left: readonly ComposerEditorDecoration[] | undefined,
+    right: readonly ComposerEditorDecoration[] | undefined,
+): boolean {
+    if (left === right) return true;
+    const leftLength = left?.length ?? 0;
+    const rightLength = right?.length ?? 0;
+    if (leftLength !== rightLength) return false;
+    if (leftLength === 0) return true;
+    for (let index = 0; index < leftLength; index += 1) {
+        const a = left![index]!;
+        const b = right![index]!;
+        if (a.start !== b.start || a.end !== b.end || a.label !== b.label || !sameDecorationTreatment(a.treatment, b.treatment)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+type MeasuredLayoutSnapshot = Readonly<{
+    text: string;
+    references: readonly ComposerEditorReference[] | undefined;
+    decorations: readonly ComposerEditorDecoration[] | undefined;
+    maxHeight: number | undefined;
+    paddingTop: number | undefined;
+    paddingBottom: number | undefined;
+    paddingLeft: number | undefined;
+    paddingRight: number | undefined;
+    uiFontScale: unknown;
+    fontSize: TextStyle['fontSize'];
+    lineHeight: TextStyle['lineHeight'];
+    fontFamily: TextStyle['fontFamily'];
+    fontWeight: TextStyle['fontWeight'];
+    letterSpacing: TextStyle['letterSpacing'];
+    hasHeightListener: boolean;
+}>;
+
+function isSameLayoutSnapshot(a: MeasuredLayoutSnapshot | null, b: MeasuredLayoutSnapshot): boolean {
+    return a !== null
+        && a.text === b.text
+        && sameReferenceLayout(a.references, b.references)
+        && sameDecorationLayout(a.decorations, b.decorations)
+        && a.maxHeight === b.maxHeight
+        && a.paddingTop === b.paddingTop
+        && a.paddingBottom === b.paddingBottom
+        && a.paddingLeft === b.paddingLeft
+        && a.paddingRight === b.paddingRight
+        && a.uiFontScale === b.uiFontScale
+        && a.fontSize === b.fontSize
+        && a.lineHeight === b.lineHeight
+        && a.fontFamily === b.fontFamily
+        && a.fontWeight === b.fontWeight
+        && a.letterSpacing === b.letterSpacing
+        && a.hasHeightListener === b.hasHeightListener;
+}
+
 const EMPTY_REFERENCES: readonly ComposerEditorReference[] = [];
 const EMPTY_DECORATIONS: readonly ComposerEditorDecoration[] = [];
 
 export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextInputProps>((props, ref) => {
     const { theme } = useUnistyles();
     const uiFontScale = useLocalSetting('uiFontScale');
+    const uiFontScaleRef = React.useRef(uiFontScale);
+    uiFontScaleRef.current = uiFontScale;
     const hostRef = React.useRef<HTMLDivElement>(null);
     const controllerRef = React.useRef<Controller | null>(null);
     const currentProps = React.useRef(props);
@@ -117,11 +204,39 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
     const scrollRestoreKey = React.useRef<string | null>(null);
     const caretListeners = React.useRef(new Set<() => void>());
     const lastContentHeight = React.useRef<number | null>(null);
+    const lastMeasuredLayout = React.useRef<MeasuredLayoutSnapshot | null>(null);
+    const contentHeightRafId = React.useRef<number | null>(null);
+    const buildLayoutSnapshot = (text: string): MeasuredLayoutSnapshot => {
+        const latest = currentProps.current;
+        return {
+            text,
+            references: latest.references,
+            decorations: latest.decorations,
+            maxHeight: latest.maxHeight,
+            paddingTop: latest.paddingTop,
+            paddingBottom: latest.paddingBottom,
+            paddingLeft: latest.paddingLeft,
+            paddingRight: latest.paddingRight,
+            uiFontScale: uiFontScaleRef.current,
+            fontSize: latest.textStyle?.fontSize,
+            lineHeight: latest.textStyle?.lineHeight,
+            fontFamily: latest.textStyle?.fontFamily,
+            fontWeight: latest.textStyle?.fontWeight,
+            letterSpacing: latest.textStyle?.letterSpacing,
+            hasHeightListener: Boolean(latest.onContentHeightChange),
+        };
+    };
     // A chip's hover card is drawn here, in the input's own tree; chips report the pointer to it.
     const chipHover = useHoverPreviewPopover<ComposerChipHoverTarget>({ enabled: props.editable !== false });
     const chipHoverRef = React.useRef(chipHover);
     chipHoverRef.current = chipHover;
     const clearTimer = () => { if (timer.current !== null) clearTimeout(timer.current); timer.current = null; };
+    const cancelScheduledContentHeightMeasure = () => {
+        if (contentHeightRafId.current !== null && typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(contentHeightRafId.current);
+        }
+        contentHeightRafId.current = null;
+    };
     const emit = (text: string) => {
         clearTimer(); pending.current = null; lastEmitted.current = text; confirmed.current = false;
         currentProps.current.onChangeText(text);
@@ -133,15 +248,30 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
     };
     const notifyCaret = () => { for (const listener of caretListeners.current) listener(); };
     const measureContentHeight = () => {
+        cancelScheduledContentHeightMeasure();
+        const onContentHeightChange = currentProps.current.onContentHeightChange;
+        if (!onContentHeightChange) return;
         const host = hostRef.current;
         if (!host) return;
+        if (typeof host.checkVisibility === 'function' && !host.checkVisibility()) return;
         const height = Math.ceil(host.scrollHeight);
         if (lastContentHeight.current !== height) {
             lastContentHeight.current = height;
-            currentProps.current.onContentHeightChange?.(height);
+            onContentHeightChange(height);
         }
     };
-    const measure = () => { measureContentHeight(); notifyCaret(); };
+    const scheduleContentHeightMeasure = () => {
+        if (!currentProps.current.onContentHeightChange) return;
+        if (contentHeightRafId.current !== null) return;
+        if (typeof requestAnimationFrame === 'function') {
+            contentHeightRafId.current = requestAnimationFrame(() => {
+                contentHeightRafId.current = null;
+                measureContentHeight();
+            });
+        } else {
+            measureContentHeight();
+        }
+    };
     const reportState = (document: ComposerEditorDocument, changed: boolean, composing: boolean) => {
         const latest = currentProps.current;
         const dom = controllerRef.current?.editor.view.dom;
@@ -149,8 +279,12 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
             if (document.text.length === 0) dom.setAttribute('data-empty', 'true');
             else dom.removeAttribute('data-empty');
         }
-        // Editor reports are always followed by the controller's caret notification.
-        measureContentHeight();
+        // Only document edits can change content height; coalesce host.scrollHeight reads to
+        // at most one animation frame so typing never forces synchronous layout reflow.
+        if (changed) {
+            lastMeasuredLayout.current = buildLayoutSnapshot(document.text);
+            scheduleContentHeightMeasure();
+        }
         // Uncommitted IME text stays inside the editor: reporting every pinyin/kana update
         // re-rendered the composer and wrote the draft per composition keystroke. The controller
         // settles the composition with one committed report. The exception is crossing the send
@@ -248,8 +382,17 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
         const onScroll = () => { currentProps.current.onScrollYChange?.(host.scrollTop); notifyCaret(); };
         host.addEventListener('scroll', onScroll);
         // A hidden retained pane reports every observed box 0×0; its content height did not change.
-        const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(() => {
-            if (!isUnrenderedLayoutBox(host, host.offsetWidth, host.offsetHeight)) measure();
+        // Skip layout reads when no listener is subscribed, and skip scrollHeight on ancestor-only resizes.
+        const observer = typeof ResizeObserver === 'function' ? new ResizeObserver((entries) => {
+            const hasHeightListener = Boolean(currentProps.current.onContentHeightChange);
+            const hasCaretListeners = caretListeners.current.size > 0;
+            if (!hasHeightListener && !hasCaretListeners) return;
+            if (isUnrenderedLayoutBox(host, host.offsetWidth, host.offsetHeight)) return;
+            const hasEntries = Array.isArray(entries) && entries.length > 0;
+            if (!hasEntries || entries.some((entry) => entry.target === host)) {
+                if (hasHeightListener) measureContentHeight();
+            }
+            if (hasCaretListeners) notifyCaret();
         }) : null;
         for (let node: Element | null = host; node && observer; node = node.parentElement) observer.observe(node);
         Object.assign(dom.style, COMPOSER_EDITOR_CONTENT_STYLE);
@@ -262,9 +405,11 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
             win: window as unknown as AnchorInput['win'],
         });
         if (currentProps.current.autoFocus) dom.focus();
-        measure();
+        lastMeasuredLayout.current = buildLayoutSnapshot(controller.read().text);
+        scheduleContentHeightMeasure();
+        notifyCaret();
         return () => {
-            clearTimer(); pending.current = null; host.removeEventListener('scroll', onScroll);
+            clearTimer(); cancelScheduledContentHeightMeasure(); pending.current = null; host.removeEventListener('scroll', onScroll);
             detachReadingAnchor();
             observer?.disconnect(); controller.destroy(); controllerRef.current = null;
         };
@@ -300,11 +445,23 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
             if (value === undefined) { if (dom.hasAttribute(name)) dom.removeAttribute(name); }
             else if (dom.getAttribute(name) !== value) dom.setAttribute(name, value);
         }
+        let scrollRestored = false;
         if (!controller.editor.view.composing && props.initialScrollY !== undefined && Number.isFinite(props.initialScrollY) && props.initialScrollY >= 0) {
             const key = props.scrollRestoreToken ?? `scroll:${props.initialScrollY}`;
-            if (scrollRestoreKey.current !== key) { hostRef.current!.scrollTop = props.initialScrollY; scrollRestoreKey.current = key; }
+            if (scrollRestoreKey.current !== key) {
+                hostRef.current!.scrollTop = props.initialScrollY;
+                scrollRestoreKey.current = key;
+                scrollRestored = true;
+            }
         }
-        measure();
+        const nextLayout = buildLayoutSnapshot(controller.read().text);
+        if (!isSameLayoutSnapshot(lastMeasuredLayout.current, nextLayout)) {
+            lastMeasuredLayout.current = nextLayout;
+            scheduleContentHeightMeasure();
+            notifyCaret();
+        } else if (scrollRestored) {
+            notifyCaret();
+        }
     });
     React.useImperativeHandle(ref, () => ({
         setTextAndSelection: (text, selection, references, history) => { controllerRef.current?.setTextAndSelection(text, selection, references, history); flush(); },
