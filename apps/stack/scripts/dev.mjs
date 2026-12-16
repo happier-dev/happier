@@ -99,6 +99,7 @@ import { resolveTauriPaneInvocation } from './utils/tui/tauri_mode.mjs';
 import { resolveReactNativeDevtoolsUrl } from './utils/dev/react_native_devtools.mjs';
 import { loadDevTargetsConfig, resolveDevTargetExecutionPolicy } from './utils/dev_targets/config.mjs';
 import { openPinnedExpoForward, parsePinnedExpoForward, retiredExpoForwardPatch } from './utils/dev_targets/pinned_expo_forward.mjs';
+import { publishExpoPlacementControl } from './utils/dev/expo_placement_control.mjs';
 import { runDevTargetsDoctor } from './utils/dev_targets/doctor.mjs';
 import {
   resolveDevTargetServicePlans,
@@ -599,6 +600,7 @@ async function main() {
       serverConnection: requestedStartServer ? null : { internalServerUrl, publicServerUrl },
       placement: { expo: startExpo ? 'local' : remoteExpoPlan?.target.name ?? 'disabled' },
       ...((remoteExpoPlan || pinnedExpoSelection) ? { expo: initialRemoteExpoProjection } : {}),
+      expoControlSocket: null,
       runtimeSnapshotId: null,
       serveUi: null,
     }, { continueOwner: true });
@@ -704,15 +706,25 @@ async function main() {
   // Other source refreshes keep the serving process until an explicit restart.
   // A cold or broken component must not gate admission of another component's
   // last-green output. Retain this single Expo operation for auth and UI readers.
+  let localExpoRetired = false;
+  let expoTransition = Promise.resolve();
+  const transitionExpo = operation => {
+    const next = expoTransition.then(operation);
+    expoTransition = next.catch(() => {});
+    return next;
+  };
   const dependencyReload = await createDevDependencyReload({
     repoDir, env: baseEnv,
     reloadExpo: startExpo ? async () => {
       await expoStartup;
-      console.log('[local] dependency publication: replacing Expo for the current installed generation');
-      // Retire the old crash supervisor before the lifecycle owner replaces its child.
-      await expoResEarly?.close?.();
-      expoResEarly = null;
-      return await ensureExpoAvailable();
+      return await transitionExpo(async () => {
+        if (localExpoRetired || startupAbort.signal.aborted) return;
+        console.log('[local] dependency publication: replacing Expo for the current installed generation');
+        // Retire the old crash supervisor before the lifecycle owner replaces its child.
+        await expoResEarly?.close?.();
+        expoResEarly = null;
+        return await ensureExpoAvailable();
+      });
     } : null,
   });
   // Installation publication is runtime maintenance, independent of optional
@@ -728,23 +740,29 @@ async function main() {
     console.log(`[local] Expo dependency publications: observing ${dependencyReload.expo.descriptor.paths[0]}`);
   }
   let pinnedExpoForward;
-  const attachPinnedExpo = async selection => {
+  const attachPinnedExpo = async (selection, retirePrevious) => {
     const forward = await openPinnedExpoForward({
       selection, targets: loadedDevTargets.config.targets, stackName,
       stackBaseDir: autostart.baseDir, env: baseEnv, signal: startupAbort.signal,
     });
     try {
+      forward.signal.throwIfAborted();
+      await retirePrevious?.();
+      if (forward.signal.aborted) {
+        await recordStackRuntimeUpdate(runtimeStatePath, retiredExpoForwardPatch);
+        forward.signal.throwIfAborted();
+      }
       await recordStackRuntimeUpdate(runtimeStatePath, forward.patch);
     } catch (error) {
       await forward.close().catch(cleanup => console.error(cleanup.message));
       throw error;
     }
     pinnedExpoForward = forward;
-    void forward.completion.then(async () => {
+    void forward.completion.then(() => transitionExpo(async () => {
       if (pinnedExpoForward !== forward) return;
       pinnedExpoForward = null;
       await recordStackRuntimeUpdate(runtimeStatePath, retiredExpoForwardPatch);
-    }).catch(error => reportStartupFailure('expo forward', error));
+    })).catch(error => reportStartupFailure('expo forward', error));
     return forward;
   };
   const expoStartup = (pinnedExpoSelection ? attachPinnedExpo(pinnedExpoSelection)
@@ -752,6 +770,42 @@ async function main() {
     expoResEarly = reportStartupFailure('expo', error);
     return expoResEarly;
   });
+
+  const retireExpoPlacement = async () => {
+    if (expoResEarly?.reason === 'already_running') {
+      throw Object.assign(new Error('[expo] the dev supervisor did not launch the adopted Metro'),
+        { code: 'EEXPONOTOWNED' });
+    }
+    await expoResEarly?.retire?.();
+    expoResEarly = null;
+    localExpoRetired = true;
+    const previousForward = pinnedExpoForward;
+    if (previousForward) {
+      await previousForward.close();
+      pinnedExpoForward = null;
+    }
+  };
+  const expoControl = stackMode && runtimeStatePath && process.platform !== 'win32' && !remoteExpoPlan && !borrowedExpo
+    && startUi && !startMobile && !startTauri
+    ? await publishExpoPlacementControl({
+        runtimeStatePath,
+        apply: async ({ action, from, revision }) => {
+          await expoStartup;
+          return await transitionExpo(async () => {
+            startupAbort.signal.throwIfAborted();
+            if (action === 'retire') {
+              await retireExpoPlacement();
+              await recordStackRuntimeUpdate(runtimeStatePath, retiredExpoForwardPatch);
+              return { placement: 'disabled', port: null };
+            }
+            if (action !== 'apply') throw new Error('[expo] expected apply or retire');
+            const selection = parsePinnedExpoForward(from, revision);
+            const forward = await attachPinnedExpo(selection, retireExpoPlacement);
+            return { placement: selection.targetName, port: forward.port, pinnedSource: forward.patch.expo.pinnedSource };
+          });
+        },
+      }).catch(error => { reportStartupFailure('expo placement control', error); return null; })
+    : null;
 
   if (priorRuntimeServer.admitted) {
     console.log(
@@ -1179,7 +1233,7 @@ async function main() {
       await recordStackRuntimeUpdate(runtimeStatePath, {
         placement: {
           server: startServer ? 'local' : servicePlans.targets.find((plan) => plan.services.server)?.target.name ?? 'external',
-          ...(!pinnedExpoSelection ? { expo: startExpo ? 'local' : remoteExpoPlan?.target.name ?? 'disabled' } : {}),
+          ...(!pinnedExpoSelection && !localExpoRetired ? { expo: startExpo ? 'local' : remoteExpoPlan?.target.name ?? 'disabled' } : {}),
           daemon: startDaemon ? 'local' : servicePlans.targets.find((plan) => plan.services.daemon)?.target.name ?? 'disabled',
         },
         remoteTargets: Object.fromEntries(servicePlans.targets.map((plan) => [
@@ -1334,6 +1388,9 @@ async function main() {
       return;
     }
     shuttingDown = true;
+    startupAbort.abort();
+    await expoControl?.close().catch(error => console.error(error.message));
+    await expoTransition;
     const shutdownRequest = runtimeStatePath ? (await readStackRuntimeStateFile(runtimeStatePath).catch(() => null))?.stopRequest ?? null : null;
     const expectedStopState = runtimeStatePath ? await captureStackRuntimeStopSnapshot(runtimeStatePath).catch(() => null) : null;
     const preserveDaemonOnShutdown = shutdownRequest?.preserveDaemon === true;

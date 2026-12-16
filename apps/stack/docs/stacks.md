@@ -661,6 +661,54 @@ On a revision-tree source Stack, include `--managed-guest` on the reload when th
 
 Native development reloads check the served iOS and Android Metro JavaScript with the React Native installation’s pinned Hermes compiler before publishing readiness. A rejected bundle reports `EHERMESBUNDLE`, the platform and bundle position, and the original module when Metro supplies a matching source map.
 
+### Move a web-only Shared Expo producer to an exact dev-target checkout
+
+Use a clean detached checkout with the completed Stack dependency install for the
+selected commit. Keep that checkout fixed while Metro serves it. On the target,
+use the selected dev target's CLI home, the same name as the controller's target
+registry, and an existing QA Home URL reachable from the target:
+
+```bash
+export HAPPIER_STACK_STORAGE_DIR="$TARGET_CLI_HOME/stack-state"
+STACK="$PINNED_TREE/apps/stack/bin/hstack.mjs"
+PRODUCER=shared-expo-next
+"$STACK" stack new "$PRODUCER" --repo="$PINNED_TREE" --server=happier-server-light --db-provider=sqlite --no-copy-auth --non-interactive
+"$STACK" stack env "$PRODUCER" set HAPPIER_STACK_RUNTIME_MODE=source \
+  "HAPPIER_STACK_EXPO_PINNED_REVISION=$CUT_SHA" "HAPPIER_STACK_EXPO_DEV_PORT=$NL3_EXPO_PORT" HAPPIER_STACK_EXPO_HOST=localhost
+"$STACK" stack dev "$PRODUCER" --background --no-server --server-url="$QA_HOME_URL" \
+  --no-daemon --no-dev-targets --no-browser --no-watch
+```
+
+On a Linux or macOS controller, apply the exact producer to the running
+web-only Shared Expo dev supervisor:
+
+```bash
+hstack dev-targets placement apply expo "nl3/$PRODUCER" --rev="$CUT_SHA" --stack="$SHARED_EXPO_STACK" --json
+hstack stack info "$BORROWER" --json
+```
+
+Apply checks the worker's published revision and dependency install and waits
+for Metro through the controller's loopback SSH forward before retiring the
+previous owned Metro or tunnel. Existing borrowers keep the same producer
+Stack name. Reopen browser routes that captured the previous port and verify
+the actual Metro web bundle and the same QA Home. The returned port belongs to
+the controller and the remote Metro port stays on the worker.
+
+For a separate controller producer identity, start it with
+`hstack stack dev "$STAGED_STACK" --background --expo-from="nl3/$PRODUCER" --expo-revision="$CUT_SHA" --no-server --server-url="$QA_HOME_URL" --no-daemon --no-browser --no-watch`.
+New borrowers can select that Stack using `HAPPIER_STACK_EXPO_SOURCE_STACK`.
+
+The live apply and retire commands require a controller supervisor started with
+this tooling. A supervisor loaded before it was available reports
+`EEXPOCONTROLUNAVAILABLE` through the placement request. The separately staged
+producer remains available for a borrower rollout while the lifecycle owner
+arranges the incumbent transition.
+
+Run `hstack dev-targets placement retire expo --stack="$SHARED_EXPO_STACK" --json`
+to retire only the current route. Retiring a forward leaves its independently
+started target Metro available. Apply another staged producer to switch the
+route again while the same controller supervisor remains running.
+
 ### Place QA browsers independently (0.3 development)
 
 Set a browser pool without changing the stack's daemon placement:

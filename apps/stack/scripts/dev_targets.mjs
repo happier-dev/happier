@@ -377,6 +377,8 @@ async function main() {
         '  hstack dev-targets host prepare NAME...|--all-linux [--toolchain] [--create-user=NAME --home=PATH] [--tailscale --tailscale-authkey-stdin] [--lockdown[=tailscale-only|ssh-public]] [--auto-updates] [--grow-root] [--no-sleep] [--passwordless-sudo] [--passwordless-provisioning] [--fleet-ssh] [--disk-tmp] [--inotify] [--stack=NAME]',
         '    --inspect-ssh reads effective sshd policy and journal rejection counts only; --ssh-log-since=TIME selects the observation window.',
         '  hstack dev-targets placement show [--stack=NAME]',
+        '  hstack dev-targets placement apply expo TARGET/STACK --rev=SHA [--stack=NAME]',
+        '  hstack dev-targets placement retire expo [--stack=NAME]',
         '  hstack dev-targets move-server TARGET [--stack=NAME]',
         '  hstack dev-targets placement set server|expo local|TARGET [--stack=NAME]',
         '  hstack dev-targets placement set build local|prefer-target [--stack=NAME]',
@@ -921,6 +923,21 @@ async function main() {
         data: { path, stackName, config },
         text: `[dev-targets] updated placement for stack ${stackName}\n${JSON.stringify(config, null, 2)}`,
       });
+      return;
+    }
+    if (action === 'apply' || action === 'retire') {
+      if (positionals[2] !== 'expo') throw new Error('[dev-targets] live placement control supports Expo only');
+      const { requestExpoPlacement } = await import('./utils/dev/expo_placement_control.mjs');
+      try {
+        const data = await requestExpoPlacement({
+          stackName, action, from: positionals[3], revision: kv.get('--rev'),
+        });
+        printResult({ json, data, text: `[dev-targets] ${stackName} Expo placement: ${data.placement}${data.port ? ` on port ${data.port}` : ''}` });
+      } catch (error) {
+        if (!json) throw error;
+        printResult({ json, data: { code: error.code, error: error.message } });
+        process.exitCode = 1;
+      }
       return;
     }
     if (action === 'clear') {

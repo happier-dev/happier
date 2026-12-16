@@ -3,7 +3,7 @@ import { waitForExpoMetroRunning } from '../expo/expo.mjs';
 import { selectExpoDevMetroPort } from '../expo/metro_ports.mjs';
 import { requirePinnedExpoRevision } from '../dev/pinned_expo_source.mjs';
 import { assertCanonicalManagedStackName } from '../stack/names.mjs';
-import { spawnProc, killProcessTree } from '../proc/proc.mjs';
+import { formatFailureDiagnostic, spawnProc, killProcessTree } from '../proc/proc.mjs';
 import { createForwardReadiness } from './forward_readiness.mjs';
 import { resolveDevTargetSshConfigFile } from './mutagen_runtime.mjs';
 import { buildRemoteStackInlineCommand, buildSshForwardArgs, resolveRemoteStackStatePaths } from './remote_commands.mjs';
@@ -45,7 +45,12 @@ if (expo?.status === 'ready' && expo.webEnabled && isPidAlive(state.processes?.e
     env, signal, silent: true,
   });
   signal.throwIfAborted();
-  const loaded = result.code === 0 && result.out.trim() ? JSON.parse(result.out) : null;
+  if (result.code !== 0) {
+    throw Object.assign(new Error(
+      `[expo] could not read ${targetName}/${producerStack}'s runtime${formatFailureDiagnostic({ err: result.err, env })}`,
+    ), { code: 'EEXPOPRODUCERQUERYFAILED' });
+  }
+  const loaded = result.out.trim() ? JSON.parse(result.out) : null;
   if (loaded?.pinnedSource?.revision !== revision || !loaded.pinnedSource.installIdentity
     || !Number.isInteger(loaded.port) || loaded.port < 1 || loaded.port > 65535) {
     throw Object.assign(new Error(`[expo] ${targetName}/${producerStack} is not serving the requested exact install`),

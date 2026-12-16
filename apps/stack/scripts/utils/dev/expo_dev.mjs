@@ -836,6 +836,9 @@ async function startDevExpoServer({
     let closed = false;
     let restartTimer = null;
     let restartOperation = null;
+    let ownedExpoProc = null;
+    let exitOperation = null;
+    let placementRetired = false;
     let spawnedBefore = false;
     let retirementOperation = Promise.resolve();
     const restartAbort = new AbortController();
@@ -921,11 +924,12 @@ async function startDevExpoServer({
         const runStartedAtMs = Date.now();
         const onExit = (code, signal) => {
           const runEndedAtMs = Date.now();
-          void (async () => {
+          exitOperation = (async () => {
             // The process boundary closes only after its pipes and tee settle.
             // Never overlap a replacement with a child still being retired.
             await proc.completion;
             await clearRuntimeIfCurrent(proc.pid);
+            if (placementRetired) return;
             if (stopping() || !restartPolicy.enabled || restartPolicy.maxAttempts <= 0) {
               if (stackMode) await publishSourceRestartFailure({
                 stackBaseDir: autostart.baseDir, runnerPid: process.pid,
@@ -947,7 +951,7 @@ async function startDevExpoServer({
                 : `Expo exited unexpectedly (${describeExpoTermination({ code, signal, outputTracker })}); restarting in ${Math.ceil(delayMs / 1000)}s (attempt ${nextAttempt}).`
             );
             scheduleRestart(nextAttempt);
-          })();
+          })().catch(error => writeSupervisorLine(`Expo exit cleanup failed: ${error.message}`));
         };
         if (proc.exitCode !== null || proc.signalCode !== null) onExit(proc.exitCode, proc.signalCode);
         else proc.once('exit', onExit);
@@ -970,6 +974,7 @@ async function startDevExpoServer({
         onSpawned: async (proc, readiness) => {
           await requireSpawnedProcess(proc);
           supervisedProc = proc;
+          ownedExpoProc = proc;
           children.push(proc);
           await writeExpoState(proc, pinnedSource);
         },
@@ -1038,6 +1043,15 @@ async function startDevExpoServer({
     // Run the Expo CLI from the runner dir (where deps/bins live), but target the actual Expo project dir.
     const proc = await spawnTrackedExpo({ restartAttempt: initialAttempt });
 
+    const close = async () => {
+      closed = true;
+      clearTimeout(restartTimer);
+      restartAbort.abort();
+      // Replacement observes any retry already admitted by this owner.
+      await restartOperation;
+      await retirementOperation;
+      await pluginUiRetirement.idle();
+    };
     return {
       ok: true,
       skipped: false,
@@ -1046,15 +1060,20 @@ async function startDevExpoServer({
       proc,
       mode: expoModeLabel({ wantWeb, wantDevClient }),
       tailscale: tailscaleResult ?? null,
-      close: async () => {
-        closed = true;
-        clearTimeout(restartTimer);
-        restartAbort.abort();
-        // Replacement must observe the last child this owner published,
-        // including a retry already admitted when close was requested.
-        await restartOperation;
-        await retirementOperation;
-        await pluginUiRetirement.idle();
+      close,
+      retire: async () => {
+        placementRetired = true;
+        await close();
+        for (const child of [ownedExpoProc, tailscaleResult?.proc]) {
+          if (!child || child.exitCode != null || child.signalCode != null) continue;
+          const result = await killProcessTree(child, 'SIGTERM');
+          if (!result.ok && child.exitCode == null && child.signalCode == null) {
+            throw Object.assign(new Error(`[expo] owned process retirement failed (${result.reason})`),
+              { code: 'EEXPORETIREFAILED' });
+          }
+          await child.completion;
+        }
+        await exitOperation;
       },
     };
   };
