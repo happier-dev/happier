@@ -78,6 +78,7 @@ function fixture() {
   const host = (sessionId: string, accountId: string | null) => {
     const pid = nextPid++;
     let observe!: () => void;
+    let commandEnded = false;
     const session: TrackedSession = {
       trackingKey: legacyPidSessionTrackingKey(pid),
       pid,
@@ -100,10 +101,12 @@ function fixture() {
           events.push(`end:${sessionId}`);
           if (lifecycleStateReason) recorded.set(sessionId, lifecycleStateReason);
           tracked.delete(session.trackingKey);
+          commandEnded = true;
           producer.notifyChanged();
           observe();
           return true;
         },
+        hasReportedCommandEnd: () => commandEnded,
         observed: new Promise<void>((resolve) => {
           observe = resolve;
         }),
