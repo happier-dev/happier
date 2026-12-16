@@ -1652,3 +1652,358 @@ it.each(['successorLinkFleetAdd', 'reinstallSuccessorLink'] as const)(
         }
     },
 );
+
+it('consumes authoritative writeTransition results directly and keeps reconciliation reads for uncertain or non-running outcomes', async () => {
+    const buildScenario = () => {
+        const environment = createDeploymentEnvironmentDetailV1();
+        environment.content.ownServer = OwnServerEnvironmentConfigurationV1Schema.parse({
+            ...environment.content.ownServer,
+            autoRestorePreviousRelease: false,
+        });
+        const link = environment.targetLinks[0].targetLink;
+        link.machines = ['machine-a'];
+        link.members = [{ machineId: 'machine-a', installationId: 'installation-a', state: 'active' }];
+        delete link.activeDeploymentId;
+        const receipt = createDeploymentReceiptDetailV1();
+        receipt.deployment = {
+            ...receipt.deployment,
+            id: 'candidate',
+            state: 'queued',
+            revision: 1,
+            targetLinkId: link.id,
+            acceptedExecution: {
+                v: 1,
+                controller: { machineId: environment.environment.controllerMachineId, installationId: 'installation-a' },
+                members: link.members,
+            },
+        };
+        const nativeBasis = {
+            manifestFingerprint: 'native-manifest',
+            configInputDigests: [],
+            physicalProjectName: 'native-project',
+            toolVersion: '2.39.4',
+            services: ['app'],
+            profiles: [],
+        };
+        const builtImages = [{
+            service: 'app',
+            platform: 'linux/amd64',
+            configDigest: `sha256:${'b'.repeat(64)}`,
+            manifestDigest: `sha256:${'c'.repeat(64)}`,
+        }];
+        receipt.content = DeploymentOwnServerContentV1Schema.parse({
+            ...receipt.content,
+            machines: ['machine-a'],
+            buildMachineId: 'machine-a',
+            onFailure: 'rollbackAll',
+            images: builtImages,
+            ownServer: {
+                approvedInputBasis: OwnServerDeploymentInputBasisV1Schema.parse({
+                    v: 1,
+                    environmentId: environment.environment.id,
+                    environmentRevision: environment.environment.revision,
+                    targetLinkId: link.id,
+                    targetLinkRevision: link.revision,
+                    sourceIntent: receipt.content.sourceIntent,
+                    ...nativeBasis,
+                    members: link.members.map(({ machineId, installationId }) => ({ machineId, installationId })),
+                    bindings: [],
+                    ownServer: environment.content.ownServer,
+                    images: builtImages,
+                    runtimeProjections: [{ machineId: 'machine-a', installationId: 'installation-a', ...nativeBasis, platform: 'linux/amd64' }],
+                }),
+                buildSecretRevisions: [],
+                imageArchives: [{
+                    image: builtImages[0],
+                    holder: { serverId: 'home', machineId: 'machine-a', installationId: 'installation-a', rootPath: '/owned/archives', path: '/owned/archives/app.tar' },
+                    sizeBytes: 1,
+                    sha256: 'a'.repeat(64),
+                }],
+            },
+            machineResults: [{
+                machineId: 'machine-a',
+                installationId: 'installation-a',
+                activation: 'pending',
+                health: 'unknown',
+                steps: [],
+            }],
+        });
+        const request: OwnServerDeploymentRequest = {
+            actionId: 'deployments.deploy',
+            input: {
+                serverId: 'home',
+                environmentId: environment.environment.id,
+                expectedRevision: environment.environment.revision,
+                targetLinkId: link.id,
+                expectedTargetLinkRevision: link.revision,
+                requestKey: 'rollout-authoritative-write',
+                contentArtifactId: receipt.deployment.contentArtifactId,
+                contentHeaderVersion: 1,
+                contentBodyVersion: 1,
+            },
+            receipt: {
+                ok: true,
+                environmentId: environment.environment.id,
+                revision: environment.environment.revision,
+                deploymentId: receipt.deployment.id,
+                deploymentRevision: receipt.deployment.revision,
+                state: 'queued',
+            },
+            context: { operationAcceptance: { operationId: receipt.deployment.actionOperationId, accept() {} } },
+        };
+        return { environment, link, receipt, request };
+    };
+
+    const lostAck = () => projectDeploymentTransitionOutcomeUnknownForHost(
+        Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }),
+    );
+
+    // 1. rejectBeforeEffects: authoritative 'failed' / 'cancelled' results require 0 readReceipt calls;
+    //    lost-ACK ('outcome_unknown') reconciles via readReceipt (resolving committed settlement or preserving outcome_unknown).
+    for (const mode of ['failed', 'cancelled', 'lostAckCommitted', 'lostAckUnresolved'] as const) {
+        const { environment, link, receipt, request } = buildScenario();
+        const projectedLostAck = lostAck();
+        let readReceiptCalls = 0;
+        const host: OwnServerDeploymentTargetHostInput = {
+            credentials: { token: 'rollout-token', encryption: null },
+            machineId: 'machine-a',
+            serverId: 'home',
+            serverHttpBaseUrl: 'https://home.test',
+            async readEnvironment() { return structuredClone(environment); },
+            async readReceipt() { readReceiptCalls += 1; return structuredClone(receipt); },
+            async readMemberVersions() {
+                return [{ machineId: 'machine-a', installationId: 'installation-a', activation: 'pending', health: 'unknown', currentDeploymentId: 'prior-serving', steps: [] }];
+            },
+            async writeTransition(input) {
+                if (input.expectedRevision !== receipt.deployment.revision) {
+                    return { ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict' };
+                }
+                if (mode === 'lostAckUnresolved') return projectedLostAck;
+                const settledState = mode === 'cancelled' ? 'cancelled' : 'failed';
+                receipt.deployment = { ...receipt.deployment, state: settledState, revision: receipt.deployment.revision + 1 };
+                receipt.content = DeploymentOwnServerContentV1Schema.parse(structuredClone(input.content));
+                if (mode === 'lostAckCommitted') return projectedLostAck;
+                return {
+                    ok: true, environmentId: environment.environment.id, revision: environment.environment.revision,
+                    deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: settledState,
+                };
+            },
+            async dispatchMember() { throw new Error('dispatchMember should not run before rejection'); },
+            runtime: { async acquire() { throw new Error('runtime unused'); } },
+        };
+        const outcome = await executeOwnServerRollout(host, request, {
+            environment, link, receipt, servingReceipt: null, retainedSourceIntent: null, signal: new AbortController().signal,
+        });
+        if (mode === 'failed') {
+            expect(readReceiptCalls).toBe(0);
+            expect(outcome).toMatchObject({ ok: false, errorCode: 'rollback_image_unavailable' });
+        } else if (mode === 'cancelled') {
+            expect(readReceiptCalls).toBe(0);
+            expect(outcome).toMatchObject({ ok: true, state: 'cancelled', deploymentRevision: 2 });
+        } else if (mode === 'lostAckCommitted') {
+            expect(readReceiptCalls).toBe(1);
+            expect(outcome).toMatchObject({ ok: false, errorCode: 'rollback_image_unavailable' });
+        } else {
+            expect(readReceiptCalls).toBe(1);
+            expect(outcome).toEqual(projectedLostAck);
+        }
+    }
+
+    // 2. preserveFailure: authoritative 'running' write consumes result directly (0 extra readReceipt);
+    //    real lost-ACK ('outcome_unknown') reconciles via readReceipt so committed revisions advance for the final CAS,
+    //    and unresolved lost-ACK with a late commit after readReceipt propagates the original diagnostic without a second write.
+    for (const mode of ['running', 'lostAckCommitted', 'lostAckUnresolvedLateCommit'] as const) {
+        const { environment, link, receipt, request } = buildScenario();
+        receipt.content.onFailure = 'keepPartial';
+        const projectedLostAck = lostAck();
+        let readReceiptCalls = 0;
+        let runningWrites = 0;
+        let writeCalls = 0;
+        const host: OwnServerDeploymentTargetHostInput = {
+            credentials: { token: 'rollout-token', encryption: null },
+            machineId: 'machine-a',
+            serverId: 'home',
+            serverHttpBaseUrl: 'https://home.test',
+            async readEnvironment() { return structuredClone(environment); },
+            async readReceipt() {
+                readReceiptCalls += 1;
+                const snapshot = structuredClone(receipt);
+                // Simulate the first write committing on Home right after the reconciliation read returns pre-write state.
+                if (mode === 'lostAckUnresolvedLateCommit' && readReceiptCalls === 2) {
+                    receipt.deployment.revision += 1;
+                }
+                return snapshot;
+            },
+            async writeTransition(input) {
+                writeCalls += 1;
+                if (input.expectedRevision !== receipt.deployment.revision) {
+                    return { ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict' };
+                }
+                const isPreserveWrite = input.state === 'running' && ++runningWrites === 2;
+                if (isPreserveWrite && mode === 'lostAckUnresolvedLateCommit') return projectedLostAck;
+                receipt.deployment = { ...receipt.deployment, state: input.state, revision: receipt.deployment.revision + 1 };
+                receipt.content = DeploymentOwnServerContentV1Schema.parse(structuredClone(input.content));
+                if (isPreserveWrite && mode === 'lostAckCommitted') return projectedLostAck;
+                return {
+                    ok: true, environmentId: environment.environment.id, revision: environment.environment.revision,
+                    deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: input.state,
+                };
+            },
+            async dispatchMember() {
+                return { ok: false, errorCode: 'machine_unavailable', error: 'machine_unavailable' };
+            },
+            runtime: { async acquire() { throw new Error('runtime unused'); } },
+        };
+        const outcome = await executeOwnServerRollout(host, request, {
+            environment, link, receipt, servingReceipt: null, retainedSourceIntent: null, signal: new AbortController().signal,
+        });
+        if (mode === 'running') {
+            // 1 readReceipt after dispatchMember (child proof), 0 redundant readReceipt after preserveFailure writeTransition.
+            expect(readReceiptCalls).toBe(1);
+            expect(writeCalls).toBe(3);
+            expect(outcome).toMatchObject({ ok: true, state: 'failed' });
+        } else if (mode === 'lostAckCommitted') {
+            // 1 readReceipt after dispatchMember + 1 reconciliation readReceipt after lost ACK -> final CAS succeeds.
+            expect(readReceiptCalls).toBe(2);
+            expect(writeCalls).toBe(3);
+            expect(outcome).toMatchObject({ ok: true, state: 'failed' });
+        } else {
+            // 1 readReceipt after dispatchMember + 1 reconciliation readReceipt (pre-write, followed by late commit) ->
+            // propagates original typed outcome_unknown without issuing a second write('outcome_unknown') or deployment_conflict.
+            expect(readReceiptCalls).toBe(2);
+            expect(writeCalls).toBe(2);
+            expect(outcome).toEqual(projectedLostAck);
+        }
+    }
+
+    // 3. compensation (rollbackAll): unresolved lost-ACK during preserveFailure on restore propagates original
+    //    diagnostic immediately without dispatching the next member or issuing a final 'failed' write.
+    {
+        const { environment, link, receipt, request } = buildScenario();
+        environment.content.ownServer = OwnServerEnvironmentConfigurationV1Schema.parse({
+            ...environment.content.ownServer,
+            autoRestorePreviousRelease: true,
+        });
+        link.machines = ['machine-a', 'machine-b'];
+        link.members = [
+            { machineId: 'machine-a', installationId: 'installation-a', state: 'active' },
+            { machineId: 'machine-b', installationId: 'installation-b', state: 'active' },
+        ];
+        link.activeDeploymentId = 'uniform-v1';
+        receipt.deployment.acceptedExecution!.members = link.members;
+        receipt.content.machines = [...link.machines];
+        receipt.content.machineResults = link.members.map(({ machineId, installationId }) => ({
+            machineId, installationId, activation: 'pending' as const, health: 'unknown' as const, steps: [],
+        }));
+        const serving = structuredClone(receipt);
+        serving.deployment = { ...serving.deployment, id: 'uniform-v1', state: 'succeeded', revision: 1 };
+        const projectedLostAck = lostAck();
+        const dispatchedPhases: string[] = [];
+        let writeCalls = 0;
+        let runningWrites = 0;
+        let reconcileReadHit = false;
+        const host: OwnServerDeploymentTargetHostInput = {
+            credentials: { token: 'rollout-token', encryption: null },
+            machineId: 'machine-a',
+            serverId: 'home',
+            serverHttpBaseUrl: 'https://home.test',
+            async readEnvironment() { return structuredClone(environment); },
+            async readReceipt({ deploymentId }) {
+                if (deploymentId === 'uniform-v1') return structuredClone(serving);
+                const snapshot = structuredClone(receipt);
+                if (reconcileReadHit) {
+                    reconcileReadHit = false;
+                    // Late commit right after reconciliation read returns pre-write state.
+                    receipt.deployment.revision += 1;
+                }
+                return snapshot;
+            },
+            async writeTransition(input) {
+                writeCalls += 1;
+                if (input.expectedRevision !== receipt.deployment.revision) {
+                    return { ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict' };
+                }
+                // runningWrites: 1=start, 2=preserveFailure(activate), 3=preserveFailure(restore machine-a) -> lost ACK.
+                if (input.state === 'running' && ++runningWrites === 3) {
+                    reconcileReadHit = true;
+                    return projectedLostAck;
+                }
+                receipt.deployment = { ...receipt.deployment, state: input.state, revision: receipt.deployment.revision + 1 };
+                receipt.content = DeploymentOwnServerContentV1Schema.parse(structuredClone(input.content));
+                return {
+                    ok: true, environmentId: environment.environment.id, revision: environment.environment.revision,
+                    deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: input.state,
+                };
+            },
+            async dispatchMember(input) {
+                dispatchedPhases.push(`${input.phase}:${input.machineId}`);
+                if (input.phase === 'observe') {
+                    return {
+                        ok: true, environmentId: environment.environment.id, revision: environment.environment.revision,
+                        deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: 'running',
+                    };
+                }
+                return { ok: false, errorCode: 'machine_unavailable', error: 'machine_unavailable' };
+            },
+            runtime: { async acquire() { throw new Error('runtime unused'); } },
+        };
+        const outcome = await executeOwnServerRollout(host, request, {
+            environment, link, receipt, servingReceipt: serving, retainedSourceIntent: null, signal: new AbortController().signal,
+        });
+        expect(dispatchedPhases).toEqual(['observe:machine-a', 'observe:machine-b', 'activate:machine-a', 'restore:machine-a']);
+        expect(writeCalls).toBe(3);
+        expect(outcome).toEqual(projectedLostAck);
+    }
+
+    // 4. dispatch failure enrichment: authoritative 'running' write consumes result directly (0 extra readReceipt);
+    //    real lost-ACK ('outcome_unknown') reconciles via readReceipt so the final CAS succeeds.
+    for (const mode of ['running', 'lostAckCommitted'] as const) {
+        const { environment, link, receipt, request } = buildScenario();
+        receipt.content.onFailure = 'keepPartial';
+        const projectedLostAck = lostAck();
+        let readReceiptCalls = 0;
+        let runningWrites = 0;
+        const host: OwnServerDeploymentTargetHostInput = {
+            credentials: { token: 'rollout-token', encryption: null },
+            machineId: 'machine-a',
+            serverId: 'home',
+            serverHttpBaseUrl: 'https://home.test',
+            async readEnvironment() { return structuredClone(environment); },
+            async readReceipt() { readReceiptCalls += 1; return structuredClone(receipt); },
+            async writeTransition(input) {
+                if (input.expectedRevision !== receipt.deployment.revision) {
+                    return { ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict' };
+                }
+                const isEnrichWrite = input.state === 'running' && ++runningWrites === 2;
+                receipt.deployment = { ...receipt.deployment, state: input.state, revision: receipt.deployment.revision + 1 };
+                receipt.content = DeploymentOwnServerContentV1Schema.parse(structuredClone(input.content));
+                if (isEnrichWrite && mode === 'lostAckCommitted') return projectedLostAck;
+                return {
+                    ok: true, environmentId: environment.environment.id, revision: environment.environment.revision,
+                    deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: input.state,
+                };
+            },
+            async dispatchMember() {
+                // Member authored a failed row and basic failure on Home before transport returned richer diagnostic.
+                receipt.deployment.revision += 1;
+                receipt.content.machineResults = [{
+                    machineId: 'machine-a', installationId: 'installation-a',
+                    actionOperationId: receipt.deployment.actionOperationId,
+                    activation: 'failed', health: 'unknown', steps: [],
+                }];
+                receipt.content.failure = { code: 'deployment_health_failed', phase: 'activate' };
+                return {
+                    ok: false, errorCode: 'deployment_health_failed', error: 'deployment_health_failed',
+                    failureCause: { phase: 'deployment.activate', errorCode: 'deployment_health_failed', errorClass: 'ActionFailure' },
+                };
+            },
+            runtime: { async acquire() { throw new Error('runtime unused'); } },
+        };
+        const outcome = await executeOwnServerRollout(host, request, {
+            environment, link, receipt, servingReceipt: null, retainedSourceIntent: null, signal: new AbortController().signal,
+        });
+        expect(readReceiptCalls).toBe(mode === 'running' ? 1 : 2);
+        expect(outcome).toMatchObject({ ok: true, state: 'failed' });
+        expect(receipt.content.failure?.failureCause?.phase).toBe('deployment.activate');
+    }
+});

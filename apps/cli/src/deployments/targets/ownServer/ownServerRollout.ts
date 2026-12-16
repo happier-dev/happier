@@ -66,6 +66,29 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
     const write = (state: 'running' | 'succeeded' | 'running_unverified' | 'failed' | 'cancelled' | 'outcome_unknown',
         content = receipt.content, telemetry?: Pick<DeploymentMachineResultV1, 'telemetryMachineId' | 'telemetryTokenHash'>) => host.writeTransition({ environmentId: receipt.deployment.environmentId,
         deploymentId: receipt.deployment.id, receiptHeader: receipt.deployment, expectedRevision: receipt.deployment.revision, state, content, context, ...telemetry });
+    let unresolvedTransitionWrite: ActionExecuteFailure | undefined;
+    const applyRunningWrite = async (written: OwnServerDeploymentResult, content: OwnServerDeploymentReceipt['content']): Promise<OwnServerDeploymentResult> => {
+        if (written.ok) {
+            if (written.state === 'running') {
+                receipt = { ...receipt, content, deployment: { ...receipt.deployment,
+                    state: written.state, revision: written.deploymentRevision } };
+                return written;
+            }
+            await read();
+            return result();
+        }
+        if (written.errorCode !== 'outcome_unknown') return written;
+        const beforeRevision = receipt.deployment.revision;
+        try {
+            await read();
+        } catch {
+            unresolvedTransitionWrite = written;
+            return written;
+        }
+        if (receipt.deployment.revision > beforeRevision) return result();
+        unresolvedTransitionWrite = written;
+        return written;
+    };
     const member = (machineId: string) => receipt.content.machineResults.find(row => row.machineId === machineId);
     const projectFailure = (phase: DeploymentReceiptFailureV1['phase'], code: string, error?: unknown): DeploymentReceiptFailureV1 => {
         const projected = error === undefined ? undefined : projectDeploymentReceiptFailure(projectDeploymentFailure(code, error), phase);
@@ -89,11 +112,11 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
         if (isDeepStrictEqual(previous, row) && isDeepStrictEqual(receipt.content.failure, failure)) return result();
         const machineResults = previous ? receipt.content.machineResults.map(value => value.machineId === machineId ? row : value)
             : [...receipt.content.machineResults, row];
-        const written = await write('running', { ...receipt.content, machineResults,
+        const nextContent = { ...receipt.content, machineResults,
             // Preserve the originating failure across compensation's later refusals.
-            failure });
-        if (written.ok) await read();
-        return written;
+            failure };
+        const written = await write('running', nextContent);
+        return await applyRunningWrite(written, nextContent);
     };
     const localAdmitted = (target: DeploymentTargetLinkHeaderV1['members'][number]) => target.machineId === host.machineId
         ? { admitted: { environment: initial.environment, receipt,
@@ -152,16 +175,19 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
             if (receipt.content.failure) {
                 const failure = projectFailure(phase, dispatched.errorCode, dispatched);
                 if (!isDeepStrictEqual(receipt.content.failure, failure)) {
-                    const written = await write('running', { ...receipt.content, failure });
+                    const nextContent = { ...receipt.content, failure };
+                    const written = await applyRunningWrite(await write('running', nextContent), nextContent);
                     if (!written.ok) return written;
-                    await read();
                 }
             }
             // This failed activation authored its cleanup step, and the
             // child response carries the separate cleanup diagnostic.
             return phase === 'activate' && cleanup?.state === 'failed' ? dispatched : result();
         }
-        if (!dispatched.ok && phase !== 'observe') await preserveFailure(target.machineId, target.installationId, phase, dispatched);
+        if (!dispatched.ok && phase !== 'observe') {
+            const preserved = await preserveFailure(target.machineId, target.installationId, phase, dispatched);
+            if (!preserved.ok && preserved.errorCode === 'outcome_unknown') return preserved;
+        }
         return !dispatched.ok && phase === 'cleanup' ? projectOwnServerCandidateCleanupFailure(dispatched) : dispatched;
     };
     if (isDeploymentSettledV1(receipt.deployment.state) || receipt.deployment.state === 'outcome_unknown') return result();
@@ -169,9 +195,16 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
     if (receipt.deployment.state !== 'queued') return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' };
     if (!receipt.content.ownServer?.approvedInputBasis) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
     const rejectBeforeEffects = async (errorCode: string): Promise<OwnServerDeploymentResult> => {
+        const beforeRevision = receipt.deployment.revision;
         const settled = await write('failed', { ...receipt.content, failure: { code: errorCode, phase: 'admission' } });
-        if (!settled.ok) return settled;
-        await read();
+        if (settled.ok) return settled.state === 'failed' ? { ok: false, errorCode, error: errorCode } : settled;
+        if (settled.errorCode !== 'outcome_unknown') return settled;
+        try {
+            await read();
+        } catch {
+            return settled;
+        }
+        if (receipt.deployment.revision <= beforeRevision && receipt.deployment.state === 'queued') return settled;
         return receipt.deployment.state === 'failed' ? { ok: false, errorCode, error: errorCode } : result();
     };
     const readRecovery = async () => {
@@ -274,6 +307,7 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
                 // Join with U's retained artifacts. A distinct requested B may
                 // continue through ordinary build/rollout after enrollment.
                 const restored = await dispatch(target, 'restore', admitted.selected.deployment.id);
+                if (unresolvedTransitionWrite) return unresolvedTransitionWrite;
                 if (!current()) return finishChild(restored);
                 const row = member(target.machineId);
                 if (!restored.ok && restored.errorCode === 'outcome_unknown' || row?.restoration === 'outcome_unknown') {
@@ -356,6 +390,7 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
         for (const target of initial.link.members) {
             attempted.push(target);
             const executed = await dispatch(target, 'activate', receipt.deployment.id);
+            if (unresolvedTransitionWrite) return unresolvedTransitionWrite;
             if (!current()) return finishChild(executed);
             const row = member(target.machineId);
             if (!executed.ok && executed.errorCode === 'outcome_unknown' || row?.activation === 'outcome_unknown') return await write('outcome_unknown');
@@ -400,6 +435,7 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
                             || initial.environment.content.ownServer?.autoRestorePreviousRelease !== false) {
                             for (const currentMember of recovery.link.members) {
                                 const restored = await dispatch(currentMember, 'restore', recovery.selected.deployment.id);
+                                if (unresolvedTransitionWrite) return unresolvedTransitionWrite;
                                 if (!current()) return finishChild(restored);
                             }
                         }
@@ -409,6 +445,7 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
                         // while it held the native generation witness.
                         if (nativeCleanup && currentMember.machineId === target.machineId) continue;
                         const cleaned = await dispatch(currentMember, 'cleanup', receipt.deployment.id);
+                        if (unresolvedTransitionWrite) return unresolvedTransitionWrite;
                         if (!cleaned.ok) cleanupFailure ??= cleaned;
                         if (!current()) return finishChild(cleaned);
                     }
