@@ -96,7 +96,9 @@ export function PluginAddModal(props: CustomModalInjectedProps & Readonly<{ para
                 title={catalog.discoverError ?? t(seedRequested ? 'settingsPlugins.surfaces.listingNotFoundTitle' : 'settingsPlugins.surfaces.emptyTitle')}
                 action={catalog.discoverError ? { label: t('common.retry'), onPress: catalog.refreshDiscover } : undefined} />,
         },
-        renderDetail: entry => <PluginAddDetail entry={entry} sources={sources} onSelection={setSelection} />,
+        renderDetail: entry => seedEntry
+            ? <PluginAddDetail entry={seedEntry} detail={catalog} onSelection={setSelection} />
+            : <PluginAddBrowseDetail entry={entry} sources={sources} onSelection={setSelection} />,
         detailFooter: entry => ({ primary: {
             label: t('settingsPlugins.pendingChangeReviewAction'),
             ...(!selection?.pointer || selection.key !== keyOf(entry) ? { disabledReason: t('common.loading') } : {}),
@@ -261,12 +263,23 @@ const gitStyles = StyleSheet.create((theme) => ({
     previewDetails: { gap: theme.space.s4 },
 }));
 
-function PluginAddDetail(props: Readonly<{ entry: PluginMarketplaceCatalogEntry; sources: ReturnType<typeof useRegistrySources>;
-    onSelection: (selection: Selection) => void }>) {
-    const { entry, onSelection } = props;
+function PluginAddBrowseDetail({ entry, sources, onSelection }: Readonly<{
+    entry: PluginMarketplaceCatalogEntry;
+    sources: ReturnType<typeof useRegistrySources>;
+    onSelection: (selection: Selection) => void;
+}>) {
     // Native identity and the published pin select one body; package/trust facts never come from a title or route guess.
     const detail = usePluginCatalogWithSources({ enabled: entry.itemId !== undefined, selection: { sourceId: entry.sourceId, itemId: entry.itemId ?? '',
-        ...(entry.version ? { version: entry.version } : {}) } }, props.sources);
+        ...(entry.version ? { version: entry.version } : {}) } }, sources);
+    return <PluginAddDetail entry={entry} detail={detail} onSelection={onSelection} />;
+}
+
+function PluginAddDetail({ entry, detail, onSelection }: Readonly<{
+    entry: PluginMarketplaceCatalogEntry;
+    detail: Pick<ReturnType<typeof usePluginCatalogWithSources>,
+        'discoverEntries' | 'selectedItem' | 'current' | 'loadingDiscover' | 'refreshDiscover'>;
+    onSelection: (selection: Selection) => void;
+}>) {
     const selected = detail.discoverEntries[0];
     const selectedItem = detail.selectedItem;
     React.useEffect(() => {
