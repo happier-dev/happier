@@ -3848,6 +3848,61 @@ describe('ApiSessionClient pending-queue turn-end drain', () => {
     expect((client as any).canonicalPendingDeliveryByLocalId.has('discarded-local')).toBe(false);
   });
 
+  it('delivers the next Send Now after the relay settled the first claim while its reply is still outstanding', async () => {
+    const client = await createClient({
+      latestTurnStatus: 'completed',
+      pendingCount: 2,
+      pendingVersion: 1,
+      metadata: { deliveredUserMessageSeqV1: 0, flavor: 'claude' },
+    });
+    await waitForCurrentPendingInputContract(client);
+    const invocations: string[] = [];
+    client.onUserMessage((message) => {
+      if (message.localId) invocations.push(message.localId);
+    });
+    const first = createProviderDeliveryMaterializeResult('first-send-now', 2);
+    const second = createProviderDeliveryMaterializeResult('second-send-now', 4);
+    const explicit = {
+      requestedAction: { v: 1 as const, kind: 'send_now' as const },
+      providerAction: 'interrupt_and_send' as const,
+    };
+    materializeNextMock
+      .mockResolvedValueOnce({ ...first, message: { ...first.message, ...explicit } })
+      .mockResolvedValueOnce({ ...first, didWrite: false, message: { ...first.message, ...explicit } })
+      .mockResolvedValueOnce({ ...second, message: { ...second.message, ...explicit } });
+    const reply = createDeferred<void>();
+    resolveAcceptedPendingDeliveryMock.mockImplementationOnce(async () => {
+      await reply.promise;
+      return {
+        didResolve: true,
+        message: { ...first.message, id: 'relay-first-send-now', seq: 1, deliveryState: null },
+      };
+    });
+
+    try {
+      const request = { reconcileWhenEmpty: 'force' } as const;
+      await expect(client.materializeNextPendingMessageSafely(request)).resolves.toMatchObject({
+        type: 'materialized', localId: first.localId,
+      });
+      createClaudeRemoteUnifiedProviderInputOutcomeGeneration(client, {
+        isCurrentRuntimeMode: () => true,
+      }).observeAccepted({ userMessageLocalIds: [first.localId] });
+      await waitUntil(() => resolveAcceptedPendingDeliveryMock.mock.calls.length === 1);
+      // The first claim remains delivering until the relay commits. Its rejoin is
+      // a no-op for native input even when the client asks about a later action.
+      await expect(client.materializeNextPendingMessageSafely({ ...request })).resolves.toEqual({ type: 'no_pending' });
+      expect(invocations).toEqual([first.localId]);
+      await expect(client.materializeNextPendingMessageSafely({ ...request })).resolves.toMatchObject({
+        type: 'materialized', localId: second.localId,
+      });
+      expect(invocations).toEqual([first.localId, second.localId]);
+      expect(listDeliveryStatusesMock).not.toHaveBeenCalled();
+    } finally {
+      reply.resolve(undefined);
+      await client.close();
+    }
+  });
+
   it('does not let terminal reconciliation erase late acceptance after an uncertain delivery was dismissed', async () => {
     const dismissedLocalId = 'dismissed-uncertain-local';
     const laterLocalId = 'later-local';
@@ -4464,10 +4519,11 @@ describe('ApiSessionClient pending-queue turn-end drain', () => {
       deliveryState,
     });
 
-    confirmProviderInputAccepted(client, 'stale-accepted-provider-m1');
-    await waitUntil(() => resolveAcceptedPendingDeliveryMock.mock.calls.length === 1);
-
     listDeliveryStatusesMock.mockResolvedValueOnce([]);
+    const eligibilityChanged = client.waitForPendingEligibilityUpdate(AbortSignal.timeout(1_000));
+    confirmProviderInputAccepted(client, 'stale-accepted-provider-m1');
+    await expect(eligibilityChanged).resolves.toBe(true);
+
     await expect(client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' })).resolves.toMatchObject({
       type: 'materialized',
       localId: 'stale-accepted-provider-m2',

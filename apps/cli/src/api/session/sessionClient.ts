@@ -1740,11 +1740,11 @@ export class ApiSessionClient extends EventEmitter {
         return didClear;
     }
 
-    private async retireStaleCanonicalPendingDeliveryAfterTerminalMiss(
+    private recordTerminalCanonicalPendingDeliveryMiss(
         localId: string,
         operation: 'accepted' | 'block',
         error: unknown,
-    ): Promise<boolean> {
+    ): boolean {
         if (!isTerminalPendingDeliveryNotFound(operation, error)) return false;
 
         const diagnostic = {
@@ -1795,7 +1795,7 @@ export class ApiSessionClient extends EventEmitter {
     private async resolveAcceptedCanonicalPendingDelivery(
         localId: string,
         authority: AcceptedCanonicalPendingDeliveryOperationAuthority,
-    ): Promise<void> {
+    ): Promise<'terminal_miss' | void> {
         const claim = this.canonicalPendingDeliveryByLocalId.get(localId);
         if (!claim) return;
         const terminalHandoff = claim.acceptedDeliveryKind === 'terminal_handoff';
@@ -1871,7 +1871,9 @@ export class ApiSessionClient extends EventEmitter {
                     error: serializedError,
                 });
                 if (!this.isAcceptedCanonicalPendingDeliveryOperationCurrent(authority)) return;
-                if (await this.retireStaleCanonicalPendingDeliveryAfterTerminalMiss(localId, 'accepted', error)) return;
+                if (this.recordTerminalCanonicalPendingDeliveryMiss(localId, 'accepted', error)) {
+                    return 'terminal_miss';
+                }
                 if (this.canonicalPendingDeliveryByLocalId.has(localId)) {
                     const retryDirective = readAcceptedPendingQueueV2DeliveryRetryDirective(error);
                     const isResponseLoss = Boolean(
@@ -1923,34 +1925,34 @@ export class ApiSessionClient extends EventEmitter {
             this.runtimeTerminationAbortController.signal,
             this.providerInputOutcomeProducerAbortController.signal,
         ]);
-        const resolve = async () => {
-            while (
-                !producerSignal.aborted
-                && producerGeneration === this.providerInputOutcomeProducerGeneration
-                && this.canonicalPendingDeliveryByLocalId.has(localId)
-                && this.providerInputTerminalOutcomeByLocalId.get(localId) === 'accepted'
-            ) {
-                const authority = this.captureAcceptedCanonicalPendingDeliveryOperationAuthority(producerGeneration, producerSignal);
-                if (!authority) {
-                    if (!order) return;
-                    // Keep the reservation while disconnected. Waiting for Pending input
-                    // readiness would cycle with replay, which can depend on this same queue.
-                    await once(this, ACCEPTED_PENDING_SETTLEMENT_CONNECTED, { signal: producerSignal });
-                    continue;
-                }
-                const attempt = this.resolveAcceptedCanonicalPendingDelivery(localId, authority);
-                this.trackAcceptedCanonicalPendingDeliveryResolution(attempt, authority.sessionConnectionEpoch);
-                await attempt;
-                if (!order || this.isAcceptedCanonicalPendingDeliveryOperationCurrent(authority)) return;
-            }
-        };
         // A provider with an ordered transcript reserves its position on acceptance. Only
         // attempts on a specific transport are joined by the Session reconnect and close paths.
         const run = async () => {
+            let terminalMiss = false;
             try {
-                await resolve();
+                while (
+                    !producerSignal.aborted
+                    && producerGeneration === this.providerInputOutcomeProducerGeneration
+                    && this.canonicalPendingDeliveryByLocalId.has(localId)
+                    && this.providerInputTerminalOutcomeByLocalId.get(localId) === 'accepted'
+                ) {
+                    const authority = this.captureAcceptedCanonicalPendingDeliveryOperationAuthority(producerGeneration, producerSignal);
+                    if (!authority) {
+                        if (!order) return;
+                        // Pending readiness can depend on replay, so use the transport wake.
+                        await once(this, ACCEPTED_PENDING_SETTLEMENT_CONNECTED, { signal: producerSignal });
+                        continue;
+                    }
+                    const attempt = this.resolveAcceptedCanonicalPendingDelivery(localId, authority);
+                    this.trackAcceptedCanonicalPendingDeliveryResolution(attempt, authority.sessionConnectionEpoch);
+                    terminalMiss = (await attempt) === 'terminal_miss';
+                    if (terminalMiss || !order || this.isAcceptedCanonicalPendingDeliveryOperationCurrent(authority)) return;
+                }
             } finally {
                 this.acceptedCanonicalPendingDeliveryResolutionLocalIdsInFlight.delete(localId);
+                // Once settlement can no longer return an exact receipt, an authoritative
+                // Pending status can retire the remaining local claim.
+                if (terminalMiss && !this.closed) this.publishPendingEligibilityWake();
             }
         };
         const settlement = order ? order.runInOrder(run) : run();
@@ -1965,12 +1967,12 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     private trackAcceptedCanonicalPendingDeliveryResolution(
-        resolution: Promise<void>,
+        resolution: Promise<'terminal_miss' | void>,
         sessionConnectionEpoch: number,
     ): void {
         // The scheduling owner reports errors. The transport drain joins all attempts
         // even when an individual write fails.
-        const tracked = resolution.catch(() => undefined);
+        const tracked = resolution.then(() => undefined, () => undefined);
         this.acceptedCanonicalPendingDeliveryResolutionWrites.set(tracked, sessionConnectionEpoch);
         void tracked.finally(() => {
             this.acceptedCanonicalPendingDeliveryResolutionWrites.delete(tracked);
@@ -2151,7 +2153,7 @@ export class ApiSessionClient extends EventEmitter {
                 reason: settlementReason,
                     error: serializeAxiosErrorForLog(error),
                 });
-            if (await this.retireStaleCanonicalPendingDeliveryAfterTerminalMiss(localId, 'block', error)) {
+            if (this.recordTerminalCanonicalPendingDeliveryMiss(localId, 'block', error)) {
                 return false;
             }
             return opts.canonicalOnly && wasCanonical;
@@ -2161,7 +2163,9 @@ export class ApiSessionClient extends EventEmitter {
     private async reconcileCanonicalPendingDeliveriesBeforeMaterialization(): Promise<boolean> {
         // Blocked delivery can still own an ambiguous terminal attempt. Reconcile its exact
         // server identity too, so manual handling retires that custody without inventing acceptance.
-        const claimedLocalIds = [...this.canonicalPendingDeliveryByLocalId.keys()];
+        const claimedLocalIds = Array.from(this.canonicalPendingDeliveryByLocalId)
+            .filter(([localId, claim]) => !this.canRelayAdjudicateAcceptedReplacement(localId, claim.providerAction))
+            .map(([localId]) => localId);
         if (claimedLocalIds.length === 0) return true;
 
         try {
@@ -2204,7 +2208,7 @@ export class ApiSessionClient extends EventEmitter {
         for (const [localId, claim] of this.canonicalPendingDeliveryByLocalId) {
             // A steer is queued by the provider itself until its next input boundary. The server
             // claim rule decides whether a further steer may follow it or the claim is rejoined.
-            if (claim.providerAction === 'steer') continue;
+            if (claim.providerAction === 'steer' || this.canRelayAdjudicateAcceptedReplacement(localId, claim.providerAction)) continue;
             if (
                 this.providerInputTerminalOutcomeByLocalId.get(localId) === 'accepted'
                 || !this.serverBlockedCanonicalPendingDeliveryLocalIds.has(localId)
@@ -2213,6 +2217,18 @@ export class ApiSessionClient extends EventEmitter {
             }
         }
         return false;
+    }
+
+    private canRelayAdjudicateAcceptedReplacement(
+        localId: string,
+        action: import('@happier-dev/protocol').PendingProviderAction | undefined,
+    ): boolean {
+        // The current relay can claim a later Send Now after it commits this replacement,
+        // even while its reply is outstanding. Before commit it rejoins the same claim;
+        // retaining local custody ensures that the rejoined claim never invokes input again.
+        return action === 'interrupt_and_send'
+            && this.providerInputTerminalOutcomeByLocalId.get(localId) === 'accepted'
+            && this.acceptedCanonicalPendingDeliveryResolutionLocalIdsInFlight.has(localId);
     }
 
     async reconcilePendingQueueState(opts?: { force?: boolean }): Promise<boolean> {
