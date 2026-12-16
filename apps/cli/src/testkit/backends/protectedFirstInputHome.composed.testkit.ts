@@ -18,6 +18,7 @@ import { createTestMetadata } from './sessionMetadata';
 import { installEmptyProjectAccountRowsHttpBoundary } from '../http/projectAccountRows';
 import { createLightSqliteHarness } from '../../../../server/sources/testkit/lightSqliteHarness';
 import { createSignedAccountContentBinding } from '../../../../server/sources/testkit/accountEncryption';
+import { injectJson } from '../../../../server/sources/testkit/injectJson';
 import { db } from '../../../../server/sources/storage/db';
 import { createPresentUserSessionAccessAuthentication } from '../../../../server/sources/app/session/access/sessionAccessAuthentication.testkit';
 import { enqueuePendingMessage } from '../../../../server/sources/app/session/pending/pendingMessageService';
@@ -97,7 +98,7 @@ export async function createProtectedFirstInputHomeHarness() {
             const patch = vi.spyOn(axios, 'patch').mockImplementation(async (url, payload, ...args) => {
                 const pathname = new URL(String(url)).pathname;
                 if (pathname === `/v2/sessions/${sessionId}`) {
-                    const response = await pendingApp.inject({ method: 'PATCH', url: pathname,
+                    const response = await injectJson(pendingApp, { method: 'PATCH', url: pathname,
                         headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), 'x-test-user-id': account.id }, payload });
                     if (response.statusCode !== 200) throw Object.assign(new Error(`Session PATCH failed: ${response.statusCode} ${response.body}`), {
                         isAxiosError: true, response: { status: response.statusCode, data: response.json() },
@@ -110,7 +111,7 @@ export async function createProtectedFirstInputHomeHarness() {
             const post = vi.spyOn(axios, 'post').mockImplementation(async (url, payload, ...args) => {
                 const pathname = new URL(String(url)).pathname;
                 if (pathname === `/v2/sessions/${sessionId}/pending` || pathname.startsWith(`/v2/sessions/${sessionId}/pending/`)) {
-                    const response = await pendingApp.inject({ method: 'POST', url: pathname,
+                    const response = await injectJson(pendingApp, { method: 'POST', url: pathname,
                         headers: { 'x-test-user-id': account.id }, payload });
                     if (response.statusCode !== 200) throw new Error(`Pending HTTP ${pathname} failed: ${response.statusCode} ${response.body}`);
                     await publishPendingChanged();
