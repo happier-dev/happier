@@ -1267,7 +1267,6 @@ and `docker.read` permissions), `DOKPLOY_<PRODUCTION|PREVIEW>_<API|WORKER|UI>_AP
 as `HAPPIER_WEBAPP_SERVER_URL`; an absent production URL fails instead of
 selecting the preview API). Keep `CF_WEBHOOK_DEPLOY_CLIENT_ID` /
 `CF_WEBHOOK_DEPLOY_CLIENT_SECRET` when the API is behind Cloudflare Access.
-`REVENUE_CAT_STRIPE` stays a public build variable in `release-shared`.
 Store and desktop app builds take the PostHog key from `EXPO_PUBLIC_POSTHOG_KEY`
 only for the production build identity; a dev or preview identity (`internaldev`,
 `internalpreview`, `publicdev`, `preview`) sends no analytics unless

@@ -294,7 +294,6 @@ const config = {
           delete nextApp.revenueCatGoogleKey;
           // The web detector's asset directory is absent from native runtime behavior.
           delete nextApp.voiceVadAssetDirectory;
-          delete nextApp.revenueCatStripeKey;
           const next = {
             ...parsed,
             extra: { ...extra, app: nextApp },

@@ -15,7 +15,6 @@ export interface AppConfig {
     happierAnalyticsKey?: string;
     revenueCatAppleKey?: string;
     revenueCatGoogleKey?: string;
-    revenueCatStripeKey?: string;
     serverUrl?: string;
     enableDevPushTokenRegistration?: boolean;
     socketForceWebsocketOnly?: boolean;
@@ -109,10 +108,6 @@ export function loadAppConfig(): AppConfig {
     if (process.env.EXPO_PUBLIC_REVENUE_CAT_GOOGLE && config.revenueCatGoogleKey !== process.env.EXPO_PUBLIC_REVENUE_CAT_GOOGLE) {
         if (__DEV__) console.log('[loadAppConfig] Override revenueCatGoogleKey from EXPO_PUBLIC_REVENUE_CAT_GOOGLE');
         config.revenueCatGoogleKey = process.env.EXPO_PUBLIC_REVENUE_CAT_GOOGLE;
-    }
-    if (process.env.EXPO_PUBLIC_REVENUE_CAT_STRIPE && config.revenueCatStripeKey !== process.env.EXPO_PUBLIC_REVENUE_CAT_STRIPE) {
-        if (__DEV__) console.log('[loadAppConfig] Override revenueCatStripeKey from EXPO_PUBLIC_REVENUE_CAT_STRIPE');
-        config.revenueCatStripeKey = process.env.EXPO_PUBLIC_REVENUE_CAT_STRIPE;
     }
     // The generic web image is configured at container start, so its operator's PostHog key wins over
     // the build-time one. The build-time key is the one app.config.js resolved for this build identity:

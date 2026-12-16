@@ -160,7 +160,6 @@ test('small UI protocol consumers do not load unrelated Action and Usage catalog
 });
 
 for (const [feature, entry, dependency] of [
-    ['billing', 'apps/ui/sources/sync/domains/purchases/revenueCat.web.ts', /\/node_modules\/@revenuecat\/purchases-js\//],
     ['voice', 'packages/plugins/elevenlabs/src/ui/voice/runtime/conversationHandle.ts', /\/node_modules\/(?:@elevenlabs\/client|livekit-client)\//],
 ]) {
     test(`${feature} adapter keeps its browser SDK outside the static entry graph`, async () => {
@@ -198,6 +197,22 @@ for (const [feature, entry, dependency] of [
         assert.deepEqual(eager, [], 'importing the adapter must not require downloading its browser SDK');
     });
 }
+
+test('web billing uses hosted checkout and never reaches a RevenueCat browser SDK', () => {
+    // The purchases adapter, the engine that selects it and the checkout flow are the web billing entries.
+    const { graph } = collectUiWebGraph([
+        'apps/ui/sources/sync/domains/purchases/index.ts',
+        'apps/ui/sources/sync/domains/purchases/purchaseFlow.ts',
+        'apps/ui/sources/sync/engine/purchases/syncPurchases.ts',
+    ]);
+    const files = [...graph.keys()];
+    assert.ok(files.some(file => file.endsWith('/domains/purchases/revenueCat.web.ts')),
+        'the web graph retains its hosted-checkout adapter');
+    const importsBrowserSdk = file => /['"]@revenuecat\/purchases-js(?:\/[^'"]*)?['"]/.test(readFileSync(file, 'utf8'));
+    const offenders = files.filter(importsBrowserSdk).map(file => relative(repoRoot, file));
+    console.log(JSON.stringify({ feature: 'billing', webBillingModules: files.length, browserSdkImporters: offenders.length }));
+    assert.deepEqual(offenders, [], 'web billing, static or dynamic, must not import the RevenueCat browser SDK');
+});
 
 function collectUiWebGraph(entries, platform = 'web') {
     const sourceRoot = join(repoRoot, 'apps/ui/sources');
