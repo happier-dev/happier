@@ -41,7 +41,6 @@ const REGISTRY: Record<string, ExecutionRunBackendDescriptor> = {
   fx: { factory: createCatalogDefinedExecutionRunBackendFactory('fx') },
   droid: { factory: createCatalogDefinedExecutionRunBackendFactory('droid') },
   codebuddy: { factory: createCatalogDefinedExecutionRunBackendFactory('codebuddy') },
-  goose: { factory: createCatalogDefinedExecutionRunBackendFactory('goose') },
 };
 
 // Aliases: UI/agents may reference provider IDs that are distinct from the execution-run backend ID.

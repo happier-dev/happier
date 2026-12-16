@@ -1,6 +1,6 @@
 ---
 title: goose CLI (experimental)
-description: Run goose through Happier with ACP sessions, dynamic providers and models, approval modes, resume, execution runs, and experimental image prompts and MCP tools.
+description: Run goose through Happier with ACP sessions, dynamic providers and models, approval modes, resume, and experimental image prompts and MCP tools.
 ---
 
 Happier runs your locally installed [goose](https://goose-docs.ai/) CLI through
@@ -40,10 +40,15 @@ or copy them, and it has no automatic sign-in check for goose.
 happier goose
 ```
 
-Happier supports fresh and resumed goose sessions, cancellation, execution runs,
-and the models goose advertises through ACP for your configured provider. Image
-prompts and Happier MCP tools are experimental for goose. Happier does not keep
-a static goose model list; the choices shown in the app come from ACP.
+Happier supports fresh and resumed goose sessions, cancellation, and the models
+goose advertises through ACP for your configured provider. Image prompts and
+Happier MCP tools are experimental for goose. Happier does not keep a static
+goose model list; the choices shown in the app come from ACP.
+
+goose is not available for Happier-managed review, plan or delegate runs. Those
+runs depend on Happier enforcing the run's permission limit, and goose applies
+its own always-allow rules and configured mode before it asks Happier. See
+[Subagents](/extending/subagents).
 
 goose's provider selector is a separate configuration control. The model picker
 shows the models of the selected provider.
