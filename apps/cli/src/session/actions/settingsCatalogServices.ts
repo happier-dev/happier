@@ -371,7 +371,7 @@ export function createCliSettingsCatalogServices(params: Readonly<{
                                 return route.models.flatMap(({ descriptor, selection }) => {
                                     const { kind: _kind, ...ref } = selection;
                                     return buildScmDiffSummaryModelProfiles({ backendTarget: executionTarget, models: [descriptor] })
-                                        .map(profile => {
+                                        .map(({ effortValues: _effortValues, ...profile }) => {
                                             const modelSelector = { backendTargetKey, modelId: ref.modelId,
                                                 modelSelection: { source: 'team_resource' as const, ...ref }, connectedServices: null };
                                             return { ...profile, modelSelector, catalogId: encodeScmDiffSummaryModelOverride(modelSelector) };

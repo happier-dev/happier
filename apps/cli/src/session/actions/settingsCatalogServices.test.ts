@@ -22,7 +22,9 @@ import { listAgentExecutionTargetsV1 } from '@happier-dev/protocol/agents/execut
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { ScmDiffSummaryModelCatalogObservationV1Schema, resolveScmDiffSummaryDefaultModelProfile } from '@happier-dev/protocol/actions/settings/scmDiffSummarySettings';
+import { ScmDiffSummaryModelCatalogObservationV1Schema, resolveScmDiffSummaryDefaultModelProfile, projectLlmTaskRunnerCandidatesFromCatalog } from '@happier-dev/protocol/actions/settings/scmDiffSummarySettings';
+import { resolveLlmTaskRunnerV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { createCliActionDeps } from './createCliActionDeps';
 // Native sign-in is exercised through the real plugin; compile its source
 // graph during collection rather than inside the catalog assertion's budget.
@@ -118,7 +120,7 @@ describe('exact remote Voice Agent catalog admission', () => {
             const binding = scmDiffSummarySettingBinding<typeof settings>(SCM_DIFF_SUMMARY_SETTING_KEYS.prefetch);
             const prepared = await binding.prepare(settings, true, services);
             expect(prepared?.(settings)).toEqual({ [SCM_DIFF_SUMMARY_SETTING_KEYS.prefetch]: true });
-            expect(settings[SCM_DIFF_SUMMARY_SETTING_KEYS.modelProfileOverride]).toBe('');
+            expect(settings[SCM_DIFF_SUMMARY_SETTING_KEYS.runner]).toBeNull();
         } finally {
             if (previous) setActiveAccountSettingsSnapshot(previous); else clearActiveAccountSettingsSnapshot();
             vi.restoreAllMocks();
@@ -126,7 +128,7 @@ describe('exact remote Voice Agent catalog admission', () => {
             removeTempDirSync(home);
         }
     });
-    it('enumerates an admitted external Agent for an unset summary model without persisted identity resolution', async () => {
+    it('uses the admitted external Agent model’s lowest declared effort for an unset Summary runner', async () => {
         const admitted = await createAuthoredAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
             // The native preflight reads the plugin's Settings through its
             // real binding; this fixture has no persisted Account record.
@@ -145,7 +147,10 @@ describe('exact remote Voice Agent catalog admission', () => {
                             module: './runner.mjs', export: 'createAgent', runtimeApiVersion: 1
                         }, preflightSessionControls: {
                             probeModels: async () => [{ id: 'external-model', name: 'External model', costTier: 'low',
-                                capabilities: { structuredOutput: 'supported' } }]
+                                capabilities: { structuredOutput: 'supported' },
+                                modelOptions: [{ id: ${JSON.stringify(PROVIDER_REASONING_EFFORT_OPTION_ID)},
+                                    type: 'select', name: 'Effort', currentValue: 'high',
+                                    options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] }] }]
                         } });
                     }`,
             } }],
@@ -169,7 +174,14 @@ describe('exact remote Voice Agent catalog admission', () => {
                 modelSelector: { backendTargetKey: targetKey, modelId: 'external-model' },
             }));
             expect(selected?.profiles).toEqual(catalog?.profiles.filter(profile => profile.modelSelector?.backendTargetKey === targetKey));
-            expect(settings[SCM_DIFF_SUMMARY_SETTING_KEYS.modelProfileOverride]).toBe('');
+            const { candidates } = projectLlmTaskRunnerCandidatesFromCatalog({ profiles: selected?.profiles ?? [] });
+            const choice = resolveLlmTaskRunnerV1({ task: 'scm_diff_summary', choice: null,
+                candidates, sessionAgentTargetKey: targetKey });
+            expect(choice).toMatchObject({ ok: true, source: 'auto', runner: {
+                modelSelection: { agentTargetKey: targetKey, modelId: 'external-model' },
+                sessionConfigOptionOverrides: { overrides: { [PROVIDER_REASONING_EFFORT_OPTION_ID]: { value: 'low' } } },
+            } });
+            expect(settings[SCM_DIFF_SUMMARY_SETTING_KEYS.runner]).toBeNull();
         } finally {
             await admitted.dispose();
         }

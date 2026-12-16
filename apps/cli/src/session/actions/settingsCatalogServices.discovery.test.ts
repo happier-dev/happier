@@ -24,6 +24,7 @@ import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { NO_TEAM_CAPABILITIES_V1, resolveTeamAdmissionProjectionV1, TeamsPageV1Schema } from '@happier-dev/protocol/teams';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { ProviderBrokerApplicationBindingV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { DaemonProviderModelProjectionRequestV1Schema, DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
@@ -187,7 +188,10 @@ async function createNativeCatalog() {
                             providerModels: [{ selection: { kind: 'team_credential_provider_model', resourceId: 'team-resource',
                                 teamId: 'team', expectedResourceRevision: 7, deliveryMode: 'brokered', agentTargetKey: application.agentTargetKey, modelId: 'gpt-5.6-luna' },
                                 descriptor: { id: 'gpt-5.6-luna', name: 'Luna',
-                                    ...(teamModelSupportsStructuredOutput ? { capabilities: { structuredOutput: 'supported' } } : {}) },
+                                    capabilities: { reasoningControls: 'supported',
+                                        ...(teamModelSupportsStructuredOutput ? { structuredOutput: 'supported' } : {}) },
+                                    modelOptions: [{ id: PROVIDER_REASONING_EFFORT_OPTION_ID, type: 'select', name: 'Effort',
+                                        options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }], currentValue: 'high' }] },
                                 sourceRevision: 'source-7', availability: 'available', application,
                                 sourceFacts: { endpoint: { id: application.endpointTemplateId, protocol: application.protocol,
                                     capabilities: { streaming: 'supported', toolRoundTrips: 'supported',
@@ -347,10 +351,12 @@ describe('Summary native model discovery', () => {
         try {
             expect(await resolve()).toMatchObject({ ok: true, result: { llmTaskRunner: { ok: false, reason: 'no_ready_agent' } } });
             setTeamMember(true);
-            expect(await resolve()).toMatchObject({ ok: true, result: { llmTaskRunner: { ok: true, source: 'auto', runner: {
+            const auto = await resolve();
+            expect(auto).toMatchObject({ ok: true, result: { llmTaskRunner: { ok: true, source: 'auto', runner: {
                 modelSelection: { source: 'team_resource', teamId: 'team', resourceId: 'team-resource',
                     expectedResourceRevision: 7, deliveryMode: 'brokered', modelId: 'gpt-5.6-luna' },
             } } } });
+            expect(auto).not.toHaveProperty('result.llmTaskRunner.runner.sessionConfigOptionOverrides');
             const readTeamModel = async () => (await observe()).automaticProfiles?.find(profile =>
                 profile.modelSelector?.modelSelection && 'source' in profile.modelSelector.modelSelection && profile.modelSelector.modelSelection.source === 'team_resource');
             expect(await readTeamModel()).toMatchObject({ structuredOutput: 'supported' });
