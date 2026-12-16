@@ -48,7 +48,7 @@ exec "$@"
       assert.equal(code, 7, stderr);
       assert.equal(stdout.trim(), 'happier-jobs.slice', `${mode} bypassed worker scheduling`);
       const args = (await readFile(spec, 'utf8')).trim().split('\n');
-      for (const option of ['--user', '--scope', '--slice=happier-jobs.slice', '--nice=10']) {
+      for (const option of ['--user', '--scope', '--slice=happier-jobs.slice', '--nice=10', '--property=CPUWeight=100']) {
         assert.ok(args.includes(option), `${mode} is missing ${option}`);
       }
       assert.ok(!args.some(arg => /CPUQuota|--heavyweight-admission/.test(arg)));

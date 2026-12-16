@@ -222,6 +222,7 @@ printf 'ControlGroup=/user.slice/fixture\nVersion='; /bin/cat "$XDG_RUNTIME_DIR/
         '--collect',
         '--unit=happier-session-0123456789ab.session-123-nonce.scope',
         '--slice=happier-jobs.slice',
+        '--property=CPUWeight=100',
         '--nice=10',
         '--property=OOMPolicy=continue',
         '--',

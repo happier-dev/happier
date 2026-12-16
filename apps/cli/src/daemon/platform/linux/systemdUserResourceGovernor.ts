@@ -344,6 +344,8 @@ export function buildSystemdUserScopedLaunchSpec(params: Readonly<{
   // A scope's default OOMPolicy=stop tears down the runner and its agent when the kernel OOM-kills any
   // one process inside it, such as a tool command; with continue only the killed process fails.
   return buildSystemdUserScopedLaunchSpecForSlice({ ...params, launchSpec }, HAPPIER_JOBS_SLICE_NAME, [
+    // An explicit kernel-default weight makes systemd enable CPU control for job scopes.
+    '--property=CPUWeight=100',
     `--nice=${niceValue}`,
     ...(params.supportsScopeOomPolicy ? ['--property=OOMPolicy=continue'] : []),
   ]);
