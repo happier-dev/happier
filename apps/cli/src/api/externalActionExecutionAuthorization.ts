@@ -2649,13 +2649,21 @@ export async function projectExternalActionRequesterHttpAuthorization(input: Rea
       value: input.authorization.requesterAccountExecutor, enumerable: false,
     });
   }
+  // Rebuilding the ports keeps the Session the Action ingress admitted on this
+  // root. Only host code can attach that projection: wire JSON carrying one
+  // fails the strict parse above.
+  const incumbent = input.authorization.requesterHttpProjection;
+  const targetAdmittedAtIngress = input.target.kind === 'session'
+    && incumbent?.admittedSessionId === input.target.sessionId
+    && incumbent.accountId === authorization.binding.accountId
+    && incumbent.serverId === input.serverId && incumbent.serverIdentityId === input.serverIdentityId;
   const requesterHttpProjection: ExternalActionRequesterHttpProjectionV1 = {
     accountId: authorization.binding.accountId,
     serverId: input.serverId,
     serverIdentityId: input.serverIdentityId,
     serverHttpBaseUrl: input.serverHttpBaseUrl,
     ...(authorization.binding.target.kind === 'machine' && input.target.kind === 'session'
-      && !input.forwardedMove && (input.resolvedTargetAdmitted || !admitted)
+      && !input.forwardedMove && (input.resolvedTargetAdmitted || targetAdmittedAtIngress || !admitted)
       ? { admittedSessionId: input.target.sessionId } : {}),
     ...(authorization.binding.accountEncryptionMode
       ? { accountEncryptionMode: authorization.binding.accountEncryptionMode } : {}),

@@ -203,6 +203,30 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     expect(projected?.requesterHttpProjection?.admittedSessionId).toBeUndefined();
   });
 
+  it.each([
+    ['the same Session', {}, 'admitted-session'],
+    ['another Session', { admittedSessionId: 'another-session' }, undefined],
+    ['another Account', { accountId: 'mallory' }, undefined],
+    ['another Home profile', { serverId: 'another-profile' }, undefined],
+    ['another Home', { serverIdentityId: 'srv_another_home' }, undefined],
+  ] as const)('keeps the admission of a rebuilt root only for %s', async (_case, incumbent, kept) => {
+    const input = { target: { kind: 'session' as const, sessionId: 'admitted-session' }, serverId: 'bob-profile',
+      serverIdentityId: 'srv_bob_home', serverHttpBaseUrl: 'https://home.test', installationId: 'alice-installation',
+      privateKey: keys.secretKey, rootAdmitted: true as const };
+    const project = executionAuthorizationOwner.projectExternalActionRequesterHttpAuthorization;
+    const admitted = await project({ ...input, authorization, resolvedTargetAdmitted: true });
+    expect(admitted?.requesterHttpProjection?.admittedSessionId).toBe('admitted-session');
+
+    const carried = { ...admitted!.requesterHttpProjection!, ...incumbent };
+    const rebuilt = await project({ ...input,
+      authorization: Object.defineProperty({ ...admitted! }, 'requesterHttpProjection', { value: carried, enumerable: false }) });
+    expect(rebuilt?.requesterHttpProjection).toBeDefined();
+    expect(rebuilt?.requesterHttpProjection?.admittedSessionId).toBe(kept);
+
+    // The same facts as ordinary data, the only form a request can carry, are refused outright.
+    expect(await project({ ...input, authorization: { ...authorization, requesterHttpProjection: carried } })).toBeNull();
+  });
+
   it('selects the saved Workflow Machine before reading and signing the original target', async () => {
     const actionId = 'workflow.run.start';
     const sessionPlacement = { kind: 'machine' as const,
