@@ -1396,30 +1396,33 @@ describe('Growth → Social → New post', () => {
     ]);
   });
 
-  it('schedules through post-schedule from a project the queue already uses, and closes only once it is saved', async () => {
+  it('schedules both destinations as one occurrence from a project the queue already uses', async () => {
     const scheduled: unknown[] = [];
     let refuse = true;
     const project = { machineId: 'machine-1', directory: '/work/lumen', sessionPlacement: { kind: 'machineDefault' } };
-    const page = await liveComposer(['x'], () => ({ status: 'published' }), {}, {
-      'scheduled-list': () => ({ items: [{ id: 'queued', account: accountFor('x'), scheduledAt: NOW + 86_400_000,
+    const page = await liveComposer(['x', 'bluesky'], () => ({ status: 'published' }), {}, {
+      [SOCIAL_ACTIONS.scheduledList]: () => ({ items: [{ id: 'queued', account: accountFor('x'), scheduledAt: NOW + 86_400_000,
         parts: [{ text: 'Queued post' }], outcome: null, automation: { automationId: 'a-1', enabled: true, missedSchedules: [], project } }],
         nextCursor: null }),
-      'post-schedule': (input) => {
+      [SOCIAL_ACTIONS.schedule]: input => {
         scheduled.push(input);
         if (refuse) { refuse = false; throw new PluginError({ code: 'scheduled_project_mismatch' }); }
-        return { scheduledPostId: 'new-post', automationId: 'a-2' };
+        return { targets: ['x', 'bluesky'].map(network => ({ account: accountFor(network),
+          outcome: { status: 'scheduled', scheduledPostId: `new-post-${network}`, automationId: 'a-2' } })) };
       },
     });
     await page.press(await page.getByRole('radio', { name: 'Schedule' }));
     expect(byTestId('social.compose.project')?.textContent).toContain('/work/lumen');
-    await page.press(await buttonNamed(page, 'Schedule 1 posts'));
+    await page.press(await buttonNamed(page, 'Schedule 2 posts'));
     expect(byTestId('social.compose')).not.toBeNull();
-    await page.press(await buttonNamed(page, 'Schedule 1 posts'));
-    expect(scheduled).toHaveLength(2);
-    expect(scheduled[1]).toMatchObject({ account: accountFor('x'), parts: [{ text: 'Lumen ships today.' }],
-      project: { machineId: 'machine-1', directory: '/work/lumen' } });
-    expect((scheduled[1] as { project: object }).project).not.toHaveProperty('sessionPlacement');
-    expect(typeof (scheduled[1] as { scheduledAt: unknown }).scheduledAt).toBe('number');
+    await page.press(await buttonNamed(page, 'Schedule 2 posts'));
+    expect(scheduled).toEqual(Array.from({ length: 2 }, () => ({
+      targets: [
+        { account: accountFor('x'), parts: [{ text: 'Lumen ships today.' }] },
+        { account: accountFor('bluesky'), parts: [{ text: 'Lumen ships today.' }] },
+      ],
+      project: { machineId: 'machine-1', directory: '/work/lumen' }, scheduledAt: expect.any(Number),
+    })));
     expect(byTestId('social.compose')).toBeNull();
   });
 
