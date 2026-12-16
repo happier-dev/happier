@@ -881,7 +881,7 @@ describe('plugin-ui Action family dispatches through the canonical host API', ()
   });
 
   it.each([
-    ['session-42', 'session-42'],
+    ['session-42', 'Linked Session: session-42'],
     ['session-withdrawn', 'Choose another Session to link.'],
   ])('shows the authored link outcome for %s through the mounted Action hook', async (sessionId, outcomeText) => {
     const host = await createPluginTestkit({ manifest: sessionLinkPlugin.manifest, module: sessionLinkPlugin });
@@ -900,7 +900,8 @@ describe('plugin-ui Action family dispatches through the canonical host API', ()
       });
       try {
         await act(async () => { await page.press(await page.getByRole('button', { name: 'Link Session' })); });
-        await expect(page.getByText(outcomeText)).resolves.toBeDefined();
+        const outcome = sessionId === 'session-42' ? page.getByRole('group', { name: outcomeText }) : page.getByText(outcomeText);
+        await expect(outcome).resolves.toBeDefined();
       } finally { await page.dispose(); }
     } finally { await host.dispose(); }
   });
