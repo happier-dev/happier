@@ -296,8 +296,9 @@ export function createCaptureBackgroundOwner() {
    if (!state || state.signal.aborted) throw new PluginError({ code: 'plugin_service_unavailable', message: 'Local database capture is not running' });
    const { worktreeSource, partition } = input;
    const preparesRecording = input.enabled && !input.signal.aborted && (input.urls.length > 0 || input.otlpPort !== undefined);
-   const acquisition = state.openRuntime().then(async ({ runtime, openStorage }) => {
-    if (preparesRecording) await openStorage();
+   const acquisition = state.openRuntime().then(({ runtime }) => {
+    // Binding a relay is enough for the service to start. Reads and ingestion
+    // use the same lazy database handle and report its typed refusal on use.
     const publishFindings = state.publishWorktreeFindings;
     return bindLocalCapture({ ...input, runtime,
      ...(publishFindings && worktreeSource && { onWorktreeTracesCommitted(traceIds, subjects) {
