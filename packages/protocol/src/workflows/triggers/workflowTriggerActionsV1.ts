@@ -619,6 +619,14 @@ export const WorkflowTriggerHealthSourceV1Schema = lazyZodSchema(() => z.strictO
   templateVersion: z.optional(z.number().check(z.int(), z.minimum(1))),
 }));
 export type WorkflowTriggerHealthSourceV1 = z.infer<typeof WorkflowTriggerHealthSourceV1Schema>;
+export function preferWorkflowTriggerHealthSourceV1(
+  current: WorkflowTriggerHealthSourceV1 | undefined,
+  candidate: WorkflowTriggerHealthSourceV1,
+): WorkflowTriggerHealthSourceV1 {
+  const priority = (source: WorkflowTriggerHealthSourceV1) => source.enabled ? source.observer ? 2 : 1 : 0;
+  return !current || priority(candidate) > priority(current) ? candidate : current;
+}
+
 export function workflowTriggerHealthSourceRevisionV1(automationId: string, triggerId: string, revision: number): string {
   return `${automationId}:${triggerId}:${revision}`;
 }

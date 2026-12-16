@@ -585,7 +585,7 @@ describe('Environment → Domains', () => {
     } finally { await screen.unmount(); controller.retire(); }
   });
 
-  it('adds, checks again and removes an address through the same Domain Actions an agent calls', async () => {
+  it('adds, verifies a pending DNS attachment and removes an address through the same Domain Actions an agent calls', async () => {
     const base = createDeploymentEnvironmentDetailV1();
     const detail = { ...base, content: { ...base.content, ingress: { kind: 'edgeCaddy' as const, edgeMachineId: 'controller-machine' } } };
     const link = detail.targetLinks[0]!.targetLink;
@@ -595,7 +595,7 @@ describe('Environment → Domains', () => {
     const verifyDomain = vi.fn(async (_input: unknown) => ok(detail.environment.revision, 'd1'));
     const removeDomain = vi.fn(async (_input: unknown) => ok(detail.environment.revision + 1, 'd1'));
     const { screen, controller, settle } = await renderTab('domains', detail, {
-      listDomains: async () => ({ ok: true, value: { items: [domain('d1', 'api.happier.dev', 'active')], nextCursor: null } }),
+      listDomains: async () => ({ ok: true, value: { items: [domain('d1', 'api.happier.dev', 'pending')], nextCursor: null } }),
     }, { domainActions: { addDomain, verifyDomain, removeDomain } });
     const id = 'project-deployments.environment.domains';
     try {

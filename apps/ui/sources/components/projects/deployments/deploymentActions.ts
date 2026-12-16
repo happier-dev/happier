@@ -4,6 +4,10 @@ import { DeploymentTargetCheckResultV1Schema, type DeploymentTargetCheckInputV1 
 
 import { WorkflowDefinitionCreateResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { createWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
+import { listWorkflowTriggerPage } from '@/sync/domains/workflows/workflowTriggerActions';
+import { checkNowConfiguredHealthCheck } from '@/components/store/inventory/configuredHealthResults';
+import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
 import { MachineServicesListResultV1Schema } from '@happier-dev/protocol/actions/specs/machine/services';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { z } from 'zod/mini';
@@ -16,7 +20,7 @@ import { DEPLOYMENT_DOMAIN_DNS_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol
 import type { DeploymentDomainDnsInputV1 } from '@happier-dev/protocol/deployments/deploymentDomainDnsV1';
 import type { DeploymentLogsReadInputV1, DeploymentReferenceFactsReadInputV1 } from '@happier-dev/protocol/deployments/deploymentReadsV1';
 import { type DeploymentBackupRestoreInputV1 } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
-import { WorkflowTriggerListResultV1Schema, WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { preferWorkflowTriggerHealthSourceV1, WorkflowTriggerListResultV1Schema, WorkflowTriggerWriteResultV1Schema, type WorkflowTriggerHealthSourceV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { DeploymentTemplateInstantiateResultV1Schema, type DeploymentTemplateInstantiateInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { buildDeploymentBackupActionInputV1, deploymentBackupPolicyV1, DeploymentBackupActionResultSchemasV1,
@@ -73,6 +77,12 @@ export type DeploymentUiBackupConfigureInput = DeploymentBackupConfigureInputV1 
 
 export type DeploymentUiDomainAddInput = DeploymentDomainAddInputV1 extends infer T
     ? T extends unknown ? Omit<T, 'serverId' | 'domainId' | 'requestKey'> & Readonly<{ domainId?: string; requestKey?: string }> : never : never;
+type DeploymentUiDomainHealthInput = Readonly<{
+    environmentId: string;
+    domainId: string;
+    targetLinkId: string;
+    preferCertificate: boolean;
+}>;
 export type DeploymentUiDomainInput = Omit<DeploymentDomainRemoveInputV1, 'serverId' | 'requestKey'> & Readonly<{ requestKey?: string }>;
 export type DeploymentUiTelemetryInput = Pick<DeploymentEnvironmentTelemetrySetInputV1, 'collector' | 'capabilities' | 'confirmDelete' | 'rotate' | 'publicCollectorDomain' | 'hostedEvents'>;
 /** The host Action's typed pre-write refusals, kept with their details so the sheet recovers in place. */
@@ -164,6 +174,9 @@ export interface DeploymentActions {
         input: Omit<DeploymentDomainAttachedVerifyInputV1, 'serverId' | 'requestKey'> & Readonly<{ requestKey?: string }>,
         operation?: UiActionOperation,
     ): Promise<z.infer<typeof DeploymentDomainAttachedVerifyResultV1Schema>>;
+    checkDomainHealth(input: DeploymentUiDomainHealthInput): Promise<Readonly<{ ok: true } | {
+        ok: false; error: 'source_unavailable' | 'health_check_result_unavailable';
+    }>>;
     createDomainDns(
         input: Omit<DeploymentDomainDnsInputV1, 'serverId' | 'requestKey'> & Readonly<{ requestKey?: string }>,
         operation?: UiActionOperation,
@@ -527,6 +540,35 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
                 ...input, requestKey: input.requestKey ?? randomUUID(), serverId: lifetime.scope.serverId }, operation));
             assertCurrent();
             return result;
+        },
+        async checkDomainHealth(input: DeploymentUiDomainHealthInput) {
+            assertCurrent();
+            const controller = new AbortController();
+            const retirement = lifetime.onRetire(() => controller.abort());
+            try {
+                const { signal } = controller;
+                const subject = { kind: 'environment' as const, environmentId: input.environmentId };
+                const sourceInstanceId = createHealthCheckSourceInstanceIdV1(subject);
+                const { healthSources } = await listWorkflowTriggerPage({ healthSource: { environmentId: input.environmentId } },
+                    { accountLifetime: lifetime, signal });
+                assertCurrent();
+                const source = healthSources?.filter(entry => entry.sourceInstanceId === sourceInstanceId)
+                    .reduce<WorkflowTriggerHealthSourceV1 | undefined>(preferWorkflowTriggerHealthSourceV1, undefined);
+                const observerMachineId = source?.observer?.machineId;
+                if (!source || !observerMachineId) return { ok: false as const, error: 'source_unavailable' };
+                const checks = source.source.checks.filter(({ kind, binding }) =>
+                    kind.pluginId === HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1
+                    && (kind.localId === 'http' || kind.localId === 'certificate') && binding.kind !== 'healthCheck'
+                    && binding.domainId === input.domainId && binding.targetLinkId === input.targetLinkId);
+                const kind = input.preferCertificate ? 'certificate' : 'http';
+                const check = checks.find(entry => entry.kind.localId === kind && entry.checkId === input.domainId)
+                    ?? checks.find(entry => entry.kind.localId === kind) ?? checks[0];
+                if (!check) return { ok: false as const, error: 'health_check_result_unavailable' };
+                await checkNowConfiguredHealthCheck({ subject: source.source.subject, check, observerMachineId, signal,
+                    serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId }, execute);
+                assertCurrent();
+                return { ok: true as const };
+            } finally { retirement.dispose(); }
         },
         /** The controller prepares record values from the retained provider observation. */
         async createDomainDns(input: Omit<DeploymentDomainDnsInputV1, 'serverId' | 'requestKey'> & Readonly<{ requestKey?: string }>, operation?: UiActionOperation) {

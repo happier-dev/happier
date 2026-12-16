@@ -1270,13 +1270,13 @@ export const DeploymentEnvironmentDetail = React.memo(
       void press(() => deploy({ environmentId, targetLinkId: availability.targetLinkId, ...(onFailure ? { onFailure } : {}), whenBusy: 'supersede', ...(sourceMethod ? { sourceMethod } : {}) }));
     } : null;
     const liveDomain = liveAddress?.attention ? liveAddress.domain : null;
-    const domainActions = props.domainActions;
+    const checkDomainHealth = props.domainActions?.checkDomainHealth;
     const liveActions = (url: string) => (
       <DeploymentLiveAddressActions url={url} serverId={props.serverId} accountId={props.accountId}
         testIDPrefix="project-deployments.environment.live" openEmphasis={firstServing ? 'primary' : 'secondary'}
-        checkAgain={liveDomain && domainActions ? { review: props.review, onSettled: () => { void environment.refresh(); },
-          run: () => domainActions.verifyDomain({ environmentId, domainId: liveDomain.id,
-            expectedRevision: detail.environment.revision, expectedDomainRevision: liveDomain.revision }) } : null} />
+        checkAgain={liveDomain && checkDomainHealth ? { review: props.review, onSettled: () => { void environment.refresh(); },
+          run: () => checkDomainHealth({ environmentId, domainId: liveDomain.id, targetLinkId: liveDomain.targetLinkId,
+            preferCertificate: liveDomain.preferCertificate }) } : null} />
     );
     const railpackRecovery = (code: string | undefined, id: string) => {
       if (!railpack) return null;

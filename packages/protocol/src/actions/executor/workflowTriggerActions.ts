@@ -49,7 +49,7 @@ import {
   type SessionPullRequestLinkV1, type SessionTriggerDefinitionV1, type SessionTriggerPullRequestLinksV1,
   type WorkflowTriggerSummaryInputV1, type WorkflowIntendedTriggerV1, type WorkflowIntendedPluginEventV1,
   type WorkflowTriggerHealthSourceV1,
-  workflowTriggerHealthSourceRevisionV1,
+  preferWorkflowTriggerHealthSourceV1, workflowTriggerHealthSourceRevisionV1,
   WorkflowDeploymentBackupTargetV1Schema,
   summarizeWorkflowTriggerRowsV1,
   isWorkflowTriggerSourceGoneV1, readWorkflowTriggerSubjectProjectV1,
@@ -445,10 +445,9 @@ async function* readSavedHealthCheckCandidates(deps: SavedHealthCheckReadDeps,
 export async function readSavedHealthCheckSourceSnapshotV1(deps: SavedHealthCheckReadDeps,
   selection: Pick<WorkflowSubjectsListRequestV1, 'sources'> = {}): Promise<ReadonlyMap<string, WorkflowTriggerHealthSourceV1>> {
   const candidates = new Map<string, WorkflowTriggerHealthSourceV1>();
-  const priority = (candidate: WorkflowTriggerHealthSourceV1) => candidate.enabled ? candidate.observer ? 2 : 1 : 0;
   for await (const candidate of readSavedHealthCheckCandidates(deps, selection)) {
     const previous = candidates.get(candidate.sourceInstanceId);
-    if (!previous || priority(candidate) > priority(previous)) candidates.set(candidate.sourceInstanceId, candidate);
+    candidates.set(candidate.sourceInstanceId, preferWorkflowTriggerHealthSourceV1(previous, candidate));
   }
   return candidates;
 }

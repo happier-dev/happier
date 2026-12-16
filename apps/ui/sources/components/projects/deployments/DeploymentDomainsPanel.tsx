@@ -59,7 +59,7 @@ import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 type DomainActions = Pick<
   ReturnType<typeof createDeploymentActions>,
   'addDomain' | 'removeDomain' | 'verifyDomain'
-> & Partial<Pick<ReturnType<typeof createDeploymentActions>, 'setBindings' | 'previewDomainDns' | 'offerDomainAddress' | 'offerTemporaryDomainAddress' | 'createDomainDns'>>
+> & Partial<Pick<ReturnType<typeof createDeploymentActions>, 'setBindings' | 'previewDomainDns' | 'offerDomainAddress' | 'offerTemporaryDomainAddress' | 'createDomainDns' | 'checkDomainHealth'>>
   & Readonly<{ inspectPlatformTarget?: DomainIngressInspection }>;
 type EnvironmentContent = DeploymentEnvironmentContentV1;
 /** Where visitors reach a new address: the Environment's own Caddy, or a Cloudflare tunnel. */
@@ -246,6 +246,12 @@ export function DeploymentDomainsPanel(
     }))?.trim();
     if (assignedHostname) await press(() => editing.actions.verifyDomain({ ...input, assignedHostname }));
   });
+  const checkHealth = editing?.actions.checkDomainHealth;
+  const checkAgain = useEventCallback((item: DomainItem) => {
+    if (checkHealth) void press(() => checkHealth({ environmentId: props.environmentId,
+      domainId: item.domain.id, targetLinkId: item.domain.targetLinkId,
+      preferCertificate: item.health?.needsYou?.cause === 'certificate' }));
+  });
   const remove = useEventCallback((item: DomainItem) => {
     if (editing) void press(() => editing.actions.removeDomain(domainOperands(props.environmentId, editing, item)));
   });
@@ -283,10 +289,10 @@ export function DeploymentDomainsPanel(
   const canEdit = !!editing;
   const canAdopt = !!editing?.targetLink;
   const rowActions = React.useMemo<DeploymentDomainRowActions | null>(() => canEdit ? {
-    verify, remove, ...(canAdopt ? { adopt } : {}), ...(canCheck ? { configureChecks } : {}),
+    verify, remove, ...(checkHealth ? { checkAgain } : {}), ...(canAdopt ? { adopt } : {}), ...(canCheck ? { configureChecks } : {}),
     ...(canBind ? { missingCredentials: missingFor, chooseCredential: choose } : {}),
     ...(canWriteDns ? { addDnsRecords } : {}),
-  } : null, [addDnsRecords, adopt, canAdopt, canEdit, canBind, canCheck, canWriteDns, choose, configureChecks, missingFor, remove, verify]);
+  } : null, [addDnsRecords, adopt, canAdopt, canEdit, canBind, canCheck, canWriteDns, checkAgain, checkHealth, choose, configureChecks, missingFor, remove, verify]);
   const canAdd = editing !== null && editing !== undefined && editing.targetLink !== null;
   // An add's outcome shows inside the open form, beside the Add domain the person pressed.
   const addOutcome = adding && change.outcomeAt === ADD_AT;

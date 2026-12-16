@@ -55,6 +55,7 @@ type DomainRowItem = DomainItem & Readonly<{ attached: boolean }>;
 /** What a page can do to its addresses; absent where it cannot write (the rows stay read-only). */
 export type DeploymentDomainRowActions = Readonly<{
   verify: (item: DomainItem) => void | Promise<{ revision: number; comparison: DeploymentDomainDnsComparisonV1 } | undefined>;
+  checkAgain?: (item: DomainItem) => void;
   remove: (item: DomainItem) => void;
   configureChecks?: (item: DomainItem, anchorRef: React.RefObject<View | null>) => void;
   /** Credentials this address's content asks for that no binding supplies; absent where the page cannot bind. */
@@ -77,7 +78,7 @@ type DomainRowContext = Readonly<{
   actions: DeploymentDomainRowActions | null;
   /** Exact operation reads that answered not_found, by read key. */
   notFound: ReadonlyMap<string, ActionOperationGetV1Response>;
-  /** Each address's last explicit DNS check, by Domain id: Check again writes it, the row and its comparison read it. */
+  /** Each address's last explicit DNS check, by Domain id. */
   dnsEvidence: StoreApi<DomainDnsEvidence>;
   /** The row's comparison opens beneath the row, the row's whole width (the list's Collection `peek`). */
   toggleComparison: (key: string) => void;
@@ -380,12 +381,13 @@ function DomainRowEnd(props: Readonly<{ item: DomainRowItem; context: DomainRowC
   const id = `project-deployments.environment.domains.${item.domain.id}`;
   const hostname = item.content.hostname;
   const serving = !attention && state === 'active' && hostname;
-  const checkAgain = !serving && attention && attention.checkAgain !== false && context.actions?.verify && state !== 'removing';
+  const checkAgain = readDomainCheckAgain(item, context);
+  const showCheckAgain = !serving && attention && attention.checkAgain !== false && checkAgain && state !== 'removing';
   return <View style={styles.rowEnd}>
     {serving ? <DeploymentLiveAddressActions url={`https://${hostname}`} serverId={context.serverId} accountId={context.accountId}
       testIDPrefix={`${id}.address`} openEmphasis="secondary" />
-      : checkAgain ? <RoundButton testID={`${id}.checkAgain`} size="small" display="secondary" title={t('projects.deployments.domainCheckAgain')}
-        disabled={context.disabled} onPress={() => void verifyDomainWithEvidence(item, context)} /> : null}
+      : showCheckAgain ? <RoundButton testID={`${id}.checkAgain`} size="small" display="secondary" title={t('projects.deployments.domainCheckAgain')}
+        disabled={context.disabled} onPress={checkAgain} /> : null}
     <DomainRowMenu item={item} context={context} />
   </View>;
 }
@@ -623,7 +625,18 @@ function DomainRowControls(props: Readonly<{ item: DomainRowItem; context: Domai
   </View>;
 }
 
-/** Check again: the explicit DNS check, its answer kept for the row and its comparison. */
+/** A serving Domain re-runs its saved observation. Setup and the comparison can re-check DNS. */
+function readDomainCheckAgain(item: DomainRowItem, context: DomainRowContext) {
+  const { actions } = context;
+  if (!actions) return null;
+  if (item.attached && item.content.hostname && (item.domain.state === 'active' || item.domain.state === 'warning')) {
+    const { checkAgain } = actions;
+    return checkAgain ? () => { if (!context.disabled) checkAgain(item); } : null;
+  }
+  return () => { void verifyDomainWithEvidence(item, context); };
+}
+
+/** The explicit DNS check keeps its answer for the row and its comparison. */
 async function verifyDomainWithEvidence(item: DomainRowItem, context: DomainRowContext) {
   const verify = context.actions?.verify;
   if (!verify || context.disabled) return;
@@ -659,6 +672,8 @@ function DomainRowMenu(props: Readonly<{ item: DomainRowItem; context: DomainRow
   const temporary = !!readDeploymentDomainTemporaryMachineIdV1(item.content);
   const chooseCredential = actions?.chooseCredential;
   const configureChecks = temporary ? undefined : actions?.configureChecks;
+  const checkAgain = readDomainCheckAgain(item, context);
+  const canCheckAgain = checkAgain !== null;
   const items = React.useMemo(
     (): readonly DropdownMenuItem[] => [
       // What the address still needs leads its menu, as the row's state says.
@@ -666,7 +681,7 @@ function DomainRowMenu(props: Readonly<{ item: DomainRowItem; context: DomainRow
         id: `credential:${role}`, category: 'credential', testID: `${id}.credential.${role}`, title: credentialChoiceTitle(role),
         icon: <Icon name="key" size={16} color={theme.colors.text.secondary} />,
       })) : []),
-      ...(!removing ? [{
+      ...(!removing && canCheckAgain ? [{
         id: 'verify', category: 'check', testID: `${id}.verify`, title: t('projects.deployments.domainCheckAgain'),
         icon: <Icon name="arrow-clockwise" size={16} color={theme.colors.text.secondary} />,
       }] : []),
@@ -680,7 +695,7 @@ function DomainRowMenu(props: Readonly<{ item: DomainRowItem; context: DomainRow
         icon: <Icon name="x" size={16} color={theme.colors.text.secondary} />,
       },
     ],
-    [chooseCredential, configureChecks, id, missing, removing, theme.colors.text.secondary],
+    [canCheckAgain, chooseCredential, configureChecks, id, missing, removing, theme.colors.text.secondary],
   );
   if (!actions || (!item.content.hostname && !temporary) || !rowMenusShown(context)) return null;
   if (removing && !retryRemoval) return <View style={styles.menuSlot} />;
@@ -697,7 +712,7 @@ function DomainRowMenu(props: Readonly<{ item: DomainRowItem; context: DomainRow
         if (itemId.startsWith('credential:')) {
           const role = missing.find(entry => `credential:${entry}` === itemId);
           if (role) chooseCredential?.(item, role);
-        } else if (itemId === 'verify') actions.verify(item);
+        } else if (itemId === 'verify') checkAgain?.();
         else if (itemId === 'configure-checks') configureChecks?.(item, anchorRef);
         else if (itemId === 'remove') actions.remove(item);
       }}

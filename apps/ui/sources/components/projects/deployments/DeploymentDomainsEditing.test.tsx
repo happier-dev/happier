@@ -274,6 +274,7 @@ it('offers the shared investigation beside a failed Domain only; one that needs 
 type ActionBoundary = (input: unknown) => unknown;
 type DomainBoundary = {
   addDomain: ActionBoundary;
+  observeDomainHealth?: (settlement: Promise<unknown>) => void;
   setBindings?: ActionBoundary;
   previewDomainDns?: ActionBoundary;
   createDomainDns?: ActionBoundary;
@@ -384,6 +385,11 @@ async function connectDomainActions(environment: Detail['environment'], boundary
   const actions = createDeploymentActions(account.accountLifetime, environment.projectSourceId);
   return {
     addDomain: actions.addDomain, removeDomain: actions.removeDomain, verifyDomain: actions.verifyDomain,
+    checkDomainHealth: boundary.observeDomainHealth ? input => {
+      const settlement = actions.checkDomainHealth(input);
+      boundary.observeDomainHealth?.(settlement);
+      return settlement;
+    } : actions.checkDomainHealth,
     ...(setBindings ? { setBindings: actions.setBindings } : {}),
     ...(previewDomainDns ? { previewDomainDns: actions.previewDomainDns } : {}),
     ...(offerDomainAddress ? { offerDomainAddress: actions.offerDomainAddress } : {}),
@@ -411,6 +417,117 @@ it.each([false, true])('keeps retained Domains visible as unattached after runti
     expect(state('current-domain')).toBe(noCurrentLink ? 'Unattached' : 'Serving');
     expect(screen.getTextContent()).toContain('old.example.test');
   } finally { await screen.unmount(); controller.retire(); }
+});
+
+it('runs the saved HTTP check for this Domain on its observer when Check again is pressed', async () => {
+  const detail = createDeploymentEnvironmentDetailV1();
+  const observer = detail.environment.controllerMachineId;
+  const targetLinkId = detail.environment.runtimeTargetLinkId;
+  if (!targetLinkId) throw new Error('Expected the current runtime target');
+  const savedDomain = domain('saved-domain', 'shop.example.test');
+  const item = { ...savedDomain, domain: { ...savedDomain.domain, targetLinkId } };
+  const stale = domain('another-domain', 'neighbor.example.test');
+  const { HEALTH_CHECK_EVENT_REFS_V1, HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } =
+    await import('@happier-dev/protocol/deployments/healthCheckV1');
+  const { createHealthCheckSourceInstanceIdV1 } = await import('@happier-dev/protocol/deployments/healthCheckSubjectV1');
+  const { sealAutomationTriggerDefinitionStoredEnvelopeV1 } =
+    await import('@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent');
+  const { AutomationSourceSelectorIdV1Schema } = await import('@happier-dev/protocol/automations/automationOccurrenceV1');
+  const { AutomationTriggerIdSchema } = await import('@happier-dev/protocol/automations/automationTriggerIdentity');
+  const { plugin } = await import('../../../../../../packages/plugins/machine-services/src/manifest');
+  const { savedBuiltinHealthCheckActionId } = await import('../../../../../../packages/plugins/machine-services/src/actionIds');
+  const { ingestPluginManifestV2 } = await import('@happier-dev/protocol/plugins/manifest/ingest');
+  const { PluginProjectedActionV2Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+  const { publishCommittedAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
+  const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+  const { PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY } = await import('@/sync/domains/plugins/ui/projectionUnion');
+  const transport = await import('@/sync/ops/machineContributionRegistryProjection');
+  const subject = { kind: 'environment' as const, environmentId: detail.environment.id };
+  const sourceInstanceId = createHealthCheckSourceInstanceIdV1(subject);
+  const eventRef = HEALTH_CHECK_EVENT_REFS_V1.status;
+  const automationId = 'domain-availability';
+  const triggerId = AutomationTriggerIdSchema.parse('33333333-3333-4333-8333-333333333341');
+  const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse('22222222-2222-4222-8222-222222222222');
+  const saved = [item, stale].map(({ domain: header }) => ({
+    checkId: `${header.id}-http`, kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'http' },
+    binding: { kind: 'domain' as const, domainId: header.id, targetLinkId: header.targetLinkId, condition: 'domain_probe_failed' },
+    config: {}, periodMs: 60_000, consecutiveFailuresBeforeAlerting: 1,
+  }));
+  const automation = {
+    id: automationId, name: 'Domain availability', description: null, enabled: true,
+    targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null,
+    createdAt: 1, updatedAt: 1, assignments: [], observationOnly: { kind: 'observationOnly', templateVersion: 1 },
+    triggers: [{ id: triggerId, kind: 'pluginEvent', revision: 1, enabled: true, createdAt: 1, updatedAt: 1,
+      eventRef, sourceSelectorId, sourceContractVersion: 1, sourceStatus: null, sourceCatalogStatus: null,
+      observation: { kind: 'checkpointedPull', watcher: { machineId: observer, machineInstallationId: 'installation-a',
+        pluginId: eventRef.pluginId, materializationId: 'saved-domain-observer' } },
+      triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+        mode: 'plain',
+        binding: { v: 1, automationId, triggerId, triggerRevision: 1, triggerKind: 'pluginEvent', eventRef, sourceSelectorId },
+        definition: { v: 1, sourceInstanceId, displayLabel: 'Domain availability', filter: null,
+          maximumObservationAgeMs: null, sourceConfig: { v: 1, subject, checks: saved } },
+      })),
+    }],
+  };
+  const { AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema } =
+    await import('@happier-dev/protocol/automations/automationApiV3');
+  const page = AutomationDefinitionDetailsResponseSchema.parse({ automations: [automation], nextCursor: null });
+  homes.answer(scope.serverId, 'POST /v3/automations/query', { select: raw => {
+    const query = AutomationDefinitionDetailsRequestSchema.parse(raw);
+    expect(query.healthCheckSources?.environmentId).toBe(detail.environment.id);
+    return { body: page };
+  } });
+  const parsed = ingestPluginManifestV2(plugin.manifest);
+  if (!parsed.ok) throw new Error('Expected the bundled Machine Services manifest');
+  const declaration = parsed.manifest.contributes.actions.find(action => action.id === savedBuiltinHealthCheckActionId('http'));
+  if (!declaration) throw new Error('Expected the saved HTTP Action');
+  const { inputSchema: _input, resultSchema: _result, ...action } = declaration;
+  const { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } = await import('@happier-dev/protocol/plugins/contribution-identity');
+  const qualified = buildQualifiedPluginContributionKey({ pluginId: parsed.manifest.id, localId: action.id });
+  const projected = PluginProjectedActionV2Schema.parse({ ...action, pluginId: parsed.manifest.id,
+    occurrenceId: 'ready-domain-observer', available: true });
+  const projection = { ...EMPTY_PLUGIN_UI_PROJECTION,
+    actionsById: { [qualified]: { ...projected, [PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY]: {
+      machineId: observer, serverId: scope.serverId, executionOrigin: null, phase: 'current' as const, interactionEnabled: true,
+    } } },
+  };
+  const unpublish = publishCommittedAppShellPluginUiProjection(() => projection);
+  const result = {
+    status: 'up' as const, observedAt: Date.now(),
+    cause: { kind: 'http' as const, vantage: 'outside' as const, observerMachineId: observer, httpStatus: 200 },
+    evidence: { v: 1 as const, items: [{ source: { kind: 'alert' as const, label: 'HTTP' },
+      author: { kind: 'process' as const }, text: 'HTTP check passed.' }] },
+  };
+  const actionRef = { pluginId: parsed.manifest.id, localId: declaration.id };
+  const run = vi.fn((_machineId: string, _input: unknown) => result);
+  await answerExternalActionAccountForHome(homes, scope.serverId, {
+    actionId: 'action.invoke', machineId: observer, installationId: 'installation-a', tokenEpoch: 0,
+    requesterInvocation: 'optional',
+    execute: (input, context) => run(context.target.machineId, input),
+  });
+  const execute = vi.spyOn(transport, 'machinePluginStructuredMessageActionExecute')
+    .mockImplementation(async (machineId, request) => ({ supported: true,
+      result: { ok: true, result: run(machineId, { action: parseQualifiedPluginContributionKey(request.qualifiedActionId), input: request.input }) } }));
+  const dns = vi.fn(async () => ({ ok: true, environmentId: detail.environment.id, domain: item.domain }));
+  const domainHealth = vi.fn<(settlement: Promise<unknown>) => void>();
+  const { screen, controller, settle } = await renderDomains(detail, [item, stale], {
+    ...domainActions(detail), previewDomainDns: dns, observeDomainHealth: domainHealth,
+  });
+  try {
+    expect(await settle('project-deployments.environment.domains.saved-domain')).not.toBeNull();
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+    const menu = () => screen.findAllByType(DropdownMenu).find(node => node.props.popoverAccessibilityLabel === item.content.hostname);
+    expect(menu()).toBeDefined();
+    await act(async () => { menu()!.props.onSelect('verify'); });
+    expect(domainHealth).toHaveBeenCalledTimes(1);
+    await expect(domainHealth.mock.calls[0]![0]).resolves.toEqual({ ok: true });
+    expect(dns).not.toHaveBeenCalled();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run).toHaveBeenCalledWith(observer, expect.objectContaining({
+      action: actionRef,
+      input: { sourceInstanceId, checkId: 'saved-domain-http' },
+    }));
+  } finally { await screen.unmount(); controller.retire(); execute.mockRestore(); unpublish(); }
 });
 
 it('keeps a failed retained Domain recovery available', async () => {

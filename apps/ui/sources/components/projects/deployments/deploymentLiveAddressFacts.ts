@@ -22,7 +22,7 @@ export type DeploymentLiveAddress = Readonly<{
   url: string;
   attention: DomainAttention | null;
   /** The Domain behind an address, for its own recovery (Check again); a provider's observed URL has none. */
-  domain: Readonly<{ id: string; revision: number }> | null;
+  domain: Readonly<{ id: string; targetLinkId: string; preferCertificate: boolean }> | null;
 }>;
 
 /** A version that runs: verified healthy, or running without a health check (the receipt's own notice says so). */
@@ -55,7 +55,8 @@ export function resolveDeploymentLiveAddress(
   if (!domain || !url) return null;
   // A Domain that needs a look is still the address, but it is not plainly live: the Domains row's own line travels with it.
   return { url, attention: deploymentDomainAttention(domain, domain.domain.state, true),
-    domain: { id: domain.domain.id, revision: domain.domain.revision } };
+    domain: { id: domain.domain.id, targetLinkId: domain.domain.targetLinkId,
+      preferCertificate: domain.health?.needsYou?.cause === 'certificate' } };
 }
 
 /**
