@@ -7,8 +7,10 @@ import { expect, it, vi } from 'vitest';
 import { paneRegionFocus } from '@/components/appShell/panes/paneRegionFocus';
 import { AppShellSkipLink } from './AppShellSkipLink';
 
+// The dark theme's ink: react-native-web's own default is black, whatever colour the link around the words has.
+const ink = vi.hoisted(() => 'rgb(250, 250, 250)');
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
-vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock({ theme: { colors: { text: { primary: ink } } } }));
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 it('reveals the link only to keyboard focus and activates the canonical main region', async () => {
@@ -42,6 +44,7 @@ it('reveals the link only to keyboard focus and activates the canonical main reg
         await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true })); });
         await act(async () => link.focus());
         expect(link.style.clip).toBe('');
+        expect(getComputedStyle(link.firstElementChild!).color).toBe(ink);
         const activation = new MouseEvent('click', { bubbles: true, cancelable: true });
         await act(async () => { link.dispatchEvent(activation); });
         expect(activation.defaultPrevented).toBe(true);

@@ -33,12 +33,11 @@ export function AppShellSkipLink() {
             maxWidth: `calc(100% - ${theme.space.s16}px)`,
             padding: `${theme.space.s8}px ${theme.space.s12}px`,
             backgroundColor: theme.colors.surface.base,
-            color: theme.colors.text.primary,
             borderRadius: theme.parts.secondaryButton.radius,
             outline: `${HAPPIER_FOCUS_RING_V1.widthPx}px solid ${theme.colors.border.focus}`,
             outlineOffset: HAPPIER_FOCUS_RING_V1.gapPx,
             textDecoration: 'none',
         } : visuallyHiddenDomStyle}>
-        <Text variant="body" emphasis="semiBold">{t('onboardingJourney.accessibility.skipToContent')}</Text>
+        <Text variant="body" emphasis="semiBold" style={{ color: theme.colors.text.primary }}>{t('onboardingJourney.accessibility.skipToContent')}</Text>
     </a>;
 }
