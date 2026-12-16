@@ -50,6 +50,7 @@ import type { WorkspaceSyncWorkerTargetBasis } from '@/workspaces/sync/workspace
 import type { ProjectServiceStartChoice } from '@/workspaces/execution/projectServicePlacement';
 import type { ProjectManifestV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import { workspaceAddressFromRefV1, projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { classifyMachineWorkspaceCheckout } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { assertProjectReceivingPlacement } from '@/workspaces/execution/projectReceivingPlacement';
 import { isProjectNativeProcessUncertain, preserveUnconfirmedNativeProcess, type ProjectNativeAdapterLeaseV1, type ProjectNativeAdapterProductionV1 } from '@/plugins/runtime/lifecycle/contributions/targetProjectNativeAdapters';
 import { ProjectNativeToolchainUncertainError } from '@/workspaces/toolchain/prepareProjectNativeToolchain';
@@ -307,7 +308,7 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
         if (request.declaration.workspaceRefId !== association.workspace.id || request.workspaceId && request.workspaceId !== association.workspace.id) throw new ServiceStartRefusal('wrong_workspace');
         const sourceAssociation = association;
         const assertPlacement = async (choice: Extract<ProjectServiceStartChoice, { status: 'resolved' }>['choice']) => {
-            await assertProjectReceivingPlacement({ choice, sourceMachineId: sourceAssociation.workspace.machineId,
+            await assertProjectReceivingPlacement({ choice, sourceMachineId: workspaceAddressFromRefV1(sourceAssociation.workspace).machineId,
                 receivingMachineId: runtime.machineId, ...(executeCanonicalAction ? { readPool: async poolId => {
                     assertNotCancelled();
                     const result = await executeCanonicalAction('machines.pools.get', { poolId });
@@ -397,8 +398,7 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                 await phase('clean_preparation', () => runtime.prepareDequeue!({ workspace: basis.source, choice, basis, signal }));
                 assertNotCancelled();
             }
-            association = await phase('target_workspace', () => resolveProjectSetupAcceptedWorkspace({ address: { serverId: basis.target.serverId, machineId: basis.target.machineId,
-                workspaceId: basis.target.id, rootPath: basis.target.rootPath }, ...projectRuntimeAccountRowsInput(runtime),
+            association = await phase('target_workspace', () => resolveProjectSetupAcceptedWorkspace({ address: workspaceAddressFromRefV1(basis.target), ...projectRuntimeAccountRowsInput(runtime),
                 serverId: runtime.serverId, serverHttpBaseUrl: runtime.serverHttpBaseUrl, signal }));
             assertNotCancelled();
             const copiedInputs = await phase('copied_inputs', () => readProjectExecutionInputs(association.workspace.rootPath, executionInputs.map(fact => fact.file)));
@@ -1023,7 +1023,9 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                 if (preparedEnvironment.kind !== 'prepared') throw new ServiceStartRefusal(preparedEnvironment.code);
                 return preparedEnvironment.launchInput;
             };
-            const handle = await registry.projectManagedServices.superviseProject({ kind: 'workspace', workspace: current.plan.workspace, declaration: current.declaration,
+            const checkout = classifyMachineWorkspaceCheckout(current.plan.workspace);
+            if (checkout.kind !== 'machine') throw new ServiceStartRefusal(checkout.kind);
+            const handle = await registry.projectManagedServices.superviseProject({ kind: 'workspace', workspace: checkout.checkout, declaration: current.declaration,
                 ...(current.command.kind === 'native' ? { nativeTool: current.command.source.tool } : {}),
                 cwd: current.command.kind === 'literal' ? current.command.cwd : current.command.resolution.cwd,
                 requester: { serverId: current.runtime.serverId, accountId: ingress.machineAdmission!.actorAccountId,
