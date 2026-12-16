@@ -470,7 +470,7 @@ describe('Hosted analytics SQL transaction and cross-replica lock cost contracts
         const service = createHostedAnalyticsService(process.env);
         const lockSpy = vi.spyOn(deploymentEnvironmentService, 'lockDeploymentEnvironmentInTx');
         const countByTableVerb = (
-            fingerprints: ReadonlyArray<{ table?: string; verb?: string; count: number }> | undefined,
+            fingerprints: ReadonlyArray<{ table?: string | null; verb?: string; count: number }> | undefined,
             table: string,
             verb: string,
         ) => (fingerprints ?? [])
