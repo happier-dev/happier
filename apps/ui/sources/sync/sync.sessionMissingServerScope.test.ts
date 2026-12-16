@@ -5206,8 +5206,11 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         resolvePreferredServerIdForSessionIdMock.mockReturnValue(getActiveServerSnapshot().serverId);
         const repository = new ScmRepositoryService();
         await Promise.all([repository.fetchSnapshotForSession(sessionId), repository.fetchSnapshotForSession(sessionId)]);
-        expect(storage.getState().sessions[sessionId]?.ownerMetadataView).toMatchObject({
-            branch: 'feature/actual', summary: concurrentMetadata.summary,
+        // The SCM snapshot settles before its optional owner-metadata publication.
+        await vi.waitFor(() => {
+            expect(storage.getState().sessions[sessionId]?.ownerMetadataView).toMatchObject({
+                branch: 'feature/actual', summary: concurrentMetadata.summary,
+            });
         });
         expect(row.ownerMetadata).toMatchObject({ t: 'plain', v: { workspace: { branch: 'feature/actual' } } });
         expect(JSON.parse(row.metadata!)).not.toHaveProperty('branch');
@@ -5220,7 +5223,9 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         head = null;
         detached = true;
         await repository.fetchSnapshotForSession(sessionId);
-        expect(storage.getState().sessions[sessionId]?.ownerMetadataView?.branch).toBeNull();
+        await vi.waitFor(() => {
+            expect(storage.getState().sessions[sessionId]?.ownerMetadataView?.branch).toBeNull();
+        });
         expect(metadataReads).toBe(2);
     });
 
