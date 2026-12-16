@@ -2,7 +2,8 @@ import * as React from 'react';
 import { View } from 'react-native';
 
 import { sessionListStyles } from '@/components/sessions/shell/sessionListStyles';
-import { useSideChatLauncherReservePx } from '@/components/sessions/sideChat/sideChatLauncherReserve';
+import { SideChatTitleRowLauncherSlot, useSideChatLauncherReservePx } from '@/components/sessions/sideChat/sideChatLauncherReserve';
+import { SESSION_LIST_COLUMN_METRICS } from '@/components/sessions/shell/sessionListColumnMetrics';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 
 /**
@@ -50,10 +51,16 @@ export function PhoneTabNavRowLine(props: Readonly<{ testID: string; controls?: 
   if (!navRow) return null;
   return (
     <View style={[sessionListStyles.searchChrome, PHONE_TAB_HEAD_EDGE_STYLE]}>
-      <View testID={props.testID} style={[sessionListStyles.searchChromeControlsRow, { marginRight: launcherReservePx }]}>
+      <View testID={props.testID} style={sessionListStyles.searchChromeControlsRow}>
         <View style={sessionListStyles.searchChromeTitleSlot}>{navRow.leading}</View>
         {props.controls}
         {navRow.trailing}
+        {/* The row stands in the page's top corner and scrolls with it, so it holds the Side Chat launcher last
+            rather than leaving room for it to float over the page (R4-11, DG-18). */}
+        {launcherReservePx > 0 ? (
+          <SideChatTitleRowLauncherSlot testID={`${props.testID}-side-chat-reserve`}
+            spacerWidthPx={Math.max(0, launcherReservePx - SESSION_LIST_COLUMN_METRICS.iconButtonGapPx)} />
+        ) : null}
       </View>
     </View>
   );

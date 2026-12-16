@@ -61,8 +61,10 @@ vi.mock('./useSideChatSwitcherShortcut', () => ({
     useSideChatSwitcherShortcut: () => {},
 }));
 
+import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 import { SideChatHost } from './SideChatHost';
 import { SideChatTitleRowLauncherSlot } from './sideChatLauncherReserve';
+import { PhoneTabNavRowLine, PhoneTabNavRowProvider } from '@/components/navigation/shell/phoneTabNavRow';
 
 const LAUNCHER = '[data-testid="side-chat-launcher"]';
 
@@ -94,6 +96,56 @@ describe('SideChatHost phone launcher placement', () => {
             await render(<div data-testid="page" />);
             expect(container.querySelectorAll(LAUNCHER)).toHaveLength(1);
             expect(container.querySelector('[data-testid="page"]')!.querySelectorAll(LAUNCHER)).toHaveLength(0);
+        });
+    });
+
+    // DG-18: every phone main screen opens on the tab shell's nav row, which scrolls with the page; the launcher
+    // floated in the room the row left for it and so hung over the cards once the page scrolled.
+    it('stands it in the phone tab shell nav row every main screen opens on', async () => {
+        const mainScreen = <PhoneTabNavRowProvider leading={<span>Home</span>} trailing={<span>Avatar</span>}>
+            <PhoneTabNavRowLine testID="nav-row" />
+        </PhoneTabNavRowProvider>;
+        await withHost(390, mainScreen, async (container) => {
+            expect(container.querySelectorAll(LAUNCHER)).toHaveLength(1);
+            expect(container.querySelector('[data-testid="nav-row"]')!.querySelectorAll(LAUNCHER)).toHaveLength(1);
+        });
+    });
+
+    // PATCH-CHECK p192: Home in the tab shell draws the nav row above its own page header, and both offer a place. The
+    // row that doesn't hold the launcher keeps no room for it: an empty reserve is DG-18's gap in another row.
+    it('keeps no room in a row that offers a place while another row holds the launcher', async () => {
+        const twoRows = <div data-testid="page">
+            <SideChatTitleRowLauncherSlot testID="upper-slot" spacerWidthPx={22} />
+            <SideChatTitleRowLauncherSlot testID="lower-slot" spacerWidthPx={22} />
+        </div>;
+        await withHost(390, twoRows, async (container) => {
+            expect(container.querySelectorAll(LAUNCHER)).toHaveLength(1);
+            const slots = container.querySelectorAll('[data-testid="upper-slot"], [data-testid="lower-slot"]');
+            expect(slots).toHaveLength(1);
+            expect(slots[0]!.querySelectorAll(LAUNCHER)).toHaveLength(1);
+        });
+    });
+
+    // A screen behind the front one stays mounted and shows during a swipe back: if its row dropped the room while the
+    // front page's row held the launcher, its other controls would jump when it got the launcher back.
+    it('keeps the room in a row on an unfocused screen while the focused screen holds the launcher', async () => {
+        const screen = (tabId: string, focused: boolean) => <DestinationInstanceContext.Provider key={tabId} value={{
+            tabId, ref: { kind: 'home', params: {} }, pathname: '/', visible: true, focused, isFocused: () => focused,
+        }}>
+            <SideChatTitleRowLauncherSlot testID={`${tabId}-slot`} spacerWidthPx={22} />
+        </DestinationInstanceContext.Provider>;
+        const screens = (front: 'behind' | 'front') => <div data-testid="page">
+            {screen('behind', front === 'behind')}{screen('front', front === 'front')}
+        </div>;
+        await withHost(390, screens('front'), async (container, render) => {
+            const slot = (tabId: string) => container.querySelector<HTMLElement>(`[data-testid="${tabId}-slot"]`)!;
+            expect(slot('front').querySelectorAll(LAUNCHER)).toHaveLength(1);
+            expect(slot('behind').querySelectorAll(LAUNCHER)).toHaveLength(0);
+            expect(getComputedStyle(slot('behind')).width).toBe('22px');
+
+            await render(screens('behind'));
+            expect(slot('behind').querySelectorAll(LAUNCHER)).toHaveLength(1);
+            expect(getComputedStyle(slot('front')).width).toBe('22px');
         });
     });
 

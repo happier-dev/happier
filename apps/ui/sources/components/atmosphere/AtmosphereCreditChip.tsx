@@ -22,7 +22,7 @@ import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { useAtmosphereMoment } from './atmosphereMoments';
-import { useSideChatLauncherReservePx } from '@/components/sessions/sideChat/sideChatLauncherReserve';
+import { SideChatTitleRowLauncherSlot, useSideChatLauncherReservePx } from '@/components/sessions/sideChat/sideChatLauncherReserve';
 
 import { LookChip, type LookTarget } from './look/LookChip';
 import { lookCopy } from './look/LookControls';
@@ -261,15 +261,22 @@ export const AtmosphereTopChips = React.memo(function AtmosphereTopChips(
   const openLook = React.useCallback(() => setLookOpen(true), []);
   const caption = useAtmosphereMoment('releaseCaption').on;
   const version = React.useMemo(readAppVersion, []);
-  // Floated, the slot stands in the page's top corner, where a phone's Side Chat launcher floats too.
+  // Floated, the slot stands in the page's top corner and scrolls with the page, so it holds a phone's Side Chat
+  // launcher last rather than leaving it room to float over the cards (R4-11, DG-18). Inline, the row it sits in does.
   const launcherReservePx = useSideChatLauncherReservePx();
+  const holdsLauncher = !props.inline && launcherReservePx > 0;
+  const { theme } = useUnistyles();
   return (
     <View ref={slotRef} collapsable={false} testID="atmosphere-top-chips"
-      style={props.inline ? styles.inlineSlot : [styles.slot, { right: SLOT_TRAILING_PX + launcherReservePx }]}>
+      style={props.inline ? styles.inlineSlot : [styles.slot, { right: SLOT_TRAILING_PX }]}>
       {picture === null ? null : (
         <PictureCaption picture={picture} version={caption && version ? version : null} anchorRef={slotRef} onBackdrop={openLook} />
       )}
       <LookChip target={props.lookTarget} open={lookOpen} onOpenChange={setLookOpen} />
+      {holdsLauncher ? (
+        <SideChatTitleRowLauncherSlot testID="atmosphere-top-chips-side-chat-reserve"
+          spacerWidthPx={Math.max(0, launcherReservePx - theme.space.s6)} />
+      ) : null}
     </View>
   );
 });

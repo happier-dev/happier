@@ -67,7 +67,7 @@ export function useSideChatTitleRowClaims(enabled: boolean): Readonly<{ claim: (
 
 /**
  * A self-titled page header's last trailing control: the launcher itself, a gap after the controls before it, while
- * this row holds it; otherwise the room the floating launcher takes (`spacerWidthPx`).
+ * this row holds it; nothing while another row of the focused page holds it; otherwise the room the floating launcher takes (`spacerWidthPx`).
  */
 export function SideChatTitleRowLauncherSlot(props: Readonly<{ testID?: string; spacerWidthPx: number }>): React.ReactNode {
     const inFlow = React.useContext(SideChatInFlowLauncherContext);
@@ -77,6 +77,9 @@ export function SideChatTitleRowLauncherSlot(props: Readonly<{ testID?: string; 
     const claim = inFlow?.claim;
     React.useLayoutEffect(() => (claim && focused ? claim(claimant) : undefined), [claim, claimant, focused]);
     const holds = inFlow !== null && inFlow.claimant === claimant;
+    // Another row on the same page holds it (Home's nav row above its own header): this one keeps no room for it. A row
+    // on an unfocused screen keeps its room, so its controls don't move when the screen comes back to the front.
+    if (focused && inFlow !== null && inFlow.claimant !== null && !holds) return null;
     return React.createElement(View, {
         testID: props.testID,
         style: holds ? { flexDirection: 'row', alignItems: 'center', marginLeft: theme.space.s2 } : { width: props.spacerWidthPx },

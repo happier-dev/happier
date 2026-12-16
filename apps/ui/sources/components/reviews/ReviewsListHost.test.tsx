@@ -1046,8 +1046,10 @@ describe('/reviews live host', () => {
             if (layout === 'phone') {
                 // The Home line stands in the Side Chat launcher's corner and keeps its room, so the title row's "+" is clear of it.
                 await waitForHomeGovernance(() => expect(screen.findHostByTestId('main-tab-nav-row')).not.toBeNull());
-                const line = StyleSheet.flatten(screen.findHostByTestId('main-tab-nav-row')!.props.style);
-                expect(line.marginRight).toBe(launcherReservePx);
+                const row = screen.findHostByTestId('main-tab-nav-row')!;
+                const room = screen.findHostByTestId('main-tab-nav-row-side-chat-reserve')!;
+                expect(row.findAll(node => node === room)).toHaveLength(1);
+                expect(StyleSheet.flatten(room.props.style).width + (StyleSheet.flatten(row.props.style).gap ?? 0)).toBe(launcherReservePx);
             }
             // The Action's own fields, with its shared Machine picker and the document kept secret.
             const { form, homeId } = await openForm();

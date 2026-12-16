@@ -1,12 +1,13 @@
 import 'fake-indexeddb/auto';
 import * as React from 'react';
+import { View } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ATMOSPHERE_PICTURES } from '@happier-dev/brand/atmosphere';
 import { DEFAULT_HOME_ATMOSPHERE } from '@happier-dev/protocol/account/settings/accountSettings';
 import { flattenTestStyle, renderScreen } from '@/dev/testkit';
 import Color from 'color';
-import { SideChatLauncherReserveContext } from '@/components/sessions/sideChat/sideChatLauncherReserve';
+import { SideChatInFlowLauncherContext, SideChatLauncherReserveContext, useSideChatTitleRowClaims } from '@/components/sessions/sideChat/sideChatLauncherReserve';
 import { GlassRuntimeEnvironmentProvider } from '@/components/ui/glass/glassRuntimeEnvironment';
 import { GlassMaterialSettingsProvider } from '@/components/ui/glass/useGlassMaterialSettings';
 import { glassPresetMaterials } from '@/components/ui/glass/glassMaterial';
@@ -100,14 +101,24 @@ describe('the release caption on Home', () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  it('ends the floated chips before the Side Chat launcher in the same corner', async () => {
-    const trailing = async (reservePx: number) => {
-      const screen = await renderScreen(<SideChatLauncherReserveContext.Provider value={reservePx}>
-        <AtmosphereTopChips picture={null} lookTarget={{ surface: 'home' }} />
-      </SideChatLauncherReserveContext.Provider>);
-      return flattenTestStyle(screen.findHostByTestId('atmosphere-top-chips')!.props.style).right as number;
-    };
-    expect(await trailing(38)).toBe(await trailing(0) + 38);
+  // DG-18: the floated chips stand in a phone page's top corner and scroll with the page; the launcher floated beside
+  // them in the room they left, so it hung over the cards once Home scrolled. The chips' row now holds it.
+  it('holds the Side Chat launcher at the end of the floated chips, and never in the inline ones', async () => {
+    function InFlowHost(props: Readonly<{ children: React.ReactNode }>) {
+      const claims = useSideChatTitleRowClaims(true);
+      const value = React.useMemo(() => ({ ...claims, launcher: claims.claimant ? <View testID="launcher" /> : null }), [claims]);
+      return <SideChatLauncherReserveContext.Provider value={38}>
+        <SideChatInFlowLauncherContext.Provider value={value}>{props.children}</SideChatInFlowLauncherContext.Provider>
+      </SideChatLauncherReserveContext.Provider>;
+    }
+    const floated = await renderScreen(<InFlowHost><AtmosphereTopChips picture={null} lookTarget={{ surface: 'home' }} /></InFlowHost>);
+    const chips = floated.findHostByTestId('atmosphere-top-chips')!;
+    expect(chips.findAll(node => node.props.testID === 'launcher').length).toBeGreaterThan(0);
+    await floated.unmount();
+
+    const inline = await renderScreen(<InFlowHost><AtmosphereTopChips picture={null} lookTarget={{ surface: 'home' }} inline /></InFlowHost>);
+    expect(inline.findHostByTestId('atmosphere-top-chips')!.findAll(node => node.props.testID === 'launcher')).toHaveLength(0);
+    await inline.unmount();
   });
 
   it('does no stable chip presentation work for 50 unrelated parent renders while caption and Look state stay live', async () => {
