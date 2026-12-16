@@ -7,6 +7,7 @@ import {
   createSecretSettingsTestHarness,
   type SecretSettingsTestHarness,
 } from '@/components/settings/secrets/secretSettingsTestHarness';
+import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { settingsParse } from '@/sync/domains/settings/settings';
 
 vi.mock('react-native', async () =>
@@ -40,8 +41,8 @@ const { createActionInputForm } =
   await import('@/components/plugins/actions/actionInputForm');
 const { ActionInputFormModal } =
   await import('@/components/plugins/actions/ActionInputFormModal');
-const { readHomeName } =
-  await import('@/components/plans/alwaysOn/useAlwaysOnLookAfter');
+const { upsertServerProfile } =
+  await import('@/sync/domains/server/serverProfiles');
 const { waitForHomeGovernance } =
   await import('@/dev/testkit/harness/homeGovernanceHarness');
 const { t } = await import('@/text');
@@ -128,9 +129,11 @@ async function openSetup(
   listed: () => readonly ReturnType<typeof entry>[],
   initialInput: Readonly<Record<string, unknown>>,
   mode: 'plain' | 'e2ee' = 'plain',
+  serverUrl?: string,
 ) {
   home = await createSecretSettingsTestHarness({
     mode,
+    serverUrl,
     settings: settingsParse({ secrets: [] }),
     handleRequest: async (path, init) => {
       if (path !== CONSENTED || (init?.method && init.method !== 'GET'))
@@ -263,6 +266,14 @@ it('submits exactly the consented token pin the setup Action accepts', async () 
 });
 
 it('saves a new token readable by the Home for status notices only after showing what it agrees to', async () => {
+  const serverUrl = `https://unnamed-${crypto.randomUUID()}.example.test`;
+  // The restoration fixture preserves the saved profile's address-only name.
+  const webLocks = installWebLockManagerMock();
+  try {
+    await upsertServerProfile({ serverUrl, name: serverUrl });
+  } finally {
+    webLocks.restore();
+  }
   const view = await openSetup(
     () =>
       home!.creations.map((created) =>
@@ -272,14 +283,20 @@ it('saves a new token readable by the Home for status notices only after showing
         }),
       ),
     WEBHOOKS,
+    'plain',
+    serverUrl,
   );
   try {
     const save = () => view.screen.root.findAll((node) =>
       node.props.testID === `action-input.hostedWorkerSecret.${FIELD}.save`
       && typeof node.props.onPress === 'function')[0]!;
     await view.settle(() => expect(save()).toBeDefined());
-    const homeName = readHomeName(home!.scope.serverId);
     const text = view.screen.getTextContent();
+    const homeName = t('settingsAccount.thisHome');
+    expect(text).not.toContain(t('settingsAccount.thisHomeTitle'));
+    expect(text).toContain(t('alwaysOnLookAfter.statusNoticeReason', { home: homeName }));
+    // Only an unencrypted Account reaches this block, so it makes no claim about the person's sessions.
+    expect(text).not.toContain('stay end-to-end encrypted');
     expect(text).toContain(`How ${homeName} protects this token`);
     expect(text).toContain(
       `${homeName} can read it to send only those messages; it is not end-to-end encrypted`,

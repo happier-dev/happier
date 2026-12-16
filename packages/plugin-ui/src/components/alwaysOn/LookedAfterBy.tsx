@@ -435,11 +435,12 @@ export function HomeTokenInformation(
                 ? t(`${T}.readable.statusNotice`, '{home} can read it to send only those messages; it is not end-to-end encrypted', { home })
                 : t(`${T}.readable.act`, '{home} can read it to act for you; it is not end-to-end encrypted', { home }),
           },
-          {
+          // A status-notice token is only accepted on an Account without end-to-end encryption: its sessions are not.
+          ...(props.purpose === 'statusNotice' ? [] : [{
             label: t(`${T}.sessions`, 'your sessions'),
             glyph: glyph('conversations'),
             value: t(`${T}.sessions.value`, 'stay end-to-end encrypted'),
-          },
+          }]),
           {
             label: t(`${T}.remove`, 'remove anytime'),
             glyph: glyph('refresh'),

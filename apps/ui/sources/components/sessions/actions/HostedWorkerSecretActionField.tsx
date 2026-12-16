@@ -136,7 +136,8 @@ function AccountHostedWorkerSecretField(
     disclosure === undefined ? (
       <MarkedActionChoice
         label={label}
-        frame={props.frame}
+        // A field like its siblings in the form, so the chosen token takes the place its input had.
+        frame={props.frame ?? 'field'}
         theme={props.theme}
         required={field.required}
         value={adding ? CHOICE_ACTION_VALUE : (value ?? undefined)}

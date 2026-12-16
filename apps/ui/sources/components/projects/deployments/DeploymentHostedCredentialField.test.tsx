@@ -14,7 +14,8 @@ vi.mock('expo-router/build/react-navigation/native/index', async () => (await im
 
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { DeploymentHostedCredentialField } = await import('./DeploymentHostedCredentialField');
-const { readHomeName } = await import('@/components/plans/alwaysOn/useAlwaysOnLookAfter');
+const { resolveHomeSentenceLabel } = await import('@/components/settings/server/homeDisplayName');
+const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 const { FieldTextInput } = await import('@/components/ui/forms/FieldTextInput');
 const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
@@ -109,7 +110,7 @@ it('saves a new token readable by the Home only after saying so, and chooses it'
       && typeof node.props.onPress === 'function')[0]!;
     await view.settle(() => expect(save()).toBeDefined());
     // The disclosure is read before Save: this one token is the Home's to read, sessions stay end-to-end encrypted.
-    const home_ = readHomeName(home!.scope.serverId);
+    const home_ = resolveHomeSentenceLabel(getServerProfileById(home!.scope.serverId), home!.scope.serverId);
     const text = view.screen.getTextContent();
     expect(text).toContain(`How ${home_} protects this Vercel token`);
     expect(text).toContain(`${home_} can read it to deploy; it is not end-to-end encrypted`);

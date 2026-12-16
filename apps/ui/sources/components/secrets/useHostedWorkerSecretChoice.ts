@@ -10,7 +10,7 @@ import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTe
 import type { AlwaysOnOffer } from '@happier-dev/plugin-ui/components';
 
 import { requestHostedTermsAcceptance } from '@/components/account/auth/requestHostedTermsAcceptance';
-import { readHomeName, useActiveHomeAlwaysOnOffer } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
+import { readHomeSentenceName, useActiveHomeAlwaysOnOffer } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
 import { usePluginSurfaceAccountEncryptionMode } from '@/components/plugins/surfaces/pluginSurfaceContext';
 import { useMountedShouldContinue } from '@/hooks/ui/useMountedShouldContinue';
 import {
@@ -91,9 +91,11 @@ export function useHostedWorkerSecretChoice(
 
   // The disclosure names the Home that reads the token; a Home without a hosted offer is the person's own server.
   const serverId = lifetime.scope.serverId;
-  const activeOffer = useActiveHomeAlwaysOnOffer(serverId);
+  // Every reader names it inside a sentence.
+  const homeName = readHomeSentenceName(serverId);
+  const activeOffer = useActiveHomeAlwaysOnOffer(serverId, { homeName });
   const offer = React.useMemo<AlwaysOnOffer>(() => activeOffer.kind === 'unavailable'
-    ? { kind: 'selfHosted', homeName: readHomeName(serverId) } : activeOffer, [activeOffer, serverId]);
+    ? { kind: 'selfHosted', homeName } : activeOffer, [activeOffer, homeName]);
 
   // The Saved Secret owner refuses this consent on an end-to-end encrypted Account: say so instead of offering Save.
   // The mode is the one of the Account the token is saved to, whichever Home is focused. The field waits for its first

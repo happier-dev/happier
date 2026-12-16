@@ -32,7 +32,7 @@ import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { MachineSetupApplyResultV1Schema } from '@happier-dev/protocol/machines/setup/machineSetupOperationV1';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeDisplayLabel, resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { refreshAccountPlan, useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { readMachineRepairBrokerEnrollment } from '@/sync/api/machines/privateRepairBroker';
@@ -67,11 +67,16 @@ export function readHomeName(serverId: string): string {
     return resolveHomeDisplayLabel(getServerProfileById(serverId), serverId);
 }
 
+/** The same name inside a sentence: an unnamed Home reads "this Home". */
+export function readHomeSentenceName(serverId: string): string {
+    return resolveHomeSentenceLabel(getServerProfileById(serverId), serverId);
+}
+
 /** This Home's offer when it is the active Home (the plan read is the active Home's); unavailable for any other. */
-export function useActiveHomeAlwaysOnOffer(serverId: string | null, options?: Readonly<{ enabled?: boolean }>): AlwaysOnOffer {
+export function useActiveHomeAlwaysOnOffer(serverId: string | null, options?: Readonly<{ enabled?: boolean; homeName?: string }>): AlwaysOnOffer {
     const isActiveHome = serverId !== null && areServerProfileIdentifiersEquivalent(getActiveServerSnapshot().serverId, serverId);
     const enabled = isActiveHome && options?.enabled !== false;
-    const activeOffer = useAlwaysOnOffer(serverId ? readHomeName(serverId) : '', { enabled });
+    const activeOffer = useAlwaysOnOffer(options?.homeName ?? (serverId ? readHomeName(serverId) : ''), { enabled });
     return enabled ? activeOffer : ALWAYS_ON_OFFER_UNAVAILABLE;
 }
 

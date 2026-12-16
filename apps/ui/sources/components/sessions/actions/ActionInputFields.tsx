@@ -196,7 +196,7 @@ export function ActionInputFields(props: Readonly<{
                 const label = typeof field?.title === 'string' ? field.title : path;
                 const value = readHappierActionInputPath(props.input, path);
                 if (field.inputType && 'hostType' in field.inputType && field.inputType.hostType === 'hostedWorkerSecret') {
-                    const waiting = <MarkedActionChoice label={label} frame={props.frame} required={field.required} theme={presentationTheme} value={undefined}
+                    const waiting = <MarkedActionChoice label={label} frame={props.frame ?? 'field'} required={field.required} theme={presentationTheme} value={undefined}
                         options={[]} placeholder={t('common.loading')} disabled testID={props.resolveFieldTestID?.(field)} onChange={() => {}} />;
                     return <View key={path} style={props.frame !== undefined && index === 0 ? undefined : FIELD_STYLE}>
                         <React.Suspense fallback={waiting}>
