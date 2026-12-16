@@ -759,13 +759,14 @@ test('only a single bundled plugin source change can share quick preparation cap
 });
 
 for (const scenario of ['source only', 'stale copies', 'reuse bundle', 'rerender bundle', 'membership changed',
-  'same viewer input', 'changed viewer input', 'expanded viewer input']) {
+  'same viewer input', 'changed viewer input', 'expanded viewer input', 'verified manifest', 'changed decoder']) {
   test('a source packet must publish or name an outdated product declaration and plugin entry (' + scenario + ')', async t => {
     const staleCopy = scenario === 'stale copies';
     const viewerReplay = scenario.endsWith('viewer input');
     const changedViewer = scenario === 'changed viewer input';
     const expandedViewer = scenario === 'expanded viewer input';
-    const retry = viewerReplay || scenario === 'reuse bundle' || scenario === 'rerender bundle' || scenario === 'membership changed';
+    const suppliedManifest = scenario === 'verified manifest' || scenario === 'changed decoder';
+    const retry = suppliedManifest || viewerReplay || scenario === 'reuse bundle' || scenario === 'rerender bundle' || scenario === 'membership changed';
     allowFixtureCapture(t);
     const input = 'packages/plugins/design/src/manifest.ts';
     const asset = 'apps/cli/assets/bundled-plugin-manifests/design.json';
@@ -847,6 +848,7 @@ for (const scenario of ['source only', 'stale copies', 'reuse bundle', 'rerender
     const ref = 'refs/heads/v0.3';
     git('update-ref', ref, base);
     let candidate = commit(input, source('after'));
+    if (suppliedManifest) candidate = commit(asset, encoded('after'));
     if (scenario === 'same viewer input') candidate = commit(viewerOutputs[0], entrySource('after'));
     if (expandedViewer) candidate = commit(schema, 'new schema');
     if (staleCopy) {
@@ -857,7 +859,12 @@ for (const scenario of ['source only', 'stale copies', 'reuse bundle', 'rerender
     let parent;
     if (retry) {
       git('read-tree', base);
-      if (!viewerReplay) parent = commit(schema, 'new parent');
+      if (scenario === 'verified manifest') parent = commit('shared.txt', 'unrelated parent change');
+      else if (scenario === 'changed decoder') {
+        const decoder = git('show', base + ':' + codec).replace('function decodeIndexedBundledDeclarationManifest(bytes) {',
+          'function decodeIndexedBundledDeclarationManifest(bytes) { throw new Error("new decoder rejects the asset");');
+        parent = commit(codec, decoder);
+      } else if (!viewerReplay) parent = commit(schema, 'new parent');
       // The bundle repairs the parent's manifest back to the exact previous
       // bytes. Its presence in the output delta newly selects the viewer.
       if (expandedViewer) commit(asset, encoded('before'));
@@ -882,8 +889,16 @@ for (const scenario of ['source only', 'stale copies', 'reuse bundle', 'rerender
       assert.ok(result.gate.findings.some(finding => finding.includes(asset)));
       assert.ok(result.gate.findings.some(finding => finding.includes(entry)));
       assert.equal(git('rev-parse', ref), base);
+    } else if (scenario === 'changed decoder') {
+      assert.equal(result.gate?.check, 'bundled plugin declaration assets', JSON.stringify(result));
+      assert.match(result.gate.findings.join(' '), /new decoder rejects the asset/u);
+      assert.equal(git('rev-parse', ref), parent);
     } else {
       assert.ok(result.commit, JSON.stringify(result));
+      if (scenario === 'verified manifest') {
+        assert.equal(turns, 1, 'a verified manifest should publish at the first ref lock');
+        assert.equal(git('show', result.commit + ':shared.txt'), 'unrelated parent change');
+      }
       const manifestTitle = changedViewer ? 'after latest' : 'after';
       assert.equal(git('show', result.commit + ':' + asset), encoded(manifestTitle).trim());
       if (viewerReplay) {
@@ -895,7 +910,7 @@ for (const scenario of ['source only', 'stale copies', 'reuse bundle', 'rerender
       if (retry) {
         assert.equal(result.head, parent);
         const runs = readFileSync(renderLog, 'utf8').trim().split('\n');
-        assert.equal(runs.length, scenario === 'reuse bundle' ? 1 : 2);
+        assert.equal(runs.length, suppliedManifest || scenario === 'reuse bundle' ? 1 : 2);
       }
     }
   });

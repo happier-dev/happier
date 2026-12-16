@@ -5,7 +5,8 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { commitLane } from '../board/postBoardEntry.mjs';
 import { commitLockfile, DEPENDENCY_INPUT } from './commitLockfile.mjs';
-import { BUNDLED_MANIFEST_ASSET, changedBundledManifestFindings, commitPluginManifests } from './commitPluginManifests.mjs';
+import { BUNDLED_MANIFEST_ASSET, INDEXED_DECLARATION_READER, changedBundledManifestFindings,
+  commitPluginManifests } from './commitPluginManifests.mjs';
 import { COMMIT_SOURCE_PATH, commitChangedPaths, commitLocalImportClosure,
   canReuseCommitImportCheck, commitProducerClosure, createRevisionViewReader, gitIn,
   recordedCommitImportInputsUnchanged } from './commitProducerClosure.mjs';
@@ -128,7 +129,7 @@ export async function runCommitGate({ repo, base, tree, syntaxBase = base, env =
     && JSON.stringify(paths.filter(({ path }) => test(path)))
       === JSON.stringify(previous.paths.filter(({ path }) => test(path)));
   const manifestInputsMoved = treeChanges.some(({ path }) => BUNDLED_MANIFEST_ASSET.test(path)
-    || path === 'apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs');
+    || path === INDEXED_DECLARATION_READER);
   if (!intervening && (!sameSlice(path => BUNDLED_MANIFEST_ASSET.test(path)) || manifestInputsMoved)) {
     const manifests = await changedBundledManifestFindings({ repo, tree, paths });
     if (manifests.length) return refusal('bundled plugin declaration assets', manifests);
@@ -538,12 +539,15 @@ async function finalizeAdmittedCommit({
   };
   const workerFree = !sign && !mergeParents.length
     && (rollingGeneratedOutputs ? Boolean(rollingGeneratedInputs)
-      : changedPaths.every(path => !BUNDLED_MANIFEST_ASSET.test(path) || excludedOutputs.includes(path)));
+      : usesRollingWriter || changedPaths.every(path => !BUNDLED_MANIFEST_ASSET.test(path)));
   const packetPaths = new Set(changedPaths);
   const rebaseWithoutWorker = async (head, currentHead, { retainedOutputs, runtime }) => {
     const intervening = commitChangedPaths({ repo, base: head, tree: currentHead, git });
     if (intervening.some(({ path }) => packetPaths.has(path) || DEPENDENCY_INPUT.test(path) || compilerConfig.test(path))) return;
-    if (intervening.some(({ path }) => replay.passed?.observe.compilerInputs?.has(path))) return;
+    // Preparation already checked supplied manifests against their renderer and
+    // this decoder. Recheck a changed decoder outside the ref lock.
+    if (intervening.some(({ path }) => path === INDEXED_DECLARATION_READER
+      || replay.passed?.observe.compilerInputs?.has(path))) return;
     // The frozen lockfile check materializes dependency inputs with git archive.
     if (changedPaths.some(path => DEPENDENCY_INPUT.test(path))
       && intervening.some(({ path }) => /(?:^|\/)\.gitattributes$/u.test(path))) return;
