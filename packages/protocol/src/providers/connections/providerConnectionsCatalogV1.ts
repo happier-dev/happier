@@ -17,7 +17,7 @@ import { transferredAccountSettingsSourceNeedsCleanupV1 } from '../../account/se
 
 export { listProviderConnectionsCatalogSavedSecretRefsV1, rewriteProviderConnectionsCatalogSavedSecretRefsV1 } from './connectionRowsV1.js';
 export { readRetainedProviderConnectionsCatalogV1 } from './connectionRowsV1.js';
-const PROVIDER_CONNECTIONS_SOURCE_ROOTS_V1 = ['providerSettingsV1'] as const;
+export const PROVIDER_CONNECTIONS_SOURCE_ROOTS_V1 = ['providerSettingsV1'] as const;
 /** Every host decides a ready catalog's remaining source pass from its admitted raw Settings document. */
 export function providerConnectionsSourceNeedsCleanupV1(input: Readonly<{
   rawSettings: Readonly<Record<string, unknown>> | null | undefined; cleanupPending: boolean;

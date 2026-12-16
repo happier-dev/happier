@@ -11,7 +11,8 @@ import { handleRequestAuthenticationFailure } from '@/api/connection/requestSupe
 import { readKnownPendingQueueState, readPendingExecutionRunIds, type KnownPendingQueueState } from './pendingQueueState';
 import type { SessionSnapshotRefreshReason } from './sessionSnapshotRefreshReason';
 import { readAccountSettingsVersionFromHint } from '@/settings/accountSettings/accountSettingsVersion';
-import { ACCOUNT_CATALOGS, readAccountCatalogChangePlan, type AccountCatalog } from '../client/accountCatalogChangePlan';
+import { ACCOUNT_CATALOGS, ACCOUNT_CATALOG_LEGACY_SETTINGS_ROOTS, hasLegacyCatalogSettingsSource, readAccountCatalogChangePlan, type AccountCatalog, type AccountCatalogLegacySourceKey } from '../client/accountCatalogChangePlan';
+import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import {
     publishPluginAccountSettingsWatchInvalidation,
     readPluginAccountSettingsWatchInvalidations,
@@ -484,15 +485,36 @@ export async function runSessionChangesSyncOnConnect(params: {
         ? Math.max(...accountSettingsVersions)
         : null;
 
+    const rawSettingsBefore = getActiveAccountSettingsSnapshot()?.rawSettings;
+    const settingsLifetimeBefore = getActiveAccountSettingsSnapshotLifetimeToken();
     // Settings convergence precedes Pending publication and cursor acknowledgement.
     if (highestAccountSettingsVersion !== null) {
         await params.refreshAccountSettingsForMinimumVersion?.(highestAccountSettingsVersion);
     } else if (params.reason === 'reconnect' || pageFull) {
         await params.refreshAccountSettingsForMinimumVersion?.(null);
     }
-    const needsCatalogRecovery = params.reason === 'reconnect' || (params.reason === 'connect' && pageFull)
-        || highestAccountSettingsVersion !== null;
-    const catalogPlan = needsCatalogRecovery ? ACCOUNT_CATALOGS : readAccountCatalogChangePlan(changes);
+    const rawSettingsAfter = getActiveAccountSettingsSnapshot()?.rawSettings;
+    const settingsLifetimeChanged = settingsLifetimeBefore !== getActiveAccountSettingsSnapshotLifetimeToken();
+    const needsFullCatalogRecovery = params.reason === 'reconnect' || (params.reason === 'connect' && pageFull)
+        || settingsLifetimeChanged
+        || (highestAccountSettingsVersion !== null && rawSettingsAfter === undefined);
+    const catalogPlan: readonly AccountCatalog[] = needsFullCatalogRecovery
+        ? ACCOUNT_CATALOGS
+        : (() => {
+            const direct = new Set<AccountCatalog>(readAccountCatalogChangePlan(changes));
+            if (highestAccountSettingsVersion !== null) {
+                const legacyCatalogs = ACCOUNT_CATALOGS.filter(
+                    (catalog): catalog is AccountCatalog & AccountCatalogLegacySourceKey =>
+                        Object.hasOwn(ACCOUNT_CATALOG_LEGACY_SETTINGS_ROOTS, catalog),
+                );
+                for (const catalog of legacyCatalogs) {
+                    if (hasLegacyCatalogSettingsSource(catalog, rawSettingsBefore, rawSettingsAfter)) {
+                        direct.add(catalog);
+                    }
+                }
+            }
+            return ACCOUNT_CATALOGS.filter((catalog) => direct.has(catalog));
+        })();
     const catalogsSucceeded = await refreshDemandedAccountCatalogs(catalogPlan);
     if (pageFull) {
         publishPluginAccountSettingsWatchInvalidation({ kind: 'full' });

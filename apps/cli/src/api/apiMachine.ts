@@ -1,4 +1,4 @@
-import { readAccountCatalogChangePlan } from './client/accountCatalogChangePlan';
+import { hasLegacyCatalogSettingsSource, readAccountCatalogChangePlan } from './client/accountCatalogChangePlan';
 import type { AccountChangesCheckpoint } from './client/accountChangesCheckpoint';
 import { cliRequestOrigin } from '@/api/client/requestOrigin';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
@@ -8208,24 +8208,29 @@ export class ApiMachineClient {
                         source: 'changes',
                     });
                 }
-                if (reason !== 'live' || hasPromptLibraryChange || highestAccountSettingsVersion !== null) {
+                const rawSettingsBefore = sourceSnapshotBeforeSettings?.rawSettings;
+                const rawSettingsAfter = getActiveAccountSettingsSnapshot()?.rawSettings;
+                const settingsAccountLifetimeChanged = providerAccountLifetime !== getActiveAccountSettingsSnapshotLifetimeToken();
+                const legacyCatalogRefreshNeeded = (catalog: Parameters<typeof hasLegacyCatalogSettingsSource>[0]) =>
+                    settingsAccountLifetimeChanged
+                    || (highestAccountSettingsVersion !== null
+                        && hasLegacyCatalogSettingsSource(catalog, rawSettingsBefore, rawSettingsAfter));
+                const promptLibraryLegacyRefresh = legacyCatalogRefreshNeeded('promptLibrary');
+                if (reason !== 'live' || hasPromptLibraryChange || promptLibraryLegacyRefresh) {
                     await this.refreshDemandedPromptLibraryCatalog({ signal, initializeMachineInstallDemand: reason !== 'live',
-                        ...(reason === 'live' && !hasPromptLibraryRowChange && highestAccountSettingsVersion === null
+                        ...(reason === 'live' && !hasPromptLibraryRowChange && !promptLibraryLegacyRefresh
                             ? { artifactIds: changedInstalledArtifactIds } : {}) });
                     signal.throwIfAborted();
                 }
-                const providerSource = getActiveAccountSettingsSnapshot()?.rawSettings;
-                if (reason !== 'live' || hasProviderConnectionsChange
-                    || providerAccountLifetime !== getActiveAccountSettingsSnapshotLifetimeToken()
-                    || highestAccountSettingsVersion !== null && providerSource && Object.hasOwn(providerSource, 'providerSettingsV1')) {
+                if (reason !== 'live' || hasProviderConnectionsChange || legacyCatalogRefreshNeeded('providerConnections')) {
                     await refreshDemandedActiveProviderConnectionsCatalog({ token: this.token, signal });
                     signal.throwIfAborted();
                 }
-                if (reason !== 'live' || hasAcpCatalogChange || highestAccountSettingsVersion !== null) {
+                if (reason !== 'live' || hasAcpCatalogChange || legacyCatalogRefreshNeeded('acp')) {
                     await refreshDemandedActiveAcpCatalog({ token: this.token, signal });
                     signal.throwIfAborted();
                 }
-                if (reason !== 'live' || hasMcpServerCatalogChange || highestAccountSettingsVersion !== null) {
+                if (reason !== 'live' || hasMcpServerCatalogChange || legacyCatalogRefreshNeeded('mcpServers')) {
                     await refreshDemandedActiveMcpServerCatalog({ token: this.token, signal });
                     try {
                         await this.executionRunAccountSnapshots?.refreshDemandedMcpCatalog(signal);
@@ -8236,7 +8241,7 @@ export class ApiMachineClient {
                     }
                     signal.throwIfAborted();
                 }
-                if (reason !== 'live' || hasConnectedAccountCatalogChange || highestAccountSettingsVersion !== null) {
+                if (reason !== 'live' || hasConnectedAccountCatalogChange || legacyCatalogRefreshNeeded('connectedAccounts')) {
                     await refreshDemandedActiveConnectedAccountCatalogs({ token: this.token, signal });
                     signal.throwIfAborted();
                 }
@@ -8268,11 +8273,11 @@ export class ApiMachineClient {
                     await this.synchronizeSavedSecretCatalog(signal, resourceIds);
                     signal.throwIfAborted();
                 }
-                if (reason !== 'live' || hasNotificationChannelCatalogChange || highestAccountSettingsVersion !== null) {
+                if (reason !== 'live' || hasNotificationChannelCatalogChange || legacyCatalogRefreshNeeded('notificationChannels')) {
                     await refreshDemandedActiveNotificationChannelCatalog({ token: this.token, signal });
                     signal.throwIfAborted();
                 }
-                if (reason !== 'live' || hasConnectedMetadataCatalogChange || highestAccountSettingsVersion !== null) {
+                if (reason !== 'live' || hasConnectedMetadataCatalogChange || legacyCatalogRefreshNeeded('connectedMetadata')) {
                     await refreshDemandedActiveConnectedMetadataCatalog({ token: this.token, signal, serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl });
                     signal.throwIfAborted();
                 }
