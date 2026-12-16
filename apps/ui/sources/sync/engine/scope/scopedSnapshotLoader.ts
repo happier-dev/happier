@@ -136,7 +136,7 @@ export function createScopedSnapshotLoader<TTarget extends ScopedLoadTarget>(par
 }>): ScopedSnapshotLoader<TTarget> {
     const observed = new Map<string, { target: TTarget; count: number }>();
     const retainedTargets = new Map<string, { target: TTarget; unsubscribe: () => void; retainers: number }>();
-    const inFlight = new Map<string, Promise<void>>();
+    const inFlight = new Map<string, { target: TTarget; pending: Promise<void> }>();
     const lifetimes = new Map<string, { controller: AbortController; finiteReads: number }>();
     const maintenance = new Map<string, { result: ScopedSnapshotLoadMaintenance; reloadAfterMaintenance: boolean }>();
     /**
@@ -226,9 +226,9 @@ export function createScopedSnapshotLoader<TTarget extends ScopedLoadTarget>(par
 
     function loadOnce(target: TTarget): Promise<void> {
         const existing = inFlight.get(target.key);
-        if (existing) return existing;
-        let pending!: Promise<void>;
-        pending = (async () => {
+        if (existing) return existing.pending;
+        const flight = { target, pending: Promise.resolve() };
+        const pending = (async () => {
             try {
                 while (true) {
                     let failure: unknown = null;
@@ -263,7 +263,7 @@ export function createScopedSnapshotLoader<TTarget extends ScopedLoadTarget>(par
                             joinedIncumbentMaintenance = true;
                             return true;
                         };
-                        const result = await Promise.resolve().then(async () => await readTarget(observed.get(target.key)?.target ?? target, {
+                        const context: ScopedSnapshotLoadContext = {
                             signal: lifetime.signal,
                             isCurrent,
                             isObserved: () => observed.has(target.key),
@@ -292,7 +292,12 @@ export function createScopedSnapshotLoader<TTarget extends ScopedLoadTarget>(par
                                 });
                                 await Promise.race([ready, completion]);
                             },
-                        }));
+                        };
+                        const result = await Promise.resolve().then(() => {
+                            // Invalidations before acquisition are covered by this read.
+                            if (!lifetime.signal.aborted) reloadAfterInFlight.delete(target.key);
+                            return readTarget(observed.get(target.key)?.target ?? flight.target, context);
+                        });
                         // An independent foreground pass already serves the demand
                         // retained on older cleanup. Replaying it after this pass
                         // would mark the new cleanup dirty and self-trigger forever.
@@ -321,7 +326,7 @@ export function createScopedSnapshotLoader<TTarget extends ScopedLoadTarget>(par
                 // Delete the single-flight registration before this exact promise settles.
                 // A wake/remount can then either mark the still-running loop for a trailing
                 // read or start a new read; it cannot join a request that already chose to exit.
-                if (inFlight.get(target.key) === pending) {
+                if (inFlight.get(target.key) === flight) {
                     inFlight.delete(target.key);
                     if (!observed.has(target.key) && !lifetimes.get(target.key)?.finiteReads) lifetimes.delete(target.key);
                     // A finite borrower can refresh without any wake subscription. Its answer
@@ -332,7 +337,8 @@ export function createScopedSnapshotLoader<TTarget extends ScopedLoadTarget>(par
                 }
             }
         })();
-        inFlight.set(target.key, pending);
+        flight.pending = pending;
+        inFlight.set(target.key, flight);
         return pending;
     }
 
@@ -352,7 +358,7 @@ export function createScopedSnapshotLoader<TTarget extends ScopedLoadTarget>(par
             maintenance.delete(target.key);
             // Foreground demand decides whether it joined this cleanup or
             // already served the required pass. Do not feed its own tail back.
-            await inFlight.get(target.key)?.catch(() => {});
+            await inFlight.get(target.key)?.pending.catch(() => {});
             if (entry.reloadAfterMaintenance && result.isMaintenanceCurrent()) {
                 if (!requireMaintenanceReload(target)) void loadOnce(target).catch(() => {});
             }
@@ -471,8 +477,9 @@ export function createScopedSnapshotLoader<TTarget extends ScopedLoadTarget>(par
         requireMaintenanceReload(target);
         const existing = inFlight.get(target.key);
         if (existing) {
+            existing.target = target;
             reloadAfterInFlight.add(target.key);
-            return existing;
+            return existing.pending;
         }
         return loadOnce(target);
     }

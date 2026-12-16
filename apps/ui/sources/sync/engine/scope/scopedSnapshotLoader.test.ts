@@ -47,6 +47,38 @@ vi.mock('@/auth/storage/tokenStorage', () => ({
 }));
 
 describe('createScopedSnapshotLoader', () => {
+    it.each(['queued', 'acquired'] as const)('reads the new Machine once when the old target is %s', async (phase) => {
+        const a = { key: 'catalog-retarget', serverId: 'retarget-home', machineId: 'machine-a' };
+        const b = { ...a, machineId: 'machine-b' };
+        const acquired = createDeferred<void>();
+        const releaseOld = createDeferred<void>();
+        const requests: string[] = [];
+        const publications: string[] = [];
+        const loader = createScopedSnapshotLoader({
+            shouldLoadOnObserve: () => true,
+            invalidateTarget: () => {},
+            load: async (target: typeof a, context) => {
+                requests.push(target.machineId);
+                acquired.resolve();
+                if (target === a) await releaseOld.promise;
+                if (context.isCurrent()) publications.push(target.machineId);
+            },
+        });
+        const release = loader.observe(a);
+        try {
+            if (phase === 'acquired') await acquired.promise;
+            const update = loader.invalidate(b);
+            releaseOld.resolve();
+            await update;
+            expect(requests).toEqual(phase === 'queued' ? [b.machineId] : [a.machineId, b.machineId]);
+            expect(publications).toEqual([b.machineId]);
+        } finally {
+            releaseOld.resolve();
+            release();
+            loader.resetForTests();
+        }
+    });
+
     it('joins a finite catalog acquisition when an observer arrives before its first publication', async () => {
         const target = { key: 'finite-then-observed', serverId: 'catalog-home' };
         const reply = createDeferred<void>();

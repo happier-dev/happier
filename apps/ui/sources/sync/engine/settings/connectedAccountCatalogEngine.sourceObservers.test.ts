@@ -128,7 +128,7 @@ describe('source-bearing Connected catalog observers', () => {
     }
   });
 
-  it('still re-reads when a second observer selects a different Machine while the first read is in flight', async () => {
+  it('reads once when a second observer selects a different Machine before the first acquisition', async () => {
     const { reads, scope, hold } = await restoreAccount(
       'catalog-source-observers-changed',
     );
@@ -141,14 +141,14 @@ describe('source-bearing Connected catalog observers', () => {
     });
     try {
       open();
-      await vi.waitFor(() => expect(reads.purposes).toBe(2));
+      await vi.waitFor(() => expect(reads.purposes).toBe(1));
       await vi.waitFor(() =>
         expect(
           getConnectedAccountCatalogValue(scope, 'purposes'),
         ).toMatchObject({ status: 'ready' }),
       );
       await settle();
-      expect(reads.purposes).toBe(2);
+      expect(reads.purposes).toBe(1);
     } finally {
       releaseA();
       releaseB();
