@@ -22,11 +22,6 @@ on:
         required: false
         default: false
         type: boolean
-      runner_pool:
-        description: "Runner pool for approved non-secret Linux test lanes"
-        required: false
-        default: github
-        type: string
       run_ui_e2e:
         required: false
         default: false
@@ -593,7 +588,7 @@ jobs:
     if: ${{ !cancelled() && needs.ci_plan.result == 'success' && needs.trusted_ref_guard.result == 'success' && (needs.build-windows-service-launcher.result == 'success' || needs.build-windows-service-launcher.result == 'skipped') && ((inputs.select_jobs_explicitly && (inputs.run_cli || inputs.run_cli_daemon_e2e || inputs.run_e2e_core || inputs.run_e2e_core_slow || inputs.run_binary_smoke || (inputs.run_installers_smoke && inputs.installers_source == 'local-build'))) || (!inputs.select_jobs_explicitly && (needs.ci_plan.outputs.run_cli == 'true' || needs.ci_plan.outputs.run_cli_daemon_e2e == 'true' || needs.ci_plan.outputs.run_e2e_core == 'true' || needs.ci_plan.outputs.run_binary_smoke == 'true' || needs.ci_plan.outputs.run_installers_smoke == 'true'))) }}
     needs: [ci_plan, trusted_ref_guard, build-windows-service-launcher]
     name: build-cli
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2404 }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
       HAPPIER_EMBEDDED_POLICY_ENV: production
@@ -678,7 +673,7 @@ jobs:
       contents: read
       actions: read
     continue-on-error: ${{ github.event_name == 'pull_request' && !inputs.network_transfer_enforce }}
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2204 }}
+    runs-on: ubuntu-22.04
     timeout-minutes: 120
     env:
       HAPPIER_UI_VENDOR_WEB_ASSETS: "1"
@@ -735,7 +730,7 @@ jobs:
       fail-fast: false
       matrix:
         shard: ${{ fromJSON(inputs.ui_e2e_specs != '' && '[1]' || (!inputs.select_jobs_explicitly && github.event_name != 'workflow_dispatch') && '[1,2,3,4]' || '[1,2,3,4,5,6,7,8,9,10,11,12]') }}
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2204 }}
+    runs-on: ubuntu-22.04
     timeout-minutes: 120
     env:
       # UI E2E boots Expo web; keep web assets available to avoid CI-only runtime surprises.
@@ -938,7 +933,7 @@ jobs:
       fail-fast: false
       matrix:
         part: [1, 2, 3, 4]
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2204 }}
+    runs-on: ubuntu-22.04
     timeout-minutes: 120
     env:
       HAPPIER_UI_VITEST_PART: ${{ matrix.part }}
@@ -1007,7 +1002,7 @@ jobs:
     if: ${{ (inputs.select_jobs_explicitly && inputs.run_ui) || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_ui == 'true') }}
     needs: [ci_plan, trusted_ref_guard]
     name: UI Integration Tests
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2204 }}
+    runs-on: ubuntu-22.04
     timeout-minutes: 240
     steps:
       - name: Checkout
@@ -1071,7 +1066,7 @@ jobs:
     name: Shared Package Unit Tests
     permissions:
       contents: read
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2204 }}
+    runs-on: ubuntu-22.04
     # The complete owner currently spans Bun, docs, website, and native-package contracts.
     # Keep a targeted setup/runner margin above the observed aggregate duration.
     timeout-minutes: 45
@@ -1158,7 +1153,7 @@ jobs:
     if: ${{ (inputs.select_jobs_explicitly && inputs.run_server) || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_server == 'true') }}
     needs: [ci_plan, trusted_ref_guard]
     name: Server Tests (unit + integration)
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2404 }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     services:
       redis:
@@ -1224,7 +1219,7 @@ jobs:
     if: ${{ (inputs.select_jobs_explicitly && inputs.run_server_db_contract) || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_server_db_contract == 'true') }}
     needs: [ci_plan, trusted_ref_guard]
     name: Server DB Contract (Postgres)
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2204 }}
+    runs-on: ubuntu-22.04
     timeout-minutes: 25
     services:
       postgres:
@@ -1288,7 +1283,7 @@ jobs:
       fail-fast: false
       matrix:
         part: [1, 2, 3, 4]
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2204 }}
+    runs-on: ubuntu-22.04
     timeout-minutes: 60
     env:
       HAPPIER_CLI_TEST_SKIP_BUILD: "1"
@@ -1413,7 +1408,7 @@ jobs:
     name: CLI Tests (integration + slow)
     permissions:
       contents: read
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2204 }}
+    runs-on: ubuntu-22.04
     timeout-minutes: 60
     env:
       HAPPIER_CLI_TEST_SKIP_BUILD: "1"
@@ -1485,7 +1480,7 @@ jobs:
     name: Stack Tests (unit + integration)
     permissions:
       contents: read
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2404 }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - name: Checkout
@@ -1532,7 +1527,7 @@ jobs:
     if: ${{ (inputs.select_jobs_explicitly && inputs.run_release_contracts) || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_release_contracts == 'true') }}
     needs: [ci_plan, trusted_ref_guard]
     name: Release Contracts
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2404 }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:
       source_suite: release-contracts
@@ -1788,7 +1783,7 @@ jobs:
     if: ${{ !cancelled() && needs.ci_plan.result == 'success' && needs.trusted_ref_guard.result == 'success' && needs.build-cli.result == 'success' && ((inputs.select_jobs_explicitly && inputs.run_binary_smoke) || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_binary_smoke == 'true')) }}
     needs: [ci_plan, trusted_ref_guard, build-cli]
     name: Binary Smoke (isolated cwd)
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2404 }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
       HAPPIER_EMBEDDED_POLICY_ENV: production
@@ -1857,7 +1852,7 @@ jobs:
     if: ${{ (inputs.select_jobs_explicitly && inputs.run_build_smoke) || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_build_smoke == 'true') }}
     needs: [ci_plan, trusted_ref_guard]
     name: Production Build Smoke
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2404 }}
+    runs-on: ubuntu-24.04
     # HStack binary smoke already owns a 120-minute bound; this composed job also builds the
     # UI web bundle, website, and docs sequentially, so it retains that measured owner ceiling.
     timeout-minutes: 120
@@ -2416,7 +2411,7 @@ jobs:
     if: ${{ (inputs.select_jobs_explicitly && inputs.run_typecheck) || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_typecheck == 'true') }}
     needs: [ci_plan, trusted_ref_guard]
     name: Typecheck
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2404 }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - name: Checkout
@@ -2701,7 +2696,7 @@ jobs:
       fail-fast: false
       matrix:
         part: ${{ fromJSON(!inputs.select_jobs_explicitly && github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/') && '[1,2]' || '[1]') }}
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2204 }}
+    runs-on: ubuntu-22.04
     timeout-minutes: 120
     env:
       HAPPIER_CLI_TEST_SKIP_BUILD: "1"
@@ -2773,7 +2768,7 @@ jobs:
     if: ${{ !cancelled() && needs.trusted_ref_guard.result == 'success' && needs.build-cli.result == 'success' && inputs.select_jobs_explicitly && inputs.run_e2e_core_slow }}
     needs: [trusted_ref_guard, build-cli]
     name: Core E2E (slow, packages/tests, server-light, sqlite)
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2204 }}
+    runs-on: ubuntu-22.04
     timeout-minutes: 120
     env:
       HAPPIER_CLI_TEST_SKIP_BUILD: "1"
@@ -2866,16 +2861,12 @@ jobs:
       contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    outputs:
-      ubuntu_2204: ${{ steps.runner_pool.outputs.ubuntu_2204 }}
-      ubuntu_2404: ${{ steps.runner_pool.outputs.ubuntu_2404 }}
     steps:
       - name: Admit trusted workflow control ref
         env:
           CALLER_REPOSITORY: ${{ github.repository }}
           EVENT_NAME: ${{ github.event_name }}
           EVENT_REF: ${{ github.ref }}
-          RUNNER_POOL: ${{ inputs.runner_pool || 'github' }}
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_REF: ${{ job.workflow_ref }}
           WORKFLOW_FILE: tests.yml
@@ -2901,7 +2892,6 @@ jobs:
             *)
               expected_pr_workflow_ref="$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@$EVENT_REF"
               if [[ "$EVENT_NAME" == "pull_request" &&
-                    "$RUNNER_POOL" == "github" &&
                     "$EVENT_REF" =~ ^refs/pull/[1-9][0-9]*/merge$ &&
                     "$WORKFLOW_REF" == "$expected_pr_workflow_ref" ]]; then
                 admitted=true
@@ -2923,34 +2913,6 @@ jobs:
             echo "checkout_sha must be exactly 40 lowercase hexadecimal characters when supplied." >&2
             exit 1
           fi
-      - name: Resolve runner pool
-        id: runner_pool
-        env:
-          RUNNER_POOL: ${{ inputs.runner_pool || 'github' }}
-        run: |
-          set -euo pipefail
-          case "$RUNNER_POOL" in
-            github)
-              ubuntu_2204=ubuntu-22.04
-              ubuntu_2404=ubuntu-24.04
-              ;;
-            blacksmith-linux-4vcpu)
-              ubuntu_2204=blacksmith-4vcpu-ubuntu-2204
-              ubuntu_2404=blacksmith-4vcpu-ubuntu-2404
-              ;;
-            blacksmith-linux-8vcpu)
-              ubuntu_2204=blacksmith-8vcpu-ubuntu-2204
-              ubuntu_2404=blacksmith-8vcpu-ubuntu-2404
-              ;;
-            *)
-              echo "Unsupported runner_pool: $RUNNER_POOL" >&2
-              exit 1
-              ;;
-          esac
-          {
-            echo "ubuntu_2204=$ubuntu_2204"
-            echo "ubuntu_2404=$ubuntu_2404"
-          } >> "$GITHUB_OUTPUT"
 
   release_actor_guard:
     needs: [trusted_ref_guard]

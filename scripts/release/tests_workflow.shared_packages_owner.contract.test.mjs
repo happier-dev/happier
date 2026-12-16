@@ -64,7 +64,7 @@ test('build smoke owns the four production build surfaces with a final result co
   const job = workflow.jobs['build-smoke'];
   assert.equal(job.if, "${{ (inputs.select_jobs_explicitly && inputs.run_build_smoke) || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_build_smoke == 'true') }}");
   assert.deepEqual(job.needs, ['ci_plan', 'trusted_ref_guard']);
-  assert.equal(job['runs-on'], '${{ needs.trusted_ref_guard.outputs.ubuntu_2404 }}');
+  assert.equal(job['runs-on'], 'ubuntu-24.04');
   assert.equal(job['timeout-minutes'], 120);
   assert.equal(job.env.VITE_POSTHOG_KEY, '');
   assert.equal(job.env.NEXT_PUBLIC_POSTHOG_KEY, '');
