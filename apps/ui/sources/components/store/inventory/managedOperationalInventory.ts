@@ -271,7 +271,7 @@ export function useManagedConfiguredChecks(input: StoreInstalledInput, demand: S
                 const result = resultsByCheckId?.get(check.checkId);
                 const ownResults = lastResults.kind === 'available' && (lastResults.checks.length !== (result ? 1 : 0))
                     ? { ...lastResults, checks: result ? [result] : [] } : lastResults;
-                return makeRow(multiple ? { ...definitionFacts, checks: [check] } : definitionFacts, ownResults, multiple ? check.checkId : undefined);
+                return makeRow(multiple ? { ...definitionFacts, checks: [check] } : definitionFacts, ownResults, check.checkId);
             });
         }));
         if (next.length !== previous.current.length || next.some((row, index) => row !== previous.current[index])) previous.current = next.length === 0 ? EMPTY_CHECK_ROWS : next;

@@ -233,13 +233,19 @@ const healthCheckSummary = (id: string, enabled = true) => createAutomationDefin
         eventRef: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'health-status' }, sourceSelectorId: '22222222-2222-4222-8222-222222222222',
         sourceContractVersion: 1, observation: { kind: 'checkpointedPull', watcher: null }, sourceStatus: null, sourceCatalogStatus: null }] } as never);
 
-async function healthCheckDetail(id: string, enabled = true, encryption?: Readonly<{ secret: Uint8Array }>, notificationsOnly = false) {
+async function healthCheckDetail(id: string, enabled = true, encryption?: Readonly<{ secret: Uint8Array }>, notificationsOnly = false,
+    secondCheck = false) {
     const { sealAutomationTriggerDefinitionStoredEnvelopeV1 } = await import('@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent');
     const { AutomationDefinitionDetailSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
     const summary = healthCheckSummary(id, enabled);
     const { detail: _privateDetail, linkedExistingSessionId: _linkedSession, ...summaryInput } = summary;
-    const trigger = summary.triggers[0]!;
+    const trigger = { ...summary.triggers[0]!, revision: secondCheck ? 2 : 1 };
     if (trigger.kind !== 'pluginEvent') throw new Error('Expected health Event fixture');
+    const check = (checkId: string, path: string) => ({ checkId,
+        kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'http' }, binding: { kind: 'healthCheck' },
+        config: { endpoint: `https://shop.example/${path}`, expectStatus: 204 }, periodMs: 300_000, consecutiveFailuresBeforeAlerting: 1 });
+    const checks = [check('readiness', 'ready')];
+    if (secondCheck) checks.push(check('liveness', 'live'));
     return AutomationDefinitionDetailSchema.parse({ ...summaryInput, managedTarget: null, targetType: null, existingSessionId: null,
         observationOnly: { kind: 'observationOnly', templateVersion: summary.templateVersion },
         triggers: [{ ...trigger, triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
@@ -248,9 +254,7 @@ async function healthCheckDetail(id: string, enabled = true, encryption?: Readon
             binding: { v: 1, automationId: summary.id, triggerId: trigger.id, triggerRevision: trigger.revision,
                 triggerKind: 'pluginEvent', eventRef: trigger.eventRef, sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse(trigger.sourceSelectorId) },
             definition: { v: 1, sourceInstanceId: `health:shop:${id}`, displayLabel: 'Shop availability',
-                sourceConfig: { v: 1, subject: { kind: 'environment', environmentId: 'shop' }, checks: notificationsOnly ? [] : [{ checkId: 'readiness',
-                    kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'http' }, binding: { kind: 'healthCheck' },
-                    config: { endpoint: 'https://shop.example/ready', expectStatus: 204 }, periodMs: 300_000, consecutiveFailuresBeforeAlerting: 1 }],
+                sourceConfig: { v: 1, subject: { kind: 'environment', environmentId: 'shop' }, checks: notificationsOnly ? [] : checks,
                     ...(notificationsOnly ? { alerts: { channels: [], phases: ['open', 'recovered'] } } : {}) },
                 filter: null, maximumObservationAgeMs: null },
         })) }] });
@@ -309,7 +313,20 @@ it('lists saved Checks from their presented definition page, keeps never-run and
     const presented = presentInventoryRow(row, query);
     expect(presented.facts.title).toBe(serviceCheckListFacts(row).title);
     expect(presented.facts.status).toBe('off');
-    expect(presented.home.href).toBe(buildServiceCheckHref({ automationId: row.automationId, triggerId: row.triggerId }));
+
+    const expanded = await healthCheckDetail('b', false, undefined, false, true);
+    account.home.answer(scope.serverId, 'POST /v3/automations/query', { body: { automations: [details[0], expanded], nextCursor: null } });
+    const { sync } = await import('@/sync/sync');
+    await act(async () => { await sync.refreshAutomations(); });
+    const savedChecks = () => hook.getCurrent().operationalFamilies.configuredCheck.rows.filter(check => check.automationId === 'b');
+    await vi.waitFor(() => expect(savedChecks().map(check => check.checkId)).toEqual(['readiness', 'liveness']));
+    const [original, sibling] = savedChecks();
+    const exactAddress = { automationId: row.automationId, triggerId: row.triggerId };
+    expect(presented.home.href).toBe(buildServiceCheckHref({ ...exactAddress, checkId: 'readiness' }));
+    expect(presentInventoryRow(original!, query).home.href).toBe(presented.home.href);
+    expect(original!.key).toBe(row.key);
+    expect(presentInventoryRow(sibling!, query).home.href).toBe(buildServiceCheckHref({ ...exactAddress, checkId: 'liveness' }));
+
     await act(async () => { storage.setState({ automationDefinitionNextCursor: 'more' }); });
     await flushHookEffects();
     expect(hook.getCurrent().operationalFamilies.configuredCheck.coverage).toEqual({ partial: 'automation_page' });
