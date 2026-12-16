@@ -2148,6 +2148,8 @@ describe('reviewed create preparation authority', () => {
 
     it('admits the signed create Domain child through the ordinary receiving route and captures its original root', async () => {
         const f = await fixture();
+        const { xWingPublicKey } = await machineSecretGrantTestKeys(f.key.secretKey);
+        await db.machine.update({ where: { id: f.machine.id }, data: { installationXWingPublicKey: new Uint8Array(xWingPublicKey) } });
         const { copyFrom: _copy, ...base } = f.input;
         const rootInput = { ...base, definition: { from: 'catalogApp' as const, templateRef: { sourceId: 'apps', itemId: 'web',
             version: '1', ref: { kind: 'content' as const, digest: `sha256:${'c'.repeat(64)}` } } } };
