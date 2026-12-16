@@ -290,19 +290,25 @@ describe('DetailsPaneSlotHost (the page details pane a plugin DetailsPane render
     it.each(['tablet', 'phone'] as const)('preserves an external plugin detail across viewport changes (opened on %s)', async (openedOn) => {
         state.deviceType = openedOn;
         const { screen, setDetailOpen } = await mountPluginPage();
-        const original = screen.root.findByType('ProbeFacts' as never).props.instance;
+        expect(screen.findByTestId('entry-pane:back') !== null).toBe(openedOn === 'phone');
+        let current = screen.root.findByType('ProbeFacts' as never).props.instance;
         for (const next of [openedOn === 'tablet' ? 'phone' : 'tablet', openedOn] as const) {
             await act(async () => {
                 state.deviceType = next;
                 state.deviceListeners.forEach((listener) => listener());
             });
             expect(screen.root.findAllByType('ProbeFacts' as never)).toHaveLength(1);
-            expect(screen.root.findByType('ProbeFacts' as never).props.instance).toBe(original);
-            if (openedOn === 'tablet') expect(state.lastHostProps.layout.details).not.toBe('hidden');
-            else expect(screen.findByTestId('entry-pane:back')).toBeTruthy();
-            expect(screen.findAllByTestId('detail-primary').length > 0).toBe(openedOn === 'phone' || next === 'phone');
+            const instance = screen.root.findByType('ProbeFacts' as never).props.instance;
+            // Pushed in the page on a phone, the detail moves into the pane once the pane is beside the page (that one
+            // move remounts it; REV-F P4, UI SYSTEM ORCH 12-15). The pane then keeps it through every later width.
+            if (openedOn === 'phone' && next === 'tablet') expect(instance).not.toBe(current);
+            else expect(instance).toBe(current);
+            current = instance;
+            expect(state.lastHostProps.layout.details).not.toBe('hidden');
+            expect(screen.findByTestId('entry-pane:back')).toBeNull();
+            expect(screen.findAllByTestId('detail-primary').length > 0).toBe(next === 'phone');
         }
-        expect(state.detailMounts).toBe(1);
+        expect(state.detailMounts).toBe(openedOn === 'phone' ? 2 : 1);
         await act(async () => {
             state.deviceType = openedOn === 'tablet' ? 'phone' : 'tablet';
             state.deviceListeners.forEach((listener) => listener());

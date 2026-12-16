@@ -3585,6 +3585,51 @@ describe('detail auto beside the host details pane', () => {
     }
   });
 
+  it('recomposes a detail opened at phone width into the host pane when the page widens (REV-F P4)', async () => {
+    // Opened at 390 the detail is the page; widened to 1440 it kept the phone's pushed page, its way back and the
+    // list hidden, while a fresh open at 1440 docks it in the pane. The placement follows the current width.
+    let beside = false;
+    const pane = createPaneHost(() => beside);
+    const pushedSeen: boolean[] = [];
+    const view = mount({
+      pane,
+      detailHeader: (key) => ({ title: `Entry ${key}` }),
+      renderDetail: (key, { pushed }) => {
+        pushedSeen.push(pushed);
+        return <Text testID={`detail:${key}`}>{`Detail ${key}`}</Text>;
+      },
+    });
+    try {
+      view.measure(390);
+      await view.setOpen('a');
+      expect(within(view.query('collection-detail'), 'detail:a')).toBe(true);
+      expect(view.query('collection-detail:back')).not.toBeNull();
+      expect(view.query('host-pane')).toBeNull();
+
+      beside = true;
+      await view.update({});
+      view.measure(1440);
+      await act(async () => { await Promise.resolve(); });
+      expect(within(view.query('host-pane'), 'detail:a')).toBe(true);
+      expect(view.query('collection-detail:back')).toBeNull();
+      expect(visible(view.query('collection-detail'))).toBe(false);
+      expect(visible(view.query('collection-list'))).toBe(true);
+      expect(pushedSeen.at(-1)).toBe(false);
+
+      // Narrowed again, the pane that holds it fills the viewport as the pushed page, the same detail element.
+      const hosted = view.query('detail:a');
+      beside = false;
+      await view.update({});
+      view.measure(390);
+      await act(async () => { await Promise.resolve(); });
+      expect(view.query('detail:a')).toBe(hosted);
+      expect(within(view.query('host-pane'), 'detail:a')).toBe(true);
+      expect(pushedSeen.at(-1)).toBe(true);
+    } finally {
+      view.unmount();
+    }
+  });
+
   it('recomposes the narrowed table into the two-line list beside the pane, the same rows, the open one marked', async () => {
     const pane = createPaneHost();
     const commit = vi.fn();

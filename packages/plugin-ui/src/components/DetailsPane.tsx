@@ -63,10 +63,12 @@ export type DetailsPaneProps = Readonly<{
 }>;
 
 const NO_PANE_HOST = null;
+const BACK_LINE_GROW = { flexGrow: 1 } as const;
 
 /**
- * Choose the current pane placement, retaining an open detail's choice until close. Fresh opens
- * push in-page where the host has no pane beside it (phones or side panes turned off).
+ * Choose the pane placement from the current width. A detail opened where the host has no pane beside the page
+ * (phones or side panes turned off) pushes in-page, and moves into the pane once the pane stands beside the page; an
+ * open pane keeps the detail until close, filling the viewport when the page narrows.
  */
 /** @internal The Collection reads it to choose its container. */
 export function useDetailsPanePlacement(open: boolean) {
@@ -86,14 +88,14 @@ export function useDetailsPaneHostInstalled(): boolean {
 function useBindingPlacement(binding: PluginUiDetailsPaneHost | null, open: boolean) {
   const useAvailable = binding?.useAvailable ?? useNoPane;
   const beside = useAvailable();
-  // Placement is chosen on open. Moving children between the slot and the page remounts their
-  // owners; the app pane already fills the viewport when side panes no longer fit.
-  const [placement, setPlacement] = useState<Readonly<{ binding: PluginUiDetailsPaneHost | null; available: boolean }> | null>(null);
-  let current = placement;
-  if (!open || current?.binding !== binding) current = null;
-  if (open && current === null) current = { binding, available: beside };
-  if (current !== placement) setPlacement(current);
-  return { inPane: current?.available ?? beside, beside };
+  // The pane holding an open detail keeps it as the page narrows: it already fills the viewport there, and moving
+  // children between the slot and the page remounts their owners. A detail pushed in-page holds nothing, so it follows
+  // the width into the pane once the pane is beside the page, never keeping the phone's pushed page on a wide one.
+  const [holder, setHolder] = useState<PluginUiDetailsPaneHost | null>(null);
+  const held = open && holder !== null && holder === binding;
+  const nextHolder = open && (held || beside) ? binding : null;
+  if (nextHolder !== holder) setHolder(nextHolder);
+  return { inPane: held || beside, beside };
 }
 
 function useNoPane(): boolean {
@@ -368,7 +370,7 @@ export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title
   const actionsAboveTitle = backInBand && props.actions != null && placement !== 'backOnly';
   const backRowActions = actionsInBackRow || localBackActions != null;
   const back = (style?: HappierStyleProp, textEdge: 'start' | null = null) => <View style={[style, !backRowActions ? null : {
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexGrow: 1,
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
   }]}><HappierTextActionEdgeContext.Provider value={textEdge}>{backLabel === undefined ? <IconButton
     icon={<Icon name="back" tone="secondary" />}
     accessibilityLabel={translate('happier.plugin-ui.detailsPane.back', 'Back')}
@@ -415,7 +417,9 @@ export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title
         {...(actionsInBackRow || actionsAboveTitle ? {} : { actions: props.actions })}
         // The mark hangs from the title's first line; the item's actions stand above the title (see above).
         actionsLayout="hang"
-        renderBack={backInBand || placement === 'story' ? null : back}
+        // On the header's back line (a row) the way back grows to the line's end, so its actions stand on the far edge.
+        // Standing alone above the detail (a column) it already spans the width; growing there took the detail's height.
+        renderBack={backInBand || placement === 'story' ? null : (style) => back([style, backRowActions ? BACK_LINE_GROW : null])}
       />
     </HappierPageHeadingBindingContext.Provider>
   );
