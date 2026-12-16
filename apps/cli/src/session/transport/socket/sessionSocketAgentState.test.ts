@@ -193,17 +193,16 @@ describe('waitForIdleViaSocket', () => {
     vi.doMock('@/api/session/sockets', () => ({
       createSessionScopedSocketConnection: () => ({ socket, transport: createSocketTransportAdapter({ ...socket, connected: false }) }),
     }));
-    const { detectSessionTurnActivity, detectSessionTurnActivityFromProjection } = await import('@/session/query/detectSessionTurnInFlight');
-    const snapshot = { latestTurnStatus, pendingCount: 2, pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0 };
-    const initialTurnActivity = await detectSessionTurnActivity({
-      token: 'token', sessionId: 'sess-1', encryptionMode: 'plain', encryptionKey: null, encryptionVariant: null,
-      sessionProjection: snapshot,
+    const { detectSessionTurnActivityFromProjection } = await import('@/session/query/detectSessionTurnInFlight');
+    const initialTurnActivity = detectSessionTurnActivityFromProjection({
+      latestTurnStatus, pendingCount: 2, pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0,
     });
+    if (!initialTurnActivity) throw new Error('Expected the durable queue projection to be busy');
     const { waitForIdleViaSocket } = await import('./sessionSocketAgentState');
     const result = waitForIdleViaSocket({
       token: 'token', sessionId: 'sess-1', ctx: null, sessionEncryptionMode: 'plain', timeoutMs: 1_000,
       initialTurnActivity, initialAgentStateSummary: { pendingRequestsCount: 0 }, initialAgentStateCiphertextBase64: null,
-      preferProjectionUpdates: detectSessionTurnActivityFromProjection(snapshot) !== null,
+      preferProjectionUpdates: true,
     });
     let settled = false;
     void result.then(() => { settled = true; });
@@ -256,9 +255,13 @@ describe('waitForIdleViaSocket', () => {
         role: 'agent', content: { type: 'acp', agentId: 'codex', data: { type: 'task_started', id: 'task-1' } },
       } },
     }];
+    const activity = {
+      pendingCount: 0, pendingBlockedCount: 0, pendingBlockedNoEffectCount: 0,
+      pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0, latestTurnStatus: null,
+    };
     const httpRead = vi.spyOn(axios, 'get')
       .mockImplementationOnce(() => new Promise<AxiosResponse>((resolve) => { releaseOlderRead = resolve; }))
-      .mockImplementation(async (url) => response(url.includes('/messages') ? { hasMore: false, messages } : { session: createSessionRecordFixture({
+      .mockImplementation(async (url) => response(url.includes('/messages') ? { hasMore: false, messages, activity } : { session: createSessionRecordFixture({
         id: 'sess-1', encryptionMode: 'plain', metadata: '{}', agentState: JSON.stringify({ requests: {} }),
         latestTurnStatus: null, pendingCount: 0, pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0,
       }) }));
@@ -289,9 +292,9 @@ describe('waitForIdleViaSocket', () => {
     }
     await vi.advanceTimersByTimeAsync(250);
     if (kind === 'idle-confirmation') {
-      expect(activities).toContainEqual({ pendingUserTurns: 0, activeTaskInFlight: true, turnInFlight: true });
+      expect(activities).toContainEqual({ pendingUserTurns: 0, activeTaskInFlight: true, turnInFlight: true, pendingInputCount: 0 });
     }
-    releaseOlderRead(response({ hasMore: false, messages: [] }));
+    releaseOlderRead(response({ hasMore: false, messages: [], activity }));
     await vi.advanceTimersByTimeAsync(0);
     expect(settled).toBe(false);
 
