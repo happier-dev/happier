@@ -46,18 +46,20 @@ export async function materialize(root, sha, directory, env, withGit) {
   const fetchCommit = (cwd) => runReleaseProcess('git', ['fetch', '--no-tags',
     ...(git(cwd, 'rev-parse', '--is-shallow-repository') === 'true' ? ['--depth=1'] : []), 'origin', sha], { cwd, env });
   if (!hasCommit(root, sha)) await fetchCommit(root);
-  if (withGit) {
+  const windowsSnapshot = process.platform === 'win32' && !withGit;
+  if (withGit || windowsSnapshot) {
     await runReleaseProcess('git', ['clone', '--shared', '--no-checkout', '--', root, directory], { cwd: root, env });
     // Git uses a transport clone for shallow sources, which can omit FETCH_HEAD.
     if (!hasCommit(directory, sha)) await fetchCommit(directory);
-    await runReleaseProcess('git', ['switch', '--detach', sha], { cwd: directory, env });
+    // Git for Windows can materialize symlink blobs as files without symlink privileges.
+    const config = windowsSnapshot ? ['-c', 'core.symlinks=false', '-c', 'core.autocrlf=false'] : [];
+    await runReleaseProcess('git', [...config, 'switch', '--detach', sha], { cwd: directory, env });
+    if (windowsSnapshot) await rm(join(directory, '.git'), { recursive: true, force: true });
     return;
   }
   await mkdir(directory, { recursive: false });
   const archive = `${directory}.tar`;
   git(root, 'archive', '--format=tar', `--output=${archive}`, sha);
-  // Git Bash's GNU tar (first on Windows runners' PATH) reads `D:\\x.tar` as a remote host,
-  // so name the sibling archive relatively.
   await runReleaseProcess('tar', ['-xf', `../${basename(archive)}`], { cwd: directory, env });
 }
 

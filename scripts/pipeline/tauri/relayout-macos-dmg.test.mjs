@@ -4,7 +4,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 
 import {
   DMG_ICON_SIZE,
@@ -61,6 +60,18 @@ for (const scenario of [
   test(`relayout ${scenario.name}`, (t) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-relayout-signing-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    // Load the real scripts from an isolated control checkout without dependencies.
+    const control = path.join(root, 'control');
+    for (const relativePath of [
+      'scripts/pipeline/tauri/relayout-macos-dmg.mjs',
+      'scripts/pipeline/release/notarize-standalone-binary.mjs',
+      'scripts/pipeline/release/node-archive.mjs',
+      'packages/cli-common/cliDistBuildManifest.cjs',
+    ]) {
+      const destination = path.join(control, relativePath);
+      fs.mkdirSync(path.dirname(destination), { recursive: true });
+      fs.copyFileSync(new URL(`../../../${relativePath}`, import.meta.url), destination);
+    }
     const uiDir = path.join(root, 'ui');
     const target = scenario.verified ? 'x86_64-apple-darwin' : '';
     const globalBundle = path.join(uiDir, 'src-tauri', 'target', 'release', 'bundle', 'dmg');
@@ -107,7 +118,7 @@ for (const method of ['existsSync', 'readdirSync', 'rmSync']) {
   fs[method] = (name, ...args) => original(typeof name === 'string' && name.startsWith('/Volumes/Happier') ? ${JSON.stringify(mount)} + name.slice('/Volumes/Happier'.length) : name, ...args);
 }
 `);
-    const result = spawnSync(process.execPath, ['--import', bootstrap, fileURLToPath(new URL('./relayout-macos-dmg.mjs', import.meta.url)), '--ui-dir', uiDir,
+    const result = spawnSync(process.execPath, ['--import', bootstrap, path.join(control, 'scripts/pipeline/tauri/relayout-macos-dmg.mjs'), '--ui-dir', uiDir,
       ...(target ? ['--tauri-target', target] : []),
     ], {
       encoding: 'utf8',

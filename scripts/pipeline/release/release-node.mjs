@@ -12,6 +12,7 @@ import { createReleaseOutputRedactor } from '../lib/release-output-redaction.mjs
 import { resolveWindowsCommandInvocation } from '../lib/windows/resolveWindowsCommandInvocation.mjs';
 import { allowlistReleaseBuildEnv } from '../secrets/load-secrets.mjs';
 import { advanceIssueStage, snapshotOpenIssueNumbers } from '../github/reconcile-issue-stage.mjs';
+import { resolveAuthorizedReleaseSource } from '../github/resolve-authorized-release-source.mjs';
 import { resolvePublishedCandidate } from './verify-release-candidate-identity.mjs';
 import { readAuthorizedServerBaseVersion } from './publishing/authorized-server-version.mjs';
 import { releaseNodeVersion, RELEASE_PRODUCT_MANIFESTS } from './release-graph.mjs';
@@ -266,15 +267,16 @@ export function createReleaseNodeExecutor({
     } else if (id === 'terminal:verify') {
       const credentials = await secrets();
       const products = admitted.rollingProducts ?? rollingProductsForVerification(node, out, admitted);
-      await Promise.all(products.map(async (product) => {
+      for (const product of products) {
         const tag = `${product}-${channel}`;
-        await nodeScript(controlRoot, 'scripts/pipeline/github/resolve-authorized-release-source.mjs', [
-          '--source-ref', `refs/tags/${tag}`, '--authorized-sha', sourceSha, '--remote', 'origin',
-        ], credentials.env, credentials.secretValues);
+        const { sha } = await resolveAuthorizedReleaseSource({
+          repoRoot: controlRoot, remoteUrl: 'origin', sourceRef: `refs/tags/${tag}`,
+        });
+        if (sha !== sourceSha) throw new Error(`[release] ${tag} tag does not match ${sourceSha}`);
         const { target_commitish: target } = JSON.parse(execFileSync('gh', ['api',
           `repos/${repository}/releases/tags/${tag}`], { env: credentials.env, encoding: 'utf8' }));
         if (target !== sourceSha) throw new Error(`[release] ${tag} release target does not match ${sourceSha}`);
-      }));
+      }
     } else if (phase === 'verify') {
       const credentials = await trusted();
       result = await resolvePublishedCandidate({ product, repository, channel, version, sourceSha }, credentials.env);

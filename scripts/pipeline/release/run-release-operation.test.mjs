@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -36,7 +36,11 @@ test('materialize reads the exact admitted source from a shallow control checkou
   const controlSha = git(origin, 'rev-parse', 'HEAD');
   git(origin, 'switch', 'hotfix/candidate');
   await writeFile(join(origin, 'payload'), 'candidate');
-  git(origin, 'commit', '-am', 'candidate');
+  await writeFile(join(origin, '.cursorrules'), 'payload');
+  const linkBlob = git(origin, 'hash-object', '-w', '.cursorrules');
+  git(origin, 'add', 'payload');
+  git(origin, 'update-index', '--add', '--cacheinfo', `120000,${linkBlob},.cursorrules`);
+  git(origin, 'commit', '-m', 'candidate');
   const sourceSha = git(origin, 'rev-parse', 'HEAD');
 
   for (const [label, withGit] of [['shared clone', true], ['archive', false]]) {
@@ -69,6 +73,24 @@ test('materialize reads the exact admitted source from a shallow control checkou
     await materialize(root, sourceSha, join(root, 'candidate'), process.env, false);
     assert.equal(await readFile(join(root, 'candidate', 'payload'), 'utf8'), 'candidate');
     assert.equal(git(root, 'rev-parse', '--is-shallow-repository'), 'false');
+  });
+
+  await t.test('Windows snapshots materialize the admitted tree without symlink privileges or Git metadata', async () => {
+    const root = join(dir, 'windows-worker');
+    const output = join(dir, 'windows-source');
+    git(dir, 'clone', '--depth=1', '--branch=dev', pathToFileURL(origin).href, root);
+    const shadow = join(dir, 'shadow-windows');
+    await mkdir(shadow);
+    await writeFile(join(shadow, 'tar'), "#!/bin/sh\necho 'tar: .cursorrules: Cannot create symlink' >&2\nexit 2\n", { mode: 0o755 });
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+    t.after(() => Object.defineProperty(process, 'platform', platform));
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    await materialize(root, sourceSha, output, { ...process.env, PATH: `${shadow}:${process.env.PATH}` }, false);
+    assert.equal(await readFile(join(output, 'payload'), 'utf8'), 'candidate');
+    assert.equal(await readFile(join(output, '.cursorrules'), 'utf8'), 'payload');
+    assert.equal((await lstat(join(output, '.cursorrules'))).isFile(), true);
+    await assert.rejects(lstat(join(output, '.git')), { code: 'ENOENT' });
+    assert.equal(git(root, 'rev-parse', 'HEAD'), controlSha);
   });
 });
 
@@ -1234,7 +1256,7 @@ esac
   });
 });
 
-test('hosted tail uses its scoped token and binds promotion and verification to admitted source', async (t) => {
+test('hosted tail uses its scoped token and binds promotion to admitted source', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'release-tail-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const sha = 'a'.repeat(40);
@@ -1245,10 +1267,6 @@ test('hosted tail uses its scoped token and binds promotion and verification to 
     import { writeFileSync } from 'node:fs';
     writeFileSync(${JSON.stringify(log)}, JSON.stringify({ args: process.argv.slice(2), token: process.env.GH_TOKEN }));
   `);
-  await writeFile(join(github, 'resolve-authorized-release-source.mjs'), '');
-  await writeFile(join(dir, 'gh'), `#!/bin/sh
-echo '{"target_commitish":"${'b'.repeat(40)}"}'
-`, { mode: 0o755 });
   const env = { PATH: `${dir}:${process.env.PATH}`, GH_TOKEN: 'scoped-token' };
   const executor = createReleaseNodeExecutor({ controlRoot: dir, env,
     secrets: async () => ({ env, secretValues: [] }), artifactDir: (id) => join(dir, id.replace(':', '-')) });
@@ -1266,9 +1284,44 @@ echo '{"target_commitish":"${'b'.repeat(40)}"}'
       '--allow-reset', String(mode === 'reset'), '--confirm', `${mode === 'reset' ? 'reset' : 'promote'} ${target} from ${source}`,
       ...(target === 'dev' ? ['--preserve-target-descendant'] : [])]);
   }
-  await assert.rejects(executor.execute(RELEASE_NODES.find(node => node.id === 'terminal:verify'), {
-    admitted: { repository: 'happier-dev/happier', environment: 'production', sourceSha: sha, rollingProducts: ['cli'] },
-  }), /cli-stable release target does not match/u);
+});
+
+test('terminal verification reads remote rolling tags without writing to the shallow control checkout', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'release-tail-verification-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const origin = join(dir, 'origin');
+  const control = join(dir, 'control');
+  const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+    '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  git(dir, 'init', '-b', 'dev', origin);
+  git(origin, 'commit', '--allow-empty', '-m', 'admitted source');
+  const sourceSha = git(origin, 'rev-parse', 'HEAD');
+  git(origin, 'tag', 'cli-dev');
+  git(origin, 'tag', '-a', 'stack-dev', '-m', 'rolling release');
+  git(origin, 'commit', '--allow-empty', '-m', 'workflow control');
+  const otherSha = git(origin, 'rev-parse', 'HEAD');
+  git(dir, 'clone', '--depth=1', '--no-tags', pathToFileURL(origin).href, control);
+  assert.throws(() => git(control, 'cat-file', '-e', sourceSha));
+  // Model another fetch already holding the shallow repository's write lock.
+  await writeFile(join(control, '.git', 'shallow.lock'), '');
+  const releaseShaFile = join(dir, 'release-sha');
+  await writeFile(releaseShaFile, sourceSha);
+  await writeFile(join(dir, 'gh'), `#!/bin/sh
+test "$GH_TOKEN" = scoped-token || exit 1
+echo "{\\"target_commitish\\":\\"$(cat "$RELEASE_SHA_FILE")\\"}"
+`, { mode: 0o755 });
+  const env = { PATH: `${dir}:${process.env.PATH}`, GH_TOKEN: 'scoped-token', RELEASE_SHA_FILE: releaseShaFile };
+  const { execute } = createReleaseNodeExecutor({ controlRoot: control, env,
+    secrets: async () => ({ env, secretValues: [] }), artifactDir: (id) => join(dir, id.replace(':', '-')) });
+  const node = RELEASE_NODES.find(({ id }) => id === 'terminal:verify');
+  const admitted = { repository: 'happier-dev/happier', environment: 'dev', sourceSha, rollingProducts: ['cli', 'stack'] };
+  assert.deepEqual(await execute(node, { admitted }), { sourceSha });
+
+  await writeFile(releaseShaFile, otherSha);
+  await assert.rejects(execute(node, { admitted }), /release target does not match/u);
+  await writeFile(releaseShaFile, sourceSha);
+  git(origin, 'tag', '-f', 'cli-dev', otherSha);
+  await assert.rejects(execute(node, { admitted }), /cli-dev tag does not match/u);
 });
 
 test('zero-suite CLI validation consumes the verified candidate without dispatching', async (t) => {

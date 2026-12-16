@@ -11,7 +11,6 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import cliDistBuildManifest from '../../../packages/cli-common/cliDistBuildManifest.cjs';
-import { createNodeArchive, extractNodeArchive } from './node-archive.mjs';
 
 const THIN_MACH_O_MAGICS = new Map([
   ['feedface', { littleEndian: false }],
@@ -691,8 +690,8 @@ export async function finalizeDarwinReleaseArchive({
   identity: rawIdentity,
   evidencePath: rawEvidencePath,
   platform = process.platform,
-  extractArchiveImpl = extractNodeArchive,
-  createArchiveImpl = createNodeArchive,
+  extractArchiveImpl,
+  createArchiveImpl,
   notarizePayloadImpl = notarizeDarwinPayloadMain,
   verifyEvidenceImpl = verifyDarwinPayloadNotarizationEvidence,
   finalizePayloadBeforeSnapshot = () => {},
@@ -715,6 +714,12 @@ export async function finalizeDarwinReleaseArchive({
   const evidencePath = path.resolve(requireValue(rawEvidencePath, 'Darwin notarization evidence path'));
   if (!fs.statSync(archivePath, { throwIfNoEntry: false })?.isFile()) {
     throw new Error(`[release] Darwin archive does not exist: ${archivePath}`);
+  }
+  // DMG relayout shares codesign recovery and runs from dependency-free control.
+  if (!extractArchiveImpl || !createArchiveImpl) {
+    const { extractNodeArchive, createNodeArchive } = await import('./node-archive.mjs');
+    extractArchiveImpl ??= extractNodeArchive;
+    createArchiveImpl ??= createNodeArchive;
   }
 
   const workDir = makeWorkDirImpl();
