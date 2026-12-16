@@ -5,10 +5,17 @@ import { join } from 'node:path';
 import nacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/database-protocol';
+import { DatabaseReadStatementInputV1Schema } from '@happier-dev/plugin-sdk/database';
 import {
   ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema,
 } from '@happier-dev/protocol/account/encryptionMode';
 import { ACTION_INVOKE_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
+import { ActionOperationAcceptedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import {
+  ActionOperationGetV1ResponseSchema, ActionOperationListV1ResponseSchema, readActionOperationTerminalResultV1,
+} from '@happier-dev/protocol/actions/operations/v1';
 import { ACTION_EXECUTE_TOOL_NAME } from '@happier-dev/protocol/actions/actionInvokeInput';
 import {
   doesExternalActionConsumeRequesterAccountContentV1, projectExternalActionMachineRuntimeDemandV1,
@@ -49,6 +56,7 @@ import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwt
 import { createClientCredential } from '../../../sdk/src/clientCredential';
 import { connect } from '../../../sdk/src/index';
 import { createTestAccountRecoveryAuth, createTestAuth } from '../../src/testkit/auth';
+import { startDatabaseWorkbenchInsightsFixture } from '../../src/testkit/databaseWorkbench';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { startDeploymentProvidersHttp } from '../../src/testkit/deploymentProvidersHttp';
 import { connectStdioMcp, parseMcpActionExecuteResult } from '../../src/testkit/externalMcp';
@@ -56,6 +64,7 @@ import { fetchJson } from '../../src/testkit/http';
 import { repoRootDir } from '../../src/testkit/paths';
 import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
 import { startServerLight } from '../../src/testkit/process/serverLight';
+import { waitFor } from '../../src/testkit/timing';
 import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 
 const neonReadAction = { pluginId: 'happier.deploy.neon', localId: 'projects-list-read' };
@@ -378,6 +387,77 @@ it('issues a Plain token with only the requested Neon Action and Machine', async
     expect(self.grant).toEqual(grant);
   } finally {
     try { await home?.stop(); } finally { await rm(testDir, { recursive: true, force: true }); }
+  }
+}, 0);
+
+it('stops the exact live PostgreSQL statement through the public Action API', async () => {
+  const testDir = await mkdtemp(join(tmpdir(), 'happier-dbw-callers-stop-'));
+  let fixture: Awaited<ReturnType<typeof startDatabaseWorkbenchInsightsFixture>> | undefined;
+  try {
+    const home = await startDatabaseWorkbenchInsightsFixture({ testDir });
+    fixture = home;
+    const { owner, machine, postgres, actionServerApiUrl: endpoint } = home;
+    const { target } = await home.connectDatabase(postgres.selectedDatabaseUrl, 'Public Stop fixture');
+    const machineTarget = { kind: 'machine', machineId: machine.target.machineId } as const;
+    const statement = (sql: string) => DatabaseReadStatementInputV1Schema.parse({
+      operation: 'statement.run', target, mode: 'read', statement: { sql, parameters: [] },
+    });
+    await withEncryptedMint(home, owner, async ({ tokenId, label, access, formatCredential }) => {
+      const { token } = AccountApiTokensCreateActionOutputV1Schema.parse(await readJson(
+        endpoint, owner.auth.token, ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, { tokenId, label, encryption: { access } },
+      ));
+      const sdk = connect({ endpoint, token: formatCredential(token) });
+      const requestId = randomUUID();
+      const queryTag = `DBW_API_STOP_${requestId.replaceAll('-', '')}`;
+      const queryMatch = `FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND state = 'active' AND query LIKE '%${queryTag}%'`;
+      const activeCount = async () => Number(await postgres.sql('dbw_selected', `SELECT count(*) ${queryMatch}`));
+      const waiter = new AbortController();
+      const executing = sdk.actions.invoke(DATABASE_STATEMENT_RUN_ACTION_ID_V1,
+        statement(`SELECT pg_sleep(600) /* ${queryTag} */`), { target: machineTarget, requestId, signal: waiter.signal });
+      void executing.catch(() => undefined);
+      try {
+        await waitFor(async () => await activeCount() === 1, { context: 'API statement is active in PostgreSQL before Stop' });
+        const listed = ActionOperationListV1ResponseSchema.parse(await sdk.actions.execute(
+          ACTION_OPERATION_LIST_ACTION_ID_V1, machine.target, { target: machineTarget },
+        ));
+        const operations = listed.items.filter(operation => operation.requestId === requestId);
+        expect(operations).toHaveLength(1);
+        const [operation] = operations;
+        if (!operation) throw new Error('Public API omitted the exact operation receipt');
+        await expect(sdk.actions.execute(ACTION_OPERATION_CANCEL_ACTION_ID_V1, {
+          ...machine.target, operationId: operation.operationId,
+        }, { target: machineTarget })).resolves.toEqual({ kind: 'requested' });
+        await waitFor(async () => await activeCount() === 0, { context: 'API Stop removed the exact native PostgreSQL statement' });
+        const recovery = await sdk.actions.invoke(DATABASE_STATEMENT_RUN_ACTION_ID_V1,
+          statement("SELECT 'after_stop' AS result"), { target: machineTarget });
+        const accepted = ActionOperationAcceptedResultSchema.safeParse(recovery);
+        let result: unknown = recovery;
+        if (accepted.success) {
+          const observed = await owner.execute('action.operations.get', {
+            ...machine.target, operationId: accepted.data.operationId, waitForTerminal: true,
+          });
+          if (!observed.ok) throw new Error(`Recovery query observation failed (${observed.errorCode})`);
+          const settled = ActionOperationGetV1ResponseSchema.parse(observed.result);
+          if (settled.kind !== 'found') throw new Error('Missing recovery query operation');
+          const terminal = readActionOperationTerminalResultV1(settled.operation);
+          if (terminal?.ok !== true) throw new Error('Recovery query did not succeed');
+          result = terminal.result;
+        }
+        expect(result).toMatchObject({
+          ok: true, operation: 'statement.run', results: [{ rows: [{ cells: [{ type: 'text', value: 'after_stop' }] }] }],
+        });
+      } finally {
+        try {
+          await postgres.sql('dbw_selected', `SELECT pg_cancel_backend(pid) ${queryMatch}`);
+        } finally {
+          waiter.abort();
+          await executing.catch(() => undefined);
+          await sdk.close();
+        }
+      }
+    });
+  } finally {
+    try { await fixture?.stop(); } finally { await rm(testDir, { recursive: true, force: true }); }
   }
 }, 0);
 

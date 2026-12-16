@@ -14,8 +14,11 @@ import { prepareApiTokenDeploymentAccountProjection, projectRequesterTelemetryAr
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { ACTION_INVOKE_ACTION_ID_V1, isExecutionRunStartActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
+import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
 import { ActionOperationAddressV1Schema } from '@happier-dev/protocol/actions/operations/addressV1';
+import { executeActionOperationActionV1 } from '@happier-dev/protocol/actions/executor/actionOperationActions';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/normalizeActionExecutorThrownError';
 import { isFleetVitalsSummaryChildRootV1, isReviewedMachineSetupChildRootV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
 import { isSessionAgentReadinessRootActionIdV1, MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isPluginError } from '@happier-dev/plugin-sdk';
@@ -44,7 +47,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { projectDeploymentReviewedCandidateV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { HostReviewedParentV1 } from '@happier-dev/protocol/actions/actionExecutor';
-import { completeSpawnActionResult, settleActionOutput } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { completeActionResult, completeSpawnActionResult, settleActionOutput } from '@happier-dev/protocol/actions/executor/resultProjection';
 import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { invokeAdmittedReviewedChild } from './managedReviewedChild';
 import { isApiTokenActionEffectWithinTargetV1, projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -1032,6 +1035,48 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     }
     admittedAuthorization = managedControllerCodec ? projectRequesterTelemetryArtifact(projection.value, telemetryEnvironmentContentKey)
       : projection.value;
+  }
+
+  if (apiTokenPrincipal && admittedAuthorization && actionId.data === ACTION_OPERATION_CANCEL_ACTION_ID_V1) {
+    const root = admittedAuthorization;
+    const address = ActionOperationAddressV1Schema.safeParse(decodedInput);
+    const respond = (execution: ActionExecuteResult) => prepare({ v: 1, actionId: actionId.data,
+      requestId: root.binding.requestId, execution });
+    if (!address.success) return respond(actionInputValidationFailure(address.error));
+    if (target.kind !== 'machine' || address.data.machineId !== target.machineId
+      || !await isServerProfileHomeIdentity(address.data.serverId, root.binding.serverIdentityId)) {
+      return respond({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' });
+    }
+    const invokeLocal = input.invokeResource;
+    if (!invokeLocal) return respond({ ok: false, errorCode: 'operation_transport_unavailable', error: 'operation_transport_unavailable' });
+    // Home admitted the credential and this exact envelope above. The finite
+    // operation owner spends that requester scope and decides whether it can stop.
+    if (input.signal?.aborted) return respond({ ok: false, errorCode: 'cancelled', error: 'cancelled' });
+    if (input.isInstallationCurrent?.() === false) {
+      return respond({ ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' });
+    }
+    const isCurrent = async () => !input.signal?.aborted && input.isInstallationCurrent?.() !== false;
+    const authorization = retainVerifiedExternalActionRequester({ authorization: root, isCurrent,
+      openedOperationCancelAddress: address.data });
+    try {
+      const stopped = await executeActionOperationActionV1({ actionId: ACTION_OPERATION_CANCEL_ACTION_ID_V1,
+        input: address.data, signal: input.signal,
+        transport: ({ method, payload, signal }) => {
+          effectMayHaveStarted = true;
+          return invokeLocal(method, payload, {
+            signal: signal ?? new AbortController().signal,
+            callerInputAuthorization: authorization,
+            callerAuthority: apiTokenPrincipal.authority,
+            machineAdmission: input.machineAdmission,
+            verifyMachineAdmissionCurrent: isCurrent,
+          });
+        },
+      });
+      return respond(completeActionResult(stopped));
+    } catch (error) {
+      return respond(input.signal?.aborted ? { ok: false, errorCode: 'cancelled', error: 'cancelled' }
+        : { ok: false, ...normalizeActionExecutorThrownError(error, 'requester_operation_cancel') });
+    }
   }
 
   let mountedCaller: Awaited<ReturnType<typeof deriveMountedPluginInvocationCaller>> = { status: 'absent' };

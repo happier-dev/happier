@@ -16,6 +16,9 @@ import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/appr
 import { createActionApprovalContinuation } from '../../../../../apps/ui/sources/components/approvals/actionApprovalContinuation';
 import { ActionOperationGetV1ResponseSchema, ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import { ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/methodsV1';
+import { ACTION_OPERATION_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
+import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ProjectCommandActionOutputV1Schema } from '@happier-dev/protocol/actions/actionCompletion';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
@@ -1801,6 +1804,74 @@ describe('Machine filesystem approval continuity from UI and paired terminal', (
       await expect.poll(() => h.readOperation(operationId!)).toMatchObject({ kind: 'found', operation: { state: 'cancelled' } });
     } finally { release(); if (operationId) await h.cancelOperation(operationId); await h.close(); }
   });
+  it('lets an external credential stop only its own active operation without another approval', async () => {
+    const actionId = ACTION_OPERATION_CANCEL_ACTION_ID_V1;
+    const h = await createHarness(actionId, 'ask');
+    const operations: { release: () => void; settle: Promise<unknown> }[] = [];
+    async function start(accountId: string) {
+      let release!: () => void;
+      const effect = new Promise<void>(resolve => { release = resolve; });
+      let accept!: (id: string) => void;
+      const started = new Promise<string>(resolve => { accept = resolve; });
+      const active = Promise.withResolvers<void>();
+      let nativeStopped = false;
+      const settle = h.observeActionExecution({ actionId: 'deployments.deploy', input: {},
+        rpcContext: { machineAdmission: { actorAccountId: accountId, custodianAccountId: 'account',
+          machineId: h.ref.machineId, installationId: h.installation.installationId, role: 'use', encryptionMode: 'plain' },
+          verifyMachineAdmissionCurrent: async () => true },
+        onOperation: operation => accept(operation.operationId),
+        // The native deployment is the system boundary. The daemon owns the operation and its signal.
+        execute: async ({ signal }) => {
+          signal.addEventListener('abort', () => { nativeStopped = true; release(); }, { once: true });
+          active.resolve();
+          await effect;
+          return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+        },
+      });
+      operations.push({ release, settle });
+      const [id] = await Promise.race([Promise.all([started, active.promise]),
+        settle.then(() => { throw new Error('Operation did not start'); })]);
+      return { id, settle, stopped: () => nativeStopped };
+    }
+    const stop = async (operationId: string) => {
+      const target = { kind: 'machine' as const, machineId: h.ref.machineId };
+      const requestId = randomUUID();
+      const envelope = ExternalActionRequestEnvelopeSchema.parse({ v: 1, target, requestId,
+        input: { serverId: h.ref.serverId, machineId: h.ref.machineId, operationId } });
+      const principal = { accountId: 'requester-account', principalId: 'script', credentialId: 'script-token',
+        authority: 'account_automation' as const, grant: API_TOKEN_FULL_GRANT_V1 };
+      const { authority: _authority, ...credential } = principal;
+      const executionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-stop',
+        binding: { ...credential, custodianAccountId: 'account', installationId: h.installation.installationId,
+          serverIdentityId: h.ref.serverId, machineId: h.ref.machineId, accountEncryptionMode: 'plain',
+          target, requestId, actionId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } });
+      return await h.deliverExternalAction({ actionId, envelope, executionAuthorization, principal });
+    };
+    try {
+      const own = await start('requester-account');
+      const other = await start('account');
+      // Observe the active custodian operation before measuring Stop traffic. This also
+      // settles the Machine's initial Account read used by snapshot publication.
+      expect(await h.readOperation(other.id)).toMatchObject({ kind: 'found', operation: { state: 'running' } });
+      const firstStopRead = h.networkPaths.length;
+      expect(await stop(own.id)).toMatchObject({ kind: 'response', response: {
+        execution: { ok: true, result: { kind: 'requested' } } } });
+      await own.settle;
+      expect(own.stopped()).toBe(true);
+      expect(await stop(other.id)).toMatchObject({ kind: 'response', response: {
+        execution: { ok: true, result: { kind: 'not_found' } } } });
+      expect(other.stopped()).toBe(false);
+      const stopRequests = h.networkPaths.slice(firstStopRead);
+      expect(stopRequests).not.toContain('GET /v2/account/settings');
+      expect(stopRequests).not.toContain('GET /v1/account/encryption/currentness');
+      expect(stopRequests).not.toContain('POST /v1/artifacts');
+    } finally {
+      for (const operation of operations) operation.release();
+      await Promise.all(operations.map(operation => operation.settle));
+      await h.close();
+    }
+  });
+
   it.each(['account', 'another-account'] as const)(
     'binds approved cancellation to the retained operation requester (%s)', async operationAccountId => {
     const h = await createHarness('action.operations.cancel', 'ask', false, 'srv_portableHome', undefined, false, false,

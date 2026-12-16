@@ -1476,8 +1476,11 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       currentInstallationId: source ? sourceInstallation.installationId : installation.installationId,
       externalActionMachineRequestPrivateKey: source ? sourceInstallation.privateKey : privateKey,
       verifyExecutionAuthorization: source ? verifySourceRoot : verifyRoot, resolveTarget,
+      isInstallationCurrent: () => true,
       executor: source ? sourceExecutor : owner,
       prepareRequesterAccountContext: source ? prepareSourceRequester : prepareRequester,
+      invokeResource: (method, params, context) => (source ? sourceRpc! : rpc).invokeLocal(method, params,
+        { signal: context.signal, localActionContext: context.localActionContext, rpcContext: context }),
     }));
   };
   const personMoveExecutions: ActionExecuteResult[] = [];

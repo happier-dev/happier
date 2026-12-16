@@ -93,6 +93,11 @@ for that target.
 Use **History → Clear history** to review and clear that target's history. The
 SQL in the editor stays in place.
 
+From the SDK, external MCP, or HTTP API, call `action.operations.cancel` with
+the active operation’s Home, Machine, and operation ID to stop your own query.
+When the operation supports cancellation, Stop takes effect without an
+additional approval.
+
 On Supabase’s restricted query endpoint, **Stop** ends Happier’s wait. The
 query may keep running on Supabase.
 

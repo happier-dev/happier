@@ -89,7 +89,11 @@ In unreleased 0.3 source, the plugin dispatcher owns finite-operation admission.
 Before admission, the requesting view's abort signal cancels the request. After
 admission, that signal releases the view's subscriber while the existing finite
 runner completes. Deliberate Stop uses `action.operations.cancel` for the exact
-operation. Transient reads and input forms retain their ordinary abort behavior.
+operation. For an SDK, external MCP, or HTTP Stop request, Home admits the signed
+request for the addressed Machine. The installed operation runner uses the
+requester from that admission to find and stop the active operation. The Action
+approval policy applies when the work starts. Transient reads and input forms
+retain their ordinary abort behavior.
 A prepared New Session handoff stays on the existing device-local operation
 result record while its view is detached. Opening that operation consumes the
 handoff once through the ordinary plugin New Session producer; it neither

@@ -1,6 +1,7 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { readHostReviewedChildOriginalAuthorizationV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import type { ActionOperationAddressV1Schema } from '@happier-dev/protocol/actions/operations/addressV1';
 
 /** Produced only by the original Action ingress after its complete root/effect
  * verification. An authorization object copied from another context is not proof. */
@@ -9,6 +10,8 @@ export type VerifiedExternalActionRequester = Readonly<{
     isCurrent: () => Promise<boolean>;
     /** Original Deploy input opened by the scoped token ingress on this installation. */
     openedCiDeploymentRoot?: unknown;
+    /** Exact Stop address opened and bound to this installation at ingress. */
+    openedOperationCancelAddress?: ReturnType<typeof ActionOperationAddressV1Schema.parse>;
 }>;
 
 const verifiedOriginalRequester = Symbol('verifiedOriginalActionRequester');

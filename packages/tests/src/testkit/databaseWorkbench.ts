@@ -237,10 +237,12 @@ export async function startDatabaseWorkbenchInsightsFixture(params: Readonly<{
     }
     await writeFile(join(machine.workspaceDir, envPath),
       Object.entries(envBindings).map(([name, url]) => `${name}=${url}\n`).join(''), { mode: 0o600 });
-    const opened = await owner.executeReviewed('projects.open', {
-      serverId: fixture.serverId, machineId: machine.target.machineId,
+    const cli = await owner.actionsFromEnrolledCli(machine);
+    const externalActionTarget = { kind: 'machine' as const, machineId: machine.target.machineId };
+    const opened = await cli.executeReviewed('projects.open', {
+      ...machine.target,
       source: { kind: 'folder', path: machine.workspaceDir }, materialization: { kind: 'attach' },
-    }, { presentUserConfirmation: { actionId: 'projects.open' } });
+    }, { externalActionTarget, presentUserConfirmation: { actionId: 'projects.open' } });
     if (!opened.ok) throw new Error(`DBW fixture Project Open failed (${opened.errorCode})`);
     const accepted = OpenProjectResultV1Schema.parse(opened.result);
     if (accepted.kind !== 'opened') {
@@ -258,7 +260,6 @@ export async function startDatabaseWorkbenchInsightsFixture(params: Readonly<{
     const context = { accountId: readAccountIdFromToken(owner.credentials.token),
       installationId: installation.installationId, projectKey: accepted.facts.projectKey, workspace: accepted.workspace };
     const scope = { kind: 'worktree' as const, ...context };
-    const externalActionTarget = { kind: 'machine' as const, machineId: machine.target.machineId };
     const databaseInvocation = (actionId: DatabaseActionIdV1, input: unknown) => ({
       action: { pluginId: DATABASE_PLUGIN_ID_V1, localId: databaseActionLocalIdV1(actionId) }, input,
     });

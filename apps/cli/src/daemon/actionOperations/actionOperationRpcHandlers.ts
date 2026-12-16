@@ -12,6 +12,8 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readDeploymentArchiveOperationIdentityForHost } from '@/deployments/targets/ownServer/archiveFilesystemAdmission';
 import { readDeploymentTokenOperationOrigin } from './deploymentTokenOrigin';
 import { readReviewedActionOperationCancelAddress } from '@/api/externalActionExecutionAuthorization';
+import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
+import { ACTION_OPERATION_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 
 export type ActionOperationRpcContext = Readonly<Partial<Pick<RpcHandlerContext,
   'signal' | 'machineAdmission' | 'verifyMachineAdmissionCurrent' | 'requesterSessionBootstrap'
@@ -209,7 +211,12 @@ export function createActionOperationRpcHandlers(deps: Readonly<{
     getV2: (raw: unknown, context?: ActionOperationRpcContext) => get(raw, context, 2),
     async cancel(raw: unknown, context?: ActionOperationRpcContext): Promise<ActionOperationCancelV1Response> {
       const request = ActionOperationCancelV1RequestSchema.parse(raw);
-      const scope = await resolveScope(context);
+      const authorization = context?.callerInputAuthorization;
+      const admittedRequester = readRetainedVerifiedExternalActionRequester(authorization);
+      const openedAddress = admittedRequester?.openedOperationCancelAddress;
+      const scope = admittedRequester && openedAddress
+        ? { accountId: admittedRequester.authorization.binding.accountId, machineId: deps.machineId }
+        : await resolveScope(context);
       const cancellationContext: ActionOperationCancellationContext = {
         signal: context?.signal,
         machineAdmission: context?.machineAdmission,
@@ -223,11 +230,10 @@ export function createActionOperationRpcHandlers(deps: Readonly<{
           assertReadActive(context);
         },
       };
-      const authorization = context?.callerInputAuthorization;
-      if (authorization?.binding.actionId === 'action.operations.cancel') {
-        // The scoped Cancel carrier opens the request before entering this handler in process.
-        if (!authorization.binding.requesterOperationRead) {
-          const reviewed = await readReviewedActionOperationCancelAddress({ authorization,
+      if (authorization?.binding.actionId === ACTION_OPERATION_CANCEL_ACTION_ID_V1) {
+        // Scoped and verified in-process carriers have already opened this operand.
+        if (openedAddress || !authorization.binding.requesterOperationRead) {
+          const reviewed = openedAddress ?? await readReviewedActionOperationCancelAddress({ authorization,
             envelope: context?.originalActionEnvelope, signal: context?.signal });
           if (!reviewed || reviewed.machineId !== scope.machineId || reviewed.operationId !== request.operationId) {
             throw new RpcError(RPC_ERROR_MESSAGES.FORBIDDEN, RPC_ERROR_CODES.FORBIDDEN);
