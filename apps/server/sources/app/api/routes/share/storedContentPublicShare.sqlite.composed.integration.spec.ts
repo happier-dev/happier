@@ -587,20 +587,28 @@ describe("stored-content public share owner (real SQLite)", () => {
             else process.env.HAPPIER_PUBLIC_SHARES_ALLOW_SUBPATH = previousOptIn;
         });
 
-        it('prefers isolation for public grants without a private Artifact shell while opt-in is enabled', async () => {
+        it('refuses same-site Artifact publication and prefers a separate origin when opted in', async () => {
             const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
             const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: owner.id, headerVersion: 1, bodyVersion: 1,
                 header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'html', title: 'Public HTML' })),
                 body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: '<h1>Text</h1>' })), dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
-            await db.homeSettings.update({ where: { id: 'home' }, data: { values: { HAPPIER_PUBLIC_SHARES_ALLOW_SUBPATH: true } } });
             await withAuthenticatedTestApp(app => { publicShareRoutes(app); artifactsRoutes(app); }, async app => {
                 const ownerHeaders = { 'x-test-user-id': owner.id };
+                const lookupId = crypto.randomUUID();
+                const request = { method: 'POST' as const, url: '/v1/public-shares', headers: ownerHeaders,
+                    payload: { subject: { kind: 'artifact', id: artifact.id }, lookupId, keyDerivation: 'fragment_v1' } };
+                process.env.HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN = 'preview.example.test';
+                const blocked = await app.inject(request);
+                expect(blocked.statusCode, blocked.body).toBe(503);
+                expect(blocked.json()).toEqual({ error: 'public_share_isolation_unavailable', missingPrerequisites: ['viewer_origin'] });
+                expect(await db.publicSessionShare.count({ where: { artifactId: artifact.id } })).toBe(0);
+
+                delete process.env.HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN;
+                await db.homeSettings.update({ where: { id: 'home' }, data: { values: { HAPPIER_PUBLIC_SHARES_ALLOW_SUBPATH: true } } });
                 expect((await app.inject({ method: 'GET', url: `/v1/artifacts/${artifact.id}/html-preview`, headers: ownerHeaders })).statusCode).toBe(404);
                 expect((await app.inject({ method: 'GET', url: `/a/${artifact.id}`, headers: { host: 'home.example.test' } })).statusCode).toBe(404);
                 process.env.HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN = 'preview.example.org';
-                const lookupId = crypto.randomUUID();
-                const created = await app.inject({ method: 'POST', url: '/v1/public-shares', headers: ownerHeaders,
-                    payload: { subject: { kind: 'artifact', id: artifact.id }, lookupId, keyDerivation: 'fragment_v1' } });
+                const created = await app.inject(request);
                 expect(created.statusCode, created.body).toBe(200);
                 const host = new URL(created.json().viewerOrigin).host;
                 expect(host).not.toBe('home.example.test');
