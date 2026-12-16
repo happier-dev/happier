@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
 import { configuration } from '@/configuration';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { logger } from '@/ui/logger';
 import {
   AGENT_RUNTIME_DAEMON_SERVICES_PATH,
@@ -1102,6 +1103,7 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
     // Session RPC is a process boundary. Its live Run owner, not the parent
     // foreground admission, answers for this independently admitted child.
     let childCurrent = true;
+    let childFailure: Error | null = null;
     const app = createDaemonControlApp({
       getChildren: () => [tracked],
       machineId: 'machine-1',
@@ -1111,11 +1113,14 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
       onHappySessionWebhook: () => {},
       controlToken: 'control-token',
       agentRuntimeDaemonServices: { dispatch,
-        authorizeExecutionRunAction: async (request, context) => childCurrent
+        authorizeExecutionRunAction: async (request, context) => {
+          if (childFailure) throw childFailure;
+          return childCurrent
           && context.trackedSession === tracked
           && request.executionRun?.runId === 'child-run'
           && request.executionRun.occurrenceId === 'child-occurrence'
-          && request.witness.turnId === 'child-turn',
+          && request.witness.turnId === 'child-turn';
+        },
       },
       foregroundAgentRuntimeAdmission: {
         authorizeDaemonServiceRequest:
@@ -1361,6 +1366,19 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
       expect((await childAction()).statusCode).toBe(200);
       expect(await actionIsCurrent?.()).toBe(true);
       expect((await childAction('replaced-occurrence')).statusCode).toBe(403);
+      // The runner reads a refusal status as a transport miss, so a decided refusal answers in the body.
+      const dispatched = dispatch.mock.calls.length;
+      childFailure = new PluginError({ code: 'execution_run_requester_refused', message: 'Not this person', retryable: false });
+      const refusal = await childAction();
+      expect(refusal.statusCode).toBe(200);
+      expect(refusal.json()).toMatchObject({ ok: false, error: { code: 'execution_run_requester_refused', message: 'Not this person' } });
+      childFailure = Object.assign(new Error('private detail'), { code: 'ECONNRESET' });
+      const unavailable = await childAction();
+      expect(unavailable.json()).toMatchObject({ ok: false, error: { code: 'agent_runtime_daemon_service_unavailable',
+        failureCause: { errorCode: 'ECONNRESET' } } });
+      expect(unavailable.body).not.toContain('private detail');
+      expect(dispatch.mock.calls).toHaveLength(dispatched);
+      childFailure = null;
       childCurrent = false;
       expect((await childAction()).statusCode).toBe(403);
 

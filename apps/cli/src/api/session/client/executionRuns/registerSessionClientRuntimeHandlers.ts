@@ -114,6 +114,7 @@ import type { VoiceAgentTranscriptTurnCommitParams } from '@/api/session/client/
 import type { SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionEncryptionContext';
 import { createCommittedExecutionRunTranscriptPublisher } from '@/agent/runtime/bridges/executionRun/executionRunTranscriptPublisher';
 import { resolveReviewCommentAgentActor } from '@/agent/runtime/bridges/executionRun/backendTargets';
+import { isProtectedSessionContributorRun } from '@/agent/runtime/bridges/executionRun/requesterScope';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { ExecutionRunHostBridgeContract } from '@/agent/runtime/bridges/executionRun/executionRunBridgeContract';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -438,7 +439,7 @@ export function registerSessionClientRuntimeHandlers(
     // The protected Session's admitted facts belong to its requester. Work another
     // person requested in this Session, or work without a recorded requester, never reads them.
     const isProtectedSessionContributor = (requesterAccountId: string | undefined) => Boolean(protectedRequesterLaunch
-        && requesterAccountId !== protectedRequesterLaunch.projection.accountId);
+        && isProtectedSessionContributorRun(protectedRequesterLaunch.projection.accountId, requesterAccountId));
     const readProtectedRunSettings: ExecutionRunRpcHandlerContext['readProtectedRunSettings'] =
         protectedRequesterLaunch ? async (context) => {
             const signal = context?.signal;

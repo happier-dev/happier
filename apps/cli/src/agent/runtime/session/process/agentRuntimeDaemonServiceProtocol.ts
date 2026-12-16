@@ -224,6 +224,8 @@ const AdmittedFactsSchema = z.discriminatedUnion('kind', [
 export type RunnerAdmittedFactsDemand = z.infer<typeof AdmittedFactsDemandSchema>;
 export type RunnerAdmittedFacts = z.infer<typeof AdmittedFactsSchema>;
 export const REQUESTER_ADMITTED_FACTS_UNAVAILABLE = 'requester_admitted_facts_unavailable';
+/** In a protected Session, this Run was not requested by the person whose Account its Actions would use. */
+export const EXECUTION_RUN_REQUESTER_REFUSED_CODE = 'execution_run_requester_refused';
 
 const SESSION_IDENTITY_OPERATIONS = [
   z.strictObject({ kind: z.literal('admitted_facts.read'), demand: AdmittedFactsDemandSchema }),

@@ -709,6 +709,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     if (request.expectedOccurrenceId !== null && occurrenceId !== request.expectedOccurrenceId) {
       return deny('occurrence_mismatch');
     }
+    const requesterAccountId = request.includeRequester ? resolveExecutionRunRequesterAccountId(run) : undefined;
     return {
       status: 'current',
       executionRunId: run.runId,
@@ -721,6 +722,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       runtimeState,
       activeTurnId,
       ...(run.actionInvocation ? { actionInvocation: run.actionInvocation } : {}),
+      ...(requesterAccountId ? { requesterAccountId } : {}),
       teamCredentialProviderModel: ownTeamCredentialModel,
     };
   }

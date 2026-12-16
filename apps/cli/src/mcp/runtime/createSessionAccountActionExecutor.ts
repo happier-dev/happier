@@ -257,6 +257,7 @@ export function createSessionAccountActionExecutor(params: Readonly<{
         return response.error.code === NATIVE_AGENT_SESSION_EFFECT_OUTCOME_UNKNOWN_CODE ? uncertain() : {
           ok: false, errorCode: response.error.code, error: response.error.message,
           ...(response.error.cause ? { details: response.error.cause } : {}),
+          ...(response.error.failureCause ? { failureCause: response.error.failureCause } : {}),
         };
       } catch (error) {
         if (signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };

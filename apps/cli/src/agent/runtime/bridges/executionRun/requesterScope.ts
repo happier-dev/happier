@@ -8,6 +8,14 @@ export function resolveExecutionRunRequesterAccountId(
   return run.requesterWorkAttributionV1?.accountId ?? installedAccountId;
 }
 
+/** In a protected Session only its requester's own Runs use that person's Account. An unrecorded requester counts as someone else. */
+export function isProtectedSessionContributorRun(
+  protectedRequesterAccountId: string,
+  runRequesterAccountId: string | undefined,
+): boolean {
+  return runRequesterAccountId !== protectedRequesterAccountId;
+}
+
 export function isExecutionRunInRequesterAccountScope(
   run: Readonly<{ requesterWorkAttributionV1?: Pick<RequesterWorkAttributionV1, 'accountId'> }>,
   requesterAccountId: string | undefined,

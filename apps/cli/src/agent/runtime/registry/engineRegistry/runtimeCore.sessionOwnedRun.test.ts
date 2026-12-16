@@ -62,6 +62,7 @@ import { createFakeControlPort } from '../../../../../../../packages/plugins/cla
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerSessionClientRuntimeHandlers } from '@/api/session/client/executionRuns/registerSessionClientRuntimeHandlers';
 import { bindRequesterSessionCredentialScope } from '@/persistence';
+import { connectSessionMcpClient } from '@/mcp/runtime/sessionMcpLocalClient';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -1478,11 +1479,14 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
     if (!realHost?.composeRunToolBinding) throw new Error('Missing production Run tool composer');
     const composeRunToolBinding = realHost.composeRunToolBinding;
     let skillIndex = '';
+    let sessionContext: Parameters<typeof connectSessionMcpClient>[0] | undefined;
     // An ordinary Skill read opens guest's Account settings for this Session first.
     await sessionRpc.handleRequest({ method: `${sessionId}:skills.read`,
       params: { name: 'guest-private-review', sessionId }, callerAuthority: 'present_user' });
     // The native Agent factory is the external boundary; it records what the Run opened with.
     const opened = Promise.withResolvers<{ mcpServers?: unknown }>();
+    // The Run closes its tool socket when the open settles, so the open waits until its tools were listed.
+    const toolsListed = Promise.withResolvers<void>();
     const executionSurfaces = createEmptyBackendExecutionSurfaces();
     const runtimeOwner: BackendRuntimeOwnerResolution = { backendId: agentId,
       selected: { kind: 'plugin_engine', ownerId: AGENT_ID, provenance: 'external', pluginId: AGENT_ID }, candidates: [] };
@@ -1490,6 +1494,7 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       backend, agent, executionSurfaces, runtimeOwner,
       nativeAgentRuntime: { sessions: { open: async (request: { mcpServers?: unknown }) => {
         opened.resolve(request);
+        await toolsListed.promise;
         throw new Error('stop-after-open-request');
       } } } as unknown as AgentRuntime,
       nativeAgentRuntimeIdentity: { pluginId: AGENT_ID, pluginVersion: '1.0.0', agentId,
@@ -1518,6 +1523,7 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
         composeRunToolBinding: async (request: Parameters<typeof composeRunToolBinding>[0]) => {
           const binding = await composeRunToolBinding(request);
           skillIndex = binding.skillIndex ?? '';
+          sessionContext = binding.sessionMcpContext;
           return binding;
         } },
     } as never);
@@ -1533,7 +1539,12 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       expect(Object.hasOwn(servers, 'guestDocs')).toBe(receivesGuestCapabilities);
       expect(readAdmittedFacts.mock.calls.length > 0).toBe(receivesGuestCapabilities);
       expect(skillIndex.includes('guest-private-review')).toBe(receivesGuestCapabilities);
+      // Everyone's Run keeps the tools this Session serves itself.
+      const connection = await connectSessionMcpClient(sessionContext!);
+      try { expect((await connection.client.listTools()).tools.map(tool => tool.name)).toContain('action_spec_get'); }
+      finally { await connection.close(); }
     } finally {
+      toolsListed.resolve();
       await bridge.dispose();
       await registration.disposeExecutionRuns();
       await registration.dispose();

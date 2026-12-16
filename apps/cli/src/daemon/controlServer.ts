@@ -3524,7 +3524,15 @@ export function createDaemonControlApp({
         }));
         childActionAuthorized = Boolean(admission);
         childActionInvocation = typeof admission === 'object' ? admission.actionInvocation : undefined;
-      } catch { childActionAuthorized = false; }
+      } catch (error) {
+        requestLifetime.signal.throwIfAborted();
+        // A refusal status would reach the runner as a generic transport miss.
+        return { ok: false as const, error: {
+          code: isPluginError(error) ? error.code : 'agent_runtime_daemon_service_unavailable',
+          message: isPluginError(error) ? error.message : 'The Run behind this Action could not be verified',
+          failureCause: projectActionFailureCauseV1(error, 'execution_run.action.admission'),
+        } };
+      }
       requestLifetime.signal.throwIfAborted();
     }
     const turnWitnessIsCurrent = (

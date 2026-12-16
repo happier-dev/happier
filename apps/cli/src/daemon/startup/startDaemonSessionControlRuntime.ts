@@ -7,6 +7,8 @@ import { rejectUnavailableSessionInputV1 } from '@happier-dev/protocol/sessions/
 import { stageObservedExit } from '@/daemon/sessions/stageObservedExit';
 import { readNativeExecutionRunOfferedModel } from '@/agent/runtime/bridges/executionRun/structuredOutputAdmission';
 import { resolveExecutionRunRuntimeBackendId } from '@/agent/runtime/bridges/executionRun/backendTargets';
+import { isProtectedSessionContributorRun } from '@/agent/runtime/bridges/executionRun/requesterScope';
+import { isInvalidExecutionRunRpcParams } from '@/rpc/handlers/executionRuns/actionRpcRegistration';
 import { withAgentPreflightCatalog } from '@/capabilities/probes/withAgentPreflightCatalog';
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -345,7 +347,7 @@ import {
   AgentRuntimeDaemonTurnContributionsResultV1Schema,
   COMPOSER_STAGED_MEDIA_ADMISSION_SETTLEMENT_FIELD,
 } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
-import { AgentRuntimeDaemonServiceResponseV1Schema, REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { AgentRuntimeDaemonServiceResponseV1Schema, EXECUTION_RUN_REQUESTER_REFUSED_CODE, REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { createRunnerExecutionRunSnapshots } from '../agentRuntime/runnerExecutionRunSnapshots';
 import { readCurrentReviewHostPluginAuthority } from '@/agent/executionRuns/profiles/review/pluginAuthority';
 import { RunnerDaemonPluginServiceOperationV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
@@ -13646,21 +13648,29 @@ export async function startDaemonSessionControlRuntime(
           return await withSessionAccountContext(sessionId, async requester => {
             const credentials = requester?.bootstrap.credentials ?? params.credentials;
             return await withSessionAccountHome(requester, async () => {
-              let current: ReturnType<typeof SessionExecutionRunBrokerAuthorityResponseV1Schema.parse>;
-              try {
-                current = SessionExecutionRunBrokerAuthorityResponseV1Schema.parse(await callSessionRpc({ token: credentials.token, sessionId,
-                  method: `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_BROKER_AUTHORITY_RESOLVE_V1}`,
-                  request: { v: 1, executionRunId: child.runId, expectedOccurrenceId: child.occurrenceId }, timeoutMs: null, signal,
-                  ...deferSessionRpcEncryption({ reason: 'session-control', credentials, idOrPrefix: sessionId, signal }) }));
-              } catch (error) {
-                if (error instanceof SessionRpcTransportUnavailableError) return false;
-                throw error;
+              // Only a protected Session lends its requester's Account to these
+              // Actions, so only there does the Run's own requester decide.
+              const protectedRequesterAccountId = requester?.bootstrap.attribution.accountId;
+              const answer = await callSessionRpc({ token: credentials.token, sessionId,
+                method: `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_BROKER_AUTHORITY_RESOLVE_V1}`,
+                request: { v: 1, executionRunId: child.runId, expectedOccurrenceId: child.occurrenceId,
+                  ...(protectedRequesterAccountId ? { includeRequester: true as const } : {}) }, timeoutMs: null, signal,
+                ...deferSessionRpcEncryption({ reason: 'session-control', credentials, idOrPrefix: sessionId, signal }) });
+              if (protectedRequesterAccountId && isInvalidExecutionRunRpcParams(answer)) {
+                throw new PluginError({ code: EXECUTION_RUN_REQUESTER_REFUSED_CODE, retryable: false,
+                  message: 'This Session host is too old to say who requested this Run. Restart the Session, then retry.' });
               }
+              const current = SessionExecutionRunBrokerAuthorityResponseV1Schema.parse(answer);
               const authorized = isCurrentTrackedSession(params.trackedSessionsByKey, trackedSession)
                 && current.status === 'current' && current.parentSessionId === sessionId
                 && current.executionRunId === child.runId && current.occurrenceId === child.occurrenceId
                 && current.runtimeState === 'active_turn' && current.activeTurnId === operation.witness.turnId;
               if (!authorized) return false;
+              if (protectedRequesterAccountId && current.status === 'current'
+                && isProtectedSessionContributorRun(protectedRequesterAccountId, current.requesterAccountId)) {
+                throw new PluginError({ code: EXECUTION_RUN_REQUESTER_REFUSED_CODE, retryable: false,
+                  message: 'This Run was not requested by the person this Session runs for, so it cannot use their Account.' });
+              }
               return current.status === 'current' && current.actionInvocation
                 ? { actionInvocation: current.actionInvocation } : true;
             });

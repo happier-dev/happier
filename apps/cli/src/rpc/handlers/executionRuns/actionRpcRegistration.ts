@@ -11,6 +11,12 @@ export function invalidExecutionRunRpcParams(): Readonly<{ ok: false; error: str
   return { ok: false, error: 'Invalid params', errorCode: 'execution_run_invalid_action_input' };
 }
 
+/** A host that predates a request field answers the whole request this way. */
+export function isInvalidExecutionRunRpcParams(answer: unknown): boolean {
+  return Boolean(answer && typeof answer === 'object' && 'errorCode' in answer
+    && answer.errorCode === invalidExecutionRunRpcParams().errorCode);
+}
+
 /** Bind Run Actions and live host consent to their original Session authority. */
 export function registerExecutionRunActionRpcHandlers(rpc: RpcHandlerRegistrar, params: Readonly<{
   executor: RpcActionExecutor;

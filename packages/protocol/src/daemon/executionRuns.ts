@@ -108,6 +108,8 @@ export const SessionExecutionRunBrokerAuthorityRequestV1Schema = lazyZodSchema((
     providerConnectionId: ProviderConnectionIdSchema,
     modelId: ProviderModelIdSchema,
   })),
+  /** Asked only for a protected Session: a Session host that predates this field rejects the whole request. */
+  includeRequester: z.optional(z.literal(true)),
 }));
 export type SessionExecutionRunBrokerAuthorityRequestV1 = z.infer<
   typeof SessionExecutionRunBrokerAuthorityRequestV1Schema
@@ -126,6 +128,8 @@ export const SessionExecutionRunBrokerAuthorityResponseV1Schema = lazyZodSchema(
     actionInvocation: z.optional(ExternalActionRequesterInvocationV1Schema),
     workflowRunId: z.optional(WorkflowRunIdV1Schema),
     projectSourceRef: z.optional(ProjectSourcesReadInputV1Schema),
+    /** The Run's recorded requester, present only when asked for and recorded. */
+    requesterAccountId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(512))),
   }),
   z.strictObject({
     status: z.literal('not_current'),
