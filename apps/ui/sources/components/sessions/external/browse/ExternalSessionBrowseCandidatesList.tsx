@@ -265,12 +265,13 @@ function renderBrowseCandidateRightAccessory(
     field?: 'activity' | 'library' | 'actions',
 ): React.ReactElement | null {
     const activity = candidate.activity;
-    if (
-        activity === undefined
-        && !candidate.linkedSessionId
-        && !candidate.imported
-        && !deleteAction
-    ) return null;
+    // A field-specific render draws only its own field, and nothing when that field is empty, so the
+    // Collection can let an empty column stand aside instead of drawing it blank.
+    const showsActivity = activity !== undefined && (field === undefined || field === 'activity');
+    const showsLinked = Boolean(candidate.linkedSessionId) && (field === undefined || field === 'library');
+    const showsImported = candidate.imported === true && (field === undefined || field === 'library');
+    const showsActions = Boolean(deleteAction) && (field === undefined || field === 'actions');
+    if (!showsActivity && !showsLinked && !showsImported && !showsActions) return null;
     const activityPresentation = activity === undefined
         ? null
         : resolveExternalSessionCandidateActivityPresentation(activity);
@@ -284,7 +285,7 @@ function renderBrowseCandidateRightAccessory(
                 justifyContent: 'flex-end',
             }}
         >
-            {activityPresentation && (field === undefined || field === 'activity') ? (
+            {activityPresentation && showsActivity ? (
                 <StatusPill
                     variant={resolveStatusPillVariantForState(
                         resolveExternalSessionStatusPillState(activityPresentation),
@@ -294,7 +295,7 @@ function renderBrowseCandidateRightAccessory(
                     testID={`external-session-candidate-status:${candidate.remoteSessionId}`}
                 />
             ) : null}
-            {candidate.linkedSessionId && (field === undefined || field === 'library') ? (
+            {showsLinked ? (
                 <StatusPill
                     variant="neutral"
                     label={t('externalSessions.browseLinked')}
@@ -302,7 +303,7 @@ function renderBrowseCandidateRightAccessory(
                     testID={`external-session-candidate-linked:${candidate.remoteSessionId}`}
                 />
             ) : null}
-            {candidate.imported && (field === undefined || field === 'library') ? (
+            {showsImported ? (
                 <StatusPill
                     variant="info"
                     label={t('externalSessions.browseImported')}
@@ -310,7 +311,7 @@ function renderBrowseCandidateRightAccessory(
                     testID={`external-session-candidate-imported:${candidate.remoteSessionId}`}
                 />
             ) : null}
-            {deleteAction && (field === undefined || field === 'actions') ? (
+            {deleteAction && showsActions ? (
                 <ExternalSessionBrowseCandidateActions
                     candidate={candidate}
                     candidateKey={deleteAction.candidateKey}
@@ -383,6 +384,8 @@ type ProjectedBrowseCandidate = SelectionListOption & Readonly<{
     /** The candidate's Agent mark; a host draws it at its own glyph size (the picker row's, else the table's). */
     icon?: (sizePx?: number) => React.ReactElement;
     subtitleContent: () => React.ReactElement;
+    /** A conversation hit's matched words alone, for a table whose columns already carry its facts; null without them. */
+    hitExcerpt: () => React.ReactElement | null;
     onSelect: () => void;
     candidate: ExternalSessionBrowseCandidate;
     folder: string | null;
@@ -544,6 +547,10 @@ function buildCandidateVirtualizedSource(params: Readonly<{
                 deleting: interaction.deletingCandidateKey !== null,
                 onDelete: deleteCandidateAtSelectionAuthority,
             } : null;
+            const resolveHitSnippet = () => resolveConversationHitSnippet({
+                title: resolveBrowseCandidateIdentity(presentationContext, candidate, candidatePath).title,
+                snippet: candidate.match?.snippet ?? t('externalSessions.browseContentNotSearchable'), query: interaction.searchQuery,
+            });
             return {
                 candidate,
                 folder: candidatePath && formatSessionPath(candidatePath, params.machineHomeDir ?? undefined),
@@ -580,15 +587,17 @@ function buildCandidateVirtualizedSource(params: Readonly<{
                     ? { contentAlign: 'start' as const, labelHighlightQuery: interaction.searchQuery.trim() || undefined } : {}),
                 subtitleContent: () => interaction.searchTarget === 'content'
                     ? <ConversationHitSummary
-                        snippet={resolveConversationHitSnippet({
-                            title: resolveBrowseCandidateIdentity(presentationContext, candidate, candidatePath).title,
-                            snippet: candidate.match?.snippet ?? t('externalSessions.browseContentNotSearchable'), query: interaction.searchQuery,
-                        })}
+                        snippet={resolveHitSnippet()}
                         query={interaction.searchQuery}
                         where={resolveConversationHitWhere(resolveBrowseCandidateRowIdentity(presentationContext, candidate, candidatePath))}
                         atMs={candidate.updatedAtMs} messageCount={candidate.messageCount}
                         status={interaction.hitStatusInMeta ? resolveConversationHitStatusLabel(candidate) : null} testID={`external-session-candidate-match:${candidate.remoteSessionId}`} />
                     : renderBrowseCandidateSubtitle(presentationContext, candidate, candidatePath),
+                hitExcerpt: () => {
+                    const snippet = interaction.searchTarget === 'content' ? resolveHitSnippet() : null;
+                    return snippet === null ? null : <ConversationHitSummary snippet={snippet} query={interaction.searchQuery}
+                        testID={`external-session-candidate-match:${candidate.remoteSessionId}`} />;
+                },
                 // A hit says once whether it is already in Happier (lab H2); Titles keeps its Linked/Imported marks.
                 rightAccessory: () => interaction.searchTarget === 'content'
                     ? interaction.hitStatusInMeta ? null : <ConversationHitStatus candidate={candidate} testID={`external-session-candidate-status:${candidate.remoteSessionId}`} />
@@ -744,12 +753,13 @@ function ExternalSessionBrowseCollection(props: Readonly<{
         testID: row => `direct-session-candidate:${row.id}`,
         glyph: row => row.read().icon?.(HAPPIER_COLLECTION_LIST_METRICS.rowGlyph) ?? null,
         columnTitles: { title: t('sessionsList.library.session') },
+        // The table's Updated and Messages columns carry the hit's facts, so only its matched words sit under the title.
         titleCell: contentSearch ? { render: row => {
             const option = row.read();
             const title = collectionRowTitle(row);
             return <View>
                 <Text numberOfLines={2}><FindHighlightedText text={title} ranges={queryRanges(title, option.labelHighlightQuery ?? '')} /></Text>
-                {option.subtitleContent()}
+                {option.hitExcerpt()}
             </View>;
         } } : undefined,
         byline: row => row.read().subtitleContent(),
@@ -1303,7 +1313,7 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
                 ...(isContentSearch ? {
                     endReachedLabel: [nothingNewFromMore ? t('conversationSearch.moreExhausted') : '', showContentCoverage ? contentCoverageText ?? '' : ''].filter(Boolean).join(' '),
                     endReachedPlacement: 'edge' as const,
-                } : { endReachedLabel: t('common.done') }),
+                } : {}),
             }
             : undefined
     ), [

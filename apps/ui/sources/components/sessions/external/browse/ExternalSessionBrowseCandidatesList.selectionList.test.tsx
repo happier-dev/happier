@@ -291,17 +291,55 @@ describe('ExternalSessionBrowseCandidatesList SelectionList shell', () => {
     expect(resume.onSelectCandidate).toHaveBeenCalledWith(candidate, 0);
   });
 
-  it.each(['openSession', 'pickRemoteSessionId'] as const)('announces when Browse Titles reaches its last page (%s)', async (interaction) => {
-    accessibilityPlatform.os = 'android';
+  // DG-13 (UI SYSTEM ruling 2026-12-15 17:22 UTC): Titles ends on its last row; the bare "Done" line is gone.
+  it.each(['openSession', 'pickRemoteSessionId'] as const)('ends Browse Titles on its last row with no end marker (%s)', async (interaction) => {
     const props = defaultProps();
     const results = await renderScreen(<ExternalSessionBrowseCandidatesList {...props} interaction={interaction} nextCursor="last-page" />);
     if (interaction === 'openSession') await measureMountedCollections(results);
-    expect(results.findByTestId('direct-session-candidates:pagination:end')).toBeNull();
     await results.update(<ExternalSessionBrowseCandidatesList {...props} interaction={interaction} nextCursor={null} />);
-    expect(results.findByTestId('direct-session-candidates:pagination:end')?.props).toMatchObject({
-      role: 'status', accessibilityLiveRegion: 'polite',
-    });
-    expect(results.getTextContent()).toContain('common.done');
+    expect(results.findByTestId('direct-session-candidate:session-1')).not.toBeNull();
+    expect(results.findByTestId('direct-session-candidates:pagination:end')).toBeNull();
+    expect(results.getTextContent()).not.toContain('common.done');
+  });
+
+  // DG-13: the table's Updated and Messages columns carry a hit's facts; the title's second line is its matched words only.
+  it('puts only the matched words under a Conversations title in the Browse table', async () => {
+    const rows = [
+      { ...candidate, remoteSessionId: 'title-hit', title: 'Fix the flaky e2e', messageCount: 1,
+        match: { snippet: 'Fix the flaky e2e', sourceItemId: 'message-1', messageIndex: 0 } },
+      { ...candidate, remoteSessionId: 'body-hit', title: 'Settings sheet', messageCount: 4,
+        match: { snippet: 'the flaky e2e is the settings sheet', sourceItemId: 'message-2', messageIndex: 1 } },
+    ];
+    const results = await renderScreen(<ExternalSessionBrowseCandidatesList {...defaultProps()} interaction="openSession"
+      searchTarget="content" contentSearchSupported contentSearchSubmitted contentCoverage="complete"
+      searchQuery="flaky e2e" nextCursor={null} candidates={rows} />);
+    await measureMountedCollections(results, { width: 1180 });
+    const table = results.findByTestId('external-session-browse-collection');
+    expect(table).not.toBeNull();
+    const text = table?.findAll(node => typeof node.props.children === 'string').map(node => node.props.children as string) ?? [];
+    expect(text).toContain('universalSearch.sections.messages');
+    expect(text).toContain('sessionsList.library.updated');
+    // The excerpt stays where the title does not already show the match; no row repeats when · how many.
+    expect(results.findByTestId('external-session-candidate-match:body-hit')).not.toBeNull();
+    expect(results.findByTestId('external-session-candidate-match:title-hit')).toBeNull();
+    expect(text.some(line => line.includes('externalSessions.browseContentMessageCount'))).toBe(false);
+  });
+
+  // DG-13: an empty Activity or In Happier column stands aside instead of drawing blank cells beside the row actions.
+  it('lets empty Activity and In Happier columns stand aside while each row keeps its actions', async () => {
+    const rows = [
+      { remoteSessionId: 'plain-1', title: 'Plain one', updatedAtMs: 1_700_000_000_000, messageCount: 3, details: { path: '/repo' } },
+      { remoteSessionId: 'plain-2', title: 'Plain two', updatedAtMs: 1_700_000_000_000, messageCount: 5, details: { path: '/repo' } },
+    ];
+    const results = await renderScreen(<ExternalSessionBrowseCandidatesList {...defaultProps()} interaction="openSession"
+      nextCursor={null} candidates={rows} candidateDeleteSupported deletingCandidateKey={null} onDeleteCandidate={vi.fn()} />);
+    await measureMountedCollections(results, { width: 1180 });
+    const text = results.findByTestId('external-session-browse-collection')
+      ?.findAll(node => typeof node.props.children === 'string').map(node => node.props.children as string) ?? [];
+    expect(text).toContain('universalSearch.sections.messages');
+    expect(text).not.toContain('sessionInfo.activity');
+    expect(text).not.toContain('externalSessions.browseContentInHappier');
+    expect(results.findByTestId('external-session-candidate-actions:plain-1')).not.toBeNull();
   });
 
   it('opens the Browse table on Folder, Activity, Messages, In Happier and Updated, with the whole Folder path', async () => {
