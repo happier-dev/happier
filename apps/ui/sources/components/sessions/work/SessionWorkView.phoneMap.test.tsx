@@ -54,6 +54,7 @@ const { createWorkflowRunSummaryFixture } = await import('@/dev/testkit/fixtures
 const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
 const { SurfaceFreshnessLine } = await import('@/components/ui/surfaces/SurfaceFreshnessLine');
 const { resolveServerScopedMachine } = await import('@/sync/domains/machines/resolveServerScopedMachine');
+const { readMachineActivity } = await import('@/sync/domains/machines/machineActivity');
 const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
 
 // Keep the Work producer, launcher, selectors, pane and header publication real.
@@ -944,7 +945,8 @@ describe('Work pane while its machine is not answering', () => {
                 ], false, { sourceServerId: serverId });
                 observeMachinePresenceForTest(draftScope, ['m1']);
             });
-            expect(resolveServerScopedMachine(storage.getState(), serverId, 'm1')?.active).toBe(true);
+            // The inventory row keeps its content snapshot; live presence is read through the activity slice (a4df3f74f0e).
+            expect(readMachineActivity(resolveServerScopedMachine(storage.getState(), serverId, 'm1')!).active).toBe(true);
             await waitForHomeGovernance(() => expect(screen.findHostByTestId('session-work-machine-offline')).toBeNull());
             // A reachable Machine must not hide the independent retained Run failure.
             await waitForHomeGovernance(() => expect(screen.findHostByTestId('session-work-runs-stale')).not.toBeNull());
