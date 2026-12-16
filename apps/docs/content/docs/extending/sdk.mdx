@@ -936,9 +936,13 @@ no default machine: callers first select one through the API Token-authenticated
 also names Temporary computers, and a protected Action targeting one is sealed
 with that machine's own published content key instead of the Account key. A session
 target is also valid when Happier can establish one exact current machine for
-that Session. An omitted server target returns the typed `target_required` Action
-result; the server never silently selects another machine. Account-level
-Actions still run through the selected daemon.
+that Session. A server Action that needs a machine returns `target_required`
+when you omit its target.
+
+In unreleased 0.3, Home serves Deployment Environment, receipt and domain reads
+and the data-service page directly for Plain Accounts. Call
+`happier.actions.execute('deployments.environments.list', { serverId })` without a
+machine target to list the Environments visible to the API token's Account.
 
 An admitted response preserves the Action result without an SDK-specific
 remapping:

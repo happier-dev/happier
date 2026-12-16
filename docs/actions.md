@@ -2645,12 +2645,15 @@ Board, or retain its Home/Account ids and choose `owner: {kind: 'home'}` for Hom
 These references grant no access; the existing scope and target checks still run.
 Do not guess a Home id from a hostname or a local server-profile id.
 
-There is no server-side Action executor. Three hosts execute: the UI executor
-(`apps/ui/sources/sync/ops/actions/defaultActionExecutor.ts`), the daemon executor
-(`apps/cli/src/session/actions/createCliActionDeps.ts`, which also serves the CLI, Agents and
-MCP), and the public API's relay to a daemon. A server-owned Action declares its Home path on
-its spec row and the family clients build their requests from that declaration — see
-`serverTransport` below.
+The UI executor (`apps/ui/sources/sync/ops/actions/defaultActionExecutor.ts`)
+and the daemon executor (`apps/cli/src/session/actions/createCliActionDeps.ts`)
+run Actions within their respective placements. The public API relays targeted
+requests to the daemon. Targetless Deployment Environment, receipt, domain and
+data-service reads on Plain Accounts use the same Home reader for generic HTTP
+and remote MCP. Its Action rows opt into HTTP in `executeHomeAccountRead.ts`.
+Home applies its existing token grant, Account mode and resource admission.
+Server-owned Actions declare their native Home path on the spec row under
+`serverTransport`.
 
 In 0.3 development source, the UI host binds authenticated invocations to the explicitly
 selected Home, or captures the active Home when the caller supplies none. It derives

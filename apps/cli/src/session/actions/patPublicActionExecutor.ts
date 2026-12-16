@@ -675,7 +675,6 @@ export async function resolvePatActionTransportPlan(params: Readonly<{
 
   // The admitted operand names its Machine through the one selector owner, as
   // --machine-id does; Home's Machine admission then decides that Machine.
-  // Without either, the Account's current Machine is selected as before.
   const operand = params.machineId === undefined
     ? (await import('@/daemon/externalActions/reconcileExternalActionTarget')).resolveExternalActionMachineTarget({
         actionId: publicActionId.data,
@@ -683,6 +682,17 @@ export async function resolvePatActionTransportPlan(params: Readonly<{
         ...(params.context ? { context: params.context } : {}),
       })
     : null;
+  if (
+    executionPlacement === 'account' && spec.serverTransport?.method === 'GET' && spec.sideEffectClass === 'read'
+    && !inputSessionId && !params.context?.externalActionTarget
+    && operand?.kind === 'rejected' && !operand.execution.ok && operand.execution.errorCode === 'target_required'
+    && (spec.safetyForInput?.(placementInput) ?? spec.safety) === 'safe'
+    && resolveCliApiTokenForSdk(params.credentials.token) === params.credentials.token
+  ) {
+    // Home admits unaddressed bearer reads. Protected SDK calls still need
+    // their existing target to bind the encrypted request.
+    return { kind: 'ready', input: params.input };
+  }
   const requestedMachineId = params.machineId ?? (operand?.kind === 'ready' ? operand.machineId : undefined);
   const target = await resolvePatMachineTarget({
     credentials: params.credentials,

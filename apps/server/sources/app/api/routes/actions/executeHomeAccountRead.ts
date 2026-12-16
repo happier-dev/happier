@@ -10,6 +10,16 @@ import type { ActionId } from "@happier-dev/protocol/actions/actionIds";
 import { TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1 } from "@happier-dev/protocol/teams/credentials/actionIdsV1";
 import { TEAM_CREDENTIAL_ACTION_INPUT_SCHEMAS_V1 } from "@happier-dev/protocol/teams/credentials/actionsV1";
 import {
+    DEPLOYMENT_DATA_PAGE_ACTION_ID_V1,
+    DEPLOYMENT_DOMAIN_GET_ACTION_ID_V1,
+    DEPLOYMENT_DOMAIN_LIST_ACTION_ID_V1,
+    DEPLOYMENT_DOMAIN_PAGE_ACTION_ID_V1,
+    DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
+    DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1,
+    DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1,
+    DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1,
+} from "@happier-dev/protocol/deployments/deploymentActionIdsV1";
+import {
     DeploymentActionInputSchemasV1,
     DeploymentEnvironmentListInputV1Schema,
 } from "@happier-dev/protocol/deployments/deploymentActionsV1";
@@ -259,14 +269,14 @@ const accountReadPorts = new Map<ActionId, HomeAccountRead>([
     ["discussion.list", { content: "account", execute: listHomeDiscussions }],
     ["artifact.list", { content: "account", execute: listHomeArtifacts }],
     ["workflow.run.list", { content: "account", externalHttp: true, execute: listHomeWorkflowRuns }],
-    ["deployments.environments.list", { content: "account", execute: listHomeDeploymentEnvironments }],
-    ["deployments.environments.get", { content: "account", execute: getHomeDeploymentEnvironment }],
-    ["deployments.receipts.get", { content: "account", execute: getHomeDeploymentReceipt }],
-    ["deployments.receipts.list", { content: "account", execute: listHomeDeploymentReceipts }],
-    ["deployments.domains.get", { content: "account", execute: getHomeDeploymentDomain }],
-    ["deployments.domains.list", { content: "account", execute: listHomeDeploymentDomains }],
-    ["deployments.domains.page", { content: "account", execute: pageHomeDeploymentDomains }],
-    ["deployments.data.page", { content: "account", execute: pageHomeDeploymentData }],
+    [DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, { content: "account", externalHttp: true, execute: listHomeDeploymentEnvironments }],
+    [DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, { content: "account", externalHttp: true, execute: getHomeDeploymentEnvironment }],
+    [DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, { content: "account", externalHttp: true, execute: getHomeDeploymentReceipt }],
+    [DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1, { content: "account", externalHttp: true, execute: listHomeDeploymentReceipts }],
+    [DEPLOYMENT_DOMAIN_GET_ACTION_ID_V1, { content: "account", externalHttp: true, execute: getHomeDeploymentDomain }],
+    [DEPLOYMENT_DOMAIN_LIST_ACTION_ID_V1, { content: "account", externalHttp: true, execute: listHomeDeploymentDomains }],
+    [DEPLOYMENT_DOMAIN_PAGE_ACTION_ID_V1, { content: "account", externalHttp: true, execute: pageHomeDeploymentDomains }],
+    [DEPLOYMENT_DATA_PAGE_ACTION_ID_V1, { content: "account", externalHttp: true, execute: pageHomeDeploymentData }],
     ["workflow.starters.list", {
         content: "catalog",
         externalHttp: true,
