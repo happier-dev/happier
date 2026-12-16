@@ -66,6 +66,7 @@ type ApplyExecutionRunActionArgs = Readonly<{
   effectiveCallerPermissionMode?: string;
   reviewComments?: ReviewRunCommentService;
   reviewRoundCapture?: Parameters<ReviewRunCommentService['prepareNewRound']>[1];
+  promoteRun?: (runId: string) => Promise<ExecutionRunActionResult>;
   applyReviewNarrationAction?: (actionId: 'review.walkthrough' | 'review.explain_findings', input: unknown) => Promise<ExecutionRunActionResult>;
 }>;
 
@@ -340,6 +341,7 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
     actionId: args.params.actionId,
     input: args.params.input,
     structuredMeta: run.structuredMeta ?? null,
+    caller: args.params.caller,
   });
 
   if (!acted.ok) {
@@ -347,6 +349,12 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
       readActionFailureEnvelope(acted) ?? { ok: false, errorCode: acted.errorCode, error: acted.error },
       acted,
     );
+  }
+
+  if (acted.promoteRun) {
+    return args.promoteRun
+      ? await args.promoteRun(args.runId)
+      : { ok: false, errorCode: 'execution_run_host_action_unavailable', error: 'Run promotion is unavailable' };
   }
 
   args.runs.set(args.runId, {
