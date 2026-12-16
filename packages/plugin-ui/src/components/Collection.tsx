@@ -4014,7 +4014,10 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   );
 
   // ---- the panes ----
-  const headingFocus = useCollectionDetailHeadingFocusInternal(detail === 'none' ? null : openKey);
+  const overlayDetail = transition?.kind === 'travel';
+  // Beside the host details pane the detail is not in this stage at all: the pane shows it (below).
+  const detailVisible = !pane && (composition === 'split' || composition === 'detail' || overlayDetail);
+  const headingFocus = useCollectionDetailHeadingFocusInternal(detail === 'none' ? null : openKey, pane || detailVisible);
   // The detail that is leaving stays on screen while it leaves: the caller has already closed it, so its last
   // rendering is kept for exactly the close, and it takes no input.
   const lastDetailRef = useRef<ReactNode>(null);
@@ -4048,9 +4051,6 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const pushedLead = pushedDetailPage.lead;
   const detailLeaving = openKey === null && transition !== null;
   const listRatio = geometry?.mode === 'split' ? geometry.listRatio : 1;
-  const overlayDetail = transition?.kind === 'travel';
-  // Beside the host details pane the detail is not in this stage at all: the pane shows it (below).
-  const detailVisible = !pane && (composition === 'split' || composition === 'detail' || overlayDetail);
   const listVisible = composition !== 'detail';
   const listFlex = composition === 'split' && !overlayDetail ? listRatio : 1;
   const detailPaneStyle: HappierPortableStyle = overlayDetail

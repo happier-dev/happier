@@ -93,13 +93,18 @@ type DetailHeadingFocus = Readonly<{
 /** Collection's semantic heading scope. The public target and mounted host still own the transfer/announcement. */
 export const CollectionDetailHeadingFocusContext = createContext<DetailHeadingFocus | null>(null);
 
-export function useCollectionDetailHeadingFocusInternal(openKey: string | null): DetailHeadingFocus | null {
+/**
+ * `presented`: the detail is on screen. A detail mounts before it shows (hidden until the Collection's composition
+ * lands on it), and a hidden heading refuses focus, so the transfer waits for the detail to show and runs then.
+ */
+export function useCollectionDetailHeadingFocusInternal(openKey: string | null, presented: boolean): DetailHeadingFocus | null {
   const target = usePluginUiFocusTarget();
   const binding = usePluginUiFocusTargetBindingInternal(target);
   const state = useMemo<{ owner: object | null; pending: boolean }>(() => ({ owner: null, pending: true }), [openKey]);
+  const presentedRef = useRef(presented);
   const scope = useMemo<DetailHeadingFocus | null>(() => {
     if (openKey === null) return null;
-    const focus = () => { if (state.pending && target.focus()) state.pending = false; };
+    const focus = () => { if (state.pending && presentedRef.current && target.focus()) state.pending = false; };
     return {
       focus,
       bindHeading(candidate, node) {
@@ -115,7 +120,10 @@ export function useCollectionDetailHeadingFocusInternal(openKey: string | null):
       },
     };
   }, [binding, openKey, state, target]);
-  useLayoutEffect(() => { scope?.focus(); }, [scope]);
+  useLayoutEffect(() => {
+    presentedRef.current = presented;
+    scope?.focus();
+  }, [presented, scope]);
   return scope;
 }
 
