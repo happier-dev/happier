@@ -1,6 +1,5 @@
 import { lstatSync, readlinkSync } from 'node:fs';
 import { readdir, readlink } from 'node:fs/promises';
-import { cpus } from 'node:os';
 import { execFileWithDeadline } from '@happier-dev/cli-common/process';
 import type { ProcessCustodySamplingExecFile } from '@/subprocess/supervision/processCustody';
 import { createLinuxCensusReader, DAEMON_OWNERSHIP_ENVIRONMENT_VARIABLE_KEYS, type LinuxCensusBoundary } from './linux';
@@ -30,7 +29,7 @@ export type ProcessCensusRow = Readonly<{
     state?: 'running' | 'sleeping' | 'stopped' | 'zombie' | 'other'; tpgid?: number;
 }>;
 export type ProcessCensusSnapshot =
-    | Readonly<{ status: 'ok'; capturedAtMs: number; logicalCpus: number; rows: readonly ProcessCensusRow[];
+    | Readonly<{ status: 'ok'; capturedAtMs: number; logicalCpus?: number; rows: readonly ProcessCensusRow[];
         jobObservations?: readonly ProcessCensusJobObservation[];
         partial?: readonly Readonly<{ pid: number; missing: readonly string[] }>[] }>
     | Readonly<{ status: 'unavailable'; reason: 'helper_missing' | 'read_failed' | 'self_absent' | 'unsupported_platform' }>;
@@ -116,7 +115,7 @@ export function createProcessCensusReader(dependencies: ProcessCensusDependencie
         try {
             if (platform === 'linux') {
                 const read = () => readLinux({
-                    selfPid, pids: requested, scope: input.scope ?? 'own_principal', capturedAtMs, logicalCpus: dependencies.logicalCpus ?? cpus().length,
+                    selfPid, pids: requested, scope: input.scope ?? 'own_principal', capturedAtMs, logicalCpus: dependencies.logicalCpus,
                     fields: input.fields, commandRoots: input.commandRoots, includeAncestors: input.includeAncestors,
                     includeDescendants: input.includeDescendants,
                     ...(input.allowedUids ? { allowedUids: input.allowedUids } : {}),

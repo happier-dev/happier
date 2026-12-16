@@ -4,6 +4,7 @@ import { readFile, readdir, readlink } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import * as filesystem from 'node:fs/promises';
 import { performance } from 'node:perf_hooks';
+import { cpus } from 'node:os';
 import { execFileWithDeadline } from '@happier-dev/cli-common/process';
 import { createProcessCensusReader, readProcessCensus } from './processCensus';
 import { readLinuxProcFile } from './linuxProcfs';
@@ -14,6 +15,11 @@ import { logger } from '@/ui/logger';
 vi.mock('node:fs/promises', async importOriginal => {
     const actual = await importOriginal<typeof import('node:fs/promises')>();
     return { ...actual, open: vi.fn(actual.open) };
+});
+
+vi.mock('node:os', async importOriginal => {
+    const actual = await importOriginal<typeof import('node:os')>();
+    return { ...actual, cpus: vi.fn(actual.cpus) };
 });
 
 function stat(pid: number, start: number, state = 'S') {
@@ -49,6 +55,23 @@ function fixture() {
 }
 
 describe('process census', () => {
+    it('reads current host CPU capacity only for samples requesting CPU counters', async () => {
+        const { boundary } = fixture();
+        const reader = createProcessCensusReader({ platform: 'linux', selfPid: 42, linuxBoundary: boundary });
+        const readCpus = vi.mocked(cpus);
+        readCpus.mockClear();
+
+        const identity = await reader({ freshness: 'fresh', pids: [42], fields: [] });
+        expect(identity).toMatchObject({ status: 'ok', rows: [{ pid: 42, cpuTimeUs: null }] });
+        expect(readCpus).not.toHaveBeenCalled();
+
+        const cpu = { model: 'fixture', speed: 0, times: { user: 0, nice: 0, sys: 0, idle: 0, irq: 0 } };
+        readCpus.mockReturnValueOnce([cpu]).mockReturnValueOnce([cpu, cpu]);
+        const request = { freshness: 'fresh', pids: [42], fields: ['cpuTimeUs'] } as const;
+        expect(await reader(request)).toMatchObject({ status: 'ok', logicalCpus: 1, rows: [{ cpuTimeUs: 200_000 }] });
+        expect(await reader(request)).toMatchObject({ status: 'ok', logicalCpus: 2, rows: [{ cpuTimeUs: 200_000 }] });
+        expect(readCpus).toHaveBeenCalledTimes(2);
+    });
     it('reads process identity, ownership and counters freshly on every observation', async () => {
         const { files, boundary } = fixture();
         const reads: string[] = [];

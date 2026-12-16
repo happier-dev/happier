@@ -1,4 +1,4 @@
-import { endianness } from 'node:os';
+import { cpus, endianness } from 'node:os';
 import { parseLinuxProcStat } from '@happier-dev/cli-common/processInstance';
 import type { ProcessCensusField, ProcessCensusRow, ProcessCensusSnapshot } from './processCensus';
 import { ancestorsOf, indexCensus } from '../tree/processTree';
@@ -118,7 +118,7 @@ async function mapInSyncChunks<T, R>(
 }
 
 type LinuxCensusInput = Readonly<{
-    selfPid: number; pids?: readonly number[]; scope?: 'own_principal' | 'all'; capturedAtMs: number; logicalCpus: number;
+    selfPid: number; pids?: readonly number[]; scope?: 'own_principal' | 'all'; capturedAtMs: number; logicalCpus?: number;
     fields?: readonly ProcessCensusField[]; commandRoots?: readonly number[]; includeAncestors?: boolean; includeDescendants?: boolean;
     /** Optional Linux procfs UID pre-filter; when supplied, /proc/<pid> is filtered by lstatSync().uid before opening procfs files. */
     allowedUids?: ReadonlySet<number>;
@@ -456,7 +456,8 @@ export function createLinuxCensusReader(boundary: LinuxCensusBoundary) {
                 ]);
                 return finishEnrichedRow(row, missing, { cgroup, cmdline, cwd, executablePath, environ });
             });
-        return { status: 'ok', capturedAtMs: input.capturedAtMs, logicalCpus: input.logicalCpus, rows: enriched,
+        return { status: 'ok', capturedAtMs: input.capturedAtMs, rows: enriched,
+            ...(wants('cpuTimeUs') ? { logicalCpus: input.logicalCpus ?? cpus().length } : {}),
             ...(partial.length ? { partial: partial.sort((a, b) => a.pid - b.pid) } : {}) };
     };
 }

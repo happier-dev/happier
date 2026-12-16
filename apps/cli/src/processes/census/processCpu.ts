@@ -6,13 +6,15 @@ export function createProcessCpuSampler() {
   return { sample(snapshot: Extract<ProcessCensusSnapshot, { status: 'ok' }>, intervalMs: number,
     effectiveCores?: number): ReadonlyMap<number, number> {
     // Vitals owns quota-aware capacity. Before its first host read, use the census host capacity.
-    const capacity = Math.min(snapshot.logicalCpus, effectiveCores !== undefined && effectiveCores > 0 ? effectiveCores : snapshot.logicalCpus);
+    const hostCapacity = snapshot.logicalCpus;
+    const capacity = hostCapacity !== undefined && effectiveCores !== undefined && effectiveCores > 0
+      ? Math.min(hostCapacity, effectiveCores) : hostCapacity;
     const rates = new Map<number, number>();
     const observed = new Set<number>();
     for (const row of snapshot.rows) {
       if (observed.has(row.pid)) continue;
       observed.add(row.pid);
-      if (row.cpuTimeUs === null) { readers.delete(row.pid); continue; }
+      if (row.cpuTimeUs === null || capacity === undefined) { readers.delete(row.pid); continue; }
       const before = readers.get(row.pid);
       const reader = before && before.capacity === capacity
         && before.start.startTimeMs === row.start.startTimeMs && before.start.native === row.start.native
