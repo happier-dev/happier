@@ -4,11 +4,12 @@
  */
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
-import { designBlockParameterKey, designBlockParameters } from './designBlocks.js';
-import { buildDesignHandoffBundle } from './designExport.js';
+import { designBlockParameterKey } from './designBlocks.js';
+import { projectDesignFrameHandoff } from './designExport.js';
 import { collectDesignFontFaces } from './designFontClosure.js';
 import { DESIGN_TARGET_ATTRIBUTE } from './designMarkup.js';
 import { includeDesignWorkAssetIds, type DesignPackageAssetV1, type DesignPackageFontFaceV1 } from './designPackageV1.js';
+import { designCopiedFrameParameters } from './designParameters.js';
 import type { DesignWorkV1 } from './designWorkV1.js';
 import { designViewports, frameIdsUnder } from '../ui/editor/designWorkProjection.js';
 
@@ -29,6 +30,14 @@ export function copyDesignFrames(
     const parent = input.parentId == null ? null : work.nodes[input.parentId];
     if (parent === undefined || parent?.kind === 'frame') invalid('The parent Design page is missing.');
     const ids = new Map(selected.map(id => [id, globalThis.crypto.randomUUID()]));
+    const sourceBundles = new Map(selected.map(id => {
+        const frame = Object.hasOwn(source.work.frames, id) ? source.work.frames[id] : undefined;
+        if (!frame) invalid('The selected frame is missing.');
+        return [id, projectDesignFrameHandoff(source.work, frame)] as const;
+    }));
+    const sourceParameters = new Map(source.work.parameters?.map(parameter => [parameter.key, parameter]));
+    const copiedParameters = designCopiedFrameParameters(source.work.parameters,
+        Array.from(sourceBundles.values(), ({ bundle, tokenNames }) => ({ frame: bundle.frame, tokenNames })));
     const assetIds = new Set<string>();
     const fontFaces = new Map<string, DesignPackageFontFaceV1>();
     const parameters = new Map(work.parameters?.map(parameter => [parameter.key, parameter]));
@@ -46,9 +55,7 @@ export function copyDesignFrames(
     };
 
     for (const [sourceId, frameId] of ids) {
-        const original = Object.hasOwn(source.work.frames, sourceId) ? source.work.frames[sourceId] : undefined;
-        if (!original) invalid('The selected frame is missing.');
-        const { tokens, assetIds: used, viewport } = buildDesignHandoffBundle(source.work, original);
+        const { frame: original, tokens, assetIds: used, viewport } = sourceBundles.get(sourceId)!.bundle;
         const { modeId: sourceModeId, viewportId: _viewportId, ...frame } = structuredClone(original);
         for (const id of used) assetIds.add(id);
         for (const face of collectDesignFontFaces(source.media?.fontFaces, [frame], tokens.map(mode => mode.tokens))) {
@@ -67,9 +74,13 @@ export function copyDesignFrames(
                 mode.tokens = { ...(tokens.find(item => item.id === mode.id) ?? fallback)?.tokens, ...mode.tokens };
             }
         }
-        for (const parameter of designBlockParameters(original.layerTree, source.work.parameters) ?? []) {
+        for (const parameter of copiedParameters) {
             if (parameters.has(parameter.key)) continue;
-            parameters.set(parameter.key, parameter);
+            if (parameter.kind === 'mode' && target.themeModes.length && parameter.defaultModeId
+                && !target.themeModes.some(mode => mode.id === parameter.defaultModeId)) {
+                const { defaultModeId: _defaultModeId, ...withoutDefault } = parameter;
+                parameters.set(parameter.key, withoutDefault);
+            } else parameters.set(parameter.key, parameter);
             if (parameter.kind === 'image' && parameter.defaultAssetId) assetIds.add(parameter.defaultAssetId);
         }
         for (const layer of Object.values(frame.layerTree.nodes)) {
@@ -82,7 +93,7 @@ export function copyDesignFrames(
             }
             // A binding to a field of another kind cannot be filled here; the layer keeps its own content.
             const key = designBlockParameterKey(layer);
-            const declared = key === undefined ? undefined : source.work.parameters?.find(parameter => parameter.key === key);
+            const declared = key === undefined ? undefined : sourceParameters.get(key);
             if (declared && parameters.get(declared.key)?.kind !== declared.kind) delete layer.attributes['data-design-param'];
         }
         work.frames[frameId] = {

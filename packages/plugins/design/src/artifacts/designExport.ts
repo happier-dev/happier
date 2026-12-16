@@ -51,8 +51,8 @@ function visitTokenReferences(css: string, visit: (name: string) => void): void 
     });
 }
 
-/** Project the exact scene being sent, keeping asset IDs local to its pinned Work. */
-export function buildDesignHandoffBundle(work: DesignWorkV1, frame: DesignFrameV1) {
+/** Internal scene projection also retains token references needed when copying parameter declarations. */
+export function projectDesignFrameHandoff(work: DesignWorkV1, frame: DesignFrameV1) {
     const referenced = new Set<string>();
     const assetIds = new Set<string>();
     const track = (name: string) => { referenced.add(name); };
@@ -76,6 +76,7 @@ export function buildDesignHandoffBundle(work: DesignWorkV1, frame: DesignFrameV
         }
         if (layer.assetId !== undefined) assetIds.add(layer.assetId);
     }
+    const tokenNames = new Set(referenced);
     const tokens = work.themeModes.map(mode => {
         const names = new Set(referenced);
         const scoped: DesignStylesV1 = {};
@@ -84,12 +85,17 @@ export function buildDesignHandoffBundle(work: DesignWorkV1, frame: DesignFrameV
             if (!Object.hasOwn(mode.tokens, name)) continue;
             const value = mode.tokens[name]!;
             scoped[name] = value;
-            visitTokenReferences(value, dependency => { names.add(dependency); });
+            visitTokenReferences(value, dependency => { names.add(dependency); tokenNames.add(dependency); });
         }
         return { ...mode, tokens: scoped };
     });
     const viewport = work.viewports.find(item => item.id === frame.viewportId);
-    return { frame, tokens, assetIds: [...assetIds], ...(viewport === undefined ? {} : { viewport }) };
+    return { bundle: { frame, tokens, assetIds: [...assetIds], ...(viewport === undefined ? {} : { viewport }) }, tokenNames: [...tokenNames] };
+}
+
+/** Project the exact scene being sent, keeping asset IDs local to its pinned Work. */
+export function buildDesignHandoffBundle(work: DesignWorkV1, frame: DesignFrameV1) {
+    return projectDesignFrameHandoff(work, frame).bundle;
 }
 
 export function serializeDesignSvgDocument(input: FrameExport, css: string, style: string, htmlContainerStyle?: string): string {

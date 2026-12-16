@@ -38,6 +38,9 @@ it('opens one pinned body when the destination and two selections share that bod
         expect(context.bundle.destination.tokens).toEqual([{ id: 'day', name: 'Day', kind: 'light', tokens: {
             '--sc-size': 'var(--sc-base)', '--sc-base': '20px',
         } }]);
+        const deliveredBundles: readonly object[] = [context.bundle.destination,
+            ...context.bundle.variants.flatMap((variant: { selections: readonly object[] }) => variant.selections)];
+        for (const bundle of deliveredBundles) expect(bundle).not.toHaveProperty('tokenNames');
         expect(bodyReads).toBe(1);
         expect(f.sends).toHaveLength(1);
     } finally { await f.dispose(); }

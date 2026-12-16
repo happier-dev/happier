@@ -445,6 +445,31 @@ export function designFillParameters(work: DesignWorkV1): readonly DesignParamet
     return applicableTemplateParameters(work.parameters ?? [], Object.values(work.frames).map(planTemplateFrame));
 }
 
+/** Copy the selected frames' declarations, including bindings that can be unlocked after insertion. */
+export function designCopiedFrameParameters(
+    parameters: readonly DesignParameterV1[] | undefined,
+    frames: Iterable<Readonly<{ frame: DesignFrameV1; tokenNames: readonly string[] }>>,
+): readonly DesignParameterV1[] {
+    const bindings = new Set<string>();
+    const tokens = new Set<string>();
+    for (const { frame, tokenNames } of frames) {
+        for (const layer of Object.values(frame.layerTree.nodes)) {
+            const key = designBlockParameterKey(layer);
+            if (key !== undefined) bindings.add(key);
+        }
+        for (const name of tokenNames) tokens.add(name);
+    }
+    const declarations = new Map(parameters?.map(parameter => [parameter.key, parameter]));
+    const selected = new Set(parameters?.filter(parameter => parameter.kind === 'mode' || bindings.has(parameter.key)
+        || ((parameter.kind === 'color' || parameter.kind === 'range' || parameter.kind === 'enum')
+            && tokens.has(parameter.token ?? `--param-${parameter.key}`))).map(parameter => parameter.key));
+    for (const key of selected) {
+        const controller = declarations.get(key)?.showWhen;
+        if (controller && declarations.has(controller)) selected.add(controller);
+    }
+    return parameters?.filter(parameter => selected.has(parameter.key)) ?? [];
+}
+
 function replaceText(tree: DesignLayerTreeV1, layer: DesignElement, text: string) {
     const existing = directParameterTextIds(tree, layer);
     const first = existing[0];

@@ -10,7 +10,9 @@ import { projectDesignFrameReferences, serializeDesignMarkup } from '../artifact
 import { exportDesignCode } from '../artifacts/designExport.js';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
-import { editDesignWorkLayers, DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
+import { designFillParameters } from '../artifacts/designParameters.js';
+import { designLayerLocks, editDesignWorkLayers, isDesignLayerEditLocked, DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
+import { designLockEdits } from '../ui/editor/designLayerCommands.js';
 import { decodeDesignSystemContent } from '../artifacts/projectDesignPrompt.js';
 import { addDesignGrading, designGradingOf, DESIGN_NEUTRAL_LEVELS, removeDesignGrading, setDesignGrading } from '../ui/editor/designGrading.js';
 
@@ -43,7 +45,7 @@ function setup() {
     seed('target', makeWork('<p>Before</p>'));
     const context = {
         signal: new AbortController().signal, accountScope: { serverId: 'home', accountId: 'requester' },
-        services: { actions: { async execute(id: string, value: unknown, options?: {
+        services: { storage: { account: { kv: { async get() { return null; } } } }, actions: { async execute(id: string, value: unknown, options?: {
             artifactBinaryTransfer?: NonNullable<import('@happier-dev/plugin-sdk/actions').ActionExecutionOptions['artifactBinaryTransfer']>;
         }) {
             if (id === 'artifact.get') {
@@ -511,28 +513,109 @@ it('inserts a template by copying its frames, images, tokens, size and fields in
         frames: { frame: { ...source.frames.frame, viewportId: 'square', modeId: 'dark' }, back },
         viewports: [{ id: 'square', name: 'Square', width: 1080, height: 1080 }],
         themeModes: [{ id: 'dark', name: 'Dark', kind: 'dark', tokens: { '--sc-brand': 'var(--sc-ink)', '--sc-ink': '#123', '--sc-unused': '#456' } }],
-        parameters: [{ kind: 'text', key: 'headline', label: 'Headline' }, { kind: 'text', key: 'unused', label: 'Unused' }] });
+        parameters: [{ kind: 'text', key: 'headline', label: 'Headline' }, { kind: 'text', key: 'unused', label: 'Unused' },
+            { kind: 'color', key: 'accent', label: 'Accent', token: '--sc-brand', required: true, showWhen: 'showAccent' },
+            { kind: 'boolean', key: 'showAccent', label: 'Show accent', defaultValue: true },
+            { kind: 'mode', key: 'mode', label: 'Mode', defaultModeId: 'dark' }] });
     seed('template', template, encodeDesignPackageV1({ snapshot: JSON.stringify(template), assets: [image] }));
     const open = { ...makeWork('<p>Before</p>'), themeModes: [{ id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-ink': '#000' } }] };
-    seed('target', open as ReturnType<typeof makeWork>);
+    const target = await designActions[DESIGN_ACTION_IDS.create].run({ title: 'Receiving Work', work: open }, context) as {
+        artifactId: string; revision: typeof revision;
+    };
+    const targetRef = ref(target.artifactId);
 
-    const result = await designActions[DESIGN_ACTION_IDS.frame].run({ ref: ref('target'), expectedRevision: revision,
+    const result = await designActions[DESIGN_ACTION_IDS.frame].run({ ref: targetRef, expectedRevision: target.revision,
         fromWork: { ref: ref('template') } }, context) as { frameIds: string[] };
 
-    const work = readWork('target');
+    const reopened = await designActions[DESIGN_ACTION_IDS.read].run({ ref: targetRef }, context) as {
+        work: unknown; revision: typeof revision;
+    };
+    const work = DesignWorkV1Schema.parse(reopened.work);
     const [cover, backCopy] = result.frameIds;
     expect(work.roots).toEqual(['frame', cover, backCopy]);
     expect(work.nodes[cover!]).toMatchObject({ kind: 'frame', title: 'Cover' });
+    expect(work.parameters?.map(parameter => parameter.key)).toEqual(['headline', 'accent', 'showAccent', 'mode']);
+    expect(designFillParameters(work).map(parameter => parameter.key)).toEqual(['headline', 'accent', 'showAccent', 'mode']);
+    expect(work.parameters?.find(parameter => parameter.kind === 'mode')).toEqual({ kind: 'mode', key: 'mode', label: 'Mode' });
     // The receiving Work keeps its own tokens; only the missing ones the frames use arrive.
     expect(work.themeModes).toEqual([{ id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-ink': '#000', '--sc-brand': 'var(--sc-ink)' } }]);
     expect(work.frames[cover!]!.modeId).toBeUndefined();
     const size = work.viewports.find(viewport => viewport.id === work.frames[cover!]!.viewportId);
     expect(size).toMatchObject({ width: 1080, height: 1080 });
     expect(work.viewports.length).toBeGreaterThan(1);
-    expect(work.parameters?.map(parameter => parameter.key)).toEqual(['headline']);
     const links = (frameId: string) => Object.values(work.frames[frameId]!.layerTree.nodes)
         .flatMap(layer => layer.kind === 'element' && layer.attributes['data-design-target'] ? [layer.attributes['data-design-target']] : []);
     expect([links(cover!), links(backCopy!)]).toEqual([[backCopy], [cover]]);
-    expect(decodeDesignPackageV1(rows.get('target')!.bytes!).assets.get(image.assetId)?.bytes).toEqual(image.bytes);
+    expect(decodeDesignPackageV1(rows.get(target.artifactId)!.bytes!).assets.get(image.assetId)?.bytes).toEqual(image.bytes);
     expect(readWork('template')).toEqual(template);
+
+    const applied = await designActions[DESIGN_ACTION_IDS.templateApply].run({ ref: targetRef, revision: reopened.revision,
+        title: 'Filled copied template', frameIds: [cover!], rows: [
+            { values: { headline: 'Shown', showAccent: true, accent: '#ff00aa', mode: 'light' } },
+            { values: { headline: 'Hidden', showAccent: false } },
+        ] }, context) as { works: { ref: ReturnType<typeof ref>; frames: { frameId: string; rowIndex: number }[] }[] };
+    const filled = await designActions[DESIGN_ACTION_IDS.read].run({ ref: applied.works[0]!.ref }, context) as { work: unknown };
+    const filledWork = DesignWorkV1Schema.parse(filled.work);
+    const [shown, hidden] = applied.works[0]!.frames.map(frame => filledWork.frames[frame.frameId]!);
+    expect(shown!.styles['--sc-brand']).toBe('#ff00aa');
+    expect(shown!.modeId).toBe('light');
+    expect(hidden!.styles['--sc-brand']).toBeUndefined();
+    expect(hidden!.modeId).toBeUndefined();
+});
+
+it.each([false, true])('copies only selected-frame fields and keeps a binding fillable after unlocking (locked=%s)', async locked => {
+    const { seed, context } = setup();
+    const source = makeWork('<h1 data-design-param="headline">Selected headline</h1>');
+    const other = makeWork('<p data-design-param="unrelated">Other frame only</p>').frames.frame!;
+    const template = DesignWorkV1Schema.parse({ ...source, roots: ['frame', 'other'],
+        nodes: { ...source.nodes, other: { kind: 'frame', title: 'Unselected', children: [] } },
+        frames: { ...source.frames, other: { ...other, frameId: 'other' } },
+        parameters: [{ kind: 'text', key: 'headline', label: 'Headline', required: true },
+            { kind: 'text', key: 'unrelated', label: 'Unrelated required field', required: true }] });
+    seed('template', template);
+    const beforeLockRead = await designActions[DESIGN_ACTION_IDS.read].run({ ref: ref('template') }, context) as { work: unknown; revision: typeof revision };
+    const beforeLock = DesignWorkV1Schema.parse(beforeLockRead.work);
+    const sourceHeadingId = Object.entries(beforeLock.frames.frame!.layerTree.nodes).find(([, layer]) => layer.kind === 'element' && layer.tag === 'h1')?.[0];
+    if (!sourceHeadingId) throw new Error('Expected the source heading');
+    if (locked) {
+        await designActions[DESIGN_ACTION_IDS.edit].run({ ref: ref('template'), expectedRevision: beforeLockRead.revision,
+            frameId: 'frame', expectedFrameRevision: beforeLock.frames.frame!.frameRevision,
+            mutationId: 'lock-template-heading', operations: designLockEdits([sourceHeadingId], 'full') }, context);
+    }
+    const sourceRead = await designActions[DESIGN_ACTION_IDS.read].run({ ref: ref('template') }, context) as { work: unknown };
+    const sourceWork = DesignWorkV1Schema.parse(sourceRead.work);
+    expect(isDesignLayerEditLocked(designLayerLocks(sourceWork.frames.frame!.layerTree).get(sourceHeadingId), true)).toBe(locked);
+    const target = await designActions[DESIGN_ACTION_IDS.create].run({ title: 'Receiving Work', work: makeWork('<p>Before</p>') }, context) as {
+        artifactId: string; revision: typeof revision;
+    };
+    const targetRef = ref(target.artifactId);
+    const copied = await designActions[DESIGN_ACTION_IDS.frame].run({ ref: targetRef, expectedRevision: target.revision,
+        fromWork: { ref: ref('template'), frameIds: ['frame'] } }, context) as { frameIds: string[] };
+    const reopened = await designActions[DESIGN_ACTION_IDS.read].run({ ref: targetRef }, context) as { work: unknown; revision: typeof revision };
+    const work = DesignWorkV1Schema.parse(reopened.work);
+    const frameId = copied.frameIds[0]!;
+    const headingEntry = Object.entries(work.frames[frameId]!.layerTree.nodes).find(([, layer]) => layer.kind === 'element' && layer.tag === 'h1');
+    const heading = headingEntry?.[1];
+    if (!heading || heading.kind !== 'element') throw new Error('Expected the copied heading');
+    expect(work.parameters?.find(parameter => parameter.key === 'headline')).toEqual({ kind: 'text', key: 'headline', label: 'Headline', required: true });
+    expect(work.parameters?.map(parameter => parameter.key)).toEqual(['headline']);
+    expect(heading.attributes['data-design-param']).toBe('headline');
+    expect(isDesignLayerEditLocked(designLayerLocks(work.frames[frameId]!.layerTree).get(headingEntry![0]), true)).toBe(locked);
+    expect(designFillParameters(work).map(parameter => parameter.key)).toEqual(locked ? [] : ['headline']);
+    if (locked) {
+        await designActions[DESIGN_ACTION_IDS.edit].run({ ref: targetRef, expectedRevision: reopened.revision,
+            frameId, expectedFrameRevision: work.frames[frameId]!.frameRevision, mutationId: 'unlock-copied-heading', allowLocked: true,
+            operations: designLockEdits([headingEntry![0]], null) }, context);
+    }
+    const ready = await designActions[DESIGN_ACTION_IDS.read].run({ ref: targetRef }, context) as { work: unknown; revision: typeof revision };
+    expect(designFillParameters(DesignWorkV1Schema.parse(ready.work)).map(parameter => parameter.key)).toEqual(['headline']);
+    const applied = await designActions[DESIGN_ACTION_IDS.templateApply].run({ ref: targetRef, revision: ready.revision,
+        title: 'Filled selected template', frameIds: [frameId], rows: [{ values: { headline: 'Filled selected frame' } }] }, context) as {
+        works: { ref: ReturnType<typeof ref>; frames: { frameId: string }[] }[];
+    };
+    const filled = await designActions[DESIGN_ACTION_IDS.read].run({ ref: applied.works[0]!.ref }, context) as { work: unknown };
+    const filledWork = DesignWorkV1Schema.parse(filled.work);
+    const filledFrame = filledWork.frames[applied.works[0]!.frames[0]!.frameId]!;
+    expect(Object.values(filledFrame.layerTree.nodes).filter(layer => layer.kind === 'text').map(layer => layer.text))
+        .toEqual(['Filled selected frame']);
 });
