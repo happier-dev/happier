@@ -24,6 +24,11 @@ if(args[0]==='api') {
   const answer = answers[Math.min(seen, answers.length) - 1];
   if (answer === '404') { process.stderr.write('gh: Not Found (HTTP 404)'); process.exit(1); }
   if (answer === '500') { process.stderr.write('gh: HTTP 500: Server Error'); process.exit(1); }
+  if (answer === '429') {
+    process.stdout.write('HTTP/2 429 Too Many Requests\\r\\nretry-after: 0\\r\\n\\r\\n{}');
+    process.stderr.write('gh: rate limit exceeded (HTTP 429)');
+    process.exit(1);
+  }
   if (answer === '401') { process.stderr.write('gh: Bad credentials (HTTP 401)'); process.exit(1); }
   const [status, conclusion = null] = answer.split(':');
   process.stdout.write(JSON.stringify({ id: 123, status, conclusion })); process.exit(0);
@@ -50,7 +55,7 @@ test('dispatches the exact image map on each admitted deploy ref and waits for i
       inputs: { environment, component, confirm: `deploy ${environment} ${component}`, hosted_images: images },
     });
     assert.ok(calls[0].args.includes('repos/happier-dev/happier/actions/workflows/deploy.yml/dispatches'));
-    assert.deepEqual(watches.map((call) => call.args), [['run', 'watch', '123', '--repo', 'happier-dev/happier']]);
+    assert.deepEqual(watches.map((call) => call.args.slice(0, 5)), [['run', 'watch', '123', '--repo', 'happier-dev/happier']]);
   }
 });
 
@@ -86,4 +91,14 @@ test('a run lookup failure other than not-found or a server error fails promotio
   const { result, watches } = run(t, { lookups: '401' });
   assert.notEqual(result.status, 0);
   assert.equal(watches.length, 0);
+});
+
+test('honors Retry-After on the exact deploy lookup without dispatching again', { skip: process.platform === 'win32' }, (t) => {
+  const { result, calls } = run(t, { lookups: '429,completed:success' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(calls.map(({ args }) => args.find((arg) => arg.startsWith('repos/'))), [
+    'repos/happier-dev/happier/actions/workflows/deploy.yml/dispatches',
+    'repos/happier-dev/happier/actions/runs/123',
+    'repos/happier-dev/happier/actions/runs/123',
+  ]);
 });

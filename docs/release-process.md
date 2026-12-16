@@ -1234,9 +1234,11 @@ ref. A concurrent change refuses the promotion. After an ambiguous push, the
 promoter reads the exact ref to settle the result. Docs promotion uses the SHA
 returned by this same operation in its job summary.
 
-Promotion then dispatches `deploy.yml` on `deploy/<environment>/<component>`,
-passing the publisher's exact `hosted_images` map, and waits for that run's
-recorded conclusion (`scripts/pipeline/deploy/dispatch-hosted-deploy.mjs`).
+Server and UI promotion then dispatch `deploy.yml` on
+`deploy/<environment>/<component>` with the publisher's exact `hosted_images`
+map. The dispatcher issues the deployment request once and waits for the run ID
+returned by GitHub. A transient lookup failure retries lookup of that run, using
+GitHub's retry timing when provided.
 Only that deploy job reads environment-scoped Dokploy credentials, so the
 production branch policy (`deploy/production/*`) holds even when release control
 runs from a development branch. The release App token needs Actions write
