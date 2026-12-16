@@ -445,7 +445,7 @@ export const USE_CASES: UseCaseRecord[] = [
             {
                 icon: 'key',
                 title: 'Credentials they never see',
-                detail: 'A shared subscription or key works through your machine; they never see the credential.',
+                detail: 'By default, a shared subscription or key works through your machine, and they never see the credential.',
                 href: '/features/secrets',
             },
             {

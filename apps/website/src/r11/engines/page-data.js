@@ -129,7 +129,7 @@ export const CHAPTERS = [
         notes: [['Good for', 'A shared build box, or the one machine that has the right GPU.'], ['Worth knowing', 'A shared machine is for people you trust. It is their shell too.']],
         pic: LANDED.machineShare ? { real: LANDED.machineShare, crop: [0, 0, 1, 1] } : { real: 'machines-settings.hero', crop: [0.13, 0.09, 0.74, 0.37] }, cap: 'Who can use a machine, and what each person may do.' },
       { name: 'Shared keys and subscriptions', slug: 'secrets', claim: 'Share a subscription or an API key with your Team, if you choose to, without handing it over. Members’ agents use it through your machine, and you see how each key is used.',
-        notes: [['Safe to share', 'Members’ agents use the key through your machine. They never see it.'], ['See', 'Usage per credential, over time, and remove access at any time.']],
+        notes: [['Safe to share', 'By default, members’ agents use the key through your machine and never see it.'], ['See', 'Usage per credential, over time, and remove access at any time.']],
         pic: { real: 'credential-share', size: [2880, 1880], crop: [0.3, 0.08, 0.4, 0.42] }, cap: 'Sharing a ChatGPT Pro sign-in with a Team, without handing it over.' },
       { name: 'Artifacts', slug: 'artifacts', claim: 'Keep the spec, report or app an agent made as an Artifact. Comment on any passage, accept the edits an agent suggests, go back to any version, and share it with your Team or a read-only link.',
         notes: [['Versions', 'Compare any two, restore an old one.'], ['Share', 'Choose exactly who can open it.']],
