@@ -5,7 +5,9 @@ import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { ReviewListResponseV1Schema, type ReviewListItemV1, type ReviewListRequestV1 } from '@happier-dev/protocol/reviews/reviewListV1';
+import { REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1, ReviewListResponseV1Schema, ReviewSeenBeforeResponseV1Schema,
+    ReviewWorkflowHistoryResponseV1Schema, type ReviewHistoryRequestV1, type ReviewListItemV1,
+    type ReviewListRequestV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { sealReviewCommentSensitiveEnvelopeV1, splitReviewCommentV1, type ReviewCommentV1 } from '@happier-dev/protocol';
 import { createAccountServerActionDeps } from '../../../../cli/src/api/accountServerActionDeps';
 import { auth } from '@/app/auth/auth';
@@ -592,3 +594,77 @@ it('keeps list and Inbox reads bodyless and proportional to current rounds while
     expect(detail.verdicts).toHaveLength(history + 1);
     expect(detail.verdicts[0]!.content).toMatchObject({ t: 'plain', v: { body: expect.stringContaining('historical prose') } });
 });
+
+it('returns every authorized Seen before link and Workflow finding', async () => {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const anotherOwner = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const workflowId = randomUUID();
+    const projectSourceId = randomUUID();
+    const findingIdentity = randomBytes(32).toString('hex');
+    const pageSize = REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1;
+    const owned = Array.from({ length: pageSize + 3 }, (_, index) => ({ id: randomUUID(), accountId: account.id,
+        // The three oldest Reviews share a timestamp, so their ids decide link order.
+        createdAt: new Date(index <= 2 ? 1_000 : (index + 1) * 1_000),
+        header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array() }));
+    const current = owned.at(-1)!;
+    const shared = { ...owned[0]!, id: randomUUID(), accountId: anotherOwner.id };
+    const hidden = { ...shared, id: randomUUID() };
+    const visible = [...owned, shared];
+    const reviews = [...visible, hidden];
+    await db.artifact.createMany({ data: reviews });
+    await db.artifactGrant.create({ data: { artifactId: shared.id, principalKind: 'account',
+        accountId: account.id, accessLevel: 'view', createdByAccountId: anotherOwner.id } });
+    await db.reviewMetadata.createMany({ data: reviews.map(review => ({ artifactId: review.id, projectSourceId, workflowId,
+        subjectKind: 'repository', sourceKind: 'workflow', state: 'completed', currentRoundOrdinal: 1, startedAt: review.createdAt })) });
+    const roots = reviews.flatMap(review => [{ review, findingIdentity, id: randomUUID() }, ...(review === current ? [] :
+        [{ review, findingIdentity: randomBytes(32).toString('hex'), id: randomUUID() }])]);
+    await db.reviewComment.createMany({ data: roots.map(({ review, findingIdentity: identity, id }) => {
+        const comment: ReviewCommentV1 = { id, v: 1, accountId: review.accountId, reviewId: review.id, threadId: id,
+            findingIdentity: identity, state: 'open', body: 'A prior finding', bodyVersion: 1, edits: [],
+            anchor: { kind: 'file', filePath: 'src/findings.ts' }, snapshot: { kind: 'none', capturedAt: 1 },
+            author: { kind: 'user', userId: review.accountId }, flags: {}, dispositions: {}, transitions: [],
+            createdAt: 1, updatedAt: 1, serverRevision: 1 };
+        const parts = splitReviewCommentV1(comment);
+        const envelope = sealReviewCommentSensitiveEnvelopeV1({ ...parts, mode: 'plain' });
+        return { ...buildReviewCommentCanonicalStorageValues({ structural: parts.structural, targetSensitiveEnvelope: envelope }),
+            id, accountId: review.accountId, reviewId: review.id, threadId: id, findingIdentity: identity, state: 'open',
+            flagsJson: '{}', authorJson: JSON.stringify(comment.author), dispositionsJson: '{}',
+            bodyVersion: 1, serverRevision: 1, createdAt: BigInt(1), updatedAt: BigInt(1) };
+    }) });
+    const previous = owned.at(-2)!;
+    const repeatedAppearances = await Promise.all([current, previous].map(async review => {
+        const root = roots.find(root => root.review === review && root.findingIdentity === findingIdentity)!;
+        return db.reviewCommentAppearance.create({ data: { reviewId: review.id, commentId: root.id,
+            sourceKey: randomUUID(), roundOrdinal: 1, runId: randomUUID(), reviewerId: 'reviewer' } });
+    }));
+    const token = await auth.createToken(account.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+    const executor = createActionExecutor(createAccountServerActionDeps({ token, serverId: origin, serverHttpBaseUrl: origin }));
+    const context = { surface: 'cli', authority: 'present_user', serverId: origin, bypassApprovals: true } as const;
+    const readHistory = async (input: ReviewHistoryRequestV1) => {
+        const result = await executor.execute('review.history.list', input, context);
+        if (!result.ok) throw new Error(`Expected review.history.list, received ${result.errorCode}`);
+        return result.result;
+    };
+
+    const history = ReviewWorkflowHistoryResponseV1Schema.parse(await readHistory({ reviewId: current.id, workflowId }));
+    expect(history.previousReviewId).toBe(previous.id);
+    const visibleFindingIdentities = new Set(roots.filter(root => root.review !== hidden).map(root => root.findingIdentity));
+    expect(history.items.map(item => item.findingIdentity).sort()).toEqual([...visibleFindingIdentities].sort());
+    expect(history.items.find(item => item.findingIdentity === findingIdentity)).toMatchObject({
+        priorReviewCount: visible.length - 1, priorRunCount: 1,
+        currentAppearances: [{ runId: repeatedAppearances[0]!.runId }],
+        previousAppearances: [{ runId: repeatedAppearances[1]!.runId }],
+    });
+    const previousOnly = roots.find(root => root.review === previous && root.findingIdentity !== findingIdentity)!;
+    expect(history.items.find(item => item.findingIdentity === previousOnly.findingIdentity))
+        .toMatchObject({ inCurrentReview: false, inPreviousReview: true, priorReviewCount: 1 });
+
+    const matches = ReviewSeenBeforeResponseV1Schema.parse(await readHistory({ reviewId: current.id, findingIdentity })).matches;
+    const expected = roots.filter(root => root.findingIdentity === findingIdentity && root.review !== current && root.review !== hidden)
+        .sort((left, right) => right.review.createdAt.getTime() - left.review.createdAt.getTime()
+            || right.review.id.localeCompare(left.review.id))
+        .map(root => ({ reviewId: root.review.id, commentId: root.id, createdAt: root.review.createdAt.getTime() }));
+    expect(matches).toEqual(expected);
+    expect(ReviewSeenBeforeResponseV1Schema.parse(await readHistory({ reviewId: hidden.id, findingIdentity })))
+        .toEqual({ matches: [] });
+}, 90_000);
