@@ -314,7 +314,7 @@ describe.each(['sqlite', 'pglite'] as const)('operatorCosts batched vault rollup
             })),
         });
 
-        const detachedSet = new Set(detachedIds);
+        const detachedSet = new Set<string>(detachedIds);
         const vaultBytesByAccount = new Map<string, number>();
         freshIds.forEach((id, idx) => vaultBytesByAccount.set(id, ((idx % 4) + 1) * GIB));
         existingIds.forEach((id, idx) => vaultBytesByAccount.set(id, ((idx % 5) + 1) * GIB + Math.floor(GIB / 3)));
@@ -515,8 +515,8 @@ describe.each(['sqlite', 'pglite'] as const)('operatorCosts batched vault rollup
             })),
         });
 
-        const freshSet = new Set(freshVaultIds);
-        const existingSet = new Set(existingVaultIds);
+        const freshSet = new Set<string>(freshVaultIds);
+        const existingSet = new Set<string>(existingVaultIds);
         const succeededFresh: string[] = [];
         const succeededExisting: string[] = [];
         let detachedAccountId: string | null = null;
