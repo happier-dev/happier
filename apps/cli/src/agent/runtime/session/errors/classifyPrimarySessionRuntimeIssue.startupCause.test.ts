@@ -157,7 +157,8 @@ describe('native startup failure cause retention', () => {
 
   it.each([
     ['Authentication required', 'authentication_required'],
-    ['The selected model is unavailable in the native catalog', 'model_selection_required'],
+    // An explicitly selected model the native catalog refuses is invalid, not missing (500a4007318).
+    ['The selected model is unavailable in the native catalog', 'model_selection_invalid'],
   ] as const)('refines %s without replacing the native causal evidence', (message, failureReason) => {
     const failureCause = { phase: 'thread_open' as const, failureReason: 'unclassified_provider_error' as const,
       providerErrorCode: -32000, providerErrorMessage: 'Native refusal token=synthetic-private-token' };
