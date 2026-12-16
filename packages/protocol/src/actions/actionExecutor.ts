@@ -6229,6 +6229,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
                   await workflowAction({ actionId: WORKFLOW_DEFINITION_GET_ACTION_ID_V1, input: { definitionId }, ...common }))),
                 createWorkflowDefinition: async ({ signal: _signal, ...input }) => WorkflowActionOutputSchemasV1['workflow.definition.create'].parse(requireResult(
                   await workflowAction({ actionId: 'workflow.definition.create', input: WorkflowActionInputSchemasV1['workflow.definition.create'].parse(input), ...common }))),
+                deleteWorkflowDefinition: async input => {
+                  requireResult(await workflowAction({ actionId: 'workflow.definition.delete', input, ...common }));
+                },
                 updateWorkflowDefinition: async ({ signal: _signal, ...input }) => WorkflowActionOutputSchemasV1['workflow.definition.create'].parse(requireResult(
                   await workflowAction({ actionId: 'workflow.definition.update', input: WorkflowActionInputSchemasV1['workflow.definition.update'].parse(input), ...common }))),
               };

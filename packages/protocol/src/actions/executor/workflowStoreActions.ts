@@ -10,8 +10,10 @@ import { assertRevisionMatches } from './workflowDefinitions.js';
 import type { WorkflowDefinitionCreateRequestV1, WorkflowDefinitionCreateResultV1, WorkflowDefinitionUpdateRequestV1, WorkflowDefinitionUpdateResultV1, WorkflowDefinitionGetResultV1 } from '../../workflows/actionsV1.js';
 import { parseWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
 import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from '../../workflows/workflowV1.js';
-import { readRecord } from '../../inputs/inputRecords.js';
+import { isRecord, readRecord } from '../../inputs/inputRecords.js';
 import { createActionExecuteFailureError } from '../actionExecutionResult.js';
+import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
+import { normalizeActionExecutorThrownError } from './normalizeActionExecutorThrownError.js';
 import type { ActionExecuteResult } from './types.js';
 
 export type WorkflowStorePorts = Readonly<{
@@ -19,6 +21,7 @@ export type WorkflowStorePorts = Readonly<{
   getWorkflowDefinition: (input: { definitionId: string; signal?: AbortSignal }) => Promise<WorkflowDefinitionGetResultV1>;
   createWorkflowDefinition: (input: Omit<WorkflowDefinitionCreateRequestV1, 'definition'> & { definition: WorkflowDefinitionV1; signal?: AbortSignal }) => Promise<WorkflowDefinitionCreateResultV1>;
   updateWorkflowDefinition: (input: Omit<WorkflowDefinitionUpdateRequestV1, 'definition'> & { definition: WorkflowDefinitionV1; signal?: AbortSignal }) => Promise<WorkflowDefinitionUpdateResultV1>;
+  deleteWorkflowDefinition: (input: { definitionId: string }) => Promise<void>;
   newId: () => string;
 }>;
 type StoreCopyUpdateCheckResult = WorkflowStoreUpdateCheckResultV1;
@@ -27,6 +30,52 @@ type StoreCopyWorkflowUpdateResult =
   | Readonly<{ kind: 'separate'; definitionId: string; version: string }>
   | Readonly<{ kind: 'needs_choice'; update: StoreCopyUpdateCheckResult }>
   | Readonly<{ kind: 'replaced'; definitionId: string; version: string; receipt: WorkflowDefinitionUpdateResultV1 }>;
+
+/** Only this invocation's new members can be removed, and only while no root can reference them. */
+async function withStoreWorkflowCopyCleanup<T>(ports: WorkflowStorePorts, copy: (
+  createMember: WorkflowStorePorts['createWorkflowDefinition'],
+  writeRoot: <R>(write: () => Promise<R>) => Promise<R>,
+) => Promise<T>): Promise<T> {
+  const pendingCreates: Promise<WorkflowDefinitionCreateResultV1>[] = [];
+  const createdIds: string[] = [];
+  let rootWriteStarted = false;
+  try {
+    return await copy(input => {
+      const pending = ports.createWorkflowDefinition(input).then(receipt => {
+        createdIds.push(receipt.definitionId);
+        return receipt;
+      });
+      pendingCreates.push(pending);
+      return pending;
+    }, async write => {
+      rootWriteStarted = true;
+      return write();
+    });
+  } catch (error) {
+    // Promise.all can reject while another member is still being written.
+    await Promise.allSettled(pendingCreates);
+    const failure = readActionFailureEnvelope(error);
+    // A lost root reply or failed receipt projection may follow a committed root.
+    // Transport conflicts may follow a retried, committed write. Only the owner's
+    // explicit pre-effect refusal proves that no root can reference these members.
+    if (rootWriteStarted && failure?.effectAttempted !== false) throw error;
+    const cleanupFailures: { definitionId: string; errorCode: string }[] = [];
+    for (const definitionId of createdIds) {
+      try {
+        await ports.deleteWorkflowDefinition({ definitionId });
+      } catch (cleanupError) {
+        cleanupFailures.push({ definitionId, errorCode: readActionFailureEnvelope(cleanupError)?.errorCode ?? 'action_failed' });
+      }
+    }
+    if (cleanupFailures.length) {
+      const primary = failure ?? { ok: false as const, ...normalizeActionExecutorThrownError(error) };
+      throw createActionExecuteFailureError({ ...primary,
+        details: { ...(isRecord(primary.details) ? primary.details
+          : primary.details === undefined ? {} : { primaryDetails: primary.details }), cleanupFailures } });
+    }
+    throw error;
+  }
+}
 
 function storeWorkflowUpdateSource(lineage: RegistryCopyLineageV1): RegistryItemPointerV1 | null {
   // Member keys identify content within one publication. The root follows the listing.
@@ -203,53 +252,55 @@ export async function applyStoreCopyWorkflowUpdate(input: Readonly<{
   const bundle = materializeRegistryWorkflowV1(publication, idsByMember);
   if (!bundle) throw new Error('invalid_payload');
 
-  await Promise.all(
-    bundle.members.map(member =>
-      input.ports.createWorkflowDefinition({
-        definitionId: idsByMember.get(member.key)!,
-        definition: member.definition,
+  return withStoreWorkflowCopyCleanup(input.ports, async (createMember, writeRoot) => {
+    await Promise.all(
+      bundle.members.map(member =>
+        createMember({
+          definitionId: idsByMember.get(member.key)!,
+          definition: member.definition,
 
-        intendedTriggers: [],
-        metadata: {
-          title: member.title,
-          storeCopy: {
-            lineage: {
-              source: nextSource,
-              baseContentHash: hashRegistryCopyContentV1(member.definition),
-              memberKey: member.key,
+          intendedTriggers: [],
+          metadata: {
+            title: member.title,
+            storeCopy: {
+              lineage: {
+                source: nextSource,
+                baseContentHash: hashRegistryCopyContentV1(member.definition),
+                memberKey: member.key,
+              },
+              automations: bundle.automations
+                .filter(recipe => recipe.memberKey === member.key)
+                .map(({ name, triggers }) => ({ name, triggers })),
             },
-            automations: bundle.automations
-              .filter(recipe => recipe.memberKey === member.key)
-              .map(({ name, triggers }) => ({ name, triggers })),
           },
-        },
-        ...(input.signal ? { signal: input.signal } : {}),
-      }),
-    ),
-  );
+          ...(input.signal ? { signal: input.signal } : {}),
+        }),
+      ),
+    );
 
-  const receipt = await input.ports.updateWorkflowDefinition({
-    definitionId: input.definitionId,
-    expectedRevision: saved.revision,
-    definition: bundle.definition,
+    const receipt = await writeRoot(() => input.ports.updateWorkflowDefinition({
+      definitionId: input.definitionId,
+      expectedRevision: saved.revision,
+      definition: bundle.definition,
 
-    intendedTriggers: [],
-    metadata: {
-      ...saved.metadata,
-      storeCopy: {
-        lineage: {
-          source: nextSource,
-          baseContentHash: hashRegistryCopyContentV1(bundle.definition),
+      intendedTriggers: [],
+      metadata: {
+        ...saved.metadata,
+        storeCopy: {
+          lineage: {
+            source: nextSource,
+            baseContentHash: hashRegistryCopyContentV1(bundle.definition),
+          },
+          automations: bundle.automations
+            .filter(recipe => recipe.memberKey === undefined)
+            .map(({ name, triggers }) => ({ name, triggers })),
         },
-        automations: bundle.automations
-          .filter(recipe => recipe.memberKey === undefined)
-          .map(({ name, triggers }) => ({ name, triggers })),
       },
-    },
-    ...(input.signal ? { signal: input.signal } : {}),
-  });
+      ...(input.signal ? { signal: input.signal } : {}),
+    }));
 
-  return { kind: 'replaced', definitionId: input.definitionId, version: input.latestVersion, receipt };
+    return { kind: 'replaced', definitionId: input.definitionId, version: input.latestVersion, receipt };
+  });
 }
 
 export async function adoptStoreWorkflow(
@@ -268,25 +319,27 @@ export async function adoptStoreWorkflow(
   const bundle = materializeRegistryWorkflowV1(publication, idsByMember);
   if (!bundle) throw new Error('invalid_payload');
 
-  const save = (definitionId: string, title: string, definition: WorkflowDefinitionV1, memberKey?: string) =>
-    ports.createWorkflowDefinition({
-      definitionId, definition, intendedTriggers: [],
-      metadata: {
-        title,
-        storeCopy: {
-          lineage: {
-            source, baseContentHash: hashRegistryCopyContentV1(definition),
-            ...(memberKey ? { memberKey } : {}),
+  return withStoreWorkflowCopyCleanup(ports, async (createMember, writeRoot) => {
+    const save = (create: WorkflowStorePorts['createWorkflowDefinition'], definitionId: string, title: string, definition: WorkflowDefinitionV1, memberKey?: string) =>
+      create({
+        definitionId, definition, intendedTriggers: [],
+        metadata: {
+          title,
+          storeCopy: {
+            lineage: {
+              source, baseContentHash: hashRegistryCopyContentV1(definition),
+              ...(memberKey ? { memberKey } : {}),
+            },
+            automations: bundle.automations.filter(recipe => recipe.memberKey === memberKey)
+              .map(({ name, triggers }) => ({ name, triggers })),
           },
-          automations: bundle.automations.filter(recipe => recipe.memberKey === memberKey)
-            .map(({ name, triggers }) => ({ name, triggers })),
         },
-      },
-    });
+      });
 
-  await Promise.all(
-    bundle.members.map(member => save(idsByMember.get(member.key)!, member.title, member.definition, member.key)),
-  );
-  const { definitionId } = await save(ports.newId(), item.summary.title, bundle.definition);
-  return definitionId;
+    await Promise.all(
+      bundle.members.map(member => save(createMember, idsByMember.get(member.key)!, member.title, member.definition, member.key)),
+    );
+    const { definitionId } = await writeRoot(() => save(ports.createWorkflowDefinition, ports.newId(), item.summary.title, bundle.definition));
+    return definitionId;
+  });
 }

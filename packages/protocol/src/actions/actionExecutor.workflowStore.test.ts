@@ -194,3 +194,133 @@ it('copies a pinned Store Workflow for the agent requester, protects saved edits
   expect(await executor.execute(ids.check, { kind: 'workflow', definitionId }, context))
     .toMatchObject({ ok: true, result: { state: 'restricted' } });
 });
+
+
+it.each(['root_conflict', 'member_failure', 'cleanup_failure', 'member_projection_cleanup_failure',
+  'root_retry_conflict', 'root_committed', 'root_projection'] as const)(
+  'cleans only unreferenced new Store copies after %s', async scenario => {
+    const stored = new Map<string, WorkflowDefinitionArtifactReadResult>();
+    const removed: string[] = [];
+    let fail = false;
+    let memberCreates = 0;
+    let releaseFirst: (() => void) | undefined;
+    const firstCanFinish = new Promise<void>(resolve => { releaseFirst = resolve; });
+    let winner: WorkflowDefinitionArtifactReadResult | undefined;
+    let rootId: string | undefined;
+    const primaryCause = { phase: 'workflow.definition.create', errorClass: 'HttpStatusError',
+      errorCode: 'storage_unavailable', httpStatus: 503 } as const;
+    const definitions = createWorkflowDefinitionActions({ encodeListCursor: () => '',
+      resolveMaterializer: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+      artifactStore: {
+        list: async () => ({ items: [] }), read: async id => stored.get(id) ?? null,
+        create: async input => {
+          if (fail) memberCreates += 1;
+          if (fail && scenario === 'member_failure') {
+            if (memberCreates === 1) await firstCanFinish;
+            else { releaseFirst?.(); throw Object.assign(new Error('Member storage failed'), {
+              code: 'storage_unavailable', failureCause: primaryCause,
+            }); }
+          }
+          if (stored.has(input.artifactId)) throw Object.assign(new Error('Already exists'), { code: 'conflict' });
+          stored.set(input.artifactId, { ...input, ownerAccountId: 'requester', access: 'owner',
+            revision: { headerVersion: 1, bodyVersion: 1 } });
+          if (fail && scenario === 'root_conflict' && memberCreates === 2) {
+            const current = stored.get(rootId!)!;
+            winner = { ...current, header: { ...current.header, revision: { headerVersion: 2, bodyVersion: 2 } },
+              body: JSON.stringify({ kind: 'workflow-definition.v1', definition: member }),
+              revision: { headerVersion: 2, bodyVersion: 2 } };
+            stored.set(rootId!, winner);
+          }
+          if (fail && (scenario === 'member_projection_cleanup_failure' || scenario === 'cleanup_failure') && memberCreates === 2) {
+            // The real create owner recovers its lost ACK from storage. Its outer
+            // receipt parser rejects the timestamp, while its own stored-content
+            // reader produces the typed invalid_header failure for a bad header.
+            stored.set(input.artifactId, { ...stored.get(input.artifactId)!,
+              ...(scenario === 'cleanup_failure' ? { header: { kind: 'invalid' } } : { updatedAt: -1 }) });
+            throw new Error('Lost member create acknowledgement');
+          }
+        },
+        update: async input => {
+          const current = stored.get(input.artifactId);
+          if (!current) throw new Error('Missing root');
+          if (scenario === 'root_committed' || scenario === 'root_projection' || scenario === 'root_retry_conflict') {
+            stored.set(input.artifactId, { ...current, ...input, revision: { headerVersion: 2, bodyVersion: 2 } });
+            if (scenario === 'root_projection') return { ok: true, revision: { headerVersion: -1, bodyVersion: -1 } };
+            // The transport can retry after losing the first committed reply.
+            if (scenario === 'root_retry_conflict') return { ok: false, errorCode: 'version_mismatch', error: 'Concurrent root write' };
+            // Storage committed, but its lost reply leaves the effect ambiguous to the real owner.
+            throw Object.assign(new Error('Lost committed receipt'), { code: 'storage_unavailable' });
+          }
+          throw new Error('Pre-write conflict must not issue an Artifact update');
+        },
+        delete: async id => {
+          removed.push(id);
+          if (scenario === 'cleanup_failure' || scenario === 'member_projection_cleanup_failure')
+            return { ok: false, errorCode: 'storage_unavailable', error: 'Delete storage failed' };
+          stored.delete(id);
+          return { ok: true };
+        },
+      },
+    });
+    const workflowAction = createWorkflowActionExecutor({ definitions, isWorkflowFeatureEnabled: () => true,
+      runs: { execute: async () => { throw new Error('Copy must not start a Run'); } } });
+    const member = { version: 1 as const, inputs: [], defaults: {}, blocks: [{ kind: 'wait' as const,
+      id: 'review', document: { text: 'Review', references: [], attachments: [] } }] };
+    const memberRefs = [randomUUID(), randomUUID()];
+    const memberKeys = [randomUUID(), randomUUID()];
+    const publication = (version: string) => freezeRegistryWorkflowV1({ version,
+      definition: { ...member, blocks: memberRefs.map((workflowRef, index) => ({ kind: 'workflow' as const, id: `child-${index}`, workflowRef })) },
+      members: memberRefs.map((sourceRef, index) => ({ key: memberKeys[index]!, sourceRef, title: `Review ${index}`, definition: member })) });
+    const source = { sourceId: 'community', itemId: 'bundle', version: '1' };
+    const executor = createActionExecutor({ workflowAction, randomUUID,
+      registryActionExecute: async ({ input, context }) => {
+        expect(context.runtimeAccountId).toBe('requester');
+        const version = (input as { version: string }).version;
+        return { item: { summary: { ...source, version, kind: 'workflow', title: 'Review bundle' },
+          payload: publication(version), fetchedAt: 1 } };
+      } });
+    const context = { surface: 'ui', authority: 'present_user', runtimeAccountId: 'requester', serverId: 'home' } satisfies ActionExecutorContext;
+    const adopted = await executor.execute(ids.adopt, { source }, context);
+    expect(adopted).toMatchObject({ ok: true, result: { definitionId: expect.any(String) } });
+    if (!adopted.ok) throw new Error('Control adoption failed');
+    const { definitionId } = WorkflowActionOutputSchemasV1[ids.adopt].parse(adopted.result);
+    rootId = definitionId;
+    expect(stored.size).toBe(3);
+    const originals = new Map(stored);
+    fail = true;
+    const result = scenario === 'member_failure' || scenario === 'cleanup_failure' || scenario === 'member_projection_cleanup_failure'
+      ? await executor.execute(ids.adopt, { source: { ...source, version: '2' } }, context)
+      : await executor.execute(ids.apply, { definitionId, expectedRevision: { headerVersion: 1, bodyVersion: 1 },
+          latestVersion: '2', mode: 'replace_confirmed' }, context);
+    expect(result).toMatchObject(scenario === 'root_projection' || scenario === 'member_projection_cleanup_failure' ? { ok: false } : { ok: false,
+      errorCode: scenario === 'cleanup_failure' ? 'content_unavailable'
+        : scenario === 'member_failure' || scenario === 'root_committed' ? 'storage_unavailable' : 'currentness_conflict' });
+    expect(removed.every(id => !originals.has(id))).toBe(true);
+    if (scenario === 'root_conflict') expect(result).toMatchObject({ effectAttempted: false });
+    if (scenario === 'root_committed' || scenario === 'root_projection' || scenario === 'root_retry_conflict') {
+      expect(removed).toEqual([]);
+      const root = stored.get(definitionId)!;
+      const body = JSON.parse(String(root.body)) as { definition: { blocks: { workflowRef: string }[] } };
+      for (const block of body.definition.blocks) expect(stored.has(block.workflowRef)).toBe(true);
+      return;
+    }
+    for (const [id, original] of originals) expect(stored.get(id)).toEqual(id === definitionId && winner ? winner : original);
+    if (scenario === 'cleanup_failure') {
+      expect(result).toMatchObject({ errorCode: 'content_unavailable', failureCause: {
+        phase: 'workflow.definition.create', errorClass: 'Error', errorCode: null, httpStatus: null,
+      }, details: { reason: 'invalid_header', cleanupFailures: [
+        { definitionId: expect.any(String), errorCode: 'storage_unavailable' },
+      ] } });
+      expect(removed).toHaveLength(1);
+      expect(stored.size).toBe(originals.size + 2);
+    } else if (scenario === 'member_projection_cleanup_failure') {
+      expect(result).toMatchObject({ errorCode: 'action_failed', failureCause: { errorClass: expect.stringMatching(/ZodError/) },
+        details: { cleanupFailures: [{ definitionId: expect.any(String), errorCode: 'storage_unavailable' }] } });
+      expect(removed).toHaveLength(1);
+      // The unparseable member receipt is ambiguous and cannot safely be deleted.
+      expect(stored.size).toBe(originals.size + 2);
+    } else {
+      if (scenario === 'member_failure') expect(result).toMatchObject({ failureCause: primaryCause });
+      expect([...stored.keys()].sort()).toEqual([...originals.keys()].sort());
+    }
+  });

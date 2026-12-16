@@ -111,7 +111,7 @@ function header(definitionId: string, revision: WorkflowArtifactRevisionV1, meta
 
 export function assertRevisionMatches(actual: WorkflowArtifactRevisionV1, expected: WorkflowArtifactRevisionV1) {
   if (actual.headerVersion !== expected.headerVersion || actual.bodyVersion !== expected.bodyVersion) {
-    throw createActionExecuteFailureError({ ok: false, errorCode: 'currentness_conflict', error: 'artifact_version_mismatch' });
+    throw createActionExecuteFailureError({ ok: false, errorCode: 'currentness_conflict', error: 'artifact_version_mismatch', effectAttempted: false });
   }
 }
 
