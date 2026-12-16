@@ -56,6 +56,8 @@ describe('homePlansEditorModel', () => {
       'runs',
       'alwaysOn',
       'growth',
+      'subscriberCaps',
+      'teamSubscriberCap',
       'grace',
     ]);
     expect(

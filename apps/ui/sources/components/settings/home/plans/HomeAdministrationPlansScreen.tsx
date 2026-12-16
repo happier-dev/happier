@@ -5,11 +5,11 @@ import type { HomePlansEditorReadV1 } from '@happier-dev/protocol/home/governanc
 
 import {
   PLAN_LIMIT_FIELD_COLUMN_PX,
-  PLAN_LIMIT_LABEL_LINE_HEIGHTS,
   PlanLimitMatrixHead,
   PlanLimitMatrixRow,
   type PlanLimitMatrixColumn,
 } from '@/components/plans/PlanLimitMatrix';
+import { planFacts } from '@/components/plans/planSurfaceCopy';
 import { HomeAdministrationSection } from '@/components/settings/home/governance/HomeAdministrationSection';
 import type { HomeAdministrationContext } from '@/components/settings/home/governance/homeAdministrationContext';
 import { isHomeConsoleDestinationAvailable } from '@/components/settings/home/governance/homeConsoleDestinations';
@@ -25,7 +25,6 @@ import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
-import { SkeletonTitle } from '@/components/ui/lists/SkeletonRows';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -55,6 +54,7 @@ import {
   formatHomePlansDay,
   HOME_PLANS_CONFIG_ENV_KEY,
   HOME_PLANS_SECTION_SHAPE,
+  homePlansRowLabel,
   homePlansSectionDescription,
   homePlansSectionHasPlanColumns,
   homePlansSectionTitle,
@@ -727,16 +727,6 @@ const PENDING_TABS = PENDING_COLUMNS.map((column) => ({
 }));
 const ignoreTab = () => {};
 
-const PENDING_LABEL = (
-  <>
-    <SkeletonTitle
-      lineHeight={PLAN_LIMIT_LABEL_LINE_HEIGHTS.title}
-      line="title"
-    />
-    <SkeletonTitle lineHeight={PLAN_LIMIT_LABEL_LINE_HEIGHTS.sub} line="meta" />
-  </>
-);
-
 /**
  * The page's known shape, held while the Home and its limits are read: every section's title, its head and its rows at
  * the heights the limits take when they land. A phone shows one plan at a time, so it also holds the plan switch's
@@ -744,6 +734,8 @@ const PENDING_LABEL = (
  */
 function PlansPlaceholder() {
   const phone = useDeviceType() === 'phone';
+  const facts = planFacts();
+  const loadingLabel = t('homeGovernance.loading');
   return (
     <View testID="home-plans-loading">
       {phone ? (
@@ -777,12 +769,12 @@ function PlansPlaceholder() {
             {!hasPlanColumns || phone ? null : (
               <PlanLimitMatrixHead cells="fields" columns={columns} />
             )}
-            {Array.from({ length: section.rows }, (_, index) => (
+            {section.rows.map((rowId) => (
               <PlanLimitMatrixRow
-                key={index}
+                key={rowId}
                 cells="fields"
-                pendingLabel={PENDING_LABEL}
-                title={t('homeGovernance.loading')}
+                loadingLabel={loadingLabel}
+                {...homePlansRowLabel(rowId, facts)}
                 columns={columns}
                 renderCell={() => (
                   <HomePlanLimitCellPlaceholder metaElsewhere={phone} />

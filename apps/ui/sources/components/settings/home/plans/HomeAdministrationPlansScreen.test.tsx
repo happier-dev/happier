@@ -243,14 +243,9 @@ afterEach(() => {
 describe('HomeAdministrationPlansScreen', () => {
   it('reviews paid subscriber caps from the Home projection without applying them', async () => {
     const home = await addHome();
-    const read = homePlansEditorReadFixture();
     const paths = ['plans.plus.maxActiveSubscribers',
       'plans.pro.maxActiveSubscribers', 'teams.maxActiveSubscribers'];
-    // The loaded Home lists these three fields even when their default is unlimited.
-    harness.answer(home, READ_PATH, { body: { ...read, fields: [
-      ...read.fields,
-      ...paths.map((path) => ({ path, protocolDefault: null, effectiveValue: null, isOverridden: false })),
-    ] } });
+    harness.answer(home, READ_PATH, { body: homePlansEditorReadFixture() });
     harness.answer(home, PREVIEW_PATH, { body: COUNTED });
     const screen = await renderLoaded(home);
 

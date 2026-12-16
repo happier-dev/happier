@@ -11,6 +11,7 @@ import {
 import {
   planFacts,
   planShortName,
+  type PlanFact,
   type PlanFactId,
 } from '@/components/plans/planSurfaceCopy';
 import { t } from '@/text';
@@ -81,15 +82,15 @@ const SECTIONS: readonly Readonly<{
   },
   { id: 'growth', rows: ['analytics', 'crawl', 'searchConsole', 'social'] },
 ];
-/** How many rows each section holds before the Home has answered, for the page's loading shape. */
+/** Rows each section reserves while the Home's limits and available plan columns load. */
 export const HOME_PLANS_SECTION_SHAPE: readonly Readonly<{
   id: HomePlansSectionId;
-  rows: number;
+  rows: readonly HomePlansRowId[];
 }>[] = [
-  ...SECTIONS.map((section) => ({ id: section.id, rows: section.rows.length })),
-  { id: 'subscriberCaps', rows: 1 },
-  { id: 'teamSubscriberCap', rows: 1 },
-  { id: 'grace', rows: 1 },
+  ...SECTIONS,
+  { id: 'subscriberCaps', rows: ['subscriberCap'] },
+  { id: 'teamSubscriberCap', rows: ['teamSubscriberCap'] },
+  { id: 'grace', rows: ['grace'] },
 ];
 export type HomePlansSectionId = (typeof SECTIONS)[number]['id'] | 'subscriberCaps' | 'teamSubscriberCap' | 'grace';
 
@@ -179,6 +180,23 @@ function rowSub(id: HomePlansRowId): string {
     case 'grace':
       return t('homeGovernance.plansEditor.rows.grace');
   }
+}
+
+/** The same localized label reserves space before the value loads and identifies it when it lands. */
+export function homePlansRowLabel(rowId: HomePlansRowId, facts: Readonly<Record<PlanFactId, PlanFact>>) {
+  let title: string;
+  switch (rowId) {
+    case 'subscriberCap':
+    case 'teamSubscriberCap':
+      title = t('homeGovernance.plansEditor.subscriberCap');
+      break;
+    case 'grace':
+      title = t('homeGovernance.plansEditor.graceTitle');
+      break;
+    default:
+      title = facts[rowId].title;
+  }
+  return { title, sub: rowSub(rowId) };
 }
 
 /** One editable field of the Home's answer, with what the page needs to draw and check it. */
@@ -291,38 +309,40 @@ export function buildHomePlansFields(
   for (const section of SECTIONS) {
     const rows = section.rows.flatMap((rowId) => {
       const fact = facts[rowId];
+      const label = homePlansRowLabel(rowId, facts);
       const fields = columns.map((column) =>
         describe(
           `plans.${column.id}.limits.${fact.limit}`,
           column.id,
           column.name,
           rowId,
-          fact.title,
+          label.title,
         ),
       );
       return fields.some((field) => field !== null)
-        ? [{ id: rowId, title: fact.title, sub: rowSub(rowId), fields }]
+        ? [{ id: rowId, ...label, fields }]
         : [];
     });
     if (rows.length > 0) sections.push({ id: section.id, rows });
   }
-  const subscriberTitle = t('homeGovernance.plansEditor.subscriberCap');
+  const subscriberLabel = homePlansRowLabel('subscriberCap', facts);
   const subscriberFields = columns.map((column) =>
-    describe(`plans.${column.id}.${SUBSCRIBER_CAP_KEY}`, column.id, column.name, 'subscriberCap', subscriberTitle),
+    describe(`plans.${column.id}.${SUBSCRIBER_CAP_KEY}`, column.id, column.name, 'subscriberCap', subscriberLabel.title),
   );
   if (subscriberFields.some((field) => field !== null)) {
     sections.push({
       id: 'subscriberCaps',
-      rows: [{ id: 'subscriberCap', title: subscriberTitle, sub: rowSub('subscriberCap'), fields: subscriberFields }],
+      rows: [{ id: 'subscriberCap', ...subscriberLabel, fields: subscriberFields }],
     });
   }
   const standalone = [
-    { rowId: 'teamSubscriberCap', path: `teams.${SUBSCRIBER_CAP_KEY}`, title: subscriberTitle },
-    { rowId: 'grace', path: GRACE_PATH, title: t('homeGovernance.plansEditor.graceTitle') },
+    { rowId: 'teamSubscriberCap', path: `teams.${SUBSCRIBER_CAP_KEY}` },
+    { rowId: 'grace', path: GRACE_PATH },
   ] as const;
-  for (const { rowId, path, title } of standalone) {
-    const field = describe(path, null, null, rowId, title);
-    if (field) sections.push({ id: rowId, rows: [{ id: rowId, title, sub: rowSub(rowId), fields: [field] }] });
+  for (const { rowId, path } of standalone) {
+    const label = homePlansRowLabel(rowId, facts);
+    const field = describe(path, null, null, rowId, label.title);
+    if (field) sections.push({ id: rowId, rows: [{ id: rowId, ...label, fields: [field] }] });
   }
   const rendered = new Set(
     sections

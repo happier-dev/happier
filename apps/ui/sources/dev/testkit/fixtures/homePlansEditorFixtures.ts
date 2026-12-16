@@ -3,7 +3,7 @@ import {
   HomePlansEditorReadV1Schema,
   type HomePlansEditorReadV1,
 } from '@happier-dev/protocol/home/governance';
-import type { PlansConfigV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import { hasPaidPlanPrices, type PlansConfigV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 
 /** A plan limit's editor path, as the Home projects it. */
@@ -13,7 +13,12 @@ export const homePlanLimitPath = (planId: string, limit: string): string =>
 type Overrides = Readonly<Record<string, number | null>>;
 type Field = HomePlansEditorReadV1['fields'][number];
 
-/** The Home's field projection over a catalog: every limit of every plan and the grace days, sparse overrides on top. */
+const subscriberCapKey = 'maxActiveSubscribers' satisfies keyof PlansConfigV1['plans'][number] &
+  keyof NonNullable<PlansConfigV1['teams']>;
+const planSubscriberCapPath = (planId: string): string => `plans.${planId}.${subscriberCapKey}`;
+const teamSubscriberCapPath = `teams.${subscriberCapKey}`;
+
+/** The Home's editor fields for limits, grace days, and caps for plans with paid prices. */
 function fieldsFor(catalog: PlansConfigV1, overrides: Overrides): Field[] {
   const field = (path: string, protocolDefault: number | null): Field => {
     const isOverridden = Object.prototype.hasOwnProperty.call(overrides, path);
@@ -27,8 +32,11 @@ function fieldsFor(catalog: PlansConfigV1, overrides: Overrides): Field[] {
   };
   return [
     field('graceDays', catalog.graceDays),
-    ...catalog.plans.flatMap((plan) =>
-      Object.entries(plan.limits)
+    ...catalog.plans.flatMap((plan) => [
+      ...(hasPaidPlanPrices(plan.prices)
+        ? [field(planSubscriberCapPath(plan.id), plan.maxActiveSubscribers ?? null)]
+        : []),
+      ...Object.entries(plan.limits)
         .filter(
           ([key, value]) =>
             value !== undefined &&
@@ -38,7 +46,10 @@ function fieldsFor(catalog: PlansConfigV1, overrides: Overrides): Field[] {
         .map(([key, value]) =>
           field(homePlanLimitPath(plan.id, key), value ?? null),
         ),
-    ),
+    ]),
+    ...(catalog.teams && hasPaidPlanPrices(catalog.teams.seatPrices)
+      ? [field(teamSubscriberCapPath, catalog.teams.maxActiveSubscribers ?? null)]
+      : []),
   ];
 }
 
@@ -46,11 +57,16 @@ function withOverrides(
   catalog: PlansConfigV1,
   overrides: Overrides,
 ): PlansConfigV1 {
+  const capOverride = (path: string) => {
+    const value = overrides[path];
+    return value === undefined ? {} : { maxActiveSubscribers: value };
+  };
   return {
     ...catalog,
     graceDays: overrides.graceDays ?? catalog.graceDays,
     plans: catalog.plans.map((plan) => ({
       ...plan,
+      ...(hasPaidPlanPrices(plan.prices) ? capOverride(planSubscriberCapPath(plan.id)) : {}),
       limits: Object.fromEntries(
         Object.entries(plan.limits).map(([key, value]) => {
           const path = homePlanLimitPath(plan.id, key);
@@ -63,6 +79,9 @@ function withOverrides(
         }),
       ) as typeof plan.limits,
     })),
+    ...(catalog.teams && hasPaidPlanPrices(catalog.teams.seatPrices)
+      ? { teams: { ...catalog.teams, ...capOverride(teamSubscriberCapPath) } }
+      : {}),
   };
 }
 

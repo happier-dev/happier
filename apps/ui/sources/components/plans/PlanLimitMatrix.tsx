@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
+import { SkeletonTitle } from '@/components/ui/lists/SkeletonRows';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 
@@ -87,34 +88,44 @@ export function PlanLimitMatrixRow(
     cells?: PlanLimitMatrixCells;
     labels?: PlanLimitMatrixLabels;
     renderCell: (column: PlanLimitMatrixColumn) => React.ReactNode;
-    /**
-     * `fields`: the limit is still being read. The caller's placeholder (its own loading bars, in the label's two line
-     * boxes) stands where the words will, so the row that lands replaces this one without a jump; `title` still names
-     * the row for assistive technology.
-     */
-    pendingLabel?: React.ReactNode;
+    /** `fields`: accessible name while skeleton bars cover the measured row label. */
+    loadingLabel?: string;
     /** Injected by `ItemGroup` for a `fields` row. */
     showDivider?: boolean;
     testID?: string;
   }>,
 ) {
   if (props.cells === 'fields') {
+    const label = (
+      <>
+        <Text style={styles.fieldsTitle}>{props.title}</Text>
+        {props.sub ? <Text style={styles.fieldsSub}>{props.sub}</Text> : null}
+        {props.note}
+      </>
+    );
     return (
       <SectionContentRow showDivider={props.showDivider} testID={props.testID}>
         <View style={styles.fieldsRow}>
-          {props.pendingLabel ? (
-            <View style={styles.fieldsLabel} accessibilityLabel={props.title}>
-              {props.pendingLabel}
-            </View>
-          ) : (
-            <View style={styles.fieldsLabel}>
-              <Text style={styles.fieldsTitle}>{props.title}</Text>
-              {props.sub ? (
-                <Text style={styles.fieldsSub}>{props.sub}</Text>
-              ) : null}
-              {props.note}
-            </View>
-          )}
+          <View style={styles.fieldsLabel} accessibilityLabel={props.loadingLabel}>
+            {props.loadingLabel === undefined ? label : (
+              <>
+                <View
+                  style={styles.invisibleLabel}
+                  accessibilityElementsHidden
+                  importantForAccessibility="no-hide-descendants"
+                  aria-hidden
+                >
+                  {label}
+                </View>
+                <View style={styles.labelSkeleton}>
+                  <SkeletonTitle lineHeight={Typography.variant('label').lineHeight} line="title" />
+                  {props.sub ? (
+                    <SkeletonTitle lineHeight={Typography.variant('body').lineHeight} line="meta" />
+                  ) : null}
+                </View>
+              </>
+            )}
+          </View>
           {props.columns.map((column) => (
             <View key={column.id} style={styles.fieldsColumn}>
               {props.renderCell(column)}
@@ -151,12 +162,6 @@ export function PlanLimitMatrixValue(props: Readonly<{ children: string; quiet?:
     <Text style={[styles.textCell, styles.textValue, props.quiet ? styles.textValueQuiet : null]}>{props.children}</Text>
   );
 }
-
-/** The label's two line boxes, for a caller's loading bars. */
-export const PLAN_LIMIT_LABEL_LINE_HEIGHTS = Object.freeze({
-  title: Typography.variant('label').lineHeight,
-  sub: Typography.variant('body').lineHeight,
-});
 
 const styles = StyleSheet.create((theme) => ({
   textRow: {
@@ -227,6 +232,15 @@ const styles = StyleSheet.create((theme) => ({
   fieldsLabel: {
     flex: 1,
     minWidth: 0,
+  },
+  invisibleLabel: {
+    opacity: 0,
+  },
+  labelSkeleton: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
   },
   fieldsColumn: {
     width: PLAN_LIMIT_FIELD_COLUMN_PX,
