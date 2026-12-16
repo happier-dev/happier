@@ -2,6 +2,7 @@ import { areWorkspaceSyncWorkerCopyProvenancesEqual,
   getWorkspaceSyncWorkerCopyV1, WorkspaceSyncStatusV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { deriveWorkspaceSyncTopology, resolveWorkspaceSyncEndpoint, resolveWorkspaceSyncTransferRoute,
   type WorkspaceSyncChildMachineFacts } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
+import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { projectWorkspaceRefV1, resolveWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { WorkspaceRefV1, WorkspaceSyncPrepareBetweenResultV1, WorkspaceSyncRelationshipV1 } from '@happier-dev/protocol';
 import type { WorkspaceSyncFlushExpectation, WorkspaceSyncStatusV1 } from './workspaceSyncTypes';
@@ -53,8 +54,10 @@ export async function readWorkspaceSyncWorkerRouteSnapshot(input: Readonly<{
         : { credentials: input.credentials }) });
     const childMachines = await readWorkspaceSyncChildMachineFacts({ ...input,
       relationshipId: input.authorization?.binding.workspaceSyncAdmission?.relationshipId,
-      machineIds: snapshot.workspaceRefs.filter(ref => ref.serverId === input.serverId
-        && (ref.id === input.sourceWorkspaceRefId || ref.machineId === input.targetMachineId)).map(ref => ref.machineId) });
+      // A managed Workspace carries its controller in the native namespace.
+      // Only physical WorkspaceRefs can carry an enrolled child Machine id.
+      machineIds: snapshot.workspaceRefs.flatMap(ref => !isManagedWorkspaceRefV2(ref) && ref.serverId === input.serverId
+        && (ref.id === input.sourceWorkspaceRefId || ref.machineId === input.targetMachineId) ? [ref.machineId] : []) });
     return { ...snapshot, childMachines };
   });
 }

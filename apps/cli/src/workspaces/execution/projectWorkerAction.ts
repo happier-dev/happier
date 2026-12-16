@@ -8,6 +8,7 @@ import { isAdmittedProjectServiceMoveChildInputV1, readProjectServiceMoveFromAdm
 import { ProjectWorkerActionInputSchemasV1 } from '@happier-dev/protocol/actions/specs/projectWorkers';
 import type { ProjectWorkerStatusResultV1 } from '@happier-dev/protocol';
 import { ProjectWorkerDependencyV1Schema } from '@happier-dev/protocol/workspaces/projectWorkerExecutionV1';
+import { resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import type { MachineWorkspaceSyncRpcService } from '@/api/machine/rpcHandlers.workspaceSync';
 import type { StoredCredentials } from '@/persistence';
 import { resolveWorkspaceRefById } from '@/workspaces/workspaceRefsV1';
@@ -111,7 +112,7 @@ export function createProjectWorkerAction(options: Readonly<{
               const source = resolveWorkspaceRefById(snapshot.workspaceRefs, request.workspace.refId, request.workspace.serverId);
               if (source) return { ...refused('worker_copy_missing'), workerCopy: {
                 serverId: source.serverId, sourceWorkspaceRefId: source.id,
-                sourceMachineId: source.machineId, targetMachineId: options.machineId,
+                sourceMachineId: resolveWorkspaceSyncExecutionMachineIdV1(source), targetMachineId: options.machineId,
               } };
             }
             return refused('workspace_unavailable');

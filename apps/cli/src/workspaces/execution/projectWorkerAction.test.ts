@@ -200,9 +200,14 @@ describe('exact target worker status Action', () => {
       } finally { scope.restore(); reloadConfiguration(); }
     });
   });
-  it('publishes copy-missing source and Machine facts through the existing passive status Action without acceptance', async () => {
+  it.each(['machine', 'managed'] as const)('publishes copy-missing source and Machine facts through the existing passive status Action without acceptance (%s source)', async sourceKind => {
     const credentials = { token: 'missing-copy-owner', encryption: null };
-    const source = { id: 'source-ref', serverId: 'home', machineId: 'source', rootPath: '/source', createdAtMs: 1 };
+    // A managed source has no Machine of its own; its controller Machine executes Sync for it.
+    const source = sourceKind === 'managed'
+      ? { v: 2 as const, kind: 'managed' as const, id: 'source-ref', serverId: 'home', rootPath: '/source', createdAtMs: 1,
+        managedId: 'managed-source', controller: { machineId: 'controller', installationId: 'controller-installation' } }
+      : { id: 'source-ref', serverId: 'home', machineId: 'source', rootPath: '/source', createdAtMs: 1 };
+    const sourceMachineId = sourceKind === 'managed' ? 'controller' : 'source';
     const key = { kind: 'workspace-ref', serverId: 'home', id: source.id };
     vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200,
       data: workerHomeGetData(url) }));
@@ -217,7 +222,7 @@ describe('exact target worker status Action', () => {
       destination: { kind: 'machine', machineId: 'target' }, purpose: 'finite' },
     { surface: 'cli', authority: 'account_automation', serverId: 'home' })).toMatchObject({ ok: true, result: {
       eligible: false, explanation: 'worker_copy_missing', workerCopy: { serverId: 'home', sourceWorkspaceRefId: source.id,
-        sourceMachineId: source.machineId, targetMachineId: 'target' },
+        sourceMachineId, targetMachineId: 'target' },
     } });
     expect(admission.dependencies()).toEqual([]);
     expect(post.mock.calls.every(([url]) => url.endsWith('/list'))).toBe(true);
