@@ -3,7 +3,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { test } from 'node:test';
 import { buildNativeAdmissionFixtureEnv } from '../../apps/stack/scripts/testkit/core/native_admission_fixture.mjs';
 import { assertValidationPackagesAvailable } from '../../apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs';
@@ -271,7 +271,7 @@ function pickPreparation({ requiredTools, preparationScope }) {
   return { ...(requiredTools ? { requiredTools } : {}), ...(preparationScope ? { preparationScope } : {}) };
 }
 
-async function workerFixture(t, { component = 'component', setupSource, workspaceLinks, tests = [], inputCommand = command } = {}) {
+async function workerFixture(t, { component = 'component', setupSource, workspaceLinks, tests = [], inputCommand = command, workerEnv = {} } = {}) {
   const { repo, git, baseTree, patch, greenPatch } = fixture(t, { component, setupSource });
   const request = prepareExactTreeInput(repo, ['--base', baseTree, '--component', component,
     '--red-patch', patch, '--patch', greenPatch, ...inputCommand]);
@@ -296,7 +296,7 @@ async function workerFixture(t, { component = 'component', setupSource, workspac
   const localObjects = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-path', 'objects'],
     { cwd: toolingRoot, encoding: 'utf8' }).trim();
   writeFileSync(join(remote, 'objects/info/alternates'), `${localObjects}\n`);
-  const env = { ...process.env, HAPPIER_STACK_STORAGE_DIR: storage };
+  const env = { ...process.env, HAPPIER_STACK_STORAGE_DIR: storage, ...workerEnv };
   const workerOptions = testCommand => ({
     ssh: { alias: 'linux-fixture', config: '/dev/null', cliHomeDir: join(repo, 'cli'), hostMemoryFloorKiB: 0 },
     remoteRepo: relative(homedir(), remote), controllerTree: toolingTree, entry: 'scripts/testing/runExactTree.mjs',
@@ -318,6 +318,27 @@ async function workerFixture(t, { component = 'component', setupSource, workspac
 }
 
 const workerTest = process.platform === 'linux' ? test : test.skip;
+
+workerTest('exact custody exposes declared Cargo from the worker Cargo home', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'happier-exact-cargo-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const cargoHome = join(directory, 'worker cargo home');
+  const cargo = join(cargoHome, 'bin/cargo');
+  mkdirSync(dirname(cargo), { recursive: true });
+  writeFileSync(cargo, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  const login = join(directory, 'worker-login');
+  writeFileSync(login, 'if [ -z "${EXACT_FIXTURE_LOGIN_READY-}" ]; then export EXACT_FIXTURE_LOGIN_READY=1 PATH="$EXACT_FIXTURE_LOGIN_PATH"; fi\n');
+  const payload = ['/bin/bash', '-c', 'resolved=$(command -v cargo) || exit 98; printf "cargo=%s\\n" "$resolved"; ! grep -qx red value'];
+  const { start } = await workerFixture(t, {
+    inputCommand: ['--required-tools=cargo', '--', ...payload],
+    workerEnv: { CARGO_HOME: cargoHome, BASH_ENV: login,
+      EXACT_FIXTURE_LOGIN_PATH: [dirname(process.execPath), '/usr/bin', '/bin'].join(':') },
+  });
+  let output = '';
+  const result = await start(payload, t.signal, data => { output += data; });
+  assert.equal(result.status, 0, output);
+  assert.deepEqual(output.split('\n').filter(line => line.startsWith('cargo=')), [`cargo=${cargo}`, `cargo=${cargo}`]);
+});
 
 workerTest('exact worker refuses a missing declared executable before admitting a phase', t => {
   const { repo, baseTree, git } = fixture(t);

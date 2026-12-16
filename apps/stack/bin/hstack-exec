@@ -1395,12 +1395,10 @@ preparation_component_relative_dir=$policy_component
 [ "$preparation_component_relative_dir" = . ] && preparation_component_relative_dir=
 preflight_command=$requested_command
 [ "$requires_remote_dependencies" -eq 1 ] && preflight_command=npm
+. "$script_dir/../scripts/utils/dev_targets/native_rust_environment.sh" || exit 1
 rust_toolchain_required=0
-case " $requested_command_name $policy_requiredTools " in
-  *' cargo '*|*' rustc '*|*' rustup '*) rust_toolchain_required=1 ;;
-esac
-if [ "$rust_toolchain_required" = 1 ]; then
-  . "$script_dir/../scripts/utils/dev_targets/native_rust_environment.sh" || exit 1
+if rust_toolchain_requested "$requested_command_name $policy_requiredTools"; then
+  rust_toolchain_required=1
 fi
 required_bun_version=
 case " $policy_requiredTools " in

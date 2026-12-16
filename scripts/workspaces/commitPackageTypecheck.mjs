@@ -2168,6 +2168,7 @@ export const GIT_WORKER_TOOL_PATHS = [
   'package.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml',
   'apps/stack/bin', 'apps/stack/scripts', 'scripts/workspaces',
   'scripts/testing', 'scripts/board/postBoardEntry.mjs', 'packages/cli-common',
+  'packages/iroh-native/scripts/ensure-rust-toolchain.mjs',
   'apps/cli/scripts/buildPublication.mjs', 'apps/cli/scripts/vitestPreparation.mjs', 'apps/ui/scripts/sourceUiAssetPaths.mjs',
   'apps/ui/scripts/localeAssetPaths.cjs',
   'apps/cli/scripts/importCycleEvaluation.mjs', 'apps/cli/scripts/importCycleGuard.mjs',
@@ -2204,6 +2205,7 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
   // A packet's arrival, else this dispatch's: every admission of the run keeps it.
   const gateArrival = env.HAPPIER_COMMIT_GATE_ARRIVED_AT || String(Date.now());
   const compiler = env.HAPPIER_TYPESCRIPT_COMPILER;
+  const declaredTools = request?.requiredTools?.replaceAll(',', ' ');
   const ref = args.find(arg => arg.startsWith('--ref='))?.slice('--ref='.length);
   const cleanupRef = exactWorkerTurnRef(ref) ? `git --git-dir "$repository" update-ref -d ${posixQuote(`refs/heads/${ref}`)}; ` : '';
   const waiting = `"$repository/${execution}.waiting"`;
@@ -2223,6 +2225,10 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
     'runner=$(mktemp -d "${repository%/*}/git-worker.XXXXXXXX")',
     `git --git-dir "$repository" archive ${posixQuote(controllerTree)} -- ${toolPaths.map(posixQuote).join(' ')} | tar -xf - -C "$runner"`,
     'cd "$runner"',
+    ...(declaredTools ? [
+      '. apps/stack/scripts/utils/dev_targets/native_rust_environment.sh',
+      `if rust_toolchain_requested ${posixQuote(declaredTools)}; then configure_worker_rust_environment "$runner"; fi`,
+    ] : []),
     // Consume the request frame before custody starts reading the lifetime pipe.
     ...(request === undefined ? [] : ['IFS= read -r worker_request',
       ...(exactWait ? [
