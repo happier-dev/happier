@@ -4323,6 +4323,7 @@
     "tools/migrations/rewrite-render-screen-tree-walks.test.ts",
     "tools/migrations/rewrite-renderer-create-to-renderScreen.test.ts",
     "tools/migrations/verify-inline-mock-families.test.ts",
+    "tools/plugins/withAndroidLiveFontScale.test.ts",
     "tools/plugins/withAndroidNetworkSecurityConfig.test.ts",
     "tools/plugins/withAndroidReactNativeArchitectures.test.ts",
     "tools/plugins/withAndroidReleaseShrinker.test.ts",
