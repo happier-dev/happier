@@ -400,6 +400,9 @@ describe("Polar billing end to end on a real database", () => {
             expect(pending.statusCode, pending.body).toBe(200);
             expect(pending.json()).toEqual({ ok: true, checkoutReceipt: { status: "pending" } });
             expect(opened.json()).toEqual({ url: "https://buy.polar.sh/session", checkoutId });
+            // Only Check again without a checkout reads the provider lists; a checkout still open leaves them alone.
+            expect(await db.voicePackCreditEntry.count({ where: { accountId: account.id } })).toBe(0);
+            await app.inject({ method: "POST", url: "/v1/billing/refresh", headers: { "x-test-user-id": account.id } });
             expect(await db.voicePackCreditEntry.count({ where: { accountId: account.id } })).toBe(1);
 
             status = "succeeded";
@@ -415,6 +418,37 @@ describe("Polar billing end to end on a real database", () => {
             expect((await check(other.id)).json()).toEqual({ ok: true, checkoutReceipt: { status: "refused", reason: "checkout_unavailable" } });
             status = "expired";
             expect((await check()).json()).toEqual({ ok: true, checkoutReceipt: { status: "refused", reason: "checkout_failed" } });
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("reads no provider list for a checkout that is not paid yet, and still settles once it is", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const fake = createFakePolar();
+        fake.state.subscriptions.push(subscription(account.id, PLUS.id));
+        const checkoutId = randomUUID();
+        let status = "open";
+        let listReads = 0;
+        const app = await buildApp(CLOUD_ENV, async (input, init) => {
+            const { pathname } = new URL(String(input));
+            if (pathname === `/v1/checkouts/${checkoutId}`) {
+                return Response.json({ status, product_id: randomUUID(), external_customer_id: account.id });
+            }
+            if (pathname === "/v1/subscriptions/" || pathname === "/v1/orders/") listReads += 1;
+            return fake.fetchImpl(input, init);
+        });
+        const check = () => app.inject({ method: "POST", url: "/v1/billing/refresh",
+            headers: { "x-test-user-id": account.id }, payload: { checkoutId } });
+        try {
+            for (const unpaid of ["open", "confirmed"]) {
+                status = unpaid;
+                expect((await check()).json()).toEqual({ ok: true, checkoutReceipt: { status: "pending" } });
+            }
+            expect(listReads).toBe(0);
+            status = "succeeded";
+            await check();
+            expect(listReads).toBeGreaterThan(0);
         } finally {
             await app.close();
         }
