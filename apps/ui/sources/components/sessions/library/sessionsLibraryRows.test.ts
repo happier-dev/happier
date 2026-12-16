@@ -12,6 +12,12 @@ import { projectGroupIdentityKey } from '@/sync/domains/workspaces/projectGroupD
 import { SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readSessionListDisplayModelId, readSessionListEndedDurationMs } from '@/components/sessions/shell/sessionListRowViewModels';
 
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { computeVisibleSessionListProjection } from '@/sync/domains/session/listing/computeVisibleSessionListIndex';
+import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { buildSessionListIndexWithServerScope } from '@/sync/store/sessionListIndex/buildSessionListIndexWithServerScope';
+import { t } from '@/text';
+
 import { projectSessionsLibraryRows } from './sessionsLibraryRows';
 
 const NO_HEADERS = { projectHeaderViewModelByGroupKey: new Map(), projectDisplayByKey: new Map() };
@@ -123,5 +129,30 @@ describe('Sessions table facts', () => {
         expect(readSessionListEndedDurationMs({ createdAt: 1_000, active: false, guardState })).toBe(4_000);
         expect(readSessionListEndedDurationMs({ createdAt: 1_000, active: true, guardState })).toBeNull();
         expect(readSessionListEndedDurationMs({ createdAt: 1_000, active: false })).toBeNull();
+    });
+});
+
+describe('Sessions library groups', () => {
+    // The store's real Project index (layout 'projects') feeds the pane projection and then the page projection.
+    it('gives a Session whose metadata names no folder its own group titled No folder, without naming its Project', () => {
+        const row = (id: string, path: string, createdAt: number) => buildSessionListRenderableFromSession(createSessionFixture({
+            id, serverId: 'home', createdAt, updatedAt: createdAt, metadata: { path, machineId: 'm1', host: 'm1', homeDir: '/work' } }));
+        const sessions = { alpha: row('alpha', '/work/alpha', 3), loose: row('loose', '', 2), beta: row('beta', '/work/beta', 1) };
+        const source = buildSessionListIndexWithServerScope({ sessions, machines: {}, layoutV1: 'projects', serverScope: { serverId: 'home' } });
+        const { items } = computeVisibleSessionListProjection({ source,
+            resolveSessionRow: (_home: string | null | undefined, id: string) => sessions[id as keyof typeof sessions] ?? null,
+            workspaceRefs: [], workflowRuns: [], hideInactiveSessions: false, pinnedSessionKeysV1: [], sessionListGroupOrderV1: {},
+            presentation: { enabled: false, presentation: 'grouped' as const }, nowMs: 10 });
+        const { rows, groups } = projectSessionsLibraryRows(items ?? [],
+            (_serverId, sessionId) => sessions[sessionId as keyof typeof sessions] ?? null, false, NO_HEADERS, undefined, true);
+        const groupOf = (id: string) => rows.find(candidate => candidate.item.type === 'session' && candidate.item.sessionId === id)?.groupKey;
+        const titleOf = (id: string) => groups.find(group => group.key === groupOf(id))?.title;
+
+        expect(new Set(['alpha', 'loose', 'beta'].map(groupOf)).size).toBe(3);
+        for (const id of ['alpha', 'loose', 'beta']) expect(titleOf(id), id).toBeTruthy();
+        expect(titleOf('loose')).toBe(t('sessionsList.noFolder'));
+        // The group label states the missing folder; it never becomes the Session's own Project name.
+        const looseItem = items?.find(item => item.type === 'session' && item.sessionId === 'loose');
+        expect(looseItem?.type === 'session' ? looseItem.fallbackGroupDisplay : 'missing').toBeUndefined();
     });
 });

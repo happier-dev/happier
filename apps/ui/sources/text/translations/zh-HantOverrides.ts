@@ -9178,6 +9178,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         renameWorkspacePromptTitle: "重新命名專案",
         renameWorkspacePromptPlaceholder: '輸入名稱...',
         resetWorkspaceName: '重設名稱',
+        noFolder: '無資料夾',
         viewOptions: '檢視選項',
         searchSessions: '搜尋工作階段',
         searchSessionsPlaceholder: '搜尋工作階段...',

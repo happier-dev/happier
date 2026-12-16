@@ -11502,6 +11502,7 @@ localTailscale: {
     renameWorkspacePromptTitle: "プロジェクト名を変更",
     renameWorkspacePromptPlaceholder: '名前を入力...',
     resetWorkspaceName: '名前をリセット',
+    noFolder: 'フォルダなし',
     viewOptions: '表示オプション',
     searchSessions: 'セッションを検索',
     searchSessionsPlaceholder: 'セッションを検索...',

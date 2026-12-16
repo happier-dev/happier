@@ -159,8 +159,8 @@ type ProjectGroup = {
     key: string;
     projectKey?: QualifiedProjectKeyV1;
     baseline?: WorkspaceRefV1 | null;
-    /** The group title: the folder, or "Chats" for the machine's no-folder sessions. */
-    displayPath: string;
+    /** The folder, or "Chats" for the machine's no-folder sessions; null when the Session names no folder. */
+    displayPath: string | null;
     bucket: 'path' | 'managed';
     machine: MachineDisplayRenderable;
     earliestCreatedAt: number;
@@ -335,7 +335,7 @@ function groupSessionsByProject(params: Readonly<{
                 ...(project ? { projectKey: project, baseline: projectDisplay?.baseline ?? null } : {}),
                 displayPath: project ? projectDisplay?.title ?? t('common.loading') : groupingParts.bucket === 'managed'
                     ? t('session.folderless.chats')
-                    : groupingParts.pathKey ? formatSessionPath(groupingParts.pathKey, groupingParts.homeDir ?? undefined) : '',
+                    : groupingParts.pathKey ? formatSessionPath(groupingParts.pathKey, groupingParts.homeDir ?? undefined) : null,
                 bucket: project ? 'path' : groupingParts.bucket,
                 machine: project ? projectDisplay?.baseline
                     ? params.machines[projectDisplay.baseline.machineId] ?? makeUnknownMachine(projectDisplay.baseline.machineId)
@@ -400,12 +400,13 @@ function pushProjectGroupsToList(params: Readonly<{
         uniqueMachineByHomeDir ?? (uniqueMachineByHomeDir = buildUniqueMachineByHomeDir(params.machines))
     );
     for (const group of params.groups) {
-        const hasGroupHeader = Boolean(group.displayPath);
+        // A folder header already shows its rows' path; a group without a folder leaves the row subtitle in place.
+        const headerShowsPath = group.displayPath !== null;
         const groupKey = group.key;
         const fallbackIdentity = readSessionWorkspaceFallbackIdentity(group.key);
         const workspaceKey = fallbackIdentity ? buildSessionWorkspaceFallbackOrderKey(fallbackIdentity) : group.key;
 
-        const variant: 'default' | 'no-path' = hasGroupHeader ? 'no-path' : 'default';
+        const variant: 'default' | 'no-path' = headerShowsPath ? 'no-path' : 'default';
         const workspaceScopeHint = resolveWorkspaceScopeHintForGroup({
             group,
             machines: params.machines,
@@ -420,7 +421,7 @@ function pushProjectGroupsToList(params: Readonly<{
             section: params.section,
             groupKind: 'project',
             header: {
-                title: group.displayPath,
+                title: group.displayPath ?? t('sessionsList.noFolder'),
                 headerKind: 'project',
                 groupKey,
                 workspaceKey,

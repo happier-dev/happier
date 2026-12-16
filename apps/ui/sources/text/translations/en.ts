@@ -12208,6 +12208,7 @@ const enSessionsList = {
   renameWorkspacePromptTitle: "Rename project",
   renameWorkspacePromptPlaceholder: 'Enter a name...',
   resetWorkspaceName: 'Reset name',
+  noFolder: 'No folder',
   viewOptions: 'View options',
   searchSessions: 'Search sessions',
   searchSessionsPlaceholder: 'Search sessions...',

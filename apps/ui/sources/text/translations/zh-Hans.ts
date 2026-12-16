@@ -10866,6 +10866,7 @@ export const zhHans: TranslationStructure = {
     renameWorkspacePromptTitle: "重命名项目",
     renameWorkspacePromptPlaceholder: '输入名称...',
     resetWorkspaceName: '重置名称',
+    noFolder: '无文件夹',
     viewOptions: '视图选项',
     searchSessions: '搜索会话',
     searchSessionsPlaceholder: '搜索会话...',

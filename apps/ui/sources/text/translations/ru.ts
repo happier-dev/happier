@@ -9367,6 +9367,7 @@ export const ru: TranslationStructure = {
     renameWorkspacePromptTitle: "Переименовать проект",
     renameWorkspacePromptPlaceholder: 'Введите название...',
     resetWorkspaceName: 'Сбросить название',
+    noFolder: 'Без папки',
     viewOptions: 'Параметры вида',
     searchSessions: 'Поиск сеансов',
     searchSessionsPlaceholder: 'Поиск сеансов...',
