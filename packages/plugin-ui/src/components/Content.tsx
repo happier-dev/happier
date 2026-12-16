@@ -27,7 +27,7 @@ export type MarkdownProps = Omit<HappierMarkdownRenderInput, 'selectable'> & Rea
  * product. Isolated author tests deliberately degrade to literal selectable
  * text: this package never grows a competing parser or raw-HTML execution path.
  */
-export function Markdown({ value, selectable = true, testID, inlineReferences, images }: MarkdownProps): ReactElement {
+export function Markdown({ value, selectable = true, testID, inlineReferences, images, emphasis }: MarkdownProps): ReactElement {
   const host = useOptionalPluginUiPresentationHost();
   return (
     <HappierMarkdown
@@ -36,6 +36,7 @@ export function Markdown({ value, selectable = true, testID, inlineReferences, i
       testID={testID}
       inlineReferences={inlineReferences}
       images={images}
+      emphasis={emphasis}
       renderContent={host ? (input) => <>{host.renderMarkdown(input)}</> : undefined}
     />
   );

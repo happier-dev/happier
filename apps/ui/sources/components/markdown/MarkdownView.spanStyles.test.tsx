@@ -53,4 +53,23 @@ describe('MarkdownView (span styles)', () => {
         expect(markdownStyle.math.marginTop).toBe(8);
         expect(markdownStyle.math.marginBottom).toBe(8);
     }, 60_000);
+
+    // DESIGN-ACCEPT-1215 D3: a plugin's Markdown keeps a Review finding's weights through the host's one mapping.
+    it('draws a plugin Markdown lead line in the semibold face and a secondary line in the secondary ink', async () => {
+        const { PluginUiMarkdown } = await import('@/components/plugins/surfaces/PluginUiMarkdown');
+        const styleFor = async (emphasis?: 'lead' | 'secondary') => {
+            const screen = await renderScreen(<PluginUiMarkdown input={{ value: 'An edit is lost', selectable: true,
+                ...(emphasis === undefined ? {} : { emphasis }) }} />);
+            return screen.findByType('EnrichedMarkdownText').props.markdownStyle;
+        };
+        const prose = await styleFor();
+        const lead = await styleFor('lead');
+        const secondary = await styleFor('secondary');
+
+        expect(lead.paragraph.fontFamily).toBe(lead.strong.fontFamily);
+        expect(prose.paragraph.fontFamily).not.toBe(prose.strong.fontFamily);
+        expect(secondary.paragraph.fontFamily).toBe(prose.paragraph.fontFamily);
+        expect(secondary.paragraph.color).not.toBe(prose.paragraph.color);
+        expect(secondary.paragraph.color).not.toBe(lead.paragraph.color);
+    }, 60_000);
 });

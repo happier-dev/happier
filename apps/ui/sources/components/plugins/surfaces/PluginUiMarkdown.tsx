@@ -3,6 +3,7 @@ import type { HappierMarkdownRenderInput } from '@happier-dev/plugin-ui/presenta
 import type { SurfaceContext } from '@happier-dev/plugin-sdk/ui';
 
 import { MarkdownView } from '@/components/markdown/MarkdownView';
+import { resolveMarkdownEmphasisTextStyle } from '@/components/markdown/markdownEmphasis';
 import { useWorkspaceScopeForSession } from '@/sync/domains/session/resolveWorkspaceScopeForSession';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 
@@ -10,7 +11,8 @@ export type PluginMarkdownWorkspace = Readonly<{ target: SurfaceContext['target'
 
 function MarkdownContent({ input, scope }: Readonly<{ input: HappierMarkdownRenderInput; scope?: WorkspaceScopeBase | null }>) {
     return <MarkdownView markdown={input.value} selectable={input.selectable} testID={input.testID}
-        inlineReferences={input.inlineReferences} images={input.images} imageScope={scope ?? undefined} profile="document" />;
+        inlineReferences={input.inlineReferences} images={input.images} imageScope={scope ?? undefined} profile="document"
+        textStyle={resolveMarkdownEmphasisTextStyle(input.emphasis)} />;
 }
 
 function SessionMarkdown({ input, sessionId, serverId }: Readonly<{ input: HappierMarkdownRenderInput; sessionId: string; serverId: string }>) {

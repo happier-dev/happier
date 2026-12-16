@@ -3,6 +3,7 @@ import { StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import type { ReviewCommentV1, ReviewFinding } from '@happier-dev/plugin-sdk/reviews';
 
 import { DiffViewer, Markdown } from './Content.js';
+import type { HappierMarkdownRenderInput } from '../presentation/content/Markdown.js';
 import { CountedDisclosureFrame } from './CountedDisclosureItem.js';
 import { Icon } from './Icon.js';
 import { HappierPressable } from '../presentation/interaction/Pressable.js';
@@ -156,7 +157,9 @@ export type HappierReviewFindingBodyProps = Readonly<{
   extensions?: ReactNode;
   seenBefore?: ReactNode;
   /** Native hosts bind their incumbent Markdown renderer; mounted plugins use the public host. */
-  renderMarkdown?: (markdown: string, role: 'cause' | 'verification' | 'suggestion') => ReactNode;
+  /** `emphasis` is the line's weight in the why stack (impact leads, its cause is secondary); the host draws it. */
+  renderMarkdown?: (markdown: string, role: 'impact' | 'cause' | 'verification' | 'suggestion',
+    emphasis?: HappierMarkdownRenderInput['emphasis']) => ReactNode;
   /** Native hosts preserve their incumbent code frame, copy control and diff renderer. */
   renderWhere?: (finding: ReviewFinding) => ReactNode;
   theme?: HappierWorkTheme;
@@ -168,7 +171,14 @@ export function HappierReviewFindingBody(props: HappierReviewFindingBodyProps) {
   const theme = useHappierWorkTheme(props.theme);
   const { Text } = resolveHappierWorkHost(props.host);
   const { finding, rowId } = props;
-  const markdown = props.renderMarkdown ?? ((value: string) => <Markdown value={value} />);
+  // The impact leads; the cause is the quieter line under it, or leads itself when the finding states no impact.
+  const emphasisFor = (role: 'impact' | 'cause' | 'verification' | 'suggestion'): HappierMarkdownRenderInput['emphasis'] =>
+    role === 'impact' ? 'lead' : role === 'cause' ? finding.whyItMatters ? 'secondary' : 'lead' : undefined;
+  const markdown = (value: string, role: 'impact' | 'cause' | 'verification' | 'suggestion') => {
+    const emphasis = emphasisFor(role);
+    return props.renderMarkdown ? props.renderMarkdown(value, role, emphasis)
+      : <Markdown value={value} {...(emphasis === undefined ? {} : { emphasis })} />;
+  };
   const location = formatHappierReviewFindingLocation(finding);
   const heading = (label: string) => <Text role="pageRowTitle" strong accessibilityRole="header" style={{ color: theme.colors.text }}>{label}</Text>;
   // The place itself is on the finding's facts line; Where draws it again only as the patched code's file.
@@ -176,9 +186,8 @@ export function HappierReviewFindingBody(props: HappierReviewFindingBodyProps) {
   return (
     <View testID={`review-finding-body:${rowId}`} style={styles.body}>
       <View style={styles.why}>
-        {finding.whyItMatters ? <Text role="pageRowLine" strong style={{ color: theme.colors.text }}>{finding.whyItMatters}</Text> : null}
-        {props.currentBodyMarkdown !== undefined ? markdown(props.currentBodyMarkdown, 'cause')
-          : <Text role="pageRowLine" strong={!finding.whyItMatters} style={{ color: finding.whyItMatters ? theme.colors.secondaryText : theme.colors.text }}>{finding.summary}</Text>}
+        {finding.whyItMatters ? markdown(finding.whyItMatters, 'impact') : null}
+        {markdown(props.currentBodyMarkdown ?? finding.summary, 'cause')}
         {props.notice}
       </View>
       {where ? props.renderWhere ? props.renderWhere(finding) : (

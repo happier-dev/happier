@@ -47,6 +47,11 @@ export type HappierMarkdownRenderInput = Readonly<{
   testID?: string;
   inlineReferences?: MarkdownInlineReferences;
   images?: MarkdownImageResolver;
+  /**
+   * The text's place in a short stack of lines: `lead` is the one line read first (a finding's impact), drawn
+   * strong; `secondary` is the quieter line under it (its cause). Absent: ordinary prose.
+   */
+  emphasis?: 'lead' | 'secondary';
 }>;
 
 export type HappierMarkdownProps = HappierMarkdownRenderInput & Readonly<{
@@ -67,11 +72,15 @@ export function HappierMarkdown(input: HappierMarkdownProps): ReactElement {
       ...(input.testID ? { testID: input.testID } : {}),
       ...(input.inlineReferences ? { inlineReferences: input.inlineReferences } : {}),
       ...(input.images ? { images: input.images } : {}),
+      ...(input.emphasis ? { emphasis: input.emphasis } : {}),
     };
     return input.renderContent(semanticInput);
   }
   return (
-    <HappierText selectable={input.selectable} testID={input.testID}>
+    <HappierText selectable={input.selectable} testID={input.testID}
+      {...(input.emphasis === undefined ? {} : { variant: 'body' as const })}
+      {...(input.emphasis === 'lead' ? { emphasis: 'semiBold' as const } : {})}
+      {...(input.emphasis === 'secondary' ? { tone: 'secondary' as const } : {})}>
       {input.value}
     </HappierText>
   );

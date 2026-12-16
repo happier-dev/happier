@@ -14,6 +14,7 @@ import { hasAgentIconMark } from '@/agents/catalog/catalog';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { Link } from '@/components/appShell/workspace/destinationRoute';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
+import { resolveMarkdownEmphasisTextStyle } from '@/components/markdown/markdownEmphasis';
 import { ReviewFindingPluginContent } from '@/components/reviews/plugins/ReviewPluginContent';
 import { CodeBlockViewFrame } from '@/components/ui/code/blocks/CodeBlockViewFrame';
 import { DiffViewer } from '@/components/ui/code/diff/DiffViewer';
@@ -78,8 +79,8 @@ export function ReviewFindingBody(
       host={FINDING_BODY_HOST}
       labels={{ where: t('runPage.review.where'), suggestedFix: t('reviewWalkthrough.detail.suggestedFix'),
         verification: t('runPage.review.howItWasVerified'), conversation: t('runPage.review.conversation') }}
-      renderMarkdown={(markdown, role) => <MarkdownView markdown={markdown}
-        textStyle={role === 'cause' ? finding.whyItMatters ? styles.cause : styles.impact : styles.prose} />}
+      renderMarkdown={(markdown, _role, emphasis) => <MarkdownView markdown={markdown}
+        textStyle={resolveMarkdownEmphasisTextStyle(emphasis) ?? styles.prose} />}
       renderWhere={() => <ReviewFindingWhere finding={finding} rowId={props.rowId} />}
       notice={props.notice}
       reviewers={props.reviewers.length > 0 ? <ReviewFindingReviewers reviewers={props.reviewers} /> : null}
@@ -261,10 +262,6 @@ function ReviewFindingReviewers(
 }
 
 const styles = StyleSheet.create((theme) => ({
-  impact: {
-    color: theme.colors.text.primary,
-    ...Typography.variant('body', 'semiBold'),
-  },
   cause: {
     color: theme.colors.text.secondary,
     ...Typography.variant('body'),

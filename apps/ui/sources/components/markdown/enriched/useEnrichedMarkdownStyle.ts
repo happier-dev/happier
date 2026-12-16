@@ -178,6 +178,9 @@ export function buildEnrichedMarkdownStyle(params: Readonly<{
     const monoTypography = Typography.mono();
     const defaultFace = blockFontFace(defaultTypography);
     const semiBoldFace = blockFontFace(semiBoldTypography);
+    // The caller's own face draws its paragraphs, as the block renderer already does with the same text style (a
+    // Review finding's semibold impact line); without one, prose keeps the default face.
+    const paragraphFace = readFontFamily(flattenedTextStyle) === undefined ? defaultFace : blockFontFace(flattenedTextStyle);
 
     const headingBase = {
         ...semiBoldFace,
@@ -186,7 +189,7 @@ export function buildEnrichedMarkdownStyle(params: Readonly<{
 
     const markdownStyle: MarkdownStyle = {
         paragraph: {
-            ...defaultFace,
+            ...paragraphFace,
             fontSize: baseFontSize,
             lineHeight: baseLineHeight,
             color: baseColor,
@@ -370,6 +373,8 @@ function readOrBuildCachedEnrichedMarkdownStyle(params: Readonly<{
     fontSize: number | undefined;
     lineHeight: number | undefined;
     color: TextStyle['color'];
+    fontFamily: TextStyle['fontFamily'];
+    fontWeight: TextStyle['fontWeight'];
 }>): EnrichedMarkdownStyleBundle {
     const colorKey = typeof params.color === 'string' ? params.color : '';
     const cacheKey = [
@@ -379,6 +384,8 @@ function readOrBuildCachedEnrichedMarkdownStyle(params: Readonly<{
         params.fontSize ?? '',
         params.lineHeight ?? '',
         colorKey,
+        params.fontFamily ?? '',
+        params.fontWeight ?? '',
         params.textPrimary,
         params.textSecondary,
         params.textLink,
@@ -412,7 +419,8 @@ function readOrBuildCachedEnrichedMarkdownStyle(params: Readonly<{
             },
         },
         profile: params.profile,
-        textStyle: { fontSize: params.fontSize, lineHeight: params.lineHeight, color: params.color },
+        textStyle: { fontSize: params.fontSize, lineHeight: params.lineHeight, color: params.color,
+            fontFamily: params.fontFamily, fontWeight: params.fontWeight },
         uiFontScale: params.uiFontScale,
     });
 
@@ -434,7 +442,7 @@ export function useEnrichedMarkdownStyle(params: Readonly<{
     const uiFontScale = useLocalSetting('uiFontScale') ?? 1;
     // Unistyles returns fresh proxies each render. Read the exact leaf colors and metrics
     // to subscribe to stylesheet dependencies, then share one cached bundle across rows.
-    const { fontSize, lineHeight, color } = flattenTextStyle(params.textStyle, { theme, rt });
+    const { fontSize, lineHeight, color, fontFamily, fontWeight } = flattenTextStyle(params.textStyle, { theme, rt });
     const textPrimary = theme.colors.text.primary;
     const textSecondary = theme.colors.text.secondary;
     const textLink = theme.colors.text.link;
@@ -455,12 +463,16 @@ export function useEnrichedMarkdownStyle(params: Readonly<{
         fontSize,
         lineHeight,
         color,
+        fontFamily,
+        fontWeight,
         uiFontScale,
     }), [
         params.profile,
         fontSize,
         lineHeight,
         color,
+        fontFamily,
+        fontWeight,
         textPrimary,
         textSecondary,
         textLink,

@@ -8,6 +8,7 @@ import * as publicUi from '../index.public.js';
 import { mountThroughReactNativeWeb } from '../rnwMount.testSupport.js';
 import { createSurfaceContext } from '../surfaceFixture.testSupport.js';
 import { PluginUiPresentationHostProviderInternal } from '../presentationHost/context.js';
+import type { HappierMarkdownRenderInput } from '../presentation/content/Markdown.js';
 import type { HappierDisclosureMotionDriver } from '../presentation/collection/Disclosure.js';
 import { HappierDisclosure } from '../presentation/collection/Disclosure.js';
 import type { HappierCountedDisclosureFrameProps } from '../presentation/collection/CountedDisclosure.js';
@@ -180,18 +181,50 @@ describe('public Review finding presentation', () => {
     const mounted = mountThroughReactNativeWeb(inSurface(
       <publicUi.HappierReviewFindingBody rowId="f2" finding={finding}
         labels={{ where: 'Where', verification: 'Verified', conversation: 'Discussion' }}
-        renderMarkdown={(markdown) => <span data-testid="host-markdown">{markdown}</span>}
+        renderMarkdown={(markdown, role, emphasis) => <span data-testid={`host-markdown:${role}`} data-emphasis={emphasis ?? 'prose'}>{markdown}</span>}
         renderWhere={(value) => <span data-testid="host-diff">{value.patch}</span>}
         extensions={<span>Provider evidence</span>} seenBefore={<span>Existing history</span>}
         conversation={<span>Read-only replies</span>} />,
     ));
     try {
       expect(byId(mounted.container, 'host-diff')?.textContent).toContain('+new');
-      expect(byId(mounted.container, 'host-markdown')?.textContent).toBe('Reopen the editor');
+      expect(byId(mounted.container, 'host-markdown:verification')?.textContent).toBe('Reopen the editor');
+      // The impact and its cause are Markdown too, so `code` in them renders as code (DESIGN-ACCEPT-1215 D3).
+      expect(byId(mounted.container, 'host-markdown:impact')?.textContent).toBe('An edit is lost');
+      expect(byId(mounted.container, 'host-markdown:cause')?.textContent).toBe('The original explanation');
+      // A native host draws each line's weight from the same emphasis the default renderer uses.
+      expect(byId(mounted.container, 'host-markdown:impact')?.getAttribute('data-emphasis')).toBe('lead');
+      expect(byId(mounted.container, 'host-markdown:cause')?.getAttribute('data-emphasis')).toBe('secondary');
+      expect(byId(mounted.container, 'host-markdown:verification')?.getAttribute('data-emphasis')).toBe('prose');
       expect(mounted.container.textContent).toContain('Provider evidence');
       expect(mounted.container.textContent).toContain('Existing history');
       expect(mounted.container.querySelector('textarea,input')).toBeNull();
     } finally { mounted.unmount(); }
+  });
+  // DESIGN-ACCEPT-1215 D3: the PR card passes no renderer, so the impact keeps its lead weight through the Markdown owner.
+  it('keeps the impact as the lead line and its cause as the secondary one through the default Markdown renderer', () => {
+    const host = { renderCodeBlock: () => null, renderIcon: () => null, renderPopover: () => null,
+      renderMarkdown: (input: HappierMarkdownRenderInput) => <span data-testid={`markdown:${input.emphasis ?? 'prose'}`}>{input.value}</span> };
+    const { patch: _patch, ...unpatched } = finding;
+    const draw = (shown: ReviewFinding) => mountThroughReactNativeWeb(inSurface(
+      <PluginUiPresentationHostProviderInternal host={host}>
+        <publicUi.HappierReviewFindingBody rowId="f3" finding={shown}
+          labels={{ where: 'Where', verification: 'Verified', conversation: 'Discussion' }} reviewers={null} conversation={null} />
+      </PluginUiPresentationHostProviderInternal>,
+    ));
+    const withImpact = draw(unpatched);
+    try {
+      expect(byId(withImpact.container, 'markdown:lead')?.textContent).toBe('An edit is lost');
+      expect(byId(withImpact.container, 'markdown:secondary')?.textContent).toBe('The original explanation');
+      expect(byId(withImpact.container, 'markdown:prose')?.textContent).toBe('Reopen the editor');
+    } finally { withImpact.unmount(); }
+    // With no impact stated, the cause is the line read first.
+    const { whyItMatters: _impact, ...causeOnly } = unpatched;
+    const alone = draw(causeOnly);
+    try {
+      expect(byId(alone.container, 'markdown:lead')?.textContent).toBe('The original explanation');
+      expect(byId(alone.container, 'markdown:secondary')).toBeNull();
+    } finally { alone.unmount(); }
   });
   it('says the place once: Where draws only the fix, never the facts line\'s file:line again (U8 R4 C1)', () => {
     const labels = { where: 'Where', suggestedFix: 'Suggested fix', verification: 'How it was verified', conversation: 'Conversation' };
