@@ -21147,6 +21147,7 @@ settingsSession: {
       restoreTitle: "恢复备份",
       restoreLead: ({ name }: { name: string }) => `用此备份替换 ${name} 的数据。Happier 会先检查备份并保存当前数据；在你确认之前不会替换任何内容。`,
       restoreReadyLead: ({ name }: { name: string }) => `备份检查通过，当前数据已保存。替换 ${name} 的数据后无法在此撤销；可通过安全备份恢复。`,
+      restoreReadyLeadManaged: "请暂停向此数据库写入数据的应用。Happier 会先创建安全备份，再替换数据。",
       restoreReadyLeadEmpty: ({ name }: { name: string }) => `备份检查通过。${name} 的数据库还没有数据，因此无需先保存。`,
       restoreBackup: "备份",
       restoreBackupBefore: ({ version, time }: { version: string; time: string }) => `${version} 之前 · ${time}`,

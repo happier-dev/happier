@@ -3394,21 +3394,30 @@ it('subscribes to deployment target declarations once for a managed database pag
 });
 
 it.each([
-  { engine: 'postgres', title: 'PostgreSQL 17' },
-  { engine: 'mysql', title: 'MySQL 8' },
-  { engine: 'redis', title: 'Redis 7' },
-])('shows where backups are managed without offering backup controls for a linked database (engine=$engine)', async ({ engine, title }) => {
+  { engine: 'postgres', title: 'PostgreSQL 17', backup: 'setup' },
+  { engine: 'postgres', title: 'PostgreSQL 17', backup: 'configured' },
+  { engine: 'mysql', title: 'MySQL 8', backup: 'provider' },
+  { engine: 'redis', title: 'Redis 7', backup: 'provider' },
+])('shows the backup options for a linked database (engine=$engine, backup=$backup)', async ({ engine, title, backup }) => {
   const { createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
   const { PageHeader } = await import('@/components/ui/layout/PageHeader');
-  const serverId = await homes.addHome({ name: `Managed backup ${engine}`, serverUrl: `https://managed-backup-${engine}.test`,
-    serverIdentityId: `srv_managed_backup_${engine}`, accountId: 'owner', currentAccount: true });
+  const serverIdentityId = `srv_managed_backup_${engine}_${backup}`;
+  const serverId = await homes.addHome({ name: `Managed backup ${engine}`, serverUrl: `https://managed-backup-${engine}-${backup}.test`,
+    serverIdentityId, accountId: 'owner', currentAccount: true });
   const account = await captureLazyActionAccountContext(serverId);
   const { createDeploymentReadTransport } = await import('./deploymentReadTransport');
-  const targetLink = createDeploymentTargetLinkHeaderV1({ id: `managed-${engine}`, role: 'data', targetKind: 'example-provider',
+  const controllerMachineId = `controller-${engine}`;
+  const installationId = `installation-${engine}`;
+  const header = createDeploymentEnvironmentHeaderV1({ serverId, controllerMachineId,
+    ...(backup === 'configured' ? { runtimeTargetLinkId: 'unrelated-runtime' } : {}) });
+  const targetLink = createDeploymentTargetLinkHeaderV1({ id: `managed-${engine}`, environmentId: header.id, role: 'data', targetKind: 'example-provider',
     machines: [], members: [], source: { kind: 'plugin', contribution: { pluginId: 'com.example.database', localId: 'database' } } });
+  const runtimeLink = createDeploymentTargetLinkHeaderV1({ id: 'unrelated-runtime', environmentId: header.id,
+    contentArtifactId: 'unrelated-runtime-artifact', activeDeploymentId: 'app-deployment' });
   const baseDetail = createDeploymentEnvironmentDetailV1({
-    environment: (({ runtimeTargetLinkId: _runtime, ...header }) => header)(createDeploymentEnvironmentHeaderV1({ serverId })),
-    targetLinks: [{ targetLink, content: { data: { engine, version: engine === 'postgres' ? '17' : engine === 'mysql' ? '8' : '7' } } }],
+    environment: backup === 'configured' ? header : (({ runtimeTargetLinkId: _runtime, ...environment }) => environment)(header),
+    targetLinks: [{ targetLink, content: { data: { engine, version: engine === 'postgres' ? '17' : engine === 'mysql' ? '8' : '7' } } },
+      ...(backup === 'configured' ? [{ targetLink: runtimeLink, content: {} }] : [])],
   });
   const detail = {
     ...baseDetail,
@@ -3420,7 +3429,8 @@ it.each([
         occurrenceId: 'occ-1',
         config: { bucket: 'test-backups' },
         credentialBindings: [],
-        sources: [{ kind: 'dump' as const, sourceId: `dump:${targetLink.id}`, service: targetLink.id, consistency: 'logical' as const }],
+        sources: [{ kind: 'dump' as const, sourceId: `dump:${targetLink.id}`, service: targetLink.id, consistency: 'logical' as const,
+          ...(backup === 'configured' ? { managedTargetLinkId: targetLink.id } : {}) }],
         ownership: { environmentId: baseDetail.environment.id, prefix: `env/${baseDetail.environment.id}` },
         retention: { kind: 'keep' as const, daily: 7 },
       },
@@ -3431,8 +3441,24 @@ it.each([
   await account.createArtifactDocument({ artifactId: targetLink.contentArtifactId,
     header: { kind: 'deployment-target-link.v1', title: 'Managed DB' }, body: JSON.stringify(detail.targetLinks[0]!.content) });
   homes.answer(serverId, `GET /v1/deployments/environments/${detail.environment.id}`, {
-    body: { ok: true, environment: detail.environment, targetLinks: [targetLink] },
+    body: { ok: true, environment: detail.environment, targetLinks: detail.targetLinks.map(row => row.targetLink) },
   });
+  const run = vi.fn();
+  if (backup === 'configured') {
+    await account.createArtifactDocument({ artifactId: runtimeLink.contentArtifactId,
+      header: { kind: 'deployment-target-link.v1', title: 'Unrelated app' }, body: '{}' });
+    await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({
+      id: controllerMachineId, installationId, activeAt: Date.now(),
+    })]);
+    await answerExternalActionAccountForHome(homes, serverId, {
+      machineId: controllerMachineId, installationId, actionId: 'deployments.backups.run', tokenEpoch: 0,
+      execute: operand => {
+        run(DeploymentBackupActionInputSchemasV1['deployments.backups.run'].parse(operand));
+        return { kind: 'verified', operationId: 'manual-backup',
+          manifests: [manifest(header.id, 'e'.repeat(64), '2026-11-07T10:00:00Z')] };
+      },
+    });
+  }
   const controller = createDeploymentReadControllerV1({ scope: { serverId, accountId: 'owner', projectSourceId: detail.environment.projectSourceId },
     transport: createDeploymentReadTransport(account.accountLifetime) });
   const screen = await renderScreen(<DeploymentDatabasePage controller={controller} environmentId={detail.environment.id} database={targetLink.id}
@@ -3440,7 +3466,14 @@ it.each([
     setBindings={null} onBack={() => {}} onNavigate={() => {}} />);
   try {
     await waitForHomeGovernance(async () => { await act(async () => {}); expect(screen.findAllByType(PageHeader).some(header => header.props.title === title)).toBe(true); });
-    expect(screen.findByTestId(`${page}.backups.providerManaged`)).not.toBeNull();
-    expect(screen.findByTestId(`${page}.backups`)).toBeNull();
+    expect(Boolean(screen.findByTestId(`${page}.backups.setUp`))).toBe(backup === 'setup');
+    expect(Boolean(screen.findByTestId(`${page}.backups.providerManaged`))).toBe(backup === 'provider');
+    if (backup === 'configured') {
+      await screen.pressByTestIdAsync(`${page}.run`);
+      await waitForHomeGovernance(async () => {
+        expect(run).toHaveBeenCalledExactlyOnceWith({ serverId: serverIdentityId, environmentId: header.id,
+          expectedRevision: header.revision, configRevision: 1, machineId: controllerMachineId, installationId, targetLinkId: targetLink.id });
+      });
+    }
   } finally { await screen.unmount(); controller.retire(); account.dispose(); }
 });

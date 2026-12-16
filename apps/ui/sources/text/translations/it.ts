@@ -21530,6 +21530,7 @@ settingsSession: {
       restoreTitle: "Ripristina un backup",
       restoreLead: ({ name }: { name: string }) => `Sostituisce i dati di ${name} con questo backup. Happier lo verifica e salva prima i dati attuali; nulla viene sostituito finché non confermi.`,
       restoreReadyLead: ({ name }: { name: string }) => `Il backup è valido e i dati attuali sono salvati. La sostituzione dei dati di ${name} non si può annullare qui; il backup di sicurezza è il modo per tornare indietro.`,
+      restoreReadyLeadManaged: "Metti in pausa le app che scrivono in questo database. Happier crea una copia di sicurezza prima di sostituire i dati.",
       restoreReadyLeadEmpty: ({ name }: { name: string }) => `Il backup è valido. Il database di ${name} non contiene ancora dati, quindi non c’era nulla da salvare.`,
       restoreBackup: "Backup",
       restoreBackupBefore: ({ version, time }: { version: string; time: string }) => `Prima di ${version} · ${time}`,

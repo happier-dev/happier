@@ -132,7 +132,7 @@ import { deploymentOperationForRootActionV1, deploymentChildEffectActionIdForRoo
 import { isDeploymentDomainDnsActionIdV1, isDeploymentEnvironmentMetadataReadActionIdV1, isDeploymentApprovalMetadataPreparationActionIdV1, isDeploymentObservationReadActionIdV1, isDeploymentDomainAddActionIdV1,
     isDeploymentDomainMetadataReadActionIdV1, isDeploymentReceiptReadActionIdV1, DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1, DEPLOYMENT_CANCEL_ACTION_ID_V1,
     DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
-    isDeploymentMembershipActionIdV1, DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1,
+    isDeploymentMembershipActionIdV1, DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1,
     DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_REFERENCE_READ_CHILD_ROLE_V1,
     DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, DEPLOYMENT_PREPARE_SESSION_CHILD_ROLE_V1, DEPLOYMENT_LOGS_READ_ACTION_ID_V1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1,
     DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -4459,7 +4459,8 @@ async function readDeploymentBackupHttpPurpose(verified: VerifiedSignedChildRequ
         && verified.effectActionId === DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1) {
         // Restore publishes changed volume bindings on the incumbent generation.
         // The receipt owner selects that Link's active generation and retains its lifecycle.
-        return transition.environmentId === admission.environmentId && transition.kind === 'settle'
+        return admission.deploymentId !== undefined
+            && transition.environmentId === admission.environmentId && transition.kind === 'settle'
             && (transition.state === 'succeeded' || transition.state === 'running_unverified')
             && transition.contentUpdate !== undefined && transition.expectedTargetLinkRevision === undefined
             && transition.teardownProof === undefined ? {} : false;
@@ -4494,7 +4495,7 @@ async function readDeploymentBackupHttpPurpose(verified: VerifiedSignedChildRequ
         const readsCapture = !copySource || scope.secretKind === 'copySourceRead';
         const captureLink = admission.kind === 'restore' && admission.source.kind === 'repository'
             ? {} : { targetLinkId: scope.targetLinkId };
-        const receipts = await db.deployment.findMany({ where: { environmentId: scope.environmentId, OR: [
+        const receipts = admission.deploymentId === undefined ? [] : await db.deployment.findMany({ where: { environmentId: scope.environmentId, OR: [
             ...(readsCapture ? [{ id: admission.deploymentId, ...captureLink }] : []),
             ...(scope.secretKind !== 'copySourceRead' && link.activeDeploymentId
                 ? [{ id: link.activeDeploymentId, targetLinkId: scope.targetLinkId }] : []),
@@ -4511,6 +4512,16 @@ async function readDeploymentBackupHttpPurpose(verified: VerifiedSignedChildRequ
                 || body.targetLinkId !== scope.targetLinkId || body.machineId !== admission.machineId
                 || body.installationId !== admission.installationId
                 || proof.routeInput !== undefined && !sameManagedInput(proof.routeInput, body)) continue;
+            // Receipt-free work reaches this branch only after Home admitted the exact managed link.
+            if (admission.deploymentId === undefined) {
+                if (materialization.kind === 'managedBackupRepository') {
+                    return materialization.expectedRevision === admission.expectedRevision ? {} : false;
+                }
+                if (materialization.kind === 'dataRole' && 'targetLinkId' in materialization
+                    && materialization.expectedRevision === admission.expectedRevision
+                    && (admission.kind === 'restore' || admission.actionId === DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1)) return {};
+                continue;
+            }
             if (materialization.kind === 'dataRole') {
                 if (scope.secretKind === 'deployment' && admission.kind === 'restore' && admission.mode === 'confirm'
                     && admission.destination?.kind === 'database' && !('targetLinkId' in materialization)

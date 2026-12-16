@@ -20,6 +20,10 @@ export function createDeploymentDumpBackupSourceV1(service: string): Extract<Dep
     return { kind: 'dump', sourceId: createDeploymentDumpBackupSourceIdV1(service), service, consistency: 'logical' };
 }
 
+export function createDeploymentManagedPostgresqlBackupSourceV1(targetLinkId: string) {
+    return { ...createDeploymentDumpBackupSourceV1(targetLinkId), managedTargetLinkId: targetLinkId };
+}
+
 /** Definition review offers declared logical sources. Native admission proves on-demand engine support. */
 export function createDeploymentLogicalBackupSourceChoicesV1(data: NonNullable<DeploymentEnvironmentContentV1['template']>['data'],
     services: readonly string[]): DeploymentBackupConfigurationV1['sources'] {

@@ -122,7 +122,7 @@ export type OwnServerDomainCaddyPreparation = Readonly<{
     details?: Readonly<{ requiredFact: string }> }>;
 export type OwnServerDeploymentRuntime = Readonly<{
     prepareBackupSourceChoices?(request: Readonly<{
-        environment: Pick<DeploymentEnvironmentDetailV1, 'environment' | 'content'>; context: ActionExecutorContext;
+        environment: Pick<DeploymentEnvironmentDetailV1, 'environment' | 'content' | 'targetLinks'>; context: ActionExecutorContext;
     }>): Promise<readonly import('@happier-dev/deployments/contracts/v1').DeploymentBackupSourceV1[]>;
     /** Domain setup borrows the deployed generation's already observed routing facts. */
     prepareDomainCaddy?(input: OwnServerDomainCaddyRequest): OwnServerDomainCaddyPreparation;
@@ -264,6 +264,7 @@ export type OwnServerDeploymentTargetHostInput = Readonly<{
         context: MachineNativeEffectContext; signal: AbortSignal;
     }>): Promise<void>;
     runtime: OwnServerDeploymentRuntime;
+    managedPostgresBackup?: import('../managedPostgresBackup').ManagedPostgresBackupPortForHost;
     signal?: AbortSignal;
 }>;
 export type OwnServerRestoreRequestForHost = Readonly<{

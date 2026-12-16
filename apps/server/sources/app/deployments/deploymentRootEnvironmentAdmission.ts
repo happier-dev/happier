@@ -167,9 +167,13 @@ export async function admitDeploymentNativeRootEnvironmentInTx(
     );
     if (!sourceRead?.ok) return { ok: false, phase: 'restore_source' };
   }
+  const receiptlessBackup = 'kind' in nativeAdmission
+    && (nativeAdmission.kind === 'backup' || nativeAdmission.kind === 'restore')
+    && nativeAdmission.deploymentId === undefined;
+  if (receiptlessBackup && !environment.admission.canManage) return { ok: false, phase: 'environment_capability' };
   if (
     root.actionId !== 'action.operations.get' &&
-    !isDeploymentBackupReadActionIdV1(root.actionId)
+    !isDeploymentBackupReadActionIdV1(root.actionId) && !receiptlessBackup
   ) {
     if (
       !promoting && !(ingressUpdateRoot || configureRoot || telemetryRoot

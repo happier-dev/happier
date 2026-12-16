@@ -312,7 +312,7 @@ export type EnvironmentSecretBindingIdentityV1 = z.infer<typeof EnvironmentSecre
 
 /** One purpose/address definition serves persisted rows and unsettled Action input. */
 function backupDestinationBindingSchema<TSource extends z.core.$ZodType>(source: TSource) {
-    return z.strictObject({ ...backupBindingIdentity.shape, source });
+    return z.strictObject({ ...backupBindingIdentity.shape, managedTargetLinkId: z.optional(id), source });
 }
 function environmentSecretBindingSchema<TSource extends z.core.$ZodType>(secretSource: TSource) {
     return z.union([

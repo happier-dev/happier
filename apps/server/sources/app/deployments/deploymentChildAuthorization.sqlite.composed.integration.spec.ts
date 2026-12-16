@@ -94,7 +94,7 @@ import { readDeploymentDomainArtifactV1, readDeploymentEnvironmentArtifactV1 } f
 import { DEPLOYMENT_DOMAIN_GET_ACTION_ID_V1, DEPLOYMENT_DOMAIN_LIST_ACTION_ID_V1,
     DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentBindingsSetStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
-import { computeEnvironmentSecretLaunchAdmissionDigestV1, EnvironmentSecretLaunchAdmissionBodyV1Schema, EnvironmentSecretLaunchAdmissionInputV1Schema, EnvironmentSecretClientBindingsInputV1Schema, EnvironmentSecretLaunchAdmissionResultV1Schema, MachineConnectorSecretGrantInputV1Schema, type MachineConnectorSecretGrantBodyV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
+import { computeEnvironmentSecretLaunchAdmissionDigestV1, EnvironmentSecretLaunchAdmissionBodyV1Schema, EnvironmentSecretLaunchAdmissionInputV1Schema, EnvironmentSecretClientBindingsInputV1Schema, EnvironmentSecretLaunchAdmissionResultV1Schema, MachineConnectorSecretGrantInputV1Schema, type EnvironmentSecretLaunchAdmissionBodyV1, type MachineConnectorSecretGrantBodyV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import { API_TOKEN_FULL_GRANT_V1, ARTIFACT_PLAIN_DATA_KEY_MARKER, MACHINE_PLAIN_DATA_KEY_MARKER, sealSavedSecretResourceStoredContentV1,
     encodePlainMachineStoredContent, encodePlainArtifactStoredContent, type DeploymentChildRpcV1, projectDeploymentChildRoutingV1,
     computeDeploymentTransitionRequestDigestV1, ArtifactJsonCreateHttpInputV1Schema, ArtifactJsonUpdateHttpInputV1Schema, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, DeploymentReceiptResultV1Schema, DeploymentReceiptListInputV1Schema,
@@ -179,7 +179,7 @@ import { removeTeamMemberForActorInTx } from '@/app/teams/memberships/memberAdmi
 import { createArtifact, updateArtifact } from '@/app/artifacts/artifactWriteService';
 import { readArtifactForCallerInTx } from '@/app/artifacts/artifactAccessService';
 import { ArtifactHttpReadV1Schema, ArtifactReadBatchHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { encodeExternalActionHttpBodyV1, EXTERNAL_ACTION_HTTP_BODY_HEADER_V1,
     EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { registerMachineAdmissionRoutes } from '@/app/api/routes/machines/registerMachineAdmissionRoutes';
@@ -200,6 +200,7 @@ import { resolveMachineAdmission } from '@/app/machines/machineAccess';
 import type { Socket } from 'socket.io';
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { createAuthenticatedFakeSocket, createSocketRoomDiscoveryHarness, triggerSocketHandler } from '@/app/api/testkit/socketHarness';
+import { getAccountSessionSocketRoom } from '@/app/api/socketRooms';
 import { qualifyCurrentAccountStoredContentSocket, currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { registerSocketRpcHandlers } from '@/app/api/socket/rpc/registerSocketRpcHandlers';
 import { machineUpdateHandler } from '@/app/api/socket/machineUpdateHandler';
@@ -4651,6 +4652,213 @@ describe('deployment children retain their controller Action authority', () => {
         }, { authentication: 'real' });
     });
 
+    it('signs managed PostgreSQL backup and same-link restore for Environment managers on its current controller', async () => {
+        const f = await fixture('team', 'account', { readableEnvironment: true });
+        const other = await fixture();
+        const manager = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const viewer = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: f.team!.id, accountId: manager.id, role: 'admin' },
+            { teamId: f.team!.id, accountId: viewer.id, role: 'member' },
+        ] });
+        const presence = createSessionPublisherPresence();
+        const sessionPublishers = [];
+        // These Actions use the controller's local Session carrier. The requester still owns the
+        // Session and has to qualify through ordinary Machine and Environment admission.
+        for (const actor of [manager, viewer]) {
+            expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+                actorAccountId: f.controller.accountId, machineId: f.controller.id,
+                principal: { kind: 'account', accountId: actor.id }, level: 'admin',
+            }))).toMatchObject({ kind: 'saved', readiness: 'ready' });
+            const session = await db.session.create({ data: { accountId: actor.id, tag: crypto.randomUUID(),
+                metadata: '{}', encryptionMode: 'plain' } });
+            await db.accessKey.create({ data: { accountId: actor.id, machineId: f.controller.id, sessionId: session.id,
+                data: 'opaque-session-access-key' } });
+            const publisher = createAuthenticatedFakeSocket({ id: session.id, data: { clientType: 'session-scoped',
+                userId: actor.id, sessionId: session.id } });
+            expect((await presence.registerPublisher({ socket: publisher as unknown as Socket,
+                binding: { accountId: actor.id, machineId: f.controller.id, sessionId: session.id },
+                completeActivitySnapshot: { state: 'idle', activeCount: 0 } })).status).toBe('registered');
+            sessionPublishers.push({ actor, session, publisher });
+        }
+        await db.machine.update({ where: { id: f.controller.id }, data: {
+            operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },
+                requesterExecutionIsolation: { protocolVersions: [1] } },
+        } });
+        const publisherIo = createSocketRoomDiscoveryHarness(async room => sessionPublishers
+            .filter(({ actor, session }) => room === getAccountSessionSocketRoom(actor.id, session.id))
+            .map(({ publisher }) => publisher));
+        const managedLink = async (placement: typeof f | typeof other, retired = false) =>
+            db.deploymentTargetLink.create({ data: {
+                environmentId: placement.environment.id, createdByAccountId: placement.account.id,
+                role: 'data', sourceKind: 'plugin', pluginId: 'happier.deployment.neon',
+                contributionLocalId: 'neon', targetKind: 'neon', state: 'provisioned',
+                ...(retired ? { detachedAt: new Date() } : {}),
+                ...await placement.content('deployment-target-link.v1'),
+            } });
+        const link = await managedLink(f);
+        const siblingLink = await managedLink(f);
+        const foreignLink = await managedLink(other);
+        const retired = await managedLink(f, true);
+        const issuer = { homeId: serverId, accountId: f.account.id };
+        const repositoryId = crypto.randomUUID();
+        const otherSecretId = crypto.randomUUID();
+        const linkSecretId = crypto.randomUUID();
+        const siblingSecretId = crypto.randomUUID();
+        for (const resourceId of [repositoryId, otherSecretId, linkSecretId, siblingSecretId]) {
+            const content = { v: 1 as const, name: resourceId, kind: 'password' as const, value: `test-secret-${resourceId}` };
+            await db.savedSecretResource.create({ data: {
+                id: resourceId, ownerAccountId: f.account.id, displayName: content.name, kind: content.kind,
+                encryptionMode: 'plain', storedContent: JSON.stringify(sealSavedSecretResourceStoredContentV1({
+                    resourceId, mode: 'plain', content,
+                })),
+            } });
+        }
+        const source = (resourceId: string) => ({ kind: 'secret' as const,
+            ref: formatSharedSavedSecretRefV1(resourceId), resourceRevision: 1 });
+        const captures = captureDeploymentBindingSavedSecretRevisionsV1([
+            { purpose: 'backupDestination', configKey: 'destination', role: 'repositoryPassword',
+                managedTargetLinkId: link.id, source: source(repositoryId) },
+            { purpose: 'variable', name: 'UNRELATED', phase: 'runtime', source: source(otherSecretId) },
+            { purpose: 'dataRole', targetLinkId: link.id, role: 'write', source: source(linkSecretId) },
+            { purpose: 'dataRole', targetLinkId: siblingLink.id, role: 'write', source: source(siblingSecretId) },
+        ]);
+        await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: { referencedSavedSecretRevisions: captures } });
+        const grantFor = async (resourceId: string, machine = f.controller) => sealMachineSecretGrant({
+            issuer, subject: { v: 1, kind: 'secret', environmentId: f.environment.id, resourceId, resourceRevision: 1,
+                machineId: machine.id, installationId: machine.installationId },
+            installationXWingPublicKey: (await machineSecretGrantTestKeys(machine.keys.secretKey)).xWingPublicKey,
+            content: { kind: 'secret', value: `test-secret-${resourceId}` },
+        });
+        const unrelatedGrant = await grantFor(otherSecretId);
+        const repositoryGrant = await grantFor(repositoryId);
+        const dataGrants = [unrelatedGrant, await grantFor(linkSecretId), await grantFor(siblingSecretId)];
+        const sealTo = (grants: Awaited<ReturnType<typeof grantFor>>[]) => inTx(tx => syncEnvironmentSecretGrantsInTx(tx,
+            { environmentId: f.environment.id, issuer, grants }));
+        await sealTo([...dataGrants, await grantFor(repositoryId, f.member)]);
+        const target = { kind: 'machine' as const, machineId: f.controller.id };
+        const common = {
+            serverId, environmentId: f.environment.id, targetLinkId: link.id,
+            machineId: f.controller.id, installationId: f.controller.installationId,
+            expectedRevision: f.environmentRevision,
+        };
+        const backup = { ...common, configRevision: 1 };
+        const restore = {
+            ...common, mode: 'prepare' as const,
+            source: { kind: 'repository' as const, snapshotId: 'a'.repeat(64), backupOperationId: crypto.randomUUID() },
+        };
+        const mint = async (actionId: (typeof DEPLOYMENT_BACKUP_ACTION_IDS_V1)[number] | 'deployments.backups.restore',
+            input: typeof backup | DeploymentBackupRestoreInputV1,
+            actor = f.account) => {
+            const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input };
+            const publisher = sessionPublishers.find(entry => entry.actor.id === actor.id);
+            const sessionFields = publisher ? (() => {
+                const sessionActionOrigin = { v: 1 as const, caller: { kind: 'session' as const, sessionId: publisher.session.id,
+                    starterDepth: 0, turnDepth: 0 }, sourceTurnId: 'managed-backup-turn',
+                    callerPermissionMode: 'default' as const, requestId: envelope.requestId };
+                const sessionActionSource = { machineId: f.controller.id, installationId: f.controller.installationId };
+                const installationProof = signMachineInstallationProof({ privateKey: f.controller.keys.secretKey,
+                    payload: { version: 1, accountId: actor.id, ...sessionActionSource, externalActionOrigin: {
+                        homeId: serverId, actionId, requestId: envelope.requestId,
+                        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin: sessionActionOrigin,
+                    } } });
+                return { sessionActionOrigin, sessionActionSource, installationProof };
+            })() : {};
+            const bearer = await auth.createToken(actor.id, undefined,
+                { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+            const app = createAuthenticatedTestApp({ authentication: 'real' });
+            try {
+                app.decorate('resolveCurrentSessionMachine', (operand: Readonly<{ accountId: string; sessionId: string }>) =>
+                    resolveCurrentSessionMachineFromServer({ io: publisherIo, presence, ...operand }));
+                registerExternalActionRoutes(app);
+                const response = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                    headers: { authorization: `Bearer ${bearer}` },
+                    payload: { v: 1, machineId: f.controller.id, envelope, ...sessionFields } });
+                return { response, sessionFields };
+            } finally { await app.close(); }
+        };
+
+        // Machine admission is held fixed across these requests. Environment authority still belongs to the requester.
+        for (const [actionId, input, actor] of [
+            ['deployments.backups.run', backup, manager],
+            ['deployments.backups.restore', restore, manager],
+        ] as const) {
+            const minted = await mint(actionId, input, actor);
+            expect(minted.response.statusCode, minted.response.statusCode === 200 ? undefined : minted.response.body).toBe(200);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(minted.response.json());
+            const binding = await auth.verifyExternalActionExecutionAuthorization(authorization.token);
+            expect(binding).toMatchObject({
+                accountId: actor.id, custodianAccountId: f.controller.accountId,
+                admittedMachineRole: 'manage', environmentId: common.environmentId,
+                sessionActionOrigin: minted.sessionFields.sessionActionOrigin,
+                deploymentNativeAdmission: { targetLinkId: link.id, installationId: common.installationId },
+            });
+            expect(binding?.deploymentNativeAdmission).not.toHaveProperty('deploymentId');
+            const path = `/v1/deployments/environments/${common.environmentId}/secret-launch-admission`;
+            await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+                const launch = async (materialization: EnvironmentSecretLaunchAdmissionBodyV1['materialization']) => {
+                    const requestBody: EnvironmentSecretLaunchAdmissionBodyV1 = {
+                        serverId, environmentId: common.environmentId, targetLinkId: link.id,
+                        machineId: common.machineId, installationId: common.installationId, materialization,
+                    };
+                    const payload = { ...requestBody, proof: signMachineInstallationProof({
+                        payload: { version: 1, accountId: actor.id, machineId: common.machineId,
+                            installationId: common.installationId,
+                            deploymentSecretLaunch: { requestBodyDigest: computeEnvironmentSecretLaunchAdmissionDigestV1(requestBody) } },
+                        privateKey: f.controller.keys.secretKey,
+                    }) };
+                    return app.inject({ method: 'POST', url: path, payload, headers: {
+                        ...currentAccountStoredContentCompatibilityHeaders,
+                        [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                        [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+                        [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                        [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                            authorizationToken: authorization.token, effectActionId: actionId, target,
+                            installationId: common.installationId, requestId: authorization.binding.requestId,
+                            method: 'POST', path, body: payload, privateKey: f.controller.keys.secretKey,
+                        }),
+                    } });
+                };
+                const response = await launch({ kind: 'dataRole', targetLinkId: link.id, expectedRevision: common.expectedRevision });
+                expect.soft(response.statusCode).toBe(200);
+                expect.soft(response.json()).toMatchObject({ ok: true, grants: [{ resourceId: linkSecretId }] });
+                expect.soft((await launch({ kind: 'dataRole', targetLinkId: siblingLink.id, expectedRevision: common.expectedRevision })).statusCode).toBe(401);
+                const repository = { kind: 'managedBackupRepository', expectedRevision: common.expectedRevision };
+                if (actionId === 'deployments.backups.run') {
+                    const missing = await launch(repository);
+                    expect(missing.json()).toMatchObject({ ok: false, error: 'backup_repository_reseal_required' });
+                    await sealTo([...dataGrants, repositoryGrant]);
+                }
+                const delivery = await launch(repository);
+                expect(delivery.statusCode, delivery.statusCode === 200 ? undefined : delivery.body).toBe(200);
+                expect(delivery.json()).toMatchObject({ ok: true, grants: [{ resourceId: repositoryId }] });
+                expect((await launch({ ...repository, expectedRevision: common.expectedRevision + 1 })).statusCode).toBe(401);
+            }, { authentication: 'real' });
+        }
+        for (const [input, actor] of [
+            [backup, viewer],
+            [{ ...backup, targetLinkId: foreignLink.id }, f.account],
+            [{ ...backup, targetLinkId: retired.id }, f.account],
+            [{ ...backup, targetLinkId: f.link.id }, f.account],
+            [{ ...backup, installationId: crypto.randomUUID() }, f.account],
+        ] as const) {
+            const refused = await mint('deployments.backups.run', input, actor);
+            expect(refused.response.statusCode, refused.response.body).toBe(403);
+            expect(refused.response.json()).not.toHaveProperty('token');
+        }
+        const stranger = await mint('deployments.backups.run', backup, other.account);
+        expect(stranger.response.statusCode, stranger.response.body).toBe(409);
+        expect(stranger.response.json()).toMatchObject({ code: 'target_unavailable' });
+        const viewerRestore = await mint('deployments.backups.restore', restore, viewer);
+        expect(viewerRestore.response.statusCode, viewerRestore.response.body).toBe(403);
+        expect(viewerRestore.response.json()).not.toHaveProperty('token');
+        const stale = await mint('deployments.backups.restore', {
+            ...restore, expectedRevision: common.expectedRevision + 1,
+        });
+        expect(stale.response.json()).toMatchObject({ code: 'source_changed' });
+    });
+
     it('admits backup inventory for an Environment viewer while preserving write and foreign-target refusals', async () => {
         const f = await fixture('team', 'account');
         const foreign = await fixture();
@@ -6482,6 +6690,15 @@ describe('deployment children retain their controller Action authority', () => {
         const f = await fixture('account', 'account', { readableEnvironment: true });
         const foreign = await fixture('account', 'account', { readableEnvironment: true });
         const unrelated = await f.content('deployment-environment.v1');
+        const managedLink = async (environmentId: string, detachedAt: Date | null) => db.deploymentTargetLink.create({ data: {
+            environmentId, detachedAt, createdByAccountId: f.account.id,
+            ...await f.content('deployment-target-link.v1', { data: { engine: 'postgres' } }),
+            role: 'data', state: 'deployed', sourceKind: 'plugin', targetKind: 'platform',
+            pluginId: 'happier.deploy.neon', contributionLocalId: 'neon',
+        } });
+        const activeData = await managedLink(f.environment.id, null);
+        const retiredData = await managedLink(f.environment.id, new Date());
+        const foreignData = await managedLink(foreign.environment.id, null);
         const actionId = 'deployments.environments.update';
         const target = { kind: 'machine' as const, machineId: f.controller.id };
         const input = { serverId, environmentId: f.environment.id, expectedRevision: f.environmentRevision,
@@ -6510,6 +6727,7 @@ describe('deployment children retain their controller Action authority', () => {
                 [`/v1/projects/sources/${f.environment.projectSourceId}?serverId=${serverId}`, 'projects.sources.read'],
                 [`/v1/projects/${f.environment.projectSourceId}/deployment-defaults?serverId=${serverId}`, actionId],
                 [`/v1/artifacts/${f.environment.contentArtifactId}`, actionId],
+                [`/v1/artifacts/${activeData.contentArtifactId}`, actionId],
             ] as const) {
                 const read = await app.inject({ method: 'GET', url: path, headers: headers(path, effect) });
                 expect(read.statusCode, read.body).toBe(200);
@@ -6526,6 +6744,10 @@ describe('deployment children retain their controller Action authority', () => {
             const unrelatedContent = `/v1/artifacts/${unrelated.contentArtifactId}`;
             expect((await app.inject({ method: 'GET', url: unrelatedContent, headers: headers(unrelatedContent, actionId) })).statusCode)
                 .toBe(401);
+            for (const link of [retiredData, foreignData]) {
+                const path = `/v1/artifacts/${link.contentArtifactId}`;
+                expect((await app.inject({ method: 'GET', url: path, headers: headers(path, actionId) })).statusCode).toBe(401);
+            }
             // Backup source choices read the definition's workspace (J29, #130): only the requester's own
             // workspace references on this Home; the row owner keeps Account isolation.
             const rowsPath = '/v1/account/project-rows/list';
@@ -7891,6 +8113,63 @@ describe('deployment children retain their controller Action authority', () => {
         expect(await readDeploymentEnvironmentSetupHttpPurpose(db, binding, bindingAction, { method: 'POST',
             path: `/v1/deployments/environments/${f.environment.id}/secret-launch-admission`,
             body: preparation, routeInput: preparation, reviewedChild })).toBe(true);
+    });
+
+    it.each(['plain', 'e2ee'] as const)('binds a managed backup repository only to its Environment link and its controller (%s)', async contentMode => {
+        const f = await fixture('account', 'account', { readableEnvironment: true, contentMode });
+        const other = await fixture();
+        const createLink = async (environmentId: string, detachedAt: Date | null) => db.deploymentTargetLink.create({ data: {
+            environmentId, detachedAt, createdByAccountId: f.account.id, ...await f.content('deployment-target-link.v1'),
+            role: 'data', state: 'deployed', sourceKind: 'plugin', targetKind: 'platform',
+            pluginId: 'happier.deploy.neon', contributionLocalId: 'neon',
+        } });
+        const active = await createLink(f.environment.id, null);
+        const retired = await createLink(f.environment.id, new Date());
+        const foreign = await createLink(other.environment.id, null);
+        const secret = { v: 1, kind: 'password', name: 'Repository', value: 'fixture-repository-password' } as const;
+        const resourceId = await createFixtureSavedSecret(f.account.id, contentMode, secret);
+        const actionId = 'deployments.backups.configure';
+        const native = projectDeploymentNativeAdmissionV1(actionId, { serverId, environmentId: f.environment.id,
+            expectedRevision: f.environmentRevision, intent: 'save', configuration: {
+                configRevision: 1, destinationRef: { pluginId: 'happier.backup.destinations', localId: 'local' },
+                occurrenceId: 'test-repository', config: { path: '/backups' },
+                credentialBindings: [{ purpose: 'backupDestination', configKey: 'destination', role: 'repositoryPassword' }],
+                ownership: { environmentId: f.environment.id, prefix: 'env' },
+                sources: [{ kind: 'dump', sourceId: `dump:${active.id}`, service: active.id, consistency: 'logical', managedTargetLinkId: active.id }],
+                retention: { kind: 'keepEverything' },
+            } });
+        if (!native || !('kind' in native) || native.kind !== 'backupConfigure') throw new Error('Expected configure admission');
+        const binding = withMintedChildPlan({ ...f.authorization.binding, actionId, environmentId: f.environment.id,
+            deploymentNativeAdmission: native });
+        const seal = async (recipient: typeof f.controller) => sealMachineSecretGrant({ issuer: { homeId: serverId, accountId: f.account.id },
+            subject: { v: 1, kind: 'secret', environmentId: f.environment.id, machineId: recipient.id,
+                installationId: recipient.installationId, resourceId, resourceRevision: 1 },
+            installationXWingPublicKey: (await machineSecretGrantTestKeys(recipient.keys.secretKey)).xWingPublicKey,
+            content: { kind: 'secret', value: secret.value } });
+        const controllerGrant = await seal(f.controller);
+        const runtimeGrant = await seal(f.member);
+        const save = async (managedTargetLinkId: string, grants: readonly (typeof controllerGrant)[],
+            expectedRevision = f.environmentRevision, writer: typeof binding | null = binding) => {
+            const selected = { purpose: 'backupDestination', configKey: 'destination', role: 'repositoryPassword', managedTargetLinkId,
+                source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(resourceId), resourceRevision: 1 } } as const;
+            const prepared = DeploymentBindingsSetStorageInputV1Schema.parse({ serverId, environmentId: f.environment.id,
+                expectedRevision,
+                ...await f.content('deployment-environment.v1', { ...createDeploymentEnvironmentDetailV1().content, bindings: [selected] }),
+                referencedSavedSecretRevisions: captureDeploymentBindingSavedSecretRevisionsV1([selected]), grants });
+            return inTx(tx => setDeploymentEnvironmentBindingsInTx(tx, f.account.id, prepared, {}, writer ?? undefined));
+        };
+        for (const id of [foreign.id, retired.id]) expect(await save(id, [controllerGrant])).toMatchObject({ ok: false });
+        expect(await save(active.id, [runtimeGrant])).toMatchObject({ ok: false });
+        expect(await save(active.id, [controllerGrant, runtimeGrant])).toMatchObject({ ok: false });
+        expect(await save(active.id, [controllerGrant])).toMatchObject({ ok: true, revision: f.environmentRevision + 1 });
+        expect(await readEnvironmentMachineSecretGrantsInTx(db, { environmentId: f.environment.id })).toEqual([controllerGrant]);
+        const changedController = await db.deploymentEnvironment.update({ where: { id: f.environment.id },
+            data: { controllerMachineId: f.builder.id, revision: { increment: 1 } } });
+        const successorGrant = await seal(f.builder);
+        expect(await save(active.id, [successorGrant], changedController.revision, null)).toMatchObject({ ok: false });
+        expect(await readEnvironmentMachineSecretGrantsInTx(db, { environmentId: f.environment.id })).toEqual([controllerGrant]);
+        expect(await save(active.id, [successorGrant], changedController.revision)).toMatchObject({ ok: true });
+        expect(await readEnvironmentMachineSecretGrantsInTx(db, { environmentId: f.environment.id })).toEqual([successorGrant]);
     });
 
     it.each(['plain', 'e2ee'] as const)('settles the reviewed managed writer binding without publishing a Railway runtime Link (%s)', async contentMode => {

@@ -40,7 +40,9 @@ import { ListPresentationProvider } from '@/components/ui/lists/listPresentation
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import type { CustomModalInjectedProps } from '@/modal/types';
-import { useMachineDisplayNamesById } from '@/sync/store/hooks';
+import { useMachineDisplayNamesById, useServerScopedMachine } from '@/sync/store/hooks';
+import type { Machine } from '@/sync/domains/state/storageTypes';
+import { readDeploymentBackupManagedTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
@@ -76,7 +78,10 @@ import {
   deploymentRestoreOperands,
   retainedBackupFromSummary,
 } from './deploymentRestore';
-import { deploymentDataTargetOperands, selectDeploymentTargetRemovalChoicesV1 } from '@happier-dev/deployments';
+import {
+  deploymentDataTargetOperands, deploymentManagedPostgresqlBackupTargetOperands,
+  isManagedPostgresqlDataLinkV1, selectDeploymentTargetRemovalChoicesV1,
+} from '@happier-dev/deployments';
 import { useDeploymentEnvironmentDeletion } from './useDeploymentEnvironmentDeletion';
 import { showDeploymentDispositionSheet } from './DeploymentDispositionSheet';
 import { managedDataTargets } from './managedData';
@@ -102,6 +107,7 @@ type TemplateData = NonNullable<
 >[number];
 
 const noop = () => {};
+const selectMachineInstallationId = (machine: Machine | null) => machine?.installationId ?? null;
 
 /**
  * P9: one database of an Environment, pushed in place like a receipt. Identity, how apps reach it, its backups,
@@ -141,12 +147,18 @@ export function DeploymentDatabasePage(
     props.demand,
   );
   const presented = props.demand.mounted && props.demand.visible && props.demand.focused;
-  const backupConfiguration =
+  const selectedManagedLink = database?.kind === 'managed' && isManagedPostgresqlDataLinkV1(database.link)
+    ? database.link.targetLink.id : null;
+  const activeSelfHosted = !redacted && database?.kind === 'selfHosted' && !database.neverDeployed;
+  const canBackup = activeSelfHosted || selectedManagedLink !== null;
+  const configuredBackup =
     detail?.content?.backup && 'configRevision' in detail.content.backup
       ? detail.content.backup
       : null;
+  const configuredManagedLink = configuredBackup ? readDeploymentBackupManagedTargetLinkIdV1(configuredBackup.sources) : undefined;
+  const backupConfiguration = (configuredManagedLink ?? null) === selectedManagedLink ? configuredBackup : null;
   // The Environment's configured backup stream also runs here: its triggers read under Also runs here (Plan 05).
-  const backupEnvironmentId = backupConfiguration ? detail?.environment.id ?? null : null;
+  const backupEnvironmentId = backupConfiguration && activeSelfHosted ? detail?.environment.id ?? null : null;
   const backupServerId = detail?.environment.serverId ?? null;
   const backupContext = React.useMemo(() => backupEnvironmentId && backupServerId
     ? [{ kind: 'backup' as const, serverId: backupServerId, environmentId: backupEnvironmentId }] : undefined,
@@ -160,29 +172,28 @@ export function DeploymentDatabasePage(
         : null,
     [lifetime, projectSourceId],
   );
-  const target =
-    detail && database?.kind === 'selfHosted'
-      ? deploymentDataTargetOperands(detail)
+  const controllerInstallationId = useServerScopedMachine(
+    selectedManagedLink ? lifetime?.scope.serverId : null,
+    selectedManagedLink ? detail?.environment.controllerMachineId : null,
+    selectMachineInstallationId,
+  );
+  const target = detail && database?.kind === 'selfHosted'
+    ? deploymentDataTargetOperands(detail)
+    : detail && selectedManagedLink && detail.environment.capabilities.manage
+      ? deploymentManagedPostgresqlBackupTargetOperands(detail, selectedManagedLink, controllerInstallationId)
       : null;
-  const factsInput =
-    target && activeId && backupConfiguration
-      ? {
-          ...target,
-          deploymentId: activeId,
-          configRevision: backupConfiguration.configRevision,
-        }
-      : null;
-  // The kept restore points the destination reports for this database's own dump sources (the facts row's count).
-  const restorePointSourceIds = database?.kind === 'selfHosted' && backupConfiguration
-    ? backupConfiguration.sources.filter((source) => source.kind === 'dump' && source.service === database.data.service)
-      .map((source) => source.sourceId)
+  const factsInput = target && backupConfiguration && (activeId || selectedManagedLink)
+    ? { ...target, ...(activeId ? { deploymentId: activeId } : {}), configRevision: backupConfiguration.configRevision }
+    : null;
+  const backupServiceId = database?.kind === 'selfHosted' ? database.data.service : selectedManagedLink;
+  const restorePointSourceIds = backupServiceId && backupConfiguration
+    ? backupConfiguration.sources.filter(source => source.kind === 'dump' && source.service === backupServiceId)
+      .map(source => source.sourceId)
     : null;
   const backup = useDeploymentBackupFacts(actions, factsInput, presented, restorePointSourceIds);
-  const activeSelfHosted = !redacted && database?.kind === 'selfHosted' && !database.neverDeployed;
-  // One controller for Back up now (section title and missed notice), a backup's checks and Remove old backups now.
-  const backupOperations = useDeploymentBackupOperations({ detail: activeSelfHosted ? detail ?? null : null,
-    configuration: activeSelfHosted ? backupConfiguration ?? null : null, actions,
-    review: props.review, onSettled: backup.reload });
+  const backupOperations = useDeploymentBackupOperations({ detail: canBackup ? detail : null,
+    configuration: backupConfiguration, ...(selectedManagedLink ? { backupInput: factsInput } : {}),
+    actions, review: props.review, onSettled: backup.reload });
   const restoreDrill = useDeploymentRestoreDrill(lifetime && activeSelfHosted ? detail?.environment.serverId ?? null : null);
   // Use the section's existing outcome banner for target and navigation refusals.
   const consoleOpen = useDeploymentChangePress(props.review, noop);
@@ -429,7 +440,7 @@ export function DeploymentDatabasePage(
   // unavailable, reloading, or retried. A deploy's pre-migration capture restores through its receipt; any
   // other retained run's snapshot names its run (`backupOperationId`, T2-DATA 16:06).
   const retainedInventory = backup.inventory;
-  const canLoadChoices = Boolean(actions && factsInput && target && activeId && database.kind === 'selfHosted');
+  const canLoadChoices = Boolean(actions && factsInput && target && (activeId || selectedManagedLink));
   const uploadDatabase = database.kind === 'selfHosted'
     ? deploymentRestoreDatabaseUploadDestination(database.data.service, database.data.engine, retainedBackup)
     : null;
@@ -442,16 +453,17 @@ export function DeploymentDatabasePage(
   const uploadTarget: DeploymentRestoreSheetInput['uploadTarget'] = lifetime && target && activeId && uploadDestinations.length
     ? { scope: lifetime.scope, operands: { ...target, deploymentId: activeId }, destinations: uploadDestinations } : undefined;
   const restoreMachineId = restoreOperands?.machineId ?? target?.machineId ?? null;
-  const openRestore = restoreAction && canLoadChoices && actions && factsInput && target && activeId && database.kind === 'selfHosted' && restoreMachineId ? () => {
+  const openRestore = restoreAction && canLoadChoices && actions && factsInput && target && backupServiceId && restoreMachineId ? () => {
     let canReuseRetained = true;
     const loadChoices = async (signal: AbortSignal): Promise<readonly DeploymentRestoreChoice[]> => {
       const inventory = canReuseRetained && retainedInventory
         ? (canReuseRetained = false, retainedInventory)
         : await actions.backupInventory(factsInput, { signal });
-      const dump = backupConfiguration?.sources.find((source) => source.kind === 'dump' && source.service === database.data.service);
+      const dump = backupConfiguration?.sources.find((source) => source.kind === 'dump' && source.service === backupServiceId);
       return deploymentBackupCaptureChoices({ inventory, target, deploymentId: activeId,
         sourceId: dump?.sourceId ?? null, backupSources: backupConfiguration?.sources,
-        service: database.data.service, database: retainedBackup?.service === database.data.service ? retainedBackup.database : '', retainedChoice });
+        service: backupServiceId, database: retainedBackup?.service === backupServiceId ? retainedBackup.database : '',
+        ...(selectedManagedLink ? { managed: true } : {}), retainedChoice });
     };
     showDeploymentRestoreSheet({
       serverId: detail.environment.serverId,
@@ -510,7 +522,7 @@ export function DeploymentDatabasePage(
   // A readback that checked this very backup is said beside it (lab dDb "verified"); an older check is not.
   const verification = ready?.history?.lastVerification;
   const lastVerified = !!lastGood && verification?.backupOperationId === lastGood.operationId && verification.result === 'verified';
-  const headerFacts: FactStripFact[] = !redacted && database.kind === 'selfHosted' ? [
+  const headerFacts: FactStripFact[] = !redacted && canBackup ? [
     { key: 'lastBackup', label: t('projects.deployments.databaseLastBackup'),
       value: facts?.status === 'loading' ? t('common.loading')
         : lastGood ? formatAsOfTime(lastGood.completedAt) : t('projects.deployments.databaseNoBackupYet'),
@@ -519,11 +531,11 @@ export function DeploymentDatabasePage(
     ...(ready?.restorePoints ? [{ key: 'restorePoints', label: t('projects.deployments.databaseRestorePoints'),
       value: ready.restorePoints.status === 'ready' ? String(ready.restorePoints.count) : '—' }] : []),
     // A self-hosted database is one service on one server (lab database/selfhosted, J5); said once, here.
-    { key: 'availability', label: t('projects.deployments.databaseAvailability'),
+    ...(database.kind === 'selfHosted' ? [{ key: 'availability', label: t('projects.deployments.databaseAvailability'),
       value: t('projects.deployments.databaseAvailabilityOneServer'),
       detail: t('projects.deployments.databaseAvailabilityNotHighlyAvailable') },
     { key: 'size', label: t('projects.deployments.services.sizeLabel'),
-      value: describeDatabaseSize(measured, 'labelled') },
+      value: describeDatabaseSize(measured, 'labelled') }] : []),
   ] : [];
   // The variables that carry this database to its Environment's apps, by the names its template declares.
   const databaseVariableNames = database.kind === 'selfHosted'
@@ -655,7 +667,7 @@ export function DeploymentDatabasePage(
             </ItemGroup>
           ) : null}
 
-          {!redacted && database.kind === 'managed' ? (
+          {!redacted && database.kind === 'managed' && !selectedManagedLink ? (
             <ItemGroup
               testID={`${id}.backups.providerManaged`}
               title={t('projects.deployments.dataBackups')}
@@ -664,12 +676,12 @@ export function DeploymentDatabasePage(
             </ItemGroup>
           ) : null}
 
-          {!redacted && database.kind === 'selfHosted' && !backupConfiguration ? (
+          {!redacted && canBackup && !backupConfiguration ? (
             // Nothing copies this database yet: say what that means and lead to the one place that sets it up.
             <ItemGroup
               testID={`${id}.backups`}
               title={t('projects.deployments.dataBackups')}
-              description={t('projects.deployments.databaseBackupsUnprotected')}
+              description={database.kind === 'selfHosted' ? t('projects.deployments.databaseBackupsUnprotected') : undefined}
             >
               {/* Last backup is said once, in the facts row under the header (lab dDb). */}
               {detail.environment.capabilities.manage ? (
@@ -683,7 +695,7 @@ export function DeploymentDatabasePage(
             </ItemGroup>
           ) : null}
 
-          {!redacted && database.kind === 'selfHosted' && backupConfiguration ? (
+          {!redacted && canBackup && backupConfiguration ? (
             <ItemGroup
               testID={`${id}.backups`}
               title={t('projects.deployments.dataBackups')}

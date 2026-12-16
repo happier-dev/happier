@@ -54,7 +54,7 @@ type Input = Readonly<{
   source: Detail;
   data: Data;
   actions: Actions;
-  backupTarget: Parameters<Actions['runBackup']>[0] | null;
+  backupTarget: ReturnType<typeof deploymentBackupTargetOperands>;
   review: DeploymentReviewHandle;
   lifetime: ServerAccountScopeLifetime;
 }>;

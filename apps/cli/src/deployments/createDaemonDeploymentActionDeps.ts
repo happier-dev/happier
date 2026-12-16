@@ -84,7 +84,9 @@ import { readDeploymentTargetLinkArtifactV1, readDeploymentReceiptArtifactV1,
 import { readDeploymentReceiptActionFactsV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1, type DeploymentContentV1, type DeploymentMachineResultV1, type DeploymentReceiptHeaderV1, type DeploymentSourceIntentV1, DeploymentContentV1Schema, DeploymentEnvironmentContentV1Schema, DeploymentDataTeardownContentV1Schema, DeploymentOwnServerContentV1Schema, DeploymentPlatformContentV1Schema, DeploymentProviderTeardownContentV1Schema, OwnServerDeploymentInputBasisV1Schema, getDeploymentTargetLinkCustodyLineageV1, getDeploymentTargetLinkLineageV1 } from '@happier-dev/deployments/contracts/v1';
 import { readDeploymentEnvironmentArtifactV1, createDeploymentReceiptArtifactHeaderV1, resolveStatelessDeploymentMoveSourceV1 } from '@happier-dev/deployments';
 import { admitDeploymentSourceIntent } from './deploymentSourceAdmission';
-import { findExistingNativeComposeTargetLinkV1, readCreatedPlatformResourceName } from '@happier-dev/deployments';
+import { findExistingNativeComposeTargetLinkV1, isCurrentManagedDataLinkV1, isManagedPostgresqlDataLinkV1,
+    readCreatedPlatformResourceName } from '@happier-dev/deployments';
+import { readDeploymentBackupManagedTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { createDeploymentMemberVersionProjectionV1, deploymentDomainProbeVantageV1,
     projectDeploymentDomainHealthFactsV1 } from '@happier-dev/deployments';
@@ -140,6 +142,7 @@ import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecr
 import { createOwnServerDeploymentTargetForHost, type OwnServerDeploymentRuntime,
     type OwnServerDeploymentTransition, type OwnServerDeploymentTargetHostInput,
     type OwnServerDeploymentReview, type OwnServerDeploymentReviewRequest } from './targets/ownServer/ownServerDeploymentTarget';
+import { createManagedPostgresBackupPortForHost } from './targets/managedPostgresBackup';
 import { DEFAULT_OWN_SERVER_DEPLOYMENT_ON_FAILURE, prepareOwnServerDeploymentCandidate } from './targets/ownServer/prepareCandidate';
 import { admitOwnServerDeploymentTargetLink, requireOwnServerDeploymentBuildMachine } from './targets/ownServer/ownServerTargetAdmission';
 import { normalizeNativeComposePlatform } from '@/daemon/local/services/launch/nativeComposeImageIdentity';
@@ -959,7 +962,17 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         }
         return null;
     };
-    const target = createOwnServerDeploymentTargetForHost(targetHost);
+    const target = createOwnServerDeploymentTargetForHost({
+        ...targetHost,
+        managedPostgresBackup: createManagedPostgresBackupPortForHost({
+            credentials: host.credentials,
+            serverId: host.serverId,
+            serverHttpBaseUrl: host.serverHttpBaseUrl,
+            machineId: host.machineId,
+            get installationId() { return readInstallationIdentityIfExistsSync()?.installationId; },
+            acquirePluginRuntimeRegistryLease: host.acquirePluginRuntimeRegistryLease,
+        }),
+    });
     const injectedTeardown = createDeploymentTeardownExecutor({ ...targetHost, boundary: host.teardownBoundary });
     const readPreparedDeploymentContent = async (request: Readonly<{ input: DeploymentDeployInputV1; context: ActionExecutorContext }>) => {
         try {
@@ -1859,6 +1872,10 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         artifacts, assertCurrent,
         resolveRequestHeaders: headers,
         readEnvironment: request => readDeploymentEnvironmentForHost(request, { readMetadata: readEnvironmentMetadata, open, assertCurrent }),
+        async readManagedBackupLink(environment, targetLinkId, context) {
+            const link = environment.targetLinks.find(link => link.id === targetLinkId && isCurrentManagedDataLinkV1(link));
+            return link !== undefined && isManagedPostgresqlDataLinkV1(await readTargetLink(link, context));
+        },
         async resolveCreationDefaults(environment, explicit, context) {
             const defaults = await atHome(() => prepareDeploymentCreationDefaultsForHost({
                 projectSourceId: environment.environment.projectSourceId, actionId: DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1,
@@ -2135,7 +2152,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 const setup = destinationSetup ? prepareBackupAnotherMachineChildrenForHost({
                     serverId: input.data.serverId, setup: destinationSetup }) : null;
                 const savesBindings = input.data.intent !== 'test' && (input.data.intent === 'rekeyAndSave'
-                    || Boolean(input.data.backupBindings?.length) || destinationSetup !== undefined);
+                    || Boolean(input.data.backupBindings?.length) || destinationSetup !== undefined
+                    || readDeploymentBackupManagedTargetLinkIdV1(input.data.configuration.sources) !== undefined);
                 const children = [...(setup?.children ?? []),
                     ...(savesBindings ? [{ action: 'deployments.bindings.set' as const,
                         role: DEPLOYMENT_BACKUP_BINDINGS_CHILD_ROLE_V1 }] : [])];
@@ -2730,7 +2748,9 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         const environment = await readDeploymentEnvironmentForHost({ environmentId: request.environmentId, context }, {
                             readMetadata: async () => detail, open, assertCurrent,
                         });
-                        return host.runtime.prepareBackupSourceChoices({ environment, context });
+                        const targetLinks = await Promise.all(environment.targetLinks.filter(isCurrentManagedDataLinkV1)
+                            .map(link => readTargetLink(link, context)));
+                        return host.runtime.prepareBackupSourceChoices({ environment: { ...environment, targetLinks }, context });
                     }) : undefined;
                     return { ...preview,
                         ...(backupSourceChoices ? { backupSourceChoices } : {}) };

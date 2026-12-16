@@ -14,10 +14,16 @@ export * from './deploymentBackupHistoryV1.js';
 
 /** Shared backup evidence and policy: deployment-protocol consumes this same closed wire owner. */
 export const DeploymentBackupSourceV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('dump'), sourceId: text, service: text, consistency: z.literal('logical') }),
+  z.strictObject({ kind: z.literal('dump'), sourceId: text, service: text, consistency: z.literal('logical'),
+    managedTargetLinkId: z.optional(id) }),
   z.strictObject({ kind: z.literal('volume'), sourceId: text, service: text, volume: text, consistency: z.literal('stopDuringCopy') }),
 ]));
 export type DeploymentBackupSourceV1 = z.infer<typeof DeploymentBackupSourceV1Schema>;
+export function readDeploymentBackupManagedTargetLinkIdV1(sources: readonly DeploymentBackupSourceV1[]): string | undefined {
+  const [source] = sources;
+  return sources.length === 1 && source?.kind === 'dump' && source.service === source.managedTargetLinkId
+    ? source.managedTargetLinkId : undefined;
+}
 /** Restic 0.19.1 repository, snapshot and tree identities are full SHA-256 hex strings. */
 const nativeDigest = lazyZodSchema(() => z.string().check(z.regex(/^[0-9a-f]{64}$/u)));
 const processedCount = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)));
@@ -168,7 +174,7 @@ export type DeploymentBackupRestoreCaptureV1 = z.infer<typeof DeploymentBackupRe
 
 /** Exact configured capture target; the installed host resolves configuration and credentials. */
 export const DeploymentBackupTargetV1Schema = lazyZodSchema(() => z.strictObject({
-  serverId: id, environmentId: id, machineId: id, installationId: id, targetLinkId: id, deploymentId: id,
+  serverId: id, environmentId: id, machineId: id, installationId: id, targetLinkId: id, deploymentId: z.optional(id),
 }));
 export type DeploymentBackupTargetV1 = z.infer<typeof DeploymentBackupTargetV1Schema>;
 const target = () => ({ ...DeploymentBackupTargetV1Schema.shape, expectedRevision: revision, configRevision: revision });

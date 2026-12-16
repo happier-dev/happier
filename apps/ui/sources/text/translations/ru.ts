@@ -21486,6 +21486,7 @@ settingsSession: {
       restoreTitle: "Восстановить резервную копию",
       restoreLead: ({ name }: { name: string }) => `Заменяет данные ${name} этой копией. Happier проверяет её и сначала сохраняет текущие данные; ничего не заменяется, пока вы не подтвердите.`,
       restoreReadyLead: ({ name }: { name: string }) => `Копия в порядке, текущие данные сохранены. Замену данных ${name} здесь нельзя отменить; вернуться можно через страховочную копию.`,
+      restoreReadyLeadManaged: "Приостановите приложения, которые записывают данные в эту базу. Happier создаст резервную копию перед заменой данных.",
       restoreReadyLeadEmpty: ({ name }: { name: string }) => `Копия в порядке. В базе данных ${name} ещё нет данных, поэтому сохранять было нечего.`,
       restoreBackup: "Копия",
       restoreBackupBefore: ({ version, time }: { version: string; time: string }) => `До ${version} · ${time}`,

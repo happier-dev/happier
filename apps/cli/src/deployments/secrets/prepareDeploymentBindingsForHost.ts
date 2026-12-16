@@ -16,6 +16,7 @@ import { createDeploymentEnvironmentContentArtifactIdV1, createDeploymentLinkCon
 import { readHostAdmittedReviewedChildV1, readHostAdmittedReviewedChildRoleV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { createDeploymentPreparationContentArtifactIdV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { deploymentPreparationOperationForActionV1 } from '@happier-dev/protocol/deployments/deploymentPreparationAdmissionV1';
+import { DEPLOYMENT_BACKUP_BINDINGS_CHILD_ROLE_V1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_DATABASE_READ_ACCESS_BINDINGS_CHILD_ROLE_V1,
     DEPLOYMENT_TELEMETRY_BINDINGS_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -118,6 +119,7 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
             const childRole = readHostAdmittedReviewedChildRoleV1(request.context, DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, request.input);
             const telemetryChild = childRole === DEPLOYMENT_TELEMETRY_BINDINGS_CHILD_ROLE_V1;
             const databaseReadAccessChild = childRole === DEPLOYMENT_DATABASE_READ_ACCESS_BINDINGS_CHILD_ROLE_V1;
+            const backupBindingsChild = childRole === DEPLOYMENT_BACKUP_BINDINGS_CHILD_ROLE_V1;
             if (('telemetryMachineId' in input && input.telemetryMachineId !== undefined || 'telemetry' in input && input.telemetry !== undefined
                 || 'telemetryCollector' in input && input.telemetryCollector !== undefined
                 || 'eventsPublicKey' in input && input.eventsPublicKey !== undefined) && !telemetryChild)
@@ -162,7 +164,7 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
             const platformLink = runtimeLink?.source.kind === 'plugin' ? runtimeLink : undefined;
             // A reviewed read-setup child writes one managed database login: the same managed-data-role writer
             // as any other managed login, never the provider Variables writer.
-            const platformBindingWrite = platformLink && !request.buildMachineId && !request.environmentUpdate;
+            const platformBindingWrite = platformLink && !request.buildMachineId && !request.environmentUpdate && !backupBindingsChild;
             const managedPlatformBindings = platformBindingWrite && isManagedDeploymentDataRoleBindingPatchV1(input);
             const open = (id: string) => artifacts.read(id, { signal: context.signal, prepareRecipients: false,
                 includeSharedAudience: false, authorizationHeaders: headers });
@@ -265,6 +267,10 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                 const keep = new Set(input.providerVariables.keepTheirs);
                 candidate.content.bindings = candidate.content.bindings.filter(binding => binding.purpose !== 'variable' || !keep.has(binding.name));
             }
+            const managedBackupLinkIds = backupBindingsChild ? [...new Set(candidate.content.bindings.flatMap(binding =>
+                binding.purpose === 'backupDestination' && binding.managedTargetLinkId ? [binding.managedTargetLinkId] : []))] : [];
+            const retainsManagedBackup = !backupBindingsChild && current.content.bindings.some(binding =>
+                binding.purpose === 'backupDestination' && binding.managedTargetLinkId !== undefined);
             const dataRoleTargetLinkIds = [...new Set(candidate.content.bindings.filter(isManagedDeploymentDataRoleBindingV1)
                 .map(binding => binding.targetLinkId))];
             const selectedCaptures = captureDeploymentBindingSavedSecretRevisionsV1(candidate.content.bindings);
@@ -374,7 +380,8 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
             }
             // References can be authored before placement. The shared binding owner
             // decides which uses need a destination; no secret is acquired without one.
-            if (!targetLinkId && !loaded.environment.buildMachineId && !request.buildMachineId && dataRoleTargetLinkIds.length === 0) {
+            if (!targetLinkId && !loaded.environment.buildMachineId && !request.buildMachineId
+                && dataRoleTargetLinkIds.length === 0 && managedBackupLinkIds.length === 0 && !retainsManagedBackup) {
                 const prepared = await prepareEnvironmentSecretBindings({ issuer, environmentId: input.environmentId,
                     bindings: candidate.content.bindings, previousBindings: current.content.bindings,
                     runtimeInstallations: [], existingGrants: [], assertCurrent });
@@ -396,10 +403,11 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                 ...(request.environmentUpdate ? { environmentUpdate: true } : {}),
                 domainIds: request.environmentUpdate || managedPlatformBindings ? [] : [...new Set([...candidate.content.bindings, ...current.content.bindings].flatMap(binding =>
                     binding.purpose === 'domainCredential' ? [binding.domainId] : []))],
-                dataRoleTargetLinkIds,
+                dataRoleTargetLinkIds: [...new Set([...dataRoleTargetLinkIds, ...managedBackupLinkIds])],
                 context, signal: context.signal ?? new AbortController().signal });
             const retainedAdmission = admission;
-            const writer = managedPlatformBindings ? 'managedDataRoles' : request.environmentUpdate ? 'environment' : undefined;
+            const writer = managedPlatformBindings ? 'managedDataRoles' : request.environmentUpdate ? 'environment'
+                : backupBindingsChild ? 'backupBindings' : retainsManagedBackup ? 'bindings' : undefined;
             const retainedOperationalGrants = writer
                 ? readRetainedOperationalEnvironmentBindingGrantsV1({ previousBindings: current.content.bindings,
                     bindings: candidate.content.bindings, existingGrants: retainedAdmission.grants, writer }) : [];
@@ -433,6 +441,8 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                 domains: domainDestinations.domains.map(domain => ({ domainId: domain.domainId,
                     installations: domain.installations.map(decodeInstallation) })) } : undefined;
             const controllerInstallation = retainedAdmission.bindingPreparation.controllerInstallation;
+            const managedBackupInstallations = controllerInstallation && managedBackupLinkIds.length > 0
+                ? new Map(managedBackupLinkIds.map(id => [id, decodeInstallation(controllerInstallation)])) : undefined;
             const managedDataRoleDestinations = controllerInstallation
                 ? [...preparedBindings, ...previousBindings].flatMap(binding => binding.purpose === 'dataRole'
                     && 'targetLinkId' in binding && dataRoleTargetLinkIds.includes(binding.targetLinkId)
@@ -448,6 +458,7 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
             const prepared = await prepareEnvironmentSecretBindings({ issuer, environmentId: input.environmentId,
                 bindings: preparedBindings, previousBindings,
                 runtimeInstallations: retainedAdmission.bindingPreparation.runtimeInstallations.map(decodeInstallation),
+                ...(managedBackupInstallations ? { managedBackupInstallations } : {}),
                 ...(buildInstallation ? { buildInstallation: decodeInstallation(buildInstallation) } : {}),
                 ...(decodedDomainDestinations ? { domainDestinations: decodedDomainDestinations } : {}),
                 ...(operationalDestinations.length ? { operationalDestinations } : {}),

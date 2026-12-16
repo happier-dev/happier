@@ -382,6 +382,7 @@ function DeploymentRestoreSheet(
   const backup = target?.backup ?? null;
   const takenAtMs = preparation?.takenAtMs ?? backup?.takenAtMs ?? null;
   const destination = preparation?.destination ?? (backup ? { adapter: 'postgres-v1' as const, service: backup.service, database: backup.database } : null);
+  const managedRestore = preparation?.destination.adapter === 'managed-postgres-v1';
   const facts: Array<Readonly<{ key: string; label: string; value: string }>> = destination ? [
     { key: 'backup', label: t('projects.deployments.restoreBackup'), value: uploaded ? t('projects.deployments.settingsSections.restoreExtended.uploaded')
       : backup ? backupLabel(backup, takenAtMs) : t('projects.deployments.restoreBackupRetained') },
@@ -394,7 +395,7 @@ function DeploymentRestoreSheet(
         database: destination.adapter === 'sqlite-v1' ? destination.path : destination.database,
       }) },
     { key: 'machine', label: t('projects.deployments.machine'), value: props.machine },
-    ...(preparation && !freshRestore ? [{ key: 'safety', label: t('projects.deployments.restoreSafety'), value: preparation.safetyBackup
+    ...(preparation && !freshRestore && !managedRestore ? [{ key: 'safety', label: t('projects.deployments.restoreSafety'), value: preparation.safetyBackup
       ? preparation.safetyBackup.savedAtMs === null ? t('projects.deployments.restoreSafetySavedNow')
         : t('projects.deployments.restoreSafetySaved', { time: formatAsOfTime(preparation.safetyBackup.savedAtMs) })
       : t('projects.deployments.restoreSafetyNotNeeded') }] : []),
@@ -562,6 +563,8 @@ function DeploymentRestoreSheet(
         <Text style={deploymentSheetStyles.lead}>
           {freshRestore
             ? t(preparation ? 'projects.deployments.settingsSections.restoreExtended.freshReady' : 'projects.deployments.settingsSections.restoreExtended.freshLead')
+            : managedRestore
+            ? t('projects.deployments.restoreReadyLeadManaged')
             : preparation
             ? preparation.safetyBackup
               ? t('projects.deployments.restoreReadyLead', { name: props.name })

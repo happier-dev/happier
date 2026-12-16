@@ -10,7 +10,7 @@ import { isDeploymentDomainChildActionIdV1, isDeploymentBackupActionIdV1, DEPLOY
 import { DeploymentBackupConfigureInputV1Schema, DeploymentBackupConfigureIntentV1Schema } from './deploymentBackupConfigureV1.js';
 import { DeploymentEnvironmentTelemetrySetInputV1Schema, DeploymentMachineTelemetrySetInputV1Schema } from './deploymentTelemetryV1.js';
 import { DeploymentBackupHistoryInputV1Schema, DeploymentBackupTestInputV1Schema, DeploymentBackupInventoryInputV1Schema, DeploymentBackupRunInputV1Schema, DeploymentBackupVerifyInputV1Schema,
-  DeploymentBackupPruneInputV1Schema, DeploymentBackupActionInputSchemasV1 } from './deploymentBackupActionsV1.js';
+  DeploymentBackupPruneInputV1Schema, DeploymentBackupActionInputSchemasV1, readDeploymentBackupManagedTargetLinkIdV1 } from './deploymentBackupActionsV1.js';
 import { DeploymentDomainAddInputV1Schema, DeploymentDomainMaintenanceReplaceInputV1Schema, DeploymentDomainRemoveInputV1Schema,
   DeploymentDomainAttachedVerifyInputV1Schema, DeploymentDomainPreviewInputV1Schema } from './deploymentDomainV1.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
@@ -73,6 +73,7 @@ export type DeploymentBackupNativeAdmissionV1 = z.infer<typeof DeploymentBackupN
 export const DeploymentBackupConfigureNativeAdmissionV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('backupConfigure'), actionId: z.literal(DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1),
   environmentId: id, expectedRevision: revision, intent: DeploymentBackupConfigureIntentV1Schema,
+  managedTargetLinkId: z.optional(id),
   receiverMachineId: z.optional(id),
   receiverInstallationId: z.optional(id),
   inputDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
@@ -146,8 +147,11 @@ export function projectDeploymentNativeAdmissionV1(actionId: string, input: unkn
   }
   if (actionId === DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1) {
     const value = DeploymentBackupConfigureInputV1Schema.parse(input);
+    const managedTargetLinkId = 'configuration' in value
+      ? readDeploymentBackupManagedTargetLinkIdV1(value.configuration.sources) : undefined;
     return DeploymentBackupConfigureNativeAdmissionV1Schema.parse({ kind: 'backupConfigure', actionId,
       environmentId: value.environmentId, expectedRevision: value.expectedRevision, intent: value.intent,
+      ...(managedTargetLinkId ? { managedTargetLinkId } : {}),
       ...('destinationSetup' in value && value.destinationSetup ? {
         receiverMachineId: value.destinationSetup.machineId,
         receiverInstallationId: value.destinationSetup.expectedInstallationId,

@@ -20,7 +20,7 @@ import type { DatabaseMoveCutoverSelection } from './databaseMoveCutover';
  * is the capture the restore Action admits; the snapshot names the exact backup inside it.
  */
 export type DeploymentRetainedBackup = Readonly<{
-  deploymentId: string;
+  deploymentId?: string;
   restoreBackupId: string;
   takenAtMs: number;
   service: string;
@@ -128,8 +128,7 @@ export function deploymentRestoreOperands(
   }>,
 ): DeploymentRestoreOperands | null {
   const target = deploymentDataTargetOperands(copy?.detail ?? detail);
-  if (!target) return null;
-  if (copy && !detail.runtimeTargetLink) return null;
+  if (!target || !backup.deploymentId || (copy && !detail.runtimeTargetLink)) return null;
   return {
     ...target,
     deploymentId: backup.deploymentId,
@@ -152,21 +151,24 @@ export type DeploymentBackupCaptureChoice = DeploymentRestoreChoice & Readonly<{
 export function deploymentBackupCaptureChoices(input: Readonly<{
   inventory: DeploymentBackupInventoryResultV1;
   target: NonNullable<ReturnType<typeof deploymentDataTargetOperands>>;
-  deploymentId: string;
+  deploymentId?: string | null;
   sourceId: string | null;
   service: string;
   database: string;
+  managed?: true;
   backupSources?: readonly DeploymentBackupSourceV1[];
   retainedChoice?: DeploymentRestoreChoice | null;
 }>): readonly DeploymentBackupCaptureChoice[] {
   const sources = new Map(input.backupSources?.map(source => [source.sourceId, source]));
-  const listed = input.inventory.snapshots.map((entry): DeploymentBackupCaptureChoice => {
+  const listed = input.inventory.snapshots
+    .filter(entry => !input.managed || (entry.source?.kind === 'dump' && entry.source.sourceId === input.sourceId))
+    .map((entry): DeploymentBackupCaptureChoice => {
     const snapshotId = entry.snapshot.snapshotId;
     const takenAtMs = Date.parse(entry.snapshot.time);
     const verification = entry.verification.kind === 'verified' ? entry.verification : null;
     const run = verification?.backupOperationId;
     const capture = verification?.capture;
-    const copyFrom = !capture && run && entry.source?.kind === 'dump' && entry.source.sourceId === input.sourceId ? {
+    const copyFrom = !capture && run && input.deploymentId && entry.source?.kind === 'dump' && entry.source.sourceId === input.sourceId ? {
       environmentId: input.target.environmentId, targetLinkId: input.target.targetLinkId,
       deploymentId: input.deploymentId, snapshotId, backupOperationId: run,
     } : null;
@@ -176,11 +178,11 @@ export function deploymentBackupCaptureChoices(input: Readonly<{
       ...(source && source.kind === entry.source?.kind ? { backupSource: source } : {}),
       restore: run ? {
       // An Environment-wide list holds every source's snapshots: each restores into its own service.
-      backup: { deploymentId: input.deploymentId, restoreBackupId: snapshotId, takenAtMs,
+      backup: { ...(input.deploymentId ? { deploymentId: input.deploymentId } : {}), restoreBackupId: snapshotId, takenAtMs,
         service: capture?.service ?? source?.service ?? input.service, database: capture?.database ?? input.database, versionLabel: null },
-      operands: { ...input.target, deploymentId: input.deploymentId,
+      operands: { ...input.target, ...(input.deploymentId ? { deploymentId: input.deploymentId } : {}),
         source: { kind: 'repository', snapshotId, backupOperationId: run },
-        ...(capture ? { destination: { kind: 'freshDatabase', service: capture.service, database: capture.database } } : {}) },
+        ...(capture && !input.managed ? { destination: { kind: 'freshDatabase', service: capture.service, database: capture.database } } : {}) },
     } : null };
   });
   // A receipt-only capture remains recoverable, but cannot seed a portable copy
@@ -197,7 +199,7 @@ export type DeploymentRestorePreparation = Readonly<{
   destination: DeploymentRestorePreparationV1['prepared']['destination'];
   snapshot: DeploymentNativeSnapshotOfferV1 | null;
   snapshotUnavailable: DeploymentNativeSnapshotUnavailableV1 | null;
-  /** When the destination held data, the verified safety backup taken first; null when there was nothing to save. */
+  /** A verified safety backup recorded by prepare, when that restore path takes one. */
   safetyBackup: Readonly<{ savedAtMs: number | null }> | null;
 }>;
 

@@ -65,6 +65,35 @@ function fixture() {
 }
 
 describe('backup configure coordinator', () => {
+    it('saves the existing repository credential again only for the selected managed link', async () => {
+        const f = fixture();
+        const source = { kind: 'dump', sourceId: 'managed-postgres', service: 'managed-postgres', consistency: 'logical',
+            managedTargetLinkId: 'managed-postgres' } as const;
+        const writes: unknown[] = [];
+        const configure = createDeploymentBackupConfigureActionForHost({
+            ...f.host,
+            async readManagedBackupLink(environment, targetLinkId) {
+                return environment.environment.id === f.environment.environment.id && targetLinkId === 'managed-postgres';
+            },
+            async saveBackupBindings(input) {
+                writes.push(input.bindings);
+                return { ok: true, revision: input.expectedRevision + 1 };
+            },
+        });
+        for (const sources of [
+            [{ ...source, managedTargetLinkId: 'another-environment' }],
+            [source, ...configuration.sources],
+        ]) {
+            await expect(configure({ ...f.input, intent: 'save', configuration: { ...configuration, sources } }, {}))
+                .resolves.toMatchObject({ ok: false, errorCode: 'invalid_backup_sources' });
+        }
+        expect(f.counts.native).toBe(0);
+        expect(f.counts.saves).toBe(0);
+        await expect(configure({ ...f.input, intent: 'save', configuration: { ...configuration, sources: [source] } }, {}))
+            .resolves.toMatchObject({ kind: 'configured', revision: f.input.expectedRevision + 2 });
+        expect(writes).toEqual([[{ ...f.environment.content.bindings[0], managedTargetLinkId: 'managed-postgres' }]]);
+    });
+
     it('refuses Cloud Vault assent supplied by an unattended caller before contacting Home or the destination', async () => {
         const f = fixture();
         await expect(createDeploymentBackupConfigureActionForHost(f.host)({ ...f.input, intent: 'save',

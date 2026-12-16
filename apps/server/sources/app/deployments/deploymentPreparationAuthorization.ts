@@ -78,6 +78,7 @@ import { projectArtifactSourceReadersFromFacts, readReceiptLinkGranteesInTx,
     type ArtifactSourceReader } from '@/app/artifacts/artifactSourceReaders';
 import type { ArtifactAccessGrantSetInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { deploymentTargetLinkInventoryWhere } from './deploymentTargetLinkReadService';
+import { hasCurrentManagedDataTargetLinkInTx, readCurrentManagedDataTargetLinksInTx } from './deploymentTargetLinkService';
 import { resolveMachineAdmissionsInTx } from '@/app/machines/machineAccess';
 import { projectManagedMachine } from '@/app/machines/managed/managedMachineProjection';
 import { redactManagedMachineCredentialReferences, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -244,7 +245,8 @@ export async function readAdmittedDeploymentScopeInTx(tx: Tx,
     }
     const native = binding.deploymentNativeAdmission;
     const backup = native && 'kind' in native && (native.kind === 'backup' || native.kind === 'restore') ? native : undefined;
-    const pruneHistory = backup?.kind === 'backup' && backup.actionId === DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1;
+    const pruneHistory = backup?.kind === 'backup' && backup.deploymentId !== undefined
+        && backup.actionId === DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1;
     // Environment identity is already signed; expand owned rows only when the read needs them.
     if (readActionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 && !backup) {
         if (preparation?.operation === 'template' || preparation?.operation === 'create') {
@@ -307,11 +309,11 @@ export async function readAdmittedDeploymentScopeInTx(tx: Tx,
             targets.push({ environmentId: backup.source.origin.environmentId, targetLinkId: backup.source.origin.targetLinkId });
         }
         receiptTargets = targets;
-        deploymentIds = pruneHistory ? undefined : new Set([backup.deploymentId]);
+        deploymentIds = pruneHistory ? undefined : new Set(backup.deploymentId === undefined ? [] : [backup.deploymentId]);
         environments = environments.filter(environment => {
             const destination = environment.id === backup.environmentId
                 ? environment.targetLinks.find(link => link.id === backup.targetLinkId) : undefined;
-            if (destination?.activeDeploymentId) deploymentIds?.add(destination.activeDeploymentId);
+            if (backup.deploymentId !== undefined && destination?.activeDeploymentId) deploymentIds?.add(destination.activeDeploymentId);
             return targets.some(target => target.environmentId === environment.id
                 && environment.targetLinks.some(link => link.id === target.targetLinkId));
         });
@@ -1509,6 +1511,17 @@ export async function readDeploymentEnvironmentSetupHttpPurpose(tx: Tx, binding:
                     undefined, undefined, effectActionId) === true;
             }
             if (effectActionId !== admission.actionId) return false;
+            if (!telemetry) {
+                const artifact = readDeploymentPreparationArtifactRoute(proof.path);
+                if (artifact && artifact.step === undefined && matches({ id: artifact.artifactId })) {
+                    if (admission.managedTargetLinkId) {
+                        const selected = await readCurrentManagedDataTargetLinksInTx(tx, { environmentId: environment.id,
+                            targetLinkIds: [admission.managedTargetLinkId] });
+                        if (selected?.[0]?.contentArtifactId === artifact.artifactId) return true;
+                    } else if (admission.intent === 'rekeyAndSave'
+                        && await hasCurrentManagedDataTargetLinkInTx(tx, environment.id, artifact.artifactId)) return true;
+                }
+            }
             if (proof.path === `/v1/projects/${encodeURIComponent(environment.projectSourceId)}/deployment-defaults?serverId=${encodeURIComponent(binding.serverIdentityId)}`)
                 return matches({ serverId: binding.serverIdentityId, id: environment.projectSourceId });
             const defaults = await readProjectDeploymentDefaultsContentInTx(tx, binding.accountId, environment.projectSourceId);
@@ -1687,9 +1700,12 @@ export async function readDeploymentEnvironmentContentPreparationHttpPurpose(tx:
         if ((proof.path === '/v1/account/encryption' || proof.path === '/v1/account/encryption/currentness') && matches({})) return true;
         if (proof.path === `/v1/projects/${encodeURIComponent(environment.projectSourceId)}/deployment-defaults?serverId=${encodeURIComponent(binding.serverIdentityId)}`)
             return matches({ serverId: binding.serverIdentityId, id: environment.projectSourceId });
-        // Backup choices inspect the admitted Environment's stored definition.
-        if (native.defaultsFor === 'backups' && proof.path === `/v1/artifacts/${encodeURIComponent(environment.contentArtifactId)}`)
-            return matches({ id: environment.contentArtifactId });
+        if (native.defaultsFor === 'backups') {
+            const artifact = readDeploymentPreparationArtifactRoute(proof.path);
+            if (artifact && artifact.step === undefined && matches({ id: artifact.artifactId })
+                && (artifact.artifactId === environment.contentArtifactId
+                    || await hasCurrentManagedDataTargetLinkInTx(tx, environment.id, artifact.artifactId))) return true;
+        }
         const defaults = await readProjectDeploymentDefaultsContentInTx(tx, binding.accountId, environment.projectSourceId);
         return defaults.ok && defaults.content !== null
             && proof.path === `/v1/artifacts/${encodeURIComponent(defaults.content.contentArtifactId)}`

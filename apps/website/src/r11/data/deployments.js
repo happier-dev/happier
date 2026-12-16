@@ -781,7 +781,7 @@ export default {
         ],
         [
           'Which databases support automated backups and restore today?',
-          'Encrypted restic logical backup, verification, and two-phase restore (with an automatic safety backup) support self-hosted PostgreSQL with S3-compatible storage (Cloudflare R2, Backblaze B2, Wasabi, Hetzner Object Storage, MinIO), SFTP, another Machine, or local disk. Self-hosted MySQL and MariaDB support logical backup and verified restore into a new private database, and volume backups cover other services on your Machine. Happier does not back up linked databases. Check what your provider offers.',
+          'Encrypted restic logical backup, verification, and two-phase restore (with an automatic safety backup) support self-hosted PostgreSQL with S3-compatible storage (Cloudflare R2, Backblaze B2, Wasabi, Hetzner Object Storage, MinIO), SFTP, another Machine, or local disk. Self-hosted MySQL and MariaDB support logical backup and verified restore into a new private database, and volume backups cover other services on your Machine. Unreleased 0.3 development also supports on-demand backups and restore to the same linked managed PostgreSQL database. Check with your provider for backup options for other managed databases.',
         ],
         [
           'Can I expose an app on a home server or private VPS without opening firewall ports?',

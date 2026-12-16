@@ -19,6 +19,7 @@ import {
 import type { DeploymentEnvironmentHeaderV1, DeploymentTargetLinkHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { isOwnServerPreviewTargetV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import type { DeploymentBackupConfigureResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupConfigureV1';
+import { readDeploymentBackupManagedTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import type { DeploymentBackupConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
 
 import {
@@ -70,7 +71,7 @@ import {
   deploymentBackupAttention,
   useDeploymentBackupFacts,
 } from './DeploymentBackupControls';
-import { deploymentBackupTargetOperands } from '@happier-dev/deployments';
+import { deploymentBackupTargetOperands, isManagedPostgresqlDataLinkV1, readPlatformResourceName } from '@happier-dev/deployments';
 import { useDeploymentServiceInterruptions } from '@/sync/domains/actionOperations/useActionOperations';
 import { useDeploymentChangePress } from './deploymentActionOutcome';
 import { createDeploymentActions } from './deploymentActions';
@@ -798,10 +799,12 @@ function BackupRows(props: SectionProps) {
     ? createDeploymentActions(lifetime, projectSourceId) : null, [manager, lifetime, props.review, projectSourceId]);
   const editing = manager ? props.editing ?? null : null;
   const configured = backup && !('notNeeded' in backup) ? backup : null;
-  const databases = props.onOpenDatabase
+  const managedLinkId = configured ? readDeploymentBackupManagedTargetLinkIdV1(configured.sources) : undefined;
+  const managedLink = props.detail.targetLinks.find(row => row.targetLink.id === managedLinkId && isManagedPostgresqlDataLinkV1(row));
+  const databases = props.onOpenDatabase && !managedLinkId
     ? props.detail.content?.template?.data?.filter(data => props.deployedServices?.includes(data.service) !== false) ?? [] : [];
   const presented = props.demand.mounted && props.demand.visible && props.demand.focused;
-  const operationsHere = databases.length === 0;
+  const operationsHere = !managedLinkId && databases.length === 0;
   const factsInput = operationsHere && configured ? deploymentBackupTargetOperands(props.detail, configured) : null;
   const backupFacts = useDeploymentBackupFacts(actions, factsInput, presented);
   // Without a Database page these operations have no other home; one controller serves the action and the list.
@@ -871,7 +874,7 @@ function BackupRows(props: SectionProps) {
         testID={`${props.testID}.sources`}
         title={t('projects.deployments.backupSources')}
         subtitle={backup.sources.map((source) => source.kind === 'dump'
-          ? t('projects.deployments.backupSourceDump', { service: source.service })
+          ? t('projects.deployments.backupSourceDump', { service: managedLink ? readPlatformResourceName(managedLink.content ?? undefined) ?? source.service : source.service })
           : t('projects.deployments.backupSourceVolume', { service: source.service, volume: source.volume })).join(', ')}
         mode="info"
       />
@@ -883,8 +886,8 @@ function BackupRows(props: SectionProps) {
         actions={actions} review={props.review ?? null} onChanged={editing?.onChanged ?? noop}
         controllerMachineName={controllerMachineName} testID={props.testID}
       />
-      <DeploymentBackupScheduleRow detail={props.detail} configuration={backup} actions={actions} testID={props.testID}
-        drill={operationsHere} presented={presented} />
+      {!managedLinkId ? <DeploymentBackupScheduleRow detail={props.detail} configuration={backup} actions={actions} testID={props.testID}
+        drill={operationsHere} presented={presented} /> : null}
       <DeploymentBackupRetentionRows
         key={`${backup.configRevision}:${props.detail.environment.revision}`}
         detail={props.detail} configuration={backup} label={retentionLabel(backup.retention)}
@@ -904,6 +907,9 @@ function BackupRows(props: SectionProps) {
         <Item key={data.service} testID={`${props.testID}.database.${data.service}`} title={databaseEngineTitle(data)}
           subtitle={t('projects.deployments.databaseBackupsDescription')} onPress={() => props.onOpenDatabase?.(data.service)} />
       ))}
+      {managedLink && props.onOpenDatabase ? <Item testID={`${props.testID}.database.${managedLink.targetLink.id}`}
+        title={readPlatformResourceName(managedLink.content ?? undefined) ?? databaseEngineTitle({ engine: 'postgres' })}
+        subtitle={t('projects.deployments.databaseBackupsDescription')} onPress={() => props.onOpenDatabase?.(managedLink.targetLink.id)} /> : null}
       {/* The owner-approved missed/failed notice: an overdue unstarted run first, then a latest backup that failed. */}
       {operationsHere ? <Item
         testID={`${props.testID}.status`}

@@ -3964,17 +3964,19 @@ describe('installed deployment storage and target composition', () => {
             }
         } finally { await requesterPreparation?.dispose(); await runtime.dispose(); }
     });
-    it('returns native named-volume backup choices through the public defaults preview before a target exists', async () => {
+    it.each(['native', 'managed'] as const)('returns %s backup choices through the public defaults preview', async (kind) => {
         const mounted = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
             runtimeOptions: { pluginIds: ['happier.scm.backend.git'] } });
         const serverHttpBaseUrl = 'https://backup-first-configure.test';
         const settings = await persistence.readSettings();
-        vi.spyOn(persistence, 'readSettings').mockResolvedValue({ ...settings, servers: { home: {
+        const homeSettings = { ...settings, servers: { home: {
             id: 'home', name: 'Home', serverUrl: serverHttpBaseUrl, webappUrl: serverHttpBaseUrl,
             createdAt: 1, updatedAt: 1, homeConnectionDescriptorAuthority: 'exact',
             homeConnectionDescriptor: HomeConnectionDescriptorV1Schema.parse({ v: 1, homeServerIdentityId: 'srv_backup_home',
                 canonicalServerUrl: serverHttpBaseUrl, revision: 1, endpoints: [{ kind: 'https', url: serverHttpBaseUrl }] }),
-        } } });
+        } } } satisfies Awaited<ReturnType<typeof persistence.readSettings>>;
+        vi.spyOn(persistence, 'readSettings').mockResolvedValue(homeSettings);
+        vi.spyOn(persistence, 'readSettingsWithServerProfileObservations').mockResolvedValue(homeSettings);
         const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
         const credentials: StoredCredentials = { token, encryption: null };
         const operation = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createInvocationSavedSecretOperationContextV1({
@@ -3983,12 +3985,17 @@ describe('installed deployment storage and target composition', () => {
                 loadedAtMs: 1, scopeKey: resolveAccountSettingsScopeKey(credentials), settingsSecretsReadKeys: [] },
         }));
         const detail = createDeploymentEnvironmentDetailV1();
+        const managedLink = { ...detail.targetLinks[0]!.targetLink, id: 'database-link', role: 'data' as const,
+            targetKind: 'neon', source: { kind: 'plugin' as const,
+                contribution: { pluginId: 'happier.deployment.neon', localId: 'database' } }, machines: [], members: [],
+            contentArtifactId: 'database-link-content' };
         detail.environment.runtimeTargetLinkId = undefined;
         detail.environment.buildMachineId = undefined;
         detail.targetLinks = [];
         const document = 'services:\n  web:\n    image: app\n    volumes:\n      - content:/srv/content\n      - content:/srv/mirror:ro\nvolumes:\n  content:\n    name: physical-content\n';
-        detail.content.definition = { kind: 'stored', contentRevision: 1, document,
-            composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}`, profiles: [], services: [] };
+        detail.content.definition = kind === 'managed' ? { kind: 'repository', ref: 'main' }
+            : { kind: 'stored', contentRevision: 1, document,
+                composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}`, profiles: [], services: [] };
         const root = await mkdtemp(join(tmpdir(), 'happier-backup-default-preview-'));
         const docker = await createOwnServerDockerBoundary(join(root, 'bin'));
         vi.stubEnv('PATH', `${join(root, 'bin')}${delimiter}${process.env.PATH ?? ''}`);
@@ -4001,7 +4008,8 @@ describe('installed deployment storage and target composition', () => {
             const path = new URL(String(request.url)).pathname;
             expect(request.method).toBe('GET');
             if (path === `/v1/deployments/environments/${detail.environment.id}`) return { status: 200,
-                data: { ok: true, environment: detail.environment, secretScope: detail.secretScope, targetLinks: [] } };
+                data: { ok: true, environment: detail.environment, secretScope: detail.secretScope,
+                    targetLinks: kind === 'managed' ? [managedLink] : [] } };
             if (path === `/v1/projects/sources/${detail.environment.projectSourceId}`) return { status: 200,
                 data: { ok: true, canManage: true, source: { id: detail.environment.projectSourceId, revision: 6,
                     name: 'App', owner: { kind: 'account', accountId: 'owner' }, audience: [], createdByAccountId: 'owner' } } };
@@ -4012,6 +4020,13 @@ describe('installed deployment storage and target composition', () => {
         vi.spyOn(axios, 'get').mockImplementation(async url => {
             if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
             if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
+            if (kind === 'managed' && new URL(url).pathname === `/v1/artifacts/${managedLink.contentArtifactId}`) return { status: 200,
+                data: { id: managedLink.contentArtifactId, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none',
+                    encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                    header: encodePlainArtifactStoredContent({ kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Linked database' }),
+                    body: encodePlainArtifactStoredContent({ body: JSON.stringify({ data: { engine: 'postgres' } }) }),
+                    headerVersion: managedLink.contentHeaderVersion, bodyVersion: managedLink.contentBodyVersion,
+                    seq: 1, createdAt: 1, updatedAt: 1 } };
             expect(new URL(url).pathname).toBe(`/v1/artifacts/${detail.environment.contentArtifactId}`);
             return { status: 200, data: { id: detail.environment.contentArtifactId, ownerAccountId: 'owner', access: 'owner',
                 publicAudience: 'none', encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -4032,10 +4047,13 @@ describe('installed deployment storage and target composition', () => {
                 environmentId: detail.environment.id, expectedRevision: detail.environment.revision,
                 contentArtifactId: detail.environment.contentArtifactId, contentHeaderVersion: detail.environment.contentHeaderVersion,
                 contentBodyVersion: detail.environment.contentBodyVersion, mode: 'preview', defaultsFor: 'backups' }, ownerContext);
-            expect(result).toMatchObject({ ok: true, backupSourceChoices: [
-                { kind: 'volume', sourceId: expect.any(String), service: 'web', volume: 'content', consistency: 'stopDuringCopy' },
-            ] });
-            expect((await docker.readInvocations()).some(call => call.args.includes('config'))).toBe(true);
+            expect(result).toMatchObject({ ok: true, backupSourceChoices: [kind === 'managed'
+                ? { kind: 'dump', sourceId: expect.any(String), service: managedLink.id, consistency: 'logical' }
+                : { kind: 'volume', sourceId: expect.any(String), service: 'web', volume: 'content', consistency: 'stopDuringCopy' },
+                ] });
+            const invocations = await docker.readInvocations();
+            if (kind === 'managed') expect(invocations).toEqual([]);
+            else expect(invocations.some(call => call.args.includes('config'))).toBe(true);
         } finally { try { await rm(root, { recursive: true, force: true }); } finally { await mounted.dispose(); } }
     });
 

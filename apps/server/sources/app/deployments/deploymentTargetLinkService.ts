@@ -188,8 +188,9 @@ export async function readCurrentManagedDataTargetLinksInTx(tx: Tx, input: Reado
 }
 
 /** Opaque (E2EE) Environment content cannot name its links; the current link relation is the controller-recipient fact. */
-export async function hasCurrentManagedDataTargetLinkInTx(tx: Tx, environmentId: string): Promise<boolean> {
+export async function hasCurrentManagedDataTargetLinkInTx(tx: Tx, environmentId: string, contentArtifactId?: string): Promise<boolean> {
     return (await tx.deploymentTargetLink.findFirst({ where: { ...currentManagedDataTargetLinkWhere(environmentId),
+        ...(contentArtifactId ? { contentArtifactId } : {}),
         pluginId: { not: null } }, select: { id: true } })) !== null;
 }
 

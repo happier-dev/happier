@@ -198,6 +198,7 @@ const recoveries = {
     cancelled: recovery('The deployment was stopped. Check which steps completed before deciding whether to deploy again or roll back.', 'history', 'Review stopped deployment'),
     rollback_image_unavailable: recovery('The selected rollback image is no longer available. Choose another retained deployment or build the source again.', 'history', 'Choose rollback deployment'),
     backup_required: recovery('This change requires a backup first. Configure and run a backup before reviewing the change again.', 'settings', 'Set up backup'),
+    backup_repository_reseal_required: recovery('Save your backup settings again to give the current controller access to the repository, then retry.', 'settings', 'Open backup settings'),
     vault_recovery_confirmation_required: recovery('On the backup Machine, run happier auth vault-recovery export in a trusted local terminal. Save the recovery phrase and re-enter it when prompted, then retry the backup.', 'settings', 'Set up Vault recovery'),
     backup_failed: recovery('The backup failed. Check the backup destination and credentials before running it again.', 'settings', 'Check backup settings'),
     backup_integrity_failed: recovery('The backup could not be verified. Check its details and choose a verified backup before restoring.', 'settings', 'Review backup verification'),

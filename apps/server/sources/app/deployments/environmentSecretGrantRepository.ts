@@ -198,6 +198,16 @@ export function readEnvironmentCopySourceRequiredUses(referencedSavedSecretRevis
     return required.status === 'complete' ? required.requiredSecretUses : null;
 }
 
+/** Installed delivery spends only the repository captures already written for the admitted managed link. */
+export function readEnvironmentManagedBackupRequiredUses(referencedSavedSecretRevisions: unknown,
+    installation: Readonly<{ machineId: string; installationId: string }>,
+    targetLinkId: string): readonly EnvironmentSecretRequiredUseV1[] | null {
+    const backupCaptures = selectEnvironmentSecretCapturePurposesV1(referencedSavedSecretRevisions, ['backupDestination'], targetLinkId);
+    const required = projectEnvironmentSecretBindingRequiredUsesV1({ referencedSavedSecretRevisions: backupCaptures,
+        runtimeInstallations: null, managedBackupInstallations: new Map([[targetLinkId, installation]]) });
+    return required.status === 'complete' ? required.requiredSecretUses : null;
+}
+
 /** A cross-Machine copy restore's own seal of the source backup credential: the required uses for one admitted
  * recipient installation. It creates missing subjects or replaces a pre-cutover seal. A current seal stays with its
  * issuing owner so a copy into an installation already serving another role cannot displace its custody. */

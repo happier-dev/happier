@@ -8,6 +8,7 @@ import { resolveSshKnownHostTrust } from '@happier-dev/cli-common/systemTasks';
 import type { DeploymentBackupConfigurationNativeInputForHost, DeploymentBackupConfigurationNativeResultForHost } from '../targets/ownServer/backupConfigurationNative';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import type { DeploymentBackupConfigureInputV1, DeploymentBackupConfigureResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupConfigureV1';
+import { readDeploymentBackupManagedTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import type { ResolvedDeploymentCreationDefaultsV1, DeploymentCreationDefaultsV1 } from '@happier-dev/protocol/projects/deploymentCreationDefaultsV1';
 import type { readDeploymentEnvironmentForHost } from '../readEnvironmentForHost';
 import type { BackupAnotherMachinePreparation } from '../backups/anotherMachineForHost';
@@ -23,6 +24,8 @@ type Registry = Pick<ResolvedExecutablePluginRuntimeRegistry, 'readPluginOccurre
 export type DeploymentBackupConfigureHost<TRegistry extends Registry = Registry> = Readonly<{
     serverId: string;
     readEnvironment(request: Readonly<{ environmentId: string; context: ActionExecutorContext }>): Promise<DeploymentBackupConfigurationEnvironmentForHost>;
+    readManagedBackupLink?(environment: DeploymentBackupConfigurationEnvironmentForHost, targetLinkId: string,
+        context: ActionExecutorContext): Promise<boolean>;
     acquirePluginRuntimeRegistryLease(): Promise<Readonly<{ registry: TRegistry; release(): Promise<void> }>>;
     executeNative(request: DeploymentBackupConfigurationNativeInputForHost, registry: TRegistry): Promise<DeploymentBackupConfigurationNativeResultForHost>;
     resolveCreationDefaults(environment: DeploymentBackupConfigurationEnvironmentForHost, explicit: DeploymentCreationDefaultsV1,
@@ -65,6 +68,7 @@ export function createDeploymentBackupConfigureActionForHost<TRegistry extends R
             if (environment.environment.id !== input.environmentId || environment.environment.revision !== input.expectedRevision) {
                 return failure('deployment_conflict');
             }
+            const current = environment.content.backup;
             if (input.intent === 'markNotNeeded') {
                 const prepared = prepareDeploymentBackupNotNeededV1({ currentBackup: environment.content.backup,
                     activeAutomationIds: await host.readActiveBackupAutomationIds(environment, context) });
@@ -73,11 +77,14 @@ export function createDeploymentBackupConfigureActionForHost<TRegistry extends R
                 return saved.ok ? { kind: 'notNeeded', environmentId: saved.environmentId, revision: saved.revision } : saved;
             }
             if (input.intent === 'rekeyAndSave') {
-                const current = environment.content.backup;
                 if (!current || 'notNeeded' in current) return failure('backup_required');
                 if (!host.saveBackupBindings) return failure('source_unavailable');
+                const managedTargetLinkId = readDeploymentBackupManagedTargetLinkIdV1(current.sources);
+                if (managedTargetLinkId && !await host.readManagedBackupLink?.(environment, managedTargetLinkId, context))
+                    return failure('invalid_backup_sources');
                 const bindings = [{ purpose: 'backupDestination' as const, configKey: 'destination' as const,
-                    role: 'repositoryPassword' as const, source: { kind: 'secret' as const, ...input.replacement } }];
+                    role: 'repositoryPassword' as const, ...(managedTargetLinkId ? { managedTargetLinkId } : {}),
+                    source: { kind: 'secret' as const, ...input.replacement } }];
                 const lease = await host.acquirePluginRuntimeRegistryLease();
                 try {
                     nativeEffectAttempted = true;
@@ -93,6 +100,11 @@ export function createDeploymentBackupConfigureActionForHost<TRegistry extends R
                 } finally { await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.backup_configure.cleanup'); }
             }
             let configuration = input.configuration;
+            const managedTargetLinkId = readDeploymentBackupManagedTargetLinkIdV1(configuration.sources);
+            if (configuration.sources.some(source => source.kind === 'dump' && source.managedTargetLinkId !== undefined)
+                && (!managedTargetLinkId || input.destinationSetup
+                    || !await host.readManagedBackupLink?.(environment, managedTargetLinkId, context)))
+                return failure('invalid_backup_sources');
             let bindings = input.backupBindings ?? [];
             if (input.destinationSetup) {
                 if (!host.prepareAnotherMachine) return failure('source_unavailable');
@@ -113,7 +125,6 @@ export function createDeploymentBackupConfigureActionForHost<TRegistry extends R
                     ...(setup.senderIdentity.repositoryPassword ? [{ purpose: 'backupDestination' as const,
                         configKey: 'destination' as const, role: 'repositoryPassword' as const, source: setup.senderIdentity.repositoryPassword }] : [])];
             }
-            const current = environment.content.backup;
             const creationDefaults = !current || 'notNeeded' in current ? await host.resolveCreationDefaults(environment, {
                 ...input.explicit, backupDestination: configuration.destinationRef,
                 ...(configuration.retention ? { backupRetention: configuration.retention } : {}),
@@ -121,6 +132,9 @@ export function createDeploymentBackupConfigureActionForHost<TRegistry extends R
             const review = creationDefaults ? { creationDefaults } : undefined;
             const selectedRetention = configuration.retention ?? (current && !('notNeeded' in current) ? current.retention
                 : creationDefaults?.values.backupRetention);
+            if (!managedTargetLinkId && bindings.some(binding => binding.managedTargetLinkId !== undefined)) {
+                return failure('invalid_backup_sources');
+            }
             const candidateEnvironment = withBackupBindings(environment, bindings);
             const lease = await host.acquirePluginRuntimeRegistryLease();
             try {
@@ -131,16 +145,25 @@ export function createDeploymentBackupConfigureActionForHost<TRegistry extends R
                 if (!occurrenceId) return failure('destination_changed');
                 const prepared = prepareDeploymentBackupConfigurationV1({ environmentId: input.environmentId,
                     configuration: { ...configuration, ...(selectedRetention ? { retention: selectedRetention } : {}) },
-                    data: environment.content.template?.data, bindings: candidateEnvironment.content.bindings, destination: { ref: descriptor.identity,
+                    data: environment.content.template?.data, bindings: candidateEnvironment.content.bindings.filter(binding =>
+                        binding.purpose !== 'backupDestination' || managedTargetLinkId || binding.managedTargetLinkId === undefined),
+                    destination: { ref: descriptor.identity,
                         occurrenceId, descriptor: descriptor.definition } });
                 if (!prepared.ok) return 'reason' in prepared
                     ? retainSetupFailure({ ...projectDeploymentFailure(prepared.code), error: prepared.message,
                         details: { reason: prepared.reason, remedy: prepared.remedy } }) : failure(prepared.code);
                 if (prepared.bindingState === 'needsBinding') return { kind: 'needsBinding', configuration: prepared.configuration,
                     missingRoles: prepared.missingRoles, ...settledSetup, ...(review ? { review } : {}) };
+                // Explicitly saving refreshes each selected credential, including ones kept from the existing setup.
+                if (managedTargetLinkId) {
+                    const selected = new Set(prepared.configuration.credentialBindings.map(environmentSecretBindingIdentityV1));
+                    bindings = candidateEnvironment.content.bindings.flatMap(binding => binding.purpose === 'backupDestination'
+                        && selected.has(environmentSecretBindingIdentityV1(binding)) ? [{ ...binding, managedTargetLinkId }] : []);
+                }
+                const nativeEnvironment = withBackupBindings(environment, bindings);
                 nativeEffectAttempted = input.intent === 'initializeAndSave';
-                const native = await host.executeNative({ environment: { ...candidateEnvironment, content: { ...candidateEnvironment.content,
-                    bindings: candidateEnvironment.content.bindings.filter(isSettledEnvironmentSecretBindingV1) } }, configuration: prepared.configuration,
+                const native = await host.executeNative({ environment: { ...nativeEnvironment, content: { ...nativeEnvironment.content,
+                    bindings: nativeEnvironment.content.bindings.filter(isSettledEnvironmentSecretBindingV1) } }, configuration: prepared.configuration,
                     intent: input.intent, termsAcceptance: input.termsAcceptance, context }, lease.registry);
                 const nativeReview = { ...review, ...(native.capacity ? { capacity: native.capacity } : {}) };
                 if (input.intent === 'test' || native.test.kind !== 'reachable') return { kind: 'tested', test: native.test,

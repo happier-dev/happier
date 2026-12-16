@@ -414,7 +414,23 @@ export async function readDeploymentTargetAuthorizationInTx(tx: Tx,
             || link.deletedAt || link.detachedAt || link.role !== 'runtime') return null;
         return { ok: true, artifactIds: [] };
     }
-    if (!scope || !('deploymentId' in admission)) return null;
+    if (!scope) return null;
+    if ('kind' in admission && (admission.kind === 'backup' || admission.kind === 'restore') && !admission.deploymentId) {
+        const [link] = await readCurrentManagedDataTargetLinksInTx(tx, {
+            environmentId: environment.id, targetLinkIds: [admission.targetLinkId],
+        }) ?? [];
+        if (!link || environment.deletedAt || !installedMachine
+            || environment.controllerMachineId !== admission.machineId
+            || installedMachine.machineId !== admission.machineId
+            || installedMachine.installationId !== admission.installationId
+            || (admission.kind === 'restore' && (admission.mode === 'recover'
+                || admission.source.kind !== 'repository' || admission.source.origin))) return null;
+        if (!('expectedRevision' in admission) || admission.expectedRevision !== environment.revision) {
+            return { ok: false, code: 'source_changed' };
+        }
+        return { ok: true, artifactIds: [environment.contentArtifactId, link.contentArtifactId] };
+    }
+    if (!('deploymentId' in admission) || !admission.deploymentId) return null;
     // An omitted link resolves from the exact receipt; it never reaches a lookup as undefined (a Prisma wildcard).
     const receipt = preloadedReceipt !== undefined && (preloadedReceipt === null || preloadedReceipt.id === admission.deploymentId)
         ? preloadedReceipt

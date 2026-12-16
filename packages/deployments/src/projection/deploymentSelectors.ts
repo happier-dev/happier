@@ -1,5 +1,6 @@
 import type { DeploymentBackupConfigurationV1, DeploymentEnvironmentDetailV1, DeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/contracts/v1';
 import { parseDeploymentComposeSourceV1, type EnvironmentSecretBindingV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
+import { readDeploymentBackupManagedTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 
 type TemplateDatabase = NonNullable<NonNullable<NonNullable<DeploymentEnvironmentDetailV1['content']>['template']>['data']>[number];
 
@@ -49,6 +50,7 @@ export function selectDeploymentRuntimeTargetLinkV1(
 /** Backups capture the same runtime data target and its one serving deployment. */
 export function deploymentBackupTargetOperands(detail: Parameters<typeof deploymentDataTargetOperands>[0],
     configuration: DeploymentBackupConfigurationV1) {
+    if (readDeploymentBackupManagedTargetLinkIdV1(configuration.sources)) return null;
     const target = deploymentDataTargetOperands(detail);
     const deploymentId = detail.runtimeTargetLink?.activeDeploymentId;
     return target && deploymentId ? { ...target, deploymentId, configRevision: configuration.configRevision } : null;
@@ -75,5 +77,37 @@ export function deploymentDataTargetOperands(detail: Readonly<{
         machineId: member.machineId,
         installationId: member.installationId,
         targetLinkId: link.id,
+    };
+}
+
+type ManagedDataLinkHeader = Pick<DeploymentTargetLinkHeaderV1, 'role' | 'source' | 'deletedAtMs' | 'detachedAtMs' | 'state'>;
+
+export function isCurrentManagedDataLinkV1(targetLink: ManagedDataLinkHeader): boolean {
+    return targetLink.role === 'data' && targetLink.source.kind === 'plugin'
+        && targetLink.deletedAtMs === undefined && targetLink.detachedAtMs === undefined && targetLink.state !== 'detached';
+}
+
+/** Portable managed backup/restore supports admitted PostgreSQL plugin data links only (Neon, Supabase, Railway Postgres). */
+export function isManagedPostgresqlDataLinkV1(link: Readonly<{
+    targetLink: ManagedDataLinkHeader;
+    content?: Readonly<{ data?: Readonly<{ engine?: string }> | null }> | null;
+}>, declaredEngineId?: string | null): boolean {
+    if (!isCurrentManagedDataLinkV1(link.targetLink)) return false;
+    const engine = (declaredEngineId ?? link.content?.data?.engine)?.toLowerCase();
+    return engine === 'postgres' || engine === 'postgresql';
+}
+
+/** Controller-hosted operands for an admitted managed PostgreSQL link (no own-server deploymentId). */
+export function deploymentManagedPostgresqlBackupTargetOperands(detail: Readonly<{
+    environment: Pick<DeploymentEnvironmentDetailV1['environment'], 'id' | 'revision' | 'controllerMachineId'>;
+}>, targetLinkId: string, installationId: string | null) {
+    const machineId = detail.environment.controllerMachineId;
+    if (!machineId || !installationId) return null;
+    return {
+        environmentId: detail.environment.id,
+        expectedRevision: detail.environment.revision,
+        machineId,
+        installationId,
+        targetLinkId,
     };
 }

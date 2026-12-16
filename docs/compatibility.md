@@ -137,6 +137,17 @@ Cloud link hosting uses the Home's `happierCloud.hostLinks` feature decision.
 The Cloud path requires matching unreleased 0.3 client, plugin and Cloud server
 builds. Existing Home links use the existing Home path.
 
+## Managed PostgreSQL backups (unreleased 0.3)
+
+Managed PostgreSQL backups require matching Home, controller and Action client
+builds. The existing Environment binding capture records the managed link ID for
+the backup credentials and for the data-role credentials used by that backup.
+Existing unscoped data-role captures remain readable. Configure publishes the
+link-specific captures from the opened Environment bindings. Only that scoped
+capture authorizes grant delivery to a managed backup or restore. Ordinary
+bindings without a managed backup keep their existing capture shape. There is
+no database migration.
+
 ## Hosted Product Analytics (unreleased 0.3)
 
 The Environment header projects the active telemetry placement from existing Home state.

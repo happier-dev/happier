@@ -7,15 +7,21 @@ export type EnvironmentSecretRequiredUsesProjectionV1 = Readonly<{
     status: 'complete' | 'incomplete'; requiredSecretUses: readonly EnvironmentSecretRequiredUseV1[];
 }>;
 type Installation = Readonly<{ machineId: string; installationId: string }>;
+type BackupInstallations<T extends Installation> = ReadonlyMap<string, T>;
 
-/** Shared placement selection. Backup processes run on the admitted runtime members;
+/** Shared placement selection. Native backups run on runtime members; managed backups use their current controller.
  * Domain and data-role purposes need their private exact owner. */
 export function environmentSecretBindingInstallationsV1<T extends Installation>(
     binding: EnvironmentSecretBindingRoutingV1,
-    destinations: Readonly<{ runtimeInstallations: readonly T[] | null; buildInstallation?: T | null }>,
+    destinations: Readonly<{ runtimeInstallations: readonly T[] | null; buildInstallation?: T | null;
+        managedBackupInstallations?: BackupInstallations<T> }>,
 ): readonly T[] | null {
     switch (binding.purpose) {
-        case 'backupDestination': return destinations.runtimeInstallations;
+        case 'backupDestination': {
+            if (binding.managedTargetLinkId === undefined) return destinations.runtimeInstallations;
+            const installation = destinations.managedBackupInstallations?.get(binding.managedTargetLinkId);
+            return installation ? [installation] : null;
+        }
         case 'variable': return binding.phase === 'runtime' ? destinations.runtimeInstallations
             : destinations.buildInstallation ? [destinations.buildInstallation] : [];
         case 'registry': return destinations.runtimeInstallations && destinations.buildInstallation !== null
@@ -29,12 +35,13 @@ type EnvironmentSecretBindingPurposeV1 = EnvironmentSecretBindingRoutingV1['purp
  * their own operations through private exact destinations, so they never gate deploy. */
 export const DEPLOYMENT_SECRET_SCOPE_PURPOSES_V1: readonly EnvironmentSecretBindingPurposeV1[] = ['variable', 'registry', 'backupDestination'];
 
-/** One consumer's purposes. Captures without routing stay, so the projection still reports them incomplete. */
+/** One consumer's purposes and backup source. Captures without routing remain incomplete. */
 export function selectEnvironmentSecretCapturePurposesV1(referencedSavedSecretRevisions: unknown,
-    purposes: readonly EnvironmentSecretBindingPurposeV1[]) {
+    purposes: readonly EnvironmentSecretBindingPurposeV1[], managedBackupTargetLinkId?: string) {
     return readDeploymentBindingSavedSecretRevisionsV1(referencedSavedSecretRevisions)?.flatMap(capture => {
         if (!capture.requiredBindings) return [capture];
-        const requiredBindings = capture.requiredBindings.filter(binding => purposes.includes(binding.purpose));
+        const requiredBindings = capture.requiredBindings.filter(binding => purposes.includes(binding.purpose)
+            && (binding.purpose !== 'backupDestination' || binding.managedTargetLinkId === managedBackupTargetLinkId));
         return requiredBindings.length ? [{ ...capture, requiredBindings }] : [];
     }) ?? null;
 }
@@ -44,6 +51,7 @@ export function projectEnvironmentSecretBindingRequiredUsesV1(input: Readonly<{
     referencedSavedSecretRevisions: unknown;
     /** Null means current runtime placement/installation identity is unavailable. */
     runtimeInstallations: readonly Installation[] | null;
+    managedBackupInstallations?: BackupInstallations<Installation>;
     /** The runtime provider consumes these through the reviewed variables writer. */
     runtimeVariablesManagedByProvider?: boolean;
     /** Null means a selected builder has no current installed identity; omission means none selected. */

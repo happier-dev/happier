@@ -125,7 +125,7 @@ export type DeploymentEnvironmentContentV1 = z.infer<typeof DeploymentEnvironmen
 
 /** The credential writer also authors backup and data-role references. Combined definition
  * updates preserve them, alongside the other operational owners' rows. */
-type EnvironmentBindingWriter = 'environment' | 'bindings' | 'variables' | 'managedDataRoles';
+type EnvironmentBindingWriter = 'environment' | 'bindings' | 'variables' | 'managedDataRoles' | 'backupBindings';
 
 export function isEnvironmentSecretBindingManagedByBindingsWriterV1(binding: EnvironmentSecretBindingV1,
     writer: EnvironmentBindingWriter = 'environment'):
@@ -133,8 +133,9 @@ export function isEnvironmentSecretBindingManagedByBindingsWriterV1(binding: Env
         | Extract<EnvironmentSecretBindingV1, { purpose: 'dataRole' }> {
     if (writer === 'managedDataRoles') return isManagedDeploymentDataRoleBindingV1(binding);
     return binding.purpose === 'variable' || writer !== 'variables' && binding.purpose === 'registry'
-        || writer === 'bindings' && (binding.purpose === 'backupDestination'
-            || binding.purpose === 'dataRole');
+        || (writer === 'bindings' || writer === 'backupBindings')
+            && (binding.purpose === 'dataRole' || binding.purpose === 'backupDestination'
+                && (writer === 'backupBindings' || binding.managedTargetLinkId === undefined));
 }
 
 /** A combined definition update carries existing operational custody without authoring it. */

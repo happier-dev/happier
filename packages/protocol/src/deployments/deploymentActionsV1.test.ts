@@ -1428,6 +1428,41 @@ it('captures backup credential roles while accepting legacy role-less prepared c
     requiredBindings: [{ purpose: 'backupDestination', role: 'accessKeyId' }] }])).toBe(false);
 });
 
+it('preserves the managed link when an opened backup binding produces its saved capture', () => {
+  const native = { purpose: 'backupDestination', configKey: 'destination', role: 'repositoryPassword',
+    source: { kind: 'secret', ref: formatSharedSavedSecretRefV1('backup-key'), resourceRevision: 1 } };
+  const managed = EnvironmentSecretBindingV1Schema.parse({ ...native, managedTargetLinkId: 'pg-link' });
+  const captured = captureDeploymentBindingSavedSecretRevisionsV1([managed]);
+  expect(captured).toEqual([{ resourceId: 'backup-key', revision: 1, requiredBindings: [
+    { purpose: 'backupDestination', role: 'repositoryPassword', managedTargetLinkId: 'pg-link' },
+  ] }]);
+  expect(matchesDeploymentBindingSavedSecretCapturesV1(captured, captured)).toBe(true);
+  for (const supplied of [
+    captureDeploymentBindingSavedSecretRevisionsV1([EnvironmentSecretBindingV1Schema.parse(native)]),
+    [{ resourceId: 'backup-key', revision: 1, requiredBindings: [{ purpose: 'backupDestination' as const }] }],
+    [{ resourceId: 'backup-key', revision: 1 }],
+  ]) expect(matchesDeploymentBindingSavedSecretCapturesV1(captured, supplied)).toBe(false);
+});
+
+it('retains the managed data-role link through saved captures without interpreting legacy data roles as link-scoped', () => {
+  const source = { kind: 'secret', ref: formatSharedSavedSecretRefV1('data-key'), resourceRevision: 1 };
+  const binding = (link: string) => EnvironmentSecretBindingV1Schema.parse({
+    purpose: 'dataRole', targetLinkId: link, role: 'write', source,
+  });
+  const capture = captureDeploymentBindingSavedSecretRevisionsV1([binding('pg-link'),
+    EnvironmentSecretBindingV1Schema.parse({ purpose: 'backupDestination', configKey: 'destination',
+      role: 'repositoryPassword', managedTargetLinkId: 'pg-link',
+      source: { ...source, ref: formatSharedSavedSecretRefV1('repository-key') } }),
+  ]).filter(savedCapture => savedCapture.resourceId === 'data-key');
+  expect(capture).toEqual([{ resourceId: 'data-key', revision: 1,
+    requiredBindings: [{ purpose: 'dataRole', targetLinkId: 'pg-link' }] }]);
+  const legacy = [{ resourceId: 'data-key', revision: 1, requiredBindings: [{ purpose: 'dataRole' as const }] }];
+  expect(captureDeploymentBindingSavedSecretRevisionsV1([binding('pg-link')])).toEqual(legacy);
+  expect(matchesDeploymentBindingSavedSecretCapturesV1(capture, legacy)).toBe(true);
+  expect(matchesDeploymentBindingSavedSecretCapturesV1(capture,
+    [{ ...legacy[0]!, requiredBindings: [{ purpose: 'dataRole', targetLinkId: 'sibling' }] }])).toBe(false);
+});
+
 
 it('binds telemetry native admission to the exact collector, revision and destructive confirmation', () => {
   const actionId = 'deployments.environments.telemetry.set';

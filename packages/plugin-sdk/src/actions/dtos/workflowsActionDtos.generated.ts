@@ -612,11 +612,11 @@ export type WorkflowsActionInputById = {
         deploymentBackup: {
             machineId: string;
             serverId: string;
-            deploymentId: string;
             targetLinkId: string;
             installationId: string;
             environmentId: string;
             configRevision: number;
+            deploymentId?: string | undefined;
         };
     } | {
         deploymentBackupEnvironment: ActionDtoShape_6bb62665c7f1a070;

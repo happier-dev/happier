@@ -6,6 +6,7 @@ import { StatusDot } from '@/components/ui/status/StatusDot';
 import type { DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
 import { DeploymentBackupConfigurationV1Schema, type DeploymentBackupConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentBackupVerifyInputV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import { readDeploymentBackupManagedTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import type { DeploymentBackupHistoryResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupHistoryV1';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -18,7 +19,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { createDeploymentActions } from './deploymentActions';
-import { deploymentBackupTargetOperands, deploymentDataTargetOperands, prepareDeploymentBackupConfigurationV1 } from '@happier-dev/deployments';
+import { deploymentBackupTargetOperands, deploymentDataTargetOperands, prepareDeploymentBackupConfigurationV1, readPlatformResourceName } from '@happier-dev/deployments';
 import type { DeploymentPreviewDataSelectionV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
 import { readDeploymentActionError, useDeploymentChangePress } from './deploymentActionOutcome';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
@@ -92,6 +93,7 @@ type ActionsFactoryForOperations = ReturnType<typeof createDeploymentActions>;
 export function useDeploymentBackupOperations(props: Readonly<{
   detail: DeploymentEnvironmentReadDetailV1 | null;
   configuration: DeploymentBackupConfigurationV1 | null;
+  backupInput?: (Omit<NonNullable<ReturnType<typeof deploymentBackupTargetOperands>>, 'deploymentId'> & Readonly<{ deploymentId?: string }>) | null;
   actions: ActionsFactoryForOperations | null;
   review: DeploymentReviewHandle | null;
   onSettled: () => void;
@@ -100,7 +102,9 @@ export function useDeploymentBackupOperations(props: Readonly<{
   const change = useDeploymentChangePress(props.review, props.onSettled);
   const [result, setResult] = React.useState<string | null>(null);
   // One admitted backup input (its deployment and config revision) for every operation: run, verify and prune.
-  const input = actions && props.detail && configuration ? deploymentBackupTargetOperands(props.detail, configuration) : null;
+  const input = props.backupInput !== undefined
+    ? props.backupInput
+    : (actions && props.detail && configuration ? deploymentBackupTargetOperands(props.detail, configuration) : null);
   const deploymentId = props.detail?.runtimeTargetLink?.activeDeploymentId ?? null;
   const run = actions && input ? () => change.press(async () => {
     setResult(null);
@@ -130,7 +134,8 @@ export function useDeploymentBackupOperations(props: Readonly<{
   }) : null;
   // Back up now shows its own progress in place; a check or a prune running beside it does not borrow it (R16-D7).
   const backingUp = change.running && change.outcomeAt === BACKUP_RUN_AT;
-  return { change, result, run, verify, prune, backingUp, machineId: input?.machineId ?? null, deployed: deploymentId !== null };
+  return { change, result, run, verify, prune, backingUp, machineId: input?.machineId ?? null,
+    deployed: props.backupInput !== undefined ? props.backupInput !== null : deploymentId !== null };
 }
 
 export type DeploymentBackupOperations = ReturnType<typeof useDeploymentBackupOperations>;
@@ -597,11 +602,19 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
   const [fields, setFields] = React.useState<Record<string, unknown>>(() => seedInputByFieldHints({ inputHints },
     intent?.initialIntent?.configuration.config ?? {}));
   const [destinationSetup, setDestinationSetup] = React.useState<DeploymentBackupAnotherMachineSetupV1>();
+  const [sourceIds, setSourceIds] = React.useState(() => {
+    if (intent?.initialIntent) return intent.initialIntent.configuration.sources.map(choice => choice.sourceId);
+    const nativeChoices = props.sourceChoices.filter(choice => !readDeploymentBackupManagedTargetLinkIdV1([choice]));
+    return (nativeChoices.length === 0 && props.sourceChoices.length === 1 ? props.sourceChoices : nativeChoices)
+      .map(choice => choice.sourceId);
+  });
+  const sources = React.useMemo(() => props.sourceChoices.filter(entry => sourceIds.includes(entry.sourceId)), [props.sourceChoices, sourceIds]);
+  const managedSourceId = readDeploymentBackupManagedTargetLinkIdV1(sources);
   const pathCapacity = useBackupPathCapacity(props.detail.environment.serverId,
     anotherMachine ? destinationSetup?.machineId
-      : destination.definition.locality === 'local' ? deploymentDataTargetOperands(props.detail)?.machineId : undefined,
+      : destination.definition.locality === 'local' ? managedSourceId ? props.detail.environment.controllerMachineId ?? undefined
+        : deploymentDataTargetOperands(props.detail)?.machineId : undefined,
     anotherMachine ? destinationSetup?.receiverInputs.repositoryPath : fields.path, props.lifetime, !intent);
-  const [sourceIds, setSourceIds] = React.useState(() => intent?.initialIntent?.configuration.sources.map(choice => choice.sourceId) ?? props.sourceChoices.map(choice => choice.sourceId));
   const [keep, setKeep] = React.useState(() => draftFrom(intent?.initialIntent?.configuration.retention ?? props.defaults?.values.backupRetention ?? { kind: 'keepEverything' }));
   const [bindings, setBindings] = React.useState<PreviewDestinationIntent['bindings']>(() => intent?.initialIntent?.bindings ?? []);
   const [prefix, setPrefix] = React.useState(() => intent?.initialIntent?.prefix ?? '');
@@ -626,7 +639,7 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
       Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)));
     return parsed.success ? parsed.data : null;
   }, [fields]);
-  const sources = React.useMemo(() => props.sourceChoices.filter(entry => sourceIds.includes(entry.sourceId)), [props.sourceChoices, sourceIds]);
+  const backupSchedule = managedSourceId ? undefined : props.defaults?.values.backupSchedule;
   const candidate = React.useMemo(() => !retention || !config || !sources.length ? null : DeploymentBackupConfigurationV1Schema.safeParse({
       configRevision: 1, destinationRef: { pluginId: destination.pluginId, localId: destination.definition.id },
       occurrenceId: destination.definition.id, config, sources,
@@ -675,8 +688,7 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
       try { next = await configure({ intent, ...(destinationSetup ? { destinationSetup } : {}), configuration, backupBindings: bindings,
         ...(termsAcceptance ? { termsAcceptance } : {}),
         explicit: { backupDestination: { pluginId: destination.pluginId, localId: destination.definition.id },
-          backupRetention: configuration.retention, ...(props.defaults?.values.backupSchedule !== undefined
-            ? { backupSchedule: props.defaults.values.backupSchedule } : {}) } });
+          backupRetention: configuration.retention, ...(backupSchedule === undefined ? {} : { backupSchedule }) } });
       } catch (error) {
         const outcome = readDeploymentActionError(error);
         const details = outcome.kind === 'refused' ? outcome.failure?.details : undefined;
@@ -690,10 +702,9 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
       setResult(next);
       if (next.kind === 'configured') {
         onChanged();
-        const schedule = props.defaults?.values.backupSchedule;
-        if (schedule && onConfigured) {
+        if (backupSchedule && onConfigured) {
           await scheduleChange.press(async () => {
-            await onConfigured(next.configuration, schedule);
+            await onConfigured(next.configuration, backupSchedule);
             onClose();
             return { ok: true };
           });
@@ -701,7 +712,7 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
       }
       return { ok: true };
     });
-  }, [configuration, configure, busy, configured, change.press, scheduleChange.press, props.defaults, onChanged, onConfigured,
+  }, [configuration, configure, busy, configured, change.press, scheduleChange.press, backupSchedule, onChanged, onConfigured,
     destination, bindings, destinationSetup, onClose, serverId]);
   const saveIntent = React.useCallback(() => {
     if (!intent || !complete || !configuration) return;
@@ -782,7 +793,7 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
     {destinations.length > 1 || (!intent && receiverDestination) ? <FieldItem label={t('projects.deployments.settingsSections.setupDestination')}>
       <ValueFieldSelect testID={`${id}.destination`} label={t('projects.deployments.settingsSections.setupDestination')}
         items={[...destinations.map(entry => ({ id: entry.id, title: localize(entry.pluginId, entry.definition.title) })),
-          ...(!intent && receiverDestination ? [{ id: 'anotherMachine', title: t('projects.deployments.settingsSections.setupAnotherMachine') }] : [])]}
+          ...(!intent && !managedSourceId && receiverDestination ? [{ id: 'anotherMachine', title: t('projects.deployments.settingsSections.setupAnotherMachine') }] : [])]}
         selectedId={destinationId} disabled={locked} onSelect={chooseDestination} fill /></FieldItem> : null}
     {destination.definition.locality === 'local' ? <Item mode="info" title={t('projects.deployments.settingsSections.setupLocalWarning')}
       subtitle={retention?.kind === 'keepEverything' ? t('projects.deployments.settingsSections.setupLocalGrowth') : undefined} /> : null}
@@ -819,12 +830,23 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
     <DeploymentBackupConfigurationResult result={result} machine={pathCapacity.machineName || props.machine} testID={id}
       capacity={result?.review?.capacity ? pathCapacity.capacity : undefined} />
     {props.sourceChoices.length ? <ItemGroup title={t('projects.deployments.backupSources')}>
-      {props.sourceChoices.map(choice => <Item key={choice.sourceId} testID={`${id}.source.${choice.sourceId}`}
-        title={choice.kind === 'dump' ? t('projects.deployments.backupSourceDump', { service: choice.service })
-          : t('projects.deployments.backupSourceVolume', { service: choice.service, volume: choice.volume })}
-        mode="info" rightElement={<Switch value={sourceIds.includes(choice.sourceId)} disabled={locked}
-          onValueChange={include => { setSourceIds(current => include ? [...current, choice.sourceId]
-            : current.filter(value => value !== choice.sourceId)); setResult(null); }} />} />)}
+      {props.sourceChoices.map(choice => {
+        const managedLinkId = readDeploymentBackupManagedTargetLinkIdV1([choice]);
+        const managedLink = props.detail.targetLinks.find(row => row.targetLink.id === managedLinkId);
+        const service = managedLink ? readPlatformResourceName(managedLink.content ?? undefined) ?? choice.service : choice.service;
+        return <Item key={choice.sourceId} testID={`${id}.source.${choice.sourceId}`}
+          title={choice.kind === 'dump' ? t('projects.deployments.backupSourceDump', { service })
+            : t('projects.deployments.backupSourceVolume', { service, volume: choice.volume })}
+          mode="info" rightElement={<Switch value={sourceIds.includes(choice.sourceId)} disabled={locked}
+            onValueChange={include => {
+              if (!include) setSourceIds(current => current.filter(value => value !== choice.sourceId));
+              else if (managedLinkId) {
+                if (anotherMachine) chooseDestination(props.destination.id);
+                setSourceIds([choice.sourceId]);
+              } else setSourceIds(current => [...(managedSourceId ? [] : current), choice.sourceId]);
+              setResult(null);
+            }} />} />;
+      })}
       </ItemGroup> : <Item title={t('projects.deployments.settingsSections.setupNoDatabaseTitle')}
         subtitle={t('projects.deployments.settingsSections.setupNoDatabaseBody')} mode="info" />}
     {/* What the counts mean at 0 is said once, above them, rather than as a row beside four zeros (R16-D7). */}
@@ -837,12 +859,12 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
         onDraftChange={text => setKeep(current => ({ ...current, [field]: text }))}
         onCommit={text => { setKeep(current => ({ ...current, [field]: text })); return text; }} />)}
     </ItemGroup>
-    {!intent && props.defaults?.values.backupSchedule !== undefined ? <Item testID={`${id}.schedule`} mode="info"
+    {!intent && backupSchedule !== undefined ? <Item testID={`${id}.schedule`} mode="info"
       title={t('projects.deployments.settingsSections.scheduleTitle')}
-      detail={props.defaults.values.backupSchedule ? formatAutomationScheduleLabel({ schedule: props.defaults.values.backupSchedule })
+      detail={backupSchedule ? formatAutomationScheduleLabel({ schedule: backupSchedule })
         : t('projects.deployments.settingsSections.scheduleOff')}
-      subtitle={props.defaults.values.backupSchedule && !props.detail.environment.capabilities.manage
-        ? readEnvironmentScheduleAuthoring(null).notice : sourceWord(props.defaults.sources.backupSchedule)} /> : null}
+      subtitle={backupSchedule && !props.detail.environment.capabilities.manage
+        ? readEnvironmentScheduleAuthoring(null).notice : sourceWord(props.defaults?.sources.backupSchedule)} /> : null}
     {anotherMachine ? null : <ItemGroup header="none">{destination.definition.credentialRoles.map(({ role, optional }) => (
       <BackupCredentialRoleItem key={role} testID={`${id}.role.${role}`} role={role} optional={optional}
         chosenRef={bindings.find(binding => binding.role === role)?.source.ref ?? null}

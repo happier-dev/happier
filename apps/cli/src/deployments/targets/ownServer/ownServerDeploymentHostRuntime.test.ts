@@ -235,6 +235,37 @@ beforeEach(async () => {
 });
 
 describe('own-server installed host acquisition', () => {
+    it('offers active managed PostgreSQL sources without checking out a data-only Environment', async () => {
+        const keys = nacl.sign.keyPair();
+        vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
+            installationId: 'installation', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+            privateKey: Buffer.from(keys.secretKey).toString('base64url') });
+        const dataLink = environment.targetLinks[0]!.targetLink;
+        const postgres = { ...dataLink, id: 'managed-postgres', role: 'data' as const, targetKind: 'neon',
+            source: { kind: 'plugin' as const, contribution: { pluginId: 'happier.deployment.neon', localId: 'database' } },
+            machines: [], members: [] };
+        const selected: OpenedDeploymentEnvironmentDetailV1 = {
+            ...environment,
+            environment: { ...environment.environment, runtimeTargetLinkId: undefined, buildMachineId: undefined },
+            content: { ...environment.content, definition: { kind: 'repository', ref: 'main' } },
+            targetLinks: [
+                { targetLink: postgres, content: { data: { engine: 'postgres' } } },
+                { targetLink: { ...postgres, id: 'retired-postgres', detachedAtMs: 2 }, content: { data: { engine: 'postgres' } } },
+                { targetLink: { ...postgres, id: 'managed-mysql' }, content: { data: { engine: 'mysql' } } },
+            ],
+        };
+        const runtime = createOwnServerDeploymentRuntimeForHost({ credentials: { token: 'fixture', encryption: null },
+            serverId: 'home', serverHttpBaseUrl: 'https://home.test', machineId: 'machine',
+            async resolveRequesterIdentity() { throw new Error('Data-only setup must not access the source checkout'); },
+            async acquirePluginRuntimeRegistryLease() { throw new Error('Data-only setup must not acquire the runtime registry'); },
+            async readEnvironmentSecretLaunchAdmission() { throw new Error('Data-only setup must not acquire launch secrets'); } });
+
+        await expect(runtime.prepareBackupSourceChoices!({ environment: selected, context: request.context })).resolves.toEqual([
+            { kind: 'dump', sourceId: expect.any(String), service: 'managed-postgres', consistency: 'logical',
+                managedTargetLinkId: 'managed-postgres' },
+        ]);
+    });
+
     it('prepares canonical backup sources from a stored definition before any target exists', async () => {
         const mounted = await createAdmittedPluginRuntimeFixture({ happyHomeDir: configuration.happyHomeDir,
             controller: pluginReloadController, runtimeOptions: { pluginIds: ['happier.scm.backend.git'] } });

@@ -60,7 +60,7 @@ export const DeploymentBackupRestoreUploadInitV1Schema = z.strictObject({
 });
 export type DeploymentBackupRestoreUploadInitV1 = z.infer<typeof DeploymentBackupRestoreUploadInitV1Schema>;
 const restoreTarget = () => ({ serverId: id, environmentId: id, machineId: id, installationId: id,
-  targetLinkId: id, deploymentId: id, expectedRevision: revision,
+  targetLinkId: id, deploymentId: z.optional(id), expectedRevision: revision,
   source: DeploymentBackupRestoreSourceV1Schema, destination: z.optional(DeploymentBackupRestoreDestinationV1Schema) });
 export const DeploymentBackupRestorePrepareInputV1Schema = z.strictObject({
   ...restoreTarget(), mode: z.literal('prepare'), dataCheck: z.optional(StrictJsonValueSchema),

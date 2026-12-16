@@ -3,6 +3,7 @@ import { readActionOutputDiagnostic } from '@happier-dev/protocol/actions/execut
 import { warn } from '@/utils/logging/log';
 import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_DATA_SIZE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_BACKUP_BINDINGS_CHILD_ROLE_V1, readDeploymentReviewedChildV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import { readDeploymentDatabaseReadAccessBindingChildV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { EnvironmentSecretLaunchAdmissionInputV1Schema, EnvironmentSecretAdmissionRequestV1Schema, EnvironmentSecretLaunchAdmissionResultV1Schema, MachineConnectorSecretGrantInputV1Schema, MachineConnectorSecretGrantResultV1Schema } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import { readEnvironmentSecretLaunchAdmissionInTx, accessMachineConnectorSecretGrantInTx } from '@/app/deployments/environmentSecretLaunchAdmission';
@@ -79,7 +80,9 @@ export function registerEnvironmentSecretLaunchAdmissionRoute(app: Fastify): voi
         // shape. Home already verified the exact signed preparation for this root.
         const managedController = 'kind' in request.body && binding && request.body.dataRoleTargetLinkIds?.length
             && (request.authTokenKind === 'terminal' && binding.actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1
-                || readDeploymentDatabaseReadAccessBindingChildV1(binding, request.externalActionReviewedChildAdmission))
+                || readDeploymentDatabaseReadAccessBindingChildV1(binding, request.externalActionReviewedChildAdmission)
+                || readDeploymentReviewedChildV1(binding, request.externalActionReviewedChildAdmission,
+                    DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1)?.entry.role === DEPLOYMENT_BACKUP_BINDINGS_CHILD_ROLE_V1)
             ? binding : undefined;
         if ('kind' in request.body && request.authTokenKind !== 'account' && !managedController) {
             return reply.code(403).send({ ok: false, error: 'deployment_access_denied' });
@@ -95,7 +98,8 @@ export function registerEnvironmentSecretLaunchAdmissionRoute(app: Fastify): voi
         }
         if (!value.ok) warnDataRoleRefusal(value, requestId);
         const status = value.ok ? 200 : value.error === 'deployment_access_denied' ? 403
-            : value.error === 'deployment_conflict' ? 409 : value.error === 'deployment_invalid' ? 400 : 404;
+            : value.error === 'deployment_conflict' || value.error === 'backup_repository_reseal_required' ? 409
+            : value.error === 'deployment_invalid' ? 400 : 404;
         return reply.code(status).send(value);
     });
 }

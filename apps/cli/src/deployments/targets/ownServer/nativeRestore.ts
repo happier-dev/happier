@@ -292,6 +292,7 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
         const execute = (request: DeploymentRestoreNativeRequestV1): Promise<DeploymentRestoreNativeResultV1> =>
             machineNativeEffectAdmission.runStage(input.context, async () => {
                 switch (request.kind) {
+                    case 'managedPostgresRestore': return unsupported();
                     case 'mysqlFresh': return restoreOwnServerNativeMysql(input, request, admitRestic);
                     case 'mongoRestore': return executeAdmittedServiceCommand(admitServiceCommandStreamForHost({
                         producer: await admitRestic(request.producer),
@@ -675,16 +676,19 @@ export async function prepareOwnServerNativeRestore(input: OwnServerNativeRestor
     // A copy reads the source repository but protects an incumbent destination
     // through that destination's own backup credentials and native service.
     const safetyBackup = capture.safetyBackup;
-    if (safetyBackup && destinationSafetyInput) return withNativeRestore(nativeInput, capture.destination,
-        native => withOwnServerNativeBackup(destinationSafetyInput, safetyBackup.restoreTargets ?? [capture.destination],
+    if (capture.destination.adapter === 'managed-postgres-v1') return unsupported();
+    const nativeDestination = capture.destination;
+    if (safetyBackup && destinationSafetyInput) return withNativeRestore(nativeInput, nativeDestination,
+        native => withOwnServerNativeBackup(destinationSafetyInput, safetyBackup.restoreTargets ?? [nativeDestination],
             safetyNative => prepareNativeRestore(capture, native, safetyNative, 'upload' in nativeInput ? nativeInput.upload : undefined)), 'restore');
-    return withNativeRestore(nativeInput, capture.destination,
-        native => prepareNativeRestore(capture, native, native, 'upload' in nativeInput ? nativeInput.upload : undefined), operation, capture.safetyBackup?.restoreTargets);
+    return withNativeRestore(nativeInput, nativeDestination,
+        native => prepareNativeRestore(capture, native, native, 'upload' in nativeInput ? nativeInput.upload : undefined), operation, safetyBackup?.restoreTargets);
 }
 
 export function confirmOwnServerNativeRestore(input: OwnServerNativeRestoreInput | OwnServerNativeUploadRestoreInput,
     capture: Omit<DeploymentRestoreConfirmInputV1, 'access' | 'signal' | 'execute' | 'runProtectedStage' | 'prepare'>
         & Readonly<{ prepare: OwnServerNativeRestorePrepareReceipt }>): Promise<DeploymentRestoreResultV1> {
+    if (capture.destination.adapter === 'managed-postgres-v1') return unsupported();
     return withNativeRestore('upload' in input ? input : atRecordedRepository(input, capture.prepare.repository ?? unsupported()), capture.destination,
         native => confirmDeploymentRestoreV1({ ...capture, ...native }));
 }
@@ -698,6 +702,7 @@ export function recoverOwnServerNativeRestore(input: OwnServerNativeRestoreRecov
 export async function executeOwnServerNativeRestore(factory: OwnServerNativeRestoreInputFactory,
     capture: OwnServerNativeRestoreByIdCapture): Promise<Extract<DeploymentRestoreResultV1, { kind: 'restored' }>> {
     const resolved = await resolveNativeRestore(factory, capture);
+    if (resolved.capture.destination.adapter === 'managed-postgres-v1') return unsupported();
     const operation = restoreOperation(resolved.capture);
     const result = await withNativeRestore(resolved.input, resolved.capture.destination, async native => {
         const prepare = await prepareNativeRestore(resolved.capture, native);

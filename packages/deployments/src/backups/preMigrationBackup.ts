@@ -17,8 +17,10 @@ export type DeploymentRestoreCopyMappingV1 = Readonly<{
 }>;
 
 function sameTarget(left: DeploymentRestoreCopyMappingV1['source'],
-    right: DeploymentRestoreCopyMappingV1['destination']) {
-    return left.environmentId === right.environmentId && left.service === right.service && left.adapter === right.adapter
+    right: DeploymentRestoreCopyMappingV1['destination'] | DeploymentRestoreDestinationV1) {
+    const sameAdapter = left.adapter === right.adapter
+        || (left.adapter === 'postgres-v1' && right.adapter === 'managed-postgres-v1');
+    return left.environmentId === right.environmentId && left.service === right.service && sameAdapter
         && ('database' in left && 'database' in right ? left.database === right.database
             : left.adapter === 'sqlite-v1' && right.adapter === 'sqlite-v1' ? left.path === right.path
             : left.adapter === 'volume-v1' && right.adapter === 'volume-v1' && left.volume === right.volume);
@@ -46,9 +48,9 @@ export function resolveDeploymentRestoreCaptureV1(input: Readonly<{
     if (copy && 'manifest' in input) return { kind: 'refused', code: 'backup_required' };
     if ('receipt' in input && !input.receipt.content.ownServer) return { kind: 'refused', code: 'unsupported_action' };
     const backup: DeploymentBackupRestoreCaptureV1 | undefined = 'receipt' in input ? input.receipt.content.ownServer?.preMigrationBackup
-        : 'capture' in input ? input.capture : destination.adapter !== 'postgres-v1' ? undefined : { source: input.manifest, configuration: input.configuration,
+        : 'capture' in input ? input.capture : destination.adapter !== 'postgres-v1' && destination.adapter !== 'managed-postgres-v1' ? undefined : { source: input.manifest, configuration: input.configuration,
             repository: input.repository, sourceFormat: 'postgresCustom', target: {
-                service: destination.service, adapter: destination.adapter, database: destination.database } };
+                service: destination.service, adapter: 'postgres-v1', database: destination.database } };
     if (!backup || backup.source.snapshot.snapshotId !== input.restoreBackupId) return { kind: 'refused', code: 'backup_required' };
     const { source, target, configuration } = backup;
     if ((target.adapter === 'mysql-v1' || target.adapter === 'mongo-v1') && copy) return { kind: 'refused', code: 'unsupported_action' };

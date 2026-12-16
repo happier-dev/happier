@@ -21441,6 +21441,7 @@ settingsSession: {
       restoreTitle: "バックアップを復元",
       restoreLead: ({ name }: { name: string }) => `${name} のデータをこのバックアップで置き換えます。Happier が確認し、先に現在のデータを保存します。確定するまで何も置き換えられません。`,
       restoreReadyLead: ({ name }: { name: string }) => `バックアップを確認し、現在のデータを保存しました。${name} のデータの置き換えはここでは元に戻せません。戻すには安全用バックアップを使います。`,
+      restoreReadyLeadManaged: "このデータベースに書き込むアプリを一時停止してください。Happier はデータを置き換える前に安全のためのバックアップを作成します。",
       restoreReadyLeadEmpty: ({ name }: { name: string }) => `バックアップを確認しました。${name} のデータベースにはまだデータがないため、保存するものはありませんでした。`,
       restoreBackup: "バックアップ",
       restoreBackupBefore: ({ version, time }: { version: string; time: string }) => `${version} の前 · ${time}`,

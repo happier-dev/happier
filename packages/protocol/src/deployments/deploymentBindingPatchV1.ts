@@ -25,8 +25,11 @@ export type DeploymentEnvironmentSecretScopeV1 = z.infer<typeof DeploymentEnviro
 export const EnvironmentSecretBindingRoutingV1Schema = lazyZodSchema(() => z.union([
     z.strictObject({ purpose: z.literal('variable'), phase: z.enum(['build', 'runtime']) }),
     z.strictObject({ purpose: z.literal('registry'), targetLinkId: DeploymentIdentifierV1Schema, access: z.enum(['pull', 'pushPull']) }),
-    z.strictObject({ purpose: z.literal('backupDestination'), role: z.optional(DeploymentBackupDestinationBindingIdentityV1Schema.shape.role) }),
-    z.strictObject({ purpose: z.enum(['domainCredential', 'dataRole']) }),
+    z.strictObject({ purpose: z.literal('backupDestination'), role: z.optional(DeploymentBackupDestinationBindingIdentityV1Schema.shape.role),
+        managedTargetLinkId: z.optional(DeploymentIdentifierV1Schema) })
+        .check(z.refine(binding => binding.managedTargetLinkId === undefined || binding.role !== undefined)),
+    z.strictObject({ purpose: z.literal('domainCredential') }),
+    z.strictObject({ purpose: z.literal('dataRole'), targetLinkId: z.optional(DeploymentIdentifierV1Schema) }),
 ]));
 export type EnvironmentSecretBindingRoutingV1 = z.infer<typeof EnvironmentSecretBindingRoutingV1Schema>;
 
@@ -34,7 +37,9 @@ function routingFor(binding: EnvironmentSecretBindingRoutingV1): EnvironmentSecr
     switch (binding.purpose) {
         case 'variable': return { purpose: 'variable', phase: binding.phase };
         case 'registry': return { purpose: 'registry', targetLinkId: binding.targetLinkId, access: binding.access };
-        case 'backupDestination': return { purpose: binding.purpose, ...(binding.role ? { role: binding.role } : {}) };
+        case 'backupDestination': return { purpose: binding.purpose, ...(binding.role ? { role: binding.role } : {}),
+            ...(binding.managedTargetLinkId ? { managedTargetLinkId: binding.managedTargetLinkId } : {}) };
+        case 'dataRole': return { purpose: binding.purpose, ...(binding.targetLinkId ? { targetLinkId: binding.targetLinkId } : {}) };
         default: return { purpose: binding.purpose };
     }
 }
@@ -76,11 +81,16 @@ function matchesRequiredRouting(expected: readonly EnvironmentSecretBindingRouti
     const suppliedKeys = new Set(supplied.map(routingKey));
     const legacyBackupKey = routingKey({ purpose: 'backupDestination' });
     const hasLegacyBackup = suppliedKeys.has(legacyBackupKey);
+    const legacyDataRoleKey = routingKey({ purpose: 'dataRole' });
+    const hasLegacyDataRole = suppliedKeys.has(legacyDataRoleKey);
     return supplied.every(binding => expectedKeys.has(routingKey(binding))
-        || (binding.purpose === 'backupDestination' && binding.role === undefined
-            && expected.some(binding => binding.purpose === 'backupDestination')))
+        || (binding.purpose === 'backupDestination' && binding.role === undefined && binding.managedTargetLinkId === undefined
+            && expected.some(binding => binding.purpose === 'backupDestination' && binding.managedTargetLinkId === undefined))
+        || (binding.purpose === 'dataRole' && binding.targetLinkId === undefined
+            && expected.some(binding => binding.purpose === 'dataRole' && binding.targetLinkId !== undefined)))
         && expected.every(binding => suppliedKeys.has(routingKey(binding))
-            || (hasLegacyBackup && binding.purpose === 'backupDestination'));
+            || (hasLegacyBackup && binding.purpose === 'backupDestination' && binding.managedTargetLinkId === undefined)
+            || (hasLegacyDataRole && binding.purpose === 'dataRole'));
 }
 
 /** Older prepared callers may omit routing; supplied routing must match the opened content. */
@@ -91,9 +101,10 @@ export function matchesDeploymentBindingSavedSecretCapturesV1(
     const supplied = normalizeDeploymentBindingSavedSecretRevisionsV1(captured);
     return canonical.length === supplied.length && supplied.every((capture, index) => {
         const reference = canonical[index]!;
-        return capture.resourceId === reference.resourceId && capture.revision === reference.revision
-            && (!capture.requiredBindings || (reference.requiredBindings !== undefined
-                && matchesRequiredRouting(reference.requiredBindings, capture.requiredBindings)));
+        if (capture.resourceId !== reference.resourceId || capture.revision !== reference.revision) return false;
+        if (!capture.requiredBindings) return !reference.requiredBindings?.some(binding => binding.purpose === 'backupDestination'
+            && binding.managedTargetLinkId !== undefined);
+        return reference.requiredBindings !== undefined && matchesRequiredRouting(reference.requiredBindings, capture.requiredBindings);
     });
 }
 
@@ -101,6 +112,9 @@ export function matchesDeploymentBindingSavedSecretCapturesV1(
 export function captureDeploymentBindingSavedSecretRevisionsV1(bindings: readonly EnvironmentSecretBindingV1[]) {
     const captures = new Map<string, { revision: number; bindings: Map<string, EnvironmentSecretBindingRoutingV1> }>();
     const refuse = (code: string): never => { throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code }); };
+    // Managed backup is the only delivery purpose that needs a link-scoped data-role summary.
+    const managedBackupLinks = new Set(bindings.flatMap(binding => binding.purpose === 'backupDestination'
+        && binding.managedTargetLinkId ? [binding.managedTargetLinkId] : []));
     for (const binding of bindings) {
         if (binding.source.kind !== 'secret') continue;
         const ref = parseSavedSecretRefV1(binding.source.ref);
@@ -108,7 +122,8 @@ export function captureDeploymentBindingSavedSecretRevisionsV1(bindings: readonl
         const previous = captures.get(ref.resourceId);
         if (previous && previous.revision !== binding.source.resourceRevision) return refuse('deployment_invalid');
         const capture = previous ?? { revision: binding.source.resourceRevision, bindings: new Map<string, EnvironmentSecretBindingRoutingV1>() };
-        const routing = routingFor(binding);
+        const routing = routingFor(binding.purpose === 'dataRole' && 'targetLinkId' in binding
+            && !managedBackupLinks.has(binding.targetLinkId) ? { purpose: 'dataRole' } : binding);
         capture.bindings.set(routingKey(routing), routing);
         captures.set(ref.resourceId, capture);
     }

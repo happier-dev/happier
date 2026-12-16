@@ -6,12 +6,76 @@ import { watch } from 'node:fs';
 import childProcessBoundary from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import '@happier-dev/protocol';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import * as commands from './serviceCommand';
 import { machineNativeEffectAdmission } from './machineNativeEffectAdmission';
 import { logger } from '@/ui/logger';
 
 describe('host service command stream', () => {
+    it('reports cancellation once both installed helpers have stopped without committing the stream', async () => {
+        const redaction = createProviderRedactionLease({ values: [] });
+        const controller = new AbortController();
+        const spawned: ReturnType<typeof childProcessBoundary.spawn>[] = [];
+        const originalSpawn = childProcessBoundary.spawn;
+        const intercepted = vi.spyOn(childProcessBoundary, 'spawn').mockImplementation((...args) => {
+            const child: ReturnType<typeof originalSpawn> = Reflect.apply(originalSpawn, childProcessBoundary, args);
+            spawned.push(child);
+            return child;
+        });
+        syncBuiltinESMExports();
+        let releases = 0;
+        try {
+            await machineNativeEffectAdmission.run({ operation: { operationId: 'native-stream-confirmed-stop', kind: 'backup' }, keys: [] }, async context => {
+                const capture = (index: number) => commands.admitNativeServiceCommandForHost({ context,
+                    signal: controller.signal, async assertCurrent() {}, ...(index === 0 ? { async stopNative() {
+                        const child = spawned[0]!;
+                        await new Promise<void>(resolve => { child.once('close', () => resolve()); child.kill(); });
+                    } } : {}), async launch() {
+                        return { command: process.execPath, args: ['-e', index === 0 ? 'process.stdin.resume()' : 'process.stdout.write("archive")'],
+                            env: {}, secretRedactionLease: redaction, release() { releases++; } };
+                    } });
+                const stream = commands.admitServiceCommandStreamForHost({ producer: capture(1), consumer: capture(0), async beforeConsumerEof() {
+                    // The producer has already exited naturally. Only the installed reader still needs to stop.
+                    controller.abort();
+                } });
+                await expect(commands.executeAdmittedServiceCommand(stream)).rejects.toMatchObject({ code: 'cancelled' });
+                expect(releases).toBe(2);
+            });
+        } finally { intercepted.mockRestore(); syncBuiltinESMExports(); redaction.close(); }
+    });
+
+    it('sends an installed stdin prefix before binary archive bytes and measures just the archive', async () => {
+        const archive = Buffer.from([80, 71, 68, 77, 80, 0, 255, 195, 40, 128, 10, 0]);
+        const prefix = Buffer.from('installed-stdin-prefix\n');
+        const digest = createHash('sha256').update(archive).digest('hex');
+        const redaction = createProviderRedactionLease({ values: ['installed-stdin-prefix'] });
+        try {
+            await machineNativeEffectAdmission.run({
+                operation: { operationId: 'native-stream-stdin-prefix', kind: 'restore' }, keys: [],
+            }, async context => {
+                const capture = (script: string, stdinPreamble?: Uint8Array) => commands.admitNativeServiceCommandForHost({ context,
+                    async assertCurrent() {}, async launch() { return { command: process.execPath, args: ['-e', script],
+                        env: {}, stdinPreamble, secretRedactionLease: redaction, release() {} }; } });
+                const consumer = capture(`const parts = [];
+                    process.stdin.on("data", part => parts.push(part));
+                    process.stdin.on("end", () => {
+                        const bytes = Buffer.concat(parts);
+                        const newline = bytes.indexOf(10);
+                        if (newline !== ${prefix.length - 1}) { process.exitCode = 7; return; }
+                        process.stdout.write(require("node:crypto").createHash("sha256")
+                            .update(bytes.subarray(newline + 1)).digest("hex"));
+                    });`, prefix);
+                const producer = capture(`process.stdout.write(Buffer.from(${JSON.stringify(archive.toString('base64'))}, "base64"));`);
+                const result = await commands.executeAdmittedServiceCommand(commands.admitServiceCommandStreamForHost({
+                    producer, consumer,
+                }));
+                expect(result).toMatchObject({ kind: 'completed', exitCode: 0, stdout: digest,
+                    producer: { exitCode: 0, bytes: archive.length, checksumSha256: digest } });
+            });
+        } finally { redaction.close(); }
+    });
+
     it.each([0, 1] as const)('settles a self-terminating archive reader with exit %s, drains the producer and releases both native captures', async exitCode => {
         const root = await mkdtemp(join(tmpdir(), 'happier-archive-stream-'));
         const consumerEnded = join(root, 'consumer-ended');

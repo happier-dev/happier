@@ -1,3 +1,4 @@
+import { readDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -9,7 +10,8 @@ import type { DeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/ex
 import { DEPLOYMENT_DATA_SIZE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { admitDeploymentCopyRestoreRecipientInTx, admitDeploymentMachineInTx, admitDeploymentMachinesInTx, canDeployDeploymentEnvironment, deploymentFailure, type DeploymentAuthentication } from './deploymentAdmission';
 import { loadDeploymentEnvironmentInTx, loadDeploymentEnvironmentCustodyInTx, loadDeploymentEnvironmentForInstalledMachineInTx, admitDeploymentEnvironmentCustodyInTx, canManageDeploymentEnvironmentBindings } from './deploymentEnvironmentService';
-import { readEnvironmentCopySourceRequiredUses, readEnvironmentMachineSecretGrantsInTx, readMachineConnectorSecretGrantInTx,
+import { readEnvironmentCopySourceRequiredUses, readEnvironmentManagedBackupRequiredUses,
+    readEnvironmentMachineSecretGrantsInTx, readMachineConnectorSecretGrantInTx,
     setMachineConnectorSecretGrantInTx } from './environmentSecretGrantRepository';
 import { resolveEffectiveMachineAccessForMachinesInTx } from '@/app/machines/machineAccess';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -121,11 +123,28 @@ export async function readEnvironmentSecretLaunchAdmissionInTx(tx: Tx, actorAcco
         return deploymentFailure('deployment_access_denied', dataRole
             ? { phase: 'deployment.secret_launch.data_role.installation_proof', causeKind: 'access_denied' } : undefined);
     }
+    const admittedManagedBackup = admittedBackup?.deploymentId === undefined
+        && admittedBackup?.environmentId === input.environmentId
+        && admittedBackup.targetLinkId === input.targetLinkId
+        && admittedBackup.machineId === input.machineId && admittedBackup.installationId === input.installationId;
+    if (input.materialization.kind === 'managedBackupRepository') {
+        if (!admittedManagedBackup) return deploymentFailure('deployment_access_denied');
+        const loaded = await loadDeploymentEnvironmentCustodyInTx(tx, input);
+        if (!loaded.ok) return loaded;
+        const required = readEnvironmentManagedBackupRequiredUses(loaded.row.referencedSavedSecretRevisions, input, input.targetLinkId);
+        if (!required) return { ok: false, error: 'backup_repository_reseal_required' };
+        const grants = await readEnvironmentMachineSecretGrantsInTx(tx, { environmentId: input.environmentId,
+            machineId: input.machineId, installationId: input.installationId });
+        const backupGrants = grants.filter(grant => grant.kind === 'secret' && required.some(use =>
+            grant.resourceId === use.resourceId && grant.resourceRevision === use.resourceRevision));
+        return backupGrants.length === required.length ? { ok: true, grants: backupGrants }
+            : { ok: false, error: 'backup_repository_reseal_required' };
+    }
     if (input.materialization.kind === 'dataRole') {
         // HTTP binds the signed query operands; this scope owner decides their
         // current Environment/link custody. Service and binding selection stay
         // private to the host; another seal never selects a role.
-        if (!admittedDataQuery && admittedBackup?.kind !== 'restore') {
+        if (!admittedDataQuery && admittedBackup?.kind !== 'restore' && !admittedManagedBackup) {
             return deploymentFailure('deployment_access_denied', {
                 phase: 'deployment.secret_launch.data_role.admission', causeKind: 'binding_missing',
             });
@@ -158,9 +177,15 @@ export async function readEnvironmentSecretLaunchAdmissionInTx(tx: Tx, actorAcco
             ? await admitDeploymentEnvironmentCustodyInTx(tx, input, async () => scope.environment)
             : await loadDeploymentEnvironmentCustodyInTx(tx, input);
         if (!loaded.ok) return loaded;
-        return { ok: true, grants: await readEnvironmentMachineSecretGrantsInTx(tx, {
+        const grants = await readEnvironmentMachineSecretGrantsInTx(tx, {
             environmentId: loaded.row.id, machineId: input.machineId, installationId: input.installationId,
-        }) };
+        });
+        if (!admittedManagedBackup) return { ok: true, grants };
+        const captures = readDeploymentBindingSavedSecretRevisionsV1(loaded.row.referencedSavedSecretRevisions);
+        const linkCaptures = captures?.filter(capture => capture.requiredBindings?.some(binding =>
+            binding.purpose === 'dataRole' && 'targetLinkId' in binding && binding.targetLinkId === input.targetLinkId));
+        return { ok: true, grants: grants.filter(grant => grant.kind === 'secret' && linkCaptures?.some(capture =>
+            grant.resourceId === capture.resourceId && grant.resourceRevision === capture.revision)) };
     }
     if (input.materialization.kind === 'bindings') return readEnvironmentBindingPreparationInTx(tx, actorAccountId,
         { serverId: input.serverId, environmentId: input.environmentId, expectedRevision: input.materialization.expectedRevision,

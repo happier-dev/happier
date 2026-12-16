@@ -20,6 +20,8 @@ function sameBinding(left: EnvironmentSecretBindingV1, right: EnvironmentSecretB
     if (environmentSecretBindingIdentityV1(left) !== environmentSecretBindingIdentityV1(right)) return false;
     if (left.purpose === 'variable' && (right.purpose !== 'variable' || left.grantRef !== right.grantRef)) return false;
     if (left.purpose === 'registry' && (right.purpose !== 'registry' || left.access !== right.access)) return false;
+    if (left.purpose === 'backupDestination'
+        && (right.purpose !== 'backupDestination' || left.managedTargetLinkId !== right.managedTargetLinkId)) return false;
     const a = left.source, b = right.source;
     switch (a.kind) {
         case 'secret': return b.kind === 'secret' && a.ref === b.ref && a.resourceRevision === b.resourceRevision;
@@ -50,6 +52,7 @@ type OperationalDestination = Readonly<{
 type Destinations = Readonly<{
     runtimeInstallations: readonly EnvironmentSecretInstallation[];
     buildInstallation?: EnvironmentSecretInstallation;
+    managedBackupInstallations?: ReadonlyMap<string, EnvironmentSecretInstallation>;
     operationalDestinations?: readonly OperationalDestination[];
     domainDestinations?: EnvironmentDomainSecretDestinationsV1;
 }>;
@@ -82,7 +85,7 @@ function orderedUses(bindings: readonly EnvironmentSecretBindingV1[]) {
 }
 function destinationsFor(binding: EnvironmentSecretBindingV1, destinations: Destinations,
     operational: readonly OperationalDestination[]) {
-    if (binding.purpose === 'variable' || binding.purpose === 'backupDestination') return environmentSecretBindingInstallationsV1(binding, destinations)!
+    if (binding.purpose === 'variable' || binding.purpose === 'backupDestination') return (environmentSecretBindingInstallationsV1(binding, destinations) ?? [])
         .map(installation => ({ installation, use: binding }));
     if (binding.purpose === 'registry') {
         const pull = { ...binding, access: 'pull' as const };
@@ -160,7 +163,8 @@ export async function prepareEnvironmentSecretBindingsV1(input: Destinations & R
         const destinations = destinationsFor(binding, input, operational);
         // Runtime variables and backup references may be authored before placement;
         // their current installations alone determine whether anything is sealed.
-        if (!destinations.length && binding.purpose !== 'backupDestination'
+        const needsBackupController = binding.purpose === 'backupDestination' && binding.managedTargetLinkId !== undefined;
+        if (!destinations.length && (binding.purpose !== 'backupDestination' || needsBackupController)
             && (binding.purpose !== 'variable' || binding.phase !== 'runtime')) return refuse('secret_missing', 'deployment.bindings.prepare.destination');
         for (const { installation, use } of destinations) {
             const subject = subjectFor(use, installation);

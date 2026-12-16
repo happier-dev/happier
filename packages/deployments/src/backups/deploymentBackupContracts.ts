@@ -66,6 +66,10 @@ const restoreDestination = lazyZodSchema(() => z.union([z.strictObject({ ...Depl
 }), z.strictObject({ ...DeploymentMongoBackupV1Schema.shape.target.shape,
     environmentId: DeploymentBackupManifestV1Schema.shape.environmentId, revision: DeploymentBackupManifestV1Schema.shape.configRevision,
     hasMeaningfulData: z.boolean(), writerServices: z.array(z.string()),
+}), z.strictObject({ adapter: z.literal('managed-postgres-v1'), service: z.string(), database: z.string(),
+    targetLinkId: z.string(),
+    environmentId: DeploymentBackupManifestV1Schema.shape.environmentId, revision: DeploymentBackupManifestV1Schema.shape.configRevision,
+    hasMeaningfulData: z.boolean(),
 })]));
 export const DeploymentRestoreUploadFormatV1Schema = lazyZodSchema(() => z.enum(['postgresCustom', 'postgresSql', 'sqlite', 'volumeTar']));
 export type DeploymentRestoreUploadFormatV1 = z.infer<typeof DeploymentRestoreUploadFormatV1Schema>;

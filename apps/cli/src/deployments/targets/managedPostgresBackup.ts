@@ -1,0 +1,681 @@
+import { isDeepStrictEqual } from 'node:util';
+import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { rootCertificates } from 'node:tls';
+import type { ActionExecutorContext } from '@happier-dev/protocol';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { parseDatabaseConnectionUrl } from '@happier-dev/databases';
+import {
+    confirmDeploymentRestoreV1,
+    isManagedPostgresqlDataLinkV1,
+    prepareDeploymentRestoreV1,
+    resolveDeploymentRestoreCaptureV1,
+    type DeploymentBackupNativeResultV1,
+    type DeploymentRestoreManagedPostgresDestinationV1,
+    type DeploymentRestoreNativeRequestV1,
+    type DeploymentRestoreNativeResultV1,
+    type ResticAccessV1,
+    type ResticRequestV1,
+} from '@happier-dev/deployments';
+import type {
+    DeploymentBackupConfigurationV1,
+    DeploymentEnvironmentDetailV1,
+} from '@happier-dev/deployments/contracts/v1';
+import { readDeploymentBackupManagedTargetLinkIdV1, type DeploymentBackupActionResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import { requireOpenedDeploymentEnvironmentForHost } from '../readEnvironmentForHost';
+import {
+    DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1,
+    DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1,
+    DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1,
+} from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { readCredentialRedactionValues } from '@/plugins/runtime/invocation/services/credentialRedactionValues';
+import {
+    type NativeServiceCommandCaptureForHost,
+    admitServiceCommandStreamForHost,
+    executeAdmittedServiceCommand,
+} from '@/daemon/local/services/launch/serviceCommand';
+import { admitServiceCommandContainerForHost } from '@/daemon/local/services/launch/serviceCommandContainer';
+import { withNativeBackupRepositoryForHost } from '@/daemon/local/services/launch/nativeResticCommand';
+import { readInstallationIdentityIfExistsSync, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
+import { configuration as cliConfiguration } from '@/configuration';
+import { createManagedDataRoleSecretReaderForHost, readManagedDataRoleBinding } from '../secrets/createManagedDataRoleSecretReaderForHost';
+import { readManagedBackupRepositoryAdmissionForHost } from '../secrets/readEnvironmentSecretLaunchAdmissionForHost';
+import type { DeploymentTargetRoleAdmissionHost } from './admitDeploymentTargetRoleForHost';
+import { executeOwnServerBackupOperationForHost } from './ownServer/backup';
+import {
+    prepareOwnServerBackupRepositoryOperandsForHost,
+    type DeploymentBackupDestinationRegistryForHost,
+} from './ownServer/backupDestination';
+import { OwnServerRestorePreparationForHostSchema } from './ownServer/restorePreparation';
+import { resolveOwnServerDeploymentIdentityForHost } from './ownServer/paths';
+import { createOwnServerNativeRuntime } from './ownServer/nativeRuntime';
+import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
+import type {
+    OwnServerBackupRequestForHost,
+    OwnServerRestoreRequestForHost,
+    OwnServerRestoreResultForHost,
+} from './ownServer/ownServerDeploymentTarget';
+
+export type ManagedPostgresConnectionForHost = Readonly<{
+    connectionString: string;
+    tls?: Readonly<{ trust?: 'verified' | 'encrypted_unverified'; ca?: string }>;
+}>;
+
+export type ManagedPostgresBackupRepositorySession = Readonly<{
+    access: ResticAccessV1;
+    signal: AbortSignal;
+    executeRestic(request: ResticRequestV1): Promise<DeploymentBackupNativeResultV1>;
+    executePgDumpToRestic(input: Readonly<{
+        argv: readonly string[];
+        env: Readonly<Record<string, string>>;
+        secretValues: readonly string[];
+        pgPassLine: Uint8Array;
+        resticRequest: ResticRequestV1;
+    }>): Promise<DeploymentBackupNativeResultV1>;
+    executeResticToPgRestore(input: Readonly<{
+        argv: readonly string[];
+        env: Readonly<Record<string, string>>;
+        secretValues: readonly string[];
+        pgPassLine: Uint8Array;
+        resticRequest: ResticRequestV1;
+    }>): Promise<DeploymentRestoreNativeResultV1>;
+}>;
+
+export type ManagedPostgresBackupPortForHost = Readonly<{
+    resolveConnection(input: Readonly<{
+        environment: DeploymentEnvironmentDetailV1;
+        targetLinkId: string;
+        database?: string;
+        access: 'read' | 'write';
+        context: ActionExecutorContext;
+        signal: AbortSignal;
+    }>): Promise<ManagedPostgresConnectionForHost>;
+    withRepository<T>(input: Readonly<{
+        environment: DeploymentEnvironmentDetailV1;
+        targetLinkId: string;
+        configuration: DeploymentBackupConfigurationV1;
+        operationId: string;
+        operationKind: string;
+        vaultOperation: 'read' | 'backup' | 'prune';
+        repository?: Pick<ResticAccessV1, 'repository' | 's3'>;
+        context: ActionExecutorContext;
+        signal: AbortSignal;
+    }>, effect: (session: ManagedPostgresBackupRepositorySession) => Promise<T>): Promise<T>;
+}>;
+
+function refuse(code: string): never {
+    throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code });
+}
+
+/** Separate libpq connection parameters from the password sent through attached stdin. */
+export async function prepareManagedPostgresLibpqEnv(connection: ManagedPostgresConnectionForHost): Promise<Readonly<{
+    database: string;
+    env: Readonly<Record<string, string>>;
+    secretValues: readonly string[];
+    pgPassLine: Uint8Array;
+    dispose(): Promise<void>;
+}>> {
+    let parsed: ReturnType<typeof parseDatabaseConnectionUrl>;
+    try {
+        parsed = parseDatabaseConnectionUrl(connection.connectionString);
+    } catch {
+        throw new PluginError({ code: 'database_connection_unavailable', message: 'The managed PostgreSQL connection URL is invalid' });
+    }
+    if (parsed.engine !== 'postgresql' || !parsed.hostname || !parsed.database || !parsed.username || !parsed.password) {
+        throw new PluginError({ code: 'database_connection_unavailable', message: 'The managed PostgreSQL connection is incomplete' });
+    }
+    const port = String(parsed.port ?? 5432);
+    const fields = [parsed.hostname, port, parsed.database, parsed.username, parsed.password];
+    if (fields.some(field => /[\r\n\0]/u.test(field))) {
+        throw new PluginError({ code: 'database_connection_unavailable', message: 'The managed PostgreSQL connection cannot be encoded for libpq' });
+    }
+    const passFields = fields.map(field => field.replace(/[\\:]|^\*$/gu, '\\$&'));
+    const passLine = passFields.join(':');
+    const sslMode = connection.tls?.trust === 'encrypted_unverified' ? 'require' : 'verify-full';
+    let caDir: string | undefined;
+    let caPath: string | undefined;
+    const caBundle = connection.tls?.ca
+        ?? (sslMode === 'verify-full' ? `${rootCertificates.join('\n')}\n` : undefined);
+    if (caBundle) {
+        const tmpBase = join(cliConfiguration.happyHomeDir, 'tmp', 'deployment-pg-ca');
+        await mkdir(tmpBase, { recursive: true, mode: 0o700 });
+        caDir = await mkdtemp(join(tmpBase, 'ca-'));
+        caPath = join(caDir, 'root.crt');
+        await writeFile(caPath, caBundle, { mode: 0o600 });
+    }
+    const env: Record<string, string> = {
+        PGHOST: parsed.hostname,
+        PGPORT: port,
+        PGUSER: parsed.username,
+        PGDATABASE: parsed.database,
+        PGSSLMODE: sslMode,
+        ...(caPath ? { PGSSLROOTCERT: caPath } : {}),
+    };
+    const secretValues = [...new Set([
+        connection.connectionString,
+        parsed.password,
+        passFields[4]!,
+        passLine,
+        encodeURIComponent(parsed.password),
+        ...readCredentialRedactionValues({ rawCredential: connection.connectionString }),
+        ...readCredentialRedactionValues({ rawCredential: parsed.password }),
+    ].filter(value => value.length > 0))];
+    const pgPassLine = Buffer.from(`${passLine}\n`, 'utf8');
+    return {
+        database: parsed.database,
+        env,
+        secretValues,
+        pgPassLine,
+        async dispose() {
+            if (caDir) await rm(caDir, { recursive: true, force: true });
+        },
+    };
+}
+
+export const MANAGED_POSTGRES_CUSTOM_CA_CONTAINER_PATH = '/run/happier/pg/root.crt';
+
+export function resolveManagedPostgresClientImage(
+    environment: DeploymentEnvironmentDetailV1,
+    targetLinkId: string,
+): string {
+    const linkRow = environment.targetLinks.find(row => row.targetLink.id === targetLinkId);
+    const rawVersion = linkRow?.content?.data?.version?.trim();
+    const match = rawVersion ? /^([1-9]\d*)(?:\.\d+)*$/u.exec(rawVersion) : null;
+    if (!match) {
+        throw new PluginError({
+            code: 'unsupported_action',
+            message: 'The managed PostgreSQL link must declare a valid PostgreSQL version',
+        });
+    }
+    return `postgres:${match[1]}`;
+}
+
+export function buildManagedPostgresContainerEnv(env: Readonly<Record<string, string>>): Readonly<{
+    containerEnv: Readonly<Record<string, string>>;
+    caMount?: Readonly<{ hostPath: string; containerPath: string }>;
+}> {
+    const caHostPath = env.PGSSLROOTCERT;
+    if (caHostPath) {
+        return {
+            containerEnv: { ...env, PGSSLROOTCERT: MANAGED_POSTGRES_CUSTOM_CA_CONTAINER_PATH },
+            caMount: { hostPath: caHostPath, containerPath: MANAGED_POSTGRES_CUSTOM_CA_CONTAINER_PATH },
+        };
+    }
+    return { containerEnv: { ...env } };
+}
+
+const managedPostgresPasswordDirectory = '/run/happier-pg';
+
+// The password file lives on the client container's tmpfs. The shell reads
+// one line and leaves stdin positioned at the first byte of a possible custom archive.
+const runManagedPostgresClient = String.raw`umask 077
+IFS= read -r passline || exit 1
+PGPASSFILE=$(mktemp ${managedPostgresPasswordDirectory}/pgpass.XXXXXX) || exit 1
+printf '%s\n' "$passline" > "$PGPASSFILE" || exit 1
+unset passline
+export PGPASSFILE
+exec "$@"`;
+
+export function buildManagedPostgresDockerClientArgs(input: Readonly<{
+    name: string;
+    image: string;
+    toolName: 'pg_dump' | 'pg_restore';
+    argv: readonly string[];
+    envNames: readonly string[];
+    caMount?: Readonly<{ hostPath: string; containerPath: string }>;
+}>): readonly string[] {
+    return [
+        'create', '--rm', '--init', '--interactive', '--name', input.name,
+        '--tmpfs', `${managedPostgresPasswordDirectory}:mode=0700`,
+        ...input.envNames.flatMap(name => ['--env', name]),
+        ...(input.caMount
+            ? ['--mount', `type=bind,source=${input.caMount.hostPath},target=${input.caMount.containerPath},readonly`]
+            : []),
+        input.image, 'sh', '-c', runManagedPostgresClient, 'happier-postgres-client',
+        input.toolName, '--no-password', ...input.argv,
+    ];
+}
+function admitManagedPostgresLink(
+    environment: DeploymentEnvironmentDetailV1,
+    targetLinkId: string,
+    machineId: string,
+) {
+    const linkRow = environment.targetLinks.find(row => row.targetLink.id === targetLinkId);
+    if (!linkRow) refuse('target_mismatch');
+    if (environment.environment.controllerMachineId !== machineId) refuse('target_mismatch');
+    if (!isManagedPostgresqlDataLinkV1(linkRow)) refuse('unsupported_action');
+    return linkRow;
+}
+
+function readManagedBackupConfiguration(
+    configuration: DeploymentBackupConfigurationV1 | Readonly<{ notNeeded: unknown }> | undefined,
+    environmentId: string,
+    targetLinkId: string,
+): DeploymentBackupConfigurationV1 {
+    if (!configuration || 'notNeeded' in configuration) refuse('backup_required');
+    if (configuration.ownership.environmentId !== environmentId) refuse('target_mismatch');
+    if (readDeploymentBackupManagedTargetLinkIdV1(configuration.sources) !== targetLinkId) refuse('unsupported_action');
+    return configuration;
+}
+
+/** Managed data links share the ordinary backup repository and manifest owners. */
+export async function executeManagedPostgresBackupForHost(input: Readonly<{
+    hostMachineId: string;
+    environment: DeploymentEnvironmentDetailV1;
+    request: OwnServerBackupRequestForHost;
+    port: ManagedPostgresBackupPortForHost;
+    signal: AbortSignal;
+}>): Promise<DeploymentBackupActionResultV1> {
+    const { environment, request, port, signal } = input;
+    const { input: actionInput, context } = request;
+    if (actionInput.machineId !== input.hostMachineId) refuse('target_mismatch');
+    admitManagedPostgresLink(environment, actionInput.targetLinkId, input.hostMachineId);
+
+    const capture = request.actionId === DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1 ? request.capture : undefined;
+    const configuration = readManagedBackupConfiguration(
+        capture?.configuration ?? requireOpenedDeploymentEnvironmentForHost(environment).content.backup,
+        actionInput.environmentId, actionInput.targetLinkId);
+    if (configuration.configRevision !== actionInput.configRevision
+        || (request.actionId === DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1
+            && !isDeepStrictEqual(request.input.retention, configuration.retention))) refuse('stale_input');
+
+    const operationId = context.operationAcceptance?.operationId
+        ?? (request.actionId === 'deployments.backups.inventory' ? context.actionRequestId : undefined);
+    if (!operationId) refuse('operation_unavailable');
+
+    const isRun = request.actionId === DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1;
+    const vaultOperation = request.actionId === DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1 ? 'prune'
+        : isRun ? 'backup' : 'read';
+
+    const connection = isRun
+        ? await port.resolveConnection({ environment, targetLinkId: actionInput.targetLinkId, access: 'read', context, signal })
+        : undefined;
+    const pg = connection ? await prepareManagedPostgresLibpqEnv(connection) : undefined;
+    try {
+        return await port.withRepository({
+            environment, targetLinkId: actionInput.targetLinkId, configuration, operationId, operationKind: request.actionId, vaultOperation,
+            ...(capture ? { repository: capture.repository } : {}), context, signal,
+        }, async session => {
+            const executeBackup = async (resticRequest: ResticRequestV1, source?: DeploymentBackupConfigurationV1['sources'][number]) => {
+                if (!source) return session.executeRestic(resticRequest);
+                if (!pg || source.kind !== 'dump' || source.service !== actionInput.targetLinkId) refuse('unsupported_action');
+                return session.executePgDumpToRestic({
+                    argv: ['-Fc', '--no-owner', '--no-acl'],
+                    env: pg.env,
+                    secretValues: pg.secretValues,
+                    pgPassLine: pg.pgPassLine,
+                    resticRequest,
+                });
+            };
+            const operands = pg
+                ? {
+                    configuration,
+                    data: [{ engine: 'postgres' as const, service: actionInput.targetLinkId, logicalBackup: { adapter: 'postgres-v1' as const } }],
+                    destinations: [{
+                        environmentId: actionInput.environmentId,
+                        service: actionInput.targetLinkId,
+                        adapter: 'postgres-v1' as const,
+                        database: pg.database,
+                    }],
+                }
+                : { configuration };
+            return await executeOwnServerBackupOperationForHost(
+                request,
+                { access: session.access, signal: session.signal, executeBackup },
+                operands as Parameters<typeof executeOwnServerBackupOperationForHost>[2],
+                operationId,
+            );
+        });
+    } finally {
+        await settleDeploymentCleanup('managed_postgres_ca_cleanup', () => pg?.dispose(), 'deployment.backup.cleanup');
+    }
+}
+
+/** Shared managed PostgreSQL restore handler (prepare + confirm through the same Restic destination). */
+export async function executeManagedPostgresRestoreForHost(input: Readonly<{
+    hostMachineId: string;
+    environment: DeploymentEnvironmentDetailV1;
+    request: OwnServerRestoreRequestForHost;
+    port: ManagedPostgresBackupPortForHost;
+    signal: AbortSignal;
+}>): Promise<OwnServerRestoreResultForHost> {
+    const { environment, request, port, signal } = input;
+    const { input: actionInput, context } = request;
+    if (actionInput.machineId !== input.hostMachineId) refuse('target_mismatch');
+    admitManagedPostgresLink(environment, actionInput.targetLinkId, input.hostMachineId);
+
+    if (actionInput.mode === 'recover' || actionInput.source.kind !== 'repository'
+        || actionInput.source.origin || (actionInput.destination && (actionInput.destination.kind !== 'database'
+            || actionInput.destination.service !== actionInput.targetLinkId))) refuse('unsupported_action');
+    const source = actionInput.source;
+    const retained = request.prepared;
+    const destinationConfiguration = readManagedBackupConfiguration(
+        requireOpenedDeploymentEnvironmentForHost(environment).content.backup,
+        actionInput.environmentId, actionInput.targetLinkId);
+    if (actionInput.mode === 'confirm' && (!retained || !('configuration' in retained)
+        || retained.prepared.destination.adapter !== 'managed-postgres-v1'
+        || retained.prepared.destination.targetLinkId !== actionInput.targetLinkId)) refuse('stale_input');
+    const sourceConfiguration = readManagedBackupConfiguration(
+        (retained && 'configuration' in retained ? retained.configuration : request.backup?.capture?.configuration)
+            ?? destinationConfiguration, actionInput.environmentId, actionInput.targetLinkId);
+    const operationId = context.operationAcceptance?.operationId;
+    if (!operationId) refuse('operation_unavailable');
+
+    const explicitDatabase = actionInput.mode === 'confirm'
+        ? request.prepared?.prepared.destination.adapter === 'managed-postgres-v1'
+            ? request.prepared.prepared.destination.database
+            : undefined
+        : actionInput.destination?.kind === 'database'
+            ? actionInput.destination.database
+            : request.backup?.capture?.target && 'database' in request.backup.capture.target
+                ? request.backup.capture.target.database : undefined;
+    const connection = await port.resolveConnection({
+        environment,
+        targetLinkId: actionInput.targetLinkId,
+        ...(explicitDatabase ? { database: explicitDatabase } : {}),
+        access: actionInput.mode === 'confirm' ? 'write' : 'read',
+        context,
+        signal,
+    });
+    const pg = await prepareManagedPostgresLibpqEnv(connection);
+    try {
+        if (actionInput.mode === 'prepare') {
+            const destination: DeploymentRestoreManagedPostgresDestinationV1 = {
+                adapter: 'managed-postgres-v1',
+                environmentId: actionInput.environmentId,
+                revision: environment.environment.revision,
+                service: actionInput.targetLinkId,
+                targetLinkId: actionInput.targetLinkId,
+                database: pg.database,
+                hasMeaningfulData: true,
+            };
+            return await port.withRepository({
+                environment, targetLinkId: actionInput.targetLinkId, configuration: sourceConfiguration, operationId, operationKind: 'deployments.backups.restore',
+                vaultOperation: 'read',
+                ...(request.backup?.capture ? { repository: request.backup.capture.repository } : {}),
+                context, signal,
+            }, async sourceSession => {
+                const resolved = resolveDeploymentRestoreCaptureV1({
+                    environmentId: actionInput.environmentId,
+                    restoreBackupId: source.snapshotId,
+                    destination,
+                    ...(request.backup?.capture
+                        ? { capture: request.backup.capture }
+                        : request.backup?.manifest
+                            ? {
+                                manifest: request.backup.manifest,
+                                configuration: sourceConfiguration,
+                                repository: { repository: sourceSession.access.repository, ...(sourceSession.access.s3 ? { s3: sourceSession.access.s3 } : {}) },
+                            }
+                            : refuse('backup_required') as never),
+                });
+                if (resolved.kind === 'refused') refuse(resolved.code);
+                const capture = resolved.capture;
+                const prepared = await prepareDeploymentRestoreV1({
+                    operationId,
+                    source: capture.source,
+                    sourceFormat: capture.sourceFormat,
+                    destination,
+                    access: sourceSession.access,
+                    signal: sourceSession.signal,
+                    execute: async (req: DeploymentRestoreNativeRequestV1): Promise<DeploymentRestoreNativeResultV1> => {
+                        if (req.kind === 'restic') {
+                            const resticResult = await sourceSession.executeRestic(req.request);
+                            if (resticResult.kind === 'completed') {
+                                const { producer: _producer, ...rest } = resticResult;
+                                return rest;
+                            }
+                            return resticResult;
+                        }
+                        return refuse('unsupported_action');
+                    },
+                });
+                return {
+                    kind: 'prepared' as const,
+                    ...OwnServerRestorePreparationForHostSchema.parse({
+                        prepared: { ...prepared, repository: capture.repository },
+                        configuration: capture.configuration,
+                    }),
+                };
+            });
+        }
+
+        // mode === 'confirm'
+        if (!retained || !('configuration' in retained)
+            || retained.prepared.destination.adapter !== 'managed-postgres-v1') refuse('stale_input');
+        const destination = retained.prepared.destination;
+        return await port.withRepository({
+            environment,
+            targetLinkId: actionInput.targetLinkId,
+            configuration: sourceConfiguration,
+            operationId,
+            operationKind: 'deployments.backups.restore',
+            vaultOperation: 'backup',
+            repository: retained.prepared.repository,
+            context,
+            signal,
+        }, async session => confirmDeploymentRestoreV1({
+            prepare: retained.prepared,
+            source: retained.prepared.source,
+            sourceFormat: retained.prepared.sourceFormat,
+            destination,
+            access: session.access,
+            signal: session.signal,
+            runProtectedStage: effect => effect(),
+            safetyBackup: {
+                environmentId: destination.environmentId,
+                configuration: sourceConfiguration,
+                data: [{ engine: 'postgres', service: actionInput.targetLinkId, logicalBackup: { adapter: 'postgres-v1' } }],
+                restoreTargets: [{ service: actionInput.targetLinkId, adapter: 'postgres-v1', database: pg.database }],
+                access: session.access,
+                signal: session.signal,
+                async execute(resticRequest, source) {
+                    if (!source) return session.executeRestic(resticRequest);
+                    if (source.kind !== 'dump' || source.service !== actionInput.targetLinkId) refuse('unsupported_action');
+                    return session.executePgDumpToRestic({
+                        argv: ['-Fc', '--no-owner', '--no-acl'],
+                        env: pg.env,
+                        secretValues: pg.secretValues,
+                        pgPassLine: pg.pgPassLine,
+                        resticRequest,
+                    });
+                },
+            },
+            execute: async (req: DeploymentRestoreNativeRequestV1): Promise<DeploymentRestoreNativeResultV1> => {
+                if (req.kind === 'restic') {
+                    const resticResult = await session.executeRestic(req.request);
+                    if (resticResult.kind === 'completed') {
+                        const { producer: _producer, ...rest } = resticResult;
+                        return rest;
+                    }
+                    return resticResult;
+                }
+                if (req.kind === 'managedPostgresRestore') {
+                    return session.executeResticToPgRestore({
+                        argv: [
+                            '--no-owner', '--no-acl', '--clean', '--if-exists', '--exit-on-error', '--single-transaction',
+                            '--dbname=postgresql:///',
+                        ],
+                        env: pg.env,
+                        secretValues: pg.secretValues,
+                        pgPassLine: pg.pgPassLine,
+                        resticRequest: req.producer,
+                    });
+                }
+                return refuse('unsupported_action');
+            },
+        }));
+    } finally {
+        await settleDeploymentCleanup('managed_postgres_ca_cleanup', () => pg.dispose(), 'deployment.restore.cleanup');
+    }
+}
+
+/** Production daemon wiring reusing the existing deploymentDatabases secret reader and native Restic repository owner. */
+export function createManagedPostgresBackupPortForHost(host: Pick<DeploymentTargetRoleAdmissionHost,
+    'credentials' | 'serverId' | 'serverHttpBaseUrl' | 'machineId' | 'installationId'> & Readonly<{
+        acquirePluginRuntimeRegistryLease?(): Promise<Readonly<{
+            registry: DeploymentBackupDestinationRegistryForHost;
+            release(): Promise<void> | void;
+        }>>;
+    }>): ManagedPostgresBackupPortForHost {
+    return {
+        async resolveConnection({ environment, targetLinkId, database: explicitDatabase, access, context, signal }) {
+            const openedBindings = requireOpenedDeploymentEnvironmentForHost(environment).content.bindings;
+            const hasWrite = readManagedDataRoleBinding(openedBindings, targetLinkId, 'write') !== undefined;
+            const hasReadOnly = readManagedDataRoleBinding(openedBindings, targetLinkId, 'readOnlyPassword') !== undefined;
+            if (!hasWrite && (access === 'write' || !hasReadOnly)) {
+                throw new PluginError({
+                    code: 'write_connection_setup_required',
+                    message: 'Link a managed PostgreSQL direct connection before running backup or restore',
+                });
+            }
+            const role: 'write' | 'readOnlyPassword' = hasWrite ? 'write' : 'readOnlyPassword';
+            const reader = createManagedDataRoleSecretReaderForHost({
+                host,
+                environment,
+                query: { targetLinkId, expectedRevision: environment.environment.revision },
+                context,
+                access: role === 'write' ? 'write' : 'read',
+                engine: 'postgresql',
+                ...(explicitDatabase ? { database: explicitDatabase } : {}),
+            });
+            const value = await reader({ role, signal });
+            if (role === 'readOnlyPassword') {
+                // Neon's readOnlyPassword role stores a password-only value (not a direct PostgreSQL URL).
+                // Never treat a password-only secret as a direct connection string.
+                let parsed: ReturnType<typeof parseDatabaseConnectionUrl>;
+                try {
+                    parsed = parseDatabaseConnectionUrl(value);
+                } catch {
+                    throw new PluginError({
+                        code: 'write_connection_setup_required',
+                        message: 'Portable backup requires a direct PostgreSQL connection URL',
+                    });
+                }
+                if (parsed.engine !== 'postgresql' || !parsed.database
+                    || (explicitDatabase !== undefined && parsed.database !== explicitDatabase)) {
+                    throw new PluginError({ code: 'target_mismatch' });
+                }
+                if (!parsed.hostname || !parsed.username || !parsed.password) {
+                    throw new PluginError({ code: 'write_connection_setup_required' });
+                }
+            }
+            return { connectionString: value, tls: { trust: 'verified' } };
+        },
+        async withRepository({ environment, targetLinkId, configuration, operationId, operationKind, vaultOperation, repository, context, signal }, effect) {
+            const installation = readInstallationIdentityIfExistsSync();
+            if (!installation || installation.installationId !== host.installationId || !host.acquirePluginRuntimeRegistryLease) refuse('unsupported_action');
+            let lease: Awaited<ReturnType<NonNullable<typeof host.acquirePluginRuntimeRegistryLease>>> | undefined;
+            let cwd: string | undefined;
+            let native: ReturnType<typeof createOwnServerNativeRuntime> | undefined;
+            let seed: Uint8Array | undefined;
+            let admission: Awaited<ReturnType<typeof readManagedBackupRepositoryAdmissionForHost>> | undefined;
+            try {
+                lease = await host.acquirePluginRuntimeRegistryLease();
+                const tmpBase = join(cliConfiguration.happyHomeDir, 'tmp', 'deployment-managed-backup');
+                await mkdir(tmpBase, { recursive: true, mode: 0o700 });
+                cwd = await mkdtemp(join(tmpBase, 'repo-'));
+                // The native owner must still stop and remove its admitted containers after a caller aborts.
+                native = createOwnServerNativeRuntime({ cwd, signal, nativeIoSignal: new AbortController().signal,
+                    isCurrent: () => !signal.aborted });
+                seed = await readOrCreateInstallationXWingSeed(installation);
+                const repositoryAdmission = admission = await readManagedBackupRepositoryAdmissionForHost({
+                    credentials: host.credentials, serverId: host.serverId, serverHttpBaseUrl: host.serverHttpBaseUrl,
+                    environmentId: environment.environment.id, expectedRevision: environment.environment.revision,
+                    machineId: host.machineId, installationId: installation.installationId, targetLinkId, context, signal,
+                });
+                const resolvedCwd = cwd;
+                const resolvedNative = native;
+                const resolvedSeed = seed;
+                const resolvedLease = lease;
+                const identity = await resolveOwnServerDeploymentIdentityForHost({
+                    happierHomeDir: cliConfiguration.happyHomeDir,
+                    serverId: host.serverId,
+                    environmentId: environment.environment.id,
+                });
+                const admitContainerPgTool = (
+                    toolName: 'pg_dump' | 'pg_restore',
+                    argv: readonly string[],
+                    env: Readonly<Record<string, string>>,
+                    secretValues: readonly string[],
+                    opContext: NativeServiceCommandCaptureForHost['context'],
+                    input: { stdin: Uint8Array } | { stdinPreamble: Uint8Array },
+                ) => {
+                    const image = resolveManagedPostgresClientImage(environment, targetLinkId);
+                    const name = `happier-postgres-${randomUUID()}`;
+                    const { containerEnv, caMount } = buildManagedPostgresContainerEnv(env);
+                    return admitServiceCommandContainerForHost({
+                        cwd: resolvedCwd, name, context: opContext, signal, env: containerEnv, secretValues, ...input,
+                        createArgs: buildManagedPostgresDockerClientArgs({
+                            name, image, toolName, argv, envNames: Object.keys(containerEnv), caMount,
+                        }),
+                        assertCurrent: async () => { signal.throwIfAborted(); },
+                    }, { exec: resolvedNative.exec, io: resolvedNative.nativeIo });
+                };
+                return await withNativeBackupRepositoryForHost({
+                    cwd: resolvedCwd,
+                    directory: resolvedCwd,
+                    environmentInstanceId: identity.environmentInstanceId,
+                    projectName: identity.projectName,
+                    operation: { operationId, kind: operationKind, signal },
+                    runtime: { exec: resolvedNative.exec, nativeIo: resolvedNative.nativeIo, settleNative: resolvedNative.settleNative },
+                    prepareDestination: async nativeSignal => {
+                        const operands = await prepareOwnServerBackupRepositoryOperandsForHost({
+                            registry: resolvedLease.registry,
+                            configuration,
+                            vaultHost: { credentials: host.credentials, serverHttpBaseUrl: host.serverHttpBaseUrl },
+                            vaultOperation,
+                            context,
+                            signal: nativeSignal,
+                            isCurrent: () => !nativeSignal.aborted,
+                            preparation: {
+                                environmentId: environment.environment.id,
+                                machineId: host.machineId,
+                                installationId: installation.installationId,
+                                installationXWingSeed: resolvedSeed,
+                                bindings: requireOpenedDeploymentEnvironmentForHost(environment).content.bindings,
+                                grants: repositoryAdmission.grants,
+                                assertCurrent: async () => {
+                                    nativeSignal.throwIfAborted();
+                                    await repositoryAdmission.assertCurrent();
+                                },
+                            },
+                        });
+                        if (!repository) return operands;
+                        return {
+                            ...operands,
+                            readAccess() {
+                                const current = operands.readAccess();
+                                return { ...current, repository: repository.repository, ...(repository.s3 ? { s3: repository.s3 } : {}) };
+                            },
+                        };
+                    },
+                }, async repo => effect({
+                    access: repo.access,
+                    signal: repo.signal,
+                    executeRestic: req => repo.execute(req),
+                    async executePgDumpToRestic({ argv, env, secretValues, pgPassLine, resticRequest }) {
+                        if (!repo.admitRestic || !repo.nativeContext) refuse('unsupported_action');
+                        const producer = await admitContainerPgTool('pg_dump', argv, env, secretValues, repo.nativeContext, { stdin: pgPassLine });
+                        const consumer = await repo.admitRestic(resticRequest);
+                        return executeAdmittedServiceCommand(admitServiceCommandStreamForHost({ producer, consumer }));
+                    },
+                    async executeResticToPgRestore({ argv, env, secretValues, pgPassLine, resticRequest }) {
+                        if (!repo.admitRestic || !repo.nativeContext) refuse('unsupported_action');
+                        const producer = await repo.admitRestic(resticRequest);
+                        const consumer = await admitContainerPgTool('pg_restore', argv, env, secretValues, repo.nativeContext, { stdinPreamble: pgPassLine });
+                        return executeAdmittedServiceCommand(admitServiceCommandStreamForHost({ producer, consumer }));
+                    },
+                }));
+            } finally {
+                seed?.fill(0);
+                await settleDeploymentCleanup('managed_postgres_settle_native', () => native?.settleNative(), 'deployment.backup.cleanup');
+                await settleDeploymentCleanup('managed_postgres_repository_admission', () => admission?.release?.(), 'deployment.backup.cleanup');
+                await settleDeploymentCleanup('managed_postgres_registry_lease', () => lease?.release(), 'deployment.backup.cleanup');
+                await settleDeploymentCleanup('managed_postgres_scratch_dir', cwd ? () => rm(cwd!, { recursive: true, force: true }) : undefined, 'deployment.backup.cleanup');
+            }
+        },
+    };
+}

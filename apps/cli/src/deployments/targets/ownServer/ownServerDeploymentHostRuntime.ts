@@ -29,7 +29,8 @@ import { captureRetainedDeploymentFolderForHost } from '@/deployments/captureDep
 import { computeWorkspaceSyncRootFingerprint } from '@/workspaces/sync/workspaceSyncRootIdentity';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
-import { createDeploymentLogicalBackupSourceChoicesV1, createDeploymentVolumeBackupSourceIdV1 } from '@happier-dev/deployments';
+import { createDeploymentManagedPostgresqlBackupSourceV1, createDeploymentLogicalBackupSourceChoicesV1, createDeploymentVolumeBackupSourceIdV1,
+    isManagedPostgresqlDataLinkV1 } from '@happier-dev/deployments';
 import { readPluginExecProcessCustodyForHost } from '@/plugins/runtime/invocation/services/exec';
 import type { ProjectManagedServiceHandle } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
@@ -670,6 +671,10 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
             await host.assertInstalledCurrent?.();
             const identity = readInstallationIdentityIfExistsSync();
             if (!identity) return refuse('target_unavailable');
+            const managedChoices = environment.targetLinks.filter(link => isManagedPostgresqlDataLinkV1(link))
+                .map(link => createDeploymentManagedPostgresqlBackupSourceV1(link.targetLink.id));
+            const definition = environment.content.definition;
+            if (managedChoices.length > 0 && definition.kind !== 'stored' && !definition.compose) return managedChoices;
             const placement = await resolveOwnServerDeploymentIdentityForHost({ happierHomeDir: configuration.happyHomeDir,
                 serverId: host.serverId, environmentId: environment.environment.id });
             const temporaryRoot = join(configuration.happyHomeDir, 'tmp', 'deployment-definition');
@@ -714,7 +719,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                     choices.push({ kind: 'volume', sourceId, service: service.name, volume: mount.source,
                         consistency: 'stopDuringCopy' });
                 }
-                return choices;
+                return [...choices, ...managedChoices];
             } finally {
                 try { await native?.settleNative(); }
                 finally {

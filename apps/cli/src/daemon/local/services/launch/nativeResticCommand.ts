@@ -11,11 +11,11 @@ import type { DeploymentSourceMaterializationV1 } from '@happier-dev/plugin-sdk'
 import type { DeploymentImageV1 } from '@happier-dev/deployments/contracts/v1';
 import type { StoragePathCapacityV1 } from '@happier-dev/protocol/storage/storageV1';
 import { RESTIC_RUNTIME_V1, RESTIC_VOLUME_SOURCE_PATH_V1, RESTIC_VOLUME_STAGE_PATH_V1, type ResticRequestV1, type ResticAccessV1, type DeploymentBackupNativeResultV1 } from '@happier-dev/deployments';
-import { authorizePluginExecLaunchForHost, type HostAuthorizedPluginExecLaunch } from '@/plugins/runtime/invocation/services/exec';
-import { createProviderRedactionLease } from '@/providers/spawn/redaction';
+import { authorizePluginExecLaunchForHost } from '@/plugins/runtime/invocation/services/exec';
 import type { ProjectNativeToolchainIo } from '@/workspaces/toolchain/prepareProjectNativeToolchain';
-import { admitNativeServiceCommandForHost, executeAdmittedServiceCommand, type AdmittedServiceExecContextV1 } from './serviceCommand';
+import { executeAdmittedServiceCommand, type AdmittedServiceExecContextV1 } from './serviceCommand';
 import { machineNativeEffectAdmission, type MachineNativeEffectContext, type MachineNativeEffectKey, type MachineNativeEffectOperation } from './machineNativeEffectAdmission';
+import { admitServiceCommandContainerForHost } from './serviceCommandContainer';
 import { createNativeComposeImageIdentity, normalizeNativeComposePlatform } from './nativeComposeImageIdentity';
 import { readNativeComposeEngine } from './nativeComposeEngine';
 import { readNativeComposeRegistryRateLimit } from './nativeComposeFailure';
@@ -241,127 +241,12 @@ export async function admitNativeResticCommand(input: NativeResticCommandInput, 
             ...(request ? ['--env', `RESTIC_PASSWORD_FILE=${request.passwordFilePath}`,
                 ...request.environmentVariableNames.flatMap(value => ['--env', value])] : []), reference,
             ...(repairOwnership ? ['-c', repairRepositoryOwnership, 'happier-restic-repository', repositoryOwner, argv[1]!] : []), ...argv];
-        const tool = await owner.exec.systemTools.resolve({ toolId: 'docker', purpose: 'deployment-native-compose',
-            cwd: owner.source.rootPath, ...(signal ? { signal } : {}) });
-        let createLaunch: HostAuthorizedPluginExecLaunch | undefined;
-        let startLaunch: HostAuthorizedPluginExecLaunch | undefined;
-        let nativeId: string | undefined;
-        let constructorDispatched = false;
-        let construction: Promise<string> | undefined;
-        let releasing: Promise<void> | undefined;
-        let released = false;
-        const native = (args: readonly string[], signal?: AbortSignal) => {
-            const launch = createLaunch ?? refuse();
-            const prefix = launch.nativeExecutablePrefix ?? launch.args.slice(0, launch.args.length - createArgs.length);
-            return owner.io.run({ command: launch.command, args: [...prefix, ...args], cwd: launch.cwd!,
-                env: launch.env, ...(signal ? { signal } : {}) });
-        };
-        const construct = () => construction ??= (async () => {
-            signal?.throwIfAborted();
-            const authorized = await authorizePluginExecLaunchForHost(owner.exec, { executable: tool.executable, args: createArgs,
-                cwd: owner.source.rootPath, deploymentEnv: input.destinationAttachment }, { agentIsolation: null, signal });
-            if (!request && !authorized.secretRedactionLease) {
-                // This fixed helper receives no service or destination secrets.
-                // Keep the ordinary output pipeline and its finite lease lifetime.
-                const redaction = createProviderRedactionLease({ values: [] });
-                createLaunch = { ...authorized, secretRedactionLease: redaction,
-                    async release() {
-                        try { await authorized.release(); } finally { redaction.close(); }
-                    } };
-            } else createLaunch = authorized;
-            await createLaunch.recheckInputs?.();
-            signal?.throwIfAborted();
-            constructorDispatched = true;
-            // O-DEPLOY R2-F1: cancellation joins this finite constructor. Killing
-            // its client before the Engine returns an id cannot prove absence.
-            const result = await owner.io.run({ command: createLaunch.command, args: createLaunch.args,
-                cwd: createLaunch.cwd!, env: createLaunch.env, ...(createLaunch.stdin ? { stdin: createLaunch.stdin } : {}) });
-            if (result.exitCode !== 0 || !/^[a-f0-9]{64}$/u.test(result.stdout.trim())) return refuse();
-            nativeId = result.stdout.trim();
-            return nativeId;
-        })();
-        const read = async (signal?: AbortSignal) => {
-            if (!nativeId) return refuse(); // Never infer absence from an outstanding/unknown constructor.
-            const listed = await native(['ps', '--all', '--no-trunc', '--filter', `id=${nativeId}`, '--format', '{{.ID}}'], signal);
-            if (listed.exitCode !== 0) return refuse();
-            const ids = listed.stdout.trim().split('\n').filter(Boolean);
-            if (!ids.length) return [];
-            if (ids.length !== 1 || ids[0] !== nativeId) return refuse();
-            const inspected = await native(['inspect', '--type', 'container', ...ids], signal);
-            if (inspected.exitCode !== 0) return refuse();
-            const rows: unknown = JSON.parse(inspected.stdout);
-            if (!Array.isArray(rows) || rows.length !== ids.length || rows.some(row => !record(row)
-                || !ids.includes(String(row.Id)) || row.Name !== `/${name}` || !record(row.State))) return refuse();
-            return rows as (Record<string, unknown> & { Id: string; State: Record<string, unknown> })[];
-        };
-        const remove = async () => {
-            const rows = await read();
-            if (rows.some(row => !['created', 'exited', 'dead'].includes(String(row.State.Status)))) return refuse();
-            if (rows.length && (await native(['container', 'rm', nativeId!])).exitCode !== 0) return refuse();
-        };
-        const stopNative = async () => {
-            if (!construction) return;
-            await construction;
-            const rows = await read();
-            if (rows.some(row => !['created', 'exited', 'dead'].includes(String(row.State.Status)))
-                && (await native(['container', 'stop', nativeId!])).exitCode !== 0) return refuse();
-            await remove();
-        };
-        const release = (): Promise<void> => {
-            if (released) return Promise.resolve();
-            if (releasing) return releasing;
-            const work = (async () => {
-                if (construction) { await construction; await remove(); }
-                try { await startLaunch?.release(); } finally { await createLaunch?.release(); }
-                released = true;
-            })();
-            releasing = work;
-            // A fresh native reconciliation may join cleanup after a failed
-            // removal; this is not a retry loop or replay of create/start.
-            void work.catch(() => { if (releasing === work) releasing = undefined; });
-            return work;
-        };
-        const observeNativeSettlement = async (signal?: AbortSignal) => {
-            if (!construction) return true;
-            if (!nativeId) return false;
-            try { return (await read(signal)).every(row => ['created', 'exited', 'dead'].includes(String(row.State.Status))); }
-            catch (error) { recordFailureCause(error, 'service.restic.settlement'); return false; }
-        };
-        return admitNativeServiceCommandForHost({ context: input.context, ...(signal ? { signal } : {}),
-            // P45's builder places --json after its fixed --repo pair for
-            // metadata; dump alone deliberately selects raw stdout instead.
-            ...(!sqlite && (!request || request.argv[2] !== '--json') ? { rawStdout: true } : {}),
-            assertCurrent: owner.assertCurrent, stopNative, observeNativeSettlement,
-            async launch() {
-                try {
-                    const id = await construct();
-                    signal?.throwIfAborted();
-                    startLaunch = await authorizePluginExecLaunchForHost(owner.exec, { executable: tool.executable,
-                        args: ['start', '--attach', '--interactive', id], cwd: owner.source.rootPath }, { agentIsolation: null, signal });
-                    const created = createLaunch!;
-                    if (startLaunch.secretRedactionLease) created.secretRedactionLease?.add(startLaunch.secretRedactionLease.values());
-                    return { ...startLaunch, ...(request?.stdin ? { stdin: request.stdin } : {}), secretRedactionLease: created.secretRedactionLease,
-                        async recheckInputs() { await startLaunch!.recheckInputs?.(); await created.recheckInputs?.(); }, release };
-                } catch (error) {
-                    if (nativeId) {
-                        try { await stopNative(); await release(); }
-                        catch (cleanupError) {
-                            recordFailureCause(cleanupError, 'service.restic.cleanup');
-                            machineNativeEffectAdmission.markUnsettled(input.context, { releaseAfterNativeSettlement: release, observeNativeSettlement });
-                        }
-                    } else if (constructorDispatched) {
-                        // A failed constructor ACK has no settled id. Retain the
-                        // original custody, never a successful absent-name probe.
-                        machineNativeEffectAdmission.markUnsettled(input.context, { releaseAfterNativeSettlement: release, observeNativeSettlement });
-                    } else {
-                        await createLaunch?.release();
-                        // The backup job owns the retained preparation. A failed
-                        // command retires only its own P42 child loan.
-                    }
-                    throw error;
-                }
-            },
-        });
+        return admitServiceCommandContainerForHost({ context: input.context, signal,
+            cwd: owner.source.rootPath, name, createArgs, deploymentEnv: input.destinationAttachment,
+            stdin: request?.stdin, ...(!request ? { redactNativeOutput: true } : {}), assertCurrent: owner.assertCurrent,
+            // Metadata uses JSON; repository dump exposes binary payload bytes instead.
+            rawStdout: !sqlite && (!request || request.argv[2] !== '--json'),
+        }, { exec: owner.exec, io: owner.io });
     });
 }
 
@@ -388,6 +273,8 @@ export type NativeBackupRepositoryForHostInput = Readonly<{
  * by the same native restic command used for deployed backups and restores. */
 export async function withNativeBackupRepositoryForHost<T>(input: NativeBackupRepositoryForHostInput,
     effect: (native: Readonly<{ access: ResticAccessV1; successorAccess?: ResticAccessV1; signal: AbortSignal; capacity?: StoragePathCapacityV1;
+        nativeContext?: MachineNativeEffectContext;
+        admitRestic?(request: ResticRequestV1): Promise<AdmittedServiceExecContextV1>;
         execute(request: ResticRequestV1): Promise<DeploymentBackupNativeResultV1> }>) => Promise<T>): Promise<T> {
     const { exec, nativeIo } = input.runtime;
     const tool = await exec.systemTools.resolve({ toolId: 'docker', purpose: 'deployment-native-compose',
@@ -456,15 +343,18 @@ export async function withNativeBackupRepositoryForHost<T>(input: NativeBackupRe
                 successorAccess = { ...access, passwordFilePath: newPassword.containerPath };
                 destinationAttachment = combineDeploymentBackupAttachmentsForHost(attachment, successorAttachment);
             }
+            const admitRestic = (request: ResticRequestV1) => admitNativeResticCommand({
+                render: { engine, platform, projectName: input.projectName }, context, runtimeImage,
+                request, destinationAttachment, signal }, {
+                source: { rootPath: input.cwd, environmentInstanceId: input.environmentInstanceId },
+                exec, io: nativeIo, model: {}, identity, containerIds: () => [], run,
+                async assertCurrent() { signal.throwIfAborted(); },
+            });
             return await effect({ access, ...(successorAccess ? { successorAccess } : {}), signal, ...(destination.capacity ? { capacity: destination.capacity } : {}),
+                nativeContext: context,
+                admitRestic,
                 execute: request => machineNativeEffectAdmission.runStage(context, async () =>
-                    executeAdmittedServiceCommand(await admitNativeResticCommand({
-                        render: { engine, platform, projectName: input.projectName }, context, runtimeImage,
-                        request, destinationAttachment, signal }, {
-                        source: { rootPath: input.cwd, environmentInstanceId: input.environmentInstanceId },
-                        exec, io: nativeIo, model: {}, identity, containerIds: () => [], run,
-                        async assertCurrent() { signal.throwIfAborted(); },
-                    }))),
+                    executeAdmittedServiceCommand(await admitRestic(request))),
             });
         } finally {
             try { await input.runtime.settleNative(); }

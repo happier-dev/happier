@@ -51,6 +51,48 @@ it.each(['plain', 'e2ee'] as const)('seals Domain credentials only to captured d
         .rejects.toMatchObject({ data: { code: 'secret_missing' } });
 });
 
+it('opens a managed backup repository credential on the replacement controller only after saving again', async () => {
+    const installation = async (machineId: string, marker: number) => {
+        const seed = new Uint8Array(32).fill(marker);
+        const { xWingPublicKey, xWingSeed } = await machineSecretGrantTestKeys(seed);
+        return { machineId, installationId: `installation-${marker}`, publicKey: nacl.sign.keyPair.fromSeed(seed).publicKey,
+            xWingPublicKey, installationXWingSeed: xWingSeed };
+    };
+    const app = await installation('app-machine', 41);
+    const controller = await installation('controller', 42);
+    const replacement = await installation('controller', 43);
+    const managedTargetLinkId = 'pg-link';
+    const use = EnvironmentSecretBindingV1Schema.parse({ purpose: 'backupDestination', configKey: 'destination',
+        role: 'repositoryPassword', managedTargetLinkId,
+        source: { kind: 'secret', ref: formatSharedSavedSecretRefV1('repo-credential'), resourceRevision: 7 } });
+    if (use.purpose !== 'backupDestination') throw new Error('Invalid backup fixture');
+    const value = 'managed-fixture-password';
+    const resourceDataKey = new Uint8Array(32).fill(44);
+    const materializer = createSavedSecretMaterializerV1({ accountSettings: {}, settingsSecretsReadKeys: [], isCurrent: () => true,
+        resourceCatalogState: 'ready', resources: [{ resourceId: 'repo-credential', ownerAccountId: 'owner', displayName: 'Repository',
+            kind: 'password', encryptionMode: 'e2ee', revision: 7, materialStatus: 'ready', capabilities: { use: true }, resourceDataKey,
+            storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'repo-credential', mode: 'e2ee', resourceDataKey,
+                content: { v: 1, name: 'Repository', kind: 'password', value }, randomBytes: n => new Uint8Array(n).fill(45) }) }] });
+    const base = { environmentId: 'environment', bindings: [use], assertCurrent: async () => {} };
+    const save = { ...base, issuer: machineSecretGrantTestIssuer, runtimeInstallations: [app], materializer };
+    const retained = await prepareEnvironmentSecretBindings({ ...save, previousBindings: [], existingGrants: [],
+        managedBackupInstallations: new Map([[managedTargetLinkId, controller]]) });
+    const open = (destination: typeof controller, grants: typeof retained.grants) =>
+        prepareEnvironmentSecretBindingsForLaunch({ ...base, ...destination, use, grants });
+    const original = await open(controller, retained.grants);
+    expect([...original.operationalValues.values()]).toEqual([value]);
+    original.dispose();
+    await expect(open(replacement, retained.grants)).rejects.toMatchObject({ data: { code: 'secret_missing' } });
+    await expect(open(app, retained.grants)).rejects.toMatchObject({ data: { code: 'secret_missing' } });
+
+    const savedAgain = await prepareEnvironmentSecretBindings({ ...save, previousBindings: [use], existingGrants: retained.grants,
+        managedBackupInstallations: new Map([[managedTargetLinkId, replacement]]) });
+    const reopened = await open(replacement, savedAgain.grants);
+    expect([...reopened.operationalValues.values()]).toEqual([value]);
+    reopened.dispose();
+    await expect(open(controller, savedAgain.grants)).rejects.toMatchObject({ data: { code: 'secret_missing' } });
+});
+
 it('opens only the admitted E2EE operational slot within the current native operation, without client keys or app env', async () => {
     const seed = new Uint8Array(32).fill(39);
     const installation = { machineId: 'runtime', installationId: 'installed', publicKey: nacl.sign.keyPair.fromSeed(seed).publicKey,

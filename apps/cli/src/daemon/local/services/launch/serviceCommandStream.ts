@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { logger } from '@/ui/logger';
 import { spawnAuthorizedHostExecLaunchForHost, type HostAuthorizedPluginExecLaunch } from '@/plugins/runtime/invocation/services/exec';
 import { machineNativeEffectAdmission } from './machineNativeEffectAdmission';
@@ -167,6 +168,9 @@ export async function executeServiceCommandStream(input: Readonly<{
                 ...(observeNativeSettlement ? { observeNativeSettlement } : {}) });
         }
         if (allReleased) {
+            if (!originalFailure && signal.aborted) {
+                throw new PluginError({ code: 'cancelled', message: 'The service command stream was cancelled' });
+            }
             const failed = originalFailure ?? [consumerOutcome, producerOutcome].find(failedExit);
             if (failed?.termination.observed.kind === 'exit') return result(failed.termination.observed.exitCode, failed);
         }

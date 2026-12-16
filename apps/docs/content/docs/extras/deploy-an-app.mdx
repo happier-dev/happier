@@ -183,8 +183,7 @@ Live validation of the Railway deployment and database journeys remains pending.
 The backup and in-place restore example below uses PostgreSQL on your own
 Machine. Supported MySQL and MariaDB services on your Machine follow the
 [fresh database restore](/extras/deploy-an-app#restore-mysql-or-mariadb) flow.
-Happier does not back up databases linked from a managed provider. Check
-backup and restore options with your provider.
+Unreleased 0.3 development also supports [manual backups for a linked managed PostgreSQL database](/extras/deploy-an-app#back-up-a-managed-postgresql-database). For other managed engines, check backup and restore options with your provider.
 
 ## 1. Set up the Machine
 
@@ -679,6 +678,29 @@ Duplicate refuses a stored Compose app with a named or external volume because
 both Environments would use the same data. To create a separate Environment,
 start from a copy of the Compose file and give it its own volume. Changing the
 volume in the source Compose file can detach the source's existing data.
+
+### Back up a managed PostgreSQL database
+
+In unreleased 0.3 development, you can back up one linked managed PostgreSQL
+database manually. The Environment's controller Machine runs the PostgreSQL
+client and writes the backup to the repository you configure. Set up a direct
+PostgreSQL connection for the link before running a backup or restore.
+
+1. In **Data**, open the linked database and choose **Set up backups**. Choose
+   that database as the source in **Settings → Backups**, then test and save the
+   destination.
+2. On the database's **Backups** section, choose **Back up now**. Open the
+   completed backup to verify it and choose **Restore** to see verified restore
+   points for this link.
+3. Choose a restore point and check the backup. Pause applications that write
+   to the named database before choosing **Replace data**. Happier takes a
+   safety backup before replacing data. Check the restored data in PostgreSQL
+   after the operation settles, then resume writes.
+
+If the Environment's controller changes, save the backup settings again before
+retrying. This gives the new controller access to the saved repository
+credential. Managed PostgreSQL backups run on demand and restore to the same
+linked database.
 
 ### Restore MySQL or MariaDB
 

@@ -36,8 +36,13 @@ export type DeploymentRestoreMongoDestinationV1 = Readonly<{
     environmentId: string; revision: number; service: string; adapter: 'mongo-v1'; database: string;
     hasMeaningfulData: boolean; writerServices: readonly string[];
 }>;
+export type DeploymentRestoreManagedPostgresDestinationV1 = Readonly<{
+    environmentId: string; revision: number; service: string; targetLinkId: string;
+    adapter: 'managed-postgres-v1'; database: string; hasMeaningfulData: boolean;
+}>;
 export type DeploymentRestoreDestinationV1 = DeploymentRestoreDatabaseDestinationV1 | DeploymentRestoreVolumeDestinationV1
-    | DeploymentRestoreSqliteDestinationV1 | DeploymentRestoreMysqlDestinationV1 | DeploymentRestoreMongoDestinationV1;
+    | DeploymentRestoreSqliteDestinationV1 | DeploymentRestoreMysqlDestinationV1 | DeploymentRestoreMongoDestinationV1
+    | DeploymentRestoreManagedPostgresDestinationV1;
 /** These requests describe native IO, not lifecycle callbacks. P30 owns process,
  * stream checksum/EOF, cancellation and settlement; P41 owns exact service control,
  * supported engine integrity checks and service/app health. No adapter is supplied
@@ -64,6 +69,7 @@ export type DeploymentRestoreNativeRequestV1 =
         producer: ResticRequestV1; metadata: DeploymentMysqlBackupMetadataV1;
         expectedPayload: Readonly<{ checksumSha256: string; bytes: number }> }>
     | Readonly<{ kind: 'mongoRestore'; destination: DeploymentRestoreMongoDestinationV1; producer: ResticRequestV1 }>
+    | Readonly<{ kind: 'managedPostgresRestore'; destination: DeploymentRestoreManagedPostgresDestinationV1; producer: ResticRequestV1 }>
     | Readonly<{ kind: 'health'; service: string }>;
 export type DeploymentRestoreNativeResultV1 = Readonly<{ kind: 'outcome_unknown' }>
     | (Omit<Extract<DeploymentBackupNativeResultV1, { kind: 'completed' }>, 'producer'> & Readonly<{
@@ -91,6 +97,7 @@ export type DeploymentRestorePrepareReceiptV1 = Readonly<{
 }>;
 export type DeploymentRestoreConfirmInputV1 = RestoreCapture & Readonly<{
     prepare: DeploymentRestorePrepareReceiptV1;
+    safetyBackup?: DeploymentBackupRunInputV1;
     /** The host's ONE native protected stage, under the same admitted context.
      * signal/execute already use that owner's forwarded job signal. */
     runProtectedStage<T>(effect: () => Promise<T>): Promise<T>;
@@ -226,6 +233,12 @@ function sameDestination(left: DeploymentRestoreDestinationV1, right: Deployment
             && left.database === right.database && left.family === right.family
             && left.targetName === right.targetName && left.volumeName === right.volumeName;
     }
+    if (left.adapter === 'managed-postgres-v1' || right.adapter === 'managed-postgres-v1') {
+        return left.adapter === 'managed-postgres-v1' && right.adapter === 'managed-postgres-v1'
+            && left.environmentId === right.environmentId && left.revision === right.revision
+            && left.service === right.service && left.targetLinkId === right.targetLinkId
+            && left.database === right.database && left.hasMeaningfulData === right.hasMeaningfulData;
+    }
     if (left.adapter === 'mongo-v1' || right.adapter === 'mongo-v1') {
         return left.adapter === 'mongo-v1' && right.adapter === 'mongo-v1'
             && left.environmentId === right.environmentId && left.revision === right.revision && left.service === right.service
@@ -276,6 +289,9 @@ export async function prepareDeploymentRestoreV1(input: DeploymentRestorePrepare
         if (destination.adapter === 'mysql-v1') {
             if (input.sourceFormat !== 'mysqlSql' || input.source.kind !== 'dump'
                 || input.source.mysql?.family !== destination.family) refuse('unsupported_action');
+        } else if (destination.adapter === 'managed-postgres-v1') {
+            if (input.sourceFormat !== 'postgresCustom' || input.source.kind !== 'dump'
+                || !input.source.producerChecksumSha256) refuse('unsupported_action');
         } else if (destination.adapter === 'mongo-v1') {
             if (input.sourceFormat !== 'mongoArchive' || input.source.kind !== 'dump'
                 || !input.source.producerChecksumSha256) refuse('unsupported_action');
@@ -305,7 +321,7 @@ export async function prepareDeploymentRestoreV1(input: DeploymentRestorePrepare
         // the safety phase already running above, alongside manifest validation.
         if (destination.adapter === 'sqlite-v1' && input.source.kind !== 'upload')
             completed(await input.execute({ kind: 'sqliteStage', destination, source: input.source, operationId: input.operationId }));
-        const safetyBackup = destination.hasMeaningfulData && input.safetyBackup
+        const safetyBackup = destination.adapter !== 'managed-postgres-v1' && destination.hasMeaningfulData && input.safetyBackup
             ? await runDeploymentBackupV1({ ...input.safetyBackup, signal: input.signal }) : undefined;
         steps.record('safety', safetyBackup ? 'completed' : 'skipped');
         return { kind: 'prepared', operationId: input.operationId, source: input.source, sourceFormat: input.sourceFormat, destination,
@@ -329,7 +345,8 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
     const steps = restoreSteps(input, prepare.steps);
     if (!sameSource(input.source, prepare.source) || input.sourceFormat !== prepare.sourceFormat
         || !sameDestination(destination, prepare.destination)) refuse('stale_input');
-    if (destination.hasMeaningfulData && !prepare.safetyBackup) refuse('backup_required');
+    let safetyBackup = destination.adapter === 'managed-postgres-v1' ? undefined : prepare.safetyBackup;
+    if (destination.adapter !== 'managed-postgres-v1' && destination.hasMeaningfulData && !safetyBackup) refuse('backup_required');
     let integrity: DeploymentRestoreIntegrityUnavailableV1 | undefined;
     const result = (...[kind, nextAction, code, error]:
         | [kind: 'notActivated', nextAction: RestoreNotActivatedNextAction, code?: RestoreFailureCode | undefined, error?: unknown]
@@ -340,7 +357,7 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
         const evidence = { source: prepare.source, destination, steps: steps.snapshot(),
             ...(error === undefined ? {} : { failureCause: projectActionFailureCauseV1(error, 'restore') }),
             ...(nativeFailure ? { nativeFailure } : {}),
-            ...(prepare.safetyBackup ? { safetyBackup: prepare.safetyBackup } : {}), ...(code ? { code } : {}) };
+            ...(safetyBackup ? { safetyBackup } : {}), ...(code ? { code } : {}) };
         if (kind === 'notActivated') return { ...evidence, kind, verified: false, nextAction };
         return kind === 'restored' ? integrity
             ? { ...evidence, kind, verified: false, nextAction: integrity.nextAction, integrity }
@@ -366,6 +383,42 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
         } catch (error) {
             return result('notActivated', 'retryFreshDatabaseRestore', codeOf(error), error);
         }
+    }
+    if (destination.adapter === 'managed-postgres-v1') {
+        const { source, access } = input;
+        if (!access || source.kind !== 'dump' || !source.producerChecksumSha256) return refuse('backup_required');
+        const captureSafetyBackup = input.safetyBackup;
+        if (destination.hasMeaningfulData && (!captureSafetyBackup || captureSafetyBackup.environmentId !== destination.environmentId
+            || !captureSafetyBackup.configuration.sources.some(source => source.kind === 'dump'
+                && source.managedTargetLinkId === destination.targetLinkId && source.service === destination.service))) refuse('backup_required');
+        let restoreAttempted = false;
+        return input.runProtectedStage(async () => {
+            try {
+                const path = await verifySource(input);
+                steps.record('stop', 'skipped');
+                const producer = buildResticRequestV1({ access, environmentId: source.environmentId,
+                    command: { kind: 'dump', snapshotId: source.snapshot.snapshotId, path: path ?? refuse('backup_integrity_failed') } });
+                if (destination.hasMeaningfulData && captureSafetyBackup) {
+                    safetyBackup = await steps.run('safety', () => runDeploymentBackupV1({ ...captureSafetyBackup, signal: input.signal }));
+                }
+                cancelled(input.signal);
+                restoreAttempted = true;
+                await steps.run('restore', async () => {
+                    const restored = completed(await execute({ kind: 'managedPostgresRestore', destination, producer }));
+                    if (restored.producer?.exitCode !== 0
+                        || restored.producer.checksumSha256 !== source.producerChecksumSha256
+                        || restored.producer.bytes !== source.totalBytesProcessed) refuse('backup_integrity_failed');
+                });
+                steps.record('start', 'skipped');
+                steps.record('health', 'completed');
+                return result('restored', 'none');
+            } catch (error) {
+                steps.failRunning();
+                return restoreAttempted
+                    ? result('recoveryRequired', 'checkServiceHealth', codeOf(error), error)
+                    : result('notActivated', 'none', codeOf(error), error);
+            }
+        });
     }
     if (destination.adapter === 'mongo-v1') {
         const { source, access } = input;

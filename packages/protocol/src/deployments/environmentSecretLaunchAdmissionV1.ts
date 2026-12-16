@@ -16,6 +16,7 @@ export const EnvironmentSecretLaunchAdmissionBodyV1Schema = z.strictObject({
         z.strictObject({ kind: z.literal('review'), contentArtifactId: id }),
         z.strictObject({ kind: z.literal('deployment'), deploymentId: id, actionOperationId: id }),
         z.strictObject({ kind: z.literal('copySourceRead'), deploymentId: id, actionOperationId: id }),
+        z.strictObject({ kind: z.literal('managedBackupRepository'), expectedRevision: revision }),
         z.strictObject({ kind: z.literal('dataRole'), expectedRevision: revision, deploymentId: id, service: id }),
         z.strictObject({ kind: z.literal('dataRole'), expectedRevision: revision, targetLinkId: id,
             role: z.optional(z.enum(['readOnlyPassword', 'write'])) }),
@@ -70,7 +71,7 @@ export const EnvironmentSecretLaunchAdmissionResultV1Schema = z.union([
         bindingPreparation: z.optional(EnvironmentSecretBindingPreparationV1Schema),
         domainAdmission: z.optional(EnvironmentDomainSecretLaunchAdmissionV1Schema) }),
     DeploymentActionFailureV1Schema,
-    z.strictObject({ ok: z.literal(false), error: z.literal('secret_missing') }),
+    z.strictObject({ ok: z.literal(false), error: z.enum(['secret_missing', 'backup_repository_reseal_required']) }),
 ]);
 export type EnvironmentSecretLaunchAdmissionResultV1 = z.infer<typeof EnvironmentSecretLaunchAdmissionResultV1Schema>;
 

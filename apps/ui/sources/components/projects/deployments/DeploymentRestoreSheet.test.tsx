@@ -50,6 +50,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/guardedMachineRpc', () => 
   callGuardedMachineRpcWithPolicy: uploadBoundary.rpc,
 }));
 const { DeploymentDatabasePage } = await import('./DeploymentDatabasePage');
+const { showDeploymentRestoreSheet } = await import('./DeploymentRestoreSheet');
 const { createDeploymentActions } = await import('./deploymentActions');
 const { createDeploymentReadTransport } = await import('./deploymentReadTransport');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
@@ -327,6 +328,33 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
     const { Modal } = await import('@/modal');
     Modal.hideAll();
     standardCleanup();
+  });
+
+  it('explains that managed PostgreSQL saves a safety backup before replacement and asks people to pause writers', async () => {
+    const { ModalProvider } = await import('@/modal');
+    const screen = await renderScreen(<ModalProvider><React.Fragment /></ModalProvider>);
+    const environmentId = 'managed-environment';
+    const targetLinkId = 'managed-postgres';
+    const result = prepared(environmentId, false);
+    await act(async () => showDeploymentRestoreSheet({
+      serverId: `srv_${'a'.repeat(32)}`, name: 'Shop', machine: 'Controller',
+      backup: { restoreBackupId: snapshotId, takenAtMs: Date.parse(snapshotTime),
+        service: targetLinkId, database: 'shop', versionLabel: null },
+      operands: { environmentId, targetLinkId, machineId: 'controller', installationId: 'installation',
+        expectedRevision: 1, source: { kind: 'repository', snapshotId, backupOperationId: 'backup-op' } },
+      onApproval() {},
+      async restore() {
+        return restoreOutputSchema.parse({ ...result, evidence: { ...result.evidence, native: {
+          ...result.evidence.native, prepared: { ...result.evidence.native.prepared,
+            destination: { adapter: 'managed-postgres-v1', environmentId, revision: 1, targetLinkId,
+              service: targetLinkId, database: 'shop', hasMeaningfulData: true } },
+        } } });
+      },
+    }));
+    await screen.pressByTestIdAsync('project-deployments.restore.check');
+    expect(screen.findByTestId('project-deployments.restore.confirm')).not.toBeNull();
+    expect(screen.getTextContent()).toMatch(/safety backup.*before replacing/i);
+    expect(screen.getTextContent()).toMatch(/pause.*writ/i);
   });
 
   it('uploads a local backup through encrypted finite transfer before checking its opaque source', async () => {

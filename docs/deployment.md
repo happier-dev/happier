@@ -2864,9 +2864,9 @@ Create empty captures the target's declared `projects.provision` Action input an
 an explicitly chosen credential principal. After creation, the host supplies the
 new Environment coordinates, provisions the resource and attaches its returned
 identity through `deployments.targets.link`. Configure fresh connections through
-the existing managed-data editor before using the application. Managed backup
-restore is unavailable because the current data capability declares no restore
-Action. Failed or ambiguous provisioning preserves known saved references and
+the existing managed-data editor before using the application. Managed PostgreSQL
+restores use the original link in the original Environment. Duplicate cannot
+carry them into a new Environment. Failed or ambiguous provisioning preserves known saved references and
 recovery instructions without offering a blind provisioning replay. From Overview,
 open Add a service or database, then Managed database. Inspect the provider's
 resources and link any resource already provisioned, or explicitly create and
@@ -4901,6 +4901,23 @@ The development-source public `deployments.backups.restore` Action exposes these
 standalone phases as `mode: 'prepare'`, `mode: 'confirm'` and `mode: 'recover'`. All are effectful
 Environment-scoped writes with their own default Ask policy; a person confirms
 the irreversible operation, and scoped agent policy can explicitly allow it.
+
+Managed PostgreSQL uses the same Backup and Restore Actions against one active
+link and its current controller. Configure captures the repository password seal
+for that installation. It includes the selected link ID when projecting that
+database's Saved Secret references. Home spends the signed requester admission
+to deliver the controller's repository and link-specific grants. The controller
+opens those grants against its private bindings. It uses a client image matching
+the link's PostgreSQL major version and passes the database password through stdin
+to a private file on the helper's tmpfs.
+
+Prepare records the verified repository source and names the destination.
+Confirm checks the retained operands and the current Environment revision,
+takes a verified safety backup, and runs transactional replacement on that same
+database. If the safety backup fails, Confirm reports the typed failure before
+replacement. Pause applications that write to the database before confirming.
+The managed provider's writers are outside the controller's lifecycle.
+
 Preparation selects `source: {kind: 'repository', snapshotId, backupOperationId?,
 origin?}` or an opaque `source: {kind: 'upload', transferId}`, observes the
 current destination, and takes the required safety backup before returning

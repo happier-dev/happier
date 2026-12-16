@@ -21402,6 +21402,7 @@ settingsSession: {
       restoreTitle: "Restaurer une sauvegarde",
       restoreLead: ({ name }: { name: string }) => `Remplace les données de ${name} par cette sauvegarde. Happier la vérifie et enregistre d’abord les données actuelles ; rien n’est remplacé avant ta confirmation.`,
       restoreReadyLead: ({ name }: { name: string }) => `La sauvegarde est valide et les données actuelles sont enregistrées. Remplacer les données de ${name} ne peut pas être annulé ici ; la sauvegarde de sécurité permet de revenir en arrière.`,
+      restoreReadyLeadManaged: "Mettez en pause les applications qui écrivent dans cette base de données. Happier crée une sauvegarde de sécurité avant de remplacer les données.",
       restoreReadyLeadEmpty: ({ name }: { name: string }) => `La sauvegarde est valide. La base de données de ${name} est encore vide, il n’y avait donc rien à enregistrer.`,
       restoreBackup: "Sauvegarde",
       restoreBackupBefore: ({ version, time }: { version: string; time: string }) => `Avant ${version} · ${time}`,

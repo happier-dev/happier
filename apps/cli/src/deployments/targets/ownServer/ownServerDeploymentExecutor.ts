@@ -64,6 +64,8 @@ import { executeOwnServerNativeRestore, observeOwnServerNativeRestoreDestination
     type OwnServerNativeRestoreRecoveryInput,
     type OwnServerReceiptContentTransition } from './nativeRestore';
 import { executeOwnServerBackupForHost, executeOwnServerBackupOperationForHost } from './backup';
+import { executeManagedPostgresBackupForHost, executeManagedPostgresRestoreForHost } from '../managedPostgresBackup';
+import { readDeploymentBackupManagedTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { ownServerMysqlRestoreIdentity } from './nativeMysqlRestore';
 import { OwnServerRestorePreparationForHostSchema } from './restorePreparation';
 import { isFirstPartyNativeMysqlImage } from '@/daemon/local/services/launch/nativeMysqlImage';
@@ -98,7 +100,7 @@ function projectRestorePreparationForHost(prepared: NativeRestorePreparation): P
     return { ...evidence,
         destination: destination.adapter === 'volume-v1'
             ? { ...destination, writerServices: [...destination.writerServices], runningServices: [...destination.runningServices] }
-            : destination.adapter === 'mysql-v1' ? destination
+            : destination.adapter === 'mysql-v1' || destination.adapter === 'managed-postgres-v1' ? destination
             : { ...destination, writerServices: [...destination.writerServices] },
         ...(steps ? { steps: [...steps] } : {}),
         ...projectSafetyBackup() };
@@ -701,8 +703,20 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         const { input, context } = request;
         // Saved Nightly operands can predate unrelated Environment edits.
         // Backup maintenance reads the current Environment; it does not mutate it.
-        const snapshot = await readEnvironment(request.actionId === 'deployments.backups.prune' ? request
-            : { ...request, targetLinkScope: 'selected' }, undefined);
+        const environmentRequest = request.actionId === 'deployments.backups.prune' && input.deploymentId !== undefined ? request
+            : { ...request, targetLinkScope: 'selected' as const };
+        const selectedSnapshot = await readEnvironmentSnapshot(environmentRequest, undefined);
+        if (selectedSnapshot.link.role === 'data' && selectedSnapshot.link.source.kind === 'plugin') {
+            if (!host.managedPostgresBackup) refuse('unsupported_action');
+            return await executeManagedPostgresBackupForHost({
+                hostMachineId: host.machineId,
+                environment: selectedSnapshot.environment,
+                request,
+                port: host.managedPostgresBackup,
+                signal: selectedSnapshot.signal,
+            });
+        }
+        const snapshot = await readEnvironment(environmentRequest, undefined, undefined, selectedSnapshot.environment);
         if (input.machineId !== host.machineId || !snapshot.link.members.some(member => member.machineId === input.machineId
             && member.installationId === input.installationId)) refuse('target_mismatch');
         // The selected capture owns repository/configuration identity. Its old
@@ -712,6 +726,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         if (!executionDeploymentId || snapshot.link.activeDeploymentId !== executionDeploymentId) refuse('deployment_generation_required');
         const configuration = capture?.configuration ?? snapshot.environment.content.backup;
         if (!configuration || 'notNeeded' in configuration) refuse('backup_required');
+        if (readDeploymentBackupManagedTargetLinkIdV1(configuration.sources)) refuse('unsupported_action');
         if (configuration.configRevision !== input.configRevision || configuration.ownership.environmentId !== input.environmentId) refuse('stale_input');
         if (request.actionId === 'deployments.backups.prune' && !isDeepStrictEqual(request.input.retention, configuration.retention)) refuse('stale_input');
         const operationId = context.operationAcceptance?.operationId
@@ -893,8 +908,20 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         const copy = input.mode === 'recover' ? undefined : repositorySource?.origin;
         const upload = input.source.kind === 'upload' ? request.upload : undefined;
         if (input.mode !== 'recover' && input.source.kind === 'upload' && (!upload || upload.transferId !== input.source.transferId)) refuse('restore_upload_unavailable');
-        const snapshot = await readEnvironment({ ...request, targetLinkScope: 'selected' },
+        const selectedSnapshot = await readEnvironmentSnapshot({ ...request, targetLinkScope: 'selected' },
             input.mode === 'recover' ? undefined : input.expectedRevision);
+        if (selectedSnapshot.link.role === 'data' && selectedSnapshot.link.source.kind === 'plugin') {
+            if (!host.managedPostgresBackup) refuse('unsupported_action');
+            return await executeManagedPostgresRestoreForHost({
+                hostMachineId: host.machineId,
+                environment: selectedSnapshot.environment,
+                request,
+                port: host.managedPostgresBackup,
+                signal: selectedSnapshot.signal,
+            });
+        }
+        const snapshot = await readEnvironment({ ...request, targetLinkScope: 'selected' },
+            input.mode === 'recover' ? undefined : input.expectedRevision, undefined, selectedSnapshot.environment);
         if (input.machineId !== host.machineId || !snapshot.link.members.some(member => member.machineId === input.machineId
             && member.installationId === input.installationId)) refuse('target_mismatch');
         const generationId = snapshot.link.activeDeploymentId;
@@ -920,7 +947,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         }
         const copySourceEnvironment = copy ? requireOpenedDeploymentEnvironmentForHost(await host.readEnvironment({ environmentId: copy.environmentId,
             targetLinkId: copy.targetLinkId, targetLinkScope: 'selected', context })) : undefined;
-        const captureReceipt = repositorySource && (copy || input.mode === 'prepare' && !repositorySource.backupOperationId) ? await host.readReceipt({ environmentId: copy?.environmentId ?? input.environmentId,
+        const captureReceipt = repositorySource && (copy || input.mode === 'prepare' && !repositorySource.backupOperationId) && input.deploymentId ? await host.readReceipt({ environmentId: copy?.environmentId ?? input.environmentId,
             deploymentId: input.deploymentId, context }) : undefined;
         const backup = request.backup?.capture ?? captureReceipt?.content.ownServer?.preMigrationBackup;
         if (repositorySource && input.mode === 'prepare' && !backup && (copy || !request.backup)) refuse('backup_required');
@@ -964,7 +991,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 const target = selected && ('kind' in selected ? selected.kind === 'database'
                     ? resolveOwnServerDatabaseRestoreTargetForHost(snapshot.environment.content.template?.data, selected)
                     : selected.kind === 'volume' ? { service: selected.service, volume: selected.volume, adapter: 'volume-v1' as const } : undefined
-                    : selected.adapter === 'mysql-v1' || selected.adapter === 'mongo-v1' ? undefined : selected);
+                    : selected.adapter === 'mysql-v1' || selected.adapter === 'mongo-v1' || selected.adapter === 'managed-postgres-v1' ? undefined : selected);
                 if (!target) refuse('unsupported_action');
                 const observation = { operationId: input.mode === 'prepare' ? operationId : retained!.prepared.operationId,
                     environmentId: input.environmentId, revision: snapshot.environment.environment.revision };
@@ -1054,7 +1081,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         : input.destination?.kind === 'volume' ? { service: input.destination.service, volume: input.destination.volume, adapter: 'volume-v1' as const } : undefined
                     : backup?.target ?? operands?.destination : retained?.prepared.destination;
                 if (!target) refuse('operation_unavailable');
-                if (target.adapter === 'mysql-v1') refuse('unsupported_action');
+                if (target.adapter === 'mysql-v1' || target.adapter === 'managed-postgres-v1') refuse('unsupported_action');
                 if (input.mode === 'prepare' && !copy && input.destination
                     && !matchesSameEnvironmentRestoreDestination(input.destination, target)) refuse('stale_input');
                 const observation = {

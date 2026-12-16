@@ -42,7 +42,7 @@ const refuse = (code: string, cause?: ActionExecuteFailure): never => {
 type HostSecretAdmissionRequest = Omit<OwnServerSecretLaunchAdmissionRequest, 'materialization'> & Readonly<{
     environmentUpdate?: true;
     materialization: OwnServerSecretLaunchAdmissionRequest['materialization']
-        | Extract<EnvironmentSecretLaunchAdmissionBodyV1['materialization'], { kind: 'bindings' | 'domain' | 'dataRole' }>;
+        | Extract<EnvironmentSecretLaunchAdmissionBodyV1['materialization'], { kind: 'bindings' | 'domain' | 'dataRole' | 'managedBackupRepository' }>;
 }>;
 type BindingPreparationAdmissionRequest = Omit<HostSecretAdmissionRequest, 'targetLinkId' | 'materialization'> & Readonly<{
     targetLinkId?: string;
@@ -68,6 +68,15 @@ export async function readEnvironmentDataRoleLaunchAdmissionForHost(input: Omit<
         ? { kind: 'dataRole', expectedRevision: input.expectedRevision, deploymentId: input.deploymentId, service: input.service }
         : { kind: 'dataRole', expectedRevision: input.expectedRevision, targetLinkId: input.targetLinkId,
             ...(input.role ? { role: input.role } : {}) } });
+    if (admitted.bindingPreparation || admitted.domainAdmission) { admitted.release(); return refuse('invalid_action_output'); }
+    return admitted;
+}
+
+export async function readManagedBackupRepositoryAdmissionForHost(input: Omit<HostSecretAdmissionRequest, 'materialization'> & Readonly<{
+    expectedRevision: number;
+}>): Promise<OwnServerSecretLaunchAdmission> {
+    const admitted = await readEnvironmentSecretAdmissionForHost({ ...input,
+        materialization: { kind: 'managedBackupRepository', expectedRevision: input.expectedRevision } });
     if (admitted.bindingPreparation || admitted.domainAdmission) { admitted.release(); return refuse('invalid_action_output'); }
     return admitted;
 }
@@ -209,8 +218,9 @@ function isGrantFromHome(grant: MachineSecretGrantV1, homeId: string): boolean {
 async function readEnvironmentSecretAdmissionForHost(input: HostSecretAdmissionRequest | BindingPreparationAdmissionRequest) {
     const root = input.context.externalActionExecutionAuthorization?.binding;
     const native = root?.deploymentNativeAdmission;
-    const dataRoleRoot = native && 'kind' in native && native.kind === 'restore' ? native.actionId
-        : root?.deploymentReadAdmission?.actionId === DEPLOYMENT_DATA_SIZE_ACTION_ID_V1 ? DEPLOYMENT_DATA_SIZE_ACTION_ID_V1 : undefined;
+    const backupRoot = native && 'kind' in native && (native.kind === 'restore' || native.kind === 'backup') ? native.actionId : undefined;
+    const dataRoleRoot = backupRoot ?? (root?.deploymentReadAdmission?.actionId === DEPLOYMENT_DATA_SIZE_ACTION_ID_V1
+        ? DEPLOYMENT_DATA_SIZE_ACTION_ID_V1 : undefined);
     const actionOperationId = input.actionOperationId ?? input.context.operationAcceptance?.operationId;
     if (input.materialization.kind === 'deployment' && !actionOperationId) return refuse('operation_unavailable');
     const custody = createInstalledSecretTransportForHost(input, 'createRequestHeaders' in input ? input.createRequestHeaders : undefined);
@@ -232,6 +242,7 @@ async function readEnvironmentSecretAdmissionForHost(input: HostSecretAdmissionR
             body, input.materialization.kind === 'bindings'
                 ? input.materialization.buildMachineId || input.environmentUpdate
                     ? 'deployments.environments.update' : 'deployments.bindings.set'
+                : input.materialization.kind === 'managedBackupRepository' ? backupRoot
                 : input.materialization.kind === 'dataRole'
                     ? dataRoleRoot ?? ACTION_INVOKE_ACTION_ID_V1
                 : input.materialization.kind === 'domain' && !input.materialization.use

@@ -1,5 +1,6 @@
 import type { DeploymentBackupRestoreCaptureV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentPreMigrationBackupReviewV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
+import { readDeploymentBackupManagedTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { PluginError, BackupDestinationOpenV1ProtocolSchema, type BackupDestinationOpenV1, type BackupDestinationOpenInputV1 } from '@happier-dev/plugin-sdk';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { createActionExecuteFailureError, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -179,12 +180,14 @@ async function captureBackupDestination(input: BackupDestinationPreparation) {
     const configuration = input.configuration;
     if (!configuration || 'notNeeded' in configuration) return refuse('backup_required');
     if (configuration.ownership.environmentId !== input.preparation.environmentId) return refuse('stale_input');
+    const managedTargetLinkId = readDeploymentBackupManagedTargetLinkIdV1(configuration.sources);
     const opened = await openDeploymentBackupDestinationForHost({ ...input, configuration,
         vaultOperation: input.vaultOperation ?? 'backup' });
     const backupVaultCredentials = opened.backupVaultCredentials;
     const uses = opened.credentialBindings.map(identity => {
-        const row = input.preparation.bindings.find(binding =>
-            environmentSecretBindingIdentityV1(binding) === environmentSecretBindingIdentityV1(identity));
+        const row = input.preparation.bindings.find(binding => binding.purpose === 'backupDestination'
+            && binding.managedTargetLinkId === managedTargetLinkId
+            && environmentSecretBindingIdentityV1(binding) === environmentSecretBindingIdentityV1(identity));
         if (!row || row.purpose !== 'backupDestination') throw new PluginError({
             code: 'secret_missing', message: 'The configured destination binding is unavailable' });
         return row;
@@ -275,10 +278,14 @@ export function createPrepareDeploymentBackupConfigurationDestinationForHost(hos
             const authorization = input.context.externalActionExecutionAuthorization;
             const accountId = authorization?.binding.accountId ?? readAccountIdFromToken(credentials.token);
             const issuer = { homeId: authorization?.binding.serverIdentityId ?? host.serverId, accountId };
+            const installation = { machineId: host.machineId, installationId: identity.installationId,
+                publicKey: decodeBase64(identity.publicKey, 'base64url'), xWingPublicKey: recipient.publicKey };
+            const managedTargetLinkId = readDeploymentBackupManagedTargetLinkIdV1(input.configuration.sources);
             const prepared = captured.backupVaultCredentials ? { grants: [] } : await prepareEnvironmentSecretBindings({ issuer, environmentId: input.environment.environment.id,
                 bindings: captured.preparation.backupDestinationUses, previousBindings: [], existingGrants: [],
-                runtimeInstallations: [{ machineId: host.machineId, installationId: identity.installationId,
-                    publicKey: decodeBase64(identity.publicKey, 'base64url'), xWingPublicKey: recipient.publicKey }], assertCurrent,
+                runtimeInstallations: [installation],
+                ...(managedTargetLinkId ? { managedBackupInstallations: new Map([[managedTargetLinkId, installation]]) } : {}),
+                assertCurrent,
                 materializer: async () => {
                     if (!operation) throw new PluginError({ code: 'client_required', message: 'Backup credential author custody is unavailable' });
                     const snapshot = operation.readSnapshot();

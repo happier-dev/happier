@@ -18,6 +18,34 @@ describe('current Environment secret requirements', () => {
             status: 'incomplete', requiredSecretUses: [],
         });
     });
+    it('routes a managed backup only to the current installation for its saved link', () => {
+        const controller = { machineId: 'controller', installationId: 'current-installation' };
+        const managedTargetLinkId = 'managed-postgres';
+        const input = {
+            runtimeInstallations: [runtime],
+            buildInstallation: builder,
+            managedBackupInstallations: new Map([[managedTargetLinkId, controller]]),
+            referencedSavedSecretRevisions: [{ resourceId: 'backup-secret', revision: 1,
+                requiredBindings: [{ purpose: 'backupDestination', role: 'repositoryPassword', managedTargetLinkId }] }],
+        };
+        const expectedUse = { resourceId: 'backup-secret', resourceRevision: 1, ...controller };
+        expect(projectEnvironmentSecretBindingRequiredUsesV1(input)).toEqual({
+            status: 'complete', requiredSecretUses: [expectedUse],
+        });
+        const dataOnly = { ...input, runtimeInstallations: [] };
+        expect(projectEnvironmentSecretBindingRequiredUsesV1(dataOnly)).toEqual({
+            status: 'complete', requiredSecretUses: [expectedUse],
+        });
+        const retired = { ...input, managedBackupInstallations: new Map<string, typeof controller>() };
+        expect(projectEnvironmentSecretBindingRequiredUsesV1(retired)).toEqual({
+            status: 'incomplete', requiredSecretUses: [],
+        });
+        expect(selectEnvironmentSecretCapturePurposesV1(input.referencedSavedSecretRevisions, ['backupDestination'])).toEqual([]);
+        expect(selectEnvironmentSecretCapturePurposesV1(input.referencedSavedSecretRevisions,
+            ['backupDestination'], 'other-link')).toEqual([]);
+        expect(selectEnvironmentSecretCapturePurposesV1(input.referencedSavedSecretRevisions,
+            ['backupDestination'], managedTargetLinkId)).toEqual(input.referencedSavedSecretRevisions);
+    });
     it('keeps build-only and runtime requirements separate and emits only installed subjects', () => {
         const result = projectEnvironmentSecretBindingRequiredUsesV1({ runtimeInstallations: [runtime], buildInstallation: builder,
             referencedSavedSecretRevisions: [

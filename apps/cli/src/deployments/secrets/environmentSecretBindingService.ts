@@ -21,6 +21,7 @@ type OperationalDestination = Readonly<{
 type Destinations = Readonly<{
     runtimeInstallations: readonly EnvironmentSecretInstallation[];
     buildInstallation?: EnvironmentSecretInstallation;
+    managedBackupInstallations?: Parameters<typeof prepareEnvironmentSecretBindingsV1>[0]['managedBackupInstallations'];
     operationalDestinations?: readonly OperationalDestination[];
     domainDestinations?: Parameters<typeof prepareEnvironmentSecretBindingsV1>[0]['domainDestinations'];
 }>;

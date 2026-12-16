@@ -29,7 +29,7 @@ import { selectDeploymentRuntimeTargetLinkV1, selectDeploymentSingleDataMachineV
 
 type Registry = PluginRuntimeRegistryLease['registry'];
 type ConfigureHost = DeploymentBackupConfigureHost<Registry>;
-type Host = Pick<ConfigureHost, 'serverId' | 'readEnvironment' | 'resolveCreationDefaults'> & Readonly<{
+type Host = Pick<ConfigureHost, 'serverId' | 'readEnvironment' | 'readManagedBackupLink' | 'resolveCreationDefaults'> & Readonly<{
     credentials: StoredCredentials;
     serverHttpBaseUrl: string;
     machineId: string;

@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { isDeepStrictEqual } from 'node:util';
 import { computeDeploymentEnvironmentUpdateInputDigestV1, createDeploymentEnvironmentContentArtifactIdV1,
-    isDeploymentEnvironmentUpdateNativeAdmissionV1, isDeploymentTelemetryNativeAdmissionV1,
+    isDeploymentBackupConfigureNativeAdmissionV1, isDeploymentEnvironmentUpdateNativeAdmissionV1, isDeploymentTelemetryNativeAdmissionV1,
     type ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { DeploymentEnvironmentHeaderV1Schema, DeploymentEnvironmentPrincipalsV1Schema, DeploymentPreviewDataTargetsV1Schema,
     type DeploymentEnvironmentCreateResultV1, type DeploymentEnvironmentCreateStorageInputV1, type DeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol';
@@ -12,13 +12,14 @@ import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { applyDeploymentTelemetryFunnelPatchV1, resolveDeploymentTelemetryCapabilitiesV1, withDeploymentHostedEventsV1,
     type DeploymentHostedTelemetrySetStorageInputV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1,
+import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1,
     DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readDeploymentDatabaseReadAccessSetupV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { environmentSecretBindingIdentityV1, type EnvironmentSecretBindingV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { DeploymentEnvironmentContentV1Schema, resolveDeploymentStoredDefinitionRevisionV1, isDeploymentEnvironmentBindingsOnlyUpdateV1, reconcileDeploymentRemovedDataServicesV1, applyOwnServerEnvironmentConfigurationPatchV1, isEnvironmentSecretBindingManagedByBindingsWriterV1, readRetainedOperationalEnvironmentBindingGrantsV1, type DeploymentEnvironmentTemplateSetInputV1, type DeploymentEnvironmentBackupSetInputV1 } from '@happier-dev/deployments/contracts/v1';
 import { captureDeploymentBindingSavedSecretRevisionsV1, matchesDeploymentBindingSavedSecretCapturesV1, normalizeDeploymentBindingSavedSecretRevisionsV1, readDeploymentBindingSavedSecretRevisionsV1,
+    type DeploymentBindingSavedSecretRevisionV1,
     isManagedDeploymentDataRoleBindingV1, isOwnServerDataRoleBindingRemovalV1, readRemovedDataRoleSecretResourcesV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { machineSecretGrantSubjectKey, type MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { type DeploymentBindingsSetStorageInputV1, type DeploymentEnvironmentUpdateStorageInputV1 } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
@@ -1039,6 +1040,10 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
     const databaseReadBinding = readAccessSetup?.allowsBindingWrite && readAccessSetup.environmentId === input.environmentId
         ? readAccessSetup : undefined;
     const nativeAdmission = executionBinding?.deploymentNativeAdmission;
+    const backupConfigure = executionBinding?.actionId === DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1
+        && isDeploymentBackupConfigureNativeAdmissionV1(nativeAdmission)
+        && nativeAdmission.environmentId === loaded.row.id
+        && nativeAdmission.intent !== 'test' && nativeAdmission.intent !== 'markNotNeeded' ? nativeAdmission : undefined;
     const telemetryAdmission = executionBinding?.actionId === DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1
         && isDeploymentTelemetryNativeAdmissionV1(nativeAdmission) && nativeAdmission.environmentId === loaded.row.id
         ? nativeAdmission : undefined;
@@ -1074,7 +1079,7 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
             include: { machines: { orderBy: { position: 'asc' } } },
         }) : null;
     // A reviewed read setup writes one managed login, so it is a managed-data-role write like any other.
-    const platformRuntime = link?.sourceKind === 'plugin' && !placement;
+    const platformRuntime = link?.sourceKind === 'plugin' && !placement && !backupConfigure;
     const workersLink = link?.targetKind === 'cloudflare-workers';
     const firstTelemetryStamp = !workersLink && syncAcknowledgement && (telemetryChanged || loaded.row.telemetryTokenHash === null)
         ? { machineId: syncAcknowledgement.telemetryMachineId, tokenHash: syncAcknowledgement.telemetryTokenHash } : null;
@@ -1171,6 +1176,20 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
     const preparedContent = preloaded?.candidateContent
         ?? (batchResults[envCandidateIndex] as Awaited<ReturnType<typeof readPlainDeploymentEnvironmentContentInTx>>);
     if (!preparedContent.ok) return preparedContent;
+    const managedBackupCaptures = (captures: readonly DeploymentBindingSavedSecretRevisionV1[]) =>
+        normalizeDeploymentBindingSavedSecretRevisionsV1(captures.flatMap(capture => {
+            const requiredBindings = capture.requiredBindings?.filter(binding => binding.purpose === 'backupDestination'
+                && binding.managedTargetLinkId !== undefined) ?? [];
+            return requiredBindings.length ? [{ ...capture, requiredBindings }] : [];
+        }));
+    const selectedBackupCaptures = managedBackupCaptures(input.referencedSavedSecretRevisions);
+    const selectedBackupLinkIds = [...new Set(selectedBackupCaptures.flatMap(capture =>
+        capture.requiredBindings?.flatMap(binding => binding.purpose === 'backupDestination' && binding.managedTargetLinkId
+            ? [binding.managedTargetLinkId] : []) ?? []))];
+    if (selectedBackupLinkIds.length > 1) return deploymentFailure('deployment_conflict');
+    const managedBackupWrite = backupConfigure && selectedBackupLinkIds.length > 0;
+    if (managedBackupWrite && await readCurrentManagedDataTargetLinksInTx(tx, { environmentId: loaded.row.id,
+        targetLinkIds: selectedBackupLinkIds }) === null) return deploymentFailure('deployment_conflict');
     const previous = sameEnvRef ? preparedContent
         : preloaded?.previousContent
             ?? (batchResults[envPreviousIndex] as Awaited<ReturnType<typeof readPlainDeploymentEnvironmentContentInTx>>);
@@ -1209,10 +1228,10 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
     if (preparedContent.content && managedDataLinks === null) return deploymentFailure('deployment_conflict');
     const controllerManagesData = managedDataLinks ? managedDataLinks.length > 0
         : await hasCurrentManagedDataTargetLinkInTx(tx, loaded.row.id);
-    const controller = controllerManagesData && loaded.row.controllerMachineId ? await tx.machine.findUnique({ where: { id: loaded.row.controllerMachineId },
+    const controller = (managedBackupWrite || controllerManagesData) && loaded.row.controllerMachineId ? await tx.machine.findUnique({ where: { id: loaded.row.controllerMachineId },
         select: { id: true, installationId: true } }) : null;
     const controllerInstallation = controller?.installationId ? { machineId: controller.id, installationId: controller.installationId } : null;
-    if (controllerManagesData && !controllerInstallation) return deploymentFailure('deployment_conflict');
+    if ((managedBackupWrite || controllerManagesData) && !controllerInstallation) return deploymentFailure('deployment_conflict');
     if (preparedContent.content && input.telemetryCapabilities !== undefined
         && !isDeepStrictEqual(resolveDeploymentTelemetryCapabilitiesV1(preparedContent.content.telemetry), telemetryCapabilities))
         return deploymentFailure('deployment_conflict');
@@ -1229,6 +1248,23 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
     // Retained identities come from stored custody, independently of caller seals.
     const previousBindingCaptures = previous.content ? captureDeploymentBindingSavedSecretRevisionsV1(previous.content.bindings)
         : readDeploymentBindingSavedSecretRevisionsV1(loaded.row.referencedSavedSecretRevisions) ?? [];
+    const previousBackupCaptures = managedBackupCaptures(previousBindingCaptures);
+    if (!backupConfigure && !isDeepStrictEqual(previousBackupCaptures, selectedBackupCaptures))
+        return deploymentFailure('deployment_conflict');
+    if (managedBackupWrite && backupConfigure && (backupConfigure.intent === 'rekeyAndSave'
+        ? !previousBackupCaptures.some(capture => capture.requiredBindings?.some(binding =>
+            binding.purpose === 'backupDestination' && binding.managedTargetLinkId === selectedBackupLinkIds[0]))
+        : backupConfigure.managedTargetLinkId !== selectedBackupLinkIds[0])) return deploymentFailure('deployment_conflict');
+    const managedBackupInstallations = managedBackupWrite && controllerInstallation
+        ? new Map(selectedBackupLinkIds.map(id => [id, controllerInstallation])) : undefined;
+    const managedBackupResourceIds = new Set((managedBackupWrite ? selectedBackupCaptures : previousBackupCaptures)
+        .map(capture => capture.resourceId));
+    const backupOnlyResourceIds = new Set(input.referencedSavedSecretRevisions.filter(capture =>
+        managedBackupResourceIds.has(capture.resourceId) && capture.requiredBindings?.every(binding =>
+            binding.purpose === 'backupDestination' && binding.managedTargetLinkId !== undefined))
+        .map(capture => capture.resourceId));
+    const writer = platformVariables ? 'variables' : managedPlatformBindings ? 'managedDataRoles'
+        : placement ? 'environment' : backupConfigure ? 'backupBindings' : 'bindings';
     let grants: readonly MachineSecretGrantV1[] = input.grants;
     if (input.retainGrantsForOwnServerDataRoleRemoval) {
         if (placement || databaseReadBinding || link?.sourceKind !== 'host' || link.targetKind !== 'ownServer'
@@ -1283,8 +1319,7 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
     }
     const retainedGrants = preparedContent.content && previous.content
         ? readRetainedOperationalEnvironmentBindingGrantsV1({ previousBindings: previous.content.bindings,
-            bindings: preparedContent.content.bindings, existingGrants, writer: platformVariables ? 'variables'
-                : managedPlatformBindings ? 'managedDataRoles' : placement ? 'environment' : 'bindings' })
+            bindings: preparedContent.content.bindings, existingGrants, writer })
         // Opaque binding semantics belong to the admitted content owner. Existing exact seals add no delivery authority.
         : platformVariables ? retainedPlatformGrants
         : managedPlatformBindings ? existingGrants.filter(grant => grant.kind === 'environmentValues'
@@ -1309,6 +1344,8 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
         const build = buildMachineId === grant.machineId;
         const controllerRecipient = grant.kind === 'secret' && controllerInstallation !== null && controllerInstallation.machineId === grant.machineId
             && controllerInstallation.installationId === grant.installationId;
+        if (grant.kind === 'secret' && backupOnlyResourceIds.has(grant.resourceId)
+            && (managedBackupWrite ? !controllerRecipient : !retained)) return deploymentFailure('deployment_conflict');
         if (managedPlatformBindings && !retained && (!controllerRecipient || grant.kind !== 'secret'
             || managedPlatformCaptures.get(grant.resourceId) !== grant.resourceRevision))
             return deploymentFailure('deployment_conflict');
@@ -1326,6 +1363,12 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
             secretRevisions.set(grant.resourceId, grant.resourceRevision);
         }
     }
+    if (managedBackupWrite && controllerInstallation && selectedBackupCaptures.some(capture =>
+        !subjects.has(machineSecretGrantSubjectKey({ ...controllerInstallation, v: 1, kind: 'secret',
+            environmentId: input.environmentId, resourceId: capture.resourceId, resourceRevision: capture.revision }))))
+        return deploymentFailure('deployment_conflict');
+    if (!backupConfigure && existingGrants.some(grant => grant.kind === 'secret' && backupOnlyResourceIds.has(grant.resourceId)
+        && !subjects.has(machineSecretGrantSubjectKey(grant)))) return deploymentFailure('deployment_conflict');
     if (managedPlatformBindings && (retainedGrants.some(grant => !subjects.has(machineSecretGrantSubjectKey(grant)))
         || !preparedContent.content && controllerInstallation && [...managedPlatformCaptures].some(([resourceId, resourceRevision]) =>
             !subjects.has(machineSecretGrantSubjectKey({ ...controllerInstallation, v: 1, kind: 'secret',
@@ -1357,7 +1400,7 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
             }
             if (managedPlatformBindings && !isManagedDeploymentDataRoleBindingV1(binding)) continue;
             if (platformVariables && binding.purpose !== 'variable') continue;
-            if (!isEnvironmentSecretBindingManagedByBindingsWriterV1(binding, placement ? 'environment' : 'bindings')) continue;
+            if (!isEnvironmentSecretBindingManagedByBindingsWriterV1(binding, writer)) continue;
             if (binding.purpose === 'registry') registryTargetIds.add(binding.targetLinkId);
             if (platformVariables && binding.purpose === 'variable') continue;
             const needsBuild = binding.purpose === 'registry' ? buildMachineId !== null
@@ -1370,7 +1413,7 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
                     && grant.resourceId === resourceId && grant.resourceRevision === binding.source.resourceRevision
                     && grant.machineId === member.machineId && grant.installationId === member.installationId))
                 : environmentSecretBindingInstallationsV1<{ machineId: string; installationId: string }>(binding,
-                    { runtimeInstallations, buildInstallation: buildRecipient }) ?? [];
+                    { runtimeInstallations, buildInstallation: buildRecipient, managedBackupInstallations }) ?? [];
             if (binding.purpose === 'dataRole' && destinations.length === 0) return deploymentFailure('deployment_conflict');
             for (const destination of destinations) {
                 const common = { v: 1 as const, environmentId: loaded.row.id,
