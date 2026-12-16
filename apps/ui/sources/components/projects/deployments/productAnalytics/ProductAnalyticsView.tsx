@@ -168,7 +168,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
     try {
       const result = await onCreateView(choice);
       if (result === 'saved') Modal.alert(t('deploymentTelemetry.product.actions.viewCreated'));
-      if (result === 'approval') Modal.alert(t('approvalRequested.title'), t('approvalRequested.description'));
+      if (result === 'approval') Modal.alert(t('toolView.approvalRequested.title'), t('toolView.approvalRequested.description'));
     } catch (error) {
       const { code } = telemetryCaptureFailure(error);
       if (!isActionApprovalDeclinedErrorCode(code)) {

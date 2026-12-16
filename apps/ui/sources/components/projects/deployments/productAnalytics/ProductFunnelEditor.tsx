@@ -173,7 +173,7 @@ export function ProductFunnelEditor(
           diagnosticCode={failure.code}
           testID={`${testID}.failure`}
           action={reload ? {
-            label: t('common.reload'),
+            label: t('common.retry'),
             testID: `${testID}.failure.action`,
             onPress: () => {
               reload();
