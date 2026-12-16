@@ -713,25 +713,33 @@ describe('ApiSessionClient session.userMessage.send delivery', () => {
       return { didResolve: true, message: { localId: 'stale-connection', seq: 40 } };
     });
     const client = new ApiSessionClient('tok', createPlainClaudeSessionFixture('s1'));
+    await waitForCurrentPendingInputContract(client);
     (client as any).canonicalPendingDeliveryByLocalId.set('stale-connection', { mode: 'provider', unresolved: true });
     const observe = client.bindProviderInputOutcomeProducer(createProviderInputOutcomeProducer());
 
-    vi.useFakeTimers();
-    observe({ kind: 'accepted', localId: 'stale-connection' });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(resolveAcceptedPendingQueueV2DeliveryMock).toHaveBeenCalledTimes(1);
+    try {
+      vi.useFakeTimers();
+      observe({ kind: 'accepted', localId: 'stale-connection' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(resolveAcceptedPendingQueueV2DeliveryMock).toHaveBeenCalledTimes(1);
 
-    sessionSocketStub.disconnect();
-    (client as any).sessionConnectionEpoch += 1;
-    releaseOldSocketAck();
-    await vi.advanceTimersByTimeAsync(60_000);
+      sessionSocketStub.disconnect();
+      (client as any).sessionConnectionEpoch += 1;
+      releaseOldSocketAck();
+      await vi.advanceTimersByTimeAsync(60_000);
 
-    expect(resolveAcceptedPendingQueueV2DeliveryMock).toHaveBeenCalledTimes(1);
-    expect(client.getCommittedUserMessageSeq('stale-connection')).toBeNull();
+      expect(resolveAcceptedPendingQueueV2DeliveryMock).toHaveBeenCalledTimes(1);
+      expect(client.getCommittedUserMessageSeq('stale-connection')).toBeNull();
 
-    sessionSocketStub.connected = true;
-    await (client as any).sessionConnectionSupervisor.start();
-    expect(client.getCommittedUserMessageSeq('stale-connection')).toBe(41);
+      vi.useRealTimers();
+      sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
+      await (client as any).sessionConnectionSupervisor.start();
+      expect(client.getCommittedUserMessageSeq('stale-connection')).toBe(41);
+    } finally {
+      vi.useRealTimers();
+      releaseOldSocketAck();
+      await client.close();
+    }
   });
 
   it('serializes exact daemon turn lifecycle notifications in mutation order', async () => {
