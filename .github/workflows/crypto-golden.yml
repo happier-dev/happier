@@ -1,11 +1,14 @@
 name: CI — Crypto golden vectors
 
 on:
+  # 0.3 is validated locally (hstack-exec, exact-tree runner); owner 2026-12-16 turned off
+  # GitHub push and PR CI for v0.3. Manual dispatch stays available.
   pull_request:
+    branches-ignore:
+      - v0.3
   push:
     branches:
       - dev
-      - v0.3
       - preview
       - main
       - hotfix/**
