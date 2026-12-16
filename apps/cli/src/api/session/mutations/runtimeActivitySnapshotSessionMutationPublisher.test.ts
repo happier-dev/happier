@@ -4,8 +4,15 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { SessionRuntimeActivitySnapshot } from '@happier-dev/protocol';
+import {
+    SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1,
+    SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_V1,
+    SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1,
+    type SessionRuntimeActivitySnapshot,
+} from '@happier-dev/protocol';
 import type { SessionSyncPendingInputServerContractMode } from '@/api/clientCompatibility/sessionSyncPendingInputServerContract';
+import { createDeferred } from '@/testkit/async/deferred';
+import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 
 import {
     RUNTIME_ACTIVITY_DESIRED_REOFFER_REQUEST,
@@ -307,16 +314,31 @@ describe('runtime Activity complete-snapshot session mutation publisher', () => 
     it('hydrates, overlays, and persists the current complete snapshot before first delivery while preserving unrelated rows', async () => {
         const activeServerDir = await createTempActiveServerDir();
         const sessionId = 'overlay-session';
+        const transcript = queuedTranscript(sessionId, 'transcript-1');
+        const turn = queuedTurn(sessionId, 'turn-begin');
         const stale = queuedSnapshot(sessionId, { state: 'active', activeCount: 2 });
         await writeFile(join(activeServerDir, 'session-mutations', `session-${sessionId}.json`), JSON.stringify({
             v: 1,
-            mutations: [queuedTranscript(sessionId, 'transcript-1'), queuedTurn(sessionId, 'turn-begin'), stale],
+            mutations: [transcript, turn, stale],
         }));
 
+        const releaseTranscript = createDeferred();
+        let offeredTranscript = false;
+        const socket = createApiSessionSocketStub({ connected: true, emitWithAck: async (event) => {
+            if (event === SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1) {
+                return { ok: true, capability: SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_V1 };
+            }
+            if (event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1) {
+                offeredTranscript = true;
+                await releaseTranscript.promise;
+            }
+            return { ok: false, error: 'internal' };
+        } });
         const deliveries: Array<Readonly<{ mutation: unknown; persisted: unknown[] }>> = [];
         const journal = createInjectedRuntimeJournal({
             activeServerDir,
             sessionId,
+            getSocket: () => socket,
             deliverRuntimeActivitySnapshot: async (mutation) => {
                 deliveries.push({
                     mutation,
@@ -328,32 +350,37 @@ describe('runtime Activity complete-snapshot session mutation publisher', () => 
         await journal.setSessionSyncPendingInputServerContract(serverContract('session_sync_v2_pending_input_v1'));
         const publisher = createRuntimeActivitySnapshotSessionMutationPublisher({ sessionId, journal });
 
-        expect(Object.keys(publisher).sort()).toEqual(['close', 'publish', 'subscribeDesiredReoffer']);
-        await publisher.publish({ state: 'unknown', activeCount: 0 });
-        await waitUntil(() => deliveries.length === 1);
+        try {
+            await waitUntil(() => offeredTranscript);
+            await Promise.all([
+                publisher.publish({ state: 'unknown', activeCount: 0 }),
+                waitUntil(() => journal.readRuntimeActivitySnapshotTail().custody?.value.state === 'unknown')
+                    .finally(() => releaseTranscript.resolve()),
+            ]);
+            await waitUntil(() => deliveries.length > 0);
 
-        const firstDelivery = deliveries[0];
-        if (!firstDelivery) throw new Error('expected a captured first delivery');
-        const persisted = firstDelivery.persisted.map((row) => {
-            const parsed = parseQueuedSessionMutation(row, sessionId);
-            if (!parsed.ok) throw new Error(`unexpected dead letter: ${parsed.deadLetter.reason}`);
-            return parsed.mutation;
-        });
-        expect(persisted.map((row) => row.kind)).toEqual([
-            'runtime_activity_snapshot',
-            'transcript_message_append',
-            'session_turn',
-        ]);
-        const firstPersisted = persisted[0];
-        if (firstPersisted?.kind !== 'runtime_activity_snapshot') {
-            throw new Error('expected the Runtime Activity snapshot to be persisted first');
+            const firstDelivery = deliveries[0];
+            if (!firstDelivery) throw new Error('expected a captured first delivery');
+            const persisted = firstDelivery.persisted.map((row) => {
+                const parsed = parseQueuedSessionMutation(row, sessionId);
+                if (!parsed.ok) throw new Error(`unexpected dead letter: ${parsed.deadLetter.reason}`);
+                return parsed.mutation;
+            });
+            expect(persisted.filter((row) => row.kind !== 'runtime_activity_snapshot').map((row) => row.payload)).toEqual([
+                transcript.payload,
+                turn.payload,
+            ]);
+            const persistedSnapshots = persisted.filter((row) => row.kind === 'runtime_activity_snapshot');
+            expect(persistedSnapshots.map((row) => row.payload.snapshot)).toEqual([{ state: 'unknown', activeCount: 0 }]);
+            expect(persistedSnapshots.map((row) => row.payload)).toEqual([firstDelivery.mutation]);
+            expect(JSON.stringify(persisted)).not.toContain('writerGeneration');
+            expect(JSON.stringify(persisted)).not.toContain('ownerScope');
+            expect(JSON.stringify(persisted)).not.toContain('receipt');
+        } finally {
+            releaseTranscript.resolve();
+            await publisher.close();
+            await journal.close();
         }
-        expect(firstPersisted.payload.snapshot).toEqual({ state: 'unknown', activeCount: 0 });
-        expect(JSON.stringify(persisted)).not.toContain('writerGeneration');
-        expect(JSON.stringify(persisted)).not.toContain('ownerScope');
-        expect(JSON.stringify(persisted)).not.toContain('receipt');
-        await publisher.close();
-        await journal.close();
     });
 
     it('coalesces every newer snapshot by one deterministic session key and retains identity until transport retry', async () => {

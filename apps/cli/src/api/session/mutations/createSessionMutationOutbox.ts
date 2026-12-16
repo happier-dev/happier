@@ -1153,6 +1153,14 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
                         if (parkedAfterSlot) {
                             return { status: 'parked' as const, parked: parkedAfterSlot };
                         }
+                        const admittedActivityOrder = runtimeActivityTail.custody?.identity.admissionOrder;
+                        if (
+                            mutation.kind === 'runtime_activity_snapshot'
+                            && admittedActivityOrder !== undefined
+                            && admittedActivityOrder > mutation.admissionOrder
+                        ) {
+                            return { status: 'superseded_runtime_activity' as const };
+                        }
                         return await deliver(mutation);
                     });
                     if (outcome.status === 'parked') {
@@ -1166,6 +1174,11 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
                             });
                         }
                         remaining.push(mutation);
+                        refreshInFlightMutations(index + 1);
+                        continue;
+                    }
+                    if (outcome.status === 'superseded_runtime_activity') {
+                        // The current admission already replaced this snapshot on disk.
                         refreshInFlightMutations(index + 1);
                         continue;
                     }
@@ -1389,12 +1402,8 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
             }
         }
         pendingEnqueuePersistenceCount += 1;
-        const wasRuntimeActivitySnapshotInitialized = runtimeActivitySnapshotInitialized;
         const isInitialRuntimeActivitySnapshot = opts.initializesRuntimeActivitySnapshot === true
-            && !wasRuntimeActivitySnapshotInitialized;
-        if (opts.initializesRuntimeActivitySnapshot === true) {
-            runtimeActivitySnapshotInitialized = true;
-        }
+            && !runtimeActivitySnapshotInitialized;
         const previousMutation = existingIndex >= 0 ? mutations[existingIndex] : null;
         let didChangeQueue = false;
         if (existingIndex >= 0) {
@@ -1434,7 +1443,6 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
             didChangeQueue = true;
         }
         await persistAdmission(() => {
-            runtimeActivitySnapshotInitialized = wasRuntimeActivitySnapshotInitialized;
             // Transcript mutations describe provider output that has already been
             // observed. When storage is temporarily unavailable, retain that
             // candidate in the canonical in-process journal so an explicit or
@@ -1456,18 +1464,18 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
             } else if (didChangeQueue) {
                 mutationsNeedPersistBeforeDelivery = true;
             }
-        });
-        opts.onPersisted?.();
+        }, opts.onPersisted);
         return await flushAdmission(mutation, opts.awaitFlush === true);
     }
 
-    async function persistAdmission(onFailure: () => void): Promise<void> {
+    async function persistAdmission(onFailure: () => void, onPersisted?: () => void): Promise<void> {
         try {
-            await persist();
+            await persist().catch((error) => {
+                onFailure();
+                throw new SessionMutationJournalAdmissionBlockedError(error);
+            });
             mutationsNeedPersistBeforeDelivery = false;
-        } catch (error) {
-            onFailure();
-            throw new SessionMutationJournalAdmissionBlockedError(error);
+            onPersisted?.();
         } finally {
             finishPendingEnqueuePersistence();
         }
@@ -1637,6 +1645,7 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
                     awaitFlush: true,
                     initializesRuntimeActivitySnapshot: true,
                     onPersisted: () => {
+                        runtimeActivitySnapshotInitialized = true;
                         nextRuntimeActivityAdmissionOrder = admissionOrder >= Number.MAX_SAFE_INTEGER
                             ? null
                             : admissionOrder + 1;
