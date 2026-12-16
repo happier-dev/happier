@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { readFile } from 'node:fs/promises';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol';
 
 import {
   codexAuthPath,
@@ -98,19 +99,21 @@ describe('core e2e: connected services OAuth refresh recovery contracts', () => 
     }).catch(() => {});
   }, 240_000);
 
-  it('marks expired OAuth profiles reconnect-required when refresh returns invalid_grant', async () => {
+  it.each([
+    { status: 400, code: 'invalid_grant', healthStatus: 'needs_reauth', reconnectRequired: true, failureKind: 'invalid_grant' },
+    { status: 403, code: 'forbidden', healthStatus: 'refresh_failed_retryable', reconnectRequired: false, failureKind: 'unknown' },
+  ])('publishes $healthStatus after token endpoint HTTP $status ($code)', async ({
+    status, code, healthStatus, reconnectRequired, failureKind,
+  }) => {
     fakeTokenServer = await startFakeTokenServer({
       respond: () => ({
-        status: 400,
-        body: {
-          error: 'invalid_grant',
-          error_description: 'refresh token expired',
-        },
+        status,
+        body: { error: code },
       }),
     });
     const fixture = await startConnectedServicesCodexDaemon({
-      testDir: run.testDir('connected-services-v2-codex-invalid-refresh'),
-      testName: 'connected-services-v2-codex-invalid-refresh',
+      testDir: run.testDir(`connected-services-v2-codex-refresh-${status}`),
+      testName: `connected-services-v2-codex-refresh-${status}`,
       tokenUrl: fakeTokenServer.tokenUrl,
       accessToken: 'expired-access',
       refreshToken: 'invalid-refresh',
@@ -120,11 +123,15 @@ describe('core e2e: connected services OAuth refresh recovery contracts', () => 
     server = fixture.server;
     daemon = fixture.daemon;
 
-    const spawnRes = await spawnConnectedCodexSession(fixture, 'connected-services-invalid-refresh-1');
+    const spawnRes = await spawnConnectedCodexSession(fixture, `connected-services-failed-refresh-${status}`);
     expect(spawnRes.status).toBe(500);
     expect(spawnRes.data?.success).toBe(false);
-    expect(spawnRes.data?.error).toContain('Connected service credential needs reconnect');
-    expect(fakeTokenServer.requests()).toHaveLength(1);
+    const reconnectCode = CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired;
+    if (reconnectRequired) {
+      expect(spawnRes.data?.error).toBe(reconnectCode);
+    } else {
+      expect(spawnRes.data?.error).not.toBe(reconnectCode);
+    }
 
     const profilesHolder: {
       current: Awaited<ReturnType<typeof fetchJson<{ profiles?: unknown[] }>>> | null;
@@ -149,11 +156,12 @@ describe('core e2e: connected services OAuth refresh recovery contracts', () => 
     expect(profiles.data?.profiles).toEqual([
       expect.objectContaining({
         profileId: 'work',
-        status: 'needs_reauth',
+        status: healthStatus,
         health: expect.objectContaining({
-          reconnectRequired: true,
-          lastRefreshFailureKind: 'invalid_grant',
-          providerHttpStatus: 400,
+          reconnectRequired,
+          lastRefreshFailureKind: failureKind,
+          providerHttpStatus: status,
+          providerErrorCode: code,
         }),
       }),
     ]);

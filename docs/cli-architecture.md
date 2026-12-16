@@ -2256,6 +2256,24 @@ availability fact; if no daemon serves an accepted request, that request can
 remain pending. The [compatibility notes](compatibility.md#quota-refresh-outcomes-02-development)
 describe the released plain/sealed wire shapes and mixed-version limits.
 
+### Connected-service refresh failure classification (development)
+
+A profile's credential health is shared through the server. Confirmed refresh
+failures, including `invalid_grant`, `invalid_client`, a token-endpoint 401,
+and a missing refresh token, can mark the profile `needs_reauth`. Provider
+checks can also establish that reconnect is required, for example when a
+Claude credential lacks the Claude Code scope.
+
+A token-endpoint 403 without `invalid_grant` or `invalid_client` leaves the
+grant's status uncertain. An edge or network policy can return that status.
+The refresh classifier reports `unknown` and records `refresh_failed_retryable`
+with the HTTP status and provider code. Other machines remain eligible to
+refresh the profile. A forced reprobe preserves an existing reconnect latch
+when its result is inconclusive. A successful eligible refresh or a reconnect
+can clear the latch. A quota-endpoint 403 still triggers a refresh probe. The
+quota coordinator can also require reconnect when the provider marks the quota
+failure itself as terminal.
+
 ### Claude pool launch settings (development)
 
 Claude connected-service pool launches set `autoContinueAtUsageLimit: false`

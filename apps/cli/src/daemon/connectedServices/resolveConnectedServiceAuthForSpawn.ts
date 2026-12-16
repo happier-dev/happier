@@ -54,8 +54,7 @@ import {
 } from './accountGroups/switching/buildConnectedServiceAuthGroupSwitchStateFromAccountUsage';
 import type { ConnectedServiceAuthGroupSwitchState } from './accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
 import { evaluatePredictiveSoftSwitchPolicy } from './accountGroups/switching/predictiveSoftSwitchPolicy';
-import type { ConnectedServiceRefreshFailureCategory } from './credentials/lifecycleTypes';
-import { persistCredentialHealthForMaterializationFailure } from './refresh/refreshDiagnostics';
+import { isReauthRequiredFailure, persistCredentialHealthForMaterializationFailure } from './refresh/refreshDiagnostics';
 import { verifySpawnResumeReachability } from './verifySpawnResumeReachability';
 
 type ConnectedServiceAuthGroupResponse = Readonly<{
@@ -258,14 +257,6 @@ function readProfileId(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
-function isReconnectRequiredRefreshCategory(category: ConnectedServiceRefreshFailureCategory | undefined): boolean {
-  return category === 'invalid_grant'
-    || category === 'invalid_client'
-    || category === 'provider_401'
-    || category === 'provider_403'
-    || category === 'missing_refresh_token';
-}
-
 function shouldPreflightRefreshCredential(record: ConnectedServiceCredentialRecordV1): boolean {
   return record.kind === 'oauth'
     && typeof record.expiresAt === 'number'
@@ -350,7 +341,7 @@ function resolveSpawnRefreshOutcome(params: Readonly<{
     return result.credential;
   }
   if (result.status === 'refresh_failed') {
-    if (isReconnectRequiredRefreshCategory(result.diagnostic.category)) {
+    if (isReauthRequiredFailure(result.diagnostic.category ?? 'unknown')) {
       throw new ConnectedServiceSpawnCredentialRefreshError({
         kind: 'reconnect_required',
         diagnostic: result.diagnostic,
