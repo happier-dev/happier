@@ -150,6 +150,7 @@ export async function createPortableConnectedAccountAuthenticationHttpFixture(or
         const patch = QualifiedConnectedAccountCredentialHealthPatchV4Schema.parse(request.body);
         if (!credential || credential.credentialRevision !== patch.expectedCredentialRevision
             || credential.configurationRevision !== patch.expectedConfigurationRevision) throw new Error('Health CAS mismatch');
+        credential = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ...credential, health: patch.health });
         return QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse({ success: true,
             credentialRevision: credential.credentialRevision, configurationRevision: credential.configurationRevision });
     });

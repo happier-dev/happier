@@ -16,6 +16,8 @@ const tokenAccount = createManualTokenConnectedAccount({
     codePrefix: 'devin_cloud',
     headers: [{ origin: DEVIN_REST_ORIGIN, headerName: 'authorization', scheme: 'bearer' }],
     probe: {
+        testConnection: true,
+        savedOrganizationKey: ORGANIZATION_KEY,
         request: { url: DEVIN_REST_ORIGIN + '/v3/self', method: 'GET' },
         read(value) {
             if (!isRecord(value) || value.principal_type !== 'service_user'
@@ -29,25 +31,8 @@ const tokenAccount = createManualTokenConnectedAccount({
     },
 });
 
-const tokenMode = tokenAccount.runtime.authentication.modes.token;
-if (tokenMode?.kind !== 'manual') throw new Error('Devin Cloud expects a manual token runtime.');
-
 export const devinCloudAccountRuntime: ConnectedAccountRuntime = {
     ...tokenAccount.runtime,
-    authentication: { modes: { token: {
-        kind: 'manual',
-        async complete(input, context, options) {
-            const result = await tokenMode.complete(input, context, options);
-            if (result.status !== 'connected') return result;
-            const organizationId = result.providerIdentity?.organizationId;
-            if (!organizationId) return {
-                status: 'rejected',
-                diagnostic: { code: 'devin_cloud_organization_missing', severity: 'error', message: 'Use a key scoped to one Devin organization.' },
-            };
-            await context.attemptCredentials.set(ORGANIZATION_KEY, organizationId, options);
-            return result;
-        },
-    } } },
     async status(context, options) {
         const [token, organizationId] = await Promise.all([
             context.credentials.get('token', options), context.credentials.get(ORGANIZATION_KEY, options),
@@ -67,6 +52,6 @@ export const devinCloudAccountRuntime: ConnectedAccountRuntime = {
 };
 
 export const devinCloudAccountAuthentication: ConnectedAccountPortableRuntime = {
-    authentication: devinCloudAccountRuntime.authentication,
+    ...tokenAccount.portableRuntime,
     materialize: devinCloudAccountRuntime.materialize,
 };

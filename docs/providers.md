@@ -40,6 +40,11 @@ The result distinguishes `ok`, `needsReauth`, `networkUnavailable` and
 characterized no-usage probe returns `unsupported`. ProviderConnection catalog
 tests and Channel transport tests retain their distinct resource owners.
 
+In 0.3 development, Devin Cloud validates the saved service-user key with
+`GET /v3/self` and compares its organization with the saved binding. Factory
+Cloud reads `GET /api/v0/environments`. An empty Factory list still confirms API
+access. Cloud Start separately admits and checks the selected execution target.
+
 Connected Account identity probes classify failures in the service runtime.
 An ambiguous HTTP 403, rate limit, server error or network failure reports
 unavailability; it does not establish that the credential needs reconnection.

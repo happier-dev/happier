@@ -10,6 +10,7 @@ const { runtime, portableRuntime } = createManualTokenConnectedAccount({
   codePrefix: 'factory_cloud',
   headers: [{ origin: FACTORY_CLOUD_ORIGIN, headerName: 'authorization', scheme: 'bearer' }],
   probe: {
+    testConnection: true,
     request: { url: `${FACTORY_CLOUD_ORIGIN}/api/v0/environments`, method: 'GET' },
     read: value => isRecord(value) && Array.isArray(value.environments)
       ? { status: 'connected', credentialKind: 'token', displayName: title, scopes: [] }

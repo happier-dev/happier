@@ -15,6 +15,22 @@ type ProbeResult = Extract<ConnectedAccountAuthCompletionResult, { status: 'conn
 type ProbeContext = Pick<ConnectedAccountAuthenticationContext, 'configuration'>;
 type ManualTokenHeaderBinding = Readonly<{ origin: string; headerName: string; scheme: 'raw' | 'bearer' | ((token: string) => string) }>;
 type ProbeRequest = Omit<HttpRequest, 'redirect'> & Partial<Pick<HttpRequest, 'redirect'>>;
+type SavedConnectionProbe = Readonly<{
+  testConnection: true;
+  request: ProbeRequest & { method: 'GET' };
+  /** Field where the SDK stores and checks the verified organization. */
+  savedOrganizationKey?: string;
+}>;
+type ManualTokenRequestProbe = Readonly<{
+  request: ProbeRequest | ((context: ProbeContext) => ProbeRequest | Extract<ProbeResult, { status: 'rejected' }>);
+  read: (value: unknown, context: ProbeContext) => ProbeResult | undefined;
+  /** For documented vendor refusals such as Boat key permissions. Never echo response text. */
+  rejection?: (status: number, value: unknown) => Extract<ProbeResult, { status: 'rejected' }> | undefined;
+}> & (
+  | Readonly<{ testConnection?: never }>
+  /** A static authenticated read without metered or mutating effects. */
+  | SavedConnectionProbe
+);
 
 /** Vendor facts only; the SDK owns verification, staging, health and materialization. */
 export type ManualTokenConnectedAccountDefinition = Readonly<{
@@ -24,12 +40,7 @@ export type ManualTokenConnectedAccountDefinition = Readonly<{
   headers: readonly ManualTokenHeaderBinding[];
   files?: Readonly<Record<string, (token: string) => Uint8Array>>;
   probeFailurePhase?: string;
-  probe: Readonly<{
-    request: ProbeRequest | ((context: ProbeContext) => ProbeRequest | Extract<ProbeResult, { status: 'rejected' }>);
-    read: (value: unknown, context: ProbeContext) => ProbeResult | undefined;
-    /** For documented vendor refusals such as Boat key permissions. Never echo response text. */
-    rejection?: (status: number, value: unknown) => Extract<ProbeResult, { status: 'rejected' }> | undefined;
-  }> | Readonly<{
+  probe: ManualTokenRequestProbe | Readonly<{
     verify: (context: ConnectedAccountAuthenticationContext | ConnectedAccountReadContext,
       token: string, signal: AbortSignal) => Promise<ProbeResult | undefined>;
   }>;
@@ -60,6 +71,9 @@ export function createManualTokenConnectedAccount(definition: ManualTokenConnect
   runtime: ConnectedAccountRuntime;
   portableRuntime: ConnectedAccountPortableRuntime;
 }> {
+  const probeDefinition = definition.probe;
+  const savedProbe = 'request' in probeDefinition && probeDefinition.testConnection === true ? probeDefinition : undefined;
+  const organizationKey = savedProbe?.savedOrganizationKey;
   const diagnostic = (suffix: string, message: string) => ({ code: `${definition.codePrefix}_${suffix}`, severity: 'error' as const, message });
   const refused = () => ({ status: 'rejected' as const,
     diagnostic: diagnostic('invalid_token', `${definition.name} refused this key. Use ${definition.keyDescription}. Check that it has access to this account or team.`) });
@@ -73,20 +87,31 @@ export function createManualTokenConnectedAccount(definition: ManualTokenConnect
   const storageUnavailable = () => ({ status: 'unavailable' as const,
     diagnostic: diagnostic('credential_storage_unavailable', `The ${definition.name} key could not be saved or read. Try connecting again.`) });
 
+  const organizationMissing = () => ({ status: 'rejected' as const,
+    diagnostic: diagnostic('organization_missing', `Use a ${definition.name} key scoped to one organization.`) });
+
   async function probe(token: string, context: ConnectedAccountAuthenticationContext | ConnectedAccountReadContext, signal: AbortSignal): Promise<ProbeResult> {
     signal.throwIfAborted();
-    if ('verify' in definition.probe) {
-      try {
-        const result = await definition.probe.verify(context, token, signal);
-        signal.throwIfAborted();
-        return result ?? unexpected();
-      } catch (error) {
-        signal.throwIfAborted();
-        const status = error instanceof Error && 'status' in error && typeof error.status === 'number' ? error.status : undefined;
-        return unavailable(error, status);
-      }
+    if ('request' in probeDefinition) return probeRequest(probeDefinition, token, context, signal);
+    try {
+      const result = await probeDefinition.verify(context, token, signal);
+      signal.throwIfAborted();
+      return result ?? unexpected();
+    } catch (error) {
+      signal.throwIfAborted();
+      const status = error instanceof Error && 'status' in error && typeof error.status === 'number' ? error.status : undefined;
+      return unavailable(error, status);
     }
-    const request = typeof definition.probe.request === 'function' ? definition.probe.request(context) : definition.probe.request;
+  }
+
+  async function probeRequest(
+    descriptor: ManualTokenRequestProbe,
+    token: string,
+    context: Pick<ConnectedAccountPortableReadContext, 'configuration' | 'services'>,
+    signal: AbortSignal,
+    operation?: 'saved',
+  ): Promise<ProbeResult> {
+    const request = typeof descriptor.request === 'function' ? descriptor.request(context) : descriptor.request;
     if ('status' in request) return request;
     const binding = definition.headers.find(header => header.origin === new URL(request.url).origin);
     if (!binding) return unexpected();
@@ -100,27 +125,74 @@ export function createManualTokenConnectedAccount(definition: ManualTokenConnect
     // A refusal needs no decodable body; a malformed 401 still says the key was refused.
     let value: unknown;
     try { value = JSON.parse(UTF8_DECODER.decode(response.body)); } catch { value = undefined; }
-    const rejection = definition.probe.rejection?.(response.status, value);
+    const rejection = descriptor.rejection?.(response.status, value);
     if (rejection) return rejection;
+    if (response.status === 403 && operation === 'saved') {
+      return { status: 'unavailable',
+        diagnostic: diagnostic('probe_http_403', `${definition.name} returned HTTP 403 for the saved account check.`) };
+    }
     if (response.status === 401 || response.status === 403) return refused();
     if (response.status === 429 || response.status >= 500) return unavailable({ status: response.status }, response.status);
     if (response.status !== 200 || value === undefined) return unexpected();
-    return definition.probe.read(value, context) ?? unexpected();
+    return descriptor.read(value, context) ?? unexpected();
   }
 
-  async function health(context: ConnectedAccountReadContext, options?: { signal?: AbortSignal }): Promise<ConnectedAccountHealthResult> {
+  async function probeSavedRequest(
+    descriptor: ManualTokenRequestProbe & SavedConnectionProbe,
+    token: string,
+    context: Pick<ConnectedAccountPortableReadContext, 'configuration' | 'services' | 'credentials'>,
+    signal: AbortSignal,
+  ): Promise<ProbeResult> {
+    let organizationId: string | null = null;
+    if (organizationKey) {
+      try { organizationId = await context.credentials.get(organizationKey, { signal }); }
+      catch { signal.throwIfAborted(); return storageUnavailable(); }
+      signal.throwIfAborted();
+      if (!organizationId) return organizationMissing();
+    }
+    const result = await probeRequest(descriptor, token, context, signal, 'saved');
+    if (organizationId !== null && result.status === 'connected' && organizationId !== result.providerIdentity?.organizationId) return {
+      status: 'rejected',
+      diagnostic: diagnostic('organization_mismatch', `Reconnect ${definition.name} with a key scoped to the saved organization.`),
+    };
+    return result;
+  }
+
+  async function readSavedProbe(
+    context: Pick<ConnectedAccountPortableReadContext, 'credentials' | 'signal'>,
+    options: { signal?: AbortSignal } | undefined,
+    inspect: (token: string, signal: AbortSignal) => Promise<ProbeResult>,
+  ): Promise<ProbeResult> {
     const signal = operationSignal(context, options?.signal);
     signal.throwIfAborted();
     let token;
     try { token = await context.credentials.get('token', { signal }); }
     catch { signal.throwIfAborted(); return storageUnavailable(); }
     signal.throwIfAborted();
-    if (!validToken(token)) return { ...refused(), status: 'reconnectRequired' };
-    const result = await probe(token, context, signal);
+    return validToken(token) ? inspect(token, signal) : refused();
+  }
+
+  async function health(context: ConnectedAccountReadContext, options?: { signal?: AbortSignal }): Promise<ConnectedAccountHealthResult> {
+    const result = await readSavedProbe(context, options, (token, signal) => savedProbe
+      ? probeSavedRequest(savedProbe, token, context, signal)
+      : probe(token, context, signal));
     return result.status === 'rejected' ? { ...result, status: 'reconnectRequired' } : result;
   }
 
+  const connectionTest: Pick<ConnectedAccountPortableRuntime, 'testConnection'> =
+    savedProbe
+      ? { async testConnection(context, options) {
+        const result = await readSavedProbe(context, options, (token, signal) => probeSavedRequest(savedProbe, token, context, signal));
+        if (result.status === 'connected') return { status: 'ok' };
+        return {
+          status: result.status === 'rejected' ? 'needsReauth' : 'networkUnavailable',
+          ...(result.diagnostic ? { code: result.diagnostic.code, reason: result.diagnostic.message } : {}),
+        };
+      } }
+      : {};
+
   const runtime: ConnectedAccountRuntime = {
+    ...connectionTest,
     authentication: { modes: { token: { kind: 'manual', async complete(input, context, options) {
       const signal = operationSignal(context, options?.signal);
       signal.throwIfAborted();
@@ -130,8 +202,14 @@ export function createManualTokenConnectedAccount(definition: ManualTokenConnect
       const result = await probe(token, context, signal);
       if (result.status !== 'connected') return result;
       signal.throwIfAborted();
-      try { await context.attemptCredentials.set('token', token, { signal }); }
-      catch { signal.throwIfAborted(); return storageUnavailable(); }
+      try {
+        if (organizationKey) {
+          const organizationId = result.providerIdentity?.organizationId;
+          if (!organizationId) return organizationMissing();
+          await context.attemptCredentials.set(organizationKey, organizationId, { signal });
+        }
+        await context.attemptCredentials.set('token', token, { signal });
+      } catch { signal.throwIfAborted(); return storageUnavailable(); }
       signal.throwIfAborted();
       return result;
     } } } },
@@ -176,6 +254,6 @@ export function createManualTokenConnectedAccount(definition: ManualTokenConnect
     },
   };
   return {
-    runtime, portableRuntime: { authentication: runtime.authentication, materialize: runtime.materialize },
+    runtime, portableRuntime: { ...connectionTest, authentication: runtime.authentication, materialize: runtime.materialize },
   };
 }
