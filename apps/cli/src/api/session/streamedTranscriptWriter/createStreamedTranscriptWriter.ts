@@ -581,7 +581,9 @@ export function createStreamedTranscriptWriter(params: {
       const { state, interruptedReason } = intent;
       clearDurableCheckpointTimer(segment);
       clearLiveSnapshotTimer(segment);
-      if (opts.keepOpen && didSegmentDurablyFlush(segment, state)) continue;
+      const didFlush = () => didSegmentDurablyFlush(segment, state)
+        && (!opts.admission?.requireDelivery || segment.lastCommittedDelivered);
+      if (opts.keepOpen && didFlush()) continue;
       requestLivePublication(segment, intent);
       drainPromises.push((async () => {
         // A delayed ephemeral completion must settle before the same-localId durable terminal row.
@@ -589,13 +591,13 @@ export function createStreamedTranscriptWriter(params: {
         while (segment.isCommittingDurable || segment.pendingDurableCommit) {
           await waitForSegmentDrain(segment);
         }
-        if (!didSegmentDurablyFlush(segment, state)) {
+        if (!didFlush()) {
           commitDurableSnapshot(segment, { state, interruptedReason, force: true, admission: opts.admission });
           await waitForSegmentDrain(segment);
         }
         if (
           segments.has(segment)
-          && didSegmentDurablyFlush(segment, state)
+          && didFlush()
         ) {
           if (!opts.keepOpen && !opts.retainForTurnEnd) segments.delete(segment);
         } else if (segments.has(segment)) {

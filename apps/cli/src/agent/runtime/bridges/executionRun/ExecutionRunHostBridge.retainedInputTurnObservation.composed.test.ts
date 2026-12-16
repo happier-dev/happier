@@ -1544,13 +1544,14 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         } finally { await attachment.release(); }
     });
 
-    it('uses the existing Run stream row as the native answer when the Turn completes', async () => {
+    it.each([false, true])('uses the exact Run stream row as the reply when Home acknowledgment is delayed (%s)', async delayedHomeAck => {
         const { internals, attachment, acceptInput, emitRuntimeEvent, transcriptPublications, replyMutations } = composeRetainedRun();
         const controller = internals.controllers.get('run-1')!;
         const writer = createStreamedTranscriptWriter({ provider: 'test.agent', makeLocalId: () => 'streamed-answer', session: {
             async enqueueAgentMessageCommitted(_provider, body, options) {
                 transcriptPublications.push({ body, localId: options.localId, meta: options.meta });
-                return { persisted: true, delivered: true };
+                // The sidechain outbox normally returns after local custody. Required delivery joins the exact Home acknowledgment.
+                return { persisted: true, delivered: !delayedHomeAck || options.admission?.requireDelivery === true };
             },
         } });
         controller.streamWriter = writer;

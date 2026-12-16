@@ -25,6 +25,7 @@ export type StreamedTranscriptWriter = Readonly<{
   flushAll: (opts: {
     reason: 'tool-call-boundary' | 'turn-end' | 'abort';
     interruptedReason?: string;
+    admission?: CommittedTranscriptAdmission;
     keepOpen?: boolean;
   }) => Promise<StreamedTranscriptFlushSummary>;
 }>;
