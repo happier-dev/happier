@@ -964,7 +964,18 @@ describe('registerMachineTerminalRpcHandlers', () => {
       const memberRequester = { ...requesterIdentity, homeServerIdentityId: 'stable-home' };
       const member = { ...deriveAgentIsolationMemberIdentity(memberRequester), agentUid: 41001, agentGid: 41001 };
       nativeTerminalFilesystem.workspace = { path: member.workspaceRoot, backing: root };
-      onTestFinished(() => { nativeTerminalFilesystem.workspace = undefined; sessions.dispose(); });
+      const runAs = vi.spyOn(processBoundary, 'execFileWithDeadline').mockImplementation(async (...request) => {
+        const result = await runAgentIsolationMemberReadinessBoundary({
+          request, nativeHome: { path: member.home, uid: member.agentUid },
+        });
+        if (!result) throw new Error('Unexpected native terminal probe');
+        return result;
+      });
+      onTestFinished(() => {
+        runAs.mockRestore();
+        nativeTerminalFilesystem.workspace = undefined;
+        sessions.dispose();
+      });
       const material = { materializationKey: 'retained-terminal', environment: {}, selectedMaterials: [] };
       const agentIsolation = createAgentIsolationOperationContext({ requesterIdentity: memberRequester, memberIdentity: member, signal,
         managedHappierBinaryPath: '/opt/happier/cli/current/happier', readMaterial: () => material,
