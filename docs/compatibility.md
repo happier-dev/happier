@@ -12601,6 +12601,14 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, the closed plugin UI `deviceState` request accepts an
+`update` operation. It uses the mounted host's existing device-state
+admission and applies changes to the current object under the authored key.
+The request and append instruction are closed. The authored object holds
+JSON data. New callers use matching SDK, Protocol and app builds under the
+unpublished direct cut. Whole-value reads, writes and removes keep their
+existing shapes, and stored drafts keep their keys and JSON format.
+
 In unreleased 0.3, the Duplicate Environment review can carry optional
 `storageNotices` containing a Compose service and setting name for a writable
 mount source that depends on a variable. Matching strict Protocol, SDK and UI

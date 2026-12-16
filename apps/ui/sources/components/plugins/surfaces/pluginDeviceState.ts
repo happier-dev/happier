@@ -1,4 +1,5 @@
 import { PluginUiJsonValueV1Schema, type PluginUiDeviceStateRequestV1, type PluginUiDeviceStateResultV1 } from '@happier-dev/protocol/plugins/ui';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { Platform } from 'react-native';
 
 export type PluginDeviceStorage = Readonly<{ getString(key: string): string | undefined; set(key: string, value: string): void; delete(key: string): void }>;
@@ -13,20 +14,37 @@ export function createPluginDeviceState(storage: PluginDeviceStorage, namespace:
     return (request: PluginUiDeviceStateRequestV1): PluginUiDeviceStateResultV1 => {
         const shared = request.operation !== 'remove' && request.scope === 'plugin';
         const key = storageKeyFor(shared ? namespace : contributionNamespace, request.key);
+        const current = storage.getString(key);
+        const ready = { status: 'ready', value: null } as const;
         if (request.operation === 'write') {
             const serialized = JSON.stringify(request.value);
-            if (storage.getString(key) !== serialized) storage.set(key, serialized);
-        } else if (request.operation === 'remove') {
-            if (storage.getString(key) !== undefined) storage.delete(key);
+            if (current !== serialized) storage.set(key, serialized);
+            return ready;
         }
-        else {
-            const current = storage.getString(key);
-            const saved = current ?? (shared ? storage.getString(storageKeyFor(contributionNamespace, request.key)) : undefined);
-            if (saved === undefined) return { status: 'ready', value: null };
-            const value = PluginUiJsonValueV1Schema.parse(JSON.parse(saved));
-            if (current === undefined) storage.set(key, saved);
+        if (request.operation === 'remove') {
+            if (current !== undefined) storage.delete(key);
+            return ready;
+        }
+
+        const saved = current ?? (shared ? storage.getString(storageKeyFor(contributionNamespace, request.key)) : undefined);
+        const value = saved === undefined ? null : PluginUiJsonValueV1Schema.parse(JSON.parse(saved));
+        if (request.operation === 'read') {
+            if (current === undefined && saved !== undefined) storage.set(key, saved);
             return { status: 'ready', value };
         }
-        return { status: 'ready', value: null };
+
+        // The synchronous store reads and updates the scoped key in one host request.
+        const base = saved === undefined ? request.initial : value;
+        if (!isJsonObject(base)) throw new TypeError('Device state update requires a stored object');
+        let next = { ...base, ...request.set };
+        if (request.append) {
+            const { field, items } = request.append;
+            const previous = Object.hasOwn(next, field) ? next[field] : undefined;
+            if (previous !== undefined && !Array.isArray(previous)) throw new TypeError('Device state append requires an array field');
+            next = { ...next, [field]: [...(previous ?? []), ...items] };
+        }
+        const serialized = JSON.stringify(next);
+        if (current !== serialized) storage.set(key, serialized);
+        return ready;
     };
 }

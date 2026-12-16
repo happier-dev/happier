@@ -4662,21 +4662,29 @@ another editor implementation.
 
 ### Plugin device drafts (0.3 development source)
 
-The negotiated `deviceState` Host API reads, writes and explicitly removes a
+The negotiated `deviceState` Host API reads, writes, updates and explicitly removes a
 JSON value under an authored key. The mounted host supplies Home, Account,
 plugin and contribution scope and stores it through `persistenceStorage` on
 the current device. It performs no startup scan and writes no Account settings.
 Missing scope or unavailable storage returns a typed unavailable result; the
 plugin keeps its live input and presents the failure through its existing UI.
 
-An explicit `scope: 'plugin'` on a read or write shares that authored key's
+An explicit `scope: 'plugin'` on a read, write or update shares that authored key's
 value across the plugin's contributions on the same Home, Account and device.
 On the first shared read with an existing draft in the mounted contribution,
 the host copies that draft to the shared key if the shared key is empty.
 
+An `update` uses the scoped value at the time of the host call, including an
+existing contribution draft when the shared key is empty. It uses `initial`
+when no draft exists. The host applies the top-level `set` fields and then
+appends any supplied `items` to the named array field in one device operation.
+The host can apply updates from two mounted contributions without either one
+writing back a snapshot it loaded earlier.
+
 The database console uses this scope for SQL and SQL-only history across the
 Project, Session and app placements. Its key includes Machine and structured
-database target identity. Parameters,
+database target identity. Saving SQL, adding history and clearing history
+update the fields that the action changed. Parameters,
 result cells and staged edits stay out of that record. Staged changes, filters,
 location and widths belong to the workbench instance; its unsaved-change flag
 uses the page navigation guard above.

@@ -2,6 +2,8 @@ import type { PluginUiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui'
 import type { ArtifactDocumentV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { expect, it, vi } from 'vitest';
 
+import { createConsoleDeviceStorage } from '../../../../../../packages/plugins/database-workbench/src/ui/consoleDeviceStorage';
+import { createConsoleState } from '../../../../../../packages/plugins/database-workbench/src/ui/consoleState';
 import { createPluginSurfaceContextFixture } from '@/dev/testkit/fixtures/pluginSurfaceContextFixture';
 import { createCanonicalPluginReactNativeHostApiAdapter } from '../reactNative/hostApi';
 import { createPluginSurfaceHostApi } from './createPluginSurfaceHostApi';
@@ -97,6 +99,7 @@ function mountDeviceState(serverId: string, accountId: string, requestSurface = 
         surfaceContext: requestSurface,
         handlers: createPluginSurfaceLocalHostHandlers({ surfaceContext: requestSurface, deviceScope: { serverId, accountId } }),
     });
+    const handleRequest = vi.fn(host.handleRequest);
     const adapter = createCanonicalPluginReactNativeHostApiAdapter({
         surface: createPluginSurfaceContextFixture({
             mount: { kind: 'destination', destination: { pluginId: requestSurface.pluginId, localId: requestSurface.contributionId },
@@ -105,10 +108,13 @@ function mountDeviceState(serverId: string, accountId: string, requestSurface = 
         }),
         requestSurface,
         installedMethods: host.installedMethods,
-        handleRequest: host.handleRequest,
+        handleRequest,
     });
     return {
         api: adapter.api,
+        deviceRequests() {
+            return handleRequest.mock.calls.flatMap(([request]) => request.method === 'deviceState' ? [request.payload] : []);
+        },
         dispose() {
             adapter.dispose();
             host.dispose?.();
@@ -179,5 +185,60 @@ it('adopts a legacy Console draft once and shares that target across Project and
         }
     } finally {
         for (const mount of [project, session, app, otherHome, otherAccount, otherPlugin]) mount.dispose();
+    }
+});
+
+it('keeps cleared Console history gone through a second mount, a late draft and reopen', async () => {
+    const descriptor = {
+        target: { kind: 'worktree', accountId: 'account-1', installationId: 'installation', projectKey: 'project-1',
+            workspace: { serverId: 'home-1', machineId: 'machine-1', workspaceId: 'workspace-1', rootPath: '/project' },
+            source: { kind: 'service', serviceId: 'console-lifetime', variable: 'DATABASE_URL' } },
+        placement: { serverId: 'home-1', accountId: 'account-1', machineId: 'machine-1', installationId: 'installation' },
+    } as const;
+    const mounts = new Set<ReturnType<typeof mountDeviceState>>();
+    function open(surface = workbench, target?: Parameters<typeof mountDeviceState>[3]) {
+        const mount = mountDeviceState('home-1', 'account-1', surface, target);
+        mounts.add(mount);
+        return {
+            console: createConsoleState(createConsoleDeviceStorage(mount.api, descriptor)),
+            deviceRequests: mount.deviceRequests,
+            dispose() { mounts.delete(mount); mount.dispose(); },
+        };
+    }
+
+    try {
+        const project = { ...workbench, contributionId: 'project' };
+        const session = { ...workbench, contributionId: 'session' };
+        const page = open(project, { kind: 'project', projectKey: 'project-1' });
+        const rail = open(session, { kind: 'session', sessionId: 'session-1' });
+        await page.console.edit('select initial_draft');
+        await page.console.record({ sql: 'select cleared' });
+        expect(rail.deviceRequests()).toEqual([]);
+        await rail.console.load();
+        expect(rail.deviceRequests()).toEqual([expect.objectContaining({ operation: 'read' })]);
+
+        await page.console.edit('select latest_draft');
+        await page.console.clearHistory();
+        await rail.console.record({ sql: 'select after_clear' });
+
+        page.dispose();
+        const reopenedPage = open(project, { kind: 'project', projectKey: 'project-1' });
+        await reopenedPage.console.load();
+        expect(reopenedPage.console.get()).toEqual({
+            sql: 'select latest_draft', history: [{ sql: 'select after_clear' }],
+        });
+
+        await reopenedPage.console.clearHistory();
+        rail.console.stageDraft('select late_draft');
+        // Detach hands the last draft to the host before retiring the mount.
+        const lastSave = rail.console.flushDraft();
+        rail.dispose();
+        await expect(lastSave).rejects.toMatchObject({ code: 'stale_surface' });
+
+        const reopenedRail = open(session, { kind: 'session', sessionId: 'session-1' });
+        await reopenedRail.console.load();
+        expect(reopenedRail.console.get()).toEqual({ sql: 'select late_draft', history: [] });
+    } finally {
+        for (const mount of mounts) mount.dispose();
     }
 });

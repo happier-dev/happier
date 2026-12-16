@@ -47,6 +47,7 @@ import { decryptWithDataKeyResult, encryptWithDataKey } from '../../../../../../
 import { projectContributedActionFailure } from '../../../../../../apps/cli/src/plugins/runtime/invocation/actions/contributedActionFailure';
 import { settleTargetActionExecution } from '../../../../../../apps/cli/src/session/actions/approvals/targetActionSettlement';
 import type { JsonValue, PluginEphemeralSharedScope } from '@happier-dev/plugin-sdk';
+import { createPluginDeviceStorageFixture } from '../../../../../../apps/ui/sources/dev/testkit/fixtures/pluginDeviceStorageFixture';
 import { computeSha256HexDigest, createCanonicalJsonSigningInput, isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import {
   createPluginUiActionControlTestHost,
@@ -301,14 +302,15 @@ it.each(['app page', 'Session details'] as const)('addresses one mounted Workben
   expect(read).toBeTypeOf('function');
   if (!navigate || !read) throw new Error('Mounted Workbench Actions were not registered');
   const replacePageLocation = vi.fn<NonNullable<PluginUiTestkitHostHandlers['replacePageLocation']>>(async ({ subPath }) => subPath);
-  const saved = new Map<string, JsonValue>();
+  const device = createPluginDeviceStorageFixture();
   const initialConsole = { sql: 'select 42', history: [{ sql: 'select 1' }] };
   const deviceState = vi.fn<NonNullable<PluginUiTestkitHostHandlers['deviceState']>>(request => {
-    if (request.operation === 'write') {
-      saved.set(request.key, request.value);
-      return { status: 'ready', value: request.value };
+    const result = device.request(request);
+    if (request.operation === 'read' && result.status === 'ready' && result.value === null) {
+      device.request({ ...request, operation: 'write', value: initialConsole });
+      return { status: 'ready', value: initialConsole };
     }
-    return { status: 'ready', value: saved.get(request.key) ?? initialConsole };
+    return result;
   });
   const mountId = 'addressed-workbench';
   const publish = vi.fn<NonNullable<PluginUiTestkitHostHandlers['publishCurrentUiContext']>>();
@@ -359,11 +361,11 @@ it.each(['app page', 'Session details'] as const)('addresses one mounted Workben
       .resolves.toEqual({ status: 'unavailable' });
     requestRead.mockRejectedValueOnce(new PluginError({ code: 'database_agent_access_none' }));
     await expect(clearHistory({ address }, context)).rejects.toMatchObject({ code: 'database_agent_access_none' });
-    expect(saved.size).toBe(0);
+    expect(deviceState.mock.calls.filter(([request]) => request.operation !== 'read')).toHaveLength(0);
     await act(async () => {
       await expect(clearHistory({ address }, context)).resolves.toEqual({ status: 'cleared' });
     });
-    expect([...saved.values()]).toEqual([{ sql: 'select 42', history: [] }]);
+    expect([...device.values.values()]).toEqual([JSON.stringify({ sql: 'select 42', history: [] })]);
     await expect(read({ address, section: 'history' }, context)).resolves.toEqual({ status: 'ready', history: [] });
     await act(async () => {
       await expect(navigate({ address, mode: 'data', relation: invoices,
@@ -4154,7 +4156,7 @@ describe('Database workbench surfaces', () => {
   });
 
   it('clears only the open Environment history after device storage accepts the change', async () => {
-    const saved = new Map<string, JsonValue>();
+    const device = createPluginDeviceStorageFixture();
     const confirm = vi.fn<NonNullable<PluginUiTestkitHostHandlers['confirm']>>()
       .mockResolvedValueOnce(false).mockResolvedValue(true);
     let storageUnavailable = false;
@@ -4177,13 +4179,14 @@ describe('Database workbench surfaces', () => {
           actionControl: actions.handler,
           deviceState(request) {
             if (!request.key?.includes('database-console')) return { status: 'ready', value: null };
-            if (request.operation === 'read') {
-              if (!saved.has(request.key)) saved.set(request.key, { sql: 'SELECT 42', history: [{ sql: `SELECT '${environmentId}'` }] });
-              return { status: 'ready', value: saved.get(request.key) ?? null };
+            if (request.operation !== 'read' && storageUnavailable) return { status: 'unavailable', reason: 'storage_unavailable' };
+            const result = device.request(request);
+            if (request.operation === 'read' && result.status === 'ready' && result.value === null) {
+              const draft = { sql: 'SELECT 42', history: [{ sql: `SELECT '${environmentId}'` }] };
+              device.request({ ...request, operation: 'write', value: draft });
+              return { status: 'ready', value: draft };
             }
-            if (storageUnavailable) return { status: 'unavailable', reason: 'storage_unavailable' };
-            if (request.operation === 'write') saved.set(request.key, request.value);
-            return { status: 'ready', value: null };
+            return result;
           },
         },
       });
@@ -4246,15 +4249,20 @@ describe('Database workbench surfaces', () => {
     const renderResult = vi.fn();
     const renderHeader = vi.fn();
     let setSelection: (value: { start: number; end: number }) => void;
-    let saved: JsonValue = { sql, history: [] };
+    const device = createPluginDeviceStorageFixture();
     let retired = false;
     const deviceState = vi.fn<NonNullable<PluginUiTestkitHostHandlers['deviceState']>>(request => {
       if (!request.key?.includes('database-console')) return { status: 'ready', value: null };
       if (retired) throw new Error('Device storage retired');
-      if (request.operation === 'read') return { status: 'ready', value: saved };
-      if (request.operation === 'write') saved = request.value;
-      return { status: 'ready', value: null };
+      const result = device.request(request);
+      if (request.operation === 'read' && result.status === 'ready' && result.value === null) {
+        const draft = { sql, history: [] };
+        device.request({ ...request, operation: 'write', value: draft });
+        return { status: 'ready', value: draft };
+      }
+      return result;
     });
+    const readSaved = (): unknown => JSON.parse([...device.values.values()][0] ?? 'null');
     function MountedConsole(context: RenderContext) {
       const targetKey = databaseTargetKey(connected);
       // Hide this mount before retiring its device-state capability.
@@ -4382,12 +4390,10 @@ describe('Database workbench surfaces', () => {
       }
       for (const draft of [sql + ' ', sql + '  ', sql + '   ']) await editDraft(draft);
       await vi.waitFor(() => {
-        expect(deviceState.mock.calls.map(([request]) => request)).toContainEqual(expect.objectContaining({
-          operation: 'write', value: { sql: sql + '   ', history: [{ sql, finishedAt: expect.any(Number), rowCount: '1' }] },
-        }));
+        expect(readSaved()).toEqual({ sql: sql + '   ', history: [{ sql, finishedAt: expect.any(Number), rowCount: '1' }] });
       });
       expect({
-        writes: deviceState.mock.calls.filter(([request]) => request.operation === 'write').length,
+        writes: deviceState.mock.calls.filter(([request]) => request.operation === 'update').length,
         resultRenders: renderResult.mock.calls.length,
         headerRenders: renderHeader.mock.calls.length,
       }).toEqual({ writes: 1, resultRenders: 0, headerRenders: 0 });
@@ -4404,7 +4410,7 @@ describe('Database workbench surfaces', () => {
       expect(document.body.textContent).toContain('database_engine_error');
       expect(document.body.textContent).toContain('42601');
       expect(document.body.textContent).toContain('Use the column i.due_at.');
-      expect(saved).toMatchObject({ history: [
+      expect(readSaved()).toMatchObject({ history: [
         { sql, finishedAt: expect.any(Number), rowCount: '1' },
         { sql, finishedAt: expect.any(Number), failed: true },
       ] });
@@ -4442,7 +4448,7 @@ describe('Database workbench surfaces', () => {
       const lastEdit = 'SELECT 42 AS last_edit';
       await editDraft(lastEdit);
       await fixture.updateSurface({ ...surface, reducedMotion: true });
-      expect(saved).toMatchObject({ sql: lastEdit });
+      expect(readSaved()).toMatchObject({ sql: lastEdit });
       retired = false;
       await fixture.updateSurface({ ...surface, reducedMotion: false });
       await vi.waitFor(() => expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Code"]')?.value).toBe(lastEdit));

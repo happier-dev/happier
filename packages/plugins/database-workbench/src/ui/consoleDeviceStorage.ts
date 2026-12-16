@@ -2,7 +2,7 @@ import type { DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
 import { createCanonicalJsonSigningInput, PluginError } from '@happier-dev/plugin-sdk';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import { projectConsoleHistoryEntry, type ConsoleDeviceStorage, type ConsoleState } from './consoleState.js';
+import { emptyConsoleState, projectConsoleHistoryEntry, type ConsoleDeviceStorage, type ConsoleState } from './consoleState.js';
 
 function readConsoleState(value: unknown): ConsoleState | null {
     if (value === null) return null;
@@ -39,9 +39,13 @@ export function createConsoleDeviceStorage(
             if (result.status === 'unavailable') throw new Error(`Device draft storage unavailable: ${result.reason}`);
             return readConsoleState(result.value);
         },
-        async write(state) {
-            const result = await host.deviceState({ operation: 'write', scope: 'plugin', key,
-                value: { sql: state.sql, history: state.history.map(projectConsoleHistoryEntry) } });
+        async write(edit) {
+            const result = await host.deviceState({ operation: 'update', scope: 'plugin', key, initial: emptyConsoleState,
+                set: { ...(edit.sql === undefined ? {} : { sql: edit.sql }), ...(edit.clearHistory ? { history: [] } : {}) },
+                ...(!edit.clearHistory && edit.entries?.length ? {
+                    append: { field: 'history', items: edit.entries.map(projectConsoleHistoryEntry) },
+                } : {}),
+            });
             if (result.status === 'unavailable') {
                 throw new PluginError({ code: result.reason, message: `Device draft storage unavailable: ${result.reason}` });
             }
