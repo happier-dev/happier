@@ -703,14 +703,15 @@ describe('ApiSessionClient session.userMessage.send delivery', () => {
     expect((client as any).canonicalPendingDeliveryByLocalId.has('terminating-generation')).toBe(true);
   });
 
-  it('abandons an operation-local settlement rejoin when its session connection is replaced', async () => {
+  it('retires accepted custody only from the current connection after reconnect', async () => {
     sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
     userSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
-    const timeoutError = Object.assign(new Error('socket acknowledgement timed out'), {
-      code: 'socket_ack_timeout' as const,
-      retryable: true as const,
+    let releaseOldSocketAck!: () => void;
+    const oldSocketAck = new Promise<void>(resolve => { releaseOldSocketAck = resolve; });
+    resolveAcceptedPendingQueueV2DeliveryMock.mockImplementationOnce(async () => {
+      await oldSocketAck;
+      return { didResolve: true, message: { localId: 'stale-connection', seq: 40 } };
     });
-    resolveAcceptedPendingQueueV2DeliveryMock.mockRejectedValue(timeoutError);
     const client = new ApiSessionClient('tok', createPlainClaudeSessionFixture('s1'));
     (client as any).sessionConnectionSupervisor = null;
     (client as any).canonicalPendingDeliveryByLocalId.set('stale-connection', { mode: 'provider', unresolved: true });
@@ -721,11 +722,18 @@ describe('ApiSessionClient session.userMessage.send delivery', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(resolveAcceptedPendingQueueV2DeliveryMock).toHaveBeenCalledTimes(1);
 
+    sessionSocketStub.disconnect();
     (client as any).sessionConnectionEpoch += 1;
+    releaseOldSocketAck();
     await vi.advanceTimersByTimeAsync(60_000);
 
     expect(resolveAcceptedPendingQueueV2DeliveryMock).toHaveBeenCalledTimes(1);
     expect((client as any).canonicalPendingDeliveryByLocalId.has('stale-connection')).toBe(true);
+
+    sessionSocketStub.connected = true;
+    await (client as any).flushQueuedSessionMessagesOnReconnect();
+    expect(resolveAcceptedPendingQueueV2DeliveryMock).toHaveBeenCalledTimes(2);
+    expect((client as any).canonicalPendingDeliveryByLocalId.has('stale-connection')).toBe(false);
   });
 
   it('serializes exact daemon turn lifecycle notifications in mutation order', async () => {

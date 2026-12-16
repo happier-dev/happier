@@ -1851,6 +1851,7 @@ describe('ApiSessionClient durable mutation outbox', () => {
     const committed: string[] = [];
     let earlierWriteOffered = false;
     let settlementAttempts = 0;
+    let pendingClaims = 0;
     const beforeUuid = 'row-before-input';
     const afterUuid = 'row-after-input';
     const marks = {
@@ -1865,9 +1866,16 @@ describe('ApiSessionClient durable mutation outbox', () => {
           projection: { ...request.snapshot, observedAt: 1, revision: 1 } };
       }
       if (event === 'pending-materialize-next') {
+        pendingClaims += 1;
+        const request = payload as { custodyLocalIds?: string[]; acceptedCustodyLocalIds?: string[] };
+        const canClaimSecond = pendingClaims > 1
+          && request.custodyLocalIds?.includes(marks.localId)
+          && request.acceptedCustodyLocalIds?.includes(marks.localId);
         return { ok: true, didMaterialize: true, didWrite: false, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 2,
-          message: { id: null, seq: null, localId: marks.localId, messageRole: 'user', providerAction: 'send',
-            requestedAction: { v: 1, kind: 'enqueue' }, deliveryState: { mode: 'provider', unresolved: true },
+          ...(canClaimSecond ? { custodyDeliveryStatuses: [{ localId: marks.localId, deliveryStatus: { status: 'delivering' } }] } : {}),
+          message: { id: null, seq: null, localId: canClaimSecond ? 'second-send-now' : marks.localId,
+            messageRole: 'user', providerAction: retry ? 'interrupt_and_send' : 'send',
+            requestedAction: { v: 1, kind: retry ? 'send_now' : 'enqueue' }, deliveryState: { mode: 'provider', unresolved: true },
             content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'next prompt' } } },
             createdAt: 1, updatedAt: 1 } };
       }
@@ -1884,14 +1892,15 @@ describe('ApiSessionClient durable mutation outbox', () => {
         return { ok: true, status: 'observed', id: localId, localId, seq: committed.length, didWrite: true, ingestedAt: 1 };
       }
       if (event === ACCEPTED_PENDING_SETTLEMENT_EVENT_V1) {
+        const { localId } = payload as { localId: string };
         settlementAttempts += 1;
         if (retry && settlementAttempts === 1) {
           return { ok: false, error: 'transaction-unavailable', retryAfterMs: 250 };
         }
         if (retry) await releaseSettlementRetry.promise;
-        committed.push(marks.localId);
+        committed.push(localId);
         return { ok: true, didResolve: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 3,
-          message: { id: 'committed-input', seq: committed.length, localId: marks.localId, messageRole: 'user',
+          message: { id: `committed-${localId}`, seq: committed.length, localId, messageRole: 'user',
             content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'next prompt' } } },
             createdAt: 1, updatedAt: 1 } };
       }
@@ -1933,10 +1942,17 @@ describe('ApiSessionClient durable mutation outbox', () => {
       if (retry) {
         await expect.poll(() => settlementAttempts).toBe(2);
         expect(committed).toEqual([marks.before]);
+        await expect(client.materializeNextPendingMessageSafely({ activeTurnSteerability: 'steerable' }))
+          .resolves.toMatchObject({ type: 'materialized', localId: 'second-send-now' });
+        expect(client.hasCanonicalPendingProviderInputDelivery(marks.localId)).toBe(true);
         releaseSettlementRetry.resolve();
       }
       await expect.poll(() => committed).toEqual([marks.before, marks.localId, marks.after]);
       expect(settlementAttempts).toBe(retry ? 2 : 1);
+      if (retry) {
+        observe({ kind: 'accepted', localId: 'second-send-now', delivery: { kind: 'command' } });
+        await expect.poll(() => committed).toEqual([marks.before, marks.localId, marks.after, 'second-send-now']);
+      }
     } finally {
       admitRowAtRelay.resolve();
       releaseSettlementRetry.resolve();

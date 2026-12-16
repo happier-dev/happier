@@ -1014,6 +1014,10 @@ export {
   type PendingDeliveryStatusPersistedProjectionV1,
   type PendingDeliveryStatusTransitionTargetV1,
   type PendingDeliveryStatusV1,
+  PendingClaimCustodySchema,
+  readPendingCustodyDeliveryStatuses,
+  type PendingClaimCustody,
+  type PendingCustodyDeliveryStatus,
 } from './sessionMessages/pendingDeliveryStatusV1.js';
 export {
   SessionMessageDeliveryResolutionV1Schema,

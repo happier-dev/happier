@@ -582,7 +582,6 @@ type SessionPresenceSnapshot = Readonly<{
     mode: SessionAliveMode;
 }>;
 type AcceptedCanonicalPendingDeliveryOperationAuthority = Readonly<{
-    producerGeneration: number;
     sessionConnectionEpoch: number;
     socket: Socket<ServerToClientEvents, ClientToServerEvents>;
     abortSignal: AbortSignal;
@@ -690,7 +689,6 @@ export class ApiSessionClient extends EventEmitter {
     private readonly explicitUserRecoveryDecisionsByLocalId = new Map<string, Promise<ExplicitUserRecoveryDecision>>();
     private readonly acceptedProviderInputLocalIds = new Set<string>();
     private providerInputOutcomeProducerGeneration = 0;
-    private providerInputOutcomeProducerAbortController = new AbortController();
     private readonly providerInputTerminalOutcomeByLocalId = new Map<string, 'accepted' | 'rejected_before_effect'>();
     private readonly providerInputUncertainLocalIds = new Set<string>();
     private readonly acceptedCanonicalPendingDeliveryResolutionWrites = new Set<Promise<void>>();
@@ -740,7 +738,7 @@ export class ApiSessionClient extends EventEmitter {
     });
     private userSocketDisconnectTimer: ReturnType<typeof setTimeout> | null = null;
     private closed = false;
-    private readonly metadataWaitAbortController = new AbortController();
+    private readonly sessionClosedAbortController = new AbortController();
     private runtimeTerminationStarted = false;
     private snapshotSyncInFlight: Promise<boolean> | null = null;
     private readonly toolCallCanonicalNameByProviderAndId = new Map<string, { rawToolName: string; canonicalToolName: string }>();
@@ -1778,38 +1776,32 @@ export class ApiSessionClient extends EventEmitter {
         authority: AcceptedCanonicalPendingDeliveryOperationAuthority,
     ): boolean {
         return !this.closed
-            && !this.runtimeTerminationStarted
             && !authority.abortSignal.aborted
-            && authority.producerGeneration === this.providerInputOutcomeProducerGeneration
             && authority.sessionConnectionEpoch === this.sessionConnectionEpoch
             && authority.socket === this.socket
             && authority.socket.connected === true;
     }
 
     private captureAcceptedCanonicalPendingDeliveryOperationAuthority(
-        producerGeneration: number,
-        producerSignal: AbortSignal,
+        sessionSignal: AbortSignal,
     ): AcceptedCanonicalPendingDeliveryOperationAuthority | null {
         const authority: AcceptedCanonicalPendingDeliveryOperationAuthority = {
-            producerGeneration,
             sessionConnectionEpoch: this.sessionConnectionEpoch,
             socket: this.socket,
-            abortSignal: AbortSignal.any([producerSignal, this.acceptedPendingSettlementConnectionAbortController.signal]),
+            abortSignal: AbortSignal.any([sessionSignal, this.acceptedPendingSettlementConnectionAbortController.signal]),
         };
         return this.isAcceptedCanonicalPendingDeliveryOperationCurrent(authority) ? authority : null;
     }
 
     private scheduleAcceptedCanonicalPendingDeliveryResolution(
         localId: string,
-        producerGeneration: number,
         order?: SessionTranscriptCommitOrder,
     ): void {
         if (this.acceptedCanonicalPendingDeliveryResolutionLocalIdsInFlight.has(localId)) return;
         this.acceptedCanonicalPendingDeliveryResolutionLocalIdsInFlight.add(localId);
-        const signal = AbortSignal.any([
-            this.runtimeTerminationAbortController.signal,
-            this.providerInputOutcomeProducerAbortController.signal,
-        ]);
+        // The producer has already proved acceptance of this exact claim. A producer change
+        // or the start of runtime termination can stop new outcomes while this one settles.
+        const signal = this.sessionClosedAbortController.signal;
         if (this.canonicalPendingDeliveryByLocalId.get(localId)?.acceptedDeliveryKind === 'primary_turn') {
             this.ensureCanonicalPendingTurnPublication(localId);
         }
@@ -1824,14 +1816,14 @@ export class ApiSessionClient extends EventEmitter {
             readPrerequisite: () => {
                 const claim = this.canonicalPendingDeliveryByLocalId.get(localId);
                 if (!claim) return null;
-                if (!this.socket.connected) return 'connection';
+                if (!this.socket.connected || this.acceptedPendingSettlementConnectionAbortController.signal.aborted) return 'connection';
                 if (claim.acceptedDeliveryKind === 'primary_turn' && !claim.turnPublication?.published) {
                     return { turnId: claim.turnPublication?.turnId ?? null };
                 }
                 return null;
             },
             deliver: async () => {
-                const authority = this.captureAcceptedCanonicalPendingDeliveryOperationAuthority(producerGeneration, signal);
+                const authority = this.captureAcceptedCanonicalPendingDeliveryOperationAuthority(signal);
                 if (!authority) {
                     return signal.aborted
                         ? { status: 'finished' }
@@ -2120,39 +2112,27 @@ export class ApiSessionClient extends EventEmitter {
         }
     }
 
-    private async reconcileCanonicalPendingDeliveriesBeforeMaterialization(): Promise<boolean> {
+    private async reconcileCanonicalPendingDeliveriesBeforeMaterialization(forClaim = false): Promise<boolean> {
+        if (forClaim && this.isCurrentPendingInputServerContract() && !this.hasMaterializationBlockingCanonicalPendingDelivery()) {
+            // This claim can carry held custody and receive its exact statuses in the same reply.
+            return true;
+        }
+        await this.reconcileCanonicalPendingDeliveriesFromList([...this.canonicalPendingDeliveryByLocalId.keys()]);
+        return !this.hasMaterializationBlockingCanonicalPendingDelivery();
+    }
+
+    private async reconcileCanonicalPendingDeliveriesFromList(localIds: readonly string[]): Promise<void> {
         // Blocked delivery can still own an ambiguous terminal attempt. Reconcile its exact
         // server identity too, so manual handling retires that custody without inventing acceptance.
-        const claimedLocalIds = Array.from(this.canonicalPendingDeliveryByLocalId)
-            .filter(([localId, claim]) => !this.canRelayAdjudicateAcceptedReplacement(localId, claim.providerAction))
-            .map(([localId]) => localId);
-        if (claimedLocalIds.length === 0) return true;
+        const claimedLocalIds = localIds.filter(localId => !this.hasLivePendingAcceptance(localId));
+        if (claimedLocalIds.length === 0) return;
 
         try {
             const statuses = await listPendingQueueV2DeliveryStatusesFromServer({
                 token: this.token,
                 sessionId: this.sessionId,
             });
-            const statusByLocalId = new Map(statuses.map((entry) => [entry.localId, entry.status]));
-            for (const localId of claimedLocalIds) {
-                const status = statusByLocalId.get(localId);
-                // While exact provider acceptance is actively settling, it is stronger evidence
-                // than an absent/archived Pending projection. Once that operation finishes, the
-                // ordinary terminal reconciliation may retire a genuinely stale claim.
-                if (this.acceptedCanonicalPendingDeliveryResolutionLocalIdsInFlight.has(localId)) continue;
-                if (status !== undefined && status !== 'discarded') continue;
-                if (!this.canonicalPendingDeliveryByLocalId.has(localId)) continue;
-                logger.debug('[pendingQueue] exact terminal server truth retired local provider custody', {
-                    sessionId: this.sessionId,
-                    localId,
-                    serverStatus: status ?? 'absent',
-                });
-                // Unlike successful settlement or an exact committed replay, authoritative
-                // absence/discard proves there is no remaining Pending row whose acceptance
-                // this session client should expose.
-                this.acceptedProviderInputLocalIds.delete(localId);
-                this.clearCanonicalPendingDeliveryLocalState(localId);
-            }
+            this.reconcileCanonicalPendingDeliveryStatuses(claimedLocalIds, new Map(statuses.map(entry => [entry.localId, entry.status])));
         } catch (error) {
             logger.debug('[pendingQueue] exact local provider custody reconciliation failed closed', {
                 sessionId: this.sessionId,
@@ -2160,15 +2140,33 @@ export class ApiSessionClient extends EventEmitter {
                 error: serializeAxiosErrorForLog(error),
             });
         }
+    }
 
-        return !this.hasMaterializationBlockingCanonicalPendingDelivery();
+    private reconcileCanonicalPendingDeliveryStatuses(
+        localIds: readonly string[],
+        statusByLocalId: ReadonlyMap<string, string>,
+    ): void {
+        for (const localId of localIds) {
+            const status = statusByLocalId.get(localId);
+            // An in-flight exact settlement retains custody until its own reply determines its outcome.
+            if (this.acceptedCanonicalPendingDeliveryResolutionLocalIdsInFlight.has(localId)) continue;
+            if (status !== undefined && status !== 'discarded') continue;
+            if (!this.canonicalPendingDeliveryByLocalId.has(localId)) continue;
+            logger.debug('[pendingQueue] exact terminal server truth retired local provider custody', {
+                sessionId: this.sessionId, localId, serverStatus: status ?? 'absent',
+            });
+            this.acceptedProviderInputLocalIds.delete(localId);
+            this.clearCanonicalPendingDeliveryLocalState(localId);
+        }
     }
 
     private hasMaterializationBlockingCanonicalPendingDelivery(): boolean {
         for (const [localId, claim] of this.canonicalPendingDeliveryByLocalId) {
             // A steer is queued by the provider itself until its next input boundary. The server
             // claim rule decides whether a further steer may follow it or the claim is rejoined.
-            if (claim.providerAction === 'steer' || this.canRelayAdjudicateAcceptedReplacement(localId, claim.providerAction)) continue;
+            if (claim.providerAction === 'steer') continue;
+            if (this.hasLivePendingAcceptance(localId)
+                && (claim.providerAction === 'interrupt_and_send' || this.resolvePendingForegroundState() !== 'ready')) continue;
             if (
                 this.providerInputTerminalOutcomeByLocalId.get(localId) === 'accepted'
                 || !this.serverBlockedCanonicalPendingDeliveryLocalIds.has(localId)
@@ -2179,15 +2177,8 @@ export class ApiSessionClient extends EventEmitter {
         return false;
     }
 
-    private canRelayAdjudicateAcceptedReplacement(
-        localId: string,
-        action: import('@happier-dev/protocol').PendingProviderAction | undefined,
-    ): boolean {
-        // The current relay can claim a later Send Now after it commits this replacement,
-        // even while its reply is outstanding. Before commit it rejoins the same claim;
-        // retaining local custody ensures that the rejoined claim never invokes input again.
-        return action === 'interrupt_and_send'
-            && this.providerInputTerminalOutcomeByLocalId.get(localId) === 'accepted'
+    private hasLivePendingAcceptance(localId: string): boolean {
+        return this.providerInputTerminalOutcomeByLocalId.get(localId) === 'accepted'
             && this.acceptedCanonicalPendingDeliveryResolutionLocalIdsInFlight.has(localId);
     }
 
@@ -3649,13 +3640,13 @@ export class ApiSessionClient extends EventEmitter {
                 cleanedUp = true;
                 this.off('pending-eligibility-updated', onUpdate);
                 abortSignal?.removeEventListener('abort', onAbort);
-                this.metadataWaitAbortController.signal.removeEventListener('abort', onAbort);
+                this.sessionClosedAbortController.signal.removeEventListener('abort', onAbort);
                 this.userSocket.off('connect', onConnect);
                 this.maybeScheduleUserSocketDisconnect();
             };
             this.on('pending-eligibility-updated', onUpdate);
             abortSignal?.addEventListener('abort', onAbort, { once: true });
-            this.metadataWaitAbortController.signal.addEventListener('abort', onAbort, { once: true });
+            this.sessionClosedAbortController.signal.addEventListener('abort', onAbort, { once: true });
             this.userSocket.on('connect', onConnect);
             this.kickUserSocketConnect();
             if (this.closed || abortSignal?.aborted) {
@@ -3705,7 +3696,7 @@ export class ApiSessionClient extends EventEmitter {
                 cleanedUp = true;
                 this.off('metadata-updated', onUpdate);
                 abortSignal?.removeEventListener('abort', onAbort);
-                this.metadataWaitAbortController.signal.removeEventListener('abort', onAbort);
+                this.sessionClosedAbortController.signal.removeEventListener('abort', onAbort);
                 this.userSocket.off('connect', onConnect);
                 unsubscribeAccountSettings();
                 this.maybeScheduleUserSocketDisconnect();
@@ -3713,7 +3704,7 @@ export class ApiSessionClient extends EventEmitter {
 
             this.on('metadata-updated', onUpdate);
             abortSignal?.addEventListener('abort', onAbort, { once: true });
-            this.metadataWaitAbortController.signal.addEventListener('abort', onAbort, { once: true });
+            this.sessionClosedAbortController.signal.addEventListener('abort', onAbort, { once: true });
             this.userSocket.on('connect', onConnect);
             unsubscribeAccountSettings = subscribeActiveAccountSettingsSnapshot((previous, next) => {
                 if (
@@ -4145,7 +4136,7 @@ export class ApiSessionClient extends EventEmitter {
         // This RPC means "send now", but provider-acceptance sessions must still commit
         // through the pending claim/accept path. The direct materialize attempt keeps the
         // existing immediacy while leaving the row durable if the runtime cannot accept it yet.
-        if (!await this.reconcileCanonicalPendingDeliveriesBeforeMaterialization()) return;
+        if (!await this.reconcileCanonicalPendingDeliveriesBeforeMaterialization(true)) return;
         params.firstInputSignal?.throwIfAborted();
         const materialization = await this.runMaterializeNextPendingMessageInner();
         if (materialization.result.type === 'retryable_transport') {
@@ -4295,7 +4286,7 @@ export class ApiSessionClient extends EventEmitter {
                             updatedAt: observedAt,
                             provenance: { kind: 'non_dependent', source: sidechainId ? 'sidechain' : 'external' },
                         }),
-                        ...(observeCommit ? { observeCommitSignal: this.metadataWaitAbortController.signal } : {}),
+                        ...(observeCommit ? { observeCommitSignal: this.sessionClosedAbortController.signal } : {}),
                     });
                 } catch (error) {
                     preparationErrors.push(error);
@@ -4964,7 +4955,7 @@ export class ApiSessionClient extends EventEmitter {
         }), {
             awaitDelivery,
             ...(!awaitDelivery && text
-                ? { observeCommitSignal: this.metadataWaitAbortController.signal }
+                ? { observeCommitSignal: this.sessionClosedAbortController.signal }
                 : {}),
         });
         const observeCommitted = (seq?: number) => {
@@ -5606,8 +5597,6 @@ export class ApiSessionClient extends EventEmitter {
 
         // Only a valid canonical producer may advance the generation. Invalid bind attempts must
         // not fence the currently active runtime observer.
-        this.providerInputOutcomeProducerAbortController.abort();
-        this.providerInputOutcomeProducerAbortController = new AbortController();
         const generation = ++this.providerInputOutcomeProducerGeneration;
 
         return (outcome) => {
@@ -5621,7 +5610,6 @@ export class ApiSessionClient extends EventEmitter {
             this.observeProviderInputOutcome(
                 outcome,
                 { providerId: producer.providerId, mode, transcriptCommitOrder: producer.transcriptCommitOrder },
-                generation,
             );
         };
     }
@@ -5630,7 +5618,6 @@ export class ApiSessionClient extends EventEmitter {
     private observeProviderInputOutcome(
         outcome: SessionProviderInputOutcome,
         producer: Pick<SessionProviderInputOutcomeProducer, 'providerId' | 'mode' | 'transcriptCommitOrder'>,
-        producerGeneration: number,
     ): void {
         const localId = readPendingLocalId(outcome.localId);
         if (!localId) return;
@@ -5745,7 +5732,6 @@ export class ApiSessionClient extends EventEmitter {
             this.acceptedProviderInputLocalIds.add(localId);
             this.scheduleAcceptedCanonicalPendingDeliveryResolution(
                 localId,
-                producerGeneration,
                 producer.transcriptCommitOrder,
             );
             return;
@@ -6213,7 +6199,7 @@ export class ApiSessionClient extends EventEmitter {
             });
         });
         this.closed = true;
-        this.metadataWaitAbortController.abort();
+        this.sessionClosedAbortController.abort();
         this.pendingMaterializedLocalIds.clear();
         this.committedLocalIdsAwaitingEcho.clear();
         this.pendingClaudeJsonlConsumedKeysByLocalId.clear();
@@ -6594,6 +6580,7 @@ export class ApiSessionClient extends EventEmitter {
             return { didMaterialize: false, result: { type: 'retryable_transport' } };
         }
         let materializeResult: PendingQueueMaterializeNextResult;
+        let custodyLocalIds: string[] = [];
         reportPendingMaterializationDiagnosticPhase(opts.onDiagnosticPhase, 'materialize.server_claim');
         if (serverContract.pendingInput === 'released_server_v0_2_1') {
             const releasedResult = await continuePendingQueueV2OnReleasedServer({
@@ -6626,6 +6613,8 @@ export class ApiSessionClient extends EventEmitter {
                 message: releasedResult.message,
             };
         } else {
+            custodyLocalIds = [...this.canonicalPendingDeliveryByLocalId.keys()];
+            const acceptedCustodyLocalIds = custodyLocalIds.filter(localId => this.hasLivePendingAcceptance(localId));
             try {
                 materializeResult = await runSupervisedRequest({
                     supervisor,
@@ -6637,6 +6626,8 @@ export class ApiSessionClient extends EventEmitter {
                         socket: this.socket,
                         expectedPendingVersion: opts.expectedPendingVersion,
                         expectedRuntimeActivityRevision: opts.expectedRuntimeActivityRevision,
+                        ...(custodyLocalIds.length ? { custodyLocalIds } : {}),
+                        ...(acceptedCustodyLocalIds.length ? { acceptedCustodyLocalIds } : {}),
                         ...(
                             opts.expectedPendingVersion === undefined && this.pendingQueueState.known
                                 ? { knownPendingVersion: this.pendingQueueState.pendingVersion }
@@ -6714,6 +6705,18 @@ export class ApiSessionClient extends EventEmitter {
         }
         if (this.closed || this.runtimeTerminationStarted) {
             return { didMaterialize: false, result: { type: 'retryable_transport' } };
+        }
+        if (materializeResult.custodyDeliveryStatuses) {
+            this.reconcileCanonicalPendingDeliveryStatuses(custodyLocalIds, new Map(
+                materializeResult.custodyDeliveryStatuses.map(({ localId, deliveryStatus }) => [localId, deliveryStatus.status]),
+            ));
+        } else if (custodyLocalIds.length > 0) {
+            // Earlier relays ignore the optional custody fields. Their rejoined row still owns
+            // its live local claim, even if a separate legacy list read races that response.
+            await this.reconcileCanonicalPendingDeliveriesFromList(custodyLocalIds.filter(id => id !== materializeResult.localId));
+            if (!isServerContractCurrent() || this.closed || this.runtimeTerminationStarted) {
+                return { didMaterialize: false, result: { type: 'retryable_transport' } };
+            }
         }
 
         if (!materializeResult.didMaterialize) {
@@ -6984,7 +6987,7 @@ export class ApiSessionClient extends EventEmitter {
             });
         }
         reportPendingMaterializationDiagnosticPhase(opts.onDiagnosticPhase, 'materialize.delivery_reconcile');
-        if (!await this.reconcileCanonicalPendingDeliveriesBeforeMaterialization()) {
+        if (!await this.reconcileCanonicalPendingDeliveriesBeforeMaterialization(true)) {
             return { type: 'no_pending' };
         }
 
@@ -7051,7 +7054,7 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     async popPendingMessage(): Promise<boolean> {
-        if (!await this.reconcileCanonicalPendingDeliveriesBeforeMaterialization()) {
+        if (!await this.reconcileCanonicalPendingDeliveriesBeforeMaterialization(true)) {
             return false;
         }
         if (countMaterializablePendingRows(this.pendingQueueState) <= 0) {

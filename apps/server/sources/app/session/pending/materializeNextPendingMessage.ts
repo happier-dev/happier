@@ -18,6 +18,7 @@ import {
     decideRuntimeIdleAdmission,
     isStoredContentKindAllowedForSessionByStoragePolicy,
     pendingDeliveryStatusV1ToPersistedFields,
+    PendingProviderActionSchema,
     PendingRequestedActionV1Schema,
     readPendingLocalId,
     type PendingProviderAction,
@@ -52,6 +53,10 @@ const pendingMessageEligibleForMaterializationWhere = {
     status: "queued" as const,
     deliveryState: null,
 };
+const PENDING_CLAIM_ORDER = [{ position: "asc" }, { createdAt: "asc" }, { localId: "asc" }] satisfies Prisma.SessionPendingMessageOrderByWithRelationInput[];
+const pendingClaimCandidateSelect = {
+    localId: true, requestedAction: true, deliveryState: true, updatedAt: true,
+} satisfies Prisma.SessionPendingMessageSelect;
 
 type RuntimeActivityPendingDeferredReason =
     | "waiting_for_runtime_activity"
@@ -97,15 +102,12 @@ async function tryRejoinProviderClaimInTx(params: Readonly<{
     tx: Tx;
     sessionId: string;
     publisherSessionWhere: Prisma.SessionWhereInput;
+    unresolvedClaimWhere: Prisma.SessionPendingMessageWhereInput;
 }>): Promise<MaterializeNextPendingMessageResult | null> {
         const tx = params.tx;
             const claimed = await tx.sessionPendingMessage.findFirst({
-                where: {
-                    sessionId: params.sessionId,
-                    status: "queued",
-                    deliveryState: "delivering",
-                },
-                orderBy: [{ position: "asc" }, { createdAt: "asc" }, { localId: "asc" }],
+                where: params.unresolvedClaimWhere,
+                orderBy: PENDING_CLAIM_ORDER,
                 select: {
                     localId: true,
                     messageRole: true,
@@ -217,15 +219,6 @@ async function tryRejoinProviderClaimInTx(params: Readonly<{
             };
 }
 
-async function areAllUnresolvedClaimsSteers(tx: Tx, sessionId: string): Promise<boolean> {
-    const unresolvedActions = await tx.sessionPendingMessage.findMany({
-        where: { sessionId, status: "queued", deliveryState: "delivering" },
-        select: { providerAction: true },
-    });
-    return unresolvedActions.length > 0
-        && unresolvedActions.every((claim) => claim.providerAction === "steer");
-}
-
 export async function materializeNextPendingMessageForCurrentPublisher(params: Readonly<{
     actorUserId: string;
     sessionId: string;
@@ -256,6 +249,7 @@ export async function materializeNextPendingMessageForCurrentPublisherInTx(param
     deliveryTiming: SessionPendingQueueDeliveryTiming;
     foregroundState: PendingForegroundState;
     expectedRuntimeActivityRevision?: number;
+    acceptedCustodyLocalIds?: readonly string[];
 }>): Promise<MaterializeNextPendingMessageResult> {
     return await materializeNextPendingMessageInTx(params);
 }
@@ -267,6 +261,7 @@ type MaterializeNextPendingMessageCommonParams = Readonly<{
     deliveryTiming?: SessionPendingQueueDeliveryTiming;
     foregroundState?: PendingForegroundState;
     expectedRuntimeActivityRevision?: number;
+    acceptedCustodyLocalIds?: readonly string[];
 }>;
 
 type MaterializeNextPendingMessageParams =
@@ -316,19 +311,42 @@ async function materializeNextPendingMessageInTx(
         tx, actorUserId, sessionId, fence: params.trustedPublisherFence,
     });
     if (!publisherSession) return { ok: false, error: "forbidden" };
+    // Only a known delivering claim can be excused by the current publisher's native acceptance.
+    // Queued or blocked rows, and inherited claims without a known provider action, retain their rules.
+    const unresolvedClaimWhere: Prisma.SessionPendingMessageWhereInput = {
+        sessionId,
+        status: "queued",
+        deliveryState: "delivering",
+        ...(params.acceptedCustodyLocalIds?.length ? {
+            OR: [
+                { localId: { notIn: [...params.acceptedCustodyLocalIds] } },
+                { providerAction: null },
+                { providerAction: { notIn: [...PendingProviderActionSchema.options] } },
+            ],
+        } : {}),
+    };
     const rejoinUnresolvedClaim = () => tryRejoinProviderClaimInTx({
         tx,
         sessionId,
         publisherSessionWhere: publisherSession.where,
+        unresolvedClaimWhere,
     });
     // An unresolved claim is normally rejoined before any new claim, so delivery stays one
     // provider invocation at a time. Steers are the exception: the provider queues them natively
     // and injects every queued steer together at its next input boundary, each with its own
     // acceptance evidence. While every unresolved claim is a steer and the turn is still
     // steerable, a further steer may be claimed; any other selection rejoins first (below).
-    const steerPipelineOpen = foregroundState === "active_steerable"
-        && await areAllUnresolvedClaimsSteers(tx, sessionId);
-    if (!steerPipelineOpen) {
+    const firstUnresolved = await tx.sessionPendingMessage.findFirst({
+        where: unresolvedClaimWhere,
+        orderBy: PENDING_CLAIM_ORDER,
+        select: { providerAction: true },
+    });
+    const steerPipelineOpen = foregroundState === "active_steerable" && firstUnresolved?.providerAction === "steer"
+        && !await tx.sessionPendingMessage.findFirst({
+            where: { ...unresolvedClaimWhere, AND: [{ OR: [{ providerAction: null }, { providerAction: { not: "steer" } }] }] },
+            select: { localId: true },
+        });
+    if (firstUnresolved && !steerPipelineOpen) {
         const rejoined = await rejoinUnresolvedClaim();
         if (rejoined !== null) return rejoined;
     }
@@ -373,57 +391,11 @@ async function materializeNextPendingMessageInTx(
         },
     });
     if (!sessionRow) return { ok: false, error: "session-not-found" };
-    if ((sessionRow.pendingCount ?? 0) <= 0 && params.expectedPendingVersion === undefined) {
-        // pendingCount is a denormalized counter; treat it as a fast-path hint, not a source of truth.
-        // If the counter is inconsistent (e.g. race/data corruption), fall back to checking the queue.
-        const hasEligibleQueued = await tx.sessionPendingMessage.findFirst({
-            where: { sessionId, ...pendingMessageMaterializationWhere },
-            orderBy: [{ position: "asc" }, { createdAt: "asc" }, { localId: "asc" }],
-            select: { localId: true },
-        });
-        if (!hasEligibleQueued) {
-            const pendingCount = await tx.sessionPendingMessage.count({
-                where: { sessionId, status: "queued" },
-            });
-            if (pendingCount > 0) {
-                // Retained rows exist but none is eligible for the released materializer.
-                // Let the transactional path reconcile the aggregate pending counter.
-            } else {
-                return {
-                    ok: true,
-                    didMaterialize: false,
-                    pendingCount: sessionRow.pendingCount ?? 0,
-                    pendingBlockedCount: sessionRow.pendingBlockedCount ?? 0,
-                    pendingVersion: sessionRow.pendingVersion ?? 0,
-                    ...(noopDeliveryState ? { deliveryState: noopDeliveryState } : {}),
-                };
-            }
-        }
-    }
-
     const sessionEncryptionMode: "e2ee" | "plain" = sessionRow.encryptionMode === "plain" ? "plain" : "e2ee";
     const policy = readEncryptionFeatureEnv(process.env);
 
         const result = await (async () => {
-            const sessionBefore = await tx.session.findUniqueOrThrow({
-                where: { id: sessionId },
-                select: {
-                    seq: true,
-                    pendingCount: true,
-                    pendingBlockedCount: true,
-                    pendingVersion: true,
-                    lastViewedSessionSeq: true,
-                    pendingPermissionRequestCount: true,
-                    pendingUserActionRequestCount: true,
-                    active: true,
-                    archivedAt: true,
-                    runtimeActivityState: true,
-                    runtimeActivityActiveCount: true,
-                    runtimeActivityObservedAt: true,
-                    runtimeActivityRevision: true,
-                    updatedAt: true,
-                },
-            });
+            const sessionBefore = sessionRow;
 
             if (
                 params.expectedPendingVersion !== undefined
@@ -440,42 +412,15 @@ async function materializeNextPendingMessageInTx(
                 } as const;
             }
 
-            const queuedPending = await tx.sessionPendingMessage.findMany({
+            const queueHead = await tx.sessionPendingMessage.findFirst({
                 where: { sessionId, status: "queued" },
-                orderBy: [{ position: "asc" }, { createdAt: "asc" }, { localId: "asc" }],
-                select: {
-                    localId: true,
-                    messageRole: true,
-                    content: true,
-                    requestedAction: true,
-                    providerAction: true,
-                    status: true,
-                    deliveryState: true,
-                    createdAt: true,
-                    updatedAt: true,
-                },
-            });
-
-            const queueHead = queuedPending[0];
-            const exactActionCandidate = queuedPending.find((row) => {
-                if (row.deliveryState !== null) return false;
-                const action = PendingRequestedActionV1Schema.safeParse(row.requestedAction);
-                if (!action.success) return false;
-                return action.data.kind === "send_now"
-                    || action.data.kind === "steer_now"
-                    || (
-                        action.data.kind === "steer_if_active"
-                        && foregroundState === "active_steerable"
-                    );
+                orderBy: PENDING_CLAIM_ORDER,
+                select: pendingClaimCandidateSelect,
             });
 
             if (!queueHead) {
-                const pendingCount = await tx.sessionPendingMessage.count({
-                    where: { sessionId, status: "queued" },
-                });
-                const blockedCount = await tx.sessionPendingMessage.count({
-                    where: { sessionId, status: "queued", deliveryState: "blocked" },
-                });
+                const pendingCount = 0;
+                const blockedCount = 0;
                 if ((sessionBefore.pendingCount ?? 0) !== pendingCount || (sessionBefore.pendingBlockedCount ?? 0) !== blockedCount) {
                     await tx.session.updateMany({
                         where: {
@@ -513,6 +458,20 @@ async function materializeNextPendingMessageInTx(
                 return { ok: false, error: "invalid-params" } as const;
             }
 
+            const exactActionKinds: PendingRequestedActionV1["kind"][] = ["send_now", "steer_now"];
+            if (foregroundState === "active_steerable") exactActionKinds.push("steer_if_active");
+            const headAction = PendingRequestedActionV1Schema.safeParse(queueHead.requestedAction);
+            // All writers store the strict, canonical { v, kind } projection. Query that projection
+            // and keep both the FIFO and explicit-action lookups to one row of headers apiece.
+            const exactActionCandidate = queueHead.deliveryState === null && headAction.success && exactActionKinds.includes(headAction.data.kind)
+                ? queueHead : await tx.sessionPendingMessage.findFirst({
+                    where: {
+                        sessionId, ...pendingMessageMaterializationWhere,
+                        OR: exactActionKinds.map(kind => ({ requestedAction: { equals: { v: 1, kind } } })),
+                    },
+                    orderBy: PENDING_CLAIM_ORDER,
+                    select: pendingClaimCandidateSelect,
+                });
             if (!exactActionCandidate && queueHead.deliveryState !== null) {
                 return {
                     ok: true,
@@ -525,28 +484,15 @@ async function materializeNextPendingMessageInTx(
                 } as const;
             }
 
-            const selectedAction = exactActionCandidate
-                ? PendingRequestedActionV1Schema.safeParse(exactActionCandidate.requestedAction)
-                : null;
-            if (selectedAction && !selectedAction.success) {
+            const selected = exactActionCandidate ?? queueHead;
+            const selectedAction = selected === queueHead ? headAction : PendingRequestedActionV1Schema.safeParse(selected.requestedAction);
+            if (!selectedAction.success || readPendingLocalId(selected.localId) === null) {
                 return { ok: false, error: "invalid-params" } as const;
             }
             // Automatic delivery remains FIFO. An explicit action is different: the selected
             // localId is authoritative and may bypass ordinary or blocked predecessors while they
             // remain queued. An unresolved delivering claim is rejoined before this transaction.
-            let selected: { row: NonNullable<typeof queueHead>; action: PendingRequestedActionV1 } | undefined;
-            if (exactActionCandidate && selectedAction?.success) {
-                selected = { row: exactActionCandidate, action: selectedAction.data };
-            } else {
-                const headAction = PendingRequestedActionV1Schema.safeParse(queueHead.requestedAction);
-                if (!headAction.success) {
-                    return { ok: false, error: "invalid-params" } as const;
-                }
-                if (foregroundState === "ready") {
-                    selected = { row: queueHead, action: headAction.data };
-                }
-            }
-            if (!selected) {
+            if (!exactActionCandidate && foregroundState !== "ready") {
                 return {
                     ok: true,
                     didMaterialize: false,
@@ -558,8 +504,7 @@ async function materializeNextPendingMessageInTx(
                 } as const;
             }
 
-            const nextPending = selected.row;
-            const requestedAction = selected.action;
+            const requestedAction = selectedAction.data;
             const providerAction: PendingProviderAction = (requestedAction.kind === "steer_now" && foregroundState !== "ready")
                 || (requestedAction.kind === "steer_if_active" && foregroundState === "active_steerable")
                 ? "steer"
@@ -608,8 +553,15 @@ async function materializeNextPendingMessageInTx(
                 }
             }
 
-            const localId = nextPending.localId;
-            await lockPendingWriteTargetsInTx(tx, sessionId, { observed: nextPending });
+            const localId = selected.localId;
+            await lockPendingWriteTargetsInTx(tx, sessionId, { observed: selected });
+            const nextPending = await tx.sessionPendingMessage.findUniqueOrThrow({
+                where: { sessionId_localId: { sessionId, localId } },
+                select: {
+                    localId: true, messageRole: true, content: true, providerAction: true, status: true,
+                    deliveryState: true, createdAt: true, updatedAt: true,
+                },
+            });
             const content = toSessionMessageContentFromPending(nextPending.content as PrismaJson.SessionPendingMessageContent);
             const messageRole = resolveSessionMessageRole({
                 content,

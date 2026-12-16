@@ -16,6 +16,8 @@ import type {
   DirectSessionsSource,
   ModelOverrideV1,
   MachineReplacementReason,
+  PendingClaimCustody,
+  PendingCustodyDeliveryStatus,
   PrimaryTurnStatusV1,
   ContentPublicKeyFingerprint,
   SessionRollbackRangesV1,
@@ -212,9 +214,10 @@ export interface ClientToServerEvents {
     deliveryState?: 'provider';
     deliveryTiming?: 'after_foreground_ready' | 'after_runtime_idle';
     foregroundState?: 'ready' | 'active_steerable' | 'active_unsteerable';
-  }, cb?: (answer: {
+  } & PendingClaimCustody, cb?: (answer: {
     ok: boolean;
     didMaterialize?: boolean;
+    custodyDeliveryStatuses?: readonly PendingCustodyDeliveryStatus[];
 	    didWrite?: boolean;
 	    pendingCount?: number;
 	    pendingBlockedCount?: number;
