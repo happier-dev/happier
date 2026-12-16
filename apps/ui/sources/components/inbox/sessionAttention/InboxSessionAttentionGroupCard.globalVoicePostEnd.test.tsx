@@ -12,6 +12,7 @@ import {
     pressTestInstanceAsync,
     renderScreen,
     renderHook,
+    flushHookEffects,
     standardCleanup,
 } from '@/dev/testkit';
 import { serveSessionActionHome } from '@/dev/testkit/harness/sessionActionHome';
@@ -206,9 +207,11 @@ describe('global Voice post-End permission custody', () => {
             if (externalQuestionSession && request.path === `/v1/sessions/${externalQuestionSession.id}/messages`) {
                 return Response.json({ messages: [], hasMore: false, nextAfterSeq: null });
             }
-            const retryResponse = retrySessionHttp?.handle(request.url);
+            // Writes reach the boundary too: the Session's display maintenance PATCHes the path it just read.
+            const retryResponse = retrySessionHttp?.handle(request.url, { method: request.method,
+                ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) });
             if (retryResponse) {
-                if (request.path === `/v2/sessions/${SESSION_ID}`) retrySessionReadCount++;
+                if (request.method === 'GET' && request.path === `/v2/sessions/${SESSION_ID}`) retrySessionReadCount++;
                 return retryResponse;
             }
             return sessionHttp.handle(request.url) ?? undefined;
@@ -281,6 +284,13 @@ describe('global Voice post-End permission custody', () => {
         await vi.waitFor(() => expect(storage.getState().sessions[session.id]?.metadata?.name).toBe('Refreshed request session'));
         expect(retrySessionReadCount).toBe(1);
         expect(home.httpRequests.filter(request => request.path === '/v2/sessions/read-batch')).toHaveLength(1);
+        // The fixture's stored display is stale, so this one full read repairs it once through the owner's tuple CAS.
+        await vi.waitFor(() => expect(retrySessionHttp!.writes).toEqual([session.id]));
+        // A second full read finds the repaired display current: the read does not write again.
+        await act(async () => { hook.getCurrent().hydration.retry(); });
+        await vi.waitFor(() => expect(retrySessionReadCount).toBe(2));
+        await flushHookEffects({ cycles: 20, turns: 4 });
+        expect(retrySessionHttp!.writes).toEqual([session.id]);
         expect(hook.getCurrent().stable).toBe(marker);
         expect(hook.getCurrent().hydration.kind).toBe('available');
     });
