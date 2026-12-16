@@ -5,6 +5,7 @@ import { definitionList, fail, renderHelpPage, sectionTitle } from '@happier-dev
 import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1, SECRET_REQUEST_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { loadSignedRootActionSpecAsync, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecsAsync';
 import { readMissingActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
+import { isProviderActionIdV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -454,6 +455,12 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
   const isSecretRequest = localInvocation?.actionId === SECRET_REQUEST_ACTION_ID_V1;
   const separateSessionTarget = localInvocation && usesSeparateSessionTarget(localInvocation.spec);
   const executionTarget = readActionCliExecutionTarget(args, machineId);
+  if (localInvocation && executionTarget?.kind === 'machine' && isProviderActionIdV1(localInvocation.actionId)) {
+    const { bindProviderCatalogReadMachineV1 } = await import('@happier-dev/protocol/providers/providerActionsV1');
+    const bound = bindProviderCatalogReadMachineV1(localInvocation.actionId, localInput, executionTarget.machineId);
+    if (!bound.ok) throwActionFailure(bound);
+    localInput = bound.input;
+  }
   const invocationInput = wait && localInvocation?.actionId === 'action.operations.get'
     ? { ...(localInput as Readonly<Record<string, unknown>>), waitForTerminal: true } : localInput;
   let approvalInput: unknown = invocationInput;

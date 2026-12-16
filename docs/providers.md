@@ -4059,7 +4059,11 @@ with sealed enrollment details. Without a same-Account controller, the guest
 uses the local catalog path.
 
 In 0.3 development, `providers.models.list` reads current model metadata without
-refreshing a managed source. The existing `providers.models.refresh` Action also
+refreshing a managed source. With `happier actions invoke`, `--machine-id` selects
+the Machine's observed catalog for `providers.connections.describe`,
+`providers.models.list`, and `providers.models.projection`. The app picker uses
+the same Machine projection. Without a Machine in the request, these Actions
+read the Account's declaration. The existing `providers.models.refresh` Action also
 accepts an exact connection operand to refresh its declared sources. That operand
 can contact the Provider. Both the connection and Agent model-picker refresh
 operands use the shared dangerous-Action approval default for agents. Explicit

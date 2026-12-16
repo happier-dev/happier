@@ -1,5 +1,8 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { readRecord } from '../inputs/inputRecords.js';
+import type { ActionExecuteFailure } from '../actions/actionExecutionResult.js';
+import { actionInputValidationFailure } from '../actions/executor/actionInputValidation.js';
 import {
   DaemonProviderConnectionMutationRequestV1Schema, DaemonProviderConnectionMutationResponseV1Schema,
   DaemonProviderConnectionsDescribeRequestV1Schema, DaemonProviderConnectionsDescribeResponseV1Schema,
@@ -181,12 +184,20 @@ export function isProviderBatchActionRequestV1(request: ProviderActionRequestV1)
 /** Omitted input describes default placement; admitted input selects its exact variant. */
 function resolveProviderActionOwnershipV1(
   request: ProviderActionRequestV1 | Readonly<{ actionId: ProviderActionIdV1; input?: never }>,
-): Readonly<{ owner: 'machine' | 'accountCatalog' | 'accountSettings'; placements: readonly ('machine' | 'account')[] }> {
+): Readonly<{
+  owner: 'machine' | 'accountCatalog' | 'accountSettings';
+  placements: readonly ('machine' | 'account')[];
+  acceptsCatalogReadMachine?: true;
+}> {
   switch (request.actionId) {
     case 'providers.defaults.set': return { owner: 'accountSettings', placements: ['account'] };
     case 'providers.connections.describe':
     case 'providers.models.list':
-    case 'providers.models.projection': return { owner: request.input?.machineId !== undefined ? 'machine' : 'accountCatalog', placements: ['account', 'machine'] };
+    case 'providers.models.projection': return {
+      owner: request.input?.machineId !== undefined ? 'machine' : 'accountCatalog',
+      placements: ['account', 'machine'],
+      acceptsCatalogReadMachine: true,
+    };
     case 'providers.connections.create_contribution': return { owner: request.input?.authoringReview?.candidateId != null ? 'machine' : 'accountCatalog', placements: ['account', 'machine'] };
     case 'providers.connections.enabled.set': return { owner: request.input?.scope === 'machine' && request.input.enabled ? 'machine' : 'accountCatalog', placements: ['account', 'machine'] };
     case 'providers.connections.endpoint.set':
@@ -223,6 +234,20 @@ export function isProviderActionMachineRequiredV1(
 ): boolean {
   return resolveProviderActionOwnerV1(request) === 'machine';
 }
+/** Bind a caller-selected catalog Machine before placement, signing or approval. */
+export function bindProviderCatalogReadMachineV1(actionId: ProviderActionIdV1, input: unknown, machineId: string):
+  Readonly<{ ok: true; input: unknown }> | ActionExecuteFailure {
+  if (!resolveProviderActionOwnershipV1({ actionId }).acceptsCatalogReadMachine) return { ok: true, input };
+  const selected = ProviderMachineIdSchema.safeParse(machineId);
+  if (!selected.success) return actionInputValidationFailure(selected.error);
+  const fields = readRecord(input);
+  if (fields.machineId === undefined) return { ok: true, input: { ...fields, machineId: selected.data } };
+  if (fields.machineId !== selected.data) {
+    return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false };
+  }
+  return { ok: true, input };
+}
+
 export function parseProviderActionRequestV1(actionId: ProviderActionIdV1, input: unknown): ProviderActionRequestV1 {
   // Keep the ID and its parsed operand correlated without widening either contract.
   switch (actionId) {

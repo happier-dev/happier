@@ -1,3 +1,9 @@
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol';
+import { createAccountProviderActionExecuteV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
+import { createProviderActionExecuteV1 } from '@happier-dev/protocol/providers/executeProviderActionV1';
+import { handleActionsCommand } from '@/cli/commands/actions';
+import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { PluginConnectedAccountAuthenticationV2Schema, PluginConnectedAccountDescriptorContributionV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { resolveProviderConnectedAccountDeclarationsV1 } from '@happier-dev/protocol/providers/contributions';
@@ -64,6 +70,7 @@ import {
   type ProviderProbeTransportRequest,
 } from '@/providers/probe/client';
 import { createRuntimeProviderConnectionServices } from '@/providers/connections/runtimeServices';
+import { setProviderConnectionGrant } from '@/providers/connections/service/grants';
 import { createRuntimeProviderServices } from '@/providers/probe/runtimeServices';
 import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
@@ -82,6 +89,128 @@ import {
 } from './runtimeServices';
 
 const temporaryPaths: string[] = [];
+
+it('reads the CLI-refreshed Provider catalog through all three Machine-selected views', async () => {
+  const fixture = await createManagedRunLaunchFixture({ probeCatalog: true, externalProvider: true });
+  const previousExitCode = process.exitCode;
+  try {
+    const { machineId, happyHomeDir, agentTargetKey, contributes, record } = fixture;
+    const { connectionId } = record;
+    const modelId = 'newly-observed-model';
+    const credentials = { token: 'run-account', encryption: null, credentialProvenance: 'stored_session' } as const;
+    const featureGate = { isEnabled: () => true };
+    // Like a saved public Gateway, this endpoint is granted at Account scope.
+    const enabled = setProviderConnectionGrant({
+      settings: fixture.providerSettings, connectionId, machineId, scope: 'account', enabled: true,
+      connectionSecurityFingerprint: record.connectionSecurityFingerprint,
+      endpointSetFingerprint: record.endpointSetFingerprint, now: 1,
+    });
+    const { catalog } = splitProviderSettingsV1(enabled);
+    const settledCatalog = { status: 'ready', revision: 1, catalog } as const;
+    const snapshot: ActiveAccountSettingsSnapshot = { ...fixture.snapshot, providerConnectionsCatalog: settledCatalog };
+    const rpc = new RpcHandlerManager({ scopePrefix: machineId, encryptionMode: 'plain', logger: () => {} });
+    const resolveAddresses = async () => ['93.184.216.34'];
+    const services = createRuntimeProviderModelManagementServices({
+      machineId, happyHomeDir, featureGate, registry: contributes, getAccountSettingsSnapshot: () => snapshot,
+      acquireRuntimeLease: async () => ({ ...fixture.lease, release: async () => undefined }),
+      resolveAddresses, client: createProviderProbeHttpClient({ resolveAddresses, transport: async request => {
+        expect(new URL(request.url).pathname).toBe('/models');
+        return { status: 200, headers: { 'content-type': 'application/json' },
+          body: Buffer.from(JSON.stringify({ object: 'list',
+            data: [{ id: modelId, object: 'model', created: 1, owned_by: 'fixture' }],
+          })) };
+      } }),
+      modelSettingsMutation: async () => { throw new Error('A catalog read must not mutate model settings'); },
+    });
+    const operationContext = createInvocationSavedSecretOperationContextV1({
+      credentials, snapshot, serverHttpBaseUrl: 'https://account.example.test', isCurrent: async () => true,
+    });
+    const connections = createRuntimeProviderConnectionServices({
+      machineId, happyHomeDir, credentials, operationContext, featureGate, runtimeSummary: services.summary,
+      resolveRegistry: async () => contributes, resolveAddresses,
+    });
+    registerMachineProviderRpcHandlers({ rpcHandlerManager: rpc, machineId, featureGate,
+      services: { ...services, ...connections, ...createLegacyProfileMigrationRpcServices({ credentials }),
+        probe: (input, waiterLifetime) => services.probe(input, 'manual_refresh', waiterLifetime),
+        probeDraft: (input, waiterLifetime) => services.probeDraft(input, waiterLifetime) } });
+
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1,
+        approvalWaivedSurfaces: { 'providers.models.refresh': ['cli'] },
+      }),
+      providerActionExecute: createProviderActionExecuteV1({
+        assertCurrent() {},
+        account: createAccountProviderActionExecuteV1({
+          assertCurrent() {}, readCatalog: async () => settledCatalog,
+          readDefinitions: async () => [...contributes.providersByContributionKey].map(([contributionKey, row]) => ({
+            contributionKey, definition: row.definition, provenance: row.provenance,
+          })),
+          writeCatalog: async () => { throw new Error('A model read must not write the Account catalog'); },
+          now: () => 1,
+        }),
+        setDefault: async () => { throw new Error('A model read must not set the Account default'); },
+        rpc: ({ method, request, context }) => rpc.invokeLocal(method, request.input, { signal: context.signal }),
+      }),
+    });
+    const invoke = async (action: string, args: string[]) => {
+      const output = captureStdoutJsonOutput<unknown>();
+      try {
+        await handleActionsCommand(['invoke', action, ...args, '--json'], {
+          readCredentialsFn: async () => credentials,
+          createExecutorFn: () => ({ ...executor, resolveSessionTarget: async () => { throw new Error('Unexpected Session lookup'); } }),
+        });
+        return output.json();
+      } finally { output.restore(); }
+    };
+    const refreshed = await invoke('providers.models.refresh', ['--input-json', JSON.stringify({
+      connectionId, machineId, forceRefresh: true,
+    })]);
+    expect(refreshed, JSON.stringify(refreshed)).toMatchObject({
+      ok: true, data: { status: 'success', models: expect.arrayContaining([expect.objectContaining({ id: modelId })]) },
+    });
+    const selector = { agentTargetKey, refreshPolicy: 'current_only' } as const;
+    const hiddenProjection = { status: 'success', groups: [], hiddenSources: [{ connectionId, modelCount: 1 }] };
+    const selectedProjection = { status: 'success', groups: [{ connectionId, rows: [{ ref: { modelId } }] }] };
+    const machineList = { v: 1, ok: true, data: { status: 'success', catalogObserved: true, models: [{ id: modelId }] } };
+    const machineProjection = { v: 1, ok: true, data: hiddenProjection };
+    const machineDescribe = { v: 1, ok: true, data: { status: 'success', connections: [{
+      connectionId, authorized: true, runtime: { modelCount: 1 },
+    }] } };
+    const listArgs = ['--connection-id', connectionId];
+    const machineFlags = ['--machine-id', machineId];
+    const directProjection = await services.projectModels({ ...selector, machineId });
+    const selectedSource = await services.projectModels({ ...selector, machineId, sourceConnectionId: connectionId });
+    const listed = await invoke('providers.models.list', [...listArgs, ...machineFlags]);
+    const projected = await invoke('providers.models.projection', ['--input-json', JSON.stringify(selector), ...machineFlags]);
+    const described = await invoke('providers.connections.describe', [...listArgs, ...machineFlags]);
+
+    // Unscoped browse reports the aggregator as hidden. Selecting it shows the exact observed row.
+    expect(directProjection).toMatchObject(hiddenProjection);
+    expect(selectedSource).toMatchObject(selectedProjection);
+    expect(await invoke('providers.models.list', listArgs)).toMatchObject({
+      ok: true, data: { status: 'success', catalogObserved: false },
+    });
+    expect(await invoke('providers.models.list', ['--input-json', JSON.stringify({ connectionId, machineId })]))
+      .toMatchObject(machineList);
+    expect.soft(listed).toMatchObject(machineList);
+    expect.soft(projected).toMatchObject(machineProjection);
+    expect(await invoke('providers.connections.describe', listArgs)).toMatchObject({
+      ok: true, data: { status: 'success', connections: [expect.objectContaining({
+        connectionId, authorized: false, runtime: expect.objectContaining({ modelCount: null }),
+      })] },
+    });
+    expect.soft(described).toMatchObject(machineDescribe);
+    expect(await invoke('providers.models.list', ['--input-json', JSON.stringify({
+      connectionId, machineId: 'other-machine',
+    }), ...machineFlags])).toMatchObject({
+      ok: false, error: { code: 'target_unavailable' },
+    });
+  } finally {
+    process.exitCode = previousExitCode;
+    await fixture.cleanup();
+  }
+});
 
 it('retains a remote model projection transport cause during binding reconciliation', async () => {
   const fixture = await createManagedRunLaunchFixture({ remote: true, probeCatalog: true });
