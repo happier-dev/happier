@@ -73,7 +73,6 @@ export function renderPipelineHelp(opts) {
       [
         `${style.bold('release')}                ${COMMAND_HELP.release.summary}`,
         `${style.bold('npm-release')}            ${COMMAND_HELP['npm-release'].summary}`,
-        `${style.bold('deploy')}                 ${COMMAND_HELP.deploy.summary}`,
         `${style.bold('promote-deploy-branch')}  ${COMMAND_HELP['promote-deploy-branch'].summary}`,
         `${style.bold('checks')}                 ${COMMAND_HELP.checks.summary}`,
         `${style.bold('docker-publish')}         ${COMMAND_HELP['docker-publish'].summary}`,

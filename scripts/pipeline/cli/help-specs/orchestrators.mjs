@@ -75,27 +75,6 @@ export const COMMAND_HELP_ORCHESTRATORS = {
     ],
   },
 
-  deploy: {
-    summary: 'Trigger deploy webhook(s) for a hosted surface (server/ui/website/docs).',
-    usage:
-      'node scripts/pipeline/run.mjs deploy --deploy-environment <preview|production> --component <ui|server|website|docs> [--repository <owner/repo>] [--ref-name <ref>] [--sha <sha>] [--dry-run]',
-    options: [
-      '--deploy-environment <env>        preview|production (default: production).',
-      '--component <name>                ui|server|website|docs (required).',
-      '--repository <owner/repo>         Optional; falls back to GITHUB_REPOSITORY env.',
-      '--ref-name <ref>                  Ref to deploy (default: deploy/<env>/<component>).',
-      '--sha <sha>                       Optional; passed through for auditing.',
-      '--dry-run',
-      '--secrets-source <auto|env|keychain>',
-      '--keychain-service <name>         (default: happier/pipeline).',
-      '--keychain-account <name>',
-    ],
-    bullets: ['Deploy branches are `deploy/<env>/<component>`.'],
-    examples: [
-      'node scripts/pipeline/run.mjs deploy --deploy-environment production --component website --repository happier-dev/happier',
-    ],
-  },
-
   'promote-branch': {
     summary: 'Promote one branch to another (fast-forward or reset) via GitHub API.',
     usage:
@@ -136,9 +115,12 @@ export const COMMAND_HELP_ORCHESTRATORS = {
       '--keychain-service <name>         (default: happier/pipeline).',
       '--keychain-account <name>',
     ],
-    bullets: ['Uses an exact-ref compare-and-swap; ambiguous writes are observed, never blindly retried.'],
+    bullets: [
+      'Uses an exact-ref compare-and-swap; ambiguous writes are observed, never blindly retried.',
+      'Updates the deploy ref only. Publish the docs or website Worker through its release graph promotion.',
+    ],
     examples: [
-      'node scripts/pipeline/run.mjs promote-deploy-branch --deploy-environment production --component website --source-ref main',
+      'node scripts/pipeline/run.mjs promote-deploy-branch --deploy-environment production --component website --source-ref main --dry-run',
     ],
   },
 };

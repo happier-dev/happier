@@ -400,22 +400,6 @@ function resolvePipelineRepoRoot() {
 /**
  * @param {{ repoRoot: string; env: Record<string, string>; args: string[]; dryRun: boolean }} opts
  */
-function runDeployWebhooks({ repoRoot, env, args, dryRun }) {
-  const scriptPath = path.join(repoRoot, 'scripts', 'pipeline', 'deploy', 'trigger-webhooks.mjs');
-  const fullArgs = [scriptPath, ...args];
-  if (dryRun) {
-    console.log(`[pipeline] exec: node ${fullArgs.map((a) => JSON.stringify(a)).join(' ')}`);
-  }
-  execFileSync(process.execPath, fullArgs, {
-    cwd: repoRoot,
-    env,
-    stdio: 'inherit',
-  });
-}
-
-/**
- * @param {{ repoRoot: string; env: Record<string, string>; args: string[]; dryRun: boolean }} opts
- */
 function runNpmPublishTarball({ repoRoot, env, args, dryRun }) {
   const scriptPath = path.join(repoRoot, 'scripts', 'pipeline', 'npm', 'publish-tarball.mjs');
   const fullArgs = [scriptPath, ...args];
@@ -1080,7 +1064,6 @@ async function runReleaseWrappedScript({
   }
 
         if (
-            subcommand !== 'deploy' &&
           subcommand !== 'npm-publish' &&
             subcommand !== 'npm-release' &&
           subcommand !== 'npm-set-preview-versions' &&
@@ -1244,90 +1227,6 @@ async function runReleaseWrappedScript({
       });
       return;
     }
-
-    if (subcommand === 'deploy') {
-      const { values } = parseArgs({
-        args: rest,
-        options: {
-          'deploy-environment': { type: 'string', default: 'production' },
-        component: { type: 'string' },
-        repository: { type: 'string', default: '' },
-        'ref-name': { type: 'string', default: '' },
-        sha: { type: 'string', default: '' },
-        'dry-run': { type: 'boolean', default: false },
-        'secrets-source': { type: 'string', default: 'auto' },
-        'keychain-service': { type: 'string', default: 'happier/pipeline' },
-        'keychain-account': { type: 'string', default: '' },
-      },
-      allowPositionals: false,
-    });
-
-    const deployEnvironment = String(values['deploy-environment'] ?? '').trim();
-    if (!isDeployEnvironment(deployEnvironment)) {
-      fail(`--deploy-environment must be 'production' or 'preview' (got: ${deployEnvironment})`);
-    }
-    const component = String(values.component ?? '').trim();
-    if (!isDeployComponent(component)) {
-      fail(`--component must be 'ui', 'server', 'website', or 'docs' (got: ${component || '<empty>'})`);
-    }
-
-    const { env, sources } = loadPipelineEnv({ repoRoot, deployEnvironment });
-    const secretsSourceRaw = String(values['secrets-source'] ?? '').trim();
-    const secretsSource =
-      secretsSourceRaw === 'auto' || secretsSourceRaw === 'env' || secretsSourceRaw === 'keychain'
-        ? secretsSourceRaw
-        : 'auto';
-    if (secretsSourceRaw && secretsSource !== secretsSourceRaw) {
-      fail(`--secrets-source must be 'auto', 'env', or 'keychain' (got: ${secretsSourceRaw})`);
-    }
-
-      const keychainService = String(values['keychain-service'] ?? '').trim() || 'happier/pipeline';
-      const keychainAccount = String(values['keychain-account'] ?? '').trim() || undefined;
-      const { env: mergedEnv, usedKeychain } = loadSecrets({
-        baseEnv: env,
-        secretsSource,
-        keychainService,
-        keychainAccount,
-      });
-    if (sources.length > 0) {
-      console.log(`[pipeline] using env sources: ${sources.join(', ')}`);
-      console.log('[pipeline] warning: env-file mode is for fast local iteration; prefer Keychain bundle for long-term use.');
-    }
-    if (usedKeychain) {
-      console.log(`[pipeline] loaded secrets from Keychain service '${keychainService}'`);
-    }
-
-    const repository = String(values.repository ?? '').trim() || String(mergedEnv.GITHUB_REPOSITORY ?? '').trim();
-    if (!repository) {
-      fail('--repository is required (or set GITHUB_REPOSITORY in env).');
-    }
-
-    const refName = String(values['ref-name'] ?? '').trim() || `deploy/${deployEnvironment}/${component}`;
-    const sha = String(values.sha ?? '').trim();
-    const dryRun = values['dry-run'] === true;
-
-    console.log(`[pipeline] deploy webhooks: env=${deployEnvironment} component=${component} ref=${refName}`);
-
-    runDeployWebhooks({
-      repoRoot,
-      env: mergedEnv,
-      dryRun,
-      args: [
-        '--environment',
-        deployEnvironment,
-        '--component',
-        component,
-        '--repository',
-        repository,
-        '--ref-name',
-        refName,
-        ...(sha ? ['--sha', sha] : []),
-        ...(dryRun ? ['--dry-run'] : []),
-      ],
-    });
-
-    return;
-  }
 
   if (subcommand === 'npm-set-preview-versions') {
     const { values } = parseArgs({

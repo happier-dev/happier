@@ -21,7 +21,7 @@ test('promote-docs records the deploy branch and publishes the validated artifac
   assert.match(raw, /group: deploy-ref-\$\{\{ github\.repository \}\}-\$\{\{ inputs\.environment \}\}-docs/);
   assert.match(raw, /deploy_cloudflare:/);
   assert.match(raw, /Download the exact built site/);
-  assert.doesNotMatch(raw, /node scripts\/pipeline\/deploy\/trigger-webhooks\.mjs/);
+  assert.doesNotMatch(raw, /CF_WEBHOOK_DEPLOY_CLIENT_(ID|SECRET)/);
   assert.doesNotMatch(raw, /Wait for deploy workflow/i);
 
   const workflow = parse(raw);

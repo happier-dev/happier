@@ -174,7 +174,6 @@ test('manual secret-bearing workflows enforce trusted refs', async () => {
 test('release actor credentials are unavailable until secret-free workflow-ref admission succeeds', async () => {
   const files = [
     'build-ui-mobile-local.yml',
-    'deploy-on-deploy-branch.yml',
     'deploy.yml',
     'promote-branch.yml',
     'promote-docs.yml',
@@ -251,7 +250,7 @@ test('secret-bearing workflows require release-admin actor guard before privileg
   assert.doesNotMatch(
     deployRaw,
     /\n\s*push:\s*\n/,
-    'deploy workflow must not deploy on push (promote workflows trigger webhooks directly)'
+    'deploy workflow requires an explicit deploy request'
   );
 
   const expectedWiring = [

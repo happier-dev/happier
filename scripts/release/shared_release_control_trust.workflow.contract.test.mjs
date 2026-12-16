@@ -40,7 +40,7 @@ test('secret-bearing local release control is pinned to the called workflow repo
   assertTrustedControl(promote.release_actor_guard, 'Authorize release actor');
   assertTrustedControl(promote.promote, 'Promote branch (pipeline)');
   assertTrustedControl(deploy.release_actor_guard, 'Authorize release actor');
-  assertTrustedControl(deploy.deploy, 'Trigger deploy webhook(s)');
+  assertTrustedControl(deploy.deploy, 'Deploy exact hosted images');
 });
 
 test('release shell steps receive GitHub inputs and outputs only through environment variables', () => {

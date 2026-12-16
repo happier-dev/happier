@@ -955,10 +955,8 @@ desired prior publication. This does not move deploy refs or reverse database
 migrations. Verify the running image digests, API health/version, worker queue
 processing and UI before accepting the rollout.
 
-Docs and website stay on Cloudflare by owner decision (2026-11-03), outside this
-API/worker/UI change. Existing legacy deploy-branch hooks remain separate. For those hooks,
-`DEPLOY_WEBHOOK_URL` is the base URL and `HAPPIER_DOCS_DEPLOY_WEBHOOKS` /
-`HAPPIER_WEBSITE_DEPLOY_WEBHOOKS` are newline-separated IDs or full URLs.
+The release graph deploys docs and website as Cloudflare Workers through the
+promotion workflows. Their deploy refs record the promoted revision.
 
 Repository variables used for exact hosted-server completion proof:
 

@@ -41,19 +41,18 @@ export function everyTruthyPathRequires(expression, requiredAtom) {
 // caller path requires its own actor admission before reaching the child.
 export function inheritedCallerAdmission(file, workflows = {}) {
   const callers = {
-    'deploy.yml': ['deploy-on-deploy-branch.yml'],
+    'deploy.yml': [],
     'tests.yml': ['release.yml', ...['providers-contracts.yml', 'tests-dispatch.yml'].filter(caller => workflows[caller]?.jobs?.release_actor_guard)],
   }[file] ?? ['release.yml'];
   const scheduledDevConsumers = new Set(['release-npm.yml', 'tests.yml']);
   const releaseRefs = ["refs/heads/dev", "refs/heads/preview", "refs/heads/main"];
-  const deployRefs = ["refs/heads/deploy/preview/ui", "refs/heads/deploy/preview/server", "refs/heads/deploy/preview/website", "refs/heads/deploy/preview/docs", "refs/heads/deploy/production/ui", "refs/heads/deploy/production/server", "refs/heads/deploy/production/website", "refs/heads/deploy/production/docs"];
   return callers.map(caller => {
     if (caller === 'release.yml' && scheduledDevConsumers.has(file)) {
       // npm checks actor equality in its first failing step so a rerun cannot silently skip packing.
       const actorMatch = file === 'release-npm.yml' ? '' : 'github.triggering_actor == github.actor && ';
       return "github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('[\"refs/heads/dev\",\"refs/heads/preview\",\"refs/heads/main\"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && " + actorMatch + "github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)";
     }
-    return `${caller === 'release.yml' && String(JSON.stringify(workflows[file])).includes("github.repository == 'happier-dev/happier'") ? "github.repository == 'happier-dev/happier' && " : ''}github.event_name == '${caller === 'deploy-on-deploy-branch.yml' ? 'push' : 'workflow_dispatch'}' && ${caller === 'release.yml' ? 'github.triggering_actor == github.actor && ' : ''}github.workflow_ref == format('{0}/.github/workflows/${caller}@{1}', github.repository, github.ref) && contains(fromJSON('${JSON.stringify(caller === 'deploy-on-deploy-branch.yml' ? deployRefs : releaseRefs)}'), github.ref)`;
+    return `${caller === 'release.yml' && String(JSON.stringify(workflows[file])).includes("github.repository == 'happier-dev/happier'") ? "github.repository == 'happier-dev/happier' && " : ''}github.event_name == 'workflow_dispatch' && ${caller === 'release.yml' ? 'github.triggering_actor == github.actor && ' : ''}github.workflow_ref == format('{0}/.github/workflows/${caller}@{1}', github.repository, github.ref) && contains(fromJSON('${JSON.stringify(releaseRefs)}'), github.ref)`;
   })
     .map(clause => callers.length > 1 ? `(${clause})` : clause).join(' || ');
 }

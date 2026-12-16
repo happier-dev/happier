@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       component:
-        description: "Target — Component to deploy (triggers the matching webhook list)"
+        description: "Target — Component to redeploy from exact hosted images"
         required: true
         type: string
       confirm:
@@ -36,14 +36,12 @@ on:
           - production
           - preview
       component:
-        description: "Target — Component to deploy (triggers the matching webhook list)"
+        description: "Target — Component to redeploy from exact hosted images"
         required: true
         type: choice
         options:
           - ui
           - server
-          - website
-          - docs
       confirm:
         description: "Confirm — Choose the exact deploy action (mobile-friendly)"
         required: true
@@ -51,12 +49,8 @@ on:
         options:
           - deploy production ui
           - deploy production server
-          - deploy production website
-          - deploy production docs
           - deploy preview ui
           - deploy preview server
-          - deploy preview website
-          - deploy preview docs
 
 permissions:
   contents: read
@@ -84,7 +78,7 @@ jobs:
           set -euo pipefail
           test "$CALLER_REPOSITORY" = "$WORKFLOW_REPOSITORY"
           case "$EVENT_NAME" in
-            workflow_dispatch|workflow_call|push) ;;
+            workflow_dispatch|workflow_call) ;;
             *) echo "Unsupported deploy workflow event: $EVENT_NAME" >&2; exit 1 ;;
           esac
           case "$WORKFLOW_REF" in
@@ -93,17 +87,12 @@ jobs:
             "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/main"|\
             "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/deploy/preview/ui"|\
             "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/deploy/preview/server"|\
-            "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/deploy/preview/website"|\
-            "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/deploy/preview/docs"|\
             "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/deploy/production/ui"|\
-            "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/deploy/production/server"|\
-            "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/deploy/production/website"|\
-            "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/deploy/production/docs") ;;
+            "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/deploy/production/server") ;;
             *) echo "Untrusted workflow control ref: $WORKFLOW_REF" >&2; exit 1 ;;
           esac
 
   release_actor_guard:
-    if: ${{ !(github.event_name == 'push' && github.workflow_ref == format('{0}/.github/workflows/deploy-on-deploy-branch.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/deploy/preview/ui","refs/heads/deploy/preview/server","refs/heads/deploy/preview/website","refs/heads/deploy/preview/docs","refs/heads/deploy/production/ui","refs/heads/deploy/production/server","refs/heads/deploy/production/website","refs/heads/deploy/production/docs"]'), github.ref)) }}
     needs: [trusted_ref_guard]
     name: Release actor guard
     permissions:
@@ -128,7 +117,7 @@ jobs:
     needs: ["release_actor_guard","trusted_ref_guard"]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'push' && github.workflow_ref == format('{0}/.github/workflows/deploy-on-deploy-branch.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/deploy/preview/ui","refs/heads/deploy/preview/server","refs/heads/deploy/preview/website","refs/heads/deploy/preview/docs","refs/heads/deploy/production/ui","refs/heads/deploy/production/server","refs/heads/deploy/production/website","refs/heads/deploy/production/docs"]'), github.ref)))) && needs.trusted_ref_guard.result == 'success' }}
+    if: ${{ !cancelled() && needs.release_actor_guard.result == 'success' && needs.trusted_ref_guard.result == 'success' }}
     environment: ${{ inputs.environment }}
     steps:
       - name: Checkout trusted workflow control bytes
@@ -151,10 +140,10 @@ jobs:
           fi
           case "${GITHUB_REF_NAME}" in
             dev|preview|main|\
-            deploy/preview/ui|deploy/preview/server|deploy/preview/website|deploy/preview/docs|\
-            deploy/production/ui|deploy/production/server|deploy/production/website|deploy/production/docs) ;;
+            deploy/preview/ui|deploy/preview/server|\
+            deploy/production/ui|deploy/production/server) ;;
             *)
-              echo "Refusing workflow_dispatch from untrusted ref '${GITHUB_REF_NAME}'. Use dev, preview, main, or a canonical deploy/<preview|production>/<ui|server|website|docs> ref." >&2
+              echo "Refusing workflow_dispatch from untrusted ref '${GITHUB_REF_NAME}'. Use dev, preview, main, or a canonical deploy/<preview|production>/<ui|server> ref." >&2
               exit 1
               ;;
           esac
@@ -162,18 +151,11 @@ jobs:
       - name: Resolve target (env + component)
         id: target
         env:
-          EVENT_NAME: ${{ github.event_name }}
           INPUT_ENV: ${{ inputs.environment }}
           INPUT_COMPONENT: ${{ inputs.component }}
           INPUT_CONFIRM: ${{ inputs.confirm }}
         run: |
           set -euo pipefail
-
-          # Called workflows inherit `github.event_name` from the caller (e.g. `push`), so we must accept it here.
-          if [ "$EVENT_NAME" != "workflow_dispatch" ] && [ "$EVENT_NAME" != "workflow_call" ] && [ "$EVENT_NAME" != "push" ]; then
-            echo "Unsupported event for deploy workflow: $EVENT_NAME" >&2
-            exit 1
-          fi
 
           env_name="$INPUT_ENV"
           component="$INPUT_COMPONENT"
@@ -194,7 +176,7 @@ jobs:
           esac
 
           case "$component" in
-            ui|server|website|docs) ;;
+            ui|server) ;;
             *)
               echo "Unsupported component: $component" >&2
               exit 1
@@ -212,32 +194,7 @@ jobs:
             echo "- component: \`$component\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Trigger deploy webhook(s)
-        if: inputs.component != 'server' && inputs.component != 'ui'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          DEPLOY_ENVIRONMENT: ${{ steps.target.outputs.environment }}
-          DEPLOY_COMPONENT: ${{ steps.target.outputs.component }}
-          DEPLOY_REPOSITORY: ${{ github.repository }}
-          DEPLOY_REF_NAME: deploy/${{ steps.target.outputs.environment }}/${{ steps.target.outputs.component }}
-          CF_WEBHOOK_DEPLOY_CLIENT_ID: ${{ secrets.CF_WEBHOOK_DEPLOY_CLIENT_ID }}
-          CF_WEBHOOK_DEPLOY_CLIENT_SECRET: ${{ secrets.CF_WEBHOOK_DEPLOY_CLIENT_SECRET }}
-          DEPLOY_WEBHOOK_URL: ${{ vars.DEPLOY_WEBHOOK_URL != '' && vars.DEPLOY_WEBHOOK_URL || secrets.DEPLOY_WEBHOOK_URL }}
-          HAPPIER_UI_DEPLOY_WEBHOOKS: ${{ vars.HAPPIER_UI_DEPLOY_WEBHOOKS != '' && vars.HAPPIER_UI_DEPLOY_WEBHOOKS || secrets.HAPPIER_UI_DEPLOY_WEBHOOKS }}
-          HAPPIER_WEBSITE_DEPLOY_WEBHOOKS: ${{ vars.HAPPIER_WEBSITE_DEPLOY_WEBHOOKS != '' && vars.HAPPIER_WEBSITE_DEPLOY_WEBHOOKS || secrets.HAPPIER_WEBSITE_DEPLOY_WEBHOOKS }}
-          HAPPIER_DOCS_DEPLOY_WEBHOOKS: ${{ vars.HAPPIER_DOCS_DEPLOY_WEBHOOKS != '' && vars.HAPPIER_DOCS_DEPLOY_WEBHOOKS || secrets.HAPPIER_DOCS_DEPLOY_WEBHOOKS }}
-          HAPPIER_SERVER_API_DEPLOY_WEBHOOKS: ${{ vars.HAPPIER_SERVER_API_DEPLOY_WEBHOOKS != '' && vars.HAPPIER_SERVER_API_DEPLOY_WEBHOOKS || secrets.HAPPIER_SERVER_API_DEPLOY_WEBHOOKS }}
-          HAPPIER_SERVER_WORKER_DEPLOY_WEBHOOKS: ${{ vars.HAPPIER_SERVER_WORKER_DEPLOY_WEBHOOKS != '' && vars.HAPPIER_SERVER_WORKER_DEPLOY_WEBHOOKS || secrets.HAPPIER_SERVER_WORKER_DEPLOY_WEBHOOKS }}
-        run: |
-          set -euo pipefail
-          node scripts/pipeline/run.mjs deploy \
-            --deploy-environment "$DEPLOY_ENVIRONMENT" \
-            --component "$DEPLOY_COMPONENT" \
-            --repository "$DEPLOY_REPOSITORY" \
-            --ref-name "$DEPLOY_REF_NAME"
-
       - name: Deploy exact hosted images
-        if: inputs.component == 'server' || inputs.component == 'ui'
         env:
           HOSTED_IMAGES: ${{ inputs.hosted_images }}
           DEPLOY_ENVIRONMENT: ${{ inputs.environment }}

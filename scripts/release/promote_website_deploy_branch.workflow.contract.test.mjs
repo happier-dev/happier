@@ -22,13 +22,8 @@ test('promote-website delegates deploy branch promotion to pipeline script', asy
   assert.doesNotMatch(raw, /Wait for deploy workflow/i);
 });
 
-// The website is published to Cloudflare Workers static assets, not to the
-// Dokploy origin the other components use. The deploy branch is still promoted
-// — it remains the record of which SHA is live — but it no longer triggers a
-// webhook, so trigger-webhooks.mjs must not reappear in this workflow.
-test('promote-website publishes to Cloudflare and not to the Dokploy webhook', async () => {
+test('promote-website publishes the recorded revision to Cloudflare Workers', async () => {
   const raw = await loadWorkflow('promote-website.yml');
-  assert.doesNotMatch(raw, /node scripts\/pipeline\/deploy\/trigger-webhooks\.mjs/);
   assert.doesNotMatch(raw, /CF_WEBHOOK_DEPLOY_CLIENT_(ID|SECRET)/);
   assert.match(raw, /scripts\/pipeline\/cloudflare\/publish-worker\.sh/);
 });

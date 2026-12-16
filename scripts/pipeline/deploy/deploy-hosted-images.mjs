@@ -5,7 +5,7 @@ import { parseArgs } from 'node:util';
 const { values } = parseArgs({ options: { images: { type: 'string' } } });
 try {
   const images = JSON.parse(values.images ?? '{}');
-  // Same contract as trigger-webhooks.mjs: only production refuses an unconfigured target.
+  // Production refuses an unconfigured target. Preview allows an unconfigured deployment.
   const environment = process.env.DEPLOY_ENVIRONMENT;
   const hasApplication = Object.keys(images).some((service) => process.env[`DOKPLOY_${service.toUpperCase()}_APPLICATION_ID`]);
   if (environment && environment !== 'production' && !hasApplication) {

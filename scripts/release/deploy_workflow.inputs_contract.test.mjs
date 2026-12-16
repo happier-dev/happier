@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
+import { evaluate } from './releaseConditionsTestkit.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
@@ -14,22 +15,16 @@ async function loadWorkflow(name) {
   return { raw, parsed: parse(raw) };
 }
 
-test('deploy workflow does not include cli/stack targets (npm publish is handled by release workflows)', async () => {
+test('deploy workflow only redeploys server and UI images', async () => {
   const { parsed, raw } = await loadWorkflow('deploy.yml');
-  assert.equal(parsed?.on?.push, undefined, 'deploy.yml should not deploy on push (promote workflows trigger webhooks directly)');
+  assert.equal(parsed?.on?.push, undefined, 'deploy.yml accepts an explicit deploy request');
   const inputs = parsed?.on?.workflow_dispatch?.inputs ?? {};
 
   const component = inputs?.component;
   assert.equal(component?.type, 'choice');
   assert.ok(Array.isArray(component?.options), 'deploy.yml inputs.component.options must be an array');
 
-  const options = new Set(component.options);
-  assert.ok(options.has('ui'));
-  assert.ok(options.has('server'));
-  assert.ok(options.has('website'));
-  assert.ok(options.has('docs'));
-  assert.equal(options.has('cli'), false, 'deploy.yml must not expose component=cli');
-  assert.equal(options.has('stack'), false, 'deploy.yml must not expose component=stack');
+  assert.deepEqual(component.options, ['ui', 'server']);
 
   // Ensure confirmation phrases cannot be used to force a cli deploy.
   assert.doesNotMatch(raw, /deploy production cli/);
@@ -58,7 +53,7 @@ test('deploy workflow trusted-ref guard admits intended deployment refs and even
   });
 
   const canonicalDeployRefs = ['preview', 'production'].flatMap((environment) =>
-    ['ui', 'server', 'website', 'docs'].map((component) => `refs/heads/deploy/${environment}/${component}`),
+    ['ui', 'server'].map((component) => `refs/heads/deploy/${environment}/${component}`),
   );
   for (const input of [
     { ref: 'refs/heads/dev', event: 'workflow_dispatch' },
@@ -66,7 +61,7 @@ test('deploy workflow trusted-ref guard admits intended deployment refs and even
     { ref: 'refs/heads/main', event: 'workflow_dispatch' },
     ...canonicalDeployRefs.map((ref, index) => ({
       ref,
-      event: ['workflow_dispatch', 'push', 'workflow_call'][index % 3],
+      event: ['workflow_dispatch', 'workflow_call'][index % 2],
     })),
   ]) {
     const result = execute(input);
@@ -74,6 +69,9 @@ test('deploy workflow trusted-ref guard admits intended deployment refs and even
   }
 
   for (const input of [
+    { ref: 'refs/heads/deploy/production/server', event: 'push' },
+    { ref: 'refs/heads/deploy/production/docs', event: 'workflow_dispatch' },
+    { ref: 'refs/heads/deploy/preview/website', event: 'workflow_dispatch' },
     { ref: 'refs/heads/feature/untrusted', event: 'workflow_dispatch' },
     { ref: 'refs/heads/deploy/staging/ui', event: 'workflow_dispatch' },
     { ref: 'refs/heads/deploy/preview', event: 'workflow_dispatch' },
@@ -97,13 +95,15 @@ test('deploy workflow trusted-ref guard admits intended deployment refs and even
     encoding: 'utf8',
   });
   for (const environment of ['preview', 'production']) {
-    for (const component of ['ui', 'server', 'website', 'docs']) {
+    for (const component of ['ui', 'server']) {
       const refName = `deploy/${environment}/${component}`;
       const result = executeManualGuard({ refName });
       assert.equal(result.status, 0, `${refName} should pass manual-dispatch defense-in-depth: ${result.stderr}`);
     }
   }
   for (const refName of [
+    'deploy/production/docs',
+    'deploy/preview/website',
     'deploy/preview/not-a-component',
     'deploy/production/evil/nested',
     'deploy/staging/ui',
@@ -111,5 +111,16 @@ test('deploy workflow trusted-ref guard admits intended deployment refs and even
   ]) {
     const result = executeManualGuard({ refName });
     assert.notEqual(result.status, 0, `${refName} must fail manual-dispatch defense-in-depth`);
+  }
+});
+
+test('deploy images requires successful control and actor admission', async () => {
+  const { parsed } = await loadWorkflow('deploy.yml');
+  for (const [actor, ref, expected] of [['success', 'success', true], ['skipped', 'success', false],
+    ['failure', 'success', false], ['success', 'failure', false]]) {
+    assert.equal(evaluate(parsed.jobs.deploy.if, {}, {
+      release_actor_guard: { result: actor },
+      trusted_ref_guard: { result: ref },
+    }), expected);
   }
 });

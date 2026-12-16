@@ -22,9 +22,11 @@ function admitted(file, id, seen = new Set(), inheritedContext = true) {
     && (step.if === undefined || step.if === '${{ !(' + inheritedCallerAdmission(file, workflows) + ') }}') && step['continue-on-error'] !== true)) return true;
   const dependencies = needs(job);
   if (/\b(?:always|cancelled|failure)\s*\(/.test(job.if ?? '')) {
-    return everyTruthyPathRequires(inheritedContext ? job.if : String(job.if).replaceAll(inheritedCallerAdmission(file, workflows), 'false'), atom => {
+    const inherited = inheritedCallerAdmission(file, workflows);
+    const condition = inheritedContext || !inherited ? job.if : String(job.if).replaceAll(inherited, 'false');
+    return everyTruthyPathRequires(condition, atom => {
       if (atom === 'false') return true;
-      if (atom === inheritedCallerAdmission(file, workflows)) return true;
+      if (atom === inherited) return true;
       const dependency = atom.match(/^needs\.([\w-]+)\.result\s*==\s*'success'$/)?.[1];
       return dependencies.includes(dependency) && admitted(file, dependency, seen, inheritedContext);
     });
@@ -90,7 +92,7 @@ test('every caller identity bypass is restricted to guarded workflow entries', (
     for (const [id, job] of Object.entries(workflow.jobs ?? {})) {
       for (const value of [job.if, ...(job.steps ?? []).map(step => step.if)]) {
         if (!String(value).includes('github.workflow_ref')) continue;
-        if (!String(value).includes('release.yml@') && !String(value).includes('deploy-on-deploy-branch.yml@')) continue;
+        if (!String(value).includes('release.yml@')) continue;
         const inherited = inheritedCallerAdmission(file, workflows);
         // The tests.yml control-ref guard recognizes the release caller without the provider callers.
         const releaseTestsCaller = file === 'tests.yml' && String(value).includes(inheritedCallerAdmission(file));
