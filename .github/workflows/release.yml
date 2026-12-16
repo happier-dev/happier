@@ -646,15 +646,10 @@ jobs:
       - name: Restore Android native build inputs
         id: android_native_cache
         if: inputs.placement == 'mobile-android'
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        uses: ./.github/actions/cache-android-native-inputs
         with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-            ~/.ccache
-          key: android-native-v1-${{ runner.os }}-${{ needs.admit_release_node.outputs.native_cache_digest }}
-          restore-keys: |
-            android-native-v1-${{ runner.os }}-
+          digest: ${{ needs.admit_release_node.outputs.native_cache_digest }}
+          variant: release
       - name: Restore iOS native build inputs
         id: ios_native_cache
         if: inputs.placement == 'mobile-ios'
@@ -676,6 +671,7 @@ jobs:
         with:
           bundled-webkit: 'true'
       - name: Run admitted placement nodes
+        id: run_ui_nodes
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -697,16 +693,10 @@ jobs:
           APP_STORE_CONNECT_PRODUCTION_PROCESSING_TIMEOUT_SECONDS: ${{ vars.APP_STORE_CONNECT_PRODUCTION_PROCESSING_TIMEOUT_SECONDS }}
         run: node scripts/pipeline/run.mjs release-node --request "$RUNNER_TEMP/admitted-node.json" --out "$RUNNER_TEMP/release-node"
       - name: Save Android native build inputs
-        # Saved even when Gradle fails, so the retry reuses what was downloaded instead of
-        # re-fetching from Maven Central (which rate-limits hosted runners with HTTP 429).
-        if: always() && inputs.placement == 'mobile-android' && steps.android_native_cache.outcome == 'success' && steps.android_native_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        if: success() && steps.android_native_cache.outputs.save-key != '' && steps.run_ui_nodes.outputs.android_native_built == 'true'
+        uses: ./.github/actions/cache-android-native-inputs
         with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-            ~/.ccache
-          key: ${{ steps.android_native_cache.outputs.cache-primary-key }}
+          save-key: ${{ steps.android_native_cache.outputs.save-key }}
       - name: Save iOS native build inputs
         if: always() && inputs.placement == 'mobile-ios' && steps.ios_native_cache.outcome == 'success' && steps.ios_native_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830

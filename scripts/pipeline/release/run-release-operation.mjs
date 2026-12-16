@@ -706,4 +706,8 @@ export async function runHostedNodes({ repoRoot, requestFile, operationDir }) {
       remaining.delete(node);
     }));
   }
+  // An unchanged fingerprint can skip the native build and still succeed.
+  if (process.env.GITHUB_OUTPUT && nodes.some((node) => node.placement === 'mobile-android' && available.get(node.id)?.artifact)) {
+    await appendFile(process.env.GITHUB_OUTPUT, 'android_native_built=true\n');
+  }
 }

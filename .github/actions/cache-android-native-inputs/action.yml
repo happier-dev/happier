@@ -1,0 +1,46 @@
+name: Cache Android native build inputs
+description: Restore or save the hosted Android Gradle and compiler caches
+
+inputs:
+  digest:
+    description: Native input digest from the source build (restore only)
+    required: false
+  variant:
+    description: Android build variant (restore only)
+    required: false
+  save-key:
+    description: Cache key from the restore invocation (save only)
+    required: false
+
+outputs:
+  save-key:
+    description: Key to save after a successful build, empty on an exact hit
+    value: ${{ steps.restore.outputs.cache-hit != 'true' && steps.restore.outputs.cache-primary-key || '' }}
+
+runs:
+  using: composite
+  steps:
+    - name: Restore Android cache
+      id: restore
+      if: inputs.save-key == ''
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: |
+          ~/.gradle/caches
+          ~/.gradle/wrapper
+          ~/.ccache
+        # v1 allowed failed APK builds to reserve immutable cache entries.
+        # Debug and release builds can seed each other while saving distinct exact entries.
+        key: android-native-v2-${{ runner.os }}-${{ inputs.digest }}-${{ inputs.variant }}
+        restore-keys: |
+          android-native-v2-${{ runner.os }}-${{ inputs.digest }}-
+          android-native-v2-${{ runner.os }}-
+    - name: Save Android cache
+      if: inputs.save-key != ''
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: |
+          ~/.gradle/caches
+          ~/.gradle/wrapper
+          ~/.ccache
+        key: ${{ inputs.save-key }}

@@ -7,6 +7,7 @@ import test from 'node:test';
 import { parse } from 'yaml';
 
 const workflow = parse(readFileSync(new URL('../../.github/workflows/tests.yml', import.meta.url), 'utf8'));
+const release = parse(readFileSync(new URL('../../.github/workflows/release.yml', import.meta.url), 'utf8'));
 
 function assertReclaimBeforeCompilation(steps) {
   const xcode = steps.findIndex(step => step.uses === './.github/actions/setup-xcode');
@@ -127,7 +128,6 @@ test('selected pre-release native validation compiles Android and iOS without pu
 });
 
 test('release.yml compiles iOS with the same stable SDK as native validation', () => {
-  const release = parse(readFileSync(new URL('../../.github/workflows/release.yml', import.meta.url), 'utf8'));
   const job = release.jobs.release_node_ui;
   assert.match(job['runs-on'], /"mobile-ios":"xcode-27"/);
   const xcode = job.steps.find(step => step.uses === './.github/actions/setup-xcode');
@@ -135,22 +135,62 @@ test('release.yml compiles iOS with the same stable SDK as native validation', (
   assertReclaimBeforeCompilation(job.steps);
 });
 
-test('CI restores each release native cache before compilation with read-only access', () => {
-  const releaseBuild = parse(readFileSync(new URL('../../.github/workflows/release.yml', import.meta.url), 'utf8'));
-  const releaseSteps = releaseBuild.jobs.release_node_ui.steps;
+test('CI restores the release iOS native cache before installing pods with read-only access', () => {
   const steps = workflow.jobs['pre-release-mobile-native'].steps;
   const digestIndex = steps.findIndex(step => step.id === 'native_cache_inputs');
   assert.match(steps[digestIndex].run, /native-build-cache-inputs\.mjs HEAD /u);
-  assert.equal(releaseBuild.jobs.admit_release_node.outputs.native_cache_digest, '${{ steps.admit.outputs.digest }}');
-  for (const [platform, entryPoint] of [['android', /gradlew/], ['ios', /pod install/]]) {
-    const owner = releaseSteps.find(step => step.id === `${platform}_native_cache`);
-    const ciKey = owner.with.key.replace('needs.admit_release_node.outputs.native_cache_digest', 'steps.native_cache_inputs.outputs.digest');
-    const restoreIndex = steps.findIndex(step => step.uses === owner.uses && step.with.key === ciKey);
-    assert.ok(restoreIndex >= 0, `restore the ${platform} entry the release build saves`);
-    assert.deepEqual(steps[restoreIndex].with, { ...owner.with, key: ciKey });
-    assert.match(steps[restoreIndex].if, new RegExp(`matrix\\.platform == '${platform}'`));
-    assert.ok(digestIndex < restoreIndex && restoreIndex < steps.findIndex(step => entryPoint.test(step.run ?? '')));
-  }
   assert.equal(steps[digestIndex].if, undefined, 'both platforms need the canonical input digest');
+  const owner = release.jobs.release_node_ui.steps.find(step => step.id === 'ios_native_cache');
+  const ciKey = owner.with.key.replace('needs.admit_release_node.outputs.native_cache_digest', 'steps.native_cache_inputs.outputs.digest');
+  const restoreIndex = steps.findIndex(step => step.uses === owner.uses && step.with.key === ciKey);
+  assert.ok(restoreIndex >= 0, 'restore the iOS entry the release build saves');
+  assert.deepEqual(steps[restoreIndex].with, { ...owner.with, key: ciKey });
+  assert.match(steps[restoreIndex].if, /matrix\.platform == 'ios'/u);
+  assert.ok(digestIndex < restoreIndex && restoreIndex < steps.findIndex(step => /pod install/.test(step.run ?? '')));
   assert.ok(!steps.some(step => /^actions\/cache(\/save)?@/.test(step.uses ?? '')));
+});
+
+test('successful Android CI and hosted release builds seed distinct entries in one native cache', () => {
+  const ciSteps = workflow.jobs['pre-release-mobile-native'].steps;
+  const releaseSteps = release.jobs.release_node_ui.steps;
+  const ciBuild = ciSteps.findIndex(step => /\.\/gradlew :app:assembleDebug/.test(step.run ?? ''));
+  const releaseBuild = releaseSteps.findIndex(step => /release-node --request/.test(step.run ?? ''));
+  const ciSave = ciSteps.findIndex(step => step.name === 'Save Android native build inputs');
+  const releaseSave = releaseSteps.findIndex(step => step.name === 'Save Android native build inputs');
+  assert.ok(ciBuild >= 0 && ciSave > ciBuild, 'successful Android CI must be able to seed the cache before release');
+  assert.ok(releaseBuild >= 0 && releaseSave > releaseBuild, 'save after building the hosted release');
+  assert.equal(releaseSteps[releaseBuild].id, 'run_ui_nodes');
+  assert.match(releaseSteps[releaseSave].if, /steps\.run_ui_nodes\.outputs\.android_native_built == 'true'/u);
+  assert.equal(release.jobs.admit_release_node.outputs.native_cache_digest, '${{ steps.admit.outputs.digest }}');
+
+  const cacheAction = './.github/actions/cache-android-native-inputs';
+  const saveKey = '${{ steps.android_native_cache.outputs.save-key }}';
+  for (const { steps, build, save, digest, variant, platform } of [
+    { steps: ciSteps, build: ciBuild, save: ciSave, digest: '${{ steps.native_cache_inputs.outputs.digest }}', variant: 'debug', platform: /matrix\.platform == 'android'/u },
+    { steps: releaseSteps, build: releaseBuild, save: releaseSave, digest: '${{ needs.admit_release_node.outputs.native_cache_digest }}', variant: 'release', platform: /inputs\.placement == 'mobile-android'/u },
+  ]) {
+    const restore = steps.findIndex(step => step.id === 'android_native_cache');
+    assert.ok(restore >= 0 && restore < build, 'restore before Android builds can fetch Gradle dependencies');
+    assert.equal(steps[restore].uses, cacheAction);
+    assert.deepEqual(steps[restore].with, { digest, variant });
+    assert.match(steps[restore].if, platform);
+    assert.equal(steps[save].uses, cacheAction);
+    assert.deepEqual(steps[save].with, { 'save-key': saveKey });
+    assert.match(steps[save].if, /success\(\) && steps\.android_native_cache\.outputs\.save-key != ''/u);
+    assert.doesNotMatch(steps[save].if, /always\(\)|failure\(\)|cancelled\(\)/u);
+  }
+  assert.ok(ciSteps.findIndex(step => step.id === 'native_cache_inputs') < ciSteps.findIndex(step => step.id === 'android_native_cache'));
+  assert.match(ciSteps[ciSave].if, /github\.event_name == 'push' && github\.ref == 'refs\/heads\/dev'/u);
+
+  const cache = parse(readFileSync(new URL(`../../${cacheAction}/action.yml`, import.meta.url), 'utf8'));
+  const restore = cache.runs.steps.find(step => step.uses?.startsWith('actions/cache/restore@'));
+  const save = cache.runs.steps.find(step => step.uses?.startsWith('actions/cache/save@'));
+  assert.deepEqual(restore.with.path.trim().split('\n'), ['~/.gradle/caches', '~/.gradle/wrapper', '~/.ccache']);
+  assert.equal(save.with.path, restore.with.path, 'GitHub cache versions include the archived paths');
+  const prefix = 'android-native-v2-${{ runner.os }}-';
+  const sourcePrefix = prefix + '${{ inputs.digest }}-';
+  assert.equal(restore.with.key, sourcePrefix + '${{ inputs.variant }}');
+  assert.deepEqual(restore.with['restore-keys'].trim().split('\n'), [sourcePrefix, prefix]);
+  assert.equal(save.with.key, '${{ inputs.save-key }}');
+  assert.equal(cache.outputs['save-key'].value, "${{ steps.restore.outputs.cache-hit != 'true' && steps.restore.outputs.cache-primary-key || '' }}");
 });

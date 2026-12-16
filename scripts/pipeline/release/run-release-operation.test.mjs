@@ -606,6 +606,56 @@ writeFileSync(join(dir, 'node-result.json'), JSON.stringify({ version: '1.2.3', 
   assert.deepEqual(result, { sourceSha: request.sourceSha });
 });
 
+test('only a hosted Android placement that built a native artifact can seed the release cache', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'android-cache-placement-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const root = join(dir, 'control');
+  await mkdir(join(root, 'scripts/pipeline/expo'), { recursive: true });
+  // Substitute the native build subprocess while running the real hosted placement owner.
+  await writeFile(join(root, 'scripts/pipeline/expo/native-build.mjs'), `
+    import { writeFileSync } from 'node:fs';
+    const args = process.argv.slice(2);
+    const outcome = process.env.FIXTURE_ANDROID_OUTCOME;
+    if (outcome === 'failed') process.exit(1);
+    if (outcome === 'built') writeFileSync(args[args.indexOf('--artifact-out') + 1], 'native artifact');
+    writeFileSync(args[args.indexOf('--out') + 1], JSON.stringify({ skipped: outcome === 'skipped' }));
+  `);
+  const git = (...args) => execFileSync('git', ['-c', 'gc.auto=0', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+    '-c', 'commit.gpgsign=false', ...args], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  git('init', '-b', 'dev');
+  git('add', 'scripts/pipeline/expo/native-build.mjs');
+  git('commit', '-m', 'fixture');
+  const sha = git('rev-parse', 'HEAD');
+  await writeFile(join(dir, 'corepack'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const originalEnv = process.env;
+  t.after(() => { process.env = originalEnv; });
+
+  for (const [node, outcome] of [
+    ['mobile:build-apk', 'built'],
+    ['mobile:build-android', 'built'],
+    ['mobile:build-apk', 'skipped'],
+    ['mobile:build-apk', 'failed'],
+  ]) {
+    await t.test(`${node} ${outcome}`, async () => {
+      const operationDir = await mkdtemp(join(dir, 'placement-'));
+      const requestFile = join(operationDir, 'admitted-node.json');
+      const githubOutput = join(operationDir, 'outputs');
+      await writeFile(githubOutput, '');
+      await writeFile(requestFile, JSON.stringify({
+        controlSha: sha, sourceSha: sha, repository: 'happier-dev/happier', environment: 'dev',
+        versions: { mobile: '1.2.3' }, nodes: [node], upstream: {},
+      }));
+      process.env = {
+        ...originalEnv, PATH: `${dir}:${originalEnv.PATH}`, GITHUB_OUTPUT: githubOutput, FIXTURE_ANDROID_OUTCOME: outcome,
+      };
+      const run = runHostedNodes({ repoRoot: root, requestFile, operationDir });
+      if (outcome === 'failed') await assert.rejects(run, { exitCode: 1 });
+      else await run;
+      assert.equal(await readFile(githubOutput, 'utf8'), outcome === 'built' ? 'android_native_built=true\n' : '');
+    });
+  }
+});
+
 test('hosted node ingress admits exact source and supplies the placement contract', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'admitted-node-npm-'));
   t.after(() => rm(root, { recursive: true, force: true }));
