@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync, readFileSync, statfsSync, statSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, realpathSync, statfsSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -58,19 +58,23 @@ function existingParent(path) {
 // never observed, so they cannot fail or stall admission.
 const WSL_VIRTUAL_DISK_DRIVE = 'C:\\';
 
-function readWslVirtualDiskMount() {
-  if (process.platform !== 'linux') return null;
+function readLinuxMounts() {
+  if (process.platform !== 'linux') return [];
   let mounts;
   try { mounts = readFileSync('/proc/self/mounts', 'utf8'); }
-  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  catch (error) { if (error.code === 'ENOENT') return []; throw error; }
   const unescape = value => value.replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8)));
-  for (const line of mounts.split('\n')) {
-    const [device = '', mountPoint, type, options = ''] = line.split(' ');
+  return mounts.trimEnd().split('\n').map(line => {
+    const [device = '', mount = '', type, options = ''] = line.split(' ');
+    return { device: unescape(device), mount: unescape(mount), type, options };
+  });
+}
+
+function readWslVirtualDiskMount(mounts) {
+  return mounts.find(({ device, type, options }) => {
     const drvfs = type === 'drvfs' || (type === '9p' && /(?:^|,)aname=drvfs(?:[;,]|$)/.test(options));
-    // /proc/self/mounts escapes the backslash (`C:\134`); accept the bare `C:` form too.
-    if (drvfs && [WSL_VIRTUAL_DISK_DRIVE, WSL_VIRTUAL_DISK_DRIVE.slice(0, -1)].includes(unescape(device).toUpperCase())) return unescape(mountPoint);
-  }
-  return null;
+    return drvfs && [WSL_VIRTUAL_DISK_DRIVE, WSL_VIRTUAL_DISK_DRIVE.slice(0, -1)].includes(device.toUpperCase());
+  })?.mount;
 }
 
 function observeFilesystemSpace(parent, path) {
@@ -94,17 +98,41 @@ function observeFilesystemSpace(parent, path) {
   return { totalBytes, availableBytes, ...(filesystem ? { filesystem } : {}) };
 }
 
-export function observeWorkerFilesystem(path) {
+function inspectFilesystem(path, drive, observeSpace) {
   const parent = existingParent(path);
-  const observation = { device: String(statSync(parent).dev), ...observeFilesystemSpace(parent, path) };
-  const drive = readWslVirtualDiskMount();
+  const device = String(statSync(parent).dev);
+  const observation = { device, ...observeSpace(parent, path, device) };
   if (!drive || parent === drive || parent.startsWith(drive + '/')) return observation;
-  const host = observeFilesystemSpace(drive, drive);
+  const host = observeSpace(drive, drive, drive);
   if (host.availableBytes < observation.availableBytes) {
     observation.availableBytes = host.availableBytes;
     observation.hostFilesystem = drive;
   }
   return observation;
+}
+
+export function observeWorkerFilesystem(path) {
+  return inspectFilesystem(path, readWslVirtualDiskMount(readLinuxMounts()), observeFilesystemSpace);
+}
+
+export function createWorkerFilesystemSweep() {
+  const mounts = readLinuxMounts();
+  const drive = readWslVirtualDiskMount(mounts);
+  const mountPaths = new Set(mounts.map(({ mount }) => mount));
+  const observations = new Map();
+  if (!mountPaths.size) return path => inspectFilesystem(path, drive, observeFilesystemSpace);
+  return path => inspectFilesystem(path, drive, (parent, requested, device) => {
+    let mount = realpathSync(parent);
+    while (!mountPaths.has(mount) && dirname(mount) !== mount) mount = dirname(mount);
+    const key = JSON.stringify([device, mount]);
+    if (!observations.has(key)) {
+      try { observations.set(key, { value: observeFilesystemSpace(parent, requested) }); }
+      catch (error) { observations.set(key, { error }); }
+    }
+    const observation = observations.get(key);
+    if ('error' in observation) throw observation.error;
+    return observation.value;
+  });
 }
 
 function reapRetiredRuntimeBuildRoots(cacheBaseDir, procRoot, ownerUid) {

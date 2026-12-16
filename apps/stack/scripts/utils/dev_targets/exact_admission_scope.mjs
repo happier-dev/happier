@@ -17,17 +17,28 @@ function send(frame) {
 }
 
 async function observeCapacity(signal, watch) {
+  let advertisedHeadSupport = false;
   try {
     const { root } = await resolveNativeHostAdmissionContext(process.env, signal);
-    for await (const sample of watchAdmissionSamples(root, { signal, capacity: true })) {
+    for await (const sample of watchAdmissionSamples(root, { signal, capacity: true,
+      onCapacityHeadDrop: drop => { watch.dropCapacityHead = drop; },
+    })) {
       const { capacityWatchId, capacityWatchSequence, capacityReason, retiredOfferSlotId } = sample;
       if (sample.kind === 'watch-disconnected') {
         watch.id = undefined;
         send({ kind: 'unknown', code: 'worker-admission-broker-disconnected' });
       } else if (sample.capacityChanged === false && typeof capacityWatchId === 'string' && capacityWatchId
         && capacityWatchSequence === 0) {
+        const supportsHead = sample.capacityHeadSupported === true;
+        if (advertisedHeadSupport && !supportsHead) {
+          // A downgraded broker cannot retain pending heads. The scope still
+          // owns the verdicts of offers that reached an admitted continuation.
+          send({ kind: 'unknown', code: 'worker-admission-capacity-watch-unsupported', terminal: true });
+          return;
+        }
+        advertisedHeadSupport = supportsHead;
         watch.id = capacityWatchId;
-        send({ kind: 'baseline', capacityWatchId, capacityWatchSequence });
+        send({ kind: 'baseline', capacityWatchId, capacityWatchSequence, ...(supportsHead ? { offerVersion: 1 } : {}) });
         watch.started.resolve(true);
       } else if (!watch.id) {
         send({ kind: 'unknown', code: 'worker-admission-capacity-watch-unsupported', terminal: true });
@@ -67,9 +78,12 @@ function forwardAttemptOutput(readable, observe, isPayload, stream, attemptId) {
   readable.once('end', () => { if (pending.length) forward(pending); });
 }
 
-function startAttempt({ attemptId, admission, arrivedAt, queueFirst, capacityWatchId }, cliHomeDir, worker) {
+function startAttempt({ attemptId, admission, arrivedAt, queueFirst, capacityWatchId, capacityHeadId,
+  hostMemoryFloorKiB, hostDiskFloorBytes }, cliHomeDir, worker) {
   const execution = randomUUID();
   const env = { ...process.env, HAPPIER_REMOTE_EXEC_LIFELINE: '1', HAPPIER_REMOTE_EXEC_CONTROL_STDIN: '1' };
+  if (hostMemoryFloorKiB !== undefined) env.HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB = String(hostMemoryFloorKiB);
+  if (hostDiskFloorBytes !== undefined) env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES = String(hostDiskFloorBytes);
   if (env.TMPDIR === env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP) delete env.TMPDIR;
   delete env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
   const child = spawn('bash', [custody, 'run', join(cliHomeDir, 'remote-exec', `${execution}.pid`), execution,
@@ -78,6 +92,7 @@ function startAttempt({ attemptId, admission, arrivedAt, queueFirst, capacityWat
     ...(queueFirst ? ['--queue-first'] : []),
     ...(admission.requiredTools ? [`--required-tools=${admission.requiredTools}`] : []),
     `--exact-admission=${JSON.stringify(admission)}`, `--capacity-watch-id=${capacityWatchId}`,
+    ...(capacityHeadId ? [`--capacity-head-id=${capacityHeadId}`] : []),
     '--', process.execPath, entry, '--admitted', attemptId,
   ], { env, stdio: ['pipe', 'pipe', 'pipe'] });
   const grant = `HSTACK_ADMISSION_GRANT:${attemptId}:`;
@@ -107,15 +122,16 @@ function startAttempt({ attemptId, admission, arrivedAt, queueFirst, capacityWat
       }
     }
     if (!granted && line.startsWith(refusal)) {
-      const match = /^(HSTACK_[A-Z0-9_]+)(?::blocker=([a-z0-9-]+))?(?::armed=([a-z]+):seq=(\d+))?$/u.exec(line.slice(refusal.length));
+      const match = /^(HSTACK_[A-Z0-9_]+)(?::blocker=([a-z0-9-]+))?(?::armed=([a-z]+):seq=(\d+)(:head-held)?)?$/u.exec(line.slice(refusal.length));
       if (match) {
-        const [, code, blockingOfferSlotId, capacityReason, rawSequence] = match;
+        const [, code, blockingOfferSlotId, capacityReason, rawSequence, held] = match;
         const capacityWatchSequence = Number(rawSequence);
         refused = {
           code, preGrant: true,
           ...(blockingOfferSlotId ? { blockingOfferSlotId } : {}),
           ...(capacityReason && Number.isSafeInteger(capacityWatchSequence)
-            ? { capacityWatchArmed: true, capacityReason, capacityWatchSequence } : {}),
+            ? { capacityWatchArmed: true, capacityReason, capacityWatchSequence,
+              ...(capacityHeadId && held ? { capacityHeadHeld: true } : {}) } : {}),
         };
         return true;
       }
@@ -166,7 +182,11 @@ async function runScope(cliHomeDir, worker) {
   input.once('close', stop);
   const active = new Map();
   const watch = { id: undefined, started: Promise.withResolvers() };
-  const observing = observeCapacity(cancellation.signal, watch);
+  let watchEnded = false;
+  const observing = observeCapacity(cancellation.signal, watch).then(() => {
+    watchEnded = true;
+    if (!active.size) input.close();
+  });
   try {
     if (!await watch.started.promise || cancellation.signal.aborted) return;
     for await (const line of input) {
@@ -178,9 +198,24 @@ async function runScope(cliHomeDir, worker) {
           send({ kind: 'settled', attemptId, status: 75, code: 'worker-admission-broker-disconnected' });
           continue;
         }
+        if ([frame.hostMemoryFloorKiB, frame.hostDiskFloorBytes].some(
+          floor => floor !== undefined && (!Number.isSafeInteger(floor) || floor < 0),
+        )) {
+          send({ kind: 'settled', attemptId, status: 75, code: 'HSTACK_INVALID_ADMISSION' });
+          continue;
+        }
         const attempt = startAttempt(frame, cliHomeDir, worker);
         active.set(attemptId, attempt);
-        void attempt.completion.then(() => active.delete(attemptId));
+        void attempt.completion.then(() => {
+          active.delete(attemptId);
+          // A terminal watch cannot take another offer. Keep the stream open
+          // until any already accepted attempts have sent their own verdicts.
+          if (watchEnded && !active.size) input.close();
+        });
+      } else if (frame.kind === 'drop-capacity-head') {
+        if (watch.id && watch.id === frame.capacityWatchId && typeof frame.capacityHeadId === 'string' && frame.capacityHeadId) {
+          watch.dropCapacityHead?.(frame.capacityHeadId);
+        }
       } else if (frame.kind === 'cancel') active.get(attemptId)?.cancel();
       else if (frame.kind === 'payload') active.get(attemptId)?.payload(frame.launch);
     }

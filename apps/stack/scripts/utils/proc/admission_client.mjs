@@ -177,19 +177,26 @@ export async function setCommitAdmissionDiskIdle(env, idle) {
 
 /** The broker pushes admission/release and deadline crossings on the existing
  * control transport. Reconnection uses the same succession owner as samples. */
-export async function* watchAdmissionSamples(root, { signal, capacity = false } = {}) {
+export async function* watchAdmissionSamples(root, { signal, capacity = false, onCapacityHeadDrop } = {}) {
   while (!signal?.aborted) {
     const socket = await connectAdmissionBroker(root);
     const abort = () => socket.destroy();
     signal?.addEventListener('abort', abort, { once: true });
     try {
+      if (capacity) onCapacityHeadDrop?.(capacityHeadId => {
+        if (socket.writable) socket.write(JSON.stringify({ kind: 'drop-capacity-head', capacityHeadId }) + '\n');
+      });
       for await (const response of brokerResponses(socket, { kind: 'watch', ...(capacity ? { capacity: true } : {}) }, signal)) {
         if (response.kind !== 'sample') {
           throw Object.assign(new Error('Admission broker watch requires succession'), { code: 'HSTACK_ADMISSION_WATCH_UNAVAILABLE' });
         }
         yield response;
       }
-    } finally { signal?.removeEventListener('abort', abort); socket.destroy(); }
+    } finally {
+      if (capacity) onCapacityHeadDrop?.(undefined);
+      signal?.removeEventListener('abort', abort);
+      socket.destroy();
+    }
     if (capacity && !signal?.aborted) yield { kind: 'watch-disconnected' };
   }
 }
@@ -204,7 +211,8 @@ function failure(reason, failureId, cause, { refusal, exact, payloadStarted } = 
     const blocker = blockingOfferSlotId ? `:blocker=${blockingOfferSlotId}` : '';
     const watch = refusal.capacityReason
       ? `:armed=${refusal.capacityReason}:seq=${refusal.capacityWatchSequence}` : '';
-    console.error(`HSTACK_ADMISSION_PRE_GRANT:${failureId}:${reason}${blocker}${watch}`);
+    const head = exact && refusal.capacityHeadHeld ? ':head-held' : '';
+    console.error(`HSTACK_ADMISSION_PRE_GRANT:${failureId}:${reason}${blocker}${watch}${head}`);
   } else if (failureId && exact && refusal) {
     console.error(`HSTACK_ADMISSION_FAILURE:${failureId}:${reason}`);
   }
@@ -300,7 +308,7 @@ async function runPayload({ command, args, env, signal, onProgress }) {
   });
 }
 
-function admissionArrival(env) {
+export function admissionArrival(env) {
   const carriedArrival = Number(env.HAPPIER_COMMIT_GATE_ARRIVED_AT);
   const now = Date.now();
   return Number.isSafeInteger(carriedArrival) && carriedArrival > 0 ? Math.min(now, carriedArrival) : now;
@@ -314,7 +322,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
   locks = [], noWait = false, queueFirst = false, requireInherited = false, failureId, repoDir = process.cwd(),
   cpuCost = resolveAdmissionCpuCost(className), projects, component, entry, readJobPeakKiB,
   treeIds = [], selectedFiles = [], commandArgs = process.argv, measureFullCoherenceMemory = false, measureCompilerMemory = false,
-  exactAdmission, capacityWatchId,
+  exactAdmission, capacityWatchId, capacityHeadId,
   cacheBaseDir = process.env.HAPPIER_STACK_PM_CACHE_BASE_DIR, env = process.env, signal, settleStalledPayload = false } = {}, action) {
   if (typeof action !== 'function') throw new TypeError('Admission requires a task callback');
   // The explicitly prioritized run carries its priority through its own
@@ -485,7 +493,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     // has succeeded. The new broker uses resourceClass for the gate footprint.
     const diskClass = resourceClass === 'gate-entry-loads' ? 'validation' : resolveAdmissionDiskClass(className);
     const request = { kind: 'acquire', className: diskClass, resourceClass, floorKiB,
-      ...(exactAdmission && capacityWatchId ? { capacityWatchId } : {}),
+      ...(exactAdmission && capacityWatchId ? { capacityWatchId, ...(capacityHeadId ? { capacityHeadId } : {}) } : {}),
       ...(measurementKiB ? { compilerMemoryMeasurement: true } : compilerScopeBudget ? {
         compilerBudget: { reserveKiB: hostFloorKiB, scopeLimitKiB: compilerScopeBudget.scopeLimitKiB },
       } : {}),
@@ -533,6 +541,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               capacityWatchArmed: response.capacityWatchArmed,
               capacityReason: response.capacityReason,
               capacityWatchSequence: response.capacityWatchSequence,
+              capacityHeadHeld: response.capacityHeadHeld,
             });
           }
           if (exactAdmission && (response.kind === 'queued' || response.kind === 'capacity-wait'
@@ -788,7 +797,8 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
 }
 
 class AdmissionRefusal extends Error {
-  constructor(reason, cause, { preGrant = false, blockingOfferSlotId, capacityWatchArmed, capacityReason, capacityWatchSequence } = {}) {
+  constructor(reason, cause, { preGrant = false, blockingOfferSlotId, capacityWatchArmed, capacityReason, capacityWatchSequence,
+    capacityHeadHeld } = {}) {
     super(cause ?? 'Host admission refused the task');
     this.code = reason;
     this.cause = cause;
@@ -799,6 +809,7 @@ class AdmissionRefusal extends Error {
       && /^[a-z]+$/u.test(capacityReason) && Number.isSafeInteger(capacityWatchSequence) && capacityWatchSequence >= 0
       ? capacityReason : undefined;
     this.capacityWatchSequence = this.capacityReason ? capacityWatchSequence : undefined;
+    this.capacityHeadHeld = Boolean(this.capacityReason && capacityHeadHeld === true);
   }
 }
 
@@ -1216,12 +1227,16 @@ export async function runAdmissionClient(argv = process.argv.slice(2)) {
   }
   const exactEnvelope = value('exact-admission');
   const capacityWatchId = value('capacity-watch-id');
+  const capacityHeadId = value('capacity-head-id');
   const failureId = value('failure-id');
   const noWait = options.includes('--no-wait');
   const requireInherited = options.includes('--require-inherited');
   let exactAdmission;
   if (capacityWatchId !== undefined && (!capacityWatchId || exactEnvelope === undefined)) {
     throw new Error('Capacity watch ID requires an exact no-wait admission');
+  }
+  if (capacityHeadId !== undefined && (!capacityWatchId || !capacityHeadId)) {
+    throw new Error('Capacity head ID requires an exact no-wait admission watch');
   }
   if (exactEnvelope !== undefined) {
     if (!noWait || !failureId || requireInherited || validationPreparation || identityArgs.length || selectedFiles.length
@@ -1231,7 +1246,7 @@ export async function runAdmissionClient(argv = process.argv.slice(2)) {
     exactAdmission = readExactAdmission(exactEnvelope, { className: value('class'), requiredTools: value('required-tools') });
   }
   process.exitCode = await runAdmissionCommand({ ...identity, root, className: value('class'), validationPreparation,
-    exactAdmission, capacityWatchId,
+    exactAdmission, capacityWatchId, capacityHeadId,
     floorKiB: Number(value('floor-kib')), machine: value('machine'),
     projects, treeIds: exactAdmission?.judgment.treeIds ?? value('judged-trees')?.split(','),
     selectedFiles,

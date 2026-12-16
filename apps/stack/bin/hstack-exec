@@ -434,7 +434,7 @@ if [ "${1-}" = --heavyweight-admission ] || [ "${1-}" = --heavyweight-admission-
       --projects=*) heavyweight_admission_projects=${1#--projects=} ;;
       # The worker client gets the authored command identity and the same
       # validation inputs used for workspace preparation.
-      --arrived-at=*|--identity-arg=*|--identity-cwd=*|--judged-trees=*|--judged-file=*|--judged-files-file=*|--exact-admission=*|--capacity-watch-id=*|--component-relative-dir=*|--validation-kind=*|--preparation-scope=*|--repo-dir=*|--required-tools=*)
+      --arrived-at=*|--identity-arg=*|--identity-cwd=*|--judged-trees=*|--judged-file=*|--judged-files-file=*|--exact-admission=*|--capacity-watch-id=*|--capacity-head-id=*|--component-relative-dir=*|--validation-kind=*|--preparation-scope=*|--repo-dir=*|--required-tools=*)
         [ "${1%%=*}" != --exact-admission ] || heavyweight_exact_admission=1
         if [ "${1%%=*}" = --required-tools ]; then
           policy_requiredTools=$heavyweight_declared_tools

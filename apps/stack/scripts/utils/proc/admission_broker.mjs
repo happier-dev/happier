@@ -9,7 +9,7 @@ import { COLD_ADMISSION_CPU_CORES, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT
 import { createInterface } from 'node:readline';
 import { appendExecutionProvenance, DURATION_WINDOW, nearestRankP99 } from '../dev_targets/execution_provenance.mjs';
 import { pathToFileURL } from 'node:url';
-import { admitWorkerDiskBudget, inspectWorkerDiskBudget, workerDiskAdditionalBytes } from '../dev_targets/worker_disk_budget.mjs';
+import { admitWorkerDiskBudget, createWorkerFilesystemSweep, inspectWorkerDiskBudget, workerDiskAdditionalBytes } from '../dev_targets/worker_disk_budget.mjs';
 import { readLinuxProcessPssKiB, readLinuxWorkerProcesses } from './service_memory.mjs';
 import { createWorkspaceBuildResourceObservation, isWorkspaceBuildResourceRequest, workspaceBuildResourcePaths } from './workspace_build_admission.mjs';
 import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
@@ -1078,13 +1078,35 @@ export function createAdmissionBroker({ root,
     return { capacityReason, key: JSON.stringify([capacityReason, arrival, inputs]), offer: { ...inputs, arrivalOrder },
       blockingOfferSlotId };
   }
+  function dropCapacityHead(watch, id) {
+    const head = watch?.heads.get(id);
+    if (!head) return false;
+    watch.heads.delete(id);
+    if (head.capacityHeadBound) watch.bounds.delete(head.capacityHeadBound.key);
+    head.settled = true;
+    removeWaiting(head);
+    return true;
+  }
   function armCapacityWatch(item, blockingOfferSlotId) {
     const watch = capacityWatches.get(item.capacityWatchId);
     if (!watch || watch.socket.destroyed) return undefined;
     const bound = capacityWatchBound(item, blockingOfferSlotId);
     if (!bound) return undefined;
-    watch.bounds.set(bound.key, bound);
-    return { capacityWatchArmed: true, capacityReason: bound.capacityReason, capacityWatchSequence: watch.sequence };
+    // One nominated watch retains the arrival. Until the existing age rule
+    // protects it, this is still only an observation of a no-wait refusal.
+    const holdsHead = item.capacityHeadId !== undefined && bound.offer && canHoldHead(item);
+    if (holdsHead) {
+      const head = { ...item, socket: watch.socket, slot: undefined, noWait: false, capacityHeadWatch: watch,
+        capacityHeadReason: bound.capacityReason };
+      watch.heads.set(item.capacityHeadId, head);
+      if (protectedTurn(item, Date.now())) waiting.push(head);
+      else {
+        head.capacityHeadBound = bound;
+        watch.bounds.set(bound.key, bound);
+      }
+    } else watch.bounds.set(bound.key, bound);
+    return { capacityWatchArmed: true, capacityReason: bound.capacityReason, capacityWatchSequence: watch.sequence,
+      ...(holdsHead ? { capacityHeadHeld: true } : {}) };
   }
   function capacityEdge(watch, capacityReason, extra) {
     // A named edge covers the consumer's whole pass for that reason. Its
@@ -1113,14 +1135,17 @@ export function createAdmissionBroker({ root,
     watchDiskCapacityChanged = false;
     if (closing || !capacityWatches.size || !checkDisk) return;
     const diskByRequest = new Map();
+    let observeFilesystem;
     for (const watch of capacityWatches.values()) {
       if (watch.socket.destroyed) continue;
       for (const bound of watch.bounds.values()) {
         if (!bound.disk) continue;
         if (!diskByRequest.has(bound.diskKey)) {
           let fits = false;
-          try { fits = (await observeDiskAtOffer(bound.disk)).admitted; }
-          catch (error) { recordFailure(error); }
+          try {
+            observeFilesystem ??= createWorkerFilesystemSweep();
+            fits = (await observeDiskAtOffer({ ...bound.disk, observeFilesystem })).admitted;
+          } catch (error) { recordFailure(error); }
           diskByRequest.set(bound.diskKey, fits);
         }
         if (!diskByRequest.get(bound.diskKey)) continue;
@@ -1160,7 +1185,7 @@ export function createAdmissionBroker({ root,
     let snapshot;
     for (const [index, item] of queued.entries()) {
       const queuePosition = index + 1;
-      if (item.queuePosition === queuePosition) continue;
+      if (item.capacityHeadWatch || item.queuePosition === queuePosition) continue;
       item.queuePosition = queuePosition;
       // One shared status projection keeps a queue advance proportional to
       // its waiters instead of rescanning the queue for every notice.
@@ -1221,6 +1246,11 @@ export function createAdmissionBroker({ root,
     if (headPledge?.item === item) reserveHead();
   }
   function refuse(item, reason, cause, waitingFor) {
+    if (item.capacityHeadWatch) {
+      dropCapacityHead(item.capacityHeadWatch, item.capacityHeadId);
+      capacityEdge(item.capacityHeadWatch, item.capacityHeadReason);
+      return;
+    }
     const preGrant = item.noWait && !item.settled && !item.slot?.admitted;
     const blockingOfferSlotId = preGrant
       ? headWaitDetail(item, cpu, { requireProvisionalNoWait: true })?.blockingSlot?.slotId : undefined;
@@ -1643,6 +1673,16 @@ export function createAdmissionBroker({ root,
   }
   async function drain({ memoryObserved = false, newArrival } = {}) {
     cpu = readCpuForOffer();
+    const eligibilityTime = Date.now();
+    for (const watch of capacityWatches.values()) {
+      if (watch.socket.destroyed) continue;
+      for (const head of watch.heads.values()) {
+        if (!head.capacityHeadBound || !protectedTurn(head, eligibilityTime)) continue;
+        watch.bounds.delete(head.capacityHeadBound.key);
+        head.capacityHeadBound = undefined;
+        waiting.push(head);
+      }
+    }
     orderWaiting();
     const initialBudget = slotResourceBudget();
     const initialPressureHead = cpuPressureHead(Date.now());
@@ -1784,7 +1824,7 @@ export function createAdmissionBroker({ root,
         item.waitingForCpu = false;
         if (item.noWait) refuse(item, 'HSTACK_MEMORY_BUSY');
         else if (!backfillBlockedBy) {
-          if (item.locks.length) send(item.socket, { kind: 'capacity-wait' });
+          if (item.locks.length && !item.capacityHeadWatch) send(item.socket, { kind: 'capacity-wait' });
           const resources = readResources(item);
           if (!resources) continue;
           if (resources.publicationBlocked) {
@@ -1813,7 +1853,7 @@ export function createAdmissionBroker({ root,
         if (item.noWait) {
           item.waitReason = { check: 'protected-turn' };
           refuse(item, item.waitingForMemory ? 'HSTACK_MEMORY_BUSY' : 'HSTACK_CPU_BUSY');
-        } else if (item.locks.length) send(item.socket, { kind: 'capacity-wait' });
+        } else if (item.locks.length && !item.capacityHeadWatch) send(item.socket, { kind: 'capacity-wait' });
         continue;
       }
       if (!fits) {
@@ -1830,7 +1870,7 @@ export function createAdmissionBroker({ root,
         else {
           // Publication preference cannot block admitted work while this
           // request waits for that work to release its memory reservation.
-          if (item.locks.length) send(item.socket, { kind: 'capacity-wait' });
+          if (item.locks.length && !item.capacityHeadWatch) send(item.socket, { kind: 'capacity-wait' });
           // A head that cannot fit has not reached the client's resource
           // attempt yet. An active publication must not reserve its floor.
           const resources = readResources(item);
@@ -1867,6 +1907,25 @@ export function createAdmissionBroker({ root,
       if (!memoryObserved) {
         await observe();
         return drain({ memoryObserved: true });
+      }
+      if (item.capacityHeadWatch) {
+        if (resources.publicationBlocked) {
+          item.blocked = item.publicationBlocked = true;
+          item.resourceSnapshot = resources.snapshot;
+          continue;
+        }
+        // Preserve the turn from edge to fresh acquire. Even a ready watch
+        // does not acquire workspace locks, disk reservations or a slot.
+        head = item;
+        reserveHead(item);
+        headSurplus = surplusAfterHead(item, now);
+        headStartAt = undefined;
+        backfillBlockedBy = 'HSTACK_MEMORY_BUSY';
+        if (!item.capacityHeadReady) {
+          item.capacityHeadReady = true;
+          capacityEdge(item.capacityHeadWatch, item.capacityHeadReason);
+        }
+        continue;
       }
       let disk;
       try { disk = await observeDiskAtOffer(item); }
@@ -1943,7 +2002,7 @@ export function createAdmissionBroker({ root,
     });
     reserveHead(head);
     // Tell the pledging waiter what it holds, so it can resend it to a successor.
-    if (head?.headPledge && !head.socket.destroyed) {
+    if (head?.headPledge && !head.capacityHeadWatch && !head.socket.destroyed) {
       const held = { memoryKiB: Math.min(head.headPledge.memoryKiB, head.floorOptions?.at(-1).floorKiB ?? head.floorKiB),
         cpuCores: Math.min(head.headPledge.cpuCores, minimumCpuCores(head)) };
       // Only a change from what it last heard (nothing held at first) is sent.
@@ -2132,17 +2191,27 @@ export function createAdmissionBroker({ root,
         } finally { socket.end(); }
         return;
       }
+      if (request.kind === 'drop-capacity-head') {
+        const watch = capacityWatches.get(subscribers.get(socket)?.id);
+        if (dropCapacityHead(watch, request.capacityHeadId)) await drain();
+        return;
+      }
       if (request.kind === 'watch') {
         if (subscribers.size === 0) ramDisk = readLinuxRamDiskUsage();
         const capacity = request.capacity === true;
         const previous = subscribers.get(socket);
-        if (previous?.id) capacityWatches.delete(previous.id);
+        if (previous?.id) {
+          const previousWatch = capacityWatches.get(previous.id);
+          for (const id of previousWatch.heads.keys()) dropCapacityHead(previousWatch, id);
+          capacityWatches.delete(previous.id);
+        }
         const subscriber = { capacity };
         subscribers.set(socket, subscriber);
         if (capacity) {
           subscriber.id = randomUUID();
-          capacityWatches.set(subscriber.id, { id: subscriber.id, socket, sequence: 0, bounds: new Map() });
-          send(socket, { kind: 'sample', capacityWatchId: subscriber.id, capacityWatchSequence: 0, capacityChanged: false }, {});
+          capacityWatches.set(subscriber.id, { id: subscriber.id, socket, sequence: 0, bounds: new Map(), heads: new Map() });
+          send(socket, { kind: 'sample', capacityWatchId: subscriber.id, capacityWatchSequence: 0,
+            capacityChanged: false, capacityHeadSupported: true }, {});
         }
         refreshResourceCatchUp();
         return;
@@ -2321,6 +2390,11 @@ export function createAdmissionBroker({ root,
         send(socket, { kind: 'refused', reason: 'HSTACK_CAPACITY_WATCH_STALE', preGrant: true }, {});
         socket.end(); return;
       }
+      if (request.capacityHeadId !== undefined && (request.capacityWatchId === undefined
+        || typeof request.capacityHeadId !== 'string' || !request.capacityHeadId)) {
+        send(socket, { kind: 'refused', reason: 'HSTACK_INVALID_ADMISSION' }); socket.end(); return;
+      }
+      dropCapacityHead(capacityWatches.get(request.capacityWatchId), request.capacityHeadId);
       const parentSlot = admittedAncestor(request.pid);
       if (parentSlot) {
         send(socket, request.acceptsInheritedGrant === true
@@ -2381,11 +2455,16 @@ export function createAdmissionBroker({ root,
     socket.once('close', () => {
       controls.delete(socket);
       const subscriber = subscribers.get(socket);
-      if (subscriber?.id) capacityWatches.delete(subscriber.id);
+      const watch = capacityWatches.get(subscriber?.id);
+      if (watch) capacityWatches.delete(watch.id);
       if (subscribers.delete(socket)) {
         refreshResourceCatchUp();
         publishAdmissionStatus();
       }
+      if (watch?.heads.size) enqueue(async () => {
+        for (const id of watch.heads.keys()) dropCapacityHead(watch, id);
+        await drain();
+      });
       if (!item || item.settled) return;
       enqueue(async () => {
         if (item.slot) { removeWaiting(item); await release(item.slot); }

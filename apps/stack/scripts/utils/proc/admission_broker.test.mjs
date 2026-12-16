@@ -4,7 +4,7 @@ import { EventEmitter, once } from 'node:events';
 import { chmod, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import net, { createConnection, createServer, Socket } from 'node:net';
 import { syncBuiltinESMExports } from 'node:module';
-import { spawn, spawnSync } from 'node:child_process';
+import childProcessForDisk, { spawn, spawnSync } from 'node:child_process';
 import fs, { closeSync, openSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -3590,6 +3590,121 @@ for (const resource of ['memory', 'CPU']) test(`an overdue ${resource} head admi
   assert.equal((await requestAdmissionSample(root)).waitingCount, 0, 'the head starts as soon as its grant fits');
 });
 
+for (const [mode, title] of [
+  ['priority', 'a nominated capacity watch protects an achievable head of 7 GiB on queue-first refusal'],
+  ['aged', 'a nominated capacity watch protects an achievable head of 7 GiB when its waiting age elapses'],
+  ['ordinary', 'an ordinary package-dist head of 7 GiB starts before younger 1 GiB refills'],
+]) {
+  test(title, linux, async t => {
+    const gib = 1024 * 1024;
+    const headMemoryKiB = 7 * gib;
+    const { root, broker } = await fixture(t, { cpuCores: 32, readCpuPressure: () => 0,
+      readMemory: () => ({ availableMemoryKiB: headMemoryKiB, totalMemoryKiB: headMemoryKiB }),
+      admitDisk: () => ({ admitted: true }), checkDisk: () => ({ admitted: true }) });
+    const acquireRefill = () => acquire(root, gib, t, { noWait: true, cpuCost: 1 });
+    const holders = [];
+    for (let index = 0; index < 7; index += 1) {
+      holders.push(await (await acquire(root, gib, t, { cpuCost: 1 })).admit());
+    }
+    let watch;
+    let baseline;
+    if (mode !== 'ordinary') {
+      watch = await request(root, { kind: 'watch', capacity: true });
+      t.after(() => watch.socket.destroy());
+      baseline = await watch.next();
+    }
+    const arrival = Date.now();
+    let elapsed = 0;
+    const now = Date.now.bind(Date);
+    t.mock.method(Date, 'now', () => now() + elapsed);
+    const offerHead = () => acquire(root, headMemoryKiB, t, {
+      className: 'package-dist', cpuCost: 1,
+      arrivedAt: mode === 'ordinary' ? arrival - 2 * headReservationDelayMs : arrival,
+      queueFirst: mode === 'priority', noWait: Boolean(watch),
+      ...(watch && { capacityWatchId: baseline.capacityWatchId, capacityHeadId: 'old-package-dist' }),
+    });
+    const original = await offerHead();
+    let refusal;
+    if (watch) {
+      refusal = await original.next();
+      assert.equal(refusal.kind, 'refused');
+      assert.equal(refusal.preGrant, true);
+      assert.equal(refusal.capacityWatchArmed, true);
+    } else {
+      const queued = await requestAdmissionSample(root);
+      assert.equal(queued.waitingCount, 1);
+      assert.equal(queued.head?.className, 'package-dist');
+      assert.equal(queued.head?.minimumFloorKiB, headMemoryKiB);
+    }
+    if (mode === 'aged') {
+      await holders[0].release();
+      await requestAdmissionSample(root);
+      holders[0] = await (await acquireRefill()).admit();
+      elapsed = headReservationDelayMs + 1_000;
+    }
+
+    for (const holder of holders.slice(0, -1)) {
+      await holder.release();
+      await requestAdmissionSample(root);
+      const later = await (await acquireRefill()).next();
+      assert.equal(later.kind, 'refused', 'younger 1 GiB refills must not consume the protected head releases');
+      assert.equal(later.reason, 'HSTACK_MEMORY_BUSY');
+    }
+    assert.equal(broker.status().activeCount, 1, 'a retained head owns no slot');
+    await holders.at(-1).release();
+    await requestAdmissionSample(root);
+    if (watch) {
+      assert.equal(baseline.capacityHeadSupported, true);
+      assert.equal((await watch.next()).capacityReason, 'memory');
+      const late = await (await acquireRefill()).next();
+      assert.equal(late.kind, 'refused', 'the real reoffer gets the first chance after the edge');
+      assert.equal(refusal.capacityHeadHeld, true);
+    }
+    const selected = watch ? await offerHead() : original;
+    const admittedHead = await selected.admit();
+    assert.equal(admittedHead.admitted.floorKiB, headMemoryKiB);
+    assert.equal(broker.status().reservedMemoryKiB, headMemoryKiB);
+    await admittedHead.release();
+    await requestAdmissionSample(root);
+    const later = await (await acquireRefill()).admit();
+    assert.equal(later.admitted.floorKiB, gib);
+    await later.release();
+  });
+}
+
+test('withdrawing or disconnecting the nominated watch releases its head; other watches do not hold', linux, async t => {
+  for (const release of ['withdraw', 'disconnect', 'ordinary watch']) {
+    const { root, broker } = await fixture(t, { cpuCores: 32, readCpuPressure: () => 0 });
+    const holder = await (await acquire(root, 70, t, { cpuCost: 1 })).admit();
+    const watch = await request(root, { kind: 'watch', capacity: true });
+    t.after(() => watch.socket.destroy());
+    const { capacityWatchId } = await watch.next();
+    const capacityHeadId = 'cancellable-head';
+    const older = await acquire(root, 50, t, { noWait: true, capacityWatchId,
+      ...(release !== 'ordinary watch' && { capacityHeadId }),
+      arrivedAt: Date.now() - 2 * headReservationDelayMs, cpuCost: 1 });
+    const refusal = await older.next();
+    assert.equal(refusal.kind, 'refused');
+    assert.equal(refusal.capacityHeadHeld === true, release !== 'ordinary watch');
+    const smaller = () => acquire(root, 20, t, { noWait: true, cpuCost: 1 });
+    if (release !== 'ordinary watch') {
+      assert.equal((await (await smaller()).next()).kind, 'refused');
+      if (release === 'withdraw') {
+        watch.socket.write(JSON.stringify({ kind: 'drop-capacity-head', capacityHeadId }) + '\n');
+      } else {
+        const closed = once(watch.socket, 'close');
+        watch.socket.destroy();
+        await closed;
+      }
+      await requestAdmissionSample(root);
+    }
+    const admitted = await (await smaller()).admit();
+    assert.equal(broker.status().activeCount, 2);
+    await admitted.release();
+    await holder.release();
+  }
+});
+
 test('named watch retains an actual no-wait refusal behind a protected ordinary turn', { ...linux, timeout: 5000 }, async t => {
   const clock = captureRecoveryClock(t);
   const { root } = await fixture(t, { cpuCores: 7, readCpuPressure: () => 0 });
@@ -4670,7 +4785,7 @@ test('capacity subscribers receive only wake frames while legacy subscribers rec
   t.after(() => capacityWatch.socket.destroy());
   const baseline = await capacityWatch.next();
   assert.deepEqual(baseline, { kind: 'sample', capacityChanged: false,
-    capacityWatchId: baseline.capacityWatchId, capacityWatchSequence: 0 });
+    capacityWatchId: baseline.capacityWatchId, capacityWatchSequence: 0, capacityHeadSupported: true });
   assert.equal(typeof baseline.capacityWatchId, 'string');
   const legacyWatch = await request(root, { kind: 'watch' });
   t.after(() => legacyWatch.socket.destroy());
@@ -4679,6 +4794,7 @@ test('capacity subscribers receive only wake frames while legacy subscribers rec
   assert.equal(initial.activeCount, 0);
   assert.ok(Object.hasOwn(initial, 'expectedStartMs'));
   assert.equal(initial.capacityChanged, undefined);
+  assert.equal(initial.capacityHeadSupported, undefined);
 
   const holder = await (await acquire(root, 1, t)).admit();
   capacityWatch.socket.write(JSON.stringify({ kind: 'sample' }) + '\n');
@@ -4734,31 +4850,74 @@ test('a no-wait disk reservation refusal wakes when its holder idles without exi
   await holder.release();
 });
 
-test('named disk watch scans distinct scratch paths on one device', { ...linux, timeout: 5000 }, async t => {
+test('a disk watch pass observes each filesystem once across distinct retired scratch names', linux, async t => {
   const clock = captureRecoveryClock(t);
-  let observations = 0;
-  let availableBytes = 18_000_000_000;
-  const inspectDisk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.resourceClass,
-    observeFilesystem: () => {
-      observations += 1;
-      return { device: 'shared-device', totalBytes: 40_000_000_000, availableBytes };
-    } });
-  const { root } = await fixture(t, { admitDisk: inspectDisk, checkDisk: inspectDisk });
-  const watch = await request(root, { kind: 'watch', capacity: true });
-  t.after(() => watch.socket.destroy());
-  const { capacityWatchId } = await watch.next();
-  for (const name of ['render-a', 'render-b']) {
-    const diskScratch = join(root, name);
-    await mkdir(diskScratch, { mode: 0o700 });
-    const refusal = await (await acquire(root, 10, t, { resourceClass: 'gate-entry-loads',
-      minimumFreeBytes: 20_000_000_000, diskScratch, noWait: true, capacityWatchId })).next();
-    assert.equal(refusal.capacityReason, 'disk');
-  }
-  observations = 0;
-  availableBytes = 40_000_000_000;
+  const { root } = await fixture(t, {
+    admitDisk: request => inspectWorkerDiskBudget({ ...request, commandClass: 'validation' }),
+    checkDisk: request => inspectWorkerDiskBudget({ ...request, commandClass: 'validation' }),
+  });
+  const primary = fs.statSync(root).dev;
+  const secondary = fs.statSync('/dev/shm').dev;
+  if (primary === secondary) return t.skip('requires an independent scratch filesystem');
+  const free = new Map([[primary, 18_000_000], [secondary, 18_000_000]]);
+  const reads = [];
+  let primaryUnavailable = false;
+  const originalSpawn = spawnSync;
+  t.mock.method(childProcessForDisk, 'spawnSync', (command, args, options) => {
+    if (command !== 'df') return originalSpawn(command, args, options);
+    const device = fs.statSync(args.at(-1)).dev;
+    reads.push(device);
+    if (device === primary && primaryUnavailable) return { status: 1 };
+    return { status: 0, stdout: `Filesystem 1024-blocks Used Available Capacity Mounted on\nfixture 40000000 0 ${free.get(device)} 0% /\n` };
+  });
+  const nativeRead = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (path, ...args) =>
+    path === '/proc/self/mounts' ? '/dev/root / ext4 rw 0 0\n' : nativeRead(path, ...args));
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const subscribe = async () => {
+    const watch = await request(root, { kind: 'watch', capacity: true });
+    t.after(() => watch.socket.destroy());
+    const { capacityWatchId } = await watch.next();
+    return { ...watch, capacityWatchId };
+  };
+  const shared = await subscribe();
+  const otherMount = await subscribe();
+  const arm = async (watch, diskScratch) => {
+    const refused = await (await acquire(root, 10, t, { noWait: true, diskScratch,
+      minimumFreeBytes: 20_000_000_000, capacityWatchId: watch.capacityWatchId })).next();
+    assert.equal(refused.capacityReason, 'disk');
+  };
+  for (let index = 0; index < 100; index += 1) await arm(shared, join(root, 'retired-' + index));
+  await arm(otherMount, '/dev/shm/retired-other-mount');
+
+  reads.length = 0;
   await clock.tick();
-  assert.equal((await watch.next()).capacityReason, 'disk');
-  console.log(JSON.stringify({ sameDeviceDistinctScratchFilesystemObservations: observations }));
+  assert.equal(reads.length, 2, 'one physical observation on each of two filesystems');
+  assert.deepEqual(reads, [primary, secondary]);
+
+  let otherWoke = false;
+  const otherEdge = otherMount.next().then(edge => { otherWoke = true; return edge; });
+  let sharedWoke = false;
+  const sharedEdge = shared.next().then(edge => { sharedWoke = true; return edge; });
+  reads.length = 0;
+  primaryUnavailable = true;
+  free.set(secondary, 40_000_000);
+  await clock.tick();
+  await requestAdmissionSample(root);
+  assert.deepEqual(reads, [primary], 'an unreadable required mount is observed once per pass');
+  assert.equal(sharedWoke || otherWoke, false, 'unavailable primary does not wake either request');
+
+  primaryUnavailable = false;
+  free.set(secondary, 18_000_000);
+  free.set(primary, 40_000_000);
+  await clock.tick();
+  assert.equal((await sharedEdge).capacityReason, 'disk');
+  await requestAdmissionSample(root);
+  assert.equal(otherWoke, false, 'the second mount must independently recover');
+  free.set(secondary, 40_000_000);
+  await clock.tick();
+  assert.equal((await otherEdge).capacityReason, 'disk');
 });
 
 test('a no-wait offer reports a competing disk reservation found at ready', linux, async t => {

@@ -1327,7 +1327,8 @@ test('an exact admission offer carries the same identity and judgment without se
 test('an exact admission offer requires a usable Docker daemon only when requested',
   { skip: process.platform !== 'linux' }, async t => {
     const fixture = await restartFixture(t);
-    await fixture.native.setMemoryObservation({ availableMemoryKiB: 64 * 1024 * 1024, totalMemoryKiB: 64 * 1024 * 1024 });
+    const workerMemoryKiB = 64 * 1024 * 1024;
+    await fixture.native.setMemoryObservation({ availableMemoryKiB: workerMemoryKiB, totalMemoryKiB: workerMemoryKiB });
     writeFakeBin({ root: fixture.root, name: 'systemctl', content: '#!/bin/sh\nexit 1\n' });
     const trace = fixture.path('docker-calls');
     await writeFile(trace, '');
@@ -1337,16 +1338,18 @@ printf '%s\n' "$DOCKER_FIXTURE_STATUS" >> "$DOCKER_FIXTURE_TRACE"
 exit "$DOCKER_FIXTURE_STATUS"
 ` });
     const className = 'focused-validation';
-    const observations = admissionClient.watchAdmissionSamples(fixture.native.admissionRoot, { signal: t.signal, capacity: true });
-    const { value: baseline } = await observations.next();
-    assert.ok(baseline.capacityWatchId);
-    async function offer(id, requiredTools, dockerStatus) {
+    const { watchAdmissionSamples } = await import(pathToFileURL(fixture.native.admissionClientPath));
+    const watchStop = new AbortController();
+    const observations = watchAdmissionSamples(fixture.native.admissionRoot, {
+      signal: AbortSignal.any([watchStop.signal, t.signal]), capacity: true,
+    });
+    async function offer(capacityWatchId, id, requiredTools, dockerStatus) {
       const admission = await admissionClient.projectExactAdmission({ repoDir: fixture.root, phase: 'GREEN',
         request: { resourceClass: className, component: 'apps/stack', command: ['node', 'scripts/check.mjs'],
           tests: [], green: 'b'.repeat(40), requiredTools } });
       const { child, closed } = fixture.own(spawn('/bin/sh', [fixture.native.launcher, '--heavyweight-admission',
         `--class=${className}`, '--machine=worker', '--no-wait', `--failure-id=${id}`, `--required-tools=${requiredTools}`,
-        `--exact-admission=${JSON.stringify(admission)}`, `--capacity-watch-id=${baseline.capacityWatchId}`,
+        `--exact-admission=${JSON.stringify(admission)}`, `--capacity-watch-id=${capacityWatchId}`,
         '--', process.execPath, '-e', 'console.log("payload ran")'], {
         env: { ...buildNativeAdmissionFixtureEnv(), PATH: `${fixture.path('bin')}:${process.env.PATH}`,
           HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_STACK_PM_CACHE_BASE_DIR: '',
@@ -1359,21 +1362,27 @@ exit "$DOCKER_FIXTURE_STATUS"
       return { result: await closed, stdout, stderr };
     }
     try {
-      const unavailable = await offer('docker-dead', 'docker', 1);
+      const { value: baseline } = await observations.next();
+      const { capacityWatchId } = baseline;
+      assert.ok(capacityWatchId);
+      assert.equal((await fixture.native.brokerStatus()).totalMemoryKiB, workerMemoryKiB,
+        'the capacity watch starts the broker wired to the isolated worker memory observation');
+      const unavailable = await offer(capacityWatchId, 'docker-dead', 'docker', 1);
       assert.deepEqual(unavailable.result, [64, null], unavailable.stderr);
       assert.match(unavailable.stderr, /^HSTACK_EXACT_WORKER_INELIGIBLE:docker-dead:HSTACK_COMMAND_REQUIREMENTS_MISSING$/mu);
       assert.doesNotMatch(unavailable.stderr, /HSTACK_ADMISSION_GRANT:/u);
       assert.equal(unavailable.stdout, '');
-      const unrelated = await offer('tool-free', 'sh', 1);
+      const unrelated = await offer(capacityWatchId, 'tool-free', 'sh', 1);
       assert.deepEqual(unrelated.result, [0, null], unrelated.stderr);
       assert.equal(unrelated.stdout.trim(), 'payload ran');
       assert.equal(await readFile(trace, 'utf8'), '1\n');
-      const available = await offer('docker-ready', 'docker', 0);
+      const available = await offer(capacityWatchId, 'docker-ready', 'docker', 0);
       assert.deepEqual(available.result, [0, null], available.stderr);
       assert.match(available.stderr, /^HSTACK_ADMISSION_GRANT:docker-ready:/mu);
       assert.equal(available.stdout.trim(), 'payload ran');
       assert.equal(await readFile(trace, 'utf8'), '1\n0\n');
     } finally {
+      watchStop.abort();
       await observations.return();
     }
   });
@@ -1452,9 +1461,10 @@ Socket.prototype.write = function (chunk, ...args) {
 test('a scoped carrier suppresses a detached offer and rebinds a fresh native acquire on the same connection',
   { skip: process.platform !== 'linux', timeout: 10_000 }, async t => {
     const fixture = await restartFixture(t);
-    const watchRequests = [Promise.withResolvers(), Promise.withResolvers()];
-    const [firstWatch, successorWatch] = watchRequests.map(({ promise }) => promise);
+    const watchRequests = [Promise.withResolvers(), Promise.withResolvers(), Promise.withResolvers()];
+    const [firstWatch, successorWatch, unsupportedWatch] = watchRequests.map(({ promise }) => promise);
     const acquired = Promise.withResolvers();
+    const granted = Promise.withResolvers();
     const brokerConnections = new Set();
     const acquisitions = [];
     const broker = createServer(socket => {
@@ -1466,7 +1476,8 @@ test('a scoped carrier suppresses a detached offer and rebinds a fresh native ac
           watchRequests.shift()?.resolve(socket);
         } else if (request.kind === 'acquire') {
           acquisitions.push(request);
-          acquired.resolve(socket);
+          if (acquisitions.length === 1) acquired.resolve(socket);
+          if (acquisitions.length === 2) granted.resolve(socket);
         }
       });
     });
@@ -1496,8 +1507,9 @@ test('a scoped carrier suppresses a detached offer and rebinds a fresh native ac
       }
     };
     const send = (stream, frame) => stream.write(JSON.stringify(frame) + '\n');
-    const baseline = (socket, capacityWatchId) =>
-      send(socket, { kind: 'sample', capacityWatchId, capacityChanged: false, capacityWatchSequence: 0 });
+    const baseline = (socket, capacityWatchId, capacityHeadSupported) =>
+      send(socket, { kind: 'sample', capacityWatchId, capacityChanged: false, capacityWatchSequence: 0,
+        capacityHeadSupported });
     try {
       const original = await Promise.race([firstWatch, closed.then(() => assert.fail(stderr))]);
       baseline(original, 'watch-original');
@@ -1516,8 +1528,8 @@ test('a scoped carrier suppresses a detached offer and rebinds a fresh native ac
         code: 'worker-admission-broker-disconnected' });
       assert.deepEqual(acquisitions, []);
 
-      baseline(successor, 'watch-successor');
-      assert.deepEqual(await next(), { kind: 'baseline', capacityWatchId: 'watch-successor', capacityWatchSequence: 0 });
+      baseline(successor, 'watch-successor', true);
+      assert.deepEqual(await next(), { kind: 'baseline', capacityWatchId: 'watch-successor', capacityWatchSequence: 0, offerVersion: 1 });
       offer('old-epoch', 'watch-original');
       assert.deepEqual(await next(), { kind: 'settled', attemptId: 'old-epoch', status: 75,
         code: 'worker-admission-broker-disconnected' });
@@ -1546,6 +1558,118 @@ test('a scoped carrier suppresses a detached offer and rebinds a fresh native ac
       assert.deepEqual(await next(), { kind: 'settled', attemptId: 'live', status: 75,
         code: 'HSTACK_MEMORY_BUSY', preGrant: true, capacityWatchArmed: true, capacityReason: 'memory',
         capacityWatchSequence: 1, blockingOfferSlotId });
+
+      offer('active', 'watch-successor');
+      const active = await granted.promise;
+      const activeRequests = createInterface({ input: active, signal: t.signal })[Symbol.asyncIterator]();
+      const slotId = 'c0d0d356-c085-4782-a787-6fced7614c0e';
+      const admittedAt = Date.now();
+      send(active, { kind: 'reserved', floorKiB: acquisitions[1].floorKiB, slotAddress: fixture.path('active-slot') });
+      assert.equal(JSON.parse((await activeRequests.next()).value).kind, 'ready');
+      send(active, { kind: 'admitted', slotId, admittedAt });
+      assert.deepEqual(await next(), { kind: 'grant', attemptId: 'active', slotId, admittedAt });
+      assert.deepEqual(await next(), { kind: 'transfer', attemptId: 'active' });
+      successor.end();
+      assert.deepEqual(await next(), { kind: 'unknown', code: 'worker-admission-broker-disconnected' });
+      baseline(await unsupportedWatch, 'pre-head-successor');
+      assert.deepEqual(await next(), {
+        kind: 'unknown', code: 'worker-admission-capacity-watch-unsupported', terminal: true,
+      });
+      offer('after-terminal', 'watch-successor');
+      assert.deepEqual(await next(), { kind: 'settled', attemptId: 'after-terminal', status: 75,
+        code: 'worker-admission-broker-disconnected' });
+      assert.equal(acquisitions.length, 2, 'the terminal carrier cannot acquire again');
+      send(child.stdin, { kind: 'payload', attemptId: 'active', launch: 'exit 23' });
+      assert.deepEqual(await next(), { kind: 'settled', attemptId: 'active', status: 23 });
+      t.diagnostic('The active grant returned status 23 after the terminal capacity disposition.');
+
+      // The submitter keeps its custody pipe open. The observation owner's
+      // terminal disposition must still retire this carrier after its result.
+      assert.deepEqual(await Promise.race([
+        closed,
+        once(t.signal, 'abort').then(() => assert.fail('terminal watch left the idle carrier open')),
+      ]), [0, null], stderr);
+    } finally {
+      child.stdin.end();
+      await closed;
+    }
+  });
+
+test('one scoped capacity watch preserves each offer’s host floors and incumbent carry',
+  { skip: process.platform !== 'linux', timeout: 10_000 }, async t => {
+    const fixture = await restartFixture(t);
+    const sockets = new Set();
+    const requests = [];
+    const watchId = 'floor-watch';
+    const refusal = 'HSTACK_MEMORY_BUSY';
+    const frame = value => JSON.stringify(value) + '\n';
+    const broker = createServer(socket => {
+      sockets.add(socket);
+      socket.once('close', () => sockets.delete(socket));
+      createInterface({ input: socket }).once('line', line => {
+        const request = JSON.parse(line);
+        if (request.kind === 'watch' && request.capacity) {
+          socket.write(frame({ kind: 'sample', capacityWatchId: watchId, capacityChanged: false, capacityWatchSequence: 0,
+            capacityHeadSupported: true }));
+        } else if (request.kind === 'acquire') {
+          requests.push(request);
+          socket.end(frame({ kind: 'refused', reason: refusal, preGrant: true }));
+        }
+      });
+    });
+    t.after(() => {
+      for (const socket of sockets) socket.destroy();
+      broker.close();
+    });
+    broker.listen(brokerAddress(fixture.native.admissionRoot));
+    await once(broker, 'listening', { signal: t.signal });
+    const checkout = dirname(fixture.native.memoryOverridePath);
+    const driver = join(checkout, 'apps/stack/scripts/utils/dev_targets/exact_admission_scope.mjs');
+    await copyFile(new URL('../dev_targets/exact_admission_scope.mjs', import.meta.url), driver);
+    const { child, closed } = fixture.own(spawn(process.execPath, [driver, '--scope', fixture.path('cli'), 'fixture'], {
+      cwd: checkout, env: { ...buildNativeAdmissionFixtureEnv(), HAPPIER_DEV_TARGET_EXECUTION: '1',
+        HAPPIER_STACK_HOME_DIR: fixture.root,
+        HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB: '1024', HAPPIER_ADMISSION_PINNED_HOST_MEMORY_FLOOR_KIB: '512',
+        HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: '4000000000' }, stdio: ['pipe', 'pipe', 'pipe'],
+    }));
+    let stderr = '';
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.stdin.on('error', error => { stderr += error.message; });
+    const lines = createInterface({ input: child.stdout, signal: t.signal })[Symbol.asyncIterator]();
+    const next = async () => {
+      for (;;) {
+        const { value, done } = await lines.next();
+        assert.equal(done, false, stderr);
+        const response = JSON.parse(value);
+        if (response.kind !== 'stream') return response;
+      }
+    };
+    try {
+      const baseline = await next();
+      assert.equal(baseline.capacityWatchId, watchId);
+      const admission = await admissionClient.projectExactAdmission({ repoDir: checkout, phase: 'GREEN',
+        request: { resourceClass: 'focused-validation', component: '.', command: ['node', '--test'],
+          tests: [], green: 'b'.repeat(40) } });
+      const offer = (attemptId, floors) => child.stdin.write(frame({
+        kind: 'offer', attemptId, admission, arrivedAt: Date.now(), capacityWatchId: watchId, ...floors,
+      }));
+      for (const [attemptId, floors, expectedMemoryKiB, expectedDiskBytes] of [
+        ['incumbent', undefined, 1024, 4_000_000_000],
+        ['configured', { hostMemoryFloorKiB: 2048, hostDiskFloorBytes: 0 }, 2048, 0],
+        ['zero-memory', { hostMemoryFloorKiB: 0 }, 512, 4_000_000_000],
+      ]) {
+        offer(attemptId, floors);
+        assert.deepEqual(await next(), { kind: 'settled', attemptId, status: 75, code: refusal, preGrant: true });
+        const observed = requests.at(-1);
+        assert.deepEqual([observed.capacityWatchId, observed.autoHostMemoryFloorKiB, observed.minimumFreeBytes],
+          [watchId, expectedMemoryKiB, expectedDiskBytes], attemptId);
+      }
+      assert.equal(baseline.offerVersion, 1);
+      offer('malformed', { hostDiskFloorBytes: -1 });
+      assert.deepEqual(await next(), {
+        kind: 'settled', attemptId: 'malformed', status: 75, code: 'HSTACK_INVALID_ADMISSION',
+      });
+      assert.equal(requests.length, 3, 'a malformed floor cannot reach the broker');
     } finally {
       child.stdin.end();
       await closed;
