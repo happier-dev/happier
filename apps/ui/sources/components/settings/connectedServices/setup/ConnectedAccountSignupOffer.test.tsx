@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PluginConnectedAccountAuthenticationV2 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import type { PublicProviderOfferV1 } from '@happier-dev/protocol/plans/providerOffersV1';
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { Modal } from '@/modal';
 import { darkTheme } from '@/theme';
@@ -94,7 +94,7 @@ const flush = () =>
 
 describe('ConnectedAccountSignupOffer', () => {
   const homes = createHomeGovernanceHarness();
-  let offers: () => Response;
+  let offers: () => Response | Promise<Response>;
   let offerReads: string[];
   let dispose: (() => void) | null = null;
 
@@ -256,6 +256,68 @@ describe('ConnectedAccountSignupOffer', () => {
     expect(
       screen.findAllHostsByTestId('connect-sheet:signup:disclosure'),
     ).toHaveLength(0);
+  });
+
+  it.each([
+    ['an empty answer', () => Response.json({ offers: [] })],
+    ['a failed read', () => new Response('down', { status: 503 })],
+  ])('offers no referral from an earlier open while a reopened read is pending, then settles on %s', async (_name, settle) => {
+    await onHome(HAPPIER_CLOUD_SERVER_URL, true);
+    // An earlier case turned referral links off in the shared settings store.
+    await setShowReferralLinks(true);
+    offers = () => Response.json({ offers: [railwayOffer('referral_credit', 'Get $20 of Railway credit')] });
+    const first = await render();
+    await flush();
+    expect(first.findAllHostsByTestId('connect-sheet:signup:benefit')).not.toHaveLength(0);
+    await first.unmount();
+
+    const held = createDeferred<Response>();
+    offers = () => held.promise;
+    const reopened = await render();
+    await flush();
+    expect(offerReads).toHaveLength(2);
+    expect(reopened.findAllHostsByTestId('connect-sheet:signup:create')).toHaveLength(0);
+    expect(reopened.findAllHostsByTestId('connect-sheet:signup:benefit')).toHaveLength(0);
+
+    await act(async () => held.resolve(settle()));
+    await flush();
+    expect(reopened.findAllHostsByTestId('connect-sheet:signup:benefit')).toHaveLength(0);
+    expect(reopened.findAllHostsByTestId('connect-sheet:signup:disclosure')).toHaveLength(0);
+    await act(async () => {
+      await reopened.findByTestId('connect-sheet:signup:create')!.props.onPress();
+    });
+    expect(openBrowser.mock.calls.map(([url]) => url)).toEqual(['https://railway.com/']);
+  });
+
+  it.each([
+    ['an empty answer', () => Response.json({ offers: [] })],
+    ['a failed read', () => new Response('down', { status: 503 })],
+  ])('offers no referral that arrived after the sheet closed when the reopened read settles on %s', async (_name, settle) => {
+    await onHome(HAPPIER_CLOUD_SERVER_URL, true);
+    await setShowReferralLinks(true);
+    // The person closes the sheet before the first answer comes back.
+    const late = createDeferred<Response>();
+    offers = () => late.promise;
+    const first = await render();
+    await flush();
+    await first.unmount();
+    await act(async () => late.resolve(Response.json({ offers: [railwayOffer('referral_credit', 'Get $20 of Railway credit')] })));
+    await flush();
+
+    const held = createDeferred<Response>();
+    offers = () => held.promise;
+    const reopened = await render();
+    await flush();
+    expect(offerReads).toHaveLength(2);
+    expect(reopened.findAllHostsByTestId('connect-sheet:signup:benefit')).toHaveLength(0);
+
+    await act(async () => held.resolve(settle()));
+    await flush();
+    expect(reopened.findAllHostsByTestId('connect-sheet:signup:benefit')).toHaveLength(0);
+    await act(async () => {
+      await reopened.findByTestId('connect-sheet:signup:create')!.props.onPress();
+    });
+    expect(openBrowser.mock.calls.map(([url]) => url)).toEqual(['https://railway.com/']);
   });
 
   it('shows nothing and reads nothing on a custom Home with limits only', async () => {

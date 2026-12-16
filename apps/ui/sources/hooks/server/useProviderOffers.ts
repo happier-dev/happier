@@ -17,7 +17,8 @@ import { isDesktopHost } from '@/utils/platform/desktopHost';
 /**
  * The one reader of `GET /v1/provider-offers` (C3): the Connect sheet's "No account yet?" block and
  * Plans › How Happier is funded. The first mounted consumer opens demand and later consumers share
- * its answer. Reopening after demand ends shows the last answer while the fresh read runs.
+ * its answer. The answer belongs to the demand that read it: after demand ends, a reopen starts from
+ * `loading` and a failed fresh read says `error`, never the earlier answer.
  */
 
 export type ProviderOffersEntry = Readonly<{
@@ -50,6 +51,10 @@ function publish(account: ActiveServerAccountScopeLifetime, next: ProviderOffers
   const result = retainDeep(previous, next);
   if (previous === result) return;
   entries.set(account, result);
+  notify();
+}
+
+function notify(): void {
   for (const listener of listeners) listener();
 }
 
@@ -67,7 +72,8 @@ function load(account: ActiveServerAccountScopeLifetime): Promise<void> {
         },
         controller.signal,
       );
-      if (!account.isCurrent()) return;
+      // An answer nobody waits for anymore is dropped, so a later reopen never starts from it.
+      if (!account.isCurrent() || !demand.has(account)) return;
       publish(
         account,
         result.kind === 'unavailable'
@@ -78,7 +84,7 @@ function load(account: ActiveServerAccountScopeLifetime): Promise<void> {
             },
       );
     } catch (error) {
-      if (!account.isCurrent()) return;
+      if (!account.isCurrent() || !demand.has(account)) return;
       // A failed refresh keeps what was read before; with nothing read, the consumer says it failed.
       const previous = entries.get(account);
       if (!previous || previous.status === 'loading')
@@ -109,7 +115,10 @@ function retain(account: ActiveServerAccountScopeLifetime): () => void {
   return () => {
     const remaining = (demand.get(account) ?? 1) - 1;
     if (remaining > 0) demand.set(account, remaining);
-    else demand.delete(account);
+    else {
+      demand.delete(account);
+      if (entries.delete(account)) notify();
+    }
   };
 }
 
