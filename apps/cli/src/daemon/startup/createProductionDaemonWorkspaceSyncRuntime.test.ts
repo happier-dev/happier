@@ -4102,7 +4102,7 @@ describe('recovered requester cleanup target phase routing', () => {
       credentials: custodianCredentials,
       requesterMachineAdmissionBoundary: boundary,
       callWorkspaceTargetPhase,
-      readProjectWorkerDependencies: vi.fn(async () => []),
+      readProjectWorkerDependencies: vi.fn(() => []),
     }, factories);
     onTestFinished(async () => {
       axiosGet.mockRestore();
@@ -4528,7 +4528,7 @@ describe('recovered requester cleanup target phase routing', () => {
       credentials: custodianCredentials,
       requesterMachineAdmissionBoundary: boundary,
       callWorkspaceTargetPhase,
-      readProjectWorkerDependencies: vi.fn(async () => []),
+      readProjectWorkerDependencies: vi.fn(() => []),
     }, factories);
     onTestFinished(async () => {
       axiosGet.mockRestore();
@@ -4841,7 +4841,7 @@ describe('recovered requester cleanup target phase routing', () => {
       credentials: custodianCredentials,
       requesterMachineAdmissionBoundary: boundary,
       callWorkspaceTargetPhase,
-      readProjectWorkerDependencies: vi.fn(async () => []),
+      readProjectWorkerDependencies: vi.fn(() => []),
     }, factories);
     onTestFinished(async () => {
       await production.stop();
