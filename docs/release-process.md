@@ -1229,6 +1229,11 @@ immutable server release tag must resolve to the hosted image's candidate SHA.
 The trusted workflow-control checkout owns the Dockerfiles; the candidate stays
 the build context.
 
+Deploy ref promotion uses the exact candidate SHA and a Git lease on the observed
+ref. A concurrent change refuses the promotion. After an ambiguous push, the
+promoter reads the exact ref to settle the result. Docs promotion uses the SHA
+returned by this same operation in its job summary.
+
 Promotion then dispatches `deploy.yml` on `deploy/<environment>/<component>`,
 passing the publisher's exact `hosted_images` map, and waits for that run's
 recorded conclusion (`scripts/pipeline/deploy/dispatch-hosted-deploy.mjs`).
