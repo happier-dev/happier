@@ -85,7 +85,8 @@ it('opens a known Review from one bundled detail read without a standalone Artif
         expect(screen.findByTestId('review-detail:tab:changes')).not.toBeNull();
         expect(requests.filter(request => request.path === '/v1/reviews/get').map(({ search, body }) => ({ search, body })))
             .toEqual([{ search: '?includeContentArtifact=true', body: { reviewId: artifact.id } }]);
-        expect(requests.filter(request => request.path === '/v1/artifacts/read')).toEqual([]);
+        expect(requests.filter(request => request.path === '/v1/artifacts/read'
+            || request.path === `/v1/artifacts/${artifact.id}`)).toEqual([]);
     } finally { await screen.unmount(); }
 });
 
@@ -163,11 +164,13 @@ async function renderLatestOpened(artifact: Extract<DecryptedArtifact, { isDecry
     stored: readonly Extract<DecryptedArtifact, { isDecrypted: true }>[] = [artifact]) {
     const headerReads: string[] = [];
     fixture = await createSessionFilesViewFixture({ request: async (url, init) => {
-        const path = new URL(String(url)).pathname;
+        const { pathname: path, searchParams } = new URL(String(url));
         // These are pre-existing, unchanged rows. The Account's standby catch-up
         // has no Artifact changes to publish while the Review opens.
         if (path === '/v2/cursor') return Response.json(CurrentCursorResponseSchema.parse({ cursor: 0, changesFloor: 0 }));
-        if (path === '/v2/changes') return Response.json(ChangesResponseSchema.parse({ changes: [], nextCursor: 0 }));
+        if (path === '/v2/changes') return Response.json(ChangesResponseSchema.parse({
+            changes: [], nextCursor: Number(searchParams.get('after') ?? 0),
+        }));
         if (path === '/v1/artifacts/read') {
             headerReads.push(...((typeof init?.body === 'string' ? JSON.parse(init.body) : {}) as { artifactIds?: string[] }).artifactIds ?? []);
         }

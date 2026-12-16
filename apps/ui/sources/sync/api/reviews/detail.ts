@@ -23,10 +23,12 @@ export async function readReviewDetail(scope: ServerAccountScope, reviewId: stri
     let account: LazyActionAccountContext | undefined;
     let artifact: ReturnType<LazyActionAccountContext['readArtifactContent']> | undefined;
     let contentArtifact: ReturnType<typeof ReviewGetResponseV1Schema.parse>['contentArtifact'];
-    const borrowed = options?.openedContent;
+    const candidateContent = options?.openedContent;
+    const borrowed = candidateContent?.artifactId === reviewId && areServerAccountScopesEqual(candidateContent.scope, scope)
+        ? candidateContent : undefined;
     const readAccount = async () => account ??= await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
     const readArtifact = () => artifact ??= (async () => {
-        if (borrowed?.artifactId === reviewId && areServerAccountScopesEqual(borrowed.scope, scope)) {
+        if (borrowed) {
             return borrowed.read(signal);
         }
         const account = await readAccount();
@@ -46,7 +48,7 @@ export async function readReviewDetail(scope: ServerAccountScope, reviewId: stri
         const { contentArtifact: bundledArtifact, ...value } = ReviewGetResponseV1Schema.parse(result.result);
         contentArtifact = bundledArtifact;
         const human = await openReviewHumanStateV1(value.human, async () => {
-            if (!contentArtifact && !(borrowed?.artifactId === reviewId && areServerAccountScopesEqual(borrowed.scope, scope))) {
+            if (!contentArtifact && !borrowed) {
                 return (await readAccount()).resolveReviewResourceContext(reviewId, signal);
             }
             const content = await readArtifact();
@@ -59,7 +61,7 @@ export async function readReviewDetail(scope: ServerAccountScope, reviewId: stri
         // Account cannot open leaves the already-admitted aggregate available.
         const includeRecord = options?.includeRecord() === true;
         let recordFailure: HomeActionFailure | undefined;
-        const content = includeRecord || value.review.state === 'partial' ? await readArtifact().catch(error => {
+        const content = includeRecord || value.review.state === 'partial' ? await readArtifact().catch((error: unknown) => {
             recordFailure = homeDomainFailureFromActionFailure(normalizeActionExecutorThrownError(error), 'artifact.get');
             return null;
         }) : undefined;
@@ -68,13 +70,11 @@ export async function readReviewDetail(scope: ServerAccountScope, reviewId: stri
             : (content === null ? null : undefined);
         const partialRound = record?.rounds.find(round => round.ordinal === value.review.currentRoundOrdinal
             && round.state === 'partial');
-        // The opened record already carries this Review's associated-content codec; its comment
-        // reads take it from here instead of reading the Artifact header a second time.
-        const openedContent: OpenedArtifactViewContent | undefined = includeRecord && content?.openAssociatedContent
-            && content.sealAssociatedContent ? { scope, artifactId: reviewId, read: async (readSignal) => {
-                readSignal?.throwIfAborted();
-                return content;
-            } } : undefined;
+        // Give the mounted comment reader the Artifact view's Account-bound continuation.
+        // The codec for this finite Detail request expires when its observer releases it.
+        const openedContent = includeRecord && content && record
+            ? borrowed ?? (await (await readAccount()).prepareArtifactView(content.artifact, signal)).openedReviewContent
+            : undefined;
         return { kind: 'completed', value: { ...value, human, ...(partialRound ? { partialRound } : {}),
             ...(recordFailure ? { recordFailure } : {}),
             ...(includeRecord ? { record, artifact: content?.artifact ?? null, ...(openedContent ? { openedContent } : {}) } : {}) } };
