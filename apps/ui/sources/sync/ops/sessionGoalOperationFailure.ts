@@ -23,8 +23,25 @@ const GOAL_CONTROL_NOT_READY_ERROR_CODES: ReadonlySet<string> = new Set([
 
 const GOAL_CONTROL_UNSUPPORTED_ERROR_CODES: ReadonlySet<string> = new Set([
     'session_goal_control_unsupported',
+    'codex_goals_disabled',
     RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
     RPC_ERROR_CODES.METHOD_NOT_FOUND,
+]);
+
+/** Refused before anything was sent: the Agent doesn't take this change. */
+const GOAL_CHANGE_UNSUPPORTED_ERROR_CODES: ReadonlySet<string> = new Set([
+    'inactive_agent_control_unsupported',
+    'inactive_agent_goal_field_unsupported',
+    'claude_goal_mutation_unsupported',
+]);
+
+/** Refused before anything was sent: the Session's Machine, the Agent's runtime or its conversation isn't there now. */
+const GOAL_AGENT_UNAVAILABLE_ERROR_CODES: ReadonlySet<string> = new Set([
+    'session_goal_control_machine_unavailable',
+    'native_goal_control_unavailable',
+    'inactive_agent_runtime_unavailable',
+    'claude_goal_live_session_unavailable',
+    'codex_goal_thread_unavailable',
 ]);
 
 function isGoalControlNotReadyResult(result: SessionGoalFailureResult): boolean {
@@ -80,5 +97,27 @@ export function resolveSessionGoalFailurePresentation(
             message: t('session.workState.notRecordedMessage'),
         };
     }
-    return { title: t('common.error'), message: resolveActionExecutionErrorMessage(result, result.error) };
+    if (result.errorCode && GOAL_CHANGE_UNSUPPORTED_ERROR_CODES.has(result.errorCode)) {
+        return {
+            title: t('session.workState.notChangedTitle'),
+            message: t('session.workState.notChangedMessage'),
+        };
+    }
+    if (result.errorCode && GOAL_AGENT_UNAVAILABLE_ERROR_CODES.has(result.errorCode)) {
+        return {
+            title: t('session.workState.notChangedTitle'),
+            message: t('session.workState.notChangedUnavailableMessage'),
+        };
+    }
+    const knownMessage = resolveActionExecutionErrorMessage(result, '');
+    if (knownMessage) return { title: t('common.error'), message: knownMessage };
+    // Any other settlement phase leaves open whether the Agent made the change.
+    if (result.goalControlFailure) {
+        return {
+            title: t('session.workState.notConfirmedTitle'),
+            message: t('session.workState.notConfirmedMessage'),
+        };
+    }
+    // Only a code is left. The Session process and daemon log it with the request id; here it would mean nothing.
+    return { title: t('common.error'), message: t('errors.unknownError') };
 }
