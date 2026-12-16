@@ -149,13 +149,13 @@ function createDeferred<T>(): Deferred<T> {
   return { promise, resolve, reject };
 }
 
-// Both states follow a dispatched prompt, so a terminal service failure leaves these inputs' custody unknown.
+// A dispatched prompt without conclusive native evidence keeps unknown custody on managed exit.
 type PendingPromptAcceptance = Readonly<{
   turnId: string;
   inputIds: Extract<OpenCodeRuntimeEvent, { kind: 'turn-failed' }>['unresolvedInputIds'];
 }> & (
   | Readonly<{ kind: 'awaiting_response'; observe(): Promise<void> }>
-  | Readonly<{ kind: 'resolving_identity' }>
+  | Readonly<{ kind: 'resolving_identity'; acceptCompletedReply(): boolean }>
 );
 
 export function createOpenCodeServerRuntimeController(params: Readonly<{
@@ -1237,6 +1237,9 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   };
 
   const failTurnForTerminalService: OpenCodeManagedServerTurnInterruptionDeps['failTurnForTerminalService'] = async (snapshot, source) => {
+    const acceptance = pendingPromptAcceptance;
+    if (acceptance?.kind === 'resolving_identity' && ownsActiveHostTurn(acceptance.turnId)
+      && acceptance.acceptCompletedReply()) return;
     const turnId = claimOpenCodeActiveTurnForTerminalEvent(state);
     if (!turnId) return;
     const emittedAtMs = Date.now();
@@ -2671,7 +2674,10 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           }
           return { providerUserMessageId: null };
         }
-        const committedInput = createDeferred<string>();
+        const committedInput = createDeferred<Readonly<{
+          providerUserMessageId: string;
+          completedReply?: TerminalAssistantCandidate;
+        }>>();
         const retired = createDeferred<never>();
         let committedProviderUserMessageId: string | null = null;
         const observeAcceptance = async (): Promise<void> => {
@@ -2682,7 +2688,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
             const resolution = await adoptCurrentProviderUserMessageFromAuthoritativeInventory(messages, turnId, steering);
             if (resolution.status !== 'resolved' || pendingPromptAcceptance !== awaitingResponse) return;
             committedProviderUserMessageId = resolution.providerUserMessageId;
-            committedInput.resolve(resolution.providerUserMessageId);
+            committedInput.resolve({ providerUserMessageId: resolution.providerUserMessageId });
           } catch (error) {
             params.ctx.logger.debug('[OpenCodeServer] native input commit observation unavailable', { error });
           }
@@ -2715,7 +2721,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         try {
           const outcome = await Promise.race([
             submission,
-            committedInput.promise.then(id => ({ kind: 'committed' as const, id })),
+            committedInput.promise.then(() => ({ kind: 'committed' as const })),
             retired.promise,
           ]);
           if (outcome.kind === 'error') {
@@ -2745,6 +2751,22 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
             kind: 'resolving_identity',
             turnId,
             inputIds: dispatchedInputIds,
+            acceptCompletedReply() {
+              const nativeUserId = state.currentTurnProviderUserMessageId;
+              if (steering || !nativeUserId) return false;
+              // The authoritative inventory sets the ID before its best-effort index write.
+              // Only an exact, completed response can settle this input during that write.
+              const replies = normalizeOpenCodePromptResponseMessages(promptSubmission).filter(message => {
+                const projection = classifyOpenCodeMessageForProjection(message);
+                return projection.kind === 'assistant_transcript'
+                  && readNonBlankOpaqueIdentifier(projection.info?.sessionID) === providerSessionId
+                  && readNonBlankOpaqueIdentifier(projection.info?.parentID) === nativeUserId;
+              });
+              const reply = selectTerminalAssistantFromHistory(replies, 'prompt-response');
+              if (!reply?.text || reply.providerError !== null) return false;
+              committedInput.resolve({ providerUserMessageId: nativeUserId, completedReply: reply });
+              return true;
+            },
           };
           let authoritativeMessages: readonly unknown[];
           try {
@@ -2760,8 +2782,11 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
             );
           }
           assertPromptTurnStillOwnsDispatch();
-          const providerUserMessageResolution =
-            await adoptCurrentProviderUserMessageFromAuthoritativeInventory(authoritativeMessages, turnId, steering);
+          const providerUserMessageResolution = await Promise.race([
+            adoptCurrentProviderUserMessageFromAuthoritativeInventory(authoritativeMessages, turnId, steering),
+            committedInput.promise.then(receipt => ({ status: 'resolved' as const, ...receipt })),
+            retired.promise,
+          ]);
           if (providerUserMessageResolution.status !== 'resolved') {
             throw await failPromptIdentityResolution(
               providerUserMessageResolution.status === 'ambiguous'
@@ -2770,6 +2795,23 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
             );
           }
           providerUserMessageId = providerUserMessageResolution.providerUserMessageId;
+          if ('completedReply' in providerUserMessageResolution && providerUserMessageResolution.completedReply) {
+            const reply = providerUserMessageResolution.completedReply;
+            await publishObservedAssistantMessagesFromHistory([reply.message], turnId, reply);
+            if (ownsActiveHostTurn(turnId)) {
+              foregroundToolTracker.reset();
+              await completeOpenCodeTurnIfReady({
+                publishRuntimeEvent,
+                state,
+                foregroundToolTracker,
+                scope: params.scope,
+                resetCurrentTurnObservations,
+                status: {},
+                hasTerminalAssistantHistory: true,
+              });
+            }
+            return { providerUserMessageId };
+          }
         }
         assertPromptTurnStillOwnsDispatch();
         if (steering) {

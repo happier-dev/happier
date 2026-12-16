@@ -39,6 +39,145 @@ afterEach(() => {
 });
 
 describe('OpenCode server managed-service assembly', () => {
+  it.each([
+    { name: 'delivers a completed first prompt when OpenCode exits during native input identity publication', exitBeforeReceipt: false },
+    { name: 'keeps custody unknown when OpenCode exits after dispatch but before native receipt', exitBeforeReceipt: true },
+  ])('$name', async ({ exitBeforeReceipt }) => {
+    const nativeSessionId = 'ses-first-prompt';
+    const nativeUserId = 'msg-first-input';
+    const prompt = 'Reply with the first answer';
+    const reply = 'First answer';
+    const inputs: unknown[] = [];
+    let inventory: unknown[] = [];
+    const server = createServer(async (request, response) => {
+      const path = new URL(request.url ?? '/', 'http://localhost').pathname;
+      const json = (body: unknown) => response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+      if (path === '/event' || path === '/global/event') {
+        response.writeHead(200, { 'content-type': 'text/event-stream' });
+        response.write('data: {"type":"server.connected","properties":{}}\n\n');
+      } else if (path === '/global/health') {
+        json({ healthy: true, version: '1.19.0' });
+      } else if (path === '/session' || path === `/session/${nativeSessionId}`) {
+        json({ id: nativeSessionId, directory: '/repo' });
+      } else if (path === `/session/${nativeSessionId}/message` && request.method === 'POST') {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        inputs.push(input.parts);
+        const now = Date.now();
+        const user = { info: { id: nativeUserId, role: 'user', sessionID: nativeSessionId, time: { created: now } },
+          parts: input.parts };
+        const assistant = { info: { id: 'msg-first-answer', role: 'assistant', parentID: nativeUserId,
+          sessionID: nativeSessionId, finish: 'stop', time: { created: now, completed: now } },
+          parts: [{ type: 'text', text: reply }] };
+        inventory = [user, assistant];
+        json(assistant);
+      } else if (path === `/session/${nativeSessionId}/message`) {
+        json(inventory);
+      } else {
+        json([]);
+      }
+    });
+    const listening = once(server, 'listening');
+    server.listen(0, '127.0.0.1');
+    await listening;
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected loopback OpenCode HTTP address');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+    const ctx = createContextFixture({ managedServerBaseUrl: baseUrl });
+    const recordedIdentity = Promise.withResolvers<void>();
+    const persistIdentity = Promise.withResolvers<void>();
+    const dispatched = Promise.withResolvers<void>();
+    const closeUndeliveredRequest = Promise.withResolvers<void>();
+    let dispatches = 0;
+    vi.mocked(ctx.storage.daemonSession.set).mockImplementation(async (_key, value) => {
+      if (typeof value !== 'object' || value === null || !('ids' in value)
+        || !Array.isArray(value.ids) || !value.ids.includes(nativeUserId)) return;
+      recordedIdentity.resolve();
+      await persistIdentity.promise;
+    });
+    const handle = managedServiceHandle({ baseUrl, request: async input => {
+      const url = new URL(input.pathAndQuery, baseUrl);
+      if (input.method === 'POST' && url.pathname === `/session/${nativeSessionId}/message`) {
+        dispatches += 1;
+        dispatched.resolve();
+        if (exitBeforeReceipt) {
+          await closeUndeliveredRequest.promise;
+          throw new Error('Managed transport disconnected before sending the request');
+        }
+      }
+      const result = await fetch(url, {
+        method: input.method,
+        headers: input.headers,
+        body: input.body === undefined ? undefined : new TextDecoder().decode(input.body),
+        signal: input.signal,
+      });
+      return { ok: result.ok, status: result.status, statusText: result.statusText,
+        headers: Object.fromEntries(result.headers), body: result.body };
+    } });
+    let snapshot = handle.snapshot();
+    let notifyExit: ((snapshot: ManagedServiceSnapshot) => void) | undefined;
+    vi.mocked(ctx.managedServices.supervise).mockResolvedValueOnce({
+      ...handle, snapshot: () => snapshot,
+      observe(listener) {
+        notifyExit = listener;
+        listener(snapshot);
+        return { dispose() {} };
+      },
+    });
+    const assembly = await createOpenCodeServerRuntimeAssembly({
+      ctx, directory: '/repo', happierSessionId: 'first-send', endpoint: { mode: 'managed-spawn' },
+      request: { kind: 'create', sessionId: 'first-send', cwd: '/repo' },
+    });
+    const events: AgentSessionRuntimeEvent[] = [];
+    const watch = assembly.runtime.watch(event => events.push(event));
+    try {
+      const send = assembly.runtime.send({ inputIds: ['first-input'], input: { text: prompt },
+        delivery: { kind: 'newTurn', turnId: 'first-turn' } });
+      const trigger = exitBeforeReceipt ? dispatched.promise : recordedIdentity.promise;
+      await Promise.race([trigger, send.then(() => {
+        throw new Error('Send settled before the managed exit injection point');
+      })]);
+      expect(inputs).toEqual(exitBeforeReceipt ? [] : [[{ type: 'text', text: prompt }]]);
+      expect(notifyExit).toBeTypeOf('function');
+      snapshot = { ...snapshot, state: 'unhealthy',
+        diagnostics: [{ code: 'plugin_managed_server_process_exited', severity: 'error' }] };
+      notifyExit?.(snapshot);
+      persistIdentity.resolve();
+
+      const result = await send;
+      const outcomes = events.filter(event => event.kind === 'input-accepted'
+        || event.kind === 'input-custody-unknown' || event.kind === 'input-rejected'
+        || event.kind === 'transcript-message-committed' || event.kind === 'turn-complete' || event.kind === 'turn-failed');
+      expect(dispatches).toBe(1);
+      if (exitBeforeReceipt) {
+        expect(inputs).toEqual([]);
+        expect(result).toMatchObject({ status: 'unavailable', retryable: false,
+          diagnostic: { code: 'opencode_input_custody_unknown' } });
+        expect(outcomes).toEqual([
+          expect.objectContaining({ kind: 'input-custody-unknown', inputIds: ['first-input'],
+            issue: expect.objectContaining({ code: 'opencode_input_custody_unknown' }) }),
+        ]);
+        return;
+      }
+      expect({ result, outcomes }).toEqual({
+        result: { status: 'admitted' },
+        outcomes: [
+          expect.objectContaining({ kind: 'input-accepted', inputIds: ['first-input'] }),
+          expect.objectContaining({ kind: 'transcript-message-committed', role: 'assistant', text: reply }),
+          expect.objectContaining({ kind: 'turn-complete', turnId: 'first-turn' }),
+        ],
+      });
+    } finally {
+      closeUndeliveredRequest.resolve();
+      persistIdentity.resolve();
+      await watch.dispose();
+      await assembly.dispose();
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+
   it.each(['session', 'execution_run'] as const)('settles an admitted %s turn on managed process exit without a provider event or completion poll', async scope => {
     const managedServerBaseUrl = 'http://127.0.0.1:49213';
     const ctx = createContextFixture({ managedServerBaseUrl });
