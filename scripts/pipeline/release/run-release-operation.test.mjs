@@ -566,10 +566,10 @@ test('approved production CI waivers run server-only and web-only releases throu
     ...request, entry: 'hosted', sourceChecksWaived: true, overrideReason: reason,
     risks: { mysqlContract: true, platformServices: true, trustRoots: true },
   };
-  const validateSource = async ({ sourceSha, needs }) => {
+  const dispatchSourceValidation = async ({ sourceSha, needs }) => {
     assert.equal(sourceSha, sha);
     assert.deepEqual(needs, { contracts: true, mysql: false, platform: false, trustRoots: true });
-    return { validatedSourceSha: sha, sourceContractsResult: 'success', gates: { trustRoots: 'success' } };
+    return async () => ({ validatedSourceSha: sha, sourceContractsResult: 'success', gates: { trustRoots: 'success' } });
   };
   for (const [target, product] of [['server', 'server'], ['ui', 'ui-web']]) {
     await t.test(target, async () => {
@@ -578,7 +578,7 @@ test('approved production CI waivers run server-only and web-only releases throu
       const observe = ({ id }) => ({ sourceSha: sha, version, id });
       const hostedAdmission = () => admitRelease({ ...hostedRequest, bumpPlan: {
         publish_server_runtime_needed: product === 'server', publish_ui_web_needed: product === 'ui-web',
-      } }, { validateSource });
+      } }, { dispatchSourceValidation });
       const status = await runRelease({
         mode: 'local', platform: 'darwin', operationDir,
         admit: hostedAdmission,
@@ -611,7 +611,7 @@ test('approved production CI waivers run server-only and web-only releases throu
 
       const hosted = await admitRelease({ ...hostedRequest, bumpPlan: {
         publish_server_runtime_needed: product === 'server', publish_ui_web_needed: product === 'ui-web',
-      } }, { validateSource });
+      } }, { dispatchSourceValidation });
       assertWaived(hosted.ciWaiver);
       assert.equal(hosted.sourceContractsResult, 'success');
       assert.equal(hosted.sourceBinarySmokeValidated, false);
@@ -702,8 +702,9 @@ else process.exit(91);
     await sourceFile('scripts/release/installers/fixture.sh', '# trust-root change');
     git('commit', '-m', 'fixture trust-root change');
     const changed = git('rev-parse', 'HEAD');
-    const inputs = { ...project('server:build'), authorized_promotion_source_sha: changed };
-    await assert.rejects(admit(inputs), /successful installer and updater trust validation/);
+    const source = { authorized_promotion_source_sha: changed };
+    await admit({ ...project('server:build'), ...source });
+    await assert.rejects(admit({ ...project('server:sign-darwin'), ...source }), /successful installer and updater trust validation/);
   });
 });
 
@@ -1052,10 +1053,15 @@ test('the approved hotfix and hosted bump plan agree on exact-source server and 
 test -z "$RELEASE_BOT_PRIVATE_KEY" || exit 81
 echo '{"hash":"fixture","sources":[{"type":"contents","id":"native","hash":"same"}]}'
 `, { mode: 0o755 });
-  async function serveCi(sourceSha, extraLanes = [], variables = {}) {
+  async function serveCi(sourceSha, extraLanes = [], variables = {}, { run = {}, contracts = {}, completeAfter } = {}) {
     await rm(appKeyReads, { force: true });
+    const ciRun = run === null ? null : {
+      id: 21, path: '.github/workflows/tests.yml', head_sha: sourceSha, head_branch: 'hotfix/fixture',
+      event: 'push', head_repository: { full_name: repository }, status: 'completed', conclusion: 'success',
+      ...run,
+    };
     await writeFile(join(dir, 'gh'), `#!/usr/bin/env node
-const { appendFileSync, writeFileSync } = require('node:fs');
+const { appendFileSync, existsSync, watchFile, unwatchFile, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 if (process.argv.join(' ').includes('status=in_progress')) process.exit(0);
 const route = process.argv[3] ?? '';
@@ -1069,15 +1075,36 @@ if (process.argv[2] === 'api' && route.startsWith('repos/${repository}/actions/v
 else if (route.includes('/workflows/release.yml/runs?')) console.log(JSON.stringify({ workflow_runs: [${JSON.stringify(nativeRun)}] }));
 else if (route.includes('/runs/20/artifacts?')) console.log(JSON.stringify([{ artifacts: [${JSON.stringify(nativeArtifact)}] }]));
 else if (route.endsWith('/artifacts/200/zip')) process.stdout.write(Buffer.from('${archive.stdout.toString('base64')}', 'base64'));
-else if (process.argv[2] === 'api') console.log(JSON.stringify(${JSON.stringify({
-  id: 21, path: '.github/workflows/tests.yml', head_sha: sourceSha, head_branch: 'hotfix/fixture',
-  event: 'push', head_repository: { full_name: repository }, status: 'completed', conclusion: 'success',
-})}));
+else if (process.argv[2] === 'api' && route === 'repos/${repository}/actions/runs/21') {
+  const run = ${JSON.stringify(ciRun)};
+  if (!run) {
+    console.error('HTTP 404: CI run not found');
+    process.exit(1);
+  }
+  const completionMarker = ${JSON.stringify(completeAfter ?? '')};
+  const report = () => console.log(JSON.stringify(completionMarker && existsSync(completionMarker)
+    ? { ...run, status: 'completed', conclusion: 'success' } : run));
+  if (completionMarker && process.argv.includes('--include') && !existsSync(completionMarker)) {
+    // Both the coordinator and the unsigned worker must make progress for CI to settle.
+    const timer = setTimeout(() => {
+      unwatchFile(completionMarker);
+      console.log(JSON.stringify({ ...run, status: 'completed', conclusion: 'failure' }));
+    }, 10000);
+    function finish() {
+      if (!existsSync(completionMarker)) return;
+      unwatchFile(completionMarker);
+      clearTimeout(timer);
+      report();
+    }
+    watchFile(completionMarker, { interval: 20 }, finish);
+    finish();
+  } else report();
+}
 else if (process.argv[2] === 'run' && process.argv[3] === 'download') writeFileSync(join(process.argv.at(-1), 'ci-summary.json'), JSON.stringify(${JSON.stringify({
   schemaVersion: 1, runId: '21', sourceSha, failures: [], lanes: [
     { id: 'ci_plan', result: 'success', outputs: Object.fromEntries(classifiers.map((id) => [`run_${id}`, 'false'])) },
     { id: 'trusted_ref_guard', result: 'success' },
-    { id: 'release-contracts', result: 'success', outputs: { source_suite: 'release-contracts', source_sha: sourceSha, source_profile: 'stable', source_policy: 'production' } },
+    { id: 'release-contracts', result: 'success', outputs: { source_suite: 'release-contracts', source_sha: sourceSha, source_profile: 'stable', source_policy: 'production', ...contracts } },
     ...extraLanes,
   ],
 })}));
@@ -1121,21 +1148,33 @@ else process.exit(91);
       CI_RUN_ID: '21', CI_SOURCE_SHA: head, NEEDS_JSON: JSON.stringify(needs) } });
     const run = { id: 21, path: '.github/workflows/tests.yml', head_sha: head, head_branch: 'dev',
       event: 'push', head_repository: { full_name: repository }, status: 'completed', conclusion: 'success' };
+    const ciCompleted = join(dir, 'dev-ci-completed');
+    await writeFile(ciCompleted, '');
     await writeFile(join(dir, 'gh'), `#!/bin/sh
 case "$*" in
   *status=in_progress*) exit 0;;
-  api*) echo '${JSON.stringify(run)}';;
+  api*--include) touch '${ciCompleted}'; echo '${JSON.stringify(run)}';;
+  api*) if [ -f '${ciCompleted}' ]; then echo '${JSON.stringify(run)}'
+    else echo '${JSON.stringify({ ...run, status: 'queued', conclusion: null })}'; fi;;
   "run download"*) for last do :; done; cp '${join(dir, 'ci-summary.json')}' "$last/ci-summary.json";;
   *) exit 91;;
 esac
 `, { mode: 0o755 });
-    const admitted = await admitRelease({ repoRoot: root, repository, environment: 'dev', profile: 'integrated',
-      sourceSha: head, controlSha: head, entry: 'local', ciRunId: '21', deployTargets: ['cli'] });
+    const request = { repoRoot: root, repository, environment: 'dev', profile: 'integrated',
+      sourceSha: head, controlSha: head, entry: 'local', ciRunId: '21', deployTargets: ['cli'] };
+    const admitted = await admitRelease(request);
     assert.equal(admitted.sourceContractsResult, 'success');
     assert.equal(admitted.devHeadSha, head);
     assert.ok(ids(admitted).includes('terminal:issues'));
     assert.equal(admitted.risks.mysqlContract, false);
     assert.equal(admitted.risks.platformServices, false);
+
+    await rm(ciCompleted);
+    const queued = await admitRelease(request, { deferSourceEvidence: true });
+    assert.equal(queued.sourceSha, head);
+    assert.equal(queued.ciRunId, '21');
+    await assert.rejects(readFile(ciCompleted), { code: 'ENOENT' });
+    assert.equal((await queued.verifySource()).sourceContractsResult, 'success');
   });
 
   await t.test('hosted CLI refuses missing hotfix analysis before reading native baselines or installing', async () => {
@@ -1185,6 +1224,77 @@ case " $* " in
 esac
 `, { mode: 0o755 });
   await writeFile(join(dir, 'security'), '#!/bin/sh\nexit 44\n', { mode: 0o755 });
+  await t.test('pending exact hotfix CI admits only unsigned work and resume checks the bound proof again', async () => {
+    const built = join(dir, 'hotfix-build-complete');
+    const sourceSha = scopedSource(['apps/server/package.json', 'packages/relay-server/package.json'], {
+      'scripts/pipeline/release/publish-server-runtime.mjs': `
+        import assert from 'node:assert/strict';
+        import { execFileSync } from 'node:child_process';
+        import { mkdirSync, writeFileSync } from 'node:fs';
+        assert.equal(process.env.RELEASE_BOT_PRIVATE_KEY, undefined);
+        assert.equal(process.argv[process.argv.indexOf('--phase') + 1], 'build-candidate');
+        mkdirSync('dist/release-assets/server', { recursive: true });
+        writeFileSync('dist/release-assets/server/fixture.tar.gz', 'unsigned');
+        writeFileSync(${JSON.stringify(built)}, execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim());
+      `,
+    });
+    const input = request(sourceSha, false, 'server,server_runner');
+    const operationDir = join(dir, 'overlap-operation');
+    const mode = { repoRoot: root, mode: 'local', operationDir, dryRun: true };
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    try {
+      for (const [run, reason] of [
+        [null, /HTTP 404: CI run not found/u],
+        [{ conclusion: 'failure' }, /not a successful canonical push CI/u],
+        [{ status: 'queued', conclusion: null, head_sha: changed }, /not a successful canonical push CI/u],
+      ]) {
+        await serveCi(sourceSha, [], {}, { run });
+        await assert.rejects(runReleaseOperation(input, mode), reason);
+        await assert.rejects(readFile(built), { code: 'ENOENT' });
+      }
+
+      const run = { status: 'in_progress', conclusion: null };
+      await serveCi(sourceSha, [], {}, { run, completeAfter: built });
+      const workflow = parse(await readFile(join(repoRoot, '.github/workflows/release.yml'), 'utf8'));
+      const dispatchRequest = { ...input, versions: { server: '1.2.4' } };
+      async function admitWorker(id, output) {
+        const node = RELEASE_NODES.find((candidate) => candidate.id === id);
+        const inputs = projectHostedReleaseNodeInputs([node], dispatchRequest, () => undefined);
+        const worker = await nodeRequestFromWorkflow(workflow, inputs, repository);
+        return admitHostedNodes(worker, { repoRoot: root, output });
+      }
+      const admittedBuild = join(dir, 'overlap-build-node.json');
+      await admitWorker('server:build', admittedBuild);
+      const worker = JSON.parse(await readFile(admittedBuild, 'utf8'));
+      assert.deepEqual(worker.nodes, ['server:build']);
+      assert.equal(worker.sourceSha, sourceSha);
+      assert.equal(worker.ciRunId, '21');
+      const admittedSigner = join(dir, 'overlap-sign-node.json');
+      await assert.rejects(admitWorker('server:sign-darwin', admittedSigner), /not a successful canonical push CI/u);
+      await assert.rejects(readFile(admittedSigner), { code: 'ENOENT' });
+
+      const status = await runReleaseOperation(input, mode);
+      assert.equal(await readFile(built, 'utf8'), sourceSha);
+      assert.equal(status.terminal, 'complete');
+      assert.equal(status.surfaces.find(({ id }) => id === 'server:build')?.result, 'success');
+
+      const resume = () => runReleaseOperation({ ...input, sourceSha: undefined, ciRunId: undefined }, {
+        ...mode, resumeOperation: input.operationId,
+      });
+      await rm(built);
+      for (const contracts of [{ source_sha: changed }, { source_profile: 'integrated' }]) {
+        await serveCi(sourceSha, [], {}, { contracts });
+        await assert.rejects(resume(), /Hotfix requires exact-SHA release-contracts proof for stable production/u);
+      }
+      await serveCi(sourceSha);
+      assert.equal((await resume()).terminal, 'complete');
+      await assert.rejects(readFile(built), { code: 'ENOENT' }, 'resume rebuilt its completed unsigned candidate');
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
   async function localAppRelease(id, { source, ui_expo_action = 'none', desktop_mode = 'build_and_publish' }, env) {
     const operationId = `rel_hotfix_${id}`;
     const grant = request(source, ui_expo_action === 'ota', 'ui').packet({ ui_expo_action, desktop_mode, hmaint_operation_id: operationId });
@@ -1369,14 +1479,14 @@ esac
       const prepared = await prepareHotfix(inputs);
       let selection;
       const admitted = await admitRelease({ ...prepared, entry: 'hosted', repoRoot: root, risks }, {
-        validateSource: async (input) => {
+        dispatchSourceValidation: async (input) => {
           assert.equal(input.sourceSha, serverOnly);
           assert.equal(input.sourceBranch, 'dev');
           assert.equal(input.profile, 'hotfix');
           selection = input.needs;
-          return { validatedSourceSha: serverOnly, gates: {
+          return async () => ({ validatedSourceSha: serverOnly, gates: {
             mysql: 'success', platform: 'success', trustRoots: 'success',
-          } };
+          } });
         },
       });
       assert.equal(admitted.sourceContractsResult, 'success');

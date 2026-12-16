@@ -1,8 +1,8 @@
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { npmCandidateNodes, npmProductsForNode, planGraph, releaseNodeVersion } from './release-graph.mjs';
+import { canBuildBeforeSourceValidation, npmCandidateNodes, npmProductsForNode, planGraph, releaseNodeVersion } from './release-graph.mjs';
 import { RELEASE_VERIFICATION_RISK_IDS } from '../release-validation/release-risk.mjs';
-import { summarizeReleaseStatus } from './summarize-release-status.mjs';
+import { SOURCE_CI_ADMISSION_SURFACE, summarizeReleaseStatus } from './summarize-release-status.mjs';
 
 import { HostedRunFailedError } from '../deploy/dispatch-and-await-run.mjs';
 import { allowlistReleaseBuildEnv } from '../secrets/load-secrets.mjs';
@@ -19,10 +19,15 @@ export async function runRelease({
 }) {
   const request = await admit();
   const nodes = planGraph(request, { dryRun, resumeNodeIds: resume?.nodeIds ?? admittedNodeIds, requestedNodeIds });
-  const admitted = nodes.length ? await prepare(request, nodes) : request;
   const pending = new Map(nodes.filter((node) => node.selectedForResume !== false).map((node) => [node.id, node]));
   const completed = new Map(Object.entries(resume?.completed ?? {}));
+  const verifySource = request.verifySource;
+  const hasHostedBuild = verifySource && [...pending.values()].some((node) =>
+    canBuildBeforeSourceValidation(node) && !completed.has(node.id) && !runsInPlace(node, mode, platform));
+  let admitted = nodes.length ? await prepare(request, nodes, { hasHostedBuild }) : request;
   const active = new Map();
+  let sourceVerified = !verifySource;
+  let sourceFailure;
   const dispatched = new Set();
   const observations = new Map();
   const failures = [];
@@ -62,7 +67,7 @@ export async function runRelease({
     }
   }
 
-  const recordStatus = nodes.length > 0 || (mode === 'hosted' && admitted.run !== undefined);
+  const recordStatus = Boolean(verifySource) || nodes.length > 0 || (mode === 'hosted' && admitted.run !== undefined);
   if (recordStatus) mkdirSync(operationDir, { recursive: true });
   const output = join(operationDir, 'release-status.json');
   const npm = nodes.find(({ id }) => id === 'npm:publish');
@@ -100,7 +105,10 @@ export async function runRelease({
       },
       channel: admitted.environment,
       sourceSha: admitted.sourceSha,
-      requestedSurfaces: nodes.map((node) => ({ id: node.id, required: !node.nonBlocking, evidence: 'verified' })),
+      requestedSurfaces: [
+        ...nodes.map((node) => ({ id: node.id, required: !node.nonBlocking, evidence: 'verified' })),
+        ...(sourceFailure ? [{ id: SOURCE_CI_ADMISSION_SURFACE, required: true, evidence: 'verified' }] : []),
+      ],
       surfaces: [...observations.values()],
     }, { nonBlockingSurfaceIds, verificationRisks });
     if (recordStatus) {
@@ -172,10 +180,19 @@ export async function runRelease({
     active.set(key, settled);
   };
 
+  if (verifySource) {
+    const gate = Symbol('source validation');
+    active.set(gate, Promise.resolve().then(verifySource)
+      .then((evidence) => {
+        admitted = { ...admitted, ...evidence };
+        sourceVerified = true;
+      }, (error) => { sourceFailure = { error }; })
+      .finally(() => active.delete(gate)));
+  }
   while (pending.size || active.size) {
     const groups = new Map();
     for (const node of pending.values()) {
-      if (hasFailedInput(node)) continue;
+      if (sourceFailure || (!sourceVerified && !canBuildBeforeSourceValidation(node)) || hasFailedInput(node)) continue;
       const run = resume?.hostedRuns?.[node.id];
       const local = !run && runsInPlace(node, mode, platform);
       // A placement run fails as a unit. Batch phases for one product so a failed
@@ -208,6 +225,20 @@ export async function runRelease({
     }
     if (!active.size) break;
     await Promise.race(active.values());
+  }
+  if (sourceFailure) {
+    const { error } = sourceFailure;
+    observe(SOURCE_CI_ADMISSION_SURFACE, 'failed', {
+      sourceSha: admitted.sourceSha,
+      ...(admitted.ciRunId && { ciRunId: String(admitted.ciRunId) }),
+      ...(error?.run && { hostedRun: error.run }),
+    });
+    try {
+      checkpoint();
+    } catch (statusError) {
+      console.error('[release] Failed to record source CI admission status:', statusError);
+    }
+    throw error;
   }
   if (failures.length) throw new AggregateError(failures, failures.map((error) => error.message).join('\n'));
   const unresolved = [...pending.values()].filter((node) => !node.bestEffort || !hasFailedInput(node));

@@ -10,12 +10,12 @@ import { createReleaseAppTokenProvider } from '../github/mint-release-app-token.
 import { hasAdditionalReleaseValidationSuites, resolveReleaseValidationPlan } from '../release-validation/resolve-validation-plan.mjs';
 import { defaultDistTagForChannel } from '../npm/dist-tag.mjs';
 import { allowlistReleaseBuildEnv, loadSecrets } from '../secrets/load-secrets.mjs';
-import { projectPublicReleaseStatus, renderHostedReleaseSummary, summarizeReleaseStatus } from './summarize-release-status.mjs';
+import { SOURCE_CI_ADMISSION_SURFACE, projectPublicReleaseStatus, renderHostedReleaseSummary, summarizeReleaseStatus } from './summarize-release-status.mjs';
 import { admitRelease } from './admit-release.mjs';
 import { dispatchReleaseDeploy } from './release-deploy-node.mjs';
 import { resolveRollingPublishVersion, validateExactRollingPublishVersion } from './lib/rolling-version-allocation.mjs';
 import { getPublicReleaseRingEntry, normalizePublicReleaseChannel, resolveEmbeddedPolicyForChannel, resolveUiWebBuildEnvForChannel } from './lib/public-release-rings.mjs';
-import { devIosNodeIds, npmCandidateNodes, npmProductsForNode, releaseNodeVersion, RELEASE_NODES, RELEASE_PRODUCT_MANIFESTS } from './release-graph.mjs';
+import { canBuildBeforeSourceValidation, devIosNodeIds, npmCandidateNodes, npmProductsForNode, releaseNodeVersion, RELEASE_NODES, RELEASE_PRODUCT_MANIFESTS } from './release-graph.mjs';
 import { createReleaseNodeExecutor, nodeArtifact, runReleaseProcess } from './release-node.mjs';
 import { signingDependencyProfile } from './install-signing-dependencies.mjs';
 import { runRelease } from './release-runner.mjs';
@@ -311,7 +311,7 @@ export async function writeHostedReleaseStatus({ operationDir, env }) {
     // Admission may fail before the runner can checkpoint. A bound hmaint
     // request still has enough identity to report that failure.
     if (operationPattern.test(request.operationId ?? '') && /^[0-9a-f]{40}$/u.test(request.sourceSha ?? '') && request.environment) {
-      await writePublicReleaseStatus(operationDir, hostedAdmissionStatus(request, env, 'source_ci_admission', 'failed'));
+      await writePublicReleaseStatus(operationDir, hostedAdmissionStatus(request, env, SOURCE_CI_ADMISSION_SURFACE, 'failed'));
     }
   }
 }
@@ -386,7 +386,7 @@ export async function runReleaseOperation(input, {
         try {
           await writePublicReleaseStatus(operationDir, hostedAdmissionStatus({
             ...input, sourceSha: error.run.sourceSha, ciRunId: String(error.run.id),
-          }, process.env, 'source_ci_admission', 'failed'));
+          }, process.env, SOURCE_CI_ADMISSION_SURFACE, 'failed'));
         } catch (statusError) {
           console.error('[release] Failed to record source CI admission status:', statusError);
         }
@@ -399,7 +399,7 @@ export async function runReleaseOperation(input, {
       if (input.decision && operationDir) {
         const idle = input.decision === 'already_current';
         await writePublicReleaseStatus(operationDir, hostedAdmissionStatus(input, process.env,
-          idle ? 'rolling_release_current' : 'source_ci_admission', idle ? 'success' : 'failed'));
+          idle ? 'rolling_release_current' : SOURCE_CI_ADMISSION_SURFACE, idle ? 'success' : 'failed'));
       }
       if (input.decision === 'blocked_ci') throw new Error(input.skip);
       return;
@@ -429,18 +429,21 @@ export async function runReleaseOperation(input, {
     () => mode === 'local' ? localSecrets(input.environment).env : process.env, mode);
   const writeEnv = async () => ({ ...allowlistReleaseBuildEnv(process.env), GH_TOKEN: await token() });
   const resolveCommand = async () => createGitHubCommand(await writeEnv());
-  const validateSource = async ({ sourceSha, sourceBranch, profile, needs, reuse }) => {
+  const dispatchSourceValidation = async ({ sourceSha, sourceBranch, profile, needs, reuse }) => {
     const run = await dispatchAndAwaitRun('release-source-validation.yml', {
       source_sha: sourceSha, source_branch: sourceBranch, validation_profile: profile,
       run_contracts: String(needs.contracts), run_mysql: String(Boolean(needs.mysql)),
       run_platform: String(Boolean(needs.platform)), run_trust_roots: String(Boolean(needs.trustRoots)),
       reuse_schtasks: String(reuse.self_host_schtasks === 'success'),
-    }, { repository: input.repository, ref: input.workflowRef ?? 'dev', resolveCommand });
+    }, { repository: input.repository, ref: input.workflowRef ?? 'dev', resolveCommand, detach: true });
     console.log(`[release] Source validation ${run.url}`);
-    return { validatedSourceSha: sourceSha, sourceContractsResult: needs.contracts ? 'success' : reuse.source_contracts_production,
-      gates: { mysql: needs.mysql ? 'success' : reuse.mysql_result,
-        platform: needs.platform ? 'success' : reuse.platform_result,
-        trustRoots: needs.trustRoots ? 'success' : reuse.trust_roots_result } };
+    return async () => {
+      await awaitHostedRun(run, { repository: input.repository, resolveCommand });
+      return { validatedSourceSha: sourceSha, sourceContractsResult: needs.contracts ? 'success' : reuse.source_contracts_production,
+        gates: { mysql: needs.mysql ? 'success' : reuse.mysql_result,
+          platform: needs.platform ? 'success' : reuse.platform_result,
+          trustRoots: needs.trustRoots ? 'success' : reuse.trust_roots_result } };
+    };
   };
   const secrets = async () => {
     const bundle = localSecrets(admitted.environment);
@@ -499,7 +502,7 @@ export async function runReleaseOperation(input, {
         ciRunId: input.ciRunId || resume?.ciRunId,
         sourceSha: input.sourceSha || resume?.sourceSha,
         controlSha: input.controlSha || resume?.controlSha || git(repoRoot, 'rev-parse', 'HEAD'),
-      }, { validateSource, devPlanningRefs });
+      }, { dispatchSourceValidation, deferSourceEvidence: true, devPlanningRefs });
       if (mode === 'hosted') {
         const identity = hostedRunIdentity(input, process.env);
         // Manual and nightly checkpoints use a synthetic operation ID, which
@@ -513,12 +516,14 @@ export async function runReleaseOperation(input, {
       }
       return admitted;
     },
-    prepare: async (request, selected) => {
+    prepare: async (request, selected, { hasHostedBuild }) => {
       admitted = await resolveVersions({ ...request, dryRun }, repoRoot, nodeProducts(selected), {
         ...request.versions,
         ...request.resumeVersions,
         ...resumedVersions,
       });
+      // Refuse missing dispatch authority before any unsigned build begins.
+      if (hasHostedBuild) await token();
       let appKeys;
       const readAppKeys = mode === 'local' && admitted.environment === 'production'
         ? () => appKeys ??= readLocalProductionAppKeys(admitted.repository, process.env)
@@ -637,7 +642,7 @@ export async function admitHostedNodes(input, { repoRoot, output }) {
   const products = [...new Set([...nodeProducts(selected), ...dockerProducts, ...npmProducts, ...nodeProducts(Object.keys(upstream).map((id) => ({ id })))])];
   const admitted = await admitRelease({
     ...input, entry: 'node', repoRoot, sourceBranch: context.sourceBranch, publishCliBinariesNeeded: products.includes('cli'),
-  });
+  }, { unsignedBuildOnly: selected.every(canBuildBeforeSourceValidation) });
   if (products.some((product) => !versions[product])) {
     throw new Error('[release] hosted nodes require explicit versions for their selected products');
   }

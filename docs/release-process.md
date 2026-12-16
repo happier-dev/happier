@@ -32,8 +32,8 @@ selection and uploads its result under its run ID.
 
 ## Release-only source checks
 
-The coordinator reads the exact source's successful canonical `tests.yml` push
-run. Ordinary dev push CI can reuse unaffected lanes from the nearest
+The coordinator verifies the exact source's canonical `tests.yml` push run and
+lane summary before signing or publication. Ordinary dev push CI can reuse unaffected lanes from the nearest
 first-parent dev ancestor whose canonical run executed those lanes successfully.
 `ci-lane-summary` records the baseline SHA and run ID and distinguishes executed
 lanes from direct inheritance. Dev release admission verifies the ancestor's
@@ -57,12 +57,24 @@ existing metadata-child check proves a fully tested base and the child passes
 versioned build smoke. Hotfix CI still selects against the stable tag and runs
 its required release contracts.
 
-Source-suite reuse requires a successful attestation for the exact SHA, profile and embedded policy.
-When required evidence is missing, hosted admission runs the applicable source
-checks through `release-source-validation.yml`. Hotfix contracts must come
-from canonical CI. Missing selected MySQL, cross-platform service and trust-root
-proof can be obtained on GitHub. Local admission requires the applicable CI
-evidence. Candidate verification still selects the applicable distributed smoke,
+Source-suite reuse requires a successful attestation for the exact SHA, profile
+and embedded policy. When required evidence is missing, the Mac and GitHub
+coordinators dispatch the applicable checks through `release-source-validation.yml`
+and log its run URL at dispatch. Unsigned builds can run while those checks are
+pending. Signing, publication, rolling promotion, deploys and the issue snapshot
+wait for successful validation. A failed gate lets started builds settle and
+fails the operation with the validation cause.
+
+A hotfix or a dev release pinned to an explicit SHA and CI run can start unsigned
+builds while that canonical run is queued or in progress. The coordinator
+verifies the completed run and its exact-source lane summary, then dispatches
+any required checks that CI did not cover. Hotfix source contracts must come
+from canonical CI. Stable promotion from dev still requires completed successful
+CI at admission. Nightly selection still waits for an in-flight dev run before
+choosing the exact source. Missing or already-failed CI is refused at admission.
+
+GitHub can supply missing selected MySQL, cross-platform service and trust-root
+proof. Candidate verification still selects the applicable distributed smoke,
 upgrade and integrity checks.
 
 Prepare a stable hotfix with `--release-profile hotfix`,
@@ -109,7 +121,7 @@ Notes:
 
 The cron in `release.yml` and manual `channel=dev` dispatches both run the
 GitHub coordinator on trusted `dev` control. For manual Dev you can supply
-`source_ref=<exact-dev-SHA>` and `ci_run_id=<successful-push-run>`. Standard
+`source_ref=<exact-dev-SHA>` and `ci_run_id=<canonical-push-run>`. Standard
 release inputs and overrides are reserved for the approved release path.
 
 The schedule selects the newest completed successful canonical dev push CI
@@ -354,8 +366,8 @@ build jobs have read-only repository contents permission. APK asset pruning
 preserves other platform baselines.
 An unchanged native build returns a successful skip result: OTA can still publish,
 APK signing and TestFlight reconciliation have no new artifact to process.
-Issue snapshots run alongside candidate preparation; issue advancement still
-waits for the snapshot and verified promotion.
+Issue snapshots can run alongside remaining candidate preparation after source
+validation passes. Issue advancement waits for the snapshot and verified promotion.
 
 Development OTA compatibility uses `scripts/pipeline/expo/project-fingerprint.mjs`
 for both native pipeline builds and credential-free OTA preparation. It runs the
@@ -460,7 +472,8 @@ writes only its public verdict. Resume reads the checkpoint when available.
   through the canonical resume resolver. An origin without reusable evidence
   requires a fresh attempt.
 
-Resume reattaches to recorded hosted runs and reuses verified immutable
+Resume re-verifies exact-source CI and source checks before starting unfinished
+trusted nodes. It reattaches to recorded hosted runs and reuses verified immutable
 candidates, completed deploys and completed native submissions. Unfinished work
 without reusable evidence can run again. Source, signing inputs or candidate
 bytes that change require a new approved release.
@@ -485,8 +498,8 @@ the affected runs. The coordinator waits for desktop phases that started, and
 a desktop failure leaves required dev publications eligible for verification.
 Resume the exact operation to recover unfinished desktop nodes.
 
-Unsigned desktop candidate preparation begins after exact-source validation.
-Signing and publication continue to use that admitted source.
+Unsigned desktop candidates can build while exact-source validation runs.
+Signing and publication use the verified source and the same candidate version.
 
 Hosted server and UI images build from verified immutable candidates. Public
 Docker publication waits for CLI rolling promotion when the release selects

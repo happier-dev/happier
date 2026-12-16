@@ -14,7 +14,7 @@ import { execFileSyncPortable } from '../lib/exec-file-sync-portable.mjs';
 import { downloadReleaseAssetWithRetry } from '../github/lib/release-asset-transfer.mjs';
 import { BUNDLE_CANDIDATE_PLATFORMS } from '../tauri/bundle-candidate.mjs';
 import { resolveImmutableCandidateIdentity } from './lib/immutable-release-candidate.mjs';
-import { normalizeReleaseExecution } from './summarize-release-status.mjs';
+import { SOURCE_CI_ADMISSION_SURFACE, normalizeReleaseExecution } from './summarize-release-status.mjs';
 
 const SHA_PATTERN = /^[a-f0-9]{40}$/u;
 const DIGEST_PATTERN = /^sha256:[a-f0-9]{64}$/u;
@@ -347,6 +347,8 @@ function resolveOperationResume({ status: value, expected }) {
   const hostedRuns = Object.create(null);
   for (const surface of status.surfaces) {
     const id = requiredString(surface.id, 'resume node ID');
+    // Admission evidence is verified anew and is never part of the node selection.
+    if (id === SOURCE_CI_ADMISSION_SURFACE) continue;
     if (Object.hasOwn(observed, id)) throw new Error(`[release] duplicate node in local status: ${id}`);
     const identity = asRecord(surface.identity ?? {}, 'resume node identity');
     observed[id] = { result: surface.result, identity };
@@ -668,7 +670,7 @@ export async function readHostedReleaseResume({ repository, channel, runId, sour
       digest: inspected.artifactDigest, archivePath, capture });
     const status = JSON.parse(String(capture('unzip', ['-p', archivePath, 'release-status.json'], { encoding: 'utf8' })));
     if (!graph && operationId && status?.terminal === 'failed' && status.surfaces?.length === 1
-        && status.surfaces[0]?.id === 'source_ci_admission') {
+        && status.surfaces[0]?.id === SOURCE_CI_ADMISSION_SURFACE) {
       validateHostedResumeStatus(status, originRun, expected);
       return {};
     }
