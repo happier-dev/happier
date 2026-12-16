@@ -924,7 +924,7 @@ describe('public managed Provider explicit-start production operation', () => {
     const invocationCleanup = vi.fn();
     const projectionCleanup = vi.fn();
     const projectEndpointAccess = vi.fn<ManagedProviderRuntimeInvocationServices['projectEndpointAccess']>(async () => Object.freeze({
-      access: Object.freeze({ endpointUrl: () => 'http://127.0.0.1:45123/v1' }),
+      access: Object.freeze({ endpointUrl: () => 'http://127.0.0.1:45123/v1', request: service.request }),
       isCurrent: () => true,
       cleanup: projectionCleanup,
     }));
