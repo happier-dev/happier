@@ -1407,6 +1407,10 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
     title: 'Materialize or verify prepared review workspace',
     description: 'Materialize prepared checkout facts or read the local HEAD of an already-prepared path in one exact selected workspace.',
     safety: 'danger',
+    safetyForInput: (input) => {
+      const parsed = ScmReviewWorkspaceMaterializePreparedRequestSchema.safeParse(input);
+      return parsed.success && parsed.data.verification !== undefined ? 'safe' : 'danger';
+    },
     placements: [],
     bindings: {
       sdkMethod: 'scm.reviewWorkspace.materializePrepared',

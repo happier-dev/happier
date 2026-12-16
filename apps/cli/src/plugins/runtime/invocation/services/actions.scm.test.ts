@@ -18,6 +18,8 @@ import {
 import { createPluginInvocationActionsService } from './actions';
 import { createPluginActionCallerMaterializationFixture } from './actionCaller.testkit';
 import { executeScmActionOperation } from '@/scm/actions/executeScmActionOperation';
+import { createSessionBoundScmAction } from '@/scm/actions/sessionBoundAction';
+import { configuration } from '@/configuration';
 import { createScmBackendRegistry } from '@/scm/registry';
 import type { ScmBackend } from '@/scm/types';
 import { createLocalScmRepositoryFixture, runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
@@ -130,7 +132,7 @@ describe('plugin invocation SCM actions', () => {
         });
     });
 
-    it.each(['materialize', 'verify', 'refuse'] as const)('settles the %s result through the real prepared-workspace Action', async (operation) => {
+    it.each(['materialize', 'verify', 'outside-root', 'different-account'] as const)('settles the %s result through the real prepared-workspace Action', async (operation) => {
         const fixture = createLocalScmRepositoryFixture({
             executable: 'git', repoMode: '.git', prefix: 'happier-plugin-review-root-',
         });
@@ -145,21 +147,53 @@ describe('plugin invocation SCM actions', () => {
             executableDefinition: registration.runtime!, registration,
             hostingProviderRuntimeServices: createScmHostingProviderRuntimeServicesForTest(),
         })]);
+        const actionId = 'scm.reviewWorkspace.materializePrepared';
+        let approvalSettings = ActionsSettingsV1Schema.parse({ v: 1 });
+        const serverId = configuration.activeServerId;
+        const machineId = 'machine-1';
+        const installationId = 'installation-1';
+        const approvalContext: RpcActionExecutorContext = {
+            surface: 'ui', authority: 'present_user', serverId,
+            machineAdmission: { actorAccountId: 'other-account', custodianAccountId: 'checkout-owner',
+                machineId, installationId, role: 'use', encryptionMode: 'plain' },
+            verifyMachineAdmissionCurrent: async () => true,
+            externalActionTarget: { kind: 'machine', machineId },
+        };
+        const token = `e30.${Buffer.from(JSON.stringify({ sub: 'checkout-owner' })).toString('base64url')}.fixture`;
+        const unexpectedTransport = () => { throw new Error('Checkout verification must stay on the selected daemon'); };
+        const executeThroughWorkspaceAdmission = createSessionBoundScmAction({
+            token, credentials: { token, encryption: null }, serverId, serverIdentityId: serverId,
+            externalActionMachineInstallationId: installationId, sessionId: 'session-1',
+        }, {
+            callMachineAction: unexpectedTransport,
+            isMachineActionServerScopeCurrent: unexpectedTransport,
+            invokeSessionPullRequestBinding: unexpectedTransport,
+            normalizeStringValue: value => typeof value === 'string' ? value : null,
+            readCurrentMachineControlIdentity: async () => ({ machineId, host: null, homeDir: selectedRoot }),
+            readTransportSessionOwnerMetadata: unexpectedTransport,
+            resolveServerRequestHeaders: unexpectedTransport,
+            resolveTransportForSession: unexpectedTransport,
+        });
         const actionExecutor = createActionExecutor({
-    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"scm.reviewWorkspace.materializePrepared": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }),
             ...createUnavailableActionTransportDeps(),
-            scmActionExecute: async ({ actionId, input, context }) => await executeScmActionOperation({
-                actionId, input, workingDirectory: fixture.nestedPath,
-                accessPolicy: { kind: 'restrictedRoots', roots: [selectedRoot] },
-                registry, ...(context.signal ? { signal: context.signal } : {}),
-            }),
-
+            readActionsSettings: () => approvalSettings,
+            approvalsCreate: async () => ({ artifactId: 'prepared-workspace-approval' }),
+            scmActionExecute: operation === 'different-account'
+                ? executeThroughWorkspaceAdmission
+                : ({ actionId, input, context }) => executeScmActionOperation({
+                    actionId, input, workingDirectory: fixture.nestedPath,
+                    accessPolicy: { kind: 'restrictedRoots', roots: [selectedRoot] },
+                    registry, ...(context.signal ? { signal: context.signal } : {}),
+                }),
         });
         const service = createPluginInvocationActionsService({
             seed: {
                 plugin: { id: 'acme.scm', version: '1.0.0' },
                 resolveCurrentPluginMaterializationRef: scmMaterialization.resolveCurrentPluginMaterializationRef,
                 occurrenceId: 'occurrenceId-1', surface: 'plugin', session: { id: 'session-1' },
+                contribution: { id: 'verify-checkout', qualifiedId: 'acme.scm/actions/verify-checkout' },
+                sourceCustody: { kind: 'development', registeredRootId: 'prepared-workspace-fixture' },
+                approvalContext: operation === 'different-account' ? approvalContext : { serverId, runtimeAccountId: 'checkout-owner' },
                 signal: new AbortController().signal, isOccurrenceCurrent: () => true,
             },
             actionExecutor, invokeContributedAction: vi.fn(),
@@ -176,7 +210,12 @@ describe('plugin invocation SCM actions', () => {
         };
         try {
             if (operation === 'materialize') {
-                await expect(service.execute('scm.reviewWorkspace.materializePrepared', request)).resolves.toEqual({
+                await expect(service.execute(actionId, request)).resolves.toMatchObject({
+                    kind: 'approval_request_created', artifactId: 'prepared-workspace-approval',
+                });
+                expect(existsSync(targetPath)).toBe(false);
+                approvalSettings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [actionId]: ['plugin'] } });
+                await expect(service.execute(actionId, request)).resolves.toEqual({
                     success: true, targetPath, branchName, created: true,
                     currentness: { kind: 'currentAtObservedHead' },
                 });
@@ -184,14 +223,28 @@ describe('plugin invocation SCM actions', () => {
                 // Prepare the existing checkout at the real Git boundary; verification must only read it.
                 runScmExecutable(selectedRoot, 'git', ['worktree', 'add', '-b', branchName, targetPath, fixture.headCommit]);
                 const worktreesBefore = runScmExecutable(selectedRoot, 'git', ['worktree', 'list', '--porcelain']);
-                const verification = { targetPath: operation === 'verify' ? targetPath : `${selectedRoot}-outside` };
-                await expect(service.execute('scm.reviewWorkspace.materializePrepared', {
-                    ...request, verification,
-                })).resolves.toEqual(operation === 'verify' ? {
-                    success: true, verification: { targetPath, sourceHeadSha: fixture.headCommit },
-                } : {
-                    success: false, errorCode: 'INVALID_PATH', error: expect.any(String),
-                });
+                const verifyRequest = { ...request, verification: {
+                    targetPath: operation === 'outside-root' ? `${selectedRoot}-outside` : targetPath,
+                } };
+                if (operation === 'different-account') {
+                    await expect(service.execute(actionId, verifyRequest)).rejects.toMatchObject({
+                        code: 'filesystem_identity_custody_unavailable',
+                    });
+                } else if (operation === 'outside-root') {
+                    await expect(service.execute(actionId, verifyRequest)).resolves.toMatchObject({
+                        success: false, errorCode: 'INVALID_PATH',
+                    });
+                } else {
+                    await expect(service.execute(actionId, verifyRequest)).resolves.toEqual({
+                        success: true, verification: { targetPath, sourceHeadSha: fixture.headCommit },
+                    });
+                    approvalSettings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
+                        [actionId]: { approvalRequiredSurfaces: ['plugin'] },
+                    } });
+                    await expect(service.execute(actionId, verifyRequest)).resolves.toMatchObject({
+                        kind: 'approval_request_created', artifactId: 'prepared-workspace-approval',
+                    });
+                }
                 expect(runScmExecutable(selectedRoot, 'git', ['worktree', 'list', '--porcelain'])).toBe(worktreesBefore);
                 expect(existsSync(join(selectedRoot, '.git', 'FETCH_HEAD'))).toBe(false);
             }
