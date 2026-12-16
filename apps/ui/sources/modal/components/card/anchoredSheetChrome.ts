@@ -5,11 +5,13 @@ import { MODAL_CARD_DIALOG_HEIGHT_RATIO } from './useModalCardDimensions';
 /**
  * Shared Share/Connect placement: anchored on wide layouts, a bottom sheet on phones. Either way it hangs over
  * whatever the page shows, so its glass takes the picture-safe coat.
+ * A form that connects, makes or runs something passes the flow sheet's `question` head (DESIGN.md "Flow surfaces").
  */
 export function createAnchoredSheetChrome(input: Pick<CustomModalChromeCardConfig,
-    'title' | 'subtitle' | 'testID' | 'anchor'>): CustomModalChromeCardConfig {
+    'title' | 'subtitle' | 'testID' | 'anchor' | 'header'>): CustomModalChromeCardConfig {
     return {
         kind: 'card',
+        ...(input.header ? { header: input.header } : {}),
         material: 'overContent',
         phonePresentation: 'sheet',
         testID: input.testID,

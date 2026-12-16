@@ -59,7 +59,7 @@ describe('generic Action input form presenter', () => {
         });
         presentActionInputForm({ form: actionForm, ...(anchored ? { anchor } : {}) });
         expect(Modal.show).toHaveBeenCalledWith(expect.objectContaining({
-            chrome: expect.objectContaining({ phonePresentation: 'sheet', ...(anchored ? { anchor } : {}) }),
+            chrome: expect.objectContaining({ header: 'question', phonePresentation: 'sheet', ...(anchored ? { anchor } : {}) }),
         }));
         const chrome = vi.mocked(Modal.show).mock.calls.at(-1)?.[0].chrome;
         expect(chrome?.kind).toBe('card');

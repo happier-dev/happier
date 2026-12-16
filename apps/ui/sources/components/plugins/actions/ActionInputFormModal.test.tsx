@@ -117,7 +117,7 @@ describe('ActionInputFormModal', () => {
         const setChrome = vi.fn();
         const anchor = { kind: 'rect', rect: { left: 12, top: 24, width: 100, height: 30 } } as const;
         const screen = await renderScreen(<ActionInputFormModal form={form} anchor={anchor} onClose={vi.fn()} setChrome={setChrome} />);
-        expect(setChrome.mock.calls.at(-1)?.[0]).toMatchObject({ anchor, phonePresentation: 'sheet' });
+        expect(setChrome.mock.calls.at(-1)?.[0]).toMatchObject({ anchor, header: 'question', phonePresentation: 'sheet' });
         const control = () => screen.findAllByType('Pressable')
             .find((node) => (node.props.role ?? node.props.accessibilityRole) === 'switch');
         expect(control()?.props.accessibilityState?.checked).toBe(true);

@@ -15,6 +15,7 @@ import { presentConnectSheet } from '@/components/settings/connectedServices/set
 import { captureServerProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { createAnchoredSheetChrome } from '@/modal/components/card/anchoredSheetChrome';
+import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import type { PopoverAnchor } from '@/components/ui/popover';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
@@ -47,9 +48,7 @@ type AnyActionInputForm = ActionInputForm<
 const NO_FIELDS = [] as const;
 
 const stylesheet = StyleSheet.create((theme) => ({
-    // The card's band and footer own their inset; the fields stand on the same edge.
     content: {
-        paddingHorizontal: theme.space.s16,
         paddingTop: theme.space.s4,
         paddingBottom: theme.space.s8,
     },
@@ -131,6 +130,8 @@ export type ActionInputFormHeading = Readonly<{ title: string; description?: str
 export function ActionInputFormModal(props: ActionInputFormModalProps): React.ReactElement {
     const styles = stylesheet;
     const { theme } = useUnistyles();
+    // The fields stand on the footer's edge.
+    const gutter = useFlowSheetGutterPx();
     const pluginUiTheme = usePluginUiTheme(theme);
     const [, refresh] = React.useReducer((value: number) => value + 1, 0);
     const onRetireRef = React.useRef(props.onRetire);
@@ -329,13 +330,13 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
     ), [addMachine.label, addMachineAndClose, close, holdsPrimary, missingAccountField, missingMachineField, offersConnectedAccounts, pending, repairConnectedAccounts, submit, submitLabel]);
 
     const chrome = React.useMemo(() => ({
-        ...createAnchoredSheetChrome({ title, subtitle: description ?? undefined, anchor: props.anchor }),
+        ...createAnchoredSheetChrome({ header: 'question', title, subtitle: description ?? undefined, anchor: props.anchor }),
         footer,
     }), [description, footer, props.anchor, title]);
     useModalCardChrome(props.setChrome, chrome);
 
     return (
-        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
+        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.content, { paddingHorizontal: gutter }]}>
             {missingAccountField ? (
                 <View style={styles.notice}>
                     <HappierValidationMessage

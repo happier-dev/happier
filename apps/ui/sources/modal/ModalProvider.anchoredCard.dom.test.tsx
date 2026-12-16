@@ -545,6 +545,36 @@ it.each([390, 1440].flatMap(width => (['picker', 'confirm'] as const).map(kind =
     }
 });
 
+it.each([
+    { head: 'question' as const, closes: true },
+    { head: undefined, closes: false },
+])('draws the close of a card hung from its trigger only under a flow head (head=$head)', async ({ head, closes }) => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const anchor = { kind: 'rect', rect: { left: 900, top: 80, width: 80, height: 32 } } as const;
+    const onRequestClose = vi.fn();
+    const close = () => document.querySelector<HTMLElement>('[data-testid="setup-close"]');
+    const body = () => document.querySelector('[data-testid="setup-body"]');
+    try {
+        await act(async () => root.render(<ModalProvider><div /></ModalProvider>));
+        await act(async () => {
+            Modal.show({ component: () => <div data-testid="setup-body" />, onRequestClose, chrome: { kind: 'card', title: 'Set up Telegram',
+                anchor, closeButtonTestID: 'setup-close', ...(head ? { header: head } : {}) } });
+        });
+        await vi.waitFor(() => expect(body()?.closest('[id^="popover-"]')).toBeTruthy());
+        expect(close() !== null).toBe(closes);
+        if (closes) {
+            await act(async () => close()!.click());
+            expect(onRequestClose).toHaveBeenCalledOnce();
+            await vi.waitFor(() => expect(body()).toBeNull());
+        }
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
 it('hangs a card opened with its trigger anchor from that trigger, without a scrim, and closes it on Escape', async () => {
     const container = document.createElement('div');
     document.body.append(container);

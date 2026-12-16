@@ -78,6 +78,7 @@ export function presentActionInputForm(params: Readonly<{
         onHostUnmount: retire,
         closeOnBackdrop: true,
         chrome: createAnchoredSheetChrome({
+            header: 'question',
             title: params.heading?.title ?? params.form.presentation.inputHints.title ?? params.form.presentation.title,
             subtitle: (params.heading ? params.heading.description
                 : params.form.presentation.inputHints.description ?? params.form.presentation.description) ?? undefined,
