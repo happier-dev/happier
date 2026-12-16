@@ -50,8 +50,8 @@ const REQUIRED_RUNTIME_GRAPHS = new Set([CLI_GRAPH, DAEMON_GRAPH]);
 const GENERATED = 'apps/server/generated';
 // Route composition of the tree's server (P03 ORCH 2026-11-18): the entry graphs stop at the server's import probe,
 // so an Action a route names but the packet's Protocol lacks (1f986f64d8a: review.get) passed them. This graph
-// composes the server's routes on a bare app (no database, no listener) through the server's own registration
-// entry, and runs only for packets that touch Protocol Action specs or server sources.
+// composes the server's routes on a bare app with a disposable SQLite database and no listener,
+// and runs only for packets that touch Protocol Action specs or server sources.
 const SERVER_ROUTES_GRAPH = 'server-routes';
 const SERVER_ROUTES_ENTRY = 'apps/server/sources/app/api/api.ts';
 const SERVER_ROUTES_INPUT = /^packages\/protocol\/src\/actions\/|^apps\/server\/sources\//;
@@ -2126,34 +2126,55 @@ for (const graph of graphs) {
   return results;
 }
 
-const SERVER_ROUTES_PROBE = `const [dir] = process.argv.slice(2);
+const SERVER_ROUTES_PROBE = `const [dir, home] = process.argv.slice(2);
 const { createRequire } = await import('node:module');
 const { join } = await import('node:path');
+const { pathToFileURL } = await import('node:url');
+const importFromPath = path => import(pathToFileURL(path).href);
 const requireFromServer = createRequire(join(dir, 'apps/server/package.json'));
 const started = performance.now();
-const result = { graph: '${SERVER_ROUTES_GRAPH}', entry: '${SERVER_ROUTES_ENTRY}' };
+const result = { graph: '${SERVER_ROUTES_GRAPH}', entry: '${SERVER_ROUTES_ENTRY}', cleanupErrors: [] };
+const cleanup = async (resource, close) => {
+  try { await close(); } catch (error) {
+    result.cleanupErrors.push([resource, error?.code ?? error?.name ?? 'Error']);
+  }
+};
+let app;
+let closeDatabase;
+let phase = 'registration';
 try {
-  await import(join(dir, 'apps/server/sources/configureZodLocale.ts'));
-  await import(join(dir, 'apps/server/sources/flavors/full/main.ts'));
-  const { runLightServerMain } = await import(join(dir, 'apps/server/sources/flavors/light/main.ts'));
+  const { resolveLightSqliteDatabaseUrl } = await importFromPath(join(dir, 'apps/server/sources/flavors/light/env.ts'));
+  process.env.DATABASE_URL = resolveLightSqliteDatabaseUrl(home);
+  await importFromPath(join(dir, 'apps/server/sources/configureZodLocale.ts'));
+  await importFromPath(join(dir, 'apps/server/sources/flavors/full/main.ts'));
+  const { runLightServerMain } = await importFromPath(join(dir, 'apps/server/sources/flavors/light/main.ts'));
   await runLightServerMain(['--probe-runtime-import']);
-  const { default: fastify } = await import(requireFromServer.resolve('fastify'));
-  const { default: rateLimit } = await import(requireFromServer.resolve('@fastify/rate-limit'));
-  const { registerApiRoutes } = await import(join(dir, '${SERVER_ROUTES_ENTRY}'));
-  const { enableSchemaValidation } = await import(join(dir, 'apps/server/sources/app/api/utils/enableSchemaValidation.ts'));
-  const { resolveApiRateLimitPluginOptions } = await import(join(dir, 'apps/server/sources/app/api/utils/apiRateLimitPolicy.ts'));
-  const app = fastify({ logger: false });
-  try {
-    await app.register(rateLimit, resolveApiRateLimitPluginOptions(process.env));
-    app.decorate('authenticate', async () => {});
-    enableSchemaValidation(app);
-    registerApiRoutes(app);
-    await app.ready();
-    Object.assign(result, { status: 'passed' });
-  } finally { await app.close(); }
+  const { default: fastify } = await importFromPath(requireFromServer.resolve('fastify'));
+  const { default: rateLimit } = await importFromPath(requireFromServer.resolve('@fastify/rate-limit'));
+  const { registerApiRoutes } = await importFromPath(join(dir, '${SERVER_ROUTES_ENTRY}'));
+  const { enableSchemaValidation } = await importFromPath(join(dir, 'apps/server/sources/app/api/utils/enableSchemaValidation.ts'));
+  const { resolveApiRateLimitPluginOptions } = await importFromPath(join(dir, 'apps/server/sources/app/api/utils/apiRateLimitPolicy.ts'));
+  app = fastify({ logger: false });
+  await app.register(rateLimit, resolveApiRateLimitPluginOptions(process.env));
+  app.decorate('authenticate', async () => {});
+  enableSchemaValidation(app);
+  registerApiRoutes(app);
+  phase = 'sqlite-setup';
+  const { runSqliteMigrationDeploy } = await importFromPath(join(dir, 'apps/server/scripts/migrate.sqlite.deploy.ts'));
+  const { initDbSqlite, shutdownDbClient } = await importFromPath(join(dir, 'apps/server/sources/storage/db.ts'));
+  // The judged tree's generated-client preparation has already synchronized the schema.
+  await runSqliteMigrationDeploy({ env: process.env, runSchemaSync: async () => {} });
+  closeDatabase = shutdownDbClient;
+  await initDbSqlite();
+  phase = 'ready';
+  await app.ready();
+  Object.assign(result, { status: 'passed' });
 } catch (error) {
   Object.assign(result, { status: 'failed', firstFailingModule: '${SERVER_ROUTES_ENTRY}',
-    loadError: { name: error?.name ?? 'Error', message: String(error?.message ?? error) } });
+    loadError: { name: error?.name ?? 'Error', message: 'phase=' + phase + ' ' + String(error?.message ?? error) } });
+} finally {
+  if (app) await cleanup('Fastify app', () => app.close());
+  if (closeDatabase) await cleanup('SQLite client', closeDatabase);
 }
 console.log('ENTRY_RESULT ' + JSON.stringify({ ...result, elapsedMs: performance.now() - started }));
 process.exit(0);`;
@@ -2163,6 +2184,7 @@ async function runServerRoutes({ dir, env, signal }) {
   const { mkdtemp: makeTemp, writeFile } = await import('node:fs/promises');
   const home = await makeTemp(join(tmpdir(), 'commit-tree-routes-'));
   const probe = join(dir, 'apps/server/.commit-tree-route-probe.mjs');
+  const reportCleanupError = (resource, cause) => console.error(`${SERVER_ROUTES_GRAPH} cleanup ${resource}: ${cause}`);
   try {
     const prepareRenderers = join(dir, 'apps/server/scripts/preparePublicRendererAssets.mjs');
     const source = existsSync(prepareRenderers)
@@ -2171,10 +2193,12 @@ await preparePublicRendererAssets();
 ${SERVER_ROUTES_PROBE}`
       : SERVER_ROUTES_PROBE;
     await writeFile(probe, source);
-    const child = spawn(process.execPath, ['--import', join(dir, 'packages/cli-common/registerSourceRuntime.mjs'), probe, dir], {
+    const child = spawn(process.execPath, ['--import', join(dir, 'packages/cli-common/registerSourceRuntime.mjs'), probe, dir, home], {
       cwd: join(dir, 'apps/server'), signal, stdio: ['ignore', 'pipe', 'pipe'],
       env: { ...treeEnvironment(dir, env), TSX_TSCONFIG_PATH: join(dir, 'apps/server/tsconfig.json'), TSX_DISABLE_CACHE: '1',
-        HAPPIER_HOME_DIR: home, HAPPIER_SERVER_LIGHT_DATA_DIR: home, HAPPIER_STACK_CLI_HOME_DIR: home } });
+        HAPPIER_HOME_DIR: home, HAPPIER_SERVER_LIGHT_DATA_DIR: home, HAPPIER_STACK_CLI_HOME_DIR: home,
+        HAPPIER_SERVER_LIGHT_FILES_DIR: join(home, 'files'), HAPPIER_SERVER_LIGHT_DB_DIR: join(home, 'pglite'),
+        HAPPIER_DB_PROVIDER: 'sqlite', HAPPIER_SQLITE_MIGRATIONS_DIR: join(dir, 'apps/server/prisma/sqlite/migrations') } });
     let stdout = ''; let stderr = '';
     child.stdout.on('data', chunk => { stdout += chunk; });
     child.stderr.on('data', chunk => { stderr += chunk; });
@@ -2186,9 +2210,11 @@ ${SERVER_ROUTES_PROBE}`
       return { graph: SERVER_ROUTES_GRAPH, entry: SERVER_ROUTES_ENTRY, status: 'failed', elapsedMs: 0, firstFailingModule: SERVER_ROUTES_ENTRY,
         loadError: { name: 'Error', message: `route composition probe exited ${code}: ${stderr.trim().split('\n').filter(entry => !/^\s+at /.test(entry)).slice(-3).join(' | ')}` } };
     }
-    return JSON.parse(line.slice('ENTRY_RESULT '.length));
+    const result = JSON.parse(line.slice('ENTRY_RESULT '.length));
+    for (const [resource, cause] of result.cleanupErrors) reportCleanupError(resource, cause);
+    return result;
   } finally {
-    await rm(home, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true }).catch(error => reportCleanupError('temporary Home', error?.code ?? error?.name ?? 'Error'));
   }
 }
 

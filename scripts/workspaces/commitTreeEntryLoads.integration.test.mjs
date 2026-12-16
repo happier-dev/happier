@@ -574,6 +574,39 @@ test('does not blame a packet for an entry graph its base already fails', { time
   assert.match(result.preexisting[0], /^protocol-managed-credential-delivery: /);
 });
 
+test('readies the real server routes with an isolated Home database', { timeout: 900_000 }, async () => {
+  const result = await commitTreeEntryLoads({ repo: real, base: 'HEAD', tree: 'HEAD', graphIds: ['server-routes'] });
+  assert.deepEqual(result.findings, [], JSON.stringify(result));
+  assert.deepEqual(result.results.map(({ graph, status }) => ({ graph, status })), [
+    { graph: 'server-routes', status: 'passed' },
+  ], JSON.stringify(result));
+});
+
+test('reports a new missing route Action when the base fails server readiness', { timeout: 900_000 }, async t => {
+  const c = await sharedCheckout(t);
+  const route = 'apps/server/sources/app/reviews/readRoutes.ts';
+  const source = c.read(route);
+  const binding = "homeDomainActionPathForMethod('review.get', 'POST')";
+  assert.ok(source.includes(binding));
+  const tree = c.packet({ [route]: source.replace(binding, "homeDomainActionPathForMethod('fixture.missingReview', 'POST')") });
+  const env = {
+    ...process.env,
+    HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '0',
+    HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: '0',
+    HAPPIER_FEATURE_AUTH_MTLS__ENABLED: '0',
+    HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_ENABLED: '0',
+    AUTH_SIGNUP_PROVIDERS: '',
+  };
+  const result = await commitTreeEntryLoads({ repo: c.dir, base: c.head, tree, graphIds: ['server-routes'], env });
+  assert.deepEqual(result.preexisting, [], JSON.stringify(result));
+  assert.equal(result.findings.length, 1, JSON.stringify(result));
+  assert.match(result.findings[0], /^server-routes: .*phase=registration Unknown action spec: fixture\.missingReview/u);
+  const base = await commitTreeEntryLoads({ repo: c.dir, base: c.head, tree: c.head, graphIds: ['server-routes'], env });
+  assert.deepEqual(base.findings, [], JSON.stringify(base));
+  assert.equal(base.preexisting.length, 1, JSON.stringify(base));
+  assert.match(base.preexisting[0], /^server-routes: .*phase=ready No login methods are available/u);
+});
+
 test('refuses the 1f986f64d8a tree: a server route names an Action spec its Protocol lacks', { timeout: 900_000 }, async () => {
   // The real incident: the route consumed the uncommitted review.get spec; every HEAD server died at boot.
   const result = await commitTreeEntryLoads({ repo: real, base: '1f986f64d8a~1', tree: '1f986f64d8a', graphIds: ['server-routes'] });
