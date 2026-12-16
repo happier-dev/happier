@@ -337,6 +337,13 @@ describe('a draft adapted per network', () => {
     ]);
     expect(facts([{ ...image, mediaDeliveryUrl: 'https://cdn.example.com/launch-card.png' }]).map(([, , link]) => link))
       .toEqual([false, false, false, false, false]);
+    for (const mediaDeliveryUrl of ['', 'not-a-url', 'http://cdn.example.com/card.png',
+      'https://person:secret@cdn.example.com/card.png', 'https://cdn.example.com/card.png#preview']) {
+      expect(facts([{ ...image, mediaDeliveryUrl }]).map(([, , link]) => link))
+        .toEqual([false, false, true, true, true]);
+    }
+    expect(facts([{ ...image, mediaDeliveryUrl: 'https://cdn.example.com/card.png?signature=valid' }]).map(([, , link]) => link))
+      .toEqual([false, false, false, false, false]);
   });
 
   it('needs no public link when Home publishes a scheduled post and serves its Artifact images, but still does for a project file', () => {
@@ -347,6 +354,7 @@ describe('a draft adapted per network', () => {
     expect(linked([image], true)).toBe(false);
     expect(linked([image], false)).toBe(true);
     expect(linked([{ path: 'media/card.png', sha256: 'a'.repeat(64) }], true)).toBe(true);
+    expect(linked([{ ...image, mediaDeliveryUrl: 'http://cdn.example.com/card.png' }], true)).toBe(true);
   });
 });
 

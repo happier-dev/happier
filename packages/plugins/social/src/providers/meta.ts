@@ -2,7 +2,7 @@ import { instagramConstraints, facebookConstraints, threadsConstraints } from '.
 import { finishContainer, waitForContainer } from '../providers.js';
 import { missingPostRequirement } from './partRequirements.js';
 import {
-    asObject, field, jsonBody, list, publication, refusal, request,
+    asObject, field, jsonBody, list, normalizePublicMediaDeliveryUrl, publication, refusal, request,
     type Adapter, type Container, type Grant, type Inspection, type Media, type Transport,
 } from './contract.js';
 
@@ -31,9 +31,9 @@ function graph(io: Transport, token: string) {
 
 async function mediaUrl(media: Media) {
     const delivery = media.deliveryUrl ?? await media.resolveDeliveryUrl?.();
-    const url = delivery && URL.parse(delivery);
-    if (!url || url.protocol !== 'https:' || url.username || url.password || url.hash) throw refusal('media_delivery_unavailable');
-    return url.href;
+    const url = normalizePublicMediaDeliveryUrl(delivery);
+    if (!url) throw refusal('media_delivery_unavailable');
+    return url;
 }
 
 function mediaFields(media: Media, url: string, ig: boolean, carousel: boolean): Record<string, string> {

@@ -21,6 +21,13 @@ export type Media = {
     /** Release a retained hosted upload body after this part finishes. */
     release?(): void;
 };
+
+/** Graph media ingestion requires a credential-free HTTPS link without a fragment. */
+export function normalizePublicMediaDeliveryUrl(value: string | undefined): string | null {
+    const url = value && URL.parse(value);
+    return url && url.protocol === 'https:' && !url.username && !url.password && !url.hash ? url.href : null;
+}
+
 export type Article = { title: string; canonicalUrl?: string; tags?: readonly string[] };
 export type Part = { text: string; article?: Article; media?: readonly Media[] };
 export type Post = { id: string; url: string; cid?: string };

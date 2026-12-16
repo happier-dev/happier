@@ -1,5 +1,6 @@
 import { measureApprovalPostLength } from '@happier-dev/plugin-sdk/actions';
-import type { Article } from '../providers/contract.js';
+import { normalizePublicMediaDeliveryUrl, type Article } from '../providers/contract.js';
+import { nativeProvider } from '../providerRegistry.js';
 import { missingPostRequirement } from '../providers/partRequirements.js';
 import { SOCIAL_PLUGIN_ID } from '../actionIds.js';
 import type { scheduledPublicationClaim, StoredAttachment } from '../postRecords.js';
@@ -841,12 +842,6 @@ export type SocialDraftTarget = Readonly<{
 /** A share of the limit past which a counter turns amber; the shared thread preview uses the same share. */
 const NEAR_LIMIT = 0.9;
 
-/**
- * Networks whose publisher hands the Graph API an `https:` media URL instead of uploading bytes (`providers/meta.ts`
- * `mediaUrl`). An attachment without `mediaDeliveryUrl` cannot go to these from a page.
- */
-const MEDIA_BY_PUBLIC_LINK: ReadonlySet<string> = new Set(['instagram', 'threads', 'facebook-pages']);
-
 /** A network's own copy for the draft's one part, as `post-publish`'s `overridesByNetwork` carries it. */
 export type SocialNetworkOverride = Readonly<{ text?: string; article?: Article }>;
 
@@ -865,14 +860,14 @@ export function socialDraftTargets(input: Readonly<{
 }>): readonly SocialDraftTarget[] {
   const chosen = new Set(input.selected);
   const media = input.media ?? [];
-  const unlinked = media.some((attachment) => attachment.mediaDeliveryUrl === undefined
-    && !(input.homeDelivery && attachment.artifactId && attachment.artifactRevision));
+  const unlinked = media.some((attachment) => normalizePublicMediaDeliveryUrl(attachment.mediaDeliveryUrl) === null
+    && !(attachment.mediaDeliveryUrl === undefined && input.homeDelivery && attachment.artifactId && attachment.artifactRevision));
   return input.accounts.filter((account) => chosen.has(account.id)).map((account) => {
     const override = input.overrides && Object.hasOwn(input.overrides, account.network) ? input.overrides[account.network] : undefined;
     const text = override?.text ?? input.text;
     const native = !account.service || account.service.pluginId === SOCIAL_PLUGIN_ID;
     const requirement = native ? missingPostRequirement(account.network, { media, ...(override?.article ? { article: override.article } : {}) }) : null;
-    const needsPublicMediaLink = native && unlinked && MEDIA_BY_PUBLIC_LINK.has(account.network);
+    const needsPublicMediaLink = native && unlinked && nativeProvider(account.network)?.requiresPublicMediaUrl === true;
     const constraints = account.constraints;
     if (constraints === undefined) return { account, requirement, count: null, max: null, state: 'unknown' as const, needsPublicMediaLink };
     const count = measureApprovalPostLength(text, constraints.lengthUnit);

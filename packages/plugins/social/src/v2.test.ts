@@ -113,7 +113,7 @@ describe('Social provider publication', () => {
 
     it('uses the Page feed for text and a link and the media edges for photos and videos', async () => {
         const io = fakeHttp([{ id: 'page_post' }, { post_id: 'page_photo' }, { id: 'page_video' },
-            { status: { video_status: 'processing' } }, { status: { video_status: 'ready' }, permalink_url: '/videos/page_video' }]);
+            { status: { video_status: 'processing' } }, { published: true, status: { video_status: 'ready' }, permalink_url: '/videos/page_video' }]);
         const adapter = facebookProvider(io, grant);
         for (const part of [{ text: 'Link https://growth.example/post' }, { text: 'Photo', media: [media] },
             { text: 'Video', media: [{ ...media, type: 'video/mp4' as const }] }]) {
@@ -135,9 +135,12 @@ describe('Social provider publication', () => {
     it('refuses missing or non-HTTPS delivery for Meta media before provider requests', async () => {
         const io = fakeHttp([]);
         for (const create of [instagramProvider, facebookProvider, threadsProvider]) {
-            await expect(publishThread(async () => create(io, grant), [{
-                text: 'Photo', media: [{ ...media, deliveryUrl: 'http://delivery.example/photo' }],
-            }])).rejects.toMatchObject({ code: 'media_delivery_unavailable' });
+            for (const deliveryUrl of [undefined, '', 'not-a-url', 'http://delivery.example/photo',
+                'https://person:secret@delivery.example/photo', 'https://delivery.example/photo#preview']) {
+                await expect(publishThread(async () => create(io, grant), [{
+                    text: 'Photo', media: [{ ...media, deliveryUrl }],
+                }])).rejects.toMatchObject({ code: 'media_delivery_unavailable' });
+            }
         }
         expect(io.calls).toHaveLength(0);
     });

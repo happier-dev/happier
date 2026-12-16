@@ -28,12 +28,13 @@ type Auth = 'oauth' | 'token' | 'app-password';
 
 function entry<const Id extends string, const Mode extends Auth, const Cloud extends boolean>(
     id: Id, displayName: string, auth: Mode, cloudEligible: Cloud, constraints: Constraints, connectGuide: string,
-    options: { requiresMedia?: boolean; requiresArticleTitle?: boolean; supportsMetrics?: boolean;
+    options: { requiresMedia?: boolean; requiresArticleTitle?: boolean; supportsMetrics?: boolean; requiresPublicMediaUrl?: boolean;
         hostedGrantEligible?: (grant: Record<string, unknown>) => boolean } = {},
 ) {
     return {
         id, auth, displayName, cloudEligible, secretPurpose: cloudEligible ? SOCIAL_PURPOSE : null, connectGuide,
         requiresMedia: options.requiresMedia ?? false, requiresArticleTitle: options.requiresArticleTitle ?? false,
+        requiresPublicMediaUrl: options.requiresPublicMediaUrl ?? false,
         supportsMetrics: options.supportsMetrics ?? false,
         supportsThreads: constraints.threadSupported, supportsVideo: constraints.maxVideoSizeBytes !== 0,
         supportsReplies: constraints.replyReadSupported, maxLength: constraints.maxLength, lengthUnit: constraints.lengthUnit,
@@ -47,9 +48,9 @@ const catalog = [
     entry('bluesky', 'Bluesky', 'app-password', true, blueskyConstraints, 'Create an app password and enter it with your handle.', {
         hostedGrantEligible: grant => grant.serviceUrl === BSKY_DEFAULT_SERVICE,
     }),
-    entry('instagram', 'Instagram Business or Creator', 'oauth', true, instagramConstraints, 'Connect a professional account with content publishing permission.', { requiresMedia: true }),
-    entry('facebook-pages', 'Facebook Pages', 'oauth', true, facebookConstraints, 'Connect the account that manages the Page and enter the Page ID.'),
-    entry('threads', 'Threads', 'oauth', true, threadsConstraints, 'Connect an OAuth application with content publishing permission.'),
+    entry('instagram', 'Instagram Business or Creator', 'oauth', true, instagramConstraints, 'Connect a professional account with content publishing permission.', { requiresMedia: true, requiresPublicMediaUrl: true }),
+    entry('facebook-pages', 'Facebook Pages', 'oauth', true, facebookConstraints, 'Connect the account that manages the Page and enter the Page ID.', { requiresPublicMediaUrl: true }),
+    entry('threads', 'Threads', 'oauth', true, threadsConstraints, 'Connect an OAuth application with content publishing permission.', { requiresPublicMediaUrl: true }),
     entry('mastodon', 'Mastodon', 'token', false, mastodonConstraints, 'Enter your instance URL and an access token with read and write permissions.', { supportsMetrics: true }),
     entry('devto', 'Dev.to', 'token', true, devtoConstraints, 'Create a personal API key and enter it to publish articles.', { requiresArticleTitle: true }),
 ] as const;
