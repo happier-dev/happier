@@ -108,10 +108,10 @@ export async function prepareSourceUiAssets(options) {
 
 /** The git-ignored worker bundles and worklet core, from their own source compilers,
  * selected by the same task policy as installation. */
-async function readSourceWorkerSpecs(uiPackageDir) {
+async function readSourceWorkerSpecs(uiPackageDir, includePublicBrowserWorkers) {
     const { resolveUiPostinstallTasks } = await import('../tools/resolveUiPostinstallTasks.mjs');
     const tasks = resolveUiPostinstallTasks({ env: process.env });
-    const web = tasks.includes('vendor-password-kdf-worker');
+    const web = includePublicBrowserWorkers && tasks.includes('vendor-password-kdf-worker');
     // The compiler module joins the bundler's own input list (its metafile).
     const tool = path => [fileURLToPath(new URL(path, import.meta.url)), fileURLToPath(new URL('../tools/sourceAsset.mjs', import.meta.url))];
     const worker = (build, modulePath) => async ({ uiPackageDir, outputPath }) => {
@@ -122,15 +122,17 @@ async function readSourceWorkerSpecs(uiPackageDir) {
     if (tasks.includes('prepare-atmosphere-renderers')) {
         const modulePath = '../tools/atmosphere/buildAtmosphereRenderers.mjs';
         const { buildAtmosphereRenderers, buildNativeGlyphTypeface, resolveAtmosphereRendererInputs } = await import(modulePath);
-        const entryPaths = Object.values(resolveAtmosphereRendererInputs({ uiDirectory: uiPackageDir, web }));
-        // One compiler emits both atmosphere targets beside the candidate.
-        const generate = async ({ outputPath }) => {
-            const built = await buildAtmosphereRenderers({ uiDirectory: uiPackageDir, outputDirectory: dirname(outputPath), web });
-            return { outputPath, assetPaths: [], inputPaths: [...tool(modulePath), ...built.inputPaths],
-                siblingPath: web && outputPath === built.nativeFile ? built.workerFile : undefined };
+        const { core, workerEntry } = resolveAtmosphereRendererInputs({ uiDirectory: uiPackageDir, web });
+        const generate = target => async ({ outputPath }) => {
+            const built = await buildAtmosphereRenderers({ uiDirectory: uiPackageDir, outputDirectory: dirname(outputPath),
+                native: target === 'worklet', web: target === 'worker' });
+            return { outputPath, assetPaths: [], inputPaths: [...tool(modulePath), ...built.inputPaths] };
         };
-        specs.push({ generate, entryPaths, source: SOURCE_UI_ASSET_OUTPUT_PATHS.atmosphereWorklet, candidate: 'backdropWorkletCore.generated.js' });
-        if (web) specs.push({ generate, entryPaths, source: SOURCE_UI_ASSET_OUTPUT_PATHS.atmosphereWorker, candidate: 'happier-atmosphere-worker.js' });
+        // A Node-only preparation and a browser preparation share the worklet's inputs.
+        specs.push({ generate: generate('worklet'), entryPaths: [core],
+            source: SOURCE_UI_ASSET_OUTPUT_PATHS.atmosphereWorklet, candidate: 'backdropWorkletCore.generated.js' });
+        if (workerEntry) specs.push({ generate: generate('worker'), entryPaths: [core, workerEntry],
+            source: SOURCE_UI_ASSET_OUTPUT_PATHS.atmosphereWorker, candidate: 'happier-atmosphere-worker.js' });
         specs.push({ source: SOURCE_UI_ASSET_OUTPUT_PATHS.nativeGlyphTypeface, candidate: 'glyphTypeface.generated.js',
             generate: async ({ uiPackageDir, outputPath }) => {
                 const built = await buildNativeGlyphTypeface({ uiDirectory: uiPackageDir, outputPath });
@@ -141,11 +143,11 @@ async function readSourceWorkerSpecs(uiPackageDir) {
         const { buildPasswordKdfWorker } = await import('../tools/password/buildPasswordKdfWorker.mjs');
         specs.push({ generate: worker(buildPasswordKdfWorker, '../tools/password/buildPasswordKdfWorker.mjs'), source: SOURCE_UI_ASSET_OUTPUT_PATHS.passwordKdfWorker, candidate: 'happier-password-kdf-worker.js' });
     }
-    if (tasks.includes('vendor-crypto-worker')) {
+    if (includePublicBrowserWorkers && tasks.includes('vendor-crypto-worker')) {
         const { buildCryptoWorker } = await import('../tools/crypto/buildCryptoWorker.mjs');
         specs.push({ generate: worker(buildCryptoWorker, '../tools/crypto/buildCryptoWorker.mjs'), source: SOURCE_UI_ASSET_OUTPUT_PATHS.cryptoWorker, candidate: 'happier-crypto-worker.js' });
     }
-    if (tasks.includes('vendor-shiki-worker')) {
+    if (includePublicBrowserWorkers && tasks.includes('vendor-shiki-worker')) {
         const { buildShikiWorker } = await import('../tools/shiki/buildShikiWorker.mjs');
         specs.push({ generate: worker(buildShikiWorker, '../tools/shiki/buildShikiWorker.mjs'), source: SOURCE_UI_ASSET_OUTPUT_PATHS.shikiWorker, candidate: 'happier-shiki-worker.js' });
     }
@@ -153,7 +155,7 @@ async function readSourceWorkerSpecs(uiPackageDir) {
 }
 
 async function prepareSourceUiAssetsWith({ uiPackageDir, outputDir, recordPath, retainedRecordPath = recordPath,
-    deferPublication = false, pairedPreparation, preparation }) {
+    deferPublication = false, includePublicBrowserWorkers = true, pairedPreparation, preparation }) {
     const { prepareLocaleAssets } = await import('./prepareLocaleAssets.mjs');
     const { generateShikiGrammarAssets } = await import('./generateShikiGrammarAssets.mjs');
     const specs = [
@@ -162,7 +164,7 @@ async function prepareSourceUiAssetsWith({ uiPackageDir, outputDir, recordPath, 
         { generate: options => prepareLocaleAssets({ ...options, projection: 'web' }),
             source: SOURCE_UI_ASSET_OUTPUT_PATHS.localesWeb, candidate: 'locales.web.js' },
         { generate: generateShikiGrammarAssets, source: SOURCE_UI_ASSET_OUTPUT_PATHS.shiki, candidate: 'shiki.js' },
-        ...await readSourceWorkerSpecs(uiPackageDir),
+        ...await readSourceWorkerSpecs(uiPackageDir, includePublicBrowserWorkers),
     ];
     const assets = [];
     const publications = [];
@@ -181,18 +183,9 @@ async function prepareSourceUiAssetsWith({ uiPackageDir, outputDir, recordPath, 
     const identity = inputPaths => readBuildInputIdentity({ sourceDir: repoRoot,
         files: inputPaths.map(path => relative(repoRoot, path)), options: [process.version, dependencyIdentity] });
     let compiled = 0;
-    let pairedOutput;
     for (const { generate, source, candidate, entryPaths } of specs) {
         const publicationPath = resolve(uiPackageDir, source);
         const candidatePath = resolve(outputDir, 'source-assets', candidate);
-        // A paired output already has the compiler's input snapshot, including
-        // any decision to omit its fingerprint after an edit during the build.
-        if (pairedOutput?.candidatePath === candidatePath) {
-            groups.push({ ...pairedOutput.group, outputPath: publicationPath });
-            publications.push({ candidatePath, outputPath: publicationPath });
-            compiled += 1;
-            continue;
-        }
         const previous = retained?.groups?.find(group => group.outputPath === publicationPath) ?? paired.get(publicationPath);
         // The first build (including native → web) has no retained record for
         // new entries. Observe them before compiling so a concurrent edit wins
@@ -222,6 +215,11 @@ async function prepareSourceUiAssetsWith({ uiPackageDir, outputDir, recordPath, 
         }
         if (contents !== undefined && (!locale
             || await preparation.retainReusedMap(publicationPath, contents, previous.assetPaths))) {
+            if (!locale && previous.capturedAssets) {
+                for (const [index, path] of previous.assetPaths.entries()) {
+                    await writeChanged(path, await readFile(previous.capturedAssets[index], 'utf8'));
+                }
+            }
             if (reusable !== candidatePath) await writeChanged(candidatePath, contents);
             result = { ...previous, outputPath: candidatePath };
             reused = true;
@@ -239,7 +237,7 @@ async function prepareSourceUiAssetsWith({ uiPackageDir, outputDir, recordPath, 
         // Key each asset by its own compiler's input list, plus the manifests the
         // bundler resolves through in each owning package. Edits outside that
         // closure (other sources, temp tsconfigs, Metro config) keep the asset.
-        const inputPaths = reused ? previous.inputPaths : [...new Set([fileURLToPath(import.meta.url), ...resolvedInputs,
+        const inputPaths = reused ? previous.inputPaths : [...new Set([fileURLToPath(import.meta.url), ...(entryPaths ?? []), ...resolvedInputs,
             ...[...owners].flatMap(root => ['package.json', 'tsconfig.json'].map(name => resolve(root, name)))])];
         const fingerprint = await identity(inputPaths);
         // The existing watcher requests a trailing refresh for edits during a build.
@@ -247,16 +245,20 @@ async function prepareSourceUiAssetsWith({ uiPackageDir, outputDir, recordPath, 
         const group = { outputPath: publicationPath, inputPaths, assetPaths: result.assetPaths,
             ...(observedPaths && previousIdentity !== await identity(observedPaths) ? {} : { fingerprint }) };
         groups.push(group);
-        if (result.siblingPath) pairedOutput = { candidatePath: result.siblingPath, group };
         assets.push(result);
         publications.push({ candidatePath: result.outputPath, outputPath: publicationPath });
     }
+    // Omitted public files remain available to a later full preparation. Keep their
+    // prior fingerprints without publishing them or including them in this run's inputs.
+    const publicDirectory = resolve(uiPackageDir, 'public') + sep;
+    const omitted = includePublicBrowserWorkers ? [] : retained?.groups?.filter(
+        group => group.outputPath.startsWith(publicDirectory)) ?? [];
     const prepared = {
         inputPaths: [...new Set(groups.flatMap(group => group.inputPaths))],
         assetPaths: assets.flatMap(asset => asset.assetPaths),
         outputPaths: publications.map(publication => publication.outputPath),
         publications,
-        groups,
+        groups: [...groups, ...omitted],
     };
     await writeSourceUiAssetsRecord(recordPath, prepared);
     if (!deferPublication) {

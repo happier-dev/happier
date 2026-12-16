@@ -34,6 +34,7 @@ test('UI suite preparation publishes usable source assets on cold, warm and miss
   // Worker entries: the prepared public workers come from these sources.
   const workerEntries = { 'public/happier-crypto-worker.js': 'sources/sync/encryption/nativeCryptoWorker/webCryptoWorker.ts',
     'public/happier-password-kdf-worker.js': 'sources/auth/password/passwordKdf.worker.ts',
+    'public/happier-shiki-worker.js': 'sources/components/ui/code/highlighting/shiki/shiki.worker.ts',
     'public/happier-atmosphere-worker.js': 'sources/components/atmosphere/atmosphere.worker.ts' };
   const writeWorkers = marker => {
     for (const [output, entry] of Object.entries(workerEntries)) write(join(ui, entry), `globalThis.workerMarker = ${JSON.stringify(`${output}:${marker}`)};`);
@@ -209,7 +210,7 @@ test('a focused rerun with unchanged asset inputs compiles nothing, even after u
   assert.match(readFileSync(worker, 'utf8'), /workerMarker=1/);
   await prepare();
   assert.match(readFileSync(worker, 'utf8'), /workerMarker=3/, 'the cold build must not certify bytes from before an edit');
-  assert.deepEqual(builds, { worklet: 2, worker: 2 });
+  assert.deepEqual(builds, { worklet: 1, worker: 2 }, 'a worker edit keeps the unchanged worklet');
   await prepare();
   assert.equal(counts.at(-1), 0, 'a rerun with unchanged inputs does no preparation');
   write(join(ui, 'tsconfig.lane.tmp.json'), '{"include":["b"]}');
@@ -219,7 +220,7 @@ test('a focused rerun with unchanged asset inputs compiles nothing, even after u
   write(join(ui, 'sources/text/translations/fr.ts'), "export const fr = { greeting: 'salut' };");
   await prepare();
   assert.ok(counts.at(-1) > 0, 'an edit inside an asset import closure rebuilds it');
-  assert.deepEqual(builds, { worklet: 2, worker: 2 }, 'warm and unrelated edits reuse both outputs');
+  assert.deepEqual(builds, { worklet: 1, worker: 2 }, 'warm and unrelated edits reuse both outputs');
   const removeOutput = output => {
     unlinkSync(output);
     unlinkSync(join(ui, '.expo/hstack/source-assets/source-assets', basename(output)));
@@ -230,18 +231,18 @@ test('a focused rerun with unchanged asset inputs compiles nothing, even after u
     await prepare();
     assert.equal(readFileSync(output, 'utf8'), before, 'a single missing output is restored');
   }
-  assert.deepEqual(builds, { worklet: 4, worker: 4 }, 'each missing output triggers one paired build');
+  assert.deepEqual(builds, { worklet: 2, worker: 3 }, 'each missing output recompiles independently');
   write(workerEntry, 'globalThis.workerMarker = 2;');
   editDuringBuild = true;
   await prepare();
   assert.match(readFileSync(worker, 'utf8'), /workerMarker=2/);
   await prepare();
   assert.match(readFileSync(worker, 'utf8'), /workerMarker=3/, 'the next preparation picks up an edit during compilation');
-  assert.deepEqual(builds, { worklet: 6, worker: 6 }, 'each of the two edits needs one paired build');
+  assert.deepEqual(builds, { worklet: 2, worker: 5 }, 'the two worker edits reuse the worklet');
   removeOutput(worklet);
   process.env.HAPPIER_UI_VENDOR_WEB_ASSETS = '0';
   await prepare();
-  assert.deepEqual(builds, { worklet: 7, worker: 6 }, 'native-only preparation omits the worker');
+  assert.deepEqual(builds, { worklet: 3, worker: 5 }, 'native-only preparation omits the worker');
   process.env.HAPPIER_UI_VENDOR_WEB_ASSETS = '1';
   write(workerEntry, 'globalThis.workerMarker = 4;');
   editDuringBuild = true;
@@ -249,5 +250,5 @@ test('a focused rerun with unchanged asset inputs compiles nothing, even after u
   assert.match(readFileSync(worker, 'utf8'), /workerMarker=4/);
   await prepare();
   assert.match(readFileSync(worker, 'utf8'), /workerMarker=3/, 'new web inputs are observed before compilation');
-  assert.deepEqual(builds, { worklet: 9, worker: 8 });
+  assert.deepEqual(builds, { worklet: 3, worker: 7 });
 });

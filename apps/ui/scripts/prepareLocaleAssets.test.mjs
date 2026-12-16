@@ -11,7 +11,8 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { createTempFixture } from '../../stack/scripts/testkit/core/temp_fixture.mjs';
 import { openLocaleMapReader, openLocalePreparation, prepareLocaleAssets } from './prepareLocaleAssets.mjs';
-import { prepareSourceUiAssets, publishSourceUiAssets } from './prepareSourceUiAssets.mjs';
+import { prepareSourceUiAssets, publishSourceUiAssets, readSourceUiAssetsRecord } from './prepareSourceUiAssets.mjs';
+import { SOURCE_UI_ASSET_OUTPUT_PATHS } from './sourceUiAssetPaths.mjs';
 
 test('locale preparation reuses identical content and defers publication until admission', async t => {
     const { root } = await createTempFixture(t, { prefix: 'happier-locale-publication-' });
@@ -367,9 +368,10 @@ test('exact source asset preparation reuses unchanged outputs after retiring the
     };
     const pair = await createTempFixture(t, { prefix: 'happier-exact-assets-pair-' });
     const owner = new URL('./prepareSourceUiAssets.mjs', import.meta.url).href;
-    const run = async (view, pairedPreparation, label) => {
+    const run = async (view, pairedPreparation, label, includePublicBrowserWorkers) => {
         const outputDir = join(view.uiPackageDir, '.expo/hstack/source-assets');
-        const options = { uiPackageDir: view.uiPackageDir, outputDir, recordPath: join(outputDir, 'source-assets.json'), pairedPreparation };
+        const options = { uiPackageDir: view.uiPackageDir, outputDir, recordPath: join(outputDir, 'source-assets.json'),
+            pairedPreparation, includePublicBrowserWorkers };
         const before = performance.now();
         const result = await promisify(execFile)(process.execPath, ['--input-type=module', '-e',
             `import { prepareSourceUiAssets } from ${JSON.stringify(owner)}; await prepareSourceUiAssets(${JSON.stringify(options)});`],
@@ -393,4 +395,35 @@ test('exact source asset preparation reuses unchanged outputs after retiring the
         'changed installation'), /compiled=9 reused=0/);
     for (const view of [green, changed]) assert.equal((await view.bundles()).length, 2);
     assert.notDeepEqual(await green.bundles(), await changed.bundles());
+
+    const publicWorkers = Object.values(SOURCE_UI_ASSET_OUTPUT_PATHS).filter(path => path.startsWith('public/'));
+    const record = view => readSourceUiAssetsRecord(join(view.uiPackageDir, '.expo/hstack/source-assets/source-assets.json'));
+    const sourceOutputs = view => Object.values(SOURCE_UI_ASSET_OUTPUT_PATHS)
+        .filter(path => !publicWorkers.includes(path)).map(path => join(view.uiPackageDir, path));
+    const pairedReferencesExist = await Promise.all(record(green).assetPaths.map(
+        path => stat(path).then(info => info.isFile(), error => {
+            if (error.code === 'ENOENT') return false;
+            throw error;
+        })));
+    const workerPaths = publicWorkers.map(path => join(green.uiPackageDir, path));
+    const workerTimes = await Promise.all(workerPaths.map(async path => (await stat(path)).mtimeMs));
+
+    assert.match(await run(green, undefined, 'full to Node only', false), /compiled=0 reused=5/);
+    assert.ok(pairedReferencesExist.every(Boolean), 'paired reuse materializes its referenced bundles');
+    assert.deepEqual(record(green).outputPaths.toSorted(), sourceOutputs(green).toSorted());
+    assert.deepEqual(await Promise.all(workerPaths.map(async path => (await stat(path)).mtimeMs)), workerTimes);
+    for (const asset of record(green).assetPaths) assert.ok((await stat(asset)).isFile());
+    assert.match(await run(green, undefined, 'Node only to full'), /compiled=0 reused=9/);
+
+    const workerEntry = join(green.uiPackageDir, 'sources/components/atmosphere/atmosphere.worker.ts');
+    await green.put(workerEntry, 'globalThis.workerMarker = 2;');
+    assert.match(await run(green, undefined, 'Node only after browser worker edit', false), /compiled=0 reused=5/);
+    assert.match(await run(green, undefined, 'full after browser worker edit'), /compiled=1 reused=8/);
+    assert.match(await readFile(join(green.uiPackageDir, SOURCE_UI_ASSET_OUTPUT_PATHS.atmosphereWorker), 'utf8'), /workerMarker=2/);
+
+    const nodeOnly = await make('cold-node-only');
+    assert.match(await run(nodeOnly, undefined, 'cold Node only', false), /compiled=5 reused=0/);
+    for (const path of publicWorkers) await assert.rejects(stat(join(nodeOnly.uiPackageDir, path)), { code: 'ENOENT' });
+    for (const path of sourceOutputs(nodeOnly)) assert.ok((await stat(path)).isFile());
+    assert.match(await run(nodeOnly, undefined, 'first full after cold Node only'), /compiled=4 reused=5/);
 });
