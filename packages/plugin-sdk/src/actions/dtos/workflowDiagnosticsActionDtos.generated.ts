@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_14ca56260a37297b, ActionDtoShape_160d9843059d14a4, ActionDtoShape_1f40764381c647ca, ActionDtoShape_251bdf29b5cde779, ActionDtoShape_48d3fd6e0ad3ae4e, ActionDtoShape_5e22a1995f03822f, ActionDtoShape_5ee78619b06097bc, ActionDtoShape_667d06a73cdfd6ae, ActionDtoShape_79832790ff025be2, ActionDtoShape_8019a6e2fc9693f6, ActionDtoShape_84bc047f8c4d71e2, ActionDtoShape_a64e14e21990e6ca, ActionDtoShape_a929c706102f6cf9, ActionDtoShape_ae102913353df286, ActionDtoShape_ced0351403049665, ActionDtoShape_d06e392c84441236, ActionDtoShape_da684a12beaf534f, ActionDtoShape_de50d255fa41a93e, ActionDtoShape_e7ee87f907d9adb1, ActionDtoShape_ef2267518a05d5c8 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_14ca56260a37297b, ActionDtoShape_160d9843059d14a4, ActionDtoShape_251bdf29b5cde779, ActionDtoShape_48d3fd6e0ad3ae4e, ActionDtoShape_5e22a1995f03822f, ActionDtoShape_5ee78619b06097bc, ActionDtoShape_63ab5b9089f26f4f, ActionDtoShape_667d06a73cdfd6ae, ActionDtoShape_79832790ff025be2, ActionDtoShape_8019a6e2fc9693f6, ActionDtoShape_91e765d6a5af587a, ActionDtoShape_a64e14e21990e6ca, ActionDtoShape_a929c706102f6cf9, ActionDtoShape_ae102913353df286, ActionDtoShape_ced0351403049665, ActionDtoShape_d06e392c84441236, ActionDtoShape_da684a12beaf534f, ActionDtoShape_de50d255fa41a93e, ActionDtoShape_e7ee87f907d9adb1, ActionDtoShape_ef2267518a05d5c8 } from './pluginActionDtoShapes.generated.js';
 
 export type WorkflowDiagnosticsActionInputById = {
     readonly "workflow.anomaly.backtest": {
@@ -127,7 +127,7 @@ export type WorkflowDiagnosticsActionResultById = {
             definition: Readonly<ActionDtoShape_79832790ff025be2>;
             eventSeed?: ActionDtoShape_e7ee87f907d9adb1;
             triggerSeed?: ActionDtoShape_ae102913353df286;
-            trigger?: undefined | ActionDtoShape_de50d255fa41a93e | ActionDtoShape_667d06a73cdfd6ae | ActionDtoShape_da684a12beaf534f | ActionDtoShape_a929c706102f6cf9 | ActionDtoShape_5ee78619b06097bc | ActionDtoShape_14ca56260a37297b | ActionDtoShape_1f40764381c647ca | ActionDtoShape_84bc047f8c4d71e2 | ActionDtoShape_251bdf29b5cde779 | ActionDtoShape_a64e14e21990e6ca | ActionDtoShape_8019a6e2fc9693f6;
+            trigger?: undefined | ActionDtoShape_de50d255fa41a93e | ActionDtoShape_667d06a73cdfd6ae | ActionDtoShape_da684a12beaf534f | ActionDtoShape_a929c706102f6cf9 | ActionDtoShape_5ee78619b06097bc | ActionDtoShape_14ca56260a37297b | ActionDtoShape_91e765d6a5af587a | ActionDtoShape_63ab5b9089f26f4f | ActionDtoShape_251bdf29b5cde779 | ActionDtoShape_a64e14e21990e6ca | ActionDtoShape_8019a6e2fc9693f6;
             sessionTarget?: ActionDtoShape_160d9843059d14a4;
         };
     } | {
