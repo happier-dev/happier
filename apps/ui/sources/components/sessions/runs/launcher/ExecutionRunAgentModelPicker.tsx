@@ -32,6 +32,8 @@ type AgentModelPickerProps = Readonly<{
     providerProtocols?: SessionModelPickerProps['providerProtocols'];
     connectedAccountPurposes?: NonNullable<ReviewEngineListItem['runnerAgents']>[number]['connectedAccountPurposes'];
     inheritedTeamCredentialModel: TeamCredentialProviderModelSelectionV1 | null;
+    /** Said beside the sign-in choice while the Agent's own sign-in is the route and the Machine has none. */
+    signInNeeded?: string;
     selectBackend: (targetKey: string) => void;
     setActionInput: React.Dispatch<React.SetStateAction<Record<string, unknown>>>;
 }>;
@@ -56,7 +58,7 @@ function ExecutionRunAccountPurposePicker(props: AgentModelPickerProps) {
     const serverIdentityId = props.serverId ? getServerProfileById(props.serverId)?.serverIdentityId : null;
     const initialMachineTarget = serverIdentityId && props.machineId ? { serverIdentityId, machineId: props.machineId } : null;
     return <>{catalog.connectedAccounts.map(declaration => <ExecutionRunAccountPurposeField key={declaration.purpose}
-        declaration={declaration} consumer={consumer} agentTitle={props.choice.title} initialMachineTarget={initialMachineTarget}
+        declaration={declaration} consumer={consumer} agentTitle={props.choice.title} signInNeeded={props.signInNeeded} initialMachineTarget={initialMachineTarget}
         bindings={parsed.success ? parsed.data : undefined} setActionInput={props.setActionInput} />)}</>;
 }
 
@@ -64,6 +66,7 @@ function ExecutionRunAccountPurposeField(props: Readonly<{
     declaration: React.ComponentProps<typeof ConnectedAccountPurposeTargetChooser>['declaration'];
     consumer: NonNullable<NonNullable<ExecutionRunLauncherBackendChoice['agentCatalogEntry']>['identity']>;
     agentTitle: string;
+    signInNeeded?: string;
     initialMachineTarget: ConnectSheetAccountRequest['initialMachineTarget'];
     bindings: SessionModelPickerProps['connectedServices'];
     setActionInput: AgentModelPickerProps['setActionInput'];
@@ -89,11 +92,11 @@ function ExecutionRunAccountPurposeField(props: Readonly<{
         title={t('settings.connectedAccounts')} reason={t('errors.connectedAccountsUnavailable')}
         action={{ label: t('common.retry'), onPress: connection.retry }} />;
     if (value === null && connection.missing) return <SurfaceStateCard testID={`${testID}:missing`} size="line" kind="unavailable"
-        title={ownSignIn} reason={t('connectedServices.authModal.nativeAuthSubtitle')}
+        title={ownSignIn} reason={props.signInNeeded ?? t('connectedServices.authModal.nativeAuthSubtitle')}
         action={{ label: t('settings.connectAccount'), onPress: connection.connect, testID: `${testID}:connect` }} />;
     return <ConnectedAccountPurposeTargetChooser testID={testID} declaration={declaration}
         localizedTextPluginId={consumer.pluginId} accountsOnly value={value}
-        noneLabel={ownSignIn} onChange={select}
+        noneLabel={ownSignIn} description={props.signInNeeded} onChange={select}
         addAccount={{ label: t('settings.connectAccount'), onPress: connection.connect }} />;
 }
 
@@ -123,6 +126,7 @@ function ExecutionRunAgentModelPickerContent(props: AgentModelPickerProps) {
     {catalog?.connectedAccounts.length ? <SessionAuthoringConnectedServicesField agentId={props.choice.agentId} agentIdentity={catalog.identity}
         connectedAccounts={catalog.connectedAccounts} context={{ serverId: props.serverId }} value={connectedServices}
         onChange={selectAccount} chipRenderContext={chipRenderContext} trigger="select" testID="execution-run-native-account" /> : null}
+    {props.signInNeeded ? <SurfaceStateCard testID="execution-run-sign-in-needed" size="line" kind="warning" title={props.signInNeeded} /> : null}
     <ExactModelChoicePicker
         agentTargetKey={buildBackendTargetKeyV2(props.choice.backendTarget)}
         agentId={props.choice.agentId}

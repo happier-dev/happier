@@ -1,7 +1,7 @@
 import { reviewScopeForInput } from '@happier-dev/protocol/reviews/reviewEngines';
 import { ExecutionRunAgentModelPicker } from './ExecutionRunAgentModelPicker';
 import { ExecutionRunEngineRunnerPicker } from './ExecutionRunEngineRunnerPicker';
-import { presentReviewLauncherReviewer } from './reviewLauncherReviewerPresentation';
+import { presentReviewLauncherReviewer, readReviewLauncherReviewerReason, reviewLauncherReviewerNeedsSignIn } from './reviewLauncherReviewerPresentation';
 import { PersonalSessionModelRefSchema } from '@happier-dev/protocol/providers/selection/v2';
 import { ExecutionRunStartResponseSchema, readExecutionRunStartRunCreation } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -70,7 +70,7 @@ import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { readReviewStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
-import { readReviewLauncherReviewers, readReviewLauncherSteps, selectReviewLauncherEngines, selectReviewLauncherRetryReviewers, reviewLauncherEngineConfiguration, updateReviewLauncherEngineConfiguration, updateReviewLauncherReviewerInput, appendReviewLauncherEngineMember } from './reviewLauncherSelection';
+import { readReviewLauncherReviewers, readReviewLauncherSteps, selectReviewLauncherEngines, selectReviewLauncherRetryReviewers, reviewLauncherEngineConfiguration, updateReviewLauncherEngineConfiguration, updateReviewLauncherReviewerInput, updateReviewLauncherStepInput, appendReviewLauncherEngineMember } from './reviewLauncherSelection';
 import { buildExecutionRunActionDraftInputForUi } from '@/sync/domains/actions/buildExecutionRunActionDraftInputForUi';
 import { ExecutionRunLauncherOptions, ExecutionRunProfileOptionFields } from './ExecutionRunLauncherOptions';
 import {
@@ -131,7 +131,7 @@ import { ReviewStartBranchBase, useReviewStartBranchFacts } from '@/components/r
 import { reviewReviewerIdForSelectionV1, reviewReviewerIdsForStartV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ReviewEngineOptionsPluginContent } from '@/components/reviews/plugins/ReviewPluginContent';
-import { compileReviewLauncherInput, readReviewLauncherCostConsents } from './reviewLauncherSelection';
+import { compileReviewLauncherInput, readReviewLauncherCostConsents, reviewLauncherStartInheritsSession } from './reviewLauncherSelection';
 import { buildReviewStartWorkflowDraftSeed } from './reviewStartWorkflowDraft';
 import { storeWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 import { COMPOSER_CONTENT_HORIZONTAL_INSET } from '@/components/sessions/agentInput/composerContentInset';
@@ -184,6 +184,8 @@ const RUN_SESSION_ADMISSIBLE: ContextualStartAdmissibleSet = { who: ['newAgent']
 const RUN_DETACHED_ADMISSIBLE: ContextualStartAdmissibleSet = { ...RUN_SESSION_ADMISSIBLE, folder: 'select' };
 const RUN_GLOBAL_REVIEW_ADMISSIBLE: ContextualStartAdmissibleSet = { ...RUN_DETACHED_ADMISSIBLE, machine: 'select' };
 const EMPTY_REVIEW_ENGINE_OPTIONS = Object.freeze({});
+/** Any one more engine reviewer: whether a start is composed depends on how many there are, not which. */
+const ADDED_REVIEWER = { kind: 'engine', engineId: 'added' } as const;
 
 /**
  * A fresh start of one refused target with its chosen selection. `waiting` are the other refused
@@ -1195,6 +1197,16 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const chooseContextualWorkspace = React.useCallback((target: unknown) => {
         if (isWorkflowProjectTarget(target)) setChosenWorkspace({ machineId: target.machineId, cwd: target.directory });
     }, []);
+    const reviewSessionRoute = React.useMemo(() => inheritedModelSelection || inheritedConnectedServicesSelection || inheritedTeamCredentialModel ? {
+        selection: inheritedModelSelection, label: resolveInheritedModelLabel(inheritedModelSelection),
+        connectedServices: inheritedConnectedServicesSelection, teamCredentialModel: inheritedTeamCredentialModel,
+    } : undefined, [inheritedModelSelection, inheritedConnectedServicesSelection, inheritedTeamCredentialModel, resolveInheritedModelLabel]);
+    const reviewInheritedModel = React.useMemo(() => intent === 'review' && reviewLauncherStartInheritsSession(actionInput)
+        ? reviewSessionRoute : undefined, [actionInput, intent, reviewSessionRoute]);
+    // An unchosen row speaks for the start it would make, with the reviewers already chosen beside it.
+    const addedReviewerInheritedModel = React.useMemo(() => intent === 'review' && reviewLauncherStartInheritsSession(
+        updateReviewLauncherStepInput(actionInput, 0, step => ({ ...step, reviewers: [...readReviewLauncherReviewers(step), ADDED_REVIEWER] })),
+    ) ? reviewSessionRoute : undefined, [actionInput, intent, reviewSessionRoute]);
     const contextualSource = React.useMemo<ContextualStartSource>(() => ({
         enabled: accountLifetime !== null,
         busy: !editable,
@@ -1202,10 +1214,12 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             // The shared Agent-picker rule: a not-ready Agent reads placed and marked, and its row opens the
             // Machine's setup (the detail below) rather than choosing it. A chosen one stays a choice.
             const setup = choice.setup && !options.selectedBackendTargetKeys.includes(choice.targetKey) ? choice.setup : null;
+            const reason = readReviewLauncherReviewerReason({ kind: 'engine', engineId: choice.reviewEngineId ?? choice.backendId },
+                choice, addedReviewerInheritedModel);
             return {
                 id: choice.targetKey, testID: `contextual-start-agent:${choice.agentId}`,
                 label: choice.title, disabled: choice.disabled,
-                ...(choice.unavailableReason ? { subtitle: choice.unavailableReason } : {}),
+                ...(reason ? { subtitle: reason } : {}),
                 icon: <ExecutionRunAgentMark agentId={choice.agentId} size={16} />,
                 ...(choice.setup ? presentMachineAgentSetupListRow(choice.setup) : {}),
                 ...(intent !== 'review' && selectedChoice?.targetKey === choice.targetKey
@@ -1221,7 +1235,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             testIDPrefix: 'run-start', choose: chooseContextualWorkspace },
     }), [accountLifetime, choosingReviewWorkspace, draftModelSelection, editable, exactModelPresentation.subtitle, intent, machine.name, reviewMachines,
         options.backendChoices, options.inheritedDraftSelection, options.selectedBackendTargetKeys, selectBackend,
-        selectedChoice?.targetKey, session, teamCredential.selected, whereTarget, workspace, chooseContextualWorkspace]);
+        selectedChoice?.targetKey, session, addedReviewerInheritedModel, teamCredential.selected, whereTarget, workspace, chooseContextualWorkspace]);
     const contextualComposer = useContextualStartComposer(contextualSource,
         choosingReviewWorkspace ? RUN_GLOBAL_REVIEW_ADMISSIBLE
             : props.sessionId === null && !props.comparisonReview ? RUN_DETACHED_ADMISSIBLE : RUN_SESSION_ADMISSIBLE);
@@ -1245,9 +1259,6 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     [agentPickerInput, draftModelSelection, intent, machineId, options.backendChoices, options.inheritedDraftSelection, options.selectedBackendTargetKeys, reviewModelChoice, reviewModelTarget,
         options.inheritedDraftTeamCredentialModel, props.sessionId, selectBackend, serverId, setActionInput, setupDetails]);
 
-    const reviewInheritedModel = React.useMemo(() => inheritedModelSelection ? {
-        selection: inheritedModelSelection, label: resolveInheritedModelLabel(inheritedModelSelection),
-    } : undefined, [inheritedModelSelection, resolveInheritedModelLabel]);
     const reviewStepControls = React.useCallback<NonNullable<React.ComponentProps<typeof ReviewStartBody>['stepControls']>>((input, setInput, stepIndex) => {
         const reviewers = readReviewLauncherReviewers(input);
         const configuration = reviewLauncherEngineConfiguration(input);
@@ -1291,6 +1302,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 : <ExecutionRunAgentModelPicker choice={choice}
                 sessionId={props.sessionId} serverId={serverId} machineId={machineId} actionInput={engineInput}
                 selected={parsed.success ? parsed.data : null} inheritedTeamCredentialModel={null}
+                signInNeeded={reviewLauncherReviewerNeedsSignIn(reviewer, choice, reviewInheritedModel)
+                    ? t('machineAgents.blockSignedOut', { agent: choice.title, machine: machine.name }) : undefined}
                 selectBackend={() => undefined} setActionInput={setEngineInput} />}
                 {profileChoice ? <ExecutionRunProfileOptionFields profile={profileChoice}
                     options={reviewer.options ?? EMPTY_REVIEW_ENGINE_OPTIONS} editable={editable}
@@ -1312,7 +1325,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             render: (close: () => void) => rolesRail.renderDetailContent?.({ onRequestClose: close }) ?? null,
         } : undefined;
         return { details, whoAccessory };
-    }, [roles, options.backendChoices, options.profileChoices, openRoleSettings, agentDetails, reviewInheritedModel,
+    }, [roles, options.backendChoices, options.profileChoices, openRoleSettings, agentDetails, reviewInheritedModel, machine.name,
         props.sessionId, serverId, machineId, editable, rolesStatus, roleItem?.name, roleValue, rolesRail]);
 
     // What to review, as rows first in the sheet: the action's change areas, and the checkout's branch against the

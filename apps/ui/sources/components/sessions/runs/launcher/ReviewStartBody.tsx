@@ -26,7 +26,7 @@ import type { ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/re
 import { t } from '@/text';
 import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
 import { readReviewLauncherCostConsents, readReviewLauncherReviewers, readReviewLauncherSteps, updateReviewLauncherStepInput, selectReviewLauncherEngines } from './reviewLauncherSelection';
-import { presentReviewLauncherReviewer, type ReviewLauncherInheritedModel } from './reviewLauncherReviewerPresentation';
+import { presentReviewLauncherReviewer, readReviewLauncherReviewerReason, type ReviewLauncherInheritedModel } from './reviewLauncherReviewerPresentation';
 
 const ADMISSIBLE = { who: ['newAgent', 'engine', 'session', 'bot', 'person'], machine: 'fixed', folder: 'fixed' } as const;
 
@@ -133,8 +133,8 @@ export function ReviewStartBody(props: Props) {
             mark: choice ? <ExecutionRunAgentMark agentId={choice.agentId} size={ICON_SIZE.sm} />
                 : <ReviewerKindMark reviewer={reviewer} candidates={participantDiscovery?.candidates.candidates}
                     viewerAccountId={accountLifetime?.scope.accountId ?? null} />,
-            warning: choice?.unavailableReason };
-    }, [props.choices, labelsByReviewer, participantDiscovery, accountLifetime]);
+            warning: choice && reviewer.kind === 'engine' ? readReviewLauncherReviewerReason(reviewer, choice, props.inheritedModel) : undefined };
+    }, [props.choices, props.inheritedModel, labelsByReviewer, participantDiscovery, accountLifetime]);
     const costs: ReviewStartOptionsProps['costs'] = readReviewLauncherCostConsents(props.input, props.choices)
         .map(({ stepIndex, reviewerIndex, choice, consent, accepted }) => ({ id: `${stepIndex}:${reviewerIndex}`, engine: choice.title,
             title: consent.title, description: consent.description, accepted,

@@ -25,6 +25,8 @@ import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/
 import { DaemonProviderModelProjectionRequestV1Schema, DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { readMachineName } from '@/utils/sessions/machineDisplayNames';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
@@ -109,7 +111,7 @@ import { sessionModelSelectionKey } from '@/components/sessions/modelPicker/sess
 import { resetTeamsDirectoryEngineForTests } from '@/sync/engine/teams/teamsDirectoryEngine';
 import { resetTeamsSnapshotsForTests } from '@/sync/store/teams/teamsSnapshots';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
-import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { parseQualifiedPluginContributionKey, qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { BUNDLED_ACCOUNT_PROVIDER_DECLARATIONS, BUNDLED_CANONICAL_AGENTS_CORE, BUNDLED_CANONICAL_AGENT_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
 
 // Platform, credentials, local persistence, HTTP and RPC are the boundaries. The composer,
@@ -215,6 +217,7 @@ let creationAudienceBoundary: ((projectSourceId: string) => Response | Promise<R
 const creationAudienceRequests: string[] = [];
 let reviewCostEngineId = 'claude';
 let uninstalledAgentId: string | null = null;
+let signedOutEngineId: string | null = null;
 let omittedMachineAgentId: string | null = null;
 let reviewProfileIds: Readonly<Record<string, string>> = {};
 let reviewRunners: Readonly<Record<string, Pick<ReturnType<typeof ReviewEngineListItemSchema.parse>, 'runnerAgents' | 'runnerSelection'>>> = {};
@@ -265,6 +268,9 @@ function reviewAgentProjection() { return PluginProjectionV2Schema.parse({ v: 2,
         title: t(BUNDLED_CANONICAL_AGENTS_CORE[agentId]!.displayNameKey),
         identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[agentId],
         providerRequirements: BUNDLED_CANONICAL_AGENT_DECLARATIONS[agentId]?.providerRequirements ?? undefined,
+        // The Machine producer projects each Agent's declared connected accounts, qualified by its plugin (projectAgentConnectedAccounts).
+        connectedAccounts: (BUNDLED_CANONICAL_AGENT_DECLARATIONS[agentId]?.connectedAccounts ?? []).map(purpose => ({ ...purpose,
+            service: qualifyPluginContributionReferenceV1(purpose.service, BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[agentId].pluginId) })),
         capabilities: { surfaces: [], sessions: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true } },
     }])), actionsById: {},
     // Match the Machine producer's declaration projection, using the canonical
@@ -523,6 +529,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         creationAudienceRequests.length = 0;
         reviewCostEngineId = 'claude';
         uninstalledAgentId = null;
+        signedOutEngineId = null;
         omittedMachineAgentId = null;
         reviewProfileIds = {};
         reviewRunners = {};
@@ -746,6 +753,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                             ? buildBackendTargetKeyV2({ kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[engineId] }) : engineId,
                         label: engineId, enabled: backends[engineId]!.available,
                         ...(!backends[engineId]!.available ? { available: false, unavailableCode: 'notInstalled', readiness: 'notInstalled' } : {}),
+                        ...(engineId === signedOutEngineId ? { readiness: 'needsSignIn' } : {}),
                         capabilities: { structuredNarration: true, sessionTranscript: reviewTranscriptAvailable },
                         ...(reviewProfileIds[engineId] ? { profileId: reviewProfileIds[engineId] } : {}),
                         ...reviewRunners[engineId],
@@ -754,7 +762,9 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 }));
                 if (request.path === '/v1/features') return Response.json(FeaturesResponseSchema.parse({
                     features: { workflows: { enabled: true }, execution: { runs: { enabled: true } }, teams: { enabled: true, credentialResources: { enabled: true } }, encryption: { plaintextStorage: { enabled: true }, accountOptOut: { enabled: true } } },
-                    capabilities: { session: { pendingInput: { protocolVersion: 3 } }, accountStoredContentCompatibility: { v: 1, currentProtocolVersion: 3, minimumProtocolVersion: 3, declarationTransport: 'http-header-and-socket-auth-v1' } },
+                    // As the server's connected-services feature advertises them (apps/server connectedServicesFeature.ts).
+                    capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 } },
+                        session: { pendingInput: { protocolVersion: 3 } }, accountStoredContentCompatibility: { v: 1, currentProtocolVersion: 3, minimumProtocolVersion: 3, declarationTransport: 'http-header-and-socket-auth-v1' } },
                 }));
                 if (request.path === '/v1/machines') return Response.json([createPlainMachineRowFixture({ id: 'machine_1', accountId: 'account_1' })]);
                 if (request.path === '/v1/machines/managed/actions/list') return Response.json(ManagedMachineActionOutputSchemasV1['machines.managed.list'].parse({ machines: [] }));
@@ -2483,6 +2493,39 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await waitFor(() => expect(screen.getTextContent()).toContain('6.1 Luna'));
         expect(relayedReviewStarts).toEqual([]);
     });
+    it('says a signed-out reviewer needs sign-in once a second reviewer leaves the Session’s account behind', async () => {
+        signedOutEngineId = 'codex';
+        getStorage().setState(state => ({ sessions: { ...state.sessions, session_1: { ...state.sessions.session_1!, metadata: {
+            ...state.sessions.session_1!.metadata!, flavor: 'codex',
+            sessionAppliedModelV1: { v: 1, provider: 'codex', modelId: 'gpt-5.5', updatedAt: 1 },
+            connectedServices: ConnectedServiceBindingsV2Schema.parse({ v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
+                source: 'connected', selection: 'profile', profileId: 'work',
+            } } }),
+        } } } }));
+        await mount({ intent: 'review', initialActionInput: { reviewers: [{ kind: 'engine', engineId: 'codex' }] } });
+        await showAgentChoices();
+        const row = (agentId: string) => agentRows().find(option => option.testID === `contextual-start-agent:${agentId}`);
+        const says = () => row('codex')?.subtitle?.startsWith(t('machineAgents.needsSignIn')) ?? false;
+        await waitFor(() => expect(row('codex')).toBeDefined());
+        await waitFor(() => expect(row('claude')?.disabled).not.toBe(true));
+        const toggle = async (agentId: string) => selectEngine(row(agentId)!.id);
+        // Alone, the reviewer is attached and runs on the Session's account.
+        expect(selectedAgentIds()).toEqual([row('codex')!.id]);
+        expect(says()).toBe(false);
+        await toggle('claude');
+        await waitFor(() => expect(selectedAgentIds()).toHaveLength(2));
+        expect(says()).toBe(true);
+        await toggle('claude');
+        await waitFor(() => expect(selectedAgentIds()).toEqual([row('codex')!.id]));
+        expect(says()).toBe(false);
+        // Unchosen, the row speaks for the start choosing it would make.
+        await toggle('codex');
+        await waitFor(() => expect(selectedAgentIds()).toEqual([]));
+        expect(says()).toBe(false);
+        await toggle('claude');
+        await waitFor(() => expect(selectedAgentIds()).toEqual([row('claude')!.id]));
+        expect(says()).toBe(true);
+    });
     it('removes one chosen reviewer from its shared Who row', async () => {
         await mount({ intent: 'review' });
         await reviewers();
@@ -3144,6 +3187,13 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 return { ...record(response), results: { ...record(record(response).results), [`cli.${agent.id}`]: nativeResult } };
             });
             backends[agent.id] = { available: true, intents: ['review'] };
+            const signedOut = expectedReadiness === 'needsSignIn';
+            const accountService = { pluginId: 'happier.review.coderabbit', localId: 'coderabbit-account' };
+            getStorage().setState({ profileScope: { serverId, accountId: 'account_1' }, profile: AccountProfileSchema.parse({ id: 'account_1', connectedAccountsV4: [{
+                revisionSemantics: 'legacy_unfenced', ref: { service: accountService, accountId: 'work' }, status: 'connected',
+                authenticationModeId: null, configurationReady: true, configurationRevision: null, credentialRevision: null,
+                kind: 'oauth', expiresAt: null, lastUsedAt: null, providerIdentity: {},
+            }] }) });
             await mount({ intent: 'review' });
             await showAgentChoices();
             await waitFor(() => expect(agentRows().find(row => row.testID === `contextual-start-agent:${agent.id}`)).toBeDefined());
@@ -3153,8 +3203,25 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             expect(row.disabled).not.toBe(true);
             const beforeSelection = selectedAgentIds();
             if (!installed) expect(row.subtitle).toContain(t('machineAgents.notOnThisMachineYet'));
+            else expect(row.subtitle).toBe(signedOut ? t('machineAgents.needsSignIn') : undefined);
             await screen.pressByTestIdAsync(row.testID!);
-            if (installed) await waitFor(() => expect(screen.getTextContent()).toContain(t('connectedServices.authModal.nativeAuthTitle')));
+            const chosen = () => agentRows().find(candidate => candidate.testID === `contextual-start-agent:${agent.id}`);
+            if (installed) {
+                await waitFor(() => expect(chosen()?.subtitle).toBe(signedOut
+                    ? t('machineAgents.needsSignIn') : t('connectedServices.authModal.nativeAuthTitle')));
+                await screen.pressByTestIdAsync(`contextual-start-change:${chosen()!.id}`);
+                const { ConnectedAccountPurposeTargetChooser } = await import('@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser');
+                await waitFor(() => expect(screen.findAllByType(ConnectedAccountPurposeTargetChooser)).toHaveLength(1));
+                const signInLine = t('machineAgents.blockSignedOut', { agent: row.label, machine: readMachineName(createMachineFixture({ id: 'machine_1' })) ?? 'tester.local' });
+                if (signedOut) expect(screen.getTextContent()).toContain(signInLine);
+                else expect(screen.getTextContent()).not.toContain(signInLine);
+                // The connected account replaces the missing sign-in, so nothing is left to say.
+                await act(async () => screen.findAllByType(ConnectedAccountPurposeTargetChooser)[0]!.props.onChange(
+                    { kind: 'account', account: { service: accountService, accountId: 'work' } }, null));
+                await waitFor(() => expect(chosen()?.subtitle).toBe(t('settings.connectedAccounts')));
+                expect(screen.getTextContent()).not.toContain(signInLine);
+                expect(screen.getTextContent()).not.toContain(t('machineAgents.needsSignIn'));
+            }
             else {
                 await waitFor(() => expect(screen.findByTestId(`engine-setup-pane.${agent.id}`)).not.toBeNull());
                 expect(selectedAgentIds()).toEqual(beforeSelection);

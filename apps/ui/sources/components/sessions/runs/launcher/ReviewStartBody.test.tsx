@@ -326,3 +326,20 @@ it('reviews a branch against the base chosen beside it, and a change area drops 
     expect(input).toMatchObject({ changeType: 'uncommitted', base: { kind: 'none' } });
     await screen.unmount();
 });
+
+it('says on a folded step that its reviewer’s own sign-in is missing until a connected account is chosen', async () => {
+    const choices = resolveExecutionRunLauncherBackendChoices({ intent: 'review', enabledAgentIds: ['coderabbit'], executionRunsBackends: {},
+        reviewEngines: [{ engineId: 'coderabbit', value: 'agent:happier.review.coderabbit/coderabbit', label: 'CodeRabbit', enabled: true,
+            available: true, readiness: 'needsSignIn', capabilities: { structuredNarration: false } }] });
+    const body = (reviewer: Record<string, unknown>) => <ReviewStartBody onChange={() => undefined}
+        input={{ steps: [{ kind: 'review', instructions: '', reviewers: [] }, { kind: 'verify', instructions: '', reviewers: [reviewer] }] }}
+        source={{ enabled: true, where: null, selectedIds: new Set(), sections: [] }}
+        choices={choices} transcriptAvailable={false} walkthrough={false} disabled={false} />;
+    const reviewer = { kind: 'engine', engineId: 'coderabbit' };
+    const screen = await renderScreen(body(reviewer));
+    expect(screen.getTextContent()).toContain(t('machineAgents.needsSignIn'));
+    await screen.update(body({ ...reviewer, connectedServices: { v: 2, bindingsByServiceId: {
+        'happier.review.coderabbit/coderabbit-account': { source: 'connected', selection: 'profile', profileId: 'work' } } } }));
+    expect(screen.getTextContent()).not.toContain(t('machineAgents.needsSignIn'));
+    await screen.unmount();
+});

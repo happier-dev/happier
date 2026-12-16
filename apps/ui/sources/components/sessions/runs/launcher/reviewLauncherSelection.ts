@@ -4,6 +4,7 @@ import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLau
 import {
     ReviewEngineReviewerSelectionV1Schema,
     ReviewReviewerSelectionV1Schema,
+    requiresReviewWorkflowCompositionV1,
     reviewReviewerIdForSelectionV1,
     type ReviewEngineReviewerSelectionV1,
     type ReviewReviewerSelectionV1,
@@ -153,6 +154,11 @@ export function compileReviewLauncherInput(input: Record<string, unknown>, instr
         ...(sourceSession && steps.some(step => step.reviewers.some(reviewer => reviewer.kind !== 'person'
             && reviewer.includeSessionTranscript === true)) ? { sourceSession } : {}),
     };
+}
+
+/** A composed Review starts each reviewer detached, so only an uncomposed start hands its reviewer the Session's route. */
+export function reviewLauncherStartInheritsSession(input: Record<string, unknown>): boolean {
+    return !requiresReviewWorkflowCompositionV1(compileReviewLauncherInput(input, '', null));
 }
 
 /** Scalar launch controls and the first step edit the same roster. */

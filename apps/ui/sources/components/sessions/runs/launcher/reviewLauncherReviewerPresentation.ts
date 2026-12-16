@@ -1,18 +1,69 @@
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { normalizeConnectedServiceSelectionInput } from '@happier-dev/protocol/connect/normalizeConnectedServiceSelectionInput';
+import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { isSessionModelRefSourceBound } from '@happier-dev/protocol/providers/selection/v2';
+import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { getAgentModelConfig, resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agents';
 import type { ReviewEngineReviewerSelectionV1, ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { backendTargetKeysMatch } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { resolveRunNativeModelLabel } from '@/components/sessions/runs/resolveExecutionRunSelectionLabel';
+import { formatMachineAgentExecutionState } from '@/components/machines/agents/machineAgentCopy';
 import { t } from '@/text';
 import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
 
+/** What an attached reviewer takes from its Session when it chooses nothing itself. */
 export type ReviewLauncherInheritedModel = Readonly<{
-    selection: NonNullable<ReviewEngineReviewerSelectionV1['modelSelection']>;
+    selection: NonNullable<ReviewEngineReviewerSelectionV1['modelSelection']> | null;
     label: string | null;
+    connectedServices?: ConnectedServiceBindingsV2 | null;
+    teamCredentialModel?: TeamCredentialProviderModelSelectionV1 | null;
 }>;
+
+/** Only a reviewer that chooses nothing takes the Session's route. */
+function inheritsSessionRoute(reviewer: ReviewEngineReviewerSelectionV1): boolean {
+    return reviewer.connectedServices === undefined && reviewer.childSelection !== 'agentDefault';
+}
+
+/** Whether the reviewer runs on an account (its own, a pool's or a Team's) or on the Agent's own sign-in. */
+function readReviewerSignInRoute(reviewer: ReviewEngineReviewerSelectionV1, agent: ExecutionRunLauncherBackendChoice | null,
+    inherited: ReviewLauncherInheritedModel | undefined): 'account' | 'native' | 'unknown' {
+    const authored = normalizeConnectedServiceSelectionInput(reviewer.connectedServices);
+    if (!authored.ok) return 'unknown';
+    if (authored.defaultServiceIds.length > 0) return 'account';
+    const bindings = inheritsSessionRoute(reviewer) ? inherited?.connectedServices : authored.bindings;
+    return agent?.agentCatalogEntry?.connectedAccounts.some(declaration => {
+        const binding = bindings?.bindingsByServiceId[buildQualifiedPluginContributionKey(declaration.service)];
+        return binding !== undefined && binding.source !== 'native';
+    }) ? 'account' : 'native';
+}
+
+/**
+ * The inventory says the engine's own sign-in is missing on the Machine, and this reviewer would start on it.
+ * A connected account, a Provider or a Team credential replaces that sign-in, so there is nothing to say.
+ */
+export function reviewLauncherReviewerNeedsSignIn(reviewer: ReviewEngineReviewerSelectionV1,
+    choice: ExecutionRunLauncherBackendChoice, inherited?: ReviewLauncherInheritedModel): boolean {
+    const item = choice.reviewInventoryItem;
+    // An engine that works through a runner Agent has no sign-in of its own to report.
+    if (!item?.enabled || item.readiness !== 'needsSignIn' || item.runnerAgents?.length) return false;
+    // A model source can stand in for the sign-in only where the engine takes a model: the daemon re-targets or
+    // refuses a Session model under an account-only engine, and neither signs that engine in.
+    if (getAgentModelConfig(choice.agentId)?.supportsSelection !== false) {
+        const session = inheritsSessionRoute(reviewer) && !reviewer.modelSelection ? inherited : undefined;
+        const model = reviewer.modelSelection ?? session?.selection;
+        if (reviewer.teamCredentialModel || session?.teamCredentialModel || (model && isSessionModelRefSourceBound(model))) return false;
+    }
+    return readReviewerSignInRoute(reviewer, choice, inherited) === 'native';
+}
+
+/** Why a reviewer cannot start, or what it still needs; every Who row and folded step says this one reason. */
+export function readReviewLauncherReviewerReason(reviewer: ReviewEngineReviewerSelectionV1,
+    choice: ExecutionRunLauncherBackendChoice, inherited?: ReviewLauncherInheritedModel): string | undefined {
+    return choice.unavailableReason ?? (reviewLauncherReviewerNeedsSignIn(reviewer, choice, inherited)
+        ? formatMachineAgentExecutionState('needsSignIn') : undefined);
+}
 
 /** The Who row and its open detail identify the same intentional invocation. */
 export function presentReviewLauncherReviewer(reviewer: ReviewEngineReviewerSelectionV1, index: number,
@@ -20,6 +71,7 @@ export function presentReviewLauncherReviewer(reviewer: ReviewEngineReviewerSele
     inheritedModel?: ReviewLauncherInheritedModel): Readonly<{ label: string; subtitle: string }> {
     const members = reviewers.flatMap((member, position) => member.kind === 'engine' && member.engineId === reviewer.engineId ? [position] : []);
     const label = members.length > 1 ? `${choice.title} ${members.indexOf(index) + 1}` : choice.title;
+    const reason = readReviewLauncherReviewerReason(reviewer, choice, inheritedModel);
     const runnerKey = reviewer.runnerAgentTarget ? buildBackendTargetKeyV2(reviewer.runnerAgentTarget) : null;
     const runner = runnerKey ? choice.reviewRunnerChoices
         ?.find(candidate => candidate.choice.targetKey === runnerKey)?.choice : null;
@@ -30,14 +82,11 @@ export function presentReviewLauncherReviewer(reviewer: ReviewEngineReviewerSele
         agentId ?? buildQualifiedPluginContributionKey(reviewer.runnerAgentTarget.identity),
     ) : null);
     if (agentId && getAgentModelConfig(agentId)?.supportsSelection === false) {
-        const selection = normalizeConnectedServiceSelectionInput(reviewer.connectedServices);
-        const connected = selection.ok && agent?.agentCatalogEntry?.connectedAccounts.some(declaration =>
-            selection.bindings?.bindingsByServiceId[buildQualifiedPluginContributionKey(declaration.service)]?.source === 'connected');
-        return { label, subtitle: choice.unavailableReason ?? (connected
+        return { label, subtitle: reason ?? (readReviewerSignInRoute(reviewer, agent, inheritedModel) === 'account'
             ? t('settings.connectedAccounts') : t('connectedServices.authModal.nativeAuthTitle')) };
     }
     const target = reviewer.runnerAgentTarget ?? agent?.backendTarget;
-    const inherited = inheritedModel && target && reviewer.childSelection !== 'agentDefault'
+    const inherited = inheritedModel?.selection && target && reviewer.childSelection !== 'agentDefault'
         && reviewer.modelSelection === undefined && reviewer.teamCredentialModel === undefined && reviewer.modelId === undefined
         && backendTargetKeysMatch(inheritedModel.selection.agentTargetKey, target) ? inheritedModel : null;
     const modelSelection = reviewer.modelSelection ?? inherited?.selection;
@@ -45,5 +94,6 @@ export function presentReviewLauncherReviewer(reviewer: ReviewEngineReviewerSele
     const model = modelId ? inherited?.label ?? resolveRunNativeModelLabel(target, undefined, {
             modelSelection: modelSelection ?? null, teamCredentialModel: reviewer.teamCredentialModel ?? null,
         })(modelId) ?? modelId : t('agentInput.model.useCliSettings');
-    return { label, subtitle: choice.unavailableReason ?? [runnerTitle, model].filter(Boolean).join(' · ') };
+    // A missing sign-in still leaves the chosen model in force, so the row keeps naming it after the reason.
+    return { label, subtitle: choice.unavailableReason ?? [reason ?? runnerTitle, model].filter(Boolean).join(' · ') };
 }

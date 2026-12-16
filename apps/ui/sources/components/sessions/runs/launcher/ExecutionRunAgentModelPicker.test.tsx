@@ -10,6 +10,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { installConnectedAccountDescriptorProjection } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { AgentInputContentPopover } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 import { SelectionList } from '@/components/ui/selectionList';
+import { t } from '@/text';
 
 // Home HTTP, daemon delivery and native UI are the only substituted boundaries.
 const rpc = createProviderSettingsHarness();
@@ -165,4 +166,34 @@ it('offers the shared connect sheet instead of an empty account picker when an e
         initialMachineTarget: { serverIdentityId: 'srv_review_connect', machineId },
         intent: 'add', service: choice.agentCatalogEntry!.connectedAccounts[0]!.service,
     });
+});
+
+it.each([
+    ['coderabbit', 'agent:happier.review.coderabbit/coderabbit', 'CodeRabbit'],
+    ['codex', 'agent:happier.agent.codex/codex', 'Codex'],
+] as const)('says the missing Machine sign-in beside the sign-in choice with no connected account (%s)', async (engineId, value, label) => {
+    const machineId = 'review-signed-out-machine';
+    rpc.state.machines.push(createMachineFixture({ id: machineId, activeAt: Date.now() }));
+    installBundledProviderDeclarationsRpcBoundary(rpc);
+    const { serverId } = await account.restore({ waivedActions: ['providers.models.refresh'], serverIdentityId: 'srv_review_signed_out' });
+    const choice = resolveExecutionRunLauncherBackendChoices({ intent: 'review', enabledAgentIds: [engineId], executionRunsBackends: {},
+        reviewEngines: [{ engineId, value, label, enabled: true, available: true, readiness: 'needsSignIn',
+            capabilities: { structuredNarration: false } }] })[0]!;
+    const token = account.home.findByServerUrl('https://provider-settings-account.test')?.token;
+    if (!token) throw new Error('Expected synthetic Account credentials');
+    const signInNeeded = t('machineAgents.blockSignedOut', { agent: label, machine: 'Build box' });
+    const picker = (reason?: string) => <InjectedAuthProvider credentials={{ token }}><ModalProvider>
+        <ExecutionRunAgentModelPicker choice={choice} sessionId={null} serverId={serverId} machineId={machineId}
+            actionInput={{}} selected={null} inheritedTeamCredentialModel={null} signInNeeded={reason}
+            selectBackend={() => undefined} setActionInput={() => undefined} />
+    </ModalProvider></InjectedAuthProvider>;
+    const screen = await renderScreen(picker(signInNeeded));
+    expect(screen.getTextContent()).toContain(signInNeeded);
+    if (engineId === 'coderabbit') {
+        expect(screen.findByTestId('execution-run-account:coderabbit:connect')).not.toBeNull();
+        expect(screen.getTextContent()).not.toContain(t('connectedServices.authModal.nativeAuthSubtitle'));
+    } else expect(screen.findByTestId('execution-run-native-account')).not.toBeNull();
+    await screen.update(picker());
+    expect(screen.getTextContent()).not.toContain(signInNeeded);
+    await screen.unmount();
 });
