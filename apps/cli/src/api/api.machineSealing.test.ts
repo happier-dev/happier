@@ -16,6 +16,13 @@ import { readHttpStatus } from './client/httpStatusError';
 import { consumeMachineReplacementCandidateAfterRegistration, readMachineReplacementCandidateForActiveServer,
   recordMachineReplacementCandidateForActiveServer } from '@/daemon/machineIdentity/machineReplacementCandidates';
 import { logger } from '@/ui/logger';
+import { reloadConfiguration } from '@/configuration';
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { ensureMachineRegistered } from '@/api/machine/ensureMachineRegistered';
+import { initializeBackendApiContext } from '@/agent/runtime/initializeBackendApiContext';
+import { projectSafeAuthError } from '@/cli/commands/auth/errorDiagnostic';
 
 async function fixture(initialMode: 'plain' | 'e2ee' = 'e2ee') {
   const app = fastify();
@@ -77,7 +84,7 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'e2ee') {
   await holder.read();
   const api = await ApiClient.create({ token, encryption: initialMode === 'plain' ? null : { type: 'legacy', secret } });
   return {
-    api, metadata, channel, serverBaseUrl, accountId, secret,
+    api, metadata, channel, serverBaseUrl, accountId, secret, token,
     run: <T>(action: () => T) => runWithServerHttpBaseUrl(serverBaseUrl, action),
     afterMachine(action: () => void) { afterMachine = action; },
     replacement(value: unknown) { machineReplacement = value; },
@@ -119,6 +126,27 @@ it.each([403, 409])('tells a restored predecessor how to re-pair and settles its
     message: expect.stringContaining('happier auth login --force --keep-machine-id'),
   });
   expect(shouldRetryMachineRegistrationError(error)).toBe(false);
+});
+
+it('stops login and a foreground start with the re-pair step when the Home keeps the Machine on another sign-in', async () => {
+  const f = await fixture();
+  f.refuseRegistration('machine_registration_sign_in_required', 403);
+  const homeDir = await createTempDir('happier-machine-re-pair-callers-');
+  const env = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+  env.patch({ HAPPIER_HOME_DIR: homeDir });
+  reloadConfiguration();
+  onTestFinished(async () => { env.restore(); reloadConfiguration(); await removeTempDir(homeDir); });
+  await updateMachineRegistration(() => ({ machineId: 'machine' }));
+
+  // `auth login` registers through ensureMachineRegistered and prints the safe projection of its error.
+  const login = await f.run(() => ensureMachineRegistered({ api: f.api, machineId: 'machine', metadata: f.metadata, caller: 'auth.login' }))
+    .catch((cause: unknown) => cause);
+  expect(projectSafeAuthError(login).message).toContain('happier auth login --force --keep-machine-id');
+  // A foreground start with no daemon registers with its stored credential and keeps the same typed cause.
+  await expect(f.run(() => initializeBackendApiContext({
+    credentials: { token: f.token, encryption: { type: 'legacy', secret: f.secret } }, machineMetadata: f.metadata,
+  }))).rejects.toMatchObject({ name: 'MachineSignInRePairRequiredError',
+    message: expect.stringContaining('happier auth login --force --keep-machine-id') });
 });
 
 it('directs a Machine away from retrying a retired Account recipient and into re-pair', async () => {

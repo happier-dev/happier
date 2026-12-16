@@ -41,6 +41,7 @@ import {
     acquireMachineRegistrationAccountsInTx,
     assertLegacyMachineRegistrationAllowed,
     assertMachineInstallationSignInBoundInTx,
+    assertMachineRegistrationUsesBoundSignIn,
     requireCurrentMachineInstallationSignInInTx,
     bindMachineRegistrationCredentialInTx,
     createMachineWithInstallationIdentityInTx,
@@ -866,6 +867,7 @@ export function machinesRoutes(app: Fastify) {
 
         try {
             assertLegacyMachineRegistrationAllowed(machine, verifiedInstallationIdentity, registrationCredential);
+            if (machine && !restricted && !machine.revokedAt) assertMachineRegistrationUsesBoundSignIn(machine, registrationCredential);
         } catch (error) {
             if (error instanceof MachineRegistrationReplacementError) {
                 return reply.code(error.statusCode).send({ error: "invalid-params", reason: error.reason });

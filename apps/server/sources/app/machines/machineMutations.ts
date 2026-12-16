@@ -205,6 +205,20 @@ function supportsRegistrationCredentialBinding(machine: MachineTerminalBinding, 
         && !machine.deploymentAppDeploymentId && !machine.replacedByMachineId && isPersistentMachine(machine);
 }
 
+/**
+ * Socket admission accepts only the sign-in bound to a Machine, so ordinary registration from another
+ * sign-in refuses with the re-pair cause instead of succeeding for a credential that can never connect.
+ */
+export function assertMachineRegistrationUsesBoundSignIn(
+    machine: MachineTerminalBinding,
+    credential: MachineRegistrationCredential,
+): void {
+    if (!credential.rePairInstallation && !credential.managedEnrollment && credential.signInId && machine.signInId
+        && machine.signInId !== credential.signInId && supportsRegistrationCredentialBinding(machine, credential)) {
+        throw new MachineRegistrationReplacementError(403, MACHINE_REGISTRATION_SIGN_IN_REQUIRED);
+    }
+}
+
 export function readMachineRegistrationCredentialToBind(
     machine: MachineTerminalBinding,
     credential: MachineRegistrationCredential,

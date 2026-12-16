@@ -129,18 +129,27 @@ describe("machinesRoutes machine replacement", () => {
         }, { authentication: "real" });
     });
 
-    it("keeps the incumbent terminal credential bound through ordinary registration with another credential", async () => {
+    it("refuses ordinary registration from another sign-in with the re-pair cause and keeps the incumbent bound", async () => {
         const incumbent = await signedCredential("terminal", { session: randomUUID() });
         const other = await signedCredential("terminal", { session: randomUUID() });
-        const person = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        // Remove needs a present-user sign-in (`requireNonMachinePresentUserSignIn`).
+        const person = await signedCredential("account");
+        const incumbentSignInId = (await auth.verifyToken(incumbent))?.signIn?.id;
 
         await withAuthenticatedTestApp(machinesRoutes, async app => {
             const request = (method: "GET" | "POST", url: string, token: string, payload?: unknown) => app.inject({
                 method, url, headers: { authorization: `Bearer ${token}` }, payload,
             });
             expect((await request("POST", "/v1/machines", incumbent, proposal())).statusCode).toBe(200);
-            expect((await request("POST", "/v1/machines", other, { id: "m2", metadata: "opaque" })).statusCode).toBe(200);
-            expect((await request("POST", "/v1/machines", other, proposal())).statusCode).toBe(200);
+            // Socket admission accepts only the bound sign-in, so a success here would start a daemon that can never connect.
+            for (const payload of [{ id: "m2", metadata: "opaque" }, proposal()]) {
+                const refused = await request("POST", "/v1/machines", other, payload);
+                expect(refused.statusCode, refused.body).toBe(403);
+                expect(refused.json()).toEqual({ error: "invalid-params", reason: "machine_registration_sign_in_required" });
+            }
+            expect(await db.machine.findUniqueOrThrow({ where: { id: "m2" }, select: { signInId: true } }))
+                .toEqual({ signInId: incumbentSignInId });
+            expect((await request("POST", "/v1/machines", incumbent, proposal())).statusCode).toBe(200);
             expect((await request("POST", "/v1/machines/m2/revoke", person)).statusCode).toBe(200);
             expect.soft((await request("GET", "/v1/machines", incumbent)).statusCode).toBe(401);
             expect((await request("GET", "/v1/machines", other)).statusCode).toBe(200);
@@ -189,7 +198,7 @@ describe("machinesRoutes machine replacement", () => {
                 const incumbentSignInId = (await auth.verifyToken(incumbent))?.signIn?.id;
                 expect(incumbentSignInId).toBeTruthy();
                 const ordinary = await request("POST", "/v1/machines", fresh, sameMachineProposal());
-                expect(ordinary.statusCode).toBe(200);
+                expect(ordinary.statusCode).toBe(403);
                 expect(await db.machine.findUnique({ where: { id: "m1" }, select: { signInId: true } }))
                     .toEqual({ signInId: incumbentSignInId });
 
