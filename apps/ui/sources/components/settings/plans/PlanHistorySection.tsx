@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { TickRibbon } from '@happier-dev/plugin-ui/presentation';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { formatPinLimit, formatRetentionPeriod, formatStorageBytes } from '@/components/plans/planSurfaceCopy';
+import { formatPinLimit, formatRetentionPeriod } from '@/components/plans/planSurfaceCopy';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { showExportSheet } from '@/components/sessions/export/ExportSheet';
@@ -104,13 +104,12 @@ export function PlanHistoryBody() {
     const summaryState = useRetentionSummaryOnOpen(showRetention);
     if (!data) return <YourHistoryGroup totalSessions={null} />;
     const summary = showRetention ? summaryState.summary : null;
-    const { sessionRetentionDays: sessionsPeriod, pinnedSessions: pinLimit, artifactStorageBytes: fileLimit } = data.limits;
-    const fileUsage = data.usage.artifactStorageBytes;
-    const showPins = showRetention || pinLimit !== null;
-    const showFiles = fileUsage !== null && fileLimit !== null;
+    const { sessionRetentionDays: sessionsPeriod, pinnedSessions: pinLimit } = data.limits;
+    // Stored files are not history: the page's Artifact limit row above states them against the same limit.
+    const showHistory = showRetention || pinLimit !== null;
     return (
         <>
-        {showPins || showFiles ? (
+        {showHistory ? (
         <LeavingSessionsProvider enabled={showRetention}>
         <ItemGroup title={t(isOfficialCloud ? 'planSurface.historyTitle' : 'planSurface.selfHistoryTitle')}>
             <View style={[styles.historyTop, compact ? styles.historyTopCompact : null]} testID="plan-history-stats">
@@ -120,22 +119,14 @@ export function PlanHistoryBody() {
                         <Text style={styles.statLabel}>{t(isOfficialCloud ? 'planSurface.statSessions' : 'planSurface.statSessionsSelf')}</Text>
                     </View>
                 ) : null}
-                {showPins ? (
-                    <View style={styles.stat}>
-                        <Text style={styles.statValue}>{formatPinLimit(data.usage.pinnedSessions)}</Text>
-                        <Text style={styles.statLabel}>
-                            {pinLimit === null
-                                ? t('planSurface.statPins')
-                                : t('planSurface.statPinsOf', { limit: formatPinLimit(pinLimit) })}
-                        </Text>
-                    </View>
-                ) : null}
-                {showFiles ? (
-                    <View style={styles.stat}>
-                        <Text style={styles.statValue}>{formatStorageBytes(fileUsage)}</Text>
-                        <Text style={styles.statLabel}>{t('planSurface.statFilesOf', { limit: formatStorageBytes(fileLimit) })}</Text>
-                    </View>
-                ) : null}
+                <View style={styles.stat}>
+                    <Text style={styles.statValue}>{formatPinLimit(data.usage.pinnedSessions)}</Text>
+                    <Text style={styles.statLabel}>
+                        {pinLimit === null
+                            ? t('planSurface.statPins')
+                            : t('planSurface.statPinsOf', { limit: formatPinLimit(pinLimit) })}
+                    </Text>
+                </View>
                 {showRetention ? (
                     <>
                     <View style={styles.grow} />

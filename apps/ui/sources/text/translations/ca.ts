@@ -1689,7 +1689,6 @@ export const ca: TranslationStructure = {
         statSessions: 'sessions a Happier Cloud',
         statPinsOf: ({ limit }: { limit: string }) => `de ${limit} fixats`,
         statPins: 'fixats',
-        statFilesOf: ({ limit }: { limit: string }) => `de ${limit}, fitxers`,
         keptFor: ({ period }: { period: string }) => `Es conserven ${period} després de l’últim ús`,
         leavingOn: ({ count, date }: { count: number; date: string }) =>
             `${count} ${count === 1 ? 'se’n va' : 'se’n van'} el ${date}`,

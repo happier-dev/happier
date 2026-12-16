@@ -1612,7 +1612,6 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         statSessions: '個 Happier Cloud 工作階段',
         statPinsOf: ({ limit }: { limit: string }) => `/ ${limit} 個固定項目`,
         statPins: '個固定項目',
-        statFilesOf: ({ limit }: { limit: string }) => `/ ${limit}，檔案`,
         keptFor: ({ period }: { period: string }) => `最後使用後保留 ${period}`,
         leavingOn: ({ count, date }: { count: number; date: string }) => `${count} 個將於 ${date} 移出`,
         reviewLeaving: ({ count }: { count: number }) => `查看即將移出的 ${count} 個`,

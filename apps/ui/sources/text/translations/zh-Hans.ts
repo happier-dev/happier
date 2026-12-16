@@ -1722,7 +1722,6 @@ export const zhHans: TranslationStructure = {
         statSessions: '个 Happier Cloud 会话',
         statPinsOf: ({ limit }: { limit: string }) => `/ ${limit} 个固定项`,
         statPins: '个固定项',
-        statFilesOf: ({ limit }: { limit: string }) => `/ ${limit}，文件`,
         keptFor: ({ period }: { period: string }) => `最后使用后保留 ${period}`,
         leavingOn: ({ count, date }: { count: number; date: string }) => `${count} 个将于 ${date} 移出`,
         reviewLeaving: ({ count }: { count: number }) => `查看即将移出的 ${count} 个`,

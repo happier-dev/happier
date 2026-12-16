@@ -208,11 +208,11 @@ describe('PlanSupporterScreen', () => {
         }
     });
 
-    it('shows storage and pin limits on a base-only Home with unlimited retention', async () => {
+    it.each([61, null])('shows only history facts on a base-only Home with a file limit and unlimited retention (pin limit=%s)', async (pinLimit) => {
         await upsertAndActivateServer({ serverUrl: 'https://qa-plans.example.test' });
         publishPlansFeatures(getActiveServerSnapshot().serverId, false);
         const base = freeOnCloud([]);
-        const configured = { ...limits(null, null, 61), artifactStorageBytes: 2_000_000_000 };
+        const configured = { ...limits(null, null, pinLimit), artifactStorageBytes: 2_000_000_000 };
         respond = () => Response.json({
             ...base,
             limits: configured,
@@ -228,8 +228,12 @@ describe('PlanSupporterScreen', () => {
         await vi.waitFor(() => expect(planReads).toBe(1));
         await flush();
         const shown = screen.getTextContent();
-        expect(shown).toContain('61');
-        expect(shown).toMatch(/\b2\sGB\b/);
+        // The page's Artifact limit row states stored files; with no pin limit either, the card leaves with its heading.
+        expect(shown).not.toMatch(/\b[12]\sGB\b/);
+        expect(screen.findAllHostsByTestId('plan-history-stats')).toHaveLength(pinLimit === null ? 0 : 1);
+        expect(shown.includes(t('planSurface.selfHistoryTitle'))).toBe(pinLimit !== null);
+        if (pinLimit !== null) expect(shown).toContain(String(pinLimit));
+        expect(screen.findAllHostsByTestId('plan-export-everything').length).toBeGreaterThan(0);
         expect(retentionReads).toBe(0);
         expect(planReads).toBe(1);
         expect(lastPlanPath).toBe('/v1/account/plan');

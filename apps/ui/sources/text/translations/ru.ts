@@ -1736,7 +1736,6 @@ export const ru: TranslationStructure = {
         statSessions: 'сеансы в Happier Cloud',
         statPinsOf: ({ limit }: { limit: string }) => `из ${limit} закреплённых`,
         statPins: 'закреплено',
-        statFilesOf: ({ limit }: { limit: string }) => `из ${limit}, файлы`,
         keptFor: ({ period }: { period: string }) => `Хранится ${period} после последнего использования`,
         leavingOn: ({ count, date }: { count: number; date: string }) =>
             `${count} ${plural({ count, one: 'сеанс уйдёт', few: 'сеанса уйдут', many: 'сеансов уйдут' })} ${date}`,

@@ -26397,7 +26397,6 @@ const enPlanSurface = {
         statSessions: 'sessions on Happier Cloud',
         statPinsOf: ({ limit }: { limit: string }) => `of ${limit} pins`,
         statPins: 'pins',
-        statFilesOf: ({ limit }: { limit: string }) => `of ${limit}, files`,
         keptFor: ({ period }: { period: string }) => `Kept ${period} after last use`,
         leavingOn: ({ count, date }: { count: number; date: string }) => `${count} leave on ${date}`,
         reviewLeaving: ({ count }: { count: number }) => `Review ${count} leaving`,

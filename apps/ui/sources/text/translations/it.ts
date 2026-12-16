@@ -1721,7 +1721,6 @@ export const it: TranslationStructure = {
         statSessions: 'sessioni su Happier Cloud',
         statPinsOf: ({ limit }: { limit: string }) => `di ${limit} fissati`,
         statPins: 'fissati',
-        statFilesOf: ({ limit }: { limit: string }) => `di ${limit}, file`,
         keptFor: ({ period }: { period: string }) => `Conservate per ${period} dopo l’ultimo utilizzo`,
         leavingOn: ({ count, date }: { count: number; date: string }) =>
             `${count} ${count === 1 ? 'lascia' : 'lasciano'} il cloud il ${date}`,

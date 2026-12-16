@@ -229,7 +229,7 @@ export function AccountStorageBody(
     onChanged?: () => void;
     /** The specimen's Map state; the person picks List or Map on a wide page. */
     initialShape?: 'list' | 'map';
-    /** Your history on this server (sessions, pins, files and the way out), under the capacity it shares. */
+    /** Your history on this server (sessions, pins and the way out), under the capacity it shares. */
     history?: React.ReactNode;
   }>,
 ): React.ReactElement {

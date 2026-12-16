@@ -1706,7 +1706,6 @@ export const ja: TranslationStructure = {
         statSessions: 'Happier Cloud 上のセッション',
         statPinsOf: ({ limit }: { limit: string }) => `/ ${limit} 件のピン留め`,
         statPins: '件のピン留め',
-        statFilesOf: ({ limit }: { limit: string }) => `/ ${limit}、ファイル`,
         keptFor: ({ period }: { period: string }) => `最後の利用から ${period} 保存`,
         leavingOn: ({ count, date }: { count: number; date: string }) => `${date} に ${count} 件が削除されます`,
         reviewLeaving: ({ count }: { count: number }) => `削除予定の ${count} 件を確認`,
