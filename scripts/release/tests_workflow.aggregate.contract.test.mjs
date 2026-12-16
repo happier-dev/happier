@@ -7,6 +7,7 @@ import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import YAML from 'yaml';
+import { evaluate } from './releaseConditionsTestkit.mjs';
 import { validateCiLaneSummary } from '../pipeline/release/verify-existing-ci.mjs';
 import { projectSourceSuiteReuse } from '../pipeline/release/source-suite-evidence.mjs';
 import { resolveVitestIsolationPlan, resolveVitestShardCount, resolveVitestShardRange } from '../../apps/cli/scripts/runVitestShards.mjs';
@@ -277,6 +278,31 @@ test('the CLI matrix partitions all unit work and runs all integration shards on
   const integrationShards = resolveVitestShardCount({}, 'vitest.integration.config.ts');
   const range = resolveVitestShardRange({ ...jobs.cli.env, ...integration.env }, integrationShards);
   assert.deepEqual([range.start, range.end], [1, integrationShards]);
+});
+
+test('hotfix pushes split the required fast Core E2E suite across two runners', async () => {
+  const { jobs } = YAML.parse(await readFile(join(process.cwd(), '.github/workflows/tests.yml'), 'utf8'));
+  const core = jobs['e2e-core'];
+  const hotfix = { event_name: 'push', ref_name: 'hotfix/fixture' };
+  const parts = (github, inputs = {}) => core.strategy?.matrix?.part
+    ? evaluate(core.strategy.matrix.part, inputs, {}, github) : [1];
+  const hotfixParts = parts(hotfix);
+  assert.deepEqual(hotfixParts, [1, 2]);
+  const step = core.steps.find(({ name }) => name === 'Run core e2e suite');
+  const args = hotfixParts.map((part) => {
+    const shard = evaluate(step.env.CORE_E2E_SHARD.replaceAll('strategy.job-total', String(hotfixParts.length)),
+      {}, {}, hotfix, {}, {}, { part });
+    const result = spawnSync('bash', ['-e', '-c', 'yarn() { printf "%s\\n" "$@"; };\n' + step.run], {
+      encoding: 'utf8', env: { ...process.env, CORE_E2E_SHARD: shard },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim().split('\n');
+  });
+  assert.deepEqual(args, [['test:e2e:core:fast', '--shard=1/2'], ['test:e2e:core:fast', '--shard=2/2']]);
+  assert.deepEqual(parts({ ...hotfix, ref_name: 'dev' }), [1]);
+  assert.deepEqual(parts(hotfix, { select_jobs_explicitly: true }), [1]);
+  assert.equal(core.strategy['fail-fast'], false);
+  assert.ok(jobs.ci_summary.needs.includes('e2e-core'));
 });
 
 test('consumers of a skip-tolerant job declare explicit admission', async () => {

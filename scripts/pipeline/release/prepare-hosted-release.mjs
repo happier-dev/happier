@@ -13,11 +13,13 @@ export function hostedReleaseIdentityFromEnvironment(env) {
   const inputs = JSON.parse(env.INPUTS ?? '{}');
   const scheduled = env.GITHUB_EVENT_NAME === 'schedule';
   const dev = scheduled || inputs.channel === 'dev';
+  const nightly = scheduled || (env.GITHUB_EVENT_NAME === 'workflow_dispatch' && env.GITHUB_REF_NAME === 'dev'
+    && dev && !inputs.source_ref && !inputs.ci_run_id && !inputs.resume_run_id);
   return {
     repository: env.GITHUB_REPOSITORY,
     environment: dev ? 'dev' : inputs.environment,
     sourceSha: dev ? inputs.source_ref : inputs.authorized_promotion_source_sha,
-    operationId: inputs.hmaint_operation_id, scheduled, inputs,
+    operationId: inputs.hmaint_operation_id, nightly, inputs,
     dryRun: inputs.dry_run === true || inputs.dry_run === 'true',
   };
 }
@@ -58,8 +60,8 @@ async function analyzeHostedHotfix(env, repoRoot) {
 }
 
 export async function prepareHostedRelease(request, { repoRoot, graph, legacy, env = process.env }) {
-  const { inputs, repository, environment, scheduled } = request;
-  if (!scheduled) validateReleaseEntryInputs(inputs);
+  const { inputs, repository, environment, nightly } = request;
+  if (env.GITHUB_EVENT_NAME !== 'schedule') validateReleaseEntryInputs(inputs);
   if (environment !== 'dev') {
     const dispatch = admitHostedReleaseDispatch(dispatchEnvironment(request, env), {
       repositoryRoot: repoRoot, hotfixAnalysis: env.HOTFIX_ANALYSIS,
@@ -69,19 +71,20 @@ export async function prepareHostedRelease(request, { repoRoot, graph, legacy, e
   }
 
   const gh = (...args) => JSON.parse(execFileSync('gh', ['api', ...args], { encoding: 'utf8', env }));
-  if (scheduled && gh('--paginate', '--slurp',
-    `repos/${repository}/actions/workflows/release.yml/runs?status=in_progress&event=workflow_dispatch&per_page=100`)
-    .some((page) => page.workflow_runs.some(({ display_title }) => display_title.startsWith('RELEASE — Publish')))) {
+  if (nightly && gh('--paginate', '--slurp',
+    `repos/${repository}/actions/workflows/release.yml/runs?status=in_progress&per_page=100`)
+    .some((page) => page.workflow_runs.some(({ id, display_title }) =>
+      String(id) !== env.GITHUB_RUN_ID && display_title.startsWith('RELEASE — Publish')))) {
     return { skip: 'Nightly skipped because a release is in progress.' };
   }
-  let devPlanningRefs = scheduled ? resolveDevReleasePlanningRefs(repoRoot) : undefined;
+  let devPlanningRefs = nightly ? resolveDevReleasePlanningRefs(repoRoot) : undefined;
   const resumeSource = graph?.sourceSha ?? legacy?.sourceSha;
   if (request.sourceSha && resumeSource && request.sourceSha !== resumeSource) {
     throw new Error('[release] resume source does not match the requested dev source');
   }
   let sourceSha = graph?.sourceSha || legacy?.sourceSha || request.sourceSha;
   let ciRunId = request.ciRunId || (graph?.run.ciRunId && String(graph.run.ciRunId));
-  if (scheduled && !ciRunId && (!sourceSha || sourceSha === devPlanningRefs.head)) {
+  if (nightly && !ciRunId && (!sourceSha || sourceSha === devPlanningRefs.head)) {
     const head = devPlanningRefs.head;
     const { workflow_runs: runs } = gh(
       `repos/${repository}/actions/workflows/tests.yml/runs?branch=dev&event=push&head_sha=${head}&per_page=100`);
@@ -102,7 +105,7 @@ export async function prepareHostedRelease(request, { repoRoot, graph, legacy, e
       && run.head_branch === 'dev' && run.event === 'push' && run.status === 'completed' && run.conclusion === 'success')
       .sort((a, b) => b.id - a.id);
     if (!ci) {
-      if (!scheduled) throw new Error('[release] no completed canonical dev CI exists for the requested source');
+      if (!nightly) throw new Error('[release] no completed canonical dev CI exists for the requested source');
       return { ...request, sourceSha: devPlanningRefs.head, decision: 'blocked_ci', skip: 'Nightly is waiting for completed canonical dev CI.' };
     }
     sourceSha = ci.head_sha;
@@ -112,7 +115,7 @@ export async function prepareHostedRelease(request, { repoRoot, graph, legacy, e
     sourceSha = devPlanningRefs.head;
   }
   if (!/^[0-9a-f]{40}$/u.test(sourceSha)) throw new Error('[release] missing exact dev source');
-  if (scheduled && !graph && devPlanningRefs.rollingSources.every((sha) => sha === sourceSha)) {
+  if (nightly && !graph && devPlanningRefs.rollingSources.every((sha) => sha === sourceSha)) {
     return { ...request, sourceSha,
       decision: sourceSha === devPlanningRefs.head ? 'already_current' : 'blocked_ci',
       skip: sourceSha === devPlanningRefs.head ? `Nightly ${devPlanningRefs.head} is already promoted.`

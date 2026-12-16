@@ -22,6 +22,7 @@ import { runRelease } from './release-runner.mjs';
 import { readHostedReleaseOperationStatus, readHostedReleaseResume, resolveReleaseResume } from './resolve-release-resume.mjs';
 import { resolvePublishedCandidate } from './verify-release-candidate-identity.mjs';
 
+import { nativeBuildCacheDigest } from '../expo/native-build-cache-inputs.mjs';
 import { hostedReleaseIdentityFromEnvironment, prepareHostedRelease } from './prepare-hosted-release.mjs';
 export { hostedReleaseRequestFromEnvironment } from './prepare-hosted-release.mjs';
 
@@ -636,9 +637,8 @@ export async function admitHostedNodes(input, { repoRoot, output }) {
       .map(([name, allowed]) => `${name}=${allowed}\n`).join(''));
     if (placement === 'mobile-android' || placement === 'mobile-ios') {
       // Admission already has the source tree. The worker needs only its cache digest before the build.
-      execFileSync('bash', ['scripts/ci/native-build-cache-inputs.sh', admitted.sourceSha, placement.slice('mobile-'.length)], {
-        cwd: repoRoot, stdio: 'pipe',
-      });
+      const digest = nativeBuildCacheDigest(repoRoot, admitted.sourceSha, placement.slice('mobile-'.length));
+      await appendFile(process.env.GITHUB_OUTPUT, `digest=${digest}\n`);
     }
     if (selected.some(({ id }) => id.startsWith('desktop:build-'))) {
       const cargoLockBlob = git(repoRoot, 'rev-parse', `${admitted.sourceSha}:apps/ui/src-tauri/Cargo.lock`);

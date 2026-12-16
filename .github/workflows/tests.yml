@@ -2670,7 +2670,11 @@ jobs:
   e2e-core:
     if: ${{ !cancelled() && needs.ci_plan.result == 'success' && needs.trusted_ref_guard.result == 'success' && needs.build-cli.result == 'success' && ((inputs.select_jobs_explicitly && inputs.run_e2e_core) || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_e2e_core == 'true')) }}
     needs: [ci_plan, trusted_ref_guard, build-cli]
-    name: Core E2E (fast, packages/tests, server-light, sqlite)
+    name: Core E2E (fast, packages/tests, server-light, sqlite)${{ strategy.job-total > 1 && format(' / part {0}', matrix.part) || '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(!inputs.select_jobs_explicitly && github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/') && '[1,2]' || '[1]') }}
     runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2204 }}
     timeout-minutes: 120
     env:
@@ -2724,13 +2728,19 @@ jobs:
           CI: "1"
           HAPPIER_E2E_SAVE_ARTIFACTS: "0"
           HAPPIER_E2E_DB_PROVIDER: sqlite
-        run: yarn test:e2e:core:fast
+          CORE_E2E_SHARD: ${{ strategy.job-total > 1 && format('--shard={0}/{1}', matrix.part, strategy.job-total) || '' }}
+        run: |
+          if [ -n "$CORE_E2E_SHARD" ]; then
+            yarn test:e2e:core:fast "$CORE_E2E_SHARD"
+          else
+            yarn test:e2e:core:fast
+          fi
 
       - name: Upload e2e artifacts (on failure)
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: ${{ inputs.artifact_namespace != '' && format('{0}-', inputs.artifact_namespace) || '' }}core-e2e-artifacts-fast-sqlite
+          name: ${{ inputs.artifact_namespace != '' && format('{0}-', inputs.artifact_namespace) || '' }}core-e2e-artifacts-fast-sqlite${{ strategy.job-total > 1 && format('-part-{0}', matrix.part) || '' }}
           path: .project/logs/e2e
 
   e2e-core-slow:
@@ -3320,7 +3330,7 @@ jobs:
         id: native_cache_inputs
         env:
           NATIVE_PLATFORM: ${{ matrix.platform }}
-        run: bash scripts/ci/native-build-cache-inputs.sh HEAD "$NATIVE_PLATFORM"
+        run: node scripts/pipeline/expo/native-build-cache-inputs.mjs HEAD "$NATIVE_PLATFORM"
       - name: Restore Android native build inputs
         if: ${{ matrix.platform == 'android' }}
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830

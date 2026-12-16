@@ -122,18 +122,26 @@ test('nightly waits for the current dev push CI and carries its exact result', a
   const sha = git('rev-parse', 'HEAD');
   const repository = 'happier-dev/happier';
   const run = { id: 21, head_sha: sha, head_branch: 'dev', event: 'push' };
-  const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, GITHUB_EVENT_NAME: 'schedule', GITHUB_REPOSITORY: repository };
-  const request = hostedReleaseRequestFromEnvironment(env);
+  const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, GITHUB_EVENT_NAME: 'schedule', GITHUB_REPOSITORY: repository, GITHUB_RUN_ID: '42' };
+  const dispatchEnv = { ...env, GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF_NAME: 'dev',
+    GITHUB_RUN_ID: '42', INPUTS: JSON.stringify({ channel: 'dev', source_ref: '', ci_run_id: '', resume_run_id: '' }) };
+  const prepare = (testEnv) => prepareHostedRelease(hostedReleaseRequestFromEnvironment(testEnv), { repoRoot: dir, env: testEnv });
   const watched = join(dir, 'watched');
   await writeFile(join(dir, 'gh'), `#!/usr/bin/env node
 const fs = require('node:fs');
 const args = process.argv.slice(2);
 const route = args[1] ?? '';
 if (args[0] === 'run' && route === 'watch' && args[2] === '21') fs.writeFileSync(${JSON.stringify(watched)}, '21');
-else if (args.includes('--paginate')) console.log('[{"workflow_runs":[]}]');
+else if (args.includes('--paginate')) {
+  const runs = [{ id: 42, display_title: 'RELEASE — Publish (dev)' }, { id: 43, display_title: 'RELEASE node (rel_fixture, darwin)' }];
+  if (process.env.OTHER_RELEASE) runs.push({ id: 44, display_title: 'RELEASE — Publish (manual)' });
+  console.log(JSON.stringify([{ workflow_runs: runs }]));
+}
 else if (route.includes('/workflows/tests.yml/runs?')) {
   const query = new URLSearchParams(route.split('?')[1]);
-  const runs = !query.has('status') && query.get('head_sha') === '${sha}' ? [${JSON.stringify(run)}] : [];
+  const runs = !query.has('status') && query.get('head_sha') === '${sha}' ? [${JSON.stringify(run)}]
+    : query.get('status') === 'success' && process.env.COMPLETED_SHA
+      ? [{ ...${JSON.stringify(run)}, head_sha: process.env.COMPLETED_SHA, conclusion: 'success' }] : [];
   console.log(JSON.stringify({ workflow_runs: runs.map((run) => ({ ...run, status: process.env.CI_STATUS })) }));
 } else if (route.endsWith('/actions/runs/21')) {
   console.log(JSON.stringify(fs.existsSync(${JSON.stringify(watched)})
@@ -141,12 +149,32 @@ else if (route.includes('/workflows/tests.yml/runs?')) {
     : { status: process.env.CI_STATUS }));
 } else process.exit(83);
 `, { mode: 0o755 });
-  await t.test('queued CI succeeds', async () => {
-    const prepared = await prepareHostedRelease(request, { repoRoot: dir, env: { ...env, CI_STATUS: 'queued', CI_CONCLUSION: 'success' } });
-    assert.equal(prepared.sourceSha, sha);
-    assert.equal(prepared.ciRunId, '21');
-    assert.equal(prepared.skip, undefined);
-    assert.equal(await readFile(watched, 'utf8'), '21');
+  for (const testEnv of [env, dispatchEnv]) {
+    await t.test(`queued CI succeeds for ${testEnv.GITHUB_EVENT_NAME}`, async () => {
+      await rm(watched, { force: true });
+      const prepared = await prepare({ ...testEnv, CI_STATUS: 'queued', CI_CONCLUSION: 'success' });
+      assert.equal(prepared.sourceSha, sha);
+      assert.equal(prepared.ciRunId, '21');
+      assert.equal(prepared.skip, undefined);
+      assert.equal(await readFile(watched, 'utf8'), '21');
+    });
+  }
+  await t.test('plain dispatch skips a different coordinator and reports blocked CI', async () => {
+    const overlap = await prepare({ ...dispatchEnv, OTHER_RELEASE: '1' });
+    assert.match(overlap.skip, /release is in progress/u);
+    assert.equal((await prepare(dispatchEnv)).decision, 'blocked_ci');
+  });
+  await t.test('plain dispatch skips a promoted HEAD while exact selectors keep manual semantics', async () => {
+    for (const tag of ['cli-dev', 'stack-dev', 'server-dev', 'ui-web-dev']) git('tag', tag, sha);
+    const currentEnv = { ...dispatchEnv, COMPLETED_SHA: sha, CI_STATUS: 'completed', OTHER_RELEASE: '' };
+    assert.equal((await prepare(currentEnv)).decision, 'already_current');
+    for (const inputs of [{ source_ref: sha, ci_run_id: '21' }, { ci_run_id: '21' }, { resume_run_id: '20' }]) {
+      const prepared = await prepare({ ...currentEnv, OTHER_RELEASE: '1',
+        INPUTS: JSON.stringify({ channel: 'dev', ...inputs }) });
+      assert.equal(prepared.sourceSha, sha);
+      assert.equal(prepared.ciRunId, '21');
+      assert.equal(prepared.skip, undefined);
+    }
   });
   await t.test('running CI fails and the coordinator records the watched run', async () => {
     await rm(watched, { force: true });
@@ -569,6 +597,7 @@ test('hosted node ingress admits exact source and supplies the placement contrac
   const controlSha = git('rev-parse', 'HEAD');
   git('branch', 'workflow-control');
   await writeFile(join(root, cargoLock), 'version = 4\n');
+  await writeFile(join(root, 'apps/ui/eas.json'), '{"fixture":"candidate"}');
   git('commit', '-am', 'candidate fixture');
   git('remote', 'add', 'origin', root);
   const sha = git('rev-parse', 'HEAD');
@@ -621,11 +650,9 @@ else writeFileSync(join(process.argv.at(-1), 'ci-summary.json'), JSON.stringify(
     return steps;
   }
   await t.test('mobile cache keys use the tree already fetched by node admission', async () => {
-    const script = 'scripts/ci/native-build-cache-inputs.sh';
-    await mkdir(join(root, 'scripts/ci'), { recursive: true });
-    await writeFile(join(root, script), await readFile(join(repoRoot, script)));
+    const script = join(repoRoot, 'scripts/pipeline/expo/native-build-cache-inputs.mjs');
     const expectedFile = join(root, 'expected-cache-output');
-    execFileSync('bash', [script, sha, 'android'], { cwd: root, env: { ...process.env, GITHUB_OUTPUT: expectedFile } });
+    execFileSync(process.execPath, [script, sha, 'android'], { cwd: root, env: { ...process.env, GITHUB_OUTPUT: expectedFile } });
     const [key, digest] = (await readFile(expectedFile, 'utf8')).trim().split('=');
     assert.equal(key, 'digest');
     assert.match(digest, /^[0-9a-f]{40}$/u);

@@ -6,7 +6,7 @@ import test from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { runRelease } from '../pipeline/release/release-runner.mjs';
 import { runReleaseOperation } from '../pipeline/release/run-release-operation.mjs';
-import { assertTrustedReleaseWorkflow, prepareHostedRelease } from '../pipeline/release/prepare-hosted-release.mjs';
+import { assertTrustedReleaseWorkflow, hostedReleaseRequestFromEnvironment, prepareHostedRelease } from '../pipeline/release/prepare-hosted-release.mjs';
 
 const root = new URL('../../', import.meta.url).pathname;
 
@@ -15,10 +15,16 @@ test('nightly waits for standard dispatch and CI before touching a candidate', a
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const bin = join(dir, 'gh');
   const log = join(dir, 'calls');
-  const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, TEST_LOG: log };
-  const request = { inputs: {}, repository: 'happier-dev/happier', environment: 'dev', scheduled: true };
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+    '-c', 'commit.gpgsign=false', ...args], { cwd: dir, stdio: 'pipe' });
+  git('init', '-b', 'dev');
+  git('commit', '--allow-empty', '-m', 'dev head');
+  git('remote', 'add', 'origin', dir);
+  const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, TEST_LOG: log, INPUTS: '{}',
+    GITHUB_EVENT_NAME: 'schedule', GITHUB_REPOSITORY: 'happier-dev/happier', GITHUB_RUN_ID: '42' };
+  const request = hostedReleaseRequestFromEnvironment(env);
   for (const [runs, expected] of [
-    [[{ display_title: 'RELEASE — Publish (manual)' }], 'Nightly skipped because a release is in progress.'],
+    [[{ id: 43, display_title: 'RELEASE — Publish (manual)' }], 'Nightly skipped because a release is in progress.'],
     [[{ display_title: 'RELEASE node (rel_fixture, npm-oidc)' }], 'Nightly is waiting for completed canonical dev CI.'],
   ]) {
     writeFileSync(log, '');
@@ -29,13 +35,13 @@ appendFileSync(process.env.TEST_LOG, route + '\\n');
 if (route.includes('tests.yml')) console.log(JSON.stringify({ workflow_runs: [] }));
 else console.log(JSON.stringify([{ workflow_runs: ${JSON.stringify(runs)} }]));
 `, { mode: 0o755 });
-    assert.equal((await prepareHostedRelease(request, { repoRoot: root, env })).skip, expected);
+    assert.equal((await prepareHostedRelease(request, { repoRoot: dir, env })).skip, expected);
     const calls = readFileSync(log, 'utf8');
-    assert.match(calls, /status=in_progress&event=workflow_dispatch/);
+    assert.match(calls, /status=in_progress/);
     assert.equal(calls.includes('tests.yml'), expected.includes('CI'));
   }
   writeFileSync(bin, '#!/bin/sh\nexit 91\n', { mode: 0o755 });
-  await assert.rejects(prepareHostedRelease(request, { repoRoot: root, env }), { status: 91 });
+  await assert.rejects(prepareHostedRelease(request, { repoRoot: dir, env }), { status: 91 });
 });
 
 test('hosted dev admits forward sources, waits for exact CI, and never rewinds on resume', async (t) => {
@@ -55,7 +61,8 @@ test('hosted dev admits forward sources, waits for exact CI, and never rewinds o
   git('commit', '-qm', 'current', '--allow-empty');
   const current = git('rev-parse', 'HEAD');
   t.mock.method(console, 'log', () => {});
-  const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, GITHUB_RUN_ID: '42', GITHUB_RUN_ATTEMPT: '1' };
+  const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, GITHUB_RUN_ID: '42', GITHUB_RUN_ATTEMPT: '1',
+    GITHUB_EVENT_NAME: 'schedule', GITHUB_REPOSITORY: repository, INPUTS: '{}' };
   const ci = (id, sha) => ({ id, head_sha: sha, head_branch: 'dev', event: 'push', status: 'completed', conclusion: 'success' });
   function serve(runs) {
     writeFileSync(bin, `#!/usr/bin/env node
@@ -66,15 +73,18 @@ const result = route.includes('tests.yml') ? { workflow_runs: ${JSON.stringify(r
 console.log(JSON.stringify(result));
 `, { mode: 0o755 });
   }
-  const nightly = { inputs: {}, repository, environment: 'dev', scheduled: true };
+  const nightly = hostedReleaseRequestFromEnvironment(env);
+  const manualEnv = { ...env, GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF_NAME: 'dev',
+    INPUTS: JSON.stringify({ channel: 'dev', source_ref: previous, ci_run_id: '30' }) };
+  const manual = hostedReleaseRequestFromEnvironment(manualEnv);
   for (const [runs, request, expected] of [
     [[ci(30, previous), ci(31, current)], nightly, { sourceSha: current, ciRunId: '31' }],
     [[ci(30, previous)], nightly, { sourceSha: previous, decision: 'blocked_ci' }],
-    [[ci(30, previous), ci(31, current)], { ...nightly, scheduled: false, inputs: { channel: 'dev', source_ref: previous, ci_run_id: '30' }, sourceSha: previous, ciRunId: '30' },
+    [[ci(30, previous), ci(31, current)], manual,
       { sourceSha: previous, ciRunId: '30' }],
   ]) {
     serve(runs);
-    const prepared = await prepareHostedRelease(request, { repoRoot, env });
+    const prepared = await prepareHostedRelease(request, { repoRoot, env: request === nightly ? env : manualEnv });
     for (const [key, value] of Object.entries(expected)) assert.equal(prepared[key], value, key);
   }
   for (const product of ['cli', 'stack', 'server', 'ui-web']) git('tag', '-f', `${product}-dev`, current);
@@ -107,7 +117,7 @@ console.log(JSON.stringify(result));
   await t.test('a waiting nightly can be run again without a checkpoint', async () => {
     serve([]);
     const operationDir = join(dir, 'operation');
-    const overrides = { PATH: env.PATH, GITHUB_RUN_ID: '42', GITHUB_RUN_ATTEMPT: '1' };
+    const overrides = { PATH: env.PATH, GITHUB_RUN_ID: '42', GITHUB_RUN_ATTEMPT: '1', GITHUB_EVENT_NAME: 'schedule' };
     for (const [key, value] of Object.entries(overrides)) {
       const old = process.env[key];
       t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });

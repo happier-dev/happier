@@ -3,6 +3,7 @@
 
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { isNativeBuildInput } from '../expo/native-build-cache-inputs.mjs';
 import { CLI_BINARY_TARGETS } from '../../../packages/cli-common/src/componentArtifacts/targets.ts';
 
 /** @type {Record<string, string>} */
@@ -64,7 +65,7 @@ export function resolvePreReleaseCheckPlan({
     run_packaged_cli: common || changedPaths.some((path) =>
       /^(?:apps\/cli\/|packages\/|scripts\/pipeline\/release\/|scripts\/install\/)/.test(path)),
     run_mobile_native: common || sharedOrUnknownInputsChanged || changedPaths.some((path) =>
-      /^(?:apps\/ui\/(?!src-tauri\/)|scripts\/pipeline\/expo\/|scripts\/mobile\/)/.test(path)
+      isNativeBuildInput(path)
       || (workspaceUiChanged && path.startsWith('packages/'))),
   };
 }

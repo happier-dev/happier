@@ -419,8 +419,10 @@ records the selected nodes, completed results, and accepted hosted run IDs.
 The coordinator also publishes the v1 verdict for `hmaint` as
 `happier-release-status` for production and `happier-release-status-dev` for
 dev. The public artifact carries the whole operation's verdict and a bounded
-set of surface results. A scheduled run that finds no work writes only its
-public verdict. Resume reads the checkpoint when available.
+set of surface results. A nightly is triggered by the schedule or by
+dispatching `release.yml` on `dev` with `channel=dev` and no `source_ref`,
+`ci_run_id`, or `resume_run_id`. A nightly that finds the release already current
+writes only its public verdict. Resume reads the checkpoint when available.
 
 - On the same Mac, use `release --run local --resume <operation-id>` with
   the original request bindings. Use `--nodes` to target nodes in a saved operation.

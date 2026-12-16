@@ -140,7 +140,7 @@ test('CI restores each release native cache before compilation with read-only ac
   const releaseSteps = releaseBuild.jobs.release_node_ui.steps;
   const steps = workflow.jobs['pre-release-mobile-native'].steps;
   const digestIndex = steps.findIndex(step => step.id === 'native_cache_inputs');
-  assert.match(steps[digestIndex].run, /native-build-cache-inputs\.sh HEAD /u);
+  assert.match(steps[digestIndex].run, /native-build-cache-inputs\.mjs HEAD /u);
   assert.equal(releaseBuild.jobs.admit_release_node.outputs.native_cache_digest, '${{ steps.admit.outputs.digest }}');
   for (const [platform, entryPoint] of [['android', /gradlew/], ['ios', /pod install/]]) {
     const owner = releaseSteps.find(step => step.id === `${platform}_native_cache`);
