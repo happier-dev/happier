@@ -64,11 +64,14 @@ describe('Qwen v0.29.7 native reader', () => {
     } finally { await f.kit.dispose(); }
   });
 
-  it('browses, imports and follows two captured turns without exposing permission context', async () => {
+  it.each(['0.29.7', '0.30.1'])('browses, imports and follows two JSONL turns from Qwen %s without exposing permission context', async (version) => {
     // Captured from Qwen Code 0.29.7 against a loopback model, then resumed
     // using --continue. Only the temporary workspace path was normalized.
     const capture = await readFile(new URL('./__fixtures__/qwen-0.29.7.jsonl', import.meta.url), 'utf8');
-    const newline = capture.split(/(?<=\n)/);
+    // Qwen v0.30.1's chatRecordingService still writes the same JSONL conversation
+    // envelope for classic sessions. Keep the captured content and change only
+    // the writer version to isolate the version-admission regression.
+    const newline = capture.replaceAll('"version":"0.29.7"', `"version":"${version}"`).split(/(?<=\n)/);
     const firstTurn = newline.slice(0, 10).join('');
     const secondTurn = newline.slice(10).join('');
     const remoteSessionId = JSON.parse(newline[0]!).sessionId as string;
@@ -87,7 +90,8 @@ describe('Qwen v0.29.7 native reader', () => {
         { raw: { role: 'user', content: { text: 'Reader capture question 1.' } } },
         { raw: { role: 'agent', content: { data: { message: 'Reader capture reply 1.' } } } },
       ] } });
-      if (!firstPage.ok || !firstPage.value.tailCursor) throw new Error('Expected the first native turn to have a tail');
+      expect(firstPage.ok && firstPage.value.tailCursor).toEqual(expect.any(String));
+      if (!firstPage.ok || !firstPage.value.tailCursor) return;
       expect(firstPage.value.truncated).toBeUndefined();
       await appendFile(currentPath, secondTurn);
       expect(await f.reader.readAfterTranscript({ ...request, cursor: firstPage.value.tailCursor }))

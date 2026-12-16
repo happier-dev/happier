@@ -108,7 +108,11 @@ function parseNativeRecord(value: unknown, sessionId: string):
   | Readonly<{ kind: 'unsupported' }>
   | Readonly<{ kind: 'record'; record: NativeRecord; parts: unknown[]; partial: boolean }> {
   if (!isRecord(value)) return { kind: 'partial' };
-  if (typeof value.version !== 'string' || (value.version !== '0.25.3' && !/^0\.29\.\d+$/u.test(value.version))) {
+  const version = typeof value.version === 'string' ? value.version : '';
+  const classicVersion = /^0\.(0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u.exec(version);
+  // From 0.29, the classic writer keeps this JSONL envelope. The record
+  // shape below still decides whether its content can be read.
+  if (version !== '0.25.3' && (!classicVersion || Number(classicVersion[1]) < 29)) {
     return { kind: 'unsupported' };
   }
   const partial = hasUnknownFields(value, recordFields) || (isRecord(value.message) && hasUnknownFields(value.message, messageFields));
