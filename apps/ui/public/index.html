@@ -43,8 +43,8 @@
     <style>
       html.launch-shell body { margin: 0; }
       /* The page opens on the empty canvas. A launch whose code has not arrived by the Loading moment's grace sees the
-         Loading mark's Still frame, the poster, fade in by CSS alone, as a picture arrives; reduced motion shows it at
-         once. The launch curtain takes it on as it mounts (boot/launchPoster.ts): a poster already showing is carried
+         Loading mark's Still frame, the poster, fade in by CSS alone, whole, once its picture is here (the script below
+         marks launch-planet-arrived), however late that is; reduced motion shows it with no fade. The launch curtain takes it on as it mounts (boot/launchPoster.ts): a poster already showing is carried
          into the curtain and the live mark continues from its very frame; one still in its grace never shows. Its box
          corner is rounded down onto the glyph grid, where the live mark draws the same cells. The grace, fade and
          corner are checked against their owners by boot/launchShell.browser.real.integration.test.ts. */
@@ -61,12 +61,16 @@
         height: 320px;
         pointer-events: none;
         background: url("/launch-planet-light.png") center / 320px no-repeat;
+        opacity: 0;
+      }
+      html.launch-planet-arrived #launch-planet {
+        opacity: 1;
         animation: launch-planet-in 500ms cubic-bezier(0.2, 0, 0, 1) 250ms both;
       }
       html.launch-planet[data-launch-theme="dark"] #launch-planet { background-image: url("/launch-planet-dark.png"); }
       @keyframes launch-planet-in { from { opacity: 0; } to { opacity: 1; } }
       @media (prefers-reduced-motion: reduce) {
-        html.launch-planet #launch-planet { animation: none; }
+        html.launch-planet-arrived #launch-planet { animation: none; }
       }
       .launch-planet-still {
         position: absolute;
@@ -81,6 +85,9 @@
       // Embed previews and desktop auxiliary webviews own their canvas, including transparent presenters.
       if (!location.pathname.startsWith('/desktop/') && !location.pathname.startsWith('/embed/')) {
         document.documentElement.classList.add('launch-shell', 'launch-planet');
+        const picture = new Image();
+        picture.onload = () => document.documentElement.classList.add('launch-planet-arrived');
+        picture.src = `/launch-planet-${document.documentElement.dataset.launchTheme}.png`;
       }
     </script>
   </head>
