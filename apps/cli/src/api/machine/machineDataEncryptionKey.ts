@@ -88,14 +88,13 @@ export async function resolvePublishedMachineEncryptionContext(
   const encryption = params.credentials.encryption;
   const accountScopedMaterial = params.expectedRunnerMachineContentKeyBinding
     ? resolveCliAccountScopedCryptoMaterial(params.credentials) : null;
-  const openedDataEncryptionKey =
-    typeof published === 'string'
-    && !isPlainMachineDataKeyMarker(published)
-    && encryption
-      ? await openResourceDataKeyEnvelope({ credentials: params.credentials, dataEncryptionKey: published, purpose: 'machine' })
-        ?? await openPredecessorResourceDataKeyEnvelope({ credentials: params.credentials, dataEncryptionKey: published,
-          purpose: 'machine', history: params.history })
-      : null;
+  const sealed = typeof published === 'string' && !isPlainMachineDataKeyMarker(published) && encryption ? published : null;
+  const currentDataEncryptionKey = sealed
+    ? await openResourceDataKeyEnvelope({ credentials: params.credentials, dataEncryptionKey: sealed, purpose: 'machine' }) : null;
+  const historicalDataEncryptionKey = sealed && !currentDataEncryptionKey
+    ? await openPredecessorResourceDataKeyEnvelope({ credentials: params.credentials, dataEncryptionKey: sealed,
+      purpose: 'machine', history: params.history }) : null;
+  const openedDataEncryptionKey = currentDataEncryptionKey ?? historicalDataEncryptionKey;
   const viewerAccountId = params.viewerAccountId ?? readAccountIdFromToken(params.credentials.token) ?? undefined;
   const resolution = resolvePublishedMachineDataEncryptionKeyV1({
     machine: {
@@ -136,6 +135,7 @@ export async function resolvePublishedMachineEncryptionContext(
       encryptionMode: 'e2ee',
       encryptionKey: resolution.dataKey,
       encryptionVariant: 'dataKey',
+      ...(historicalDataEncryptionKey ? { historical: true as const } : {}),
     };
   }
   throw new MachineContentKeyUnavailableError(params.machineId);

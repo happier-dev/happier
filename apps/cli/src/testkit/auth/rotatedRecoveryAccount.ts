@@ -8,7 +8,7 @@ import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recover
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { MachineContentKeyTransitionInputV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 
@@ -79,10 +79,16 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     signIns: 0,
     machines: new Map<string, Record<string, unknown>>(),
     machineFingerprints: new Map<string, string>(),
+    /** `other`: the transition snapshot serves a signed recipient that is not this Account's current one. */
+    transitionRecipient: 'current' as 'current' | 'other',
+    /** `concurrent`: another writer's transition commits first; this one gets the conflict. */
+    transition: 'commit' as 'commit' | 'concurrent',
+    transitionPosts: 0,
     artifacts: new Map<string, Record<string, unknown>>(),
     settings: { content: null as unknown, version: 0 },
     unexpected: [] as string[],
   };
+  const currentRecipientFingerprint = computeContentPublicKeyFingerprint(await deriveAccountXWingDraft11PublicKey(account.contentRoot));
   const app = fastify();
   let origin = '';
   const features = async () => ({ features: {}, capabilities: { serverIdentity: { serverIdentityId: state.servedHome } },
@@ -123,10 +129,11 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
       ? computeContentPublicKeyFingerprint(new Uint8Array(Buffer.from(body.contentPublicKey, 'base64'))) : null;
     const claimed = typeof body.contentPublicKeyFingerprint === 'string' ? body.contentPublicKeyFingerprint : sentKey;
     const kept = state.machineFingerprints.get(body.id) ?? null;
-    if ((sentKey && claimed !== sentKey) || (kept && claimed && kept !== claimed)) {
+    const approvedAgain = kept !== null && body.rePairSignIn === true && state.phase === 'replaced' && claimed === currentRecipientFingerprint;
+    if ((sentKey && claimed !== sentKey) || (kept && claimed && kept !== claimed && !approvedAgain)) {
       return reply.code(400).send({ error: 'invalid-params', reason: 'content_public_key_fingerprint_mismatch' });
     }
-    if (!kept && claimed) state.machineFingerprints.set(body.id, claimed);
+    if ((!kept || approvedAgain) && claimed) state.machineFingerprints.set(body.id, claimed);
     const row = incumbent ?? { id: body.id, managedMachineRef: null, metadata: body.metadata ?? null, metadataVersion: 1,
       daemonState: body.daemonState ?? null, daemonStateVersion: body.daemonState ? 1 : 0,
       dataEncryptionKey: body.dataEncryptionKey ?? null, installationId: body.installationId ?? null,
@@ -140,13 +147,18 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
   });
   app.get('/v1/machines/:machineId/content-key/transition', async (request, reply) => {
     const row = state.machines.get((request.params as { machineId: string }).machineId);
-    const { signedXWingRecipient, recipientEd25519Pk } = currentness();
+    const { signedXWingRecipient, recipientEd25519Pk } = state.transitionRecipient === 'other' ? account.originalCurrentness : currentness();
     return row ? { machine: row, accountRecipient: { signedXWingRecipient, recipientEd25519Pk } } : reply.code(404).send({ error: 'not_found' });
   });
   app.post('/v1/machines/:machineId/content-key/transition', async (request, reply) => {
     const { machineId, expected, next } = MachineContentKeyTransitionInputV1Schema.parse(request.body);
-    const row = state.machines.get(machineId);
-    if (!row) return reply.code(404).send({ error: 'not_found' });
+    state.transitionPosts += 1;
+    const stored = state.machines.get(machineId);
+    if (!stored) return reply.code(404).send({ error: 'not_found' });
+    // The other writer's commit keeps the Machine's key and bumps its versions.
+    const row = state.transition === 'concurrent'
+      ? { ...stored, metadataVersion: Number(stored.metadataVersion) + 1, daemonStateVersion: Number(stored.daemonStateVersion) + 1 } : stored;
+    state.machines.set(machineId, row);
     const current = { dataEncryptionKey: row.dataEncryptionKey, metadataVersion: row.metadataVersion, daemonStateVersion: row.daemonStateVersion };
     if (!isDeepStrictEqual(expected, current)) return { kind: 'conflict', current };
     const machine = { ...row, ...next, metadataVersion: expected.metadataVersion + 1, daemonStateVersion: expected.daemonStateVersion + 1 };

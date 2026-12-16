@@ -1307,6 +1307,7 @@ export class ApiClient {
             encryptionMode: 'e2ee',
             encryptionKey: encryptionContext.encryptionKey,
             encryptionVariant: encryptionContext.encryptionVariant,
+            ...(encryptionContext.historical ? { historical: true as const } : {}),
           };
   }
 
@@ -1320,6 +1321,8 @@ export class ApiClient {
     /** The first authenticated observation from this same preparation pass. */
     initialMachineRow?: PublishedMachineRow;
     isCurrent?: () => boolean | Promise<boolean>;
+    /** The caller's recovery history for this same pass; the caller disposes it. */
+    history?: ResourceDataKeyHistory;
   }>): Promise<Machine> {
     const profileId = configuration.activeServerId;
     const serverBaseUrl = resolveServerHttpBaseUrl();
@@ -1395,12 +1398,13 @@ export class ApiClient {
     const credential = this.credential.encryption;
     const canBorrowHistory = !options?.request && accountMode === 'e2ee'
       && (credential?.type === 'rotatedContent' || (credential?.type === 'legacy' && !!credential.recoveryLocator));
-    const history = createRecoverySelectedResealHistoryReader(async () => {
+    const ownHistory = options?.history ? null : createRecoverySelectedResealHistoryReader(async () => {
       const current = await resolveCliAccountContentStorageContext({
         credentials: this.credential, serverBaseUrl, signal: options?.signal,
       });
       return await current.readPredecessorHistory?.(options?.signal) ?? null;
     });
+    const history = options?.history ?? ownHistory!;
     type Opened = Awaited<ReturnType<ApiClient['decodePublishedMachine']>>
       | Readonly<{ encryptionMode: 'e2ee'; decodeHistorical: (ciphertext: string) => unknown }>;
     try {
@@ -1460,7 +1464,7 @@ export class ApiClient {
       }
       throw error;
     } finally {
-      history.dispose();
+      ownHistory?.dispose();
     }
   }
 
@@ -1868,7 +1872,15 @@ export class ApiClient {
       }
 
       // Registration may return an incumbent/winning row, never the proposed context.
-      return await this.decodePublishedMachine(opts.machineId, MachinePublishedRowV1Schema.parse(raw), accountMode, history);
+      const registered = await this.decodePublishedMachine(opts.machineId, MachinePublishedRowV1Schema.parse(raw), accountMode, history);
+      // A Machine key only the recovery history opens moves to the current recipient through the owner's transition.
+      // Registration already succeeded; a failed move leaves the key on the history and is reported beside it.
+      if (registered.encryptionMode !== 'e2ee' || !registered.historical) return registered;
+      return await this.prepareMachineContentKey(opts.machineId, { history }).catch((error: unknown) => {
+        logger.warnLocalFile('[API] Machine content key still needs the recovery history', {
+          code: error instanceof Error && 'code' in error ? String(error.code) : 'unknown' });
+        return registered;
+      });
     } catch (error) {
       if (axios.isAxiosError<Record<string, unknown>>(error) && error.response) {
         const { data: body, status } = error.response;

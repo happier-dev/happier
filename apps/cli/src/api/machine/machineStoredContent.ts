@@ -33,6 +33,8 @@ export type MachineContentEncryptionContext = Readonly<
       encryptionMode?: 'e2ee';
       encryptionKey: Uint8Array;
       encryptionVariant: 'legacy' | 'dataKey';
+      /** Opened only through the recovery history: the key is sealed to a replaced key and moves to the current recipient. */
+      historical?: true;
     }
 >;
 

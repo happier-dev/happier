@@ -135,7 +135,8 @@ export class MachineContentKeyPreparationErrorV1 extends Error {
 
 /** C40 owner conversion. Raw content is preserved; this is never a sharing sanitizer. */
 export async function prepareMachineContentKeyV1<T extends Readonly<{
-  encryptionMode: 'plain' | 'e2ee'; encryptionKey?: Uint8Array;
+  /** `historical`: opened only through the recovery history, so the key is not transferable as is. */
+  encryptionMode: 'plain' | 'e2ee'; encryptionKey?: Uint8Array; historical?: true;
 }>>(params: Readonly<{
   machineId: string;
   custodianAccountId: string;
@@ -181,7 +182,7 @@ export async function prepareMachineContentKeyV1<T extends Readonly<{
   const transferable = (row: MachinePublishedRowV1, opened: T) => isMachineDataEncryptionKeyTransferableV1({
     publishedDataEncryptionKey: row.dataEncryptionKey, openedDataEncryptionKey: opened.encryptionKey ?? null, accountScopedMaterial: material });
   const toPlain = params.targetMode === 'plain';
-  if (!toPlain && transferable(raw, machine)) return machine;
+  if (!toPlain && !machine.historical && transferable(raw, machine)) return machine;
   let proposed: ReturnType<typeof createMachineDataEncryptionKeyV1> | null = null;
   let recipientContentPublicKeyFingerprint: string | undefined;
   if (!toPlain) {
@@ -243,7 +244,7 @@ export async function prepareMachineContentKeyV1<T extends Readonly<{
   if (result.kind === 'conflict') {
     const current = await observe(params.signal);
     const winner = await open(current);
-    if (winner.encryptionMode !== 'plain' && (toPlain || !transferable(current, winner))) throw unavailable();
+    if (winner.encryptionMode !== 'plain' && (toPlain || winner.historical || !transferable(current, winner))) throw unavailable();
     return winner;
   }
   throw new MachineContentKeyPreparationErrorV1(result.code, true);

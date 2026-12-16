@@ -94,7 +94,43 @@ async function recoveryHome() {
       host: registered.machine.metadata?.host } };
   };
 
+  /**
+   * The kept Machine registered under the original key, then `auth login --force --keep-machine-id` approved by an App
+   * holding the current root: it opens the rotated custody, re-pairs the same Machine with it, then saves it.
+   */
+  const keptMachineApprovedAgainFromApp = async (dir: string) => {
+    home.state.phase = 'original';
+    expect(await login(dir, formatRecoveryKey(account.original), ['--server-url', home.origin, '--persist']))
+      .toEqual({ exitCode: 0, error: null, historyReads: 0 });
+    const [machineId] = [...home.state.machines.keys()] as [string];
+    expect(await machineKeyTag(machineId)).toBe(0);
+    const before = home.state.machines.get(machineId)?.dataEncryptionKey;
+    home.state.phase = 'replaced';
+    await reopen(dir);
+    const { prepareTerminalEnrollmentCredential } = await import('@/auth/persistTerminalEnrollmentCredential');
+    const { registerMachineWithAuthenticatedHomeRuntime, resolveMachineSignInRePairTarget } = await import('@/ui/auth');
+    const signIn = await (await fetch(`${home.origin}/v1/auth`, { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ credentialKind: 'terminal' }) })).json() as { token: string };
+    const rePair = await resolveMachineSignInRePairTarget();
+    const { credentials, persist } = await prepareTerminalEnrollmentCredential({ token: signIn.token, runtimeOrigin: home.origin,
+      opened: { type: 'rotatedContent', authenticated: true, contentRoot: account.contentRoot.slice(), recoveryLocator: account.locator.slice() } });
+    expect(await registerMachineWithAuthenticatedHomeRuntime({ credentials, rePair, runtimeOrigin: home.origin })).toEqual({ machineId });
+    await persist();
+    return { machineId, before };
+  };
+
+  /** A Machine RPC or snapshot reader: it opens the Machine from the saved sign-in alone, with no history. */
+  const openSavedMachine = async (dir: string, machineId: string) => {
+    const saved = await reopen(dir);
+    expect(saved.credentials.encryption?.type).toBe('rotatedContent');
+    const row = home.state.machines.get(machineId)!;
+    const { resolvePublishedMachineContentCodec } = await import('@/api/machine/machineDataEncryptionKey');
+    return await countReads(async () => (await resolvePublishedMachineContentCodec({ credentials: saved.credentials, machineId,
+      expectedAccountMode: 'e2ee', publishedDataEncryptionKey: row.dataEncryptionKey })).decodeStored(String(row.metadata)));
+  };
+
   return { account, home, login, reopen, artifactStore, countReads, machineKeyTag, registerSavedMachine,
+    keptMachineApprovedAgainFromApp, openSavedMachine,
     selectHome: ['--server-url', home.origin, '--persist'],
     originalKey: formatRecoveryKey(account.original), currentKey: formatRecoveryKey(account.current, account.locator) };
 }
@@ -186,10 +222,35 @@ describe('recovery-key sign-in after two recovery-key replacements', () => {
       // The sign-in's own read, then one for the Machine only the original root opens.
       expect(await f.login(dir, f.currentKey, ['--force', '--keep-machine-id'])).toEqual({ exitCode: 0, error: null, historyReads: 2 });
 
-      // The saved sign-in keeps no predecessor root, so a later start borrows the history once for its registration.
+      // The sign-in moved that Machine's key to the current recipient, so a later start needs no history.
       expect(await f.countReads(() => f.registerSavedMachine(dir)))
-        .toMatchObject({ value: { registered: started.registered }, historyReads: 1 });
+        .toMatchObject({ value: { registered: started.registered }, historyReads: 0 });
       expect([...f.home.state.machines.keys()]).toEqual([started.machineId]);
+    });
+  }, caseTimeoutMs);
+
+  it('moves the kept Machine approved again from the App to the current recipient, so its own readers open it without history', async () => {
+    await withTempDir('rotated-kept-app-approval-', async dir => {
+      const f = await recoveryHome();
+      const { machineId, before } = await f.keptMachineApprovedAgainFromApp(dir);
+      expect(f.home.state.machines.get(machineId)?.dataEncryptionKey).not.toBe(before);
+      expect(await f.machineKeyTag(machineId)).not.toBe(0);
+      expect(await f.openSavedMachine(dir, machineId)).toMatchObject({ value: { host: expect.any(String) }, historyReads: 0 });
+    });
+  }, caseTimeoutMs);
+
+  it.each([
+    ['another writer commits first and leaves the key only the history opens', { transition: 'concurrent' as const }],
+    ['the served recipient is not this Account\'s current one', { transitionRecipient: 'other' as const }],
+  ])('keeps the re-paired Machine registered when %s', async (_case, served) => {
+    await withTempDir('rotated-kept-app-refusal-', async dir => {
+      const f = await recoveryHome();
+      Object.assign(f.home.state, served);
+      const { machineId, before } = await f.keptMachineApprovedAgainFromApp(dir);
+      // No seal to anyone else; with the conflict, the other writer's row stands.
+      expect(f.home.state.transitionPosts).toBe(served.transition === 'concurrent' ? 1 : 0);
+      expect(f.home.state.machines.get(machineId)?.dataEncryptionKey).toBe(before);
+      await expect(f.openSavedMachine(dir, machineId)).rejects.toMatchObject({ code: 'machine_content_key_unavailable' });
     });
   }, caseTimeoutMs);
 
