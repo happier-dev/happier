@@ -7766,6 +7766,16 @@ export const it: TranslationStructure = {
     },
     permissionMode: {
       title: "MODALITÀ PERMESSI",
+      approvalPresets: {
+        manualApproval: {
+          label: "Chiedi approvazione",
+          description: "L’agente chiede prima di usare gli strumenti che richiedono approvazione. Le sue regole restano valide.",
+        },
+        smartApproval: {
+          label: "Approvazione intelligente",
+          description: "L’agente valuta quali usi degli strumenti richiedono approvazione. Le sue regole restano valide.",
+        },
+      },
       effectiveLabel: ({ label }: { label: string }) => `Effettivo: ${label}`,
       nativeModeOverrides: ({ mode }: { mode: string }) => `La modalità agente ${mode} ha priorità su questa impostazione dei permessi. Cancella la selezione di Modalità per usare i permessi.`,
       agentDefaultPermissions: ({ agent }: { agent: string }) => `La modalità predefinita usa le impostazioni di approvazione di ${agent}.`,

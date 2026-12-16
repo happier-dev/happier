@@ -7438,6 +7438,16 @@ export const pl: TranslationStructure = {
     },
     permissionMode: {
       title: "TRYB UPRAWNIEŃ",
+      approvalPresets: {
+        manualApproval: {
+          label: "Zapytaj o zgodę",
+          description: "Agent pyta przed użyciem narzędzi wymagających zgody. Nadal obowiązują jego reguły dotyczące narzędzi.",
+        },
+        smartApproval: {
+          label: "Inteligentna zgoda",
+          description: "Agent ocenia, które użycia narzędzi wymagają zgody. Nadal obowiązują jego reguły dotyczące narzędzi.",
+        },
+      },
       effectiveLabel: ({ label }: { label: string }) => `Obowiązuje: ${label}`,
       nativeModeOverrides: ({ mode }: { mode: string }) => `Tryb agenta ${mode} ma pierwszeństwo przed tym ustawieniem uprawnień. Usuń wybór trybu, aby użyć ustawienia uprawnień.`,
       agentDefaultPermissions: ({ agent }: { agent: string }) => `Tryb domyślny używa ustawień zatwierdzania dla ${agent}.`,

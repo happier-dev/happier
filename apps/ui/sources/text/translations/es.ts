@@ -7416,6 +7416,16 @@ export const es: TranslationStructure = {
     },
     permissionMode: {
       title: "MODO DE PERMISOS",
+      approvalPresets: {
+        manualApproval: {
+          label: "Pedir aprobación",
+          description: "El agente pregunta antes de usar herramientas que requieren aprobación. Sus propias reglas siguen vigentes.",
+        },
+        smartApproval: {
+          label: "Aprobación inteligente",
+          description: "El agente evalúa qué usos de herramientas necesitan aprobación. Sus propias reglas siguen vigentes.",
+        },
+      },
       effectiveLabel: ({ label }: { label: string }) => `Efectivo: ${label}`,
       nativeModeOverrides: ({ mode }: { mode: string }) => `El modo del agente ${mode} tiene prioridad sobre este permiso. Borra la selección de Modo para usar el permiso.`,
       agentDefaultPermissions: ({ agent }: { agent: string }) => `El modo predeterminado usa la configuración de aprobación de ${agent}.`,

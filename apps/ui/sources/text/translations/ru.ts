@@ -7421,6 +7421,16 @@ export const ru: TranslationStructure = {
     },
     permissionMode: {
       title: "РЕЖИМ РАЗРЕШЕНИЙ",
+      approvalPresets: {
+        manualApproval: {
+          label: "Запрашивать разрешение",
+          description: "Агент спрашивает разрешение перед вызовом инструментов, если оно требуется. Собственные правила агента остаются в силе.",
+        },
+        smartApproval: {
+          label: "Умное одобрение",
+          description: "Агент оценивает, какие вызовы инструментов требуют разрешения. Собственные правила агента остаются в силе.",
+        },
+      },
       effectiveLabel: ({ label }: { label: string }) => `Эффективно: ${label}`,
       nativeModeOverrides: ({ mode }: { mode: string }) => `Режим агента ${mode} имеет приоритет над этой настройкой разрешений. Сбросьте выбор режима, чтобы использовать настройку разрешений.`,
       agentDefaultPermissions: ({ agent }: { agent: string }) => `В режиме по умолчанию используются настройки подтверждения ${agent}.`,

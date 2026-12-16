@@ -56,13 +56,11 @@ shows the models of the selected provider.
 goose's session modes are all approval levels, so Happier sets them from the
 permission picker and shows no mode picker for goose sessions:
 
-- **Default** keeps the mode goose is configured with (`GOOSE_MODE`).
-- **Read Only** uses `approve`: goose asks before every tool call, except tools
-  you already set to always allow or never allow in goose's own permission
-  settings. goose has no mode that denies writes on its own, so you decide each
-  request.
-- **Auto** uses `smart_approve`: goose asks only for tool calls it considers
-  sensitive.
+- **CLI Settings** keeps the mode goose is configured with (`GOOSE_MODE`).
+- **Ask for approval** uses `approve`. goose asks before tool calls unless a
+  rule in its own permission settings already allows or denies them.
+- **Smart approval** uses `smart_approve`. goose assesses which tool calls need
+  approval and applies the same per-tool rules.
 - **YOLO** uses `auto`: goose runs every tool call without asking.
 
 goose advertises no planning mode over ACP, so **Plan** leaves goose on its

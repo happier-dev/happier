@@ -7030,6 +7030,16 @@ export const de: TranslationStructure = {
         },
         permissionMode: {
             title: 'BERECHTIGUNGSMODUS',
+            approvalPresets: {
+                manualApproval: {
+                    label: "Um Freigabe bitten",
+                    description: "Der Agent fragt vor freigabepflichtigen Werkzeugaufrufen nach. Seine eigenen Werkzeugregeln gelten weiterhin.",
+                },
+                smartApproval: {
+                    label: "Intelligente Freigabe",
+                    description: "Der Agent beurteilt, welche Werkzeugaufrufe eine Freigabe brauchen. Seine eigenen Werkzeugregeln gelten weiterhin.",
+                },
+            },
             effectiveLabel: ({ label }: { label: string }) => `Effektiv: ${label}`,
             nativeModeOverrides: ({ mode }: { mode: string }) => `Der Agent-Modus ${mode} hat Vorrang vor dieser Berechtigungseinstellung. Entferne die Modus-Auswahl, um die Berechtigungseinstellung zu verwenden.`,
             agentDefaultPermissions: ({ agent }: { agent: string }) => `Standard verwendet die Freigabeeinstellungen für ${agent}.`,

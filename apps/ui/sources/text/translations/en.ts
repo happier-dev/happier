@@ -7063,6 +7063,16 @@ export const en = {
         },
         permissionMode: {
             title: 'PERMISSION MODE',
+            approvalPresets: {
+                manualApproval: {
+                    label: "Ask for approval",
+                    description: "The agent asks before tool calls that require approval. Its own tool rules still apply.",
+                },
+                smartApproval: {
+                    label: "Smart approval",
+                    description: "The agent assesses which tool calls need approval. Its own tool rules still apply.",
+                },
+            },
             effectiveLabel: ({ label }: { label: string }) => `Effective: ${label}`,
             nativeModeOverrides: ({ mode }: { mode: string }) => `Agent Mode ${mode} overrides this permission setting. Clear the Mode override to use the permission setting.`,
             agentDefaultPermissions: ({ agent }: { agent: string }) => `Default uses the approval settings for ${agent}.`,

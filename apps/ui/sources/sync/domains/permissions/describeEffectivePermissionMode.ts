@@ -47,7 +47,7 @@ function noteForReason(reason: EffectivePermissionModeReason): string {
         case 'native_mode_pending':
             return t('agentInput.mode.pendingSwitching', { from: reason.params?.from ?? '', to: reason.params?.to ?? '' });
         case 'plan_not_supported_for_provider':
-            return 'Plan mode is not a permission for this provider; fallback to Read-only. Tip: use the separate “Mode” control when it is available.';
+            return 'Use the separate “Mode” control to switch to Plan when the provider offers it.';
         case 'mode_mapped_for_provider':
             return `Mapped to ${reason.params?.providerMode ?? 'default'} for this provider.`;
         case 'read_only_enforced_by_tool_gating':

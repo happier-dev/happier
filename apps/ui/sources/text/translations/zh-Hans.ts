@@ -7209,6 +7209,16 @@ export const zhHans: TranslationStructure = {
     },
     permissionMode: {
       title: "权限模式",
+      approvalPresets: {
+        manualApproval: {
+          label: "请求批准",
+          description: "需要批准时，代理会在调用工具前询问。代理自身的工具规则仍然适用。",
+        },
+        smartApproval: {
+          label: "智能批准",
+          description: "代理会判断哪些工具调用需要批准。代理自身的工具规则仍然适用。",
+        },
+      },
       effectiveLabel: ({ label }: { label: string }) => `生效：${label}`,
       nativeModeOverrides: ({ mode }: { mode: string }) => `智能体模式 ${mode} 优先于此权限设置。清除模式覆盖后即可使用权限设置。`,
       agentDefaultPermissions: ({ agent }: { agent: string }) => `默认模式使用 ${agent} 的审批设置。`,

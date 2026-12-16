@@ -6354,6 +6354,16 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             nativeModeOverrides: ({ mode }: { mode: string }) => `代理程式模式 ${mode} 優先於此權限設定。清除模式覆寫後即可使用權限設定。`,
             agentDefaultPermissions: ({ agent }: { agent: string }) => `預設模式使用 ${agent} 的核准設定。`,
             title: '權限模式',
+            approvalPresets: {
+                manualApproval: {
+                    label: '要求核准',
+                    description: '需要核准時，代理程式會在呼叫工具前詢問。代理程式本身的工具規則仍然適用。',
+                },
+                smartApproval: {
+                    label: '智慧核准',
+                    description: '代理程式會判斷哪些工具呼叫需要核准。代理程式本身的工具規則仍然適用。',
+                },
+            },
             default: '預設',
             acceptEdits: '接受編輯',
             safeYolo: '自動',

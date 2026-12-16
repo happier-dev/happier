@@ -7695,6 +7695,16 @@ localTailscale: {
     },
     permissionMode: {
       title: "権限モード",
+      approvalPresets: {
+        manualApproval: {
+          label: "承認を求める",
+          description: "エージェントは承認が必要なツールを呼び出す前に確認します。エージェント固有のツールルールも適用されます。",
+        },
+        smartApproval: {
+          label: "スマート承認",
+          description: "エージェントはどのツール呼び出しに承認が必要かを判断します。エージェント固有のツールルールも適用されます。",
+        },
+      },
       effectiveLabel: ({ label }: { label: string }) => `適用中: ${label}`,
       nativeModeOverrides: ({ mode }: { mode: string }) => `エージェントモード ${mode} がこの権限設定より優先されます。権限設定を使うにはモードの上書きを解除してください。`,
       agentDefaultPermissions: ({ agent }: { agent: string }) => `デフォルトでは ${agent} の承認設定が使われます。`,

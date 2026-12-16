@@ -7029,6 +7029,16 @@ deps: {
         },
         permissionMode: {
             title: 'MODE DE PERMISOS',
+            approvalPresets: {
+                manualApproval: {
+                    label: "Demana aprovació",
+                    description: "L’agent demana permís abans de fer servir les eines que requereixen aprovació. Les seves pròpies regles continuen vigents.",
+                },
+                smartApproval: {
+                    label: "Aprovació intel·ligent",
+                    description: "L’agent avalua quins usos d’eines necessiten aprovació. Les seves pròpies regles continuen vigents.",
+                },
+            },
             effectiveLabel: ({ label }: { label: string }) => `Efectiu: ${label}`,
             nativeModeOverrides: ({ mode }: { mode: string }) => `El mode de l’agent ${mode} té prioritat sobre aquest permís. Esborra la selecció de Mode per utilitzar el permís.`,
             agentDefaultPermissions: ({ agent }: { agent: string }) => `El mode per defect utilitza la configuració d’aprovació de ${agent}.`,
