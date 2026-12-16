@@ -1,6 +1,7 @@
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import * as React from 'react';
 import { View } from 'react-native';
+import { resolveHref } from 'expo-router/build/link/href';
 import type { ApprovalRequest, ApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
@@ -29,6 +30,7 @@ import { readBrowserOpenAcceptance } from '@/sync/domains/browser/firstUse/brows
 import { alertApprovalFailure, isApprovalReplayRouteUnavailable, useApprovalDecisionHandler, useApprovalHome } from './useApprovalDecisionHandler';
 import { readApprovalArtifactTitleInput, useApprovalRequestTitle } from '@/components/approvals/approvalRequestTitle';
 import { ApprovalPreviewSummary, ApprovalPreviewSummaryRenderScope } from '@/components/approvals/ApprovalPreviewCard';
+import { WorkflowApprovalReason, type WorkflowApprovalReasonHref } from '@/components/approvals/WorkflowApprovalReason';
 import { ServiceOutputDisclosure } from '@/components/sessions/localServices/ServiceOutputDisclosure';
 import { presentActionFailureOutcome, presentApprovalFailureOutcome, resolveApprovalActionTitle } from './approvalFailureOutcome';
 import { useFailedApprovalDismissal } from './failedApprovalDismissal';
@@ -210,6 +212,8 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
         isDeciding, setIsDeciding });
     const openChecksRoute = React.useMemo(() => transcriptSource.navigate
         ? (route: string) => navigateWithBlurOnWeb(() => transcriptSource.navigate?.(route)) : undefined, [transcriptSource]);
+    const onOpenReason = React.useMemo(() => openChecksRoute
+        ? (href: WorkflowApprovalReasonHref) => openChecksRoute(resolveHref(href)) : undefined, [openChecksRoute]);
     const onDecision = React.useCallback(async (decision: 'approve' | 'reject') => {
         if (decisionDisabled || isDeciding || decision === 'approve' && cannotRun) return;
         let settledOnCard = false;
@@ -270,6 +274,10 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
                 <View style={styles.consentDecision}>{checksCard}{decisionFooter}</View>
             ) : decisionFooter) : undefined}
         >
+            {props.approval.status === 'open' && !decisionRecorded ? (
+                <WorkflowApprovalReason testID="approval-prompt-reason" origin={props.approval.executionOriginV1}
+                    serverId={approvalHome.serverId} onNavigate={onOpenReason} />
+            ) : null}
             {consentWithDecision ? null : checksCard}
             {failure?.reason && !checksCarryRefusal ? (
                 <View testID="approval-prompt-execution-failure" accessibilityRole="alert">
@@ -411,6 +419,10 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
             transcriptSource.navigate?.(buildPermissionToolCallRoute({ sessionId: props.sessionId, location: props.location ?? null }));
         });
     }, [props.location, props.sessionId, transcriptSource]);
+
+    const onOpenReason = React.useCallback((href: WorkflowApprovalReasonHref) => {
+        navigateWithBlurOnWeb(() => transcriptSource.navigate?.(resolveHref(href)));
+    }, [transcriptSource]);
 
     const onDecision = React.useCallback(async (decision: 'approve' | 'reject', choice?: Readonly<{ keepUndo?: boolean }>) => {
         if (decisionDisabled || isDeciding || (decision === 'approve' && approvalWithheld)) return;
@@ -601,6 +613,11 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                         || (failureOutcome && repeatsActionName(summary)))} />}>
                     <ApprovalPreviewSummary preview={props.approval.preview} request={props.approval} serverId={approvalHome.serverId} />
                 </ApprovalPreviewSummaryRenderScope>
+            ) : null}
+            {props.approval.status === 'open' && !decisionRecorded && 'executionOriginV1' in props.approval ? (
+                <WorkflowApprovalReason testID="approval-prompt-reason" origin={props.approval.executionOriginV1}
+                    serverId={approvalHome.serverId}
+                    onNavigate={transcriptSource.navigate ? onOpenReason : undefined} />
             ) : null}
             {deliveryReceipt ? (
                 // The receipt is this settled card's news: where the result went, then why, under the title.

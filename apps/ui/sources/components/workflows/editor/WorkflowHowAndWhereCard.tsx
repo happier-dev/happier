@@ -51,6 +51,8 @@ import { useWorkflowSettingsReveal, type WorkflowSettingsReveal } from './workfl
 import { WorkflowFieldPair } from './WorkflowStepDataEditor';
 import type { WorkflowSessionDrop } from './useWorkflowSessionBinding';
 import { workflowEditorStyles } from './workflowEditorStyles';
+import { useUnsetWorkflowApproval } from './useInheritedWorkflowStepApproval';
+import type { WorkflowApprovalStarts } from '../presentation/workflowApprovalStarts';
 import { formatWorkflowFieldLabel } from '../presentation/workflowValuePresentation';
 
 /**
@@ -108,8 +110,12 @@ export function WorkflowHowAndWhereCard(
     onChange: (next: WorkflowEditorDraft) => void;
     documentEditable: boolean;
     showsWorkflowAgent: boolean;
-    /** Any step inherits the workflow's Session settings, so "Who runs it" shows them even when no step uses its engine. */
+    /** The main list holds an Agent step, so the card's spine reaches the steps. */
     hasSteps?: boolean;
+    /** Something in the workflow takes its approval profile, so the profile shows even when nothing uses its engine. */
+    usesApprovalProfile?: boolean;
+    /** How the workflow starts, so an unset approval profile says what really applies. */
+    approvals?: WorkflowApprovalStarts;
     accountLifetime: ServerAccountScopeLifetime | null | undefined;
     whereRef: React.RefObject<WorkflowProjectTargetControlHandle | null>;
     projectTarget: WorkflowAuthoringTarget | null | undefined;
@@ -153,6 +159,7 @@ export function WorkflowHowAndWhereCard(
   const defaults = useWorkflowEditorSelector(props.draftStore, readDefaults);
   const roles = useWorkflowEditorSelector(props.draftStore, readRoles);
   const inputs = useWorkflowEditorSelector(props.draftStore, readInputs);
+  const unsetApproval = useUnsetWorkflowApproval(props.approvals, defaults.approvalProfileId, props.hasSteps === true);
   const values = React.useMemo(
     () =>
       resolveWorkflowStepSelectionV1({ defaults, purpose: 'authoring' })
@@ -305,15 +312,16 @@ export function WorkflowHowAndWhereCard(
           />
           </View>
         </View>
-        {!props.showsWorkflowAgent && props.hasSteps !== true ? null : (
+        {!props.showsWorkflowAgent && props.usesApprovalProfile !== true ? null : (
           <View style={[styles.group, styles.groupRule]} testID={`${id}-who`}>
             <Text style={styles.groupTitle}>
-              {t('workflows.page.sections.groupWho')}
+              {props.showsWorkflowAgent || props.hasSteps === true ? t('workflows.page.sections.groupWho') : t('inbox.approvals')}
             </Text>
             <SessionAuthoringControls
               presentation="selects"
               // The workflow's unset fields follow the Machine's defaults when a step runs (lab round 1116b bhow-card).
               inheritsUnsetValues
+              {...(unsetApproval === null ? {} : { inheritedApprovalLabel: unsetApproval.label })}
               disabled={readOnly}
               fields={props.showsWorkflowAgent ? SESSION_COMPOSER_CHIP_FIELDS : SESSION_FIELDS_WITHOUT_ENGINE}
               values={values}
@@ -325,6 +333,7 @@ export function WorkflowHowAndWhereCard(
               {...(props.authoringFacts === undefined ? {} : { facts: props.authoringFacts })}
               testIDPrefix={`${props.testIDPrefix}-header-engine`}
             />
+            {unsetApproval?.note ? <Text testID={`${id}-approval-note`} style={workflowEditorStyles.actionFieldNote}>{unsetApproval.note}</Text> : null}
           </View>
         )}
         <View style={[styles.group, styles.groupRule]} testID={`${id}-each-step`}>

@@ -21,7 +21,7 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { getStorage, useServerScopedMachine } from '@/sync/domains/state/storage';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
-import { readWorkflowBlockShape } from '@/sync/domains/workflows/workflowAuthoring';
+import { readWorkflowApprovalProfileId, readWorkflowBlockShape } from '@/sync/domains/workflows/workflowAuthoring';
 import { EMPTY_WORKFLOW_EDITOR_VIEW_STATE, selectWorkflowBlock, setWorkflowInspectorGroupExpanded } from '@/sync/domains/workflows/workflowEditorDraft';
 import { isWorkflowProjectTarget, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -46,6 +46,7 @@ import { formatWorkflowWhereSummary } from '../editor/WorkflowProjectTargetContr
 import { readWorkflowActionFieldRequests } from '../presentation/workflowActionFieldRequests';
 import { useWorkflowAuthoringHost } from '../screens/useWorkflowAuthoringHost';
 import { validateWorkflowEditorPage } from '../screens/WorkflowEditorBody';
+import { useWorkflowApprovalStarts } from '../triggers/useWorkflowApprovalStarts';
 import { WorkflowTriggerSection } from '../triggers/WorkflowTriggerSection';
 import { WorkflowSentenceRowsContext } from './WorkflowSentenceChip';
 import { WorkflowSentenceView } from './WorkflowSentenceView';
@@ -187,6 +188,8 @@ function WorkflowSentenceBuilderBody(
   const scheduleNotice = triggers.draft.adds.some(row => row.trigger.kind === 'schedule')
     ? readEnvironmentScheduleAuthoring(props.intent.scheduleEnvironment, 'schedule', triggers.set,
         triggers.draft.adds.some(row => row.trigger.kind !== 'schedule')).notice : undefined;
+  const approvals = useWorkflowApprovalStarts({ triggers, workflow: useWorkflowEditorSelector(draftStore, readWorkflowApprovalProfileId),
+    machineId: project?.machineId ?? null, scope: lifetime.scope });
   const eventValueContext = React.useMemo(() => ({ triggerEvents: triggers.triggerEvents, triggerNeedsSetup: triggers.valuesNeedSetup }),
     [triggers.triggerEvents, triggers.valuesNeedSetup]);
   const whenClause = (
@@ -259,6 +262,7 @@ function WorkflowSentenceBuilderBody(
     machineName,
     onChange: changeProject,
     accountLifetime: lifetime,
+    approvals,
   } satisfies NonNullable<React.ComponentProps<typeof WorkflowInspector>['place']>;
   const inspector = {
     presentation: 'pane' as const, onChange, documentEditable: true, validation,

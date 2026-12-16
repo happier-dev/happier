@@ -18,6 +18,8 @@ import {
 import {
   type HandoffTargetApprovalConsequenceV1} from '@happier-dev/protocol/sessions/control/handoff/handoffTargetReplacementApprovalV1';
 import type { Machine, Session } from '@/sync/domains/state/storageTypes';
+import { createWorkflowPublicationApprovalArtifact } from '@/dev/testkit/fixtures/workflowPublicationApprovalFixture';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { normalizePlainMachineRow } from '@/sync/domains/machines/normalizePlainMachineRow';
@@ -1237,6 +1239,30 @@ describe('ApprovalDetailScreen', () => {
     sessionFixturesByServerId = { 'server-cache': sessionFixtures };
     machineFixturesByServerId = { 'server-cache': machineFixtures };
     currentArtifact = createApprovalArtifact();
+  });
+
+  it('says in the review opened in place why a Workflow asks, and closes it before opening that trigger', async () => {
+    await prepareApprovalFixture();
+    const runId = '00000000-0000-4000-8000-000000000001';
+    const artifact = createWorkflowPublicationApprovalArtifact({ id: 'workflow-asks', runId, requestKind: 'invitation',
+      scope: { serverId: 'srv_approval_home_a', accountId: 'account-1' }, approvalProfileSource: 'outside_start' });
+    currentArtifact = { id: artifact.id, header: artifact.header, body: artifact.body };
+    // The Run row as the Run list answers it: a pull request trigger is recorded as a conversation with its trigger.
+    storage.getState().applyWorkflowRunListPage({ windowId: 'library', mode: 'replace', nextCursor: null, metadataByRunId: {},
+      runs: [createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: 'account-1', origin: { kind: 'automation',
+        automationId: 'automation-1', cause: { kind: 'conversation', triggerId: 'trigger-1',
+          occurrenceKey: '0IOh28L_w40UwLLSnTFvsxJ3cCYhzcMw5wtLlTiupfs', occurredAt: 1_800_000_000_000 } } })] });
+    const { ApprovalReviewModal } = await import('./ApprovalReviewModal');
+    const order: string[] = [];
+    pushSpy.mockClear();
+    const screen = await renderScreen(<ApprovalReviewModal artifactId={artifact.id} serverId={account.serverId}
+      onDismissed={() => {}} onClose={() => { order.push(`closed after ${pushSpy.mock.calls.length} openings`); }} />);
+    await vi.waitFor(() => expect(screen.findHostByTestId('approvals.reason')).not.toBeNull(), { timeout: 10_000 });
+    expect(screen.getTextContent()).toMatch(/applies\.askOutside(?!Unnamed|Channel)/u);
+    await screen.pressByTestIdAsync('approvals.reason-change');
+    expect(order).toEqual(['closed after 0 openings']);
+    expect(pushSpy).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(pushSpy.mock.lastCall)).toContain('trigger-1');
   });
 
   it('hands a private Post to the daemon after the review page unmounts during its fresh Artifact read', async () => {

@@ -491,6 +491,8 @@ export type SessionAuthoringControlsProps = Readonly<{
      * unset Approval names the default it inherits rather than its field. A subject with `resetOverride` inherits too.
      */
     inheritsUnsetValues?: boolean;
+    /** What an unset Approval really gets and where from, when the host knows it (a workflow step). */
+    inheritedApprovalLabel?: string;
     approvalProfileMode?: 'session' | 'draft';
     /** The host draws the engine chip beside these chips (a step card's header), so it alone says "Choose an agent". */
     engineChipBeside?: boolean;
@@ -795,6 +797,7 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
                     // A host whose unset values inherit (a workflow, or a step with a way back to its workflow's) names the
                     // inherited default (WF-ACCEPT-1118B item 5).
                     {...(props.inheritsUnsetValues === true || props.resetOverride !== undefined ? { inherited: true } : {})}
+                    {...(props.inheritedApprovalLabel === undefined ? {} : { inheritedLabel: props.inheritedApprovalLabel })}
                     // Quiet while inherited and bordered once changed, as every chip in its row (WF-ACCEPT-1119 item 7).
                     changed={isChanged('approvalProfileId')}
                     {...(props.overriddenAccessibilityHint === undefined ? {} : { changedAccessibilityHint: props.overriddenAccessibilityHint })}
@@ -912,6 +915,7 @@ export function SessionAuthoringApprovalProfileField(props: Readonly<{
     mode?: 'session' | 'draft';
     /** An unset value inherits its host's parent (a workflow step): the chip names the inherited Machine default. */
     inherited?: boolean;
+    inheritedLabel?: string;
     /** Set for this subject rather than inherited (the `chips` presentation borders it). */
     changed?: boolean;
     changedAccessibilityHint?: string;
@@ -924,6 +928,7 @@ export function SessionAuthoringApprovalProfileField(props: Readonly<{
     return <ApprovalProfileSelect mode={props.mode ?? 'session'} value={props.value} source={source} machineDefault={machineDefault}
         testID={props.testID} disabled={props.disabled} titleMeta={props.titleMeta} presentation={props.presentation}
         {...(props.inherited === true ? { inherited: true } : {})} onChange={props.onChange}
+        {...(props.inheritedLabel === undefined ? {} : { inheritedLabel: props.inheritedLabel })}
         {...(props.icon === undefined ? {} : { icon: props.icon })}
         {...(props.changed === true ? { changed: true } : {})}
         {...(props.changedAccessibilityHint === undefined ? {} : { changedAccessibilityHint: props.changedAccessibilityHint })} />;

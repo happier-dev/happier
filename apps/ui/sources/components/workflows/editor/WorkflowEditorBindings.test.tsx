@@ -706,7 +706,7 @@ describe('How and where it runs sentence (QA-WAVE-1115)', () => {
         const { WorkflowHowAndWhereCard } = await import('./WorkflowHowAndWhereCard');
         const { createWorkflowEditorReadable } = await import('./workflowEditorDraftStore');
         const screen = await renderScreen(<WorkflowHowAndWhereCard draftStore={createWorkflowEditorReadable(base)}
-            onChange={() => {}} documentEditable showsWorkflowAgent={false} hasSteps accountLifetime={null} whereRef={React.createRef()}
+            onChange={() => {}} documentEditable showsWorkflowAgent={false} hasSteps usesApprovalProfile accountLifetime={null} whereRef={React.createRef()}
             projectTarget={null} machineName={null} projectMachines={undefined} onChangeProjectTarget={undefined}
             executionTarget={undefined} runAsTargets={undefined} onChangeExecutionTarget={undefined}
             authoringFacts={{ agentTargets: [{ id: 'agent:happier.agent.claude/claude', label: 'Claude Code', target: claude, agentId: 'claude' }] }}

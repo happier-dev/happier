@@ -18,11 +18,11 @@ const source = {
   unavailable: false,
 } as const;
 
-it('shows a Session with explicit null uses Account settings before the profile catalog opens', async () => {
+it('shows a Session with explicit null follows your approval settings before the profile catalog opens', async () => {
   const screen = await renderScreen(<ApprovalProfileSelect mode="session" presentation="row"
     testID="profile" value={null} source={{ ...source, ready: false }}
     machineDefault={{ profile: { id: 'custom:careful', name: 'Careful agent' } }} onChange={() => {}} />);
-  expect(screen.getTextContent()).toMatch(/workflows\.triggers\.guided\.profile\.accountSettings|Account settings/);
+  expect(screen.getTextContent()).toMatch(/workflows\.triggers\.guided\.profile\.applies\.yourSettings|Your approval settings/);
 });
 
 // A composer chip with nothing chosen names its field ("Approval profile"), the filter-chip convention; it never shows a

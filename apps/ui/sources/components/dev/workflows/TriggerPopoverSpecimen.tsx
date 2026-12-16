@@ -13,6 +13,9 @@ import type { HostedWorkflowCustody } from '@/components/automations/settings/us
 import type { AutomationArmingPlacementV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { TriggerFormValue } from '@/components/workflows/triggers/sessionTriggerForm';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useActiveServerAccountScope } from '@/sync/store/hooks';
+import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { t } from '@/text';
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 
@@ -21,9 +24,10 @@ const noop = () => {};
 
 type CustodyScene = 'custody-hosted' | 'custody-off' | 'custody-home-off' | 'custody-checking' | 'custody-unreadable' | 'custody-save-failed' | 'custody-unfinished' | 'custody-home' | 'custody-own' | 'custody-team' | 'custody-channels';
 type DeliveryScene = 'alert' | 'digest';
+type SavedScene = 'daily' | 'hourly' | 'pull-request';
 /** The same choice on Run settings. */
 const RUN_SETTINGS_SCENES = ['run-settings-off', 'run-settings-on', 'run-settings-home', 'run-settings-checking', 'run-settings-unreadable', 'run-settings-save-failed', 'run-settings-unfinished'] as const;
-export type TriggerPopoverSpecimenScene = 'daily' | 'hourly' | 'new' | DeliveryScene | CustodyScene | typeof RUN_SETTINGS_SCENES[number];
+export type TriggerPopoverSpecimenScene = SavedScene | 'new' | DeliveryScene | CustodyScene | typeof RUN_SETTINGS_SCENES[number];
 type Scene = TriggerPopoverSpecimenScene;
 
 /** The placement each custody scene stands for; Home's shared placement check picks the custody. */
@@ -67,10 +71,29 @@ function useSpecimenCustody(scene: Scene): HostedWorkflowCustody {
 }
 
 export function isTriggerPopoverSpecimenScene(value: string | undefined): value is Scene {
-  return value === 'daily' || value === 'hourly' || value === 'new' || value === 'alert' || value === 'digest' || (value !== undefined && (value in CUSTODY_PLACEMENTS || RUN_SETTINGS_SCENES.some(scene => scene === value)));
+  return value === 'new' || (value !== undefined && value in FORMS) || value === 'alert' || value === 'digest' || (value !== undefined && (value in CUSTODY_PLACEMENTS || RUN_SETTINGS_SCENES.some(scene => scene === value)));
 }
 
-const FORMS: Readonly<Record<'daily' | 'hourly', TriggerFormValue>> = {
+/** Approval profiles chosen around a pull request trigger: an id, or null for the person's own settings. */
+type SpecimenApprovals = Readonly<Partial<Record<'profile' | 'set' | 'workflow', string | null>>>;
+
+function pullRequestForm({ profile, workflow }: SpecimenApprovals): TriggerFormValue {
+  return {
+    ...PULL_REQUEST_FORM,
+    when: { ...PULL_REQUEST_FORM.when, ...(profile === undefined ? {} : { defaultApprovalProfileId: profile }) },
+    ...(workflow === undefined ? {} : { then: { kind: 'kept' as const, inputs: {},
+      target: { kind: 'inline' as const, definition: createWorkflowDefinitionFixture({ defaults: { approvalProfileId: workflow } }) } } }),
+  };
+}
+
+const PULL_REQUEST_FORM = {
+  enabled: true,
+  when: { kind: 'prComment', pullRequest: { repository: 'happier-dev/happier', number: 1482 } },
+  then: { kind: 'notifyMe', title: 'Review comment', message: 'Someone commented on the pull request.', channels: [] },
+} as const satisfies TriggerFormValue;
+
+const FORMS: Readonly<Record<SavedScene, TriggerFormValue>> = {
+  'pull-request': PULL_REQUEST_FORM,
   daily: {
     enabled: true,
     when: {
@@ -104,14 +127,16 @@ const FORMS: Readonly<Record<'daily' | 'hourly', TriggerFormValue>> = {
 };
 
 /**
- * Dev-only: the real trigger popover on a saved Account schedule (`?scene=daily|hourly|new`), a scheduled
+ * Dev-only: the real trigger popover on a saved Account schedule (`?scene=daily|hourly|new`), a pull request
+ * trigger (`?scene=pull-request`, with the approval profile chosen on it in `profile`, on its set in `set` and on its
+ * workflow in `workflow`; `settings` is the person's own settings, any other value a profile's id), a scheduled
  * saved View that sends an alert or a digest (`?scene=alert|digest`, lab data-views v6 and v8), or a new trigger
  * with its unattended custody row (`?scene=custody-hosted|custody-home|custody-own|custody-team|custody-channels`; `custody-home` is a self-hosted Home;
  * `custody-off|custody-home-off|custody-checking|custody-unreadable|custody-save-failed|custody-unfinished` are the Account's choice),
  * or the same choice on Run settings (`?scene=run-settings-off|-on|-home|-checking|-unreadable|-save-failed|-unfinished`), anchored
  * under a button the way a Library row anchors it. Never linked from product surfaces.
  */
-export function TriggerPopoverSpecimen(props: Readonly<{ scene: Scene }>) {
+export function TriggerPopoverSpecimen(props: Readonly<{ scene: Scene; approvals?: SpecimenApprovals }>) {
   const anchorRef = React.useRef<View>(null);
   const [open, setOpen] = React.useState(true);
   // The Account host's Runs on row, on this Account's real Machines (AccountTriggersSection).
@@ -120,7 +145,12 @@ export function TriggerPopoverSpecimen(props: Readonly<{ scene: Scene }>) {
     { ...initialHostedScheduleDelivery, ...(props.scene === 'alert' || props.scene === 'digest' ? { outcome: props.scene } : {}) });
   const sends = props.scene === 'alert' || props.scene === 'digest';
   const custody = useSpecimenCustody(props.scene);
-  const saved = props.scene === 'daily' || props.scene === 'hourly' ? FORMS[props.scene] : null;
+  const approvals = props.approvals ?? {};
+  const [saved] = React.useState(() => props.scene === 'pull-request' ? pullRequestForm(approvals)
+    : props.scene in FORMS ? FORMS[props.scene as SavedScene] : null);
+  const pullRequest = saved?.when.kind === 'prComment';
+  // The approval profiles are this Account's own, as in the Account's trigger list.
+  const account = useServerCredentialAccountScopeBinding(useActiveServerAccountScope()?.serverId);
   const placement = props.scene in CUSTODY_PLACEMENTS ? CUSTODY_PLACEMENTS[props.scene as CustodyScene] : null;
   if (props.scene.startsWith('run-settings')) {
     return (
@@ -145,13 +175,15 @@ export function TriggerPopoverSpecimen(props: Readonly<{ scene: Scene }>) {
           testID="trigger-popover-specimen-popover"
           anchorRef={anchorRef}
           onRequestClose={() => setOpen(false)}
-          whenKinds={['schedule', 'pluginEvent']}
+          whenKinds={pullRequest ? ['prComment', 'ciFailed'] : ['schedule', 'pluginEvent']}
           sessionId={null}
+          {...(pullRequest ? { accountLifetime: account.binding } : {})}
+          {...(approvals.set === undefined ? {} : { triggerSet: { approvalProfileId: approvals.set, approvalProfileChosen: true as const } })}
           initial={saved}
           {...(saved === null
             ? {}
             : {
-                subtitle: props.scene === 'hourly' ? 'Next: in 22 min' : 'Next: tonight at 02:00',
+                ...(pullRequest ? {} : { subtitle: props.scene === 'hourly' ? 'Next: in 22 min' : 'Next: tonight at 02:00' }),
                 onHistory: noop,
                 onToggleEnabled: { enabled: true, onPress: noop },
                 onDelete: noopAsync,

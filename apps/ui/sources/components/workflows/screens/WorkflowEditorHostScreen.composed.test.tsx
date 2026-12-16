@@ -917,6 +917,31 @@ it('restores the prompt, selected agent and schedule from New Session', async ()
     expect(body.hasTriggerRow!('weekday-reviews')).toBe(true);
 });
 
+// Owner 12-14: a step says which approval profile it really gets, from every way this Workflow starts.
+it('tells its steps how the workflow starts, with what was chosen on each trigger', async () => {
+    const definition = createWorkflowDefinitionFixture({ defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } });
+    const open = async (defaultApprovalProfileId?: string | null) => {
+        const seedId = storeNewSessionAutomationHandoffSeed({
+            name: 'Answer reviews', description: null, enabled: true,
+            draft: buildWorkflowEditorDraftFromDefinition({ draftId: `answer-reviews-${String(defaultApprovalProfileId)}`, name: 'Answer reviews', definition }),
+            project: { machineId: 'machine-a', directory: '/repo' },
+            triggers: [{ clientId: 'review-comments', definition: { kind: 'prComment', enabled: true,
+                pullRequest: { repository: 'happier-dev/happier', number: 42 },
+                ...(defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId }) } }],
+        });
+        const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'new', newSessionDraftSeedId: seedId }} />);
+        await vi.waitFor(() => expect(readBodyProps()?.hasTriggerRow?.('review-comments')).toBe(true));
+        return screen;
+    };
+    const starts = () => readBodyProps()!.approvals?.starts;
+    const unchosen = await open();
+    expect(starts()).toEqual([{ sourceKind: 'interactive' }, { sourceKind: 'external_channel' }]);
+    await unchosen.unmount();
+    const chosen = await open(null);
+    expect(starts()).toEqual([{ sourceKind: 'interactive' }, { sourceKind: 'external_channel', trigger: null }]);
+    await chosen.unmount();
+});
+
 it('opens an editor-local workflow seed without waiting for the Session draft collection', async () => {
     const seedId = storeWorkflowDefinitionDraftSeed({ name: 'Retained seed', definition: createWorkflowDefinitionFixture() });
     getStorage().setState({ isDataReady: true, isSessionDraftsReady: false });

@@ -22,6 +22,7 @@ import { t } from '@/text';
 
 import type { WorkflowStepOptionChange } from './useWorkflowStepOptionsSummary';
 import { WorkflowStepPlaceContext, WorkflowStepWorkspacePicker } from './WorkflowProjectTargetControl';
+import { useInheritedWorkflowStepApproval } from './useInheritedWorkflowStepApproval';
 import { buildWorkflowStepWorkspace } from './workflowStepWorkspace';
 import { WorkflowStepOptionsMore } from './WorkflowStepOptionsChip';
 import {
@@ -199,6 +200,7 @@ export function WorkflowStepOptionChips(
     label: t('workflows.page.useWorkflowsValue'),
     onResetField: (field: SessionAuthoringFieldId) => latest.current?.(field, undefined),
   }), []);
+  const inheritedApproval = useInheritedWorkflowStepApproval(props.draft, props.step);
   return (
     <View style={workflowEditorStyles.stepOptionChips}>
       <View style={workflowEditorStyles.stepOptionChipList}>
@@ -213,6 +215,7 @@ export function WorkflowStepOptionChips(
             engineChipBeside
             disabled={!props.editable}
             overriddenAccessibilityHint={t('workflows.page.changedForStep')}
+            {...(inheritedApproval === null ? {} : { inheritedApprovalLabel: inheritedApproval.label })}
             resetOverride={resetOverride}
             {...(props.authoringFacts === undefined
               ? {}

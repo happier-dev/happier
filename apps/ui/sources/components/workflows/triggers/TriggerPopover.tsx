@@ -93,6 +93,8 @@ import { SessionTriggerPullRequestPicker } from './SessionTriggerPullRequestPick
 import { WorkflowExamplesSection } from '../library/WorkflowExamplesSection';
 import type { WorkflowReferenceOption } from '../presentation/workflowReferenceOptions';
 import { TriggerPluginEventRows } from './TriggerPluginEventRows';
+import { EventSourceApprovalProfile } from '@/components/automations/editor/EventSourceApprovalProfile';
+import { TriggerApprovalHostContext, type TriggerApprovalHost } from './triggerApprovalHost';
 import { WorkflowRequesterDisclosure } from '../presentation/WorkflowRequesterDisclosure';
 
 /** A choice the popover lists but cannot offer here, with the reason it says instead. */
@@ -170,6 +172,8 @@ type TriggerPopoverBaseProps = Readonly<{
     directory?: string | null;
     serverId?: string | null;
     accountLifetime?: ServerAccountScopeLifetime | null;
+    /** The saved set this trigger belongs to: a profile chosen for all of its triggers wins over this one's. */
+    triggerSet?: TriggerApprovalHost['triggerSet'];
     /** The exact saved row, whose private source configuration is read only when editing it. */
     eventEdit?: Readonly<{ automationId: string; triggerId: string }>;
     /** Route-local retained observation for a non-executing draft test. Never re-admitted. */
@@ -498,6 +502,8 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
         }
         : null;
     const target = needsTarget ? buildTriggerTarget(then, triggerScope) : null;
+    const runDefinition = target?.kind === 'inline' ? target.definition : workflow.definition;
+    const approvalHost = React.useMemo(() => ({ definition: runDefinition, triggerSet: props.triggerSet }), [runDefinition, props.triggerSet]);
     const promptDestination = useSessionReferenceTarget(
         needsTarget && then.kind === 'sendPrompt' && then.runsIn?.kind === 'session' ? then.runsIn.sessionId : '', originServerId,
     );
@@ -614,7 +620,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
             autoFocusOnOpen
             onRequestClose={props.onRequestClose}
         >
-            {({ maxHeight, placement, presentation }) => <TriggerPushedPageHost page={props.pushedPage} presentation={presentation}
+            {({ maxHeight, placement, presentation }) => <TriggerApprovalHostContext.Provider value={approvalHost}><TriggerPushedPageHost page={props.pushedPage} presentation={presentation}
                 renderPage={(page, sheetHeaderBack) => (
                 // Its own scroller: reusing the form's kept the form's scroll offset and hid Back and the title (D13).
                 <FloatingOverlay key="pushed-page" maxHeight={maxHeight} scrollEnabled edgeFades={TRIGGER_POPOVER_EDGE_FADES} surfaceChrome="theme" arrow={placement ? { placement } : false}>
@@ -749,8 +755,12 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                                     sessionId={props.sessionId}
                                     serverId={props.accountLifetime === undefined ? props.serverId : props.accountLifetime?.scope.serverId ?? null}
                                     selection={when.pullRequest}
-                                    onSelect={(pullRequest) => setWhen({ kind: when.kind, pullRequest })}
+                                    onSelect={(pullRequest) => setWhen({ ...when, pullRequest })}
                                 />
+                            ) : null}
+                            {(when.kind === 'prComment' || when.kind === 'ciFailed') && props.accountLifetime ? (
+                                <EventSourceApprovalProfile testID={`${props.testID}-approval-profile`} scope={props.accountLifetime.scope}
+                                    value={when.defaultApprovalProfileId} onChange={(defaultApprovalProfileId) => setWhen({ ...when, defaultApprovalProfileId })} />
                             ) : null}
                             {observationOnly ? null : typeof props.setRows === 'function' ? props.setRows(when, setWhen) : props.setRows ?? null}
                             {needsTarget ? (
@@ -830,7 +840,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                     </View>
                     </ListPresentationProvider>
                 </FloatingOverlay>
-            )}</TriggerPushedPageHost>}
+            )}</TriggerPushedPageHost></TriggerApprovalHostContext.Provider>}
         </Shell>
     );
 }

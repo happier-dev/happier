@@ -23,6 +23,7 @@ const { workflowRunRowFromAutomationRun, workflowRunRowFromSummary, workflowRunS
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { readDestinationInstanceTitle, resolveCompactAppDestinations, useDestinationInstanceTitles } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
+const { useApprovalWorkflowRunRow } = await import('@/components/approvals/useApprovalWorkflowRunRow');
 const run = createWorkflowRunSummaryFixture({ id: 'run-1', ownerAccountId: 'refresh-owner', origin: { kind: 'direct' } });
 const route = '/v3/automations/runs/workflow-storage';
 let serverId: string;
@@ -191,6 +192,16 @@ describe('refreshWorkflowRunById through the real Account summary and store owne
             expect.objectContaining({ operation: 'list', request: { runIds: [run.id], invocationProvenance: [] } }),
         ]);
         await hook.unmount();
+    });
+    // Cost contract: cards about one Run settle on one read. (The storage transport also coalesces identical list
+    // requests, so this guards the shape rather than proving the summary owner alone.)
+    it('reads a Run once for every cold approval card that asks about it', async () => {
+        await serveRun({ title: 'Release check' });
+        const cards = await renderHook(() => [useApprovalWorkflowRunRow(run.id), useApprovalWorkflowRunRow(run.id), useApprovalWorkflowRunRow(run.id)]);
+        await vi.waitFor(() => expect(cards.getCurrent().map((card) => [card.row?.summary?.id, card.resolving]))
+            .toEqual([[run.id, false], [run.id, false], [run.id, false]]));
+        expect(home.requestsFor(route)).toHaveLength(1);
+        await cards.unmount();
     });
     it('reads and publishes the exact lean summary without opening Run detail history', async () => {
         await serveRun({ title: 'Review 500 files' });

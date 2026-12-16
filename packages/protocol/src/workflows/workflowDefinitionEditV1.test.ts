@@ -406,6 +406,24 @@ describe('typed workflow definition edits', () => {
     ]) expect(WorkflowDefinitionEditOpV1Schema.safeParse(op).success).toBe(false);
   });
 
+  // Owner 12-14: a direct Action step takes its own approval profile, as an Agent step does. The Action has no
+  // Agent, so the other Session settings stay refused there.
+  it('sets, keeps null for, and clears an Action step\'s approval profile, and refuses its other settings', () => {
+    const action = createWorkflowLeafBlock({ kind: 'action', actionId: 'notifications.notify_me' }, new Set());
+    const draft: WorkflowDefinitionDraftV1 = { ...fixture(), blocks: [action] };
+    const edit = (op: Record<string, unknown>) => applyWorkflowDefinitionEditsV1(draft,
+      [WorkflowDefinitionEditOpV1Schema.parse({ kind: 'set_step_setting', blockId: action.id, ...op })]);
+    for (const value of ['custom:careful', null]) {
+      const result = edit({ field: 'approvalProfileId', value });
+      expect(result).toMatchObject({ ok: true, changedBlockIds: [action.id],
+        draft: { blocks: [{ kind: 'action', execution: { approvalProfileId: value } }] } });
+      if (!result.ok) throw new Error('refused');
+      expect(WorkflowBlockSchema.safeParse(result.draft.blocks[0]).success).toBe(true);
+      expect(setWorkflowStepExecutionField(result.draft, action.id, 'approvalProfileId', undefined).blocks).toEqual([action]);
+    }
+    expect(edit({ field: 'profileId', value: 'profile-1' })).toEqual({ ok: false, issue: { opIndex: 0, code: 'invalid_target' } });
+  });
+
   it('creates each step kind as a parseable block with a fresh id, ready for its first edit', () => {
     const taken = new Set(['action-1', 'workflow-1', 'wait-1']);
     const action = createWorkflowLeafBlock({ kind: 'action', actionId: 'notifications.notify_me' }, taken);

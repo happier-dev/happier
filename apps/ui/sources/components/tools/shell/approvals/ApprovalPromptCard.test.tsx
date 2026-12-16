@@ -1,7 +1,7 @@
 import { renderWithSessionTranscriptSource, createTestSessionTranscriptSource, createActionExecutorBoundaryFixture, expandDisclosureAsync } from '@/dev/testkit';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ApprovalRequestSchema, ApprovalRequestV2Schema, type ApprovalRequest, type ApprovalRequestV1, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/artifactStoredContent';
 import { API_TOKEN_FULL_GRANT_V1} from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -18,6 +18,8 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
@@ -347,6 +349,89 @@ describe('ApprovalPromptCard', () => {
         expect(screen.getTextContent()).toContain('External / Restricted');
         const ordinary = await renderCard({ ...request, approval: { result: 'required' } }, { serverId: headerHomeId });
         expect(ordinary.getTextContent()).not.toContain('External / Restricted');
+    });
+
+    const WORKFLOW_RUN_ID = '00000000-0000-4000-8000-000000000001';
+    const workflowApprovalRequest = (recorded: object) => {
+        const base = daemonApprovalRequest();
+        return ApprovalRequestV2Schema.parse({ ...base, requestedSurface: 'agent', executionOriginV1: {
+            v: 1, authority: 'account_automation', surface: 'agent', serverId: 'local-A', serverIdentityId: 'srv_stable-home-a',
+            accountId: 'account-1', sessionId: 'session-1',
+            machineId: 'machine-exact', target: base.executionOriginV1.target, actionId: base.actionId, requestId: 'request-1',
+            caller: { kind: 'workflowRun', runId: WORKFLOW_RUN_ID,
+                authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } },
+            approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, ...recorded,
+        } });
+    };
+
+    it('says why a Workflow request asks, from the reason its Run recorded, and nothing without one', async () => {
+        const held = await renderCard(workflowApprovalRequest({ approvalProfileSource: 'outside_start' }));
+        // This device can't read the Run here, so the sentence stays general and offers no link.
+        await vi.waitFor(() => expect(held.getTextContent()).toContain('workflows.triggers.guided.profile.applies.askOutsideUnnamed'));
+        expect(held.findByTestId('approval-prompt-reason-change')).toBeNull();
+
+        const unrecorded = await renderCard(workflowApprovalRequest({}), { serverId: headerHomeId });
+        expect(unrecorded.getTextContent()).not.toContain('guided.profile.applies');
+    });
+
+    it.each([
+        { who: 'its owner', ownerAccountId: 'account-1', opens: true },
+        // Only the trigger's owner can change it, so nobody else gets a link that ends in a refusal.
+        { who: 'another Account', ownerAccountId: 'account-2', opens: false },
+    ])('names GitHub for a pull request start, and opens its trigger for $who: $opens', async ({ ownerAccountId, opens }) => {
+        storage.setState({ profileScope: { serverId: homeId, accountId: 'account-1' } });
+        const previous = getAppliedActiveServerSnapshot();
+        const available = isAppliedActiveServerRuntimeAvailable();
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        onTestFinished(() => publishAppliedActiveServerSnapshot(previous, available));
+        // The Run row as the Run list answers it: a pull request trigger is recorded as a conversation with its trigger.
+        storage.getState().applyWorkflowRunListPage({ windowId: 'library', mode: 'replace', nextCursor: null, metadataByRunId: {},
+            runs: [createWorkflowRunSummaryFixture({ id: WORKFLOW_RUN_ID, ownerAccountId, origin: { kind: 'automation',
+                automationId: 'automation-1', cause: { kind: 'conversation', triggerId: 'trigger-1',
+                    occurrenceKey: '0IOh28L_w40UwLLSnTFvsxJ3cCYhzcMw5wtLlTiupfs', occurredAt: 1_800_000_000_000 } } })] });
+        const held = await renderCard(workflowApprovalRequest({ approvalProfileSource: 'outside_start' }));
+        // `askOutside` is the sentence that names its source (GitHub here, proven in workflowApprovalReasonWords).
+        await vi.waitFor(() => expect(held.getTextContent()).toMatch(/applies\.askOutside(?!Unnamed|Channel)/u), { timeout: 10_000 });
+        if (!opens) {
+            expect(held.findByTestId('approval-prompt-reason-change')).toBeNull();
+            return;
+        }
+        // Read aloud on its own, the link still says what it changes.
+        expect(held.findByTestId('approval-prompt-reason-change')?.props.accessibilityLabel).toBe('workflows.triggers.guided.profile.applies.changeTriggerLabel');
+        await held.pressByTestIdAsync('approval-prompt-reason-change');
+        expect(String(routerPushSpy.mock.lastCall?.[0])).toContain('triggerId=trigger-1');
+    });
+
+    it('waits for the name of the plugin whose Event started the Workflow, and goes without it once plugins have settled', async () => {
+        const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+        storage.setState({ profileScope: { serverId: homeId, accountId: 'account-1' } });
+        const previous = getAppliedActiveServerSnapshot();
+        const available = isAppliedActiveServerRuntimeAvailable();
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        onTestFinished(() => publishAppliedActiveServerSnapshot(previous, available));
+        storage.getState().applyWorkflowRunListPage({ windowId: 'library', mode: 'replace', nextCursor: null, metadataByRunId: {},
+            runs: [createWorkflowRunSummaryFixture({ id: WORKFLOW_RUN_ID, ownerAccountId: 'account-1', origin: { kind: 'automation',
+                automationId: 'automation-1', cause: { kind: 'trigger', triggerKind: 'pluginEvent', triggerId: 'trigger-1', triggerRevision: 1,
+                    occurrenceKey: '0IOh28L_w40UwLLSnTFvsxJ3cCYhzcMw5wtLlTiupfs', occurredAt: 1_800_000_000_000,
+                    evidence: { eventRef: { pluginId: 'acme.forms', localId: 'submitted' },
+                        sourceSelectorId: '11111111-1111-4111-8111-111111111111' } } } })] });
+        const approval = workflowApprovalRequest({ approvalProfileSource: 'outside_start' });
+        await seedApproval(approval, homeId);
+        const textWhile = async (phase: 'establishing' | 'unavailable') => {
+            const screen = await renderWithSessionTranscriptSource(<AppShellPluginUiProjectionValueProvider value={{
+                pluginUiProjection: null, pluginBrowserProjection: null, phase, interactionEnabled: false, machineId: null, serverId: null,
+                platform: 'web', accountLifetime: null, reloadConnectedAccountProjection() {},
+                clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {},
+            }}><ApprovalPromptCard artifact={approvalArtifact(homeId)} approval={approval} sessionId="session-1" canApprove />
+            </AppShellPluginUiProjectionValueProvider>, createApprovalTestSource());
+            // The card itself is up: its decision is offered either way.
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('approvals.'), { timeout: 10_000 });
+            const text = screen.getTextContent();
+            await screen.unmount();
+            return text;
+        };
+        expect(await textWhile('establishing')).not.toContain('applies.askOutside');
+        expect(await textWhile('unavailable')).toContain('applies.askOutsideUnnamed');
     });
 
     function preparedMachinePetApproval(): ApprovalRequest {
@@ -750,6 +835,25 @@ describe('ApprovalPromptCard', () => {
             expect(screen.findByTestId('approval-prompt-execution-failure')).toBeTruthy();
             expect(screen.getTextContent()).not.toContain('approval_execution_failed');
         }
+    });
+
+    it('says why a Workflow asks on a plugin Action request too', async () => {
+        const approval = TargetActionApprovalRequestV1Schema.parse(JSON.parse(JSON.stringify({
+            v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
+            createdBy: { surface: 'system' }, requestedSurface: 'agent',
+            qualifiedActionId: 'dev.leads-fixture/actions/update-stage', input: { leadId: 'verdant' },
+            sourceCustody: { kind: 'managed', immutableGenerationId: 'fixture-generation', installSource: 'npm' },
+            policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64),
+            executionOriginV1: { ...workflowApprovalRequest({ approvalProfileSource: 'outside_start' }).executionOriginV1, target: undefined, actionId: 'action.invoke' },
+            summary: 'Update this lead’s stage?',
+        })));
+        const screen = await renderWithSessionTranscriptSource(<ApprovalPromptCard
+            artifact={{ id: 'target-approval', header: { title: approval.summary, kind: 'target_action_approval.v1',
+                approvalStatus: 'open', sessionId: 'session-1', serverId: homeId } }}
+            approval={approval} sessionId="session-1" canApprove chrome="inline"
+        />, createApprovalTestSource());
+        await vi.waitFor(() => expect(screen.findHostByTestId('approval-prompt-reason')).not.toBeNull(), { timeout: 5_000 });
+        expect(screen.getTextContent()).toContain('workflows.triggers.guided.profile.applies.askOutsideUnnamed');
     });
 
     function declinedSignIn(status: 'rejected' | 'canceled'): ApprovalRequest {

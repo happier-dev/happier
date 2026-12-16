@@ -2665,6 +2665,39 @@ describe('workflow editor body', () => {
         await screen.unmount();
     });
 
+    const notifyMe = { kind: 'action' as const, id: 'notify', actionId: 'notifications.notify_me',
+        input: { message: { kind: 'literal' as const, value: 'Done' } } };
+    const readSpec = { kind: 'action' as const, id: 'read', actionId: 'action.spec.get',
+        input: { id: { kind: 'literal' as const, value: 'session.list' } } };
+    it.each([
+        { name: 'a changing Action', lists: { blocks: [notifyMe] }, shown: true },
+        { name: 'only a read-only Action', lists: { blocks: [readSpec] }, shown: false },
+        { name: 'a changing Action under "If it fails"',
+            lists: { blocks: [{ ...readSpec, onFailure: { then: 'continue' as const, steps: [notifyMe] } }] }, shown: true },
+        { name: 'a changing Action under "When the run fails"', lists: { blocks: [readSpec], onRunFailure: [notifyMe] }, shown: true },
+        { name: 'a changing Action under "Always at the end"', lists: { blocks: [readSpec], alwaysAtEnd: [notifyMe] }, shown: true },
+    ])('offers the Workflow approval profile alone, without an agent step, for $name', async ({ lists, shown }) => {
+        const harness = await loadHarness();
+        const { agentTarget: _agent, ...defaults } = buildDraft(harness).defaults;
+        const screen = await renderBody(harness, { draft: { ...buildDraft(harness), defaults, ...lists } });
+        if (screen.findByTestId('workflow-editor-how-where-each-step') === null) await screen.pressByTestIdAsync('workflow-editor-how-where-toggle');
+        expect(screen.findByTestId('workflow-editor-how-where-each-step')).not.toBeNull();
+        expect(screen.findByTestId('workflow-editor-header-engine-approvalProfileId') !== null).toBe(shown);
+        // Nothing here runs an Agent, so no Agent, model or permission choice appears beside it.
+        expect(screen.findByTestId('workflow-editor-header-engine-agentTarget')).toBeNull();
+        expect(screen.findByTestId('workflow-editor-header-engine-permissionMode')).toBeNull();
+        await screen.unmount();
+    });
+
+    it('offers the Agent when the only agent step runs at the end', async () => {
+        const harness = await loadHarness();
+        const draft = buildDraft(harness);
+        const screen = await renderBody(harness, { draft: { ...draft, blocks: [readSpec], alwaysAtEnd: draft.blocks } });
+        if (screen.findByTestId('workflow-editor-how-where-each-step') === null) await screen.pressByTestIdAsync('workflow-editor-how-where-toggle');
+        expect(screen.findByTestId('workflow-editor-header-engine-agentTarget')).not.toBeNull();
+        await screen.unmount();
+    });
+
     it.each([
         { width: 390, hasHistory: false },
         { width: 390, hasHistory: true },

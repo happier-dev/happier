@@ -2615,7 +2615,7 @@ describe('workflow Session step executor', () => {
     // profile, while a profile chosen on the step still has to match.
     const sessionProfile = existingSession;
     existingSession = { ...existingSession, runtimeSelection: { approvalProfileId: 'profile:session' } };
-    const chosenOnTrigger = { actionPolicy: { approvalProfileId: 'profile:trigger', approvalProfileSource: 'trigger' as const } };
+    const chosenOnTrigger = { kind: 'direct' as const, actionPolicy: { authority: 'account_automation' as const, approvalProfileId: 'profile:trigger', approvalProfileSource: 'trigger' as const } };
     await expect(conversations.prepare({
       ...profileBase, step: profileStep, origin: chosenOnTrigger,
       execution: { conversation: { kind: 'origin_session' as const }, agentTarget: target },

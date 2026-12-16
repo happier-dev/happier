@@ -2151,6 +2151,25 @@ describe('WorkflowRunScreen', () => {
         expect(screen.findByTestId(`workflow-run-publication-request-${own.id}`)).toBeNull();
     });
 
+    // Owner 12-14: a waiting Run says why it asks, beside the request, for a built-in and a plugin Action alike.
+    it.each(['invitation', 'external'] as const)('says on the Run why a request from an outside start asks, and opens its trigger (%s)', async requestKind => {
+        const run = createWorkflowRunSummaryFixture({ id: routeState.runId, state: 'running', workflowCustodyState: 'pending',
+            origin: { kind: 'automation', automationId: 'automation-1', cause: { kind: 'conversation', triggerId: 'trigger-1',
+                occurrenceKey: '0IOh28L_w40UwLLSnTFvsxJ3cCYhzcMw5wtLlTiupfs', occurredAt: 1_800_000_000_000 } } });
+        const scope = getStorage().getState().profileScope;
+        if (!scope) throw new Error('Expected scope');
+        const own = createWorkflowPublicationApprovalArtifact({ id: 'own-outside', runId: run.id, scope, requestKind, approvalProfileSource: 'outside_start' });
+        approvalArtifacts.replaceStoredRow(createPlainArtifactHttpFixture(own, scope.accountId));
+        getStorage().setState({ isDataReady: true, artifacts: {} });
+        const screen = await renderRunScreen({ run });
+        const reason = `workflow-run-publication-request-${own.id}-reason`;
+        await vi.waitFor(() => expect(screen.findHostByTestId(reason)).not.toBeNull(), { timeout: 10_000 });
+        expect(screen.getTextContent()).toMatch(/applies\.askOutside(?!Unnamed|Channel)/u);
+        routerSpy.push.mockClear();
+        await screen.pressByTestIdAsync(`${reason}-change`);
+        expect(routerSpy.push).toHaveBeenCalledWith(expect.objectContaining({ params: expect.objectContaining({ triggerId: 'trigger-1' }) }));
+    });
+
     it.each(['pending', 'settled'] as const)('opens only this Run publication while terminal custody is %s', async workflowCustodyState => {
         const run = createWorkflowRunSummaryFixture({ id: '11111111-1111-4111-8111-111111111111', state: 'succeeded',
             workflowCustodyState, origin: { kind: 'direct' }, availability: { cancel: false, pause: false } });

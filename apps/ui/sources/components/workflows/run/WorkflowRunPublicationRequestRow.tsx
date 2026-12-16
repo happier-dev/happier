@@ -1,7 +1,9 @@
 import * as React from 'react';
+import { useRouter, type Href } from 'expo-router';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
+import { WorkflowApprovalReason } from '@/components/approvals/WorkflowApprovalReason';
 import {
   readApprovalArtifactTitleInput,
   useApprovalRequestTitle,
@@ -40,6 +42,10 @@ export const WorkflowRunPublicationRequestRow = React.memo(
       readApprovalArtifactTitleInput(artifact, matchedBody),
       props.serverId ?? null,
     );
+    const router = useRouter();
+    // A built-in and a plugin Action's request record the same origin.
+    const request = matchedBody?.request;
+    const origin = request?.status === 'open' && 'executionOriginV1' in request ? request.executionOriginV1 : undefined;
     const named = artifact !== null && title.title.trim().length > 0;
     return (
       <ActionApprovalPendingNotice
@@ -47,6 +53,10 @@ export const WorkflowRunPublicationRequestRow = React.memo(
         message={t('approvals.waitingForYou')}
         // The item leads, so two requests from one Action read apart ("Alex · Invite a participant…").
         summary={named ? (props.context ? `${props.context} \u00b7 ${title.title}` : title.title) : null}
+        detail={origin?.approvalProfileSource !== undefined ? (
+          <WorkflowApprovalReason testID={`${props.testID}-reason`} origin={origin}
+            serverId={props.serverId} onNavigate={(href) => router.push(href as Href)} />
+        ) : undefined}
         openLabel={t('inbox.work.detail.openApproval')}
         onOpenApproval={props.onOpen}
       />

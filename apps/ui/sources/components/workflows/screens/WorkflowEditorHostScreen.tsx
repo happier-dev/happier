@@ -69,6 +69,7 @@ import {
     projectWorkflowRunInputFields,
     validateWorkflowEditorDraft,
     type WorkflowDraftValidation,
+    readWorkflowApprovalProfileId,
 } from '@/sync/domains/workflows/workflowAuthoring';
 import { createWorkflowTriggerIncompleteSeed, EMPTY_WORKFLOW_TRIGGER_INCOMPLETE } from '../triggers/workflowTriggerStarts';
 import { readWorkflowDefinitionDraftSeed, storeWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
@@ -129,6 +130,7 @@ import { WorkflowEditorCurrentContext } from './WorkflowEditorCurrentContext';
 import { WorkflowExamplesSection } from '../library/WorkflowExamplesSection';
 import { WorkflowTriggerSection } from '../triggers/WorkflowTriggerSection';
 import { useWorkflowTriggerEditing } from '../triggers/useWorkflowTriggerEditing';
+import { useWorkflowApprovalStarts } from '../triggers/useWorkflowApprovalStarts';
 import { editWorkflowTriggerDraft, EMPTY_WORKFLOW_TRIGGER_DRAFT, isWorkflowTriggerDraftDirty, projectWorkflowTriggerEvents, projectWorkflowTriggerRows, readWorkflowTriggerDispatch, WorkflowTriggerSnapshotRestoreError, type WorkflowTriggerSetContextDraft } from '../triggers/workflowTriggerDraft';
 import { formatTriggerResultDecides } from '../triggers/formatTriggerSummary';
 import { useWorkflowEditorHistory, useWorkflowEditorHistoryLabels, workflowEditorSnapshotsEqual } from '../editor/useWorkflowEditorHistory';
@@ -930,6 +932,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         ...(definitionDraftSeed?.lifetimeSession === undefined ? {} : { lifetimeSession: definitionDraftSeed.lifetimeSession }),
         ...(definitionDraftSeed?.startContext?.session === undefined ? {} : { sessionIntake: definitionDraftSeed.startContext.session }),
         accountLifetime, initialIncomplete, scheduleEnvironment: definitionDraftSeed?.scheduleEnvironment });
+    const approvals = useWorkflowApprovalStarts({ triggers, workflow: useWorkflowEditorSelector(draftStore, readWorkflowApprovalProfileId),
+        machineId: projectTarget?.machineId ?? null, scope: accountLifetime?.scope });
     const eventValueContext = React.useMemo(() => ({ triggerEvents: triggers.triggerEvents, triggerNeedsSetup: triggers.valuesNeedSetup }),
         [triggers.triggerEvents, triggers.valuesNeedSetup]);
     const triggerInputs = useWorkflowEditorSelector(draftStore, readTriggerInputs);
@@ -3150,6 +3154,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             {scheduleNotice ? <Text>{scheduleNotice}</Text> : null}
             <WorkflowEditorBody
                 triggerEvents={triggers.triggerEvents}
+                approvals={approvals}
                 accountLifetime={props.accountLifetime}
                 draftStore={bodyDraftStore}
                 onBack={draftNavigation.requestBack}

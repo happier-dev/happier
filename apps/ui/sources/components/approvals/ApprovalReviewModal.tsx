@@ -36,9 +36,9 @@ export function ApprovalReviewModal(props: ApprovalReviewModalProps) {
     onDismissed();
     onClose();
   }, [onClose, onDismissed]);
-  const openRoute = React.useCallback((route: string) => {
+  const openRoute = React.useCallback((route: Href) => {
     close();
-    router.push(route as Href);
+    router.push(route);
   }, [close, router]);
   const review = useApprovalReview({
     artifactId: props.artifactId,
@@ -88,6 +88,7 @@ export function ApprovalReviewModal(props: ApprovalReviewModalProps) {
   return (
     <ListPresentationProvider value="page" pageInsets="contained">
       <View testID="approvals.in-place" style={styles.body}>
+        {review.workflowReason}
         {/* While it waits, the facts are the whole story; once answered, its status and outcome lead. */}
         {review.open && !review.requestNotice ? null : review.requestGroup}
         {review.sections}

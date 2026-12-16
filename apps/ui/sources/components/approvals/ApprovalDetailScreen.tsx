@@ -108,6 +108,7 @@ export const ApprovalDetailScreen = React.memo((props: ApprovalReviewInput) => {
         actionsLayout="hang"
         title={review.title}
         description={review.description}
+        details={review.workflowReason}
         meta={review.headerFacts.length > 0 ? review.headerFacts : undefined}
       />
 

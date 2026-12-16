@@ -174,6 +174,34 @@ export function resolveWorkflowApprovalProfileSelectionV1(input: Readonly<{
 }
 
 /**
+ * Whether a Workflow step writes into a Session that existed before its Run: directly, or by continuing a step that
+ * does. A step continuing a Session this Run created writes into new work.
+ */
+export function workflowStepWritesIntoExistingSessionV1(
+  conversation: Readonly<{ kind: string; producer?: Readonly<{ blockId: string }> }> | undefined,
+  producerWritesIntoExistingSession: (producerBlockId: string) => boolean,
+): boolean {
+  switch (conversation?.kind) {
+    case 'existing_session':
+    case 'origin_session':
+    case 'input':
+      return true;
+    case 'from_step':
+      return conversation.producer !== undefined && producerWritesIntoExistingSession(conversation.producer.blockId);
+    default:
+      return false;
+  }
+}
+
+/** A trigger chooses for the work its Run starts, so a Session that existed before the Run keeps its own profile. */
+export function workflowApprovalProfileReachesStepV1(
+  from: WorkflowApprovalProfileSelectionV1['from'],
+  writesIntoExistingSession: boolean,
+): boolean {
+  return from !== 'trigger' || !writesIntoExistingSession;
+}
+
+/**
  * Narrow, closed auto-decision bounds for session attention actions
  * (`session.permission.respond` / `session.user_action.answer`) inside an
  * ApprovalProfileV1 row. `allowDanger` defaults to `false` so waiving safe

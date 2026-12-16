@@ -51,6 +51,7 @@ import { readTriggerScheduleHold } from './scheduleHoldPresentation';
 import { isSessionLifecycleWhen, carryPullRequestApprovalProfile, readScheduleWhen, readTriggerWhen, type TriggerWhenValue } from './sessionTriggerForm';
 import { presentSpentOnceSchedule } from './triggerSchedule';
 import { FieldSelect } from './TriggerPopover';
+import { TriggerApprovalHostContext } from './triggerApprovalHost';
 import type { TriggerPluginEventRows } from './TriggerPluginEventRows';
 import { WorkflowRequesterDisclosure } from '../presentation/WorkflowRequesterDisclosure';
 import { TriggerCustodyAction, TriggerCustodyItem, useTriggerPresetCustody } from './TriggerArmCustodyRow';
@@ -263,6 +264,9 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
         trigger.automationId && trigger.triggerId && trigger.automationId !== props.set?.automationId
             ? [{ ...trigger, automationId: trigger.automationId, triggerId: trigger.triggerId }] : []));
     const [historyKey, setHistoryKey] = React.useState<string | null>(null);
+    const triggerSet = props.set?.context;
+    const approvalHost = React.useMemo(() => ({ definition: props.definition, definitionSource: props.definitionSource, triggerSet }),
+        [props.definition, props.definitionSource, triggerSet]);
     const toggleHistory = (key: string) => setHistoryKey(current => current === key ? null : key);
     const [localScheduleModes, setLocalScheduleModes] = React.useState<WorkflowTriggerScheduleModes['state']>({});
     const scheduleModes = props.scheduleModes?.state ?? localScheduleModes;
@@ -474,7 +478,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             hold={set.enabled ? readTriggerScheduleHold(set, row.triggerId) : undefined}
             triggerName={formatTriggerSummary(row.trigger)} trigger={row.trigger} />;
     };
-    const blocks: React.ReactNode[] = [
+    const blocks = [
         ...rows.map((row, index) => {
             const edited = edits[row.key];
             const when = rowWhens[index] ?? null;
@@ -538,7 +542,8 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 onChangeWhen={(when) => editPending(item.clientId, when)}
                 onRemove={() => removePending(item.clientId, title)} />
         )),
-    ];
+        // Around each block: a phone's inspector hosts them outside this tree, where context from above would be lost.
+    ].map((block) => <TriggerApprovalHostContext.Provider key={block.key} value={approvalHost}>{block}</TriggerApprovalHostContext.Provider>);
     const addFooter = catalogMachineName === null ? undefined : (
         <Text testID={`${props.testIDPrefix}-triggers-add-source`} style={styles.menuFoot}>
             {catalogReason ?? t('workflows.triggers.card.pluginTriggersOn', { count: catalog.events.length, machine: catalogMachineName })}

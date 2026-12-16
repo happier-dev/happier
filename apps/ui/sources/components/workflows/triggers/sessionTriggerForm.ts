@@ -515,7 +515,7 @@ export function readScheduleWhen(schedule: Readonly<{ kind: 'once'; scheduledAt:
 /** Reads a saved trigger back as the When it was written with. */
 export function readTriggerWhen(
     trigger: SetTrigger | SessionInitialTriggerDefinitionV1 | Omit<Extract<AutomationTriggerDefinitionInput, { kind: 'sessionLifecycle' }>, 'enabled'>
-        | Omit<Extract<AutomationTriggerDefinitionInput, { kind: 'prComment' | 'ciFailed' }>, 'enabled'>,
+        | Omit<Extract<AutomationTriggerDefinitionInput, Readonly<{ kind: 'prComment' | 'ciFailed'; pullRequest: object }>>, 'enabled'>,
     observationOnly?: Readonly<{ kind: 'observationOnly' }>,
 ): TriggerWhenValue | null {
     if (trigger.kind === 'pluginEvent') return { kind: 'pluginEvent', value: null, eventRef: trigger.eventRef,

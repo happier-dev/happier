@@ -1,5 +1,6 @@
 import { isWorkflowSessionContentReadActionIdV1 } from '../actions/actionIds.js';
-import { resolveWorkflowApprovalProfileSelectionV1 } from '../actions/approvalProfiles.js';
+import { resolveWorkflowApprovalProfileSelectionV1, workflowApprovalProfileReachesStepV1,
+  workflowStepWritesIntoExistingSessionV1 } from '../actions/approvalProfiles.js';
 import { sealWorkflowTriggerEventValuesV1, type WorkflowTriggerEventOccurrenceV1 } from './workflowTriggerEventReferenceV1.js';
 import { buildBackendTargetKeyV2, parseBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import type { AgentStartAdmissionV1, AgentStartRefusalV1, AgentStartRequestV1, MaterializedWorkflowLeafV1, Unresolved } from '../account/settings/admitAgentStartV1.js';
@@ -1090,16 +1091,14 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         workflow: definition.defaults.approvalProfileId,
         admitted: { profileId: approvalPolicy?.approvalProfileId, from: approvalPolicy?.approvalProfileSource ?? 'none' },
       });
-      const writesIntoExistingSession = ({ conversation }: WorkflowMaterializedLeafV1['selection']) => leaf.kind === 'step' && (
-        conversation?.kind === 'existing_session' || conversation?.kind === 'origin_session' || conversation?.kind === 'input'
-        || conversation?.kind === 'from_step' && existingSessionStepKeys.has(`${sourceKey}\u0000${conversation.producer.blockId}`));
+      const writesIntoExistingSession = ({ conversation }: WorkflowMaterializedLeafV1['selection']) => leaf.kind === 'step'
+        && workflowStepWritesIntoExistingSessionV1(conversation, (producer) => existingSessionStepKeys.has(`${sourceKey}\u0000${producer}`));
       const boundChoices = [...boundEngines?.selections ?? [], ...boundParticipants?.selections ?? []];
       if ([resolved, ...boundChoices].some(choice => writesIntoExistingSession(choice.selection))) {
         existingSessionStepKeys.add(`${sourceKey}\u0000${leaf.id}`);
       }
-      // A trigger chooses for the work its Run starts. A Session that already exists keeps its own profile.
       const takesApprovalProfile = (selection: WorkflowMaterializedLeafV1['selection']) =>
-        approvalSelection?.from !== 'trigger' || !writesIntoExistingSession(selection);
+        workflowApprovalProfileReachesStepV1(approvalSelection?.from ?? 'none', writesIntoExistingSession(selection));
       const approvalProfileApplied = [resolved, ...boundChoices].some(choice => takesApprovalProfile(choice.selection));
       const approvalProfileId = approvalSelection?.profileId;
       if (approvalProfileId !== undefined) {

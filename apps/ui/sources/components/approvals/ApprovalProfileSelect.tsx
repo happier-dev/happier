@@ -17,8 +17,8 @@ export const APPROVAL_PROFILE_INHERIT_OPTION_ID = 'inherit';
 export const APPROVAL_PROFILE_NONE_OPTION_ID = 'none';
 
 /**
- * `session`: a stored Session profile; null uses Account settings. `draft`: absent inherits at creation.
- * `machine`: a Machine's default for new Sessions; null uses Account settings.
+ * `session`: a stored Session profile; null uses your approval settings. `draft`: absent inherits at creation.
+ * `machine`: a Machine's default for new Sessions; null uses your approval settings.
  * `default`: a Team, Group or project default; absent inherits the layer above, null deliberately sets no profile.
  */
 export type ApprovalProfileChoiceMode = 'session' | 'draft' | 'machine' | 'default';
@@ -57,7 +57,7 @@ export function buildApprovalProfileChoices(mode: ApprovalProfileChoiceMode, pro
         if (mode === 'draft') result.push({ id: APPROVAL_PROFILE_INHERIT_OPTION_ID,
             testID: `${testID}:${APPROVAL_PROFILE_INHERIT_OPTION_ID}`, title: t('common.default') });
         result.push({ id: APPROVAL_PROFILE_ACCOUNT_OPTION_ID, testID: `${testID}:${APPROVAL_PROFILE_ACCOUNT_OPTION_ID}`,
-            title: t('workflows.triggers.guided.profile.accountSettings') });
+            title: t('workflows.triggers.guided.profile.applies.yourSettings') });
     }
     for (const profile of profiles) {
         const title = machineDefault?.profile?.id === profile.id
@@ -75,7 +75,7 @@ export function approvalProfileChoiceId(mode: ApprovalProfileChoiceMode, value: 
     return APPROVAL_PROFILE_ACCOUNT_OPTION_ID;
 }
 
-/** An omitted draft value inherits. An explicit null uses Account settings. */
+/** An omitted draft value inherits. An explicit null uses your approval settings. */
 export function approvalProfileChoiceValue(id: string): string | null | undefined {
     if (id === APPROVAL_PROFILE_INHERIT_OPTION_ID) return undefined;
     return id === APPROVAL_PROFILE_ACCOUNT_OPTION_ID
@@ -105,7 +105,7 @@ export function approvalProfileChipLabel(params: Readonly<{
     inherited?: boolean;
 }>): Readonly<{ label: string; chosen: boolean }> {
     const fieldName = t('workflows.triggers.guided.profile.title');
-    if (params.value === null) return { label: t('workflows.triggers.guided.profile.accountSettings'), chosen: true };
+    if (params.value === null) return { label: t('workflows.triggers.guided.profile.applies.yourSettings'), chosen: true };
     if (params.value === undefined) {
         const profile = params.machineDefault?.profile;
         if (params.inherited === true) return { label: profile
@@ -139,6 +139,10 @@ export function ApprovalProfileSelect(props: Choice & Readonly<{
     layout?: 'stacked' | 'adaptive';
     /** An unset value inherits (a workflow step): its chip names the Machine default it inherits, quietly. */
     inherited?: boolean;
+    /** A field whose unset value is no choice: these words stand for it, with no row checked. */
+    unsetLabel?: string;
+    /** An unset chip's own words, when its host knows what really applies and where from. */
+    inheritedLabel?: string;
     /** The chip presentation: set for this subject rather than inherited, so it is bordered and names its field. */
     changed?: boolean;
     changedAccessibilityHint?: string;
@@ -147,7 +151,8 @@ export function ApprovalProfileSelect(props: Choice & Readonly<{
     const machineDefault = props.machineDefault ?? null;
     const displayProfiles = props.source.displayProfiles ?? props.source.profiles;
     const defaultChoices = props.mode === 'default' ? props.defaultChoices : undefined;
-    const selectedId = approvalProfileChoiceId(props.mode, props.value);
+    const unsetLabel = props.value === undefined ? props.unsetLabel : undefined;
+    const selectedId = unsetLabel === undefined ? approvalProfileChoiceId(props.mode, props.value) : null;
     const items = React.useMemo(() => buildApprovalProfileChoices(props.mode, displayProfiles, props.testID, machineDefault, defaultChoices, selectedId),
         [props.mode, displayProfiles, props.testID, machineDefault, defaultChoices, selectedId]);
     const displayReady = props.source.ready || props.source.selectedDescriptor !== undefined;
@@ -165,6 +170,7 @@ export function ApprovalProfileSelect(props: Choice & Readonly<{
     const chip = props.presentation === 'chips' || props.presentation === 'selects' ? approvalProfileChipLabel({ value: props.value,
         profiles: displayProfiles, machineDefault, ready: displayReady, ...(props.inherited === true ? { inherited: true } : {}) }) : null;
     const row = props.presentation === 'row';
+    const chipLabel = chip === null ? '' : props.changed !== true && props.inheritedLabel !== undefined ? props.inheritedLabel : chip.label;
     // A chip keeps its own width wherever it is placed; only the field presentation spans its row.
     return <View style={chip ? styles.chipHost : undefined}>
         <DropdownMenu testID={props.testID} open={open}
@@ -181,11 +187,11 @@ export function ApprovalProfileSelect(props: Choice & Readonly<{
             onSelect={select}
             emptyLabel={t(props.source.unavailable ? 'common.unavailable' : 'common.loading')}
             trigger={chip && props.presentation === 'selects' ? ({ toggle }) => <SessionAuthoringFieldSelectTrigger
-                anchorRef={selectAnchorRef} title={t('workflows.triggers.guided.profile.title')} label={chip.label}
+                anchorRef={selectAnchorRef} title={t('workflows.triggers.guided.profile.title')} label={chipLabel}
                 open={open} disabled={disabled} onPress={toggle} testID={`${props.testID}-select`} />
             // The chip row's one trigger: quiet while inherited, bordered once changed (WF-ACCEPT-1119 item 7).
             : chip ? ({ toggle }) => <SessionAuthoringChipTrigger title={t('workflows.triggers.guided.profile.title')}
-                label={chip.label} changed={props.changed === true}
+                label={chipLabel} changed={props.changed === true}
                 // In a set of chips its mark names the field the value belongs to ("Machine default").
                 {...(props.icon === undefined ? {} : { leading: props.icon })}
                 {...(props.changed === true && props.changedAccessibilityHint !== undefined
@@ -201,6 +207,7 @@ export function ApprovalProfileSelect(props: Choice & Readonly<{
                 subtitle: props.description ?? t('workflows.triggers.guided.profile.description'),
                 showSelectedSubtitle: false,
                 ...(missing ? { detailFormatter: () => t('workflows.triggers.guided.profile.deletedName'), field: { invalid: true } }
+                    : unsetLabel !== undefined ? { detailFormatter: () => unsetLabel }
                     // An inherited default shows what applies, not the row's "Use …" wording.
                     : defaultChoices ? { detailFormatter: (item: DropdownMenuItem | null) => item?.id === APPROVAL_PROFILE_INHERIT_OPTION_ID
                         ? defaultChoices.inherit.detail : item?.title ?? null } : {}),

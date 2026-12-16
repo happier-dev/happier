@@ -54,6 +54,7 @@ import { workflowEditorStyles } from './workflowEditorStyles';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useWorkflowEditorAccountMemory } from '../screens/useWorkflowEditorAccountMemory';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
+import type { WorkflowApprovalStarts } from '../presentation/workflowApprovalStarts';
 import { Modal } from '@/modal';
 
 /**
@@ -944,5 +945,9 @@ export function WorkflowStepWorkspacePicker(props: Readonly<{
 }
 
 /** The workflow's place, as a step's Workspace reads it: provided once by the editor page. */
-export type WorkflowStepPlace = Pick<React.ComponentProps<typeof WorkflowStepWorkspaceField>, 'target' | 'machineName' | 'machines' | 'accountLifetime'>;
+export type WorkflowStepPlace = Pick<React.ComponentProps<typeof WorkflowStepWorkspaceField>, 'target' | 'machineName' | 'machines' | 'accountLifetime'>
+    & Readonly<{
+        /** Every way the workflow starts, so a step can say which approval profile it really gets. */
+        approvals?: WorkflowApprovalStarts;
+    }>;
 export const WorkflowStepPlaceContext = React.createContext<WorkflowStepPlace | null>(null);

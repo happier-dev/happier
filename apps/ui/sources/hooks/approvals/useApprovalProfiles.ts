@@ -13,11 +13,14 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 const PROFILE_SETTINGS_KEYS = ['actionsSettingsV1'] as const;
 const EMPTY_PROFILES: readonly ApprovalProfileV1[] = Object.freeze([]);
 const EMPTY_ROWS: readonly ReadableApprovalProfileV1[] = Object.freeze([]);
+const NO_OTHER_IDS: readonly string[] = Object.freeze([]);
 const EMPTY_MACHINE_DEFAULTS: Readonly<Record<string, string>> = Object.freeze({});
 
 /** Profile documents use the held Artifact catalog; only Machine defaults remain Account preferences. */
 export function useApprovalProfiles(approvalProfileId?: string | null, scopeOrHome?: ServerAccountScope | string | null,
-    options?: Readonly<{ demand?: boolean; machineId?: string | null }>) {
+    options?: Readonly<{ demand?: boolean; machineId?: string | null;
+        /** Other profiles this reader names beside its own choice; keep the array stable. */
+        alsoNamed?: readonly string[] }>) {
     const activeScope = useActiveServerAccountScope();
     const target = scopeOrHome === undefined ? activeScope : scopeOrHome;
     const { binding: resolved } = useServerCredentialAccountScopeBinding(typeof target === 'string' ? target : target?.serverId);
@@ -54,10 +57,12 @@ export function useApprovalProfiles(approvalProfileId?: string | null, scopeOrHo
         ? preferences.machineApprovalProfiles : EMPTY_MACHINE_DEFAULTS;
     const displayId = typeof approvalProfileId === 'string' ? approvalProfileId
         : options?.machineId ? machineApprovalProfiles[options.machineId] : undefined;
+    const alsoNamed = options?.alsoNamed ?? NO_OTHER_IDS;
     React.useEffect(() => {
-        if (!binding || demand || !displayId) return;
-        fireAndForget(requestApprovalProfileDescriptors(binding, [displayId]), { tag: 'ApprovalProfile.descriptor' });
-    }, [binding, demand, displayId]);
+        const ids = displayId ? [displayId, ...alsoNamed] : alsoNamed;
+        if (!binding || demand || ids.length === 0) return;
+        fireAndForget(requestApprovalProfileDescriptors(binding, ids), { tag: 'ApprovalProfile.descriptor' });
+    }, [alsoNamed, binding, demand, displayId]);
     const displayProfiles = React.useMemo<readonly ApprovalProfileDescriptor[]>(() => ready ? profiles
         : Object.values(current?.descriptors ?? {}).filter((row): row is ApprovalProfileDescriptor => row !== null),
     [ready, profiles, current?.descriptors]);

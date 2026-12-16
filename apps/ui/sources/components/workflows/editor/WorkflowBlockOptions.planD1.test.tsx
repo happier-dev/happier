@@ -53,6 +53,29 @@ const stepBlock = (id: string): WorkflowStep => ({
 });
 
 describe('WorkflowBlockOptions & StepIoOutputPane Plan D/D.1 parity (group, code, finish)', () => {
+    // Owner 12-14: a direct Action step has the Agent steps' Approval profile control, and the way back to the workflow's.
+    it('sets an Action step\'s approval profile with the shared control and gives it back to the workflow', async () => {
+        const action: Extract<WorkflowBlock, { kind: 'action' }> = {
+            kind: 'action', id: 'tell', actionId: 'notifications.notify_me', input: {},
+        };
+        const draft = createWorkflowEditorDraft({ draftId: 'd-action', name: 'Tell me', blocks: [action] });
+        const onChange = vi.fn<(next: typeof draft) => void>();
+        const screen = await renderScreen(<WorkflowBlockOptions draft={draft} block={action}
+            subject={{ kind: 'block', blockId: action.id }} presentation="pane" onChange={onChange} testIDPrefix="opts" />);
+        const control = screen.findByTestId('opts-control-approvalProfileId');
+        expect(control).not.toBeNull();
+        await screen.unmount();
+
+        const own = createWorkflowEditorDraft({ draftId: 'd-action-own', name: 'Tell me',
+            blocks: [{ ...action, execution: { approvalProfileId: null } }] });
+        const ownScreen = await renderScreen(<WorkflowBlockOptions draft={own} block={own.blocks[0]!}
+            subject={{ kind: 'block', blockId: action.id }} presentation="pane" onChange={onChange} testIDPrefix="opts" />);
+        await ownScreen.pressByTestIdAsync('opts-control-approvalProfileId-reset');
+        expect(onChange).toHaveBeenCalledTimes(1);
+        expect(onChange.mock.calls[0]![0].blocks).toEqual([action]);
+        await ownScreen.unmount();
+    });
+
     it('renders non-blank settings for group blocks including Only run when', async () => {
         const group: Extract<WorkflowBlock, { kind: 'group' }> = {
             kind: 'group',

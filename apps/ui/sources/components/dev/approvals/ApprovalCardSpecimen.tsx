@@ -6,7 +6,9 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 import { createInboxApprovalArtifactFixture } from '@/dev/testkit/fixtures/inboxFixtures';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { AgentInputPermissionRequests } from '@/components/sessions/agentInput/components/AgentInputPermissionRequests';
@@ -28,13 +30,21 @@ const NO_PERMISSIONS = Object.freeze([]);
 const NO_LOCATIONS = new Map<string, null>();
 const noop = () => {};
 
-export const APPROVAL_CARD_SCENES = ['open', 'facts', 'failed', 'earlierFailures', 'names', 'choices', 'clear', 'technical', 'translated', 'projectCommand', 'delivery', 'code', 'acquire', 'acquireWithoutSignIn', 'question', 'device'] as const;
+export const APPROVAL_CARD_SCENES = ['open', 'facts', 'failed', 'earlierFailures', 'names', 'choices', 'clear', 'technical', 'translated', 'projectCommand', 'delivery', 'code', 'acquire', 'acquireWithoutSignIn', 'question', 'device',
+  'workflowReason', 'workflowReasonChannel', 'workflowReasonUnnamed', 'workflowReasonStep', 'workflowReasonWorkflow', 'workflowReasonTrigger', 'workflowReasonViewer'] as const;
 export type ApprovalCardScene = (typeof APPROVAL_CARD_SCENES)[number];
 
 const SCRIPT_MACHINE = createMachineFixture({ id: '67cffe92-bd4e-4b28-8512-706b1cc4ab77',
   metadata: createMachineMetadataFixture({ displayName: 'Studio runner' }) });
 
 const PAGE = 'https://en.wikipedia.org/wiki/Price_point';
+
+/** Where a waiting request's approval profile came from; by default, from a pull request comment that started its Run. */
+const REASON_SOURCES: Readonly<Partial<Record<ApprovalCardScene, string>>> = {
+  workflowReason: 'outside_start', workflowReasonChannel: 'outside_start', workflowReasonUnnamed: 'outside_start',
+  workflowReasonViewer: 'outside_start', workflowReasonStep: 'step', workflowReasonWorkflow: 'workflow', workflowReasonTrigger: 'trigger',
+};
+const REASON_RUN_ID = '00000000-0000-4000-8000-0000000d3a50';
 
 /** A blocking question in the tray (lab session-orchestration A1): the Session's turn waits on it. */
 const QUESTION_ID = 'dev-approval-card-question';
@@ -73,6 +83,16 @@ function sceneApproval(scene: Exclude<ApprovalCardScene, 'earlierFailures' | 'de
     requestedSurface: 'agent' as const,
     createdBy: { surface: 'agent' as const, sessionId: SESSION_ID },
   };
+  const reasonSource = REASON_SOURCES[scene];
+  if (reasonSource !== undefined) {
+    const actionArgs = { title: 'Nightly checks failed', message: 'Two tests failed on main. The log is attached.' };
+    return { ...base, createdBy: { surface: 'system' }, actionId: 'notifications.notify_me', actionArgs, status: 'open',
+      summary: buildApprovalPreviewSummary(getActionSpec('notifications.notify_me'), actionArgs),
+      executionOriginV1: { ...origin('notifications.notify_me'), approvalProfileSource: reasonSource,
+        approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID,
+        caller: { kind: 'workflowRun', runId: REASON_RUN_ID,
+          authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } } } as unknown as ApprovalRequest;
+  }
   if (scene === 'projectCommand') {
     const actionArgs = { workspace: { serverId: scope.serverId, workspaceId: 'dev-script-checkout',
       machineId: SCRIPT_MACHINE.id, rootPath: '/workspace/project' },
@@ -237,7 +257,8 @@ function useSpecimenTranscriptSource(agentState: AgentState | null): SessionTran
 /**
  * Dev-only: the composer's approval tray at the foot of the page, as a phone shows it, drawn by the real tray and the
  * real approval card. `scene=open` a waiting Browser open, `facts` a request with a longer list of facts, `failed` an
- * approved Browser open whose effect was refused, `earlierFailures` two settled failures folded above a waiting request. `room` is the height the composer leaves the tray.
+ * approved Browser open whose effect was refused, `earlierFailures` two settled failures folded above a waiting request,
+ * `workflowReason…` a Workflow's request and where its approval profile came from (`Viewer` is not the Run's owner). `room` is the height the composer leaves the tray.
  */
 export function ApprovalCardSpecimen(
   props: Readonly<{ scene: ApprovalCardScene; roomPx: number }>,
@@ -248,6 +269,16 @@ export function ApprovalCardSpecimen(
     if (props.scene !== 'projectCommand' || !scope) return;
     const machines = Object.values(storage.getState().machines);
     void publishMachineInventoryForTest(scope, [...machines.filter(machine => machine.id !== SCRIPT_MACHINE.id), SCRIPT_MACHINE]);
+  }, [props.scene, scope]);
+  React.useEffect(() => {
+    // `workflowReasonUnnamed` leaves its Run unread, as on a device that can't open it.
+    if (REASON_SOURCES[props.scene] === undefined || props.scene === 'workflowReasonUnnamed' || !scope) return;
+    storage.getState().applyWorkflowRunListPage({ windowId: 'dev-approval-card', mode: 'replace', nextCursor: null, metadataByRunId: {},
+      runs: [createWorkflowRunSummaryFixture({ id: REASON_RUN_ID, state: 'running',
+        ownerAccountId: props.scene === 'workflowReasonViewer' ? 'dev-other-account' : scope.accountId,
+        origin: { kind: 'automation', automationId: 'dev-automation', cause: { kind: 'conversation',
+          ...(props.scene === 'workflowReasonChannel' ? {} : { triggerId: 'dev-trigger' }),
+          occurrenceKey: '0IOh28L_w40UwLLSnTFvsxJ3cCYhzcMw5wtLlTiupfs', occurredAt: 1_800_000_000_000 } } })] });
   }, [props.scene, scope]);
   const requests = React.useMemo<
     readonly OpenApprovalAttentionArtifactForSession[]

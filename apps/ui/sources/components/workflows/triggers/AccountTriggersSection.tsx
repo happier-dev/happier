@@ -369,6 +369,7 @@ function AccountTriggerPopover(props: Readonly<{
             onRequestClose={props.onRequestClose}
             onHistory={props.onHistory}
             pushedPage={props.pushedPage}
+            triggerSet={set.context}
             whenKinds={accountReviewHabit ? ['turnEnds'] : set.observationOnly ? ['pluginEvent'] : ['schedule', 'pluginEvent']}
             sessionId={null}
             serverId={props.accountLifetime?.scope.serverId}

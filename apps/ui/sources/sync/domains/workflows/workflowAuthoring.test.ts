@@ -20,6 +20,7 @@ import {
   resolveWorkflowSaveBlockedReason,
   validateWorkflowEditorDraft,
   workflowIssuesForBlock,
+  workflowStepWritesIntoExistingSession,
 } from './workflowAuthoring';
 import { createWorkflowEditorDraft, insertWorkflowStarterExample, type WorkflowEditorDraft } from './workflowEditorDraft';
 import { collectWorkflowBlockIds, createWorkflowBlock, setWorkflowDefaultField, setWorkflowFinalOutput, setWorkflowInputs, setWorkflowStepExecutionField, setWorkflowStepText } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
@@ -271,6 +272,22 @@ describe('inheritance projection', () => {
     );
     expect(listWorkflowStepOverriddenFields(draft.blocks[0] as WorkflowStep))
       .toEqual(['profileId', 'permissionMode']);
+  });
+});
+
+describe('Session lineage behind an inherited approval profile', () => {
+  // The materializer's own pair (`materializeWorkflowAcceptedSnapshotV1.selection.test.ts`): `reply` continues a step that
+  // delivers into the Session the Run came from, `continue` continues a Session this Run starts.
+  it('follows a continued step to the Session it really writes into', () => {
+    const fromStep = (blockId: string) => ({ kind: 'from_step' as const, producer: { blockId, scope: { kind: 'current' as const } } });
+    const draft = draftWith([
+      step('deliver', 'Post the summary', { execution: { conversation: { kind: 'origin_session' } } }),
+      step('reply', 'Answer follow-ups', { execution: { conversation: fromStep('deliver') } }),
+      step('fresh', 'Draft the fix'),
+      step('continue', 'Polish the fix', { execution: { conversation: fromStep('fresh') } }),
+    ]);
+    const writes = (id: string) => workflowStepWritesIntoExistingSession(draft, draft.blocks.find((block) => block.id === id) as WorkflowStep);
+    expect(['deliver', 'reply', 'fresh', 'continue'].map(writes)).toEqual([true, true, false, false]);
   });
 });
 

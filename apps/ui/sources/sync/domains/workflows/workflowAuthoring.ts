@@ -9,8 +9,12 @@ import {
   type WorkflowStepExecutionSelection,
   type WorkflowValidationIssue,
   type WorkflowValidationResult,
+  workflowDefinitionInvocationBlocksV1,
   workflowInputToFieldHint,
 } from '@happier-dev/protocol/workflows/workflowV1';
+import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { isActionHeldByExternalRestrictedV1 } from '@happier-dev/protocol/actions/externalRestrictedActions';
+import { workflowStepWritesIntoExistingSessionV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { ActionSessionAddressV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
@@ -59,17 +63,31 @@ export function workflowDefaultsChooseAgent(defaults: WorkflowDefinitionV1['defa
 }
 
 /** Shared page/review projection: the workflow Agent is meaningful only while an Agent step uses it. */
-export function readWorkflowBlockShape(definition: Pick<WorkflowDefinitionV1, 'blocks' | 'defaults'>): Readonly<{
+export function readWorkflowBlockShape(definition: Pick<WorkflowDefinitionV1, 'blocks' | 'defaults' | 'onRunFailure' | 'alwaysAtEnd'>): Readonly<{
   blockIds: readonly string[];
   showsWorkflowAgent: boolean;
-  /** Steps inherit the workflow's Session settings (permissions, approvals, service) even with their own engine. */
   hasSteps: boolean;
+  /**
+   * An Agent step, a code step, or an Action that External / Restricted asks for: each takes the workflow's approval
+   * profile. One already chosen always shows, so it can be changed.
+   */
+  usesApprovalProfile: boolean;
 }> {
   const blocks = walkWorkflowBlocks(definition.blocks);
-  const steps = blocks.filter((block) => block.kind === 'step');
+  // What runs when the run fails, or at the end, uses the same workflow settings as the main steps.
+  const invoked = walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition));
+  const steps = invoked.filter((block) => block.kind === 'step');
   const defaultSet = workflowDefaultsChooseAgent(definition.defaults);
   const inherits = steps.some((step) => !workflowSelectionChoosesEngineV1(step.execution));
-  return { blockIds: blocks.map((block) => block.id), showsWorkflowAgent: steps.length > 0 && (defaultSet || inherits), hasSteps: steps.length > 0 };
+  return { blockIds: blocks.map((block) => block.id), showsWorkflowAgent: steps.length > 0 && (defaultSet || inherits),
+    hasSteps: blocks.some((block) => block.kind === 'step'), usesApprovalProfile: definition.defaults.approvalProfileId !== undefined || invoked.some(takesWorkflowApprovalProfile) };
+}
+
+function takesWorkflowApprovalProfile(block: WorkflowBlock): boolean {
+  if (block.kind !== 'action') return block.kind === 'step' || block.kind === 'code';
+  const spec = findActionSpec(block.actionId);
+  // A plugin Action's effect is known only from its Home's catalog, which this closed page does not load: it may change something.
+  return spec === undefined || isActionHeldByExternalRestrictedV1(spec);
 }
 
 export function validateWorkflowEditorDraft(
@@ -176,6 +194,41 @@ export function resolveEffectiveWorkflowStepExecution(
   step: WorkflowStep,
 ): WorkflowStepExecutionSelection {
   return resolveWorkflowStepSelectionV1({ defaults: draft.defaults, step: step.execution, purpose: 'authoring' }).selection;
+}
+
+/** The approval profile chosen on the workflow itself; `null` chooses the person's own settings. */
+export function readWorkflowApprovalProfileId(draft: Pick<WorkflowDefinitionV1, 'defaults'> | null): string | null | undefined {
+  return draft?.defaults.approvalProfileId;
+}
+
+type WorkflowStepLineageSource = Readonly<{ blocks: readonly WorkflowBlock[]; defaults: WorkflowDefinitionV1['defaults'] }>;
+
+/** Whether any step writes into a Session that exists before the Run. That Session keeps its own approval settings. */
+export function workflowWritesIntoExistingSession(definition: WorkflowStepLineageSource): boolean {
+  const writes = readWorkflowStepLineage(definition);
+  return walkWorkflowBlocks(definition.blocks).some((block) => block.kind === 'step' && writes(block));
+}
+
+/** The Protocol's Session lineage for one step: a step continuing another writes wherever that one does. */
+export function workflowStepWritesIntoExistingSession(definition: WorkflowStepLineageSource, step: WorkflowStep): boolean {
+  return readWorkflowStepLineage(definition)(step);
+}
+
+function readWorkflowStepLineage(definition: WorkflowStepLineageSource): (step: WorkflowStep) => boolean {
+  const steps = new Map(walkWorkflowBlocks(definition.blocks).flatMap((block) => block.kind === 'step' ? [[block.id, block] as const] : []));
+  const known = new Map<string, boolean>();
+  const writes = (step: WorkflowStep): boolean => {
+    const settled = known.get(step.id);
+    if (settled !== undefined) return settled;
+    known.set(step.id, false); // A continuation cycle never reaches an existing Session.
+    const result = workflowStepWritesIntoExistingSessionV1(resolveEffectiveWorkflowStepExecution(definition, step).conversation, (producerId) => {
+      const producer = steps.get(producerId);
+      return producer !== undefined && writes(producer);
+    });
+    known.set(step.id, result);
+    return result;
+  };
+  return writes;
 }
 
 /**

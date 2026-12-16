@@ -554,7 +554,7 @@ function buildSettings({ en }) {
       changedOne: call(pr.actionsChanged, { count: 1 }, 'profile.actionsChanged'),
       changedMany: call(pr.actionsChanged, { count: 2 }, 'profile.actionsChanged').replace('2', '{n}'),
       pageDescription: need(pr.pageDescription, 'profile.pageDescription'),
-      accountSettings: need(pr.accountSettings, 'profile.accountSettings'),
+      accountSettings: need(pr.applies.yourSettings, 'profile.applies.yourSettings'),
       share: need(pr.share, 'profile.share'),
     },
     status: {

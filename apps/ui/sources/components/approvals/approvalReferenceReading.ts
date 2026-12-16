@@ -78,8 +78,8 @@ import { useHomeHubLayoutReading } from '@/components/hub/layout/useHomeHubLayou
 import { homeChildTitle, homeHubSectionTitle } from '@/components/hub/homeHubSectionTitles';
 import { useWorkflowReferenceTitleRead } from '@/components/workflows/presentation/workflowReferenceOptions';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
-import { useActiveServerAccountScopeLifetime, useMachineDisplayNamesById, useServerScopedMachineLabel, useServerScopedMachineName, useWorkflowRun } from '@/sync/store/hooks';
-import { refreshWorkflowRunById } from '@/sync/engine/workflows/refreshWorkflowRun';
+import { useMachineDisplayNamesById, useServerScopedMachineLabel, useServerScopedMachineName } from '@/sync/store/hooks';
+import { useApprovalWorkflowRunRow } from './useApprovalWorkflowRunRow';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { formatRelativeTimeShort, readRelativeTimeShortRefreshAtMs } from '@/utils/time/formatShortRelativeTime';
 import { describeWidgetGroupAmong } from '@/components/widgets/group/widgetGroupMenu';
@@ -621,24 +621,14 @@ const EMPTY_STRING_IDS: readonly string[] = Object.freeze([]);
  * the shared list clock. A Run this device has not read yet gets one exact read through the Run owner.
  */
 function useApprovalWorkflowRun(runId: string | null): Readonly<{ text: string | null; resolving: boolean }> {
-    const lifetime = useActiveServerAccountScopeLifetime(runId !== null);
-    const row = useWorkflowRun(runId, { enabled: runId !== null, ...(lifetime ? { scope: lifetime.scope } : {}) });
-    const missing = runId !== null && row === null;
-    const [settledRunId, setSettledRunId] = React.useState<string | null>(null);
-    React.useEffect(() => {
-        if (!runId || !missing || !lifetime?.isCurrent()) return;
-        const controller = new AbortController();
-        void refreshWorkflowRunById(runId, { signal: controller.signal, fence: lifetime, accountLifetime: lifetime })
-            .catch(() => {}).finally(() => { if (!controller.signal.aborted) setSettledRunId(runId); });
-        return () => controller.abort();
-    }, [lifetime, missing, runId]);
+    const { row, resolving } = useApprovalWorkflowRunRow(runId);
     const startedAt = row?.summary ? Date.parse(row.summary.createdAt) : Number.NaN;
     const started = Number.isFinite(startedAt);
     const readNextRefresh = React.useCallback((nowMs: number) => started ? readRelativeTimeShortRefreshAtMs(startedAt, nowMs) : null,
         [started, startedAt]);
     const nowMs = useSessionListRuntimeDeadlineNowMs(readNextRefresh, started);
     if (!runId) return { text: null, resolving: false };
-    if (!row) return { text: null, resolving: settledRunId !== runId };
+    if (!row) return { text: null, resolving };
     const name = formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(row.metadata));
     return { text: started ? `${name} · ${formatRelativeTimeShort(startedAt, nowMs)}` : name, resolving: false };
 }

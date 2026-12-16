@@ -72,6 +72,7 @@ import { workflowEditorStyles } from './workflowEditorStyles';
 import { NO_DISCLOSURE, WorkflowInspectorGroup } from './workflowInspectorGroup';
 import { renderWorkflowCardFieldRow } from './workflowCardFieldRow';
 import { WorkflowStepWorkspaceField } from './WorkflowProjectTargetControl';
+import { useInheritedWorkflowStepApproval } from './useInheritedWorkflowStepApproval';
 import { buildWorkflowStepWorkspace } from './workflowStepWorkspace';
 import { hasWorkflowStepFailureOptions, WorkflowStepFailureOptions } from './WorkflowStepFailureOptions';
 import {
@@ -464,7 +465,8 @@ function MainPage(props: WorkflowInspectorProps & Readonly<{
     onOpenPage: (page: OptionsPage) => void;
 }>): React.ReactElement {
     const { block, draft, onChange, testIDPrefix } = props;
-    if (props.documentEditable === false && block.kind !== 'step') return <ItemGroup>
+    if (props.documentEditable === false && block.kind !== 'step') return <>{block.kind === 'action' ? <WorkflowActionApprovalGroup
+        draft={draft} block={block} onChange={onChange} editable={false} pane={props.presentation === 'pane'} authoringFacts={props.authoringFacts} testIDPrefix={testIDPrefix} /> : null}<ItemGroup>
         {block.kind === 'loop' || block.kind === 'parallel' ? <SectionContentRow>
             <Text style={workflowEditorStyles.metaText}>{block.kind === 'loop' ? formatWorkflowLoopSentence(draft, block) : formatWorkflowGroupSentence(block)}</Text>
         </SectionContentRow> : null}
@@ -474,7 +476,7 @@ function MainPage(props: WorkflowInspectorProps & Readonly<{
         <SectionContentRow><WorkflowConditionEditor editable={false}
             label={block.kind === 'if' ? t('workflows.condition.ifWhen') : t('workflows.condition.onlyWhen')}
             condition={blockCondition(block)} draft={draft} consumerBlockId={block.id} onChange={() => {}} testIDPrefix={`${testIDPrefix}-condition`} /></SectionContentRow>
-    </ItemGroup>;
+    </ItemGroup></>;
     const onlyRunWhen = (
         <WhenItRunsGroup draft={draft} block={block} onChange={onChange} pane={props.presentation === 'pane'}
             onOpenCondition={() => props.onOpenPage('condition')} testIDPrefix={testIDPrefix} />
@@ -488,6 +490,8 @@ function MainPage(props: WorkflowInspectorProps & Readonly<{
             return (
                 <>
                     {onlyRunWhen}
+                    <WorkflowActionApprovalGroup draft={draft} block={block} onChange={onChange} editable pane={props.presentation === 'pane'}
+                        authoringFacts={props.authoringFacts} testIDPrefix={testIDPrefix} />
                     <ItemGroup>
                         <Item
                             testID={`${testIDPrefix}-result`}
@@ -875,6 +879,8 @@ export function WorkflowStepWhoChips(props: WorkflowInspectorProps & Readonly<{
     const { draft, onChange, step, testIDPrefix } = props;
     const effectiveExecution = resolveEffectiveWorkflowStepExecution(draft, step);
     const changedSessionFields = new Set(listWorkflowStepSessionChanges(step));
+    const fields = props.fields ?? WORKFLOW_SESSION_FIELD_IDS_BESIDE_ENGINE;
+    const inheritedApproval = useInheritedWorkflowStepApproval(draft, step);
     return (
         // Every group's rows stand on the menu's text edge with no row padding of their own (BareSectionContent), so a
         // row is its label-track line alone: one pitch in all three groups, and the gap under a group's title is the
@@ -883,7 +889,8 @@ export function WorkflowStepWhoChips(props: WorkflowInspectorProps & Readonly<{
             <BareSectionContent><View testID={`${testIDPrefix}-session-chips`}>
                 <SessionAuthoringControls
                     presentation="chips"
-                    fields={props.fields ?? WORKFLOW_SESSION_FIELD_IDS_BESIDE_ENGINE}
+                    fields={fields}
+                    {...(inheritedApproval === null ? {} : { inheritedApprovalLabel: inheritedApproval.label })}
                     values={effectiveExecution}
                     overriddenFields={changedSessionFields}
                     engineChipBeside
@@ -894,10 +901,56 @@ export function WorkflowStepWhoChips(props: WorkflowInspectorProps & Readonly<{
                     {...(props.authoringFacts === undefined ? {} : { facts: props.authoringFacts })}
                     testIDPrefix={`${testIDPrefix}-control`}
                 />
+                {inheritedApproval?.note && fields.includes('approvalProfileId')
+                    ? <Text testID={`${testIDPrefix}-approval-note`} style={workflowEditorStyles.actionFieldNote}>{inheritedApproval.note}</Text> : null}
             </View></BareSectionContent>
         </ItemGroup>
     );
 }
+
+/**
+ * A direct Action's approval profile: the same control an Agent step has. An unset one says what the Action really gets.
+ */
+function WorkflowActionApprovalGroup(props: Pick<WorkflowInspectorProps, 'draft' | 'onChange' | 'authoringFacts' | 'testIDPrefix'> & Readonly<{
+    block: Extract<WorkflowBlock, { kind: 'action' }>;
+    editable: boolean;
+    /** The Step I/O overlay's Settings tab: the chip takes ItemGroup's row inset, as the rows around it do. */
+    pane: boolean;
+}>): React.ReactElement {
+    const { draft, onChange, block, testIDPrefix } = props;
+    const own = block.execution?.approvalProfileId;
+    const inheritedApproval = useInheritedWorkflowStepApproval(draft, block);
+    const setProfile = (value: string | null | undefined) =>
+        onChange(setWorkflowStepExecutionField(draft, block.id, 'approvalProfileId', value));
+    return (
+        // The chip spans the group under its title: beside a label column its value has no room on a phone.
+        <ItemGroup title={t('inbox.approvals')}>
+            <BareSectionContent>
+                <View style={[styles.fieldStack, props.pane ? styles.fieldStackPane : null]} testID={`${testIDPrefix}-approval`}>
+                    <SessionAuthoringControls
+                        presentation="chips"
+                        fields={ACTION_APPROVAL_FIELDS}
+                        values={{ approvalProfileId: own !== undefined ? own : draft.defaults.approvalProfileId }}
+                        overriddenFields={own === undefined ? NO_OVERRIDDEN_FIELDS : ACTION_APPROVAL_OVERRIDDEN}
+                        overriddenAccessibilityHint={t('workflows.page.changedForStep')}
+                        // Without its workflow's triggers, only the field's name is true.
+                        inheritedApprovalLabel={inheritedApproval?.label ?? (draft.defaults.approvalProfileId === undefined
+                            ? t('workflows.triggers.guided.profile.title') : undefined)}
+                        resetOverride={{ label: t('workflows.page.useWorkflowsValue'), onResetField: () => setProfile(undefined) }}
+                        onChangeField={(_field, value) => setProfile(value as string | null | undefined)}
+                        disabled={!props.editable}
+                        {...(props.authoringFacts === undefined ? {} : { facts: props.authoringFacts })}
+                        testIDPrefix={`${testIDPrefix}-control`}
+                    />
+                    {inheritedApproval?.note ? <Text testID={`${testIDPrefix}-approval-note`} style={workflowEditorStyles.actionFieldNote}>{inheritedApproval.note}</Text> : null}
+                </View>
+            </BareSectionContent>
+        </ItemGroup>
+    );
+}
+const ACTION_APPROVAL_FIELDS = ['approvalProfileId'] as const;
+const ACTION_APPROVAL_OVERRIDDEN: ReadonlySet<SessionAuthoringFieldId> = new Set(ACTION_APPROVAL_FIELDS);
+const NO_OVERRIDDEN_FIELDS: ReadonlySet<SessionAuthoringFieldId> = new Set();
 
 /** Whether a step is a Repeat's "until a step says stop" evaluator (its review waits per iteration). */
 function isLoopEvaluator(blocks: readonly WorkflowBlock[], stepId: string): boolean {

@@ -87,6 +87,7 @@ import {
 } from './triggerSchedule';
 import { useProposedScheduleOccurrence } from './useProposedScheduleOccurrence';
 import { useTriggerScheduleCommands } from './useTriggerScheduleCommands';
+import { EventSourceApprovalProfile } from '@/components/automations/editor/EventSourceApprovalProfile';
 import {
   isDeployFinishedTrigger,
   readWorkflowTriggerStartId,
@@ -399,6 +400,14 @@ export function WorkflowTriggerBlock(
           // The repository is the authored Session's, on the Home this editor is mounted for.
           serverId={props.accountLifetime === undefined ? props.serverId : props.accountLifetime?.scope.serverId ?? null}
           onChange={props.onChangeWhen}
+        />
+      ) : null}
+      {(when?.kind === 'prComment' || when?.kind === 'ciFailed') && props.accountLifetime && props.onChangeWhen ? (
+        <EventSourceApprovalProfile
+          testID={`${props.testID}-approval-profile`}
+          scope={props.accountLifetime.scope}
+          value={when.defaultApprovalProfileId}
+          onChange={(defaultApprovalProfileId) => props.onChangeWhen?.({ ...when, defaultApprovalProfileId })}
         />
       ) : null}
       {when !== null && isSessionLifecycleWhen(when) ? (

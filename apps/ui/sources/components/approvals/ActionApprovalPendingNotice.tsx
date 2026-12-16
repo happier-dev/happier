@@ -31,6 +31,8 @@ export const ActionApprovalPendingNotice = React.memo(function ActionApprovalPen
     summary?: string | null;
     /** `banner` only: what finishes once it is approved. */
     description?: string | null;
+    /** `row` only: one more line under the waiting words (why a Workflow request asks). */
+    detail?: React.ReactNode;
     /** The open control's name; `Review` by default. */
     openLabel?: string;
     /**
@@ -54,6 +56,7 @@ const ApprovalPendingRowOrInline = React.memo(function ApprovalPendingRowOrInlin
     message: string;
     onOpenApproval: () => void;
     summary?: string | null;
+    detail?: React.ReactNode;
     openLabel?: string;
     presentation?: 'row' | 'inline';
     testID?: string;
@@ -106,6 +109,7 @@ const ApprovalPendingRowOrInline = React.memo(function ApprovalPendingRowOrInlin
             title={summary ?? props.message}
             subtitle={summary ? t('approvals.waitingForYou') : undefined}
             subtitleLines={0}
+            subtitleAccessory={props.detail}
             showChevron={false}
             rightElement={<RoundButton testID={props.testID ? `${props.testID}.open` : undefined} size="small" display="secondary" title={props.openLabel ?? t('approvals.review')} onPress={props.onOpenApproval} />}
         />

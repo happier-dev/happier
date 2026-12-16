@@ -1116,6 +1116,14 @@ export function setWorkflowStepText<TDraft extends WorkflowDefinitionDraftV1>(
   });
 }
 
+/** An Action has no Agent: of an Agent step's settings it takes only its own approval profile. */
+function acceptsWorkflowStepExecutionField(
+  block: WorkflowBlock,
+  field: string,
+): block is Extract<WorkflowBlock, { kind: 'step' | 'action' }> {
+  return block.kind === 'step' || (block.kind === 'action' && field === 'approvalProfileId');
+}
+
 /**
  * Applies a step override. Passing `undefined` for a field removes the
  * override so the step inherits again; passing `null` records an explicit
@@ -1129,7 +1137,7 @@ export function setWorkflowStepExecutionField<TDraft extends WorkflowDefinitionD
   value: WorkflowStepExecutionSelection[TField] | undefined,
 ): TDraft {
   return updateWorkflowBlock(draft, blockId, (block) => {
-    if (block.kind !== 'step') return block;
+    if (!acceptsWorkflowStepExecutionField(block, field)) return block;
     const execution = block.execution ?? {};
     const hadField = Object.hasOwn(execution, field);
     if (value === undefined) {
@@ -1137,7 +1145,7 @@ export function setWorkflowStepExecutionField<TDraft extends WorkflowDefinitionD
       const { [field]: _removed, ...rest } = execution;
       if (Object.keys(rest).length === 0) {
         const { execution: _dropped, ...blockRest } = block;
-        return blockRest as WorkflowStep;
+        return blockRest as typeof block;
       }
       return { ...block, execution: rest as WorkflowStepExecutionSelection };
     }
@@ -1437,7 +1445,7 @@ export function applyWorkflowDefinitionEditsV1<TDraft extends WorkflowDefinition
         if (next !== before) changed.add(op.blockId);
         break;
       case 'set_step_setting':
-        if (target?.kind !== 'step') return fail('invalid_target');
+        if (!target || !acceptsWorkflowStepExecutionField(target, op.field)) return fail('invalid_target');
         next = op.field === 'timeoutMs'
           ? setWorkflowStepTimeout(next, op.blockId, op.value)
           : setWorkflowStepExecutionField(next, op.blockId, op.field, op.value);

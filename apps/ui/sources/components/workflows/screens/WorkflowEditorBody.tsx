@@ -402,6 +402,8 @@ type WorkflowFirstCardId = typeof WORKFLOW_WHEN_CARD_ID | typeof WORKFLOW_HOW_WH
 
 export type WorkflowEditorBodyProps = Readonly<{
     triggerEvents?: NonNullable<Parameters<typeof validateWorkflowEditorDraft>[1]>['triggerEvents'];
+    /** How the workflow starts, so each step can say which approval profile it really gets. */
+    approvals?: WorkflowStepPlace['approvals'];
     accountLifetime?: import('@/sync/domains/scope/serverAccountScope').ServerAccountScopeLifetime | null;
     /**
      * The draft, read by slice: each part of the page subscribes to what it shows, so a keystroke
@@ -1109,7 +1111,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         pendingPromptFocusId.current = blockId;
     }, []);
 
-    const { blockIds, showsWorkflowAgent, hasSteps } = useWorkflowEditorSelector(draftStore, readWorkflowBlockShape, sameRetainedValue);
+    const { blockIds, showsWorkflowAgent, hasSteps, usesApprovalProfile } = useWorkflowEditorSelector(draftStore, readWorkflowBlockShape, sameRetainedValue);
     /**
      * Custody of every step's live prompt document, held here rather than in the
      * recursive list that re-parents the rows. Moving a block between parents is
@@ -1373,7 +1375,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         machineName: props.machineName,
         ...(props.projectMachines === undefined ? {} : { machines: props.projectMachines }),
         ...(props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime }),
-    }), [props.projectTarget, props.machineName, props.projectMachines, props.accountLifetime]);
+        ...(props.approvals === undefined ? {} : { approvals: props.approvals }),
+    }), [props.projectTarget, props.machineName, props.projectMachines, props.accountLifetime, props.approvals]);
 
     // One inspector content for both subjects; only the subject and its
     // presentation differ (04 §5.2). Issues keep a group open only once the
@@ -1972,7 +1975,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
 
     // How and where it runs: the Steps view's card, and the Sentence view's Workflow options card.
     const howAndWhereCardProps = {
-        draftStore, onChange, documentEditable, showsWorkflowAgent, hasSteps,
+        draftStore, onChange, documentEditable, showsWorkflowAgent, hasSteps, usesApprovalProfile, approvals: props.approvals,
         accountLifetime: props.accountLifetime, whereRef, projectTarget: props.projectTarget, machineName: props.machineName,
         projectMachines: props.projectMachines, onChangeProjectTarget: props.onChangeProjectTarget,
         executionTarget: props.executionTarget, runAsTargets: props.runAsTargets, onChangeExecutionTarget: props.onChangeExecutionTarget,

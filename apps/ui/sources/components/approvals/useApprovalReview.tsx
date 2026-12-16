@@ -87,6 +87,7 @@ import { presentApprovalFailureOutcome } from '@/components/tools/shell/approval
 import { presentApprovalResultDelivery, readApprovalResultDelivery } from '@/components/approvals/approvalResultDelivery';
 import { useRetargetNavigationFocusReturnIntent } from '@/keyboard/focusReturn';
 import { useApprovalSessionReading } from './useApprovalSessionReading';
+import { WorkflowApprovalReason } from './WorkflowApprovalReason';
 import { useSessionAudienceContext } from '@/hooks/teams/useSessionAudienceContext';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -115,7 +116,7 @@ export type ApprovalReviewInput = Readonly<{
   /** The existing decision owner accepted this answer, before its Artifact projection catches up. */
   onDecisionRecorded?: (decision: 'approve' | 'reject' | 'cancel') => void;
   /** Opens an in-app route from the review (a check's Run or Workflow); a dialog host closes itself first. */
-  onOpenRoute?: (route: string) => void;
+  onOpenRoute?: (route: Href) => void;
   confidentialTray?: ConfidentialSecretTrayPresentation;
 }>;
 
@@ -568,9 +569,9 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   }, [decide]);
   const checks = useApprovalAutomaticChecksControls({ checks: automaticChecks, decide: decideChecks,
     unavailable: approvalRouteUnavailable, isDeciding, setIsDeciding });
-  const openRoute = React.useCallback((route: string) => {
+  const openRoute = React.useCallback((route: Href) => {
     if (props.onOpenRoute) props.onOpenRoute(route);
-    else router.push(route as Href);
+    else router.push(route);
   }, [props.onOpenRoute, router]);
 
   if (isLoading) return { kind: 'loading' as const };
@@ -905,6 +906,11 @@ export function useApprovalReview(props: ApprovalReviewInput) {
         unavailable={approvalRouteUnavailable || Boolean(props.confidentialTray?.unavailable)}
         isDeciding={isDeciding} onDecision={decide} tray={props.confidentialTray} /> : null;
 
+  const reasonOrigin = open && 'executionOriginV1' in parsed.request ? parsed.request.executionOriginV1 : undefined;
+  const workflowReason = reasonOrigin?.approvalProfileSource !== undefined
+    ? <WorkflowApprovalReason testID="approvals.reason"
+    origin={reasonOrigin} serverId={approvalServerId} onNavigate={(href) => openRoute(href as Href)} /> : null;
+
   return {
     kind: 'ready' as const,
     // A Computer ask is titled by its host-stamped act, never by the agent's own summary (lab computer CSp).
@@ -915,6 +921,8 @@ export function useApprovalReview(props: ApprovalReviewInput) {
       ? parsed.request.detail
       : requestTitle.detail ?? undefined),
     headerFacts,
+    /** Why a waiting Workflow request asks, when its Run recorded it. */
+    workflowReason,
     /** Still waiting for this person's answer (an answer recorded here counts as given). */
     open,
     /** The request group says something beyond its status: a failure, why it cannot run, or an unreachable Home. */

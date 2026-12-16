@@ -553,7 +553,7 @@ describe('mounted Session server-start recipe composer', () => {
                 : approvalProfileId === null ? APPROVAL_PROFILE_ACCOUNT_OPTION_ID : approvalProfileId);
             if (approvalProfileId === undefined || approvalProfileId === null) {
                 expect(items?.find(item => item.id === picker.props.selectedId)?.title).toBe(
-                    approvalProfileId === undefined ? 'common.default' : 'workflows.triggers.guided.profile.accountSettings',
+                    approvalProfileId === undefined ? 'common.default' : 'workflows.triggers.guided.profile.applies.yourSettings',
                 );
             }
             if (approvalProfileId === 'custom:removed') {
