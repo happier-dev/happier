@@ -11307,7 +11307,6 @@ const enSession = {
     },
     refinementPlaceholder: 'What needs clarification?',
     actions: {
-      applyTriage: 'Apply review actions',
       applying: 'Applying…',
       askReviewer: 'Ask reviewer',
       answerQuestion: 'Answer reviewer',
@@ -11316,7 +11315,6 @@ const enSession = {
       sending: 'Sending…',
     },
     errors: {
-      applyTriageFailed: 'Failed to apply review actions.',
       followUpFailed: 'Failed to send review follow-up.',
       applyAcceptedFailed: 'Failed to send selected fixes.',
     },

@@ -10060,7 +10060,6 @@ export const zhHans: TranslationStructure = {
       },
       refinementPlaceholder: "需要澄清什么？",
       actions: {
-        applyTriage: "应用审查操作",
         applying: "正在应用…",
         askReviewer: "询问审查者",
         answerQuestion: "回复审查者",
@@ -10069,7 +10068,6 @@ export const zhHans: TranslationStructure = {
         sending: "正在发送…",
       },
       errors: {
-        applyTriageFailed: "应用审查操作失败。",
         followUpFailed: "发送审查跟进失败。",
         applyAcceptedFailed: "发送所选修复失败。",
       },

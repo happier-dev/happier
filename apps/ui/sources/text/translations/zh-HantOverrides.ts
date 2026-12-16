@@ -8837,7 +8837,6 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             },
             refinementPlaceholder: '需要釐清什麼？',
             actions: {
-                applyTriage: '套用審查動作',
                 applying: '正在套用…',
                 askReviewer: '詢問審查者',
                 answerQuestion: '回覆審查者',
@@ -8846,7 +8845,6 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 sending: '正在傳送…',
             },
             errors: {
-                applyTriageFailed: '套用審查動作失敗。',
                 followUpFailed: '傳送審查後續追問失敗。',
                 applyAcceptedFailed: '傳送所選修正失敗。',
             },

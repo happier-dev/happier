@@ -10686,7 +10686,6 @@ localTailscale: {
       },
       refinementPlaceholder: "何を確認したいですか？",
       actions: {
-        applyTriage: "レビュー対応を適用",
         applying: "適用中…",
         askReviewer: "レビュアーに質問",
         answerQuestion: "レビュアーに回答",
@@ -10695,7 +10694,6 @@ localTailscale: {
         sending: "送信中…",
       },
       errors: {
-        applyTriageFailed: "レビュー対応を適用できませんでした。",
         followUpFailed: "レビューのフォローアップを送信できませんでした。",
         applyAcceptedFailed: "選択した修正を送信できませんでした。",
       },

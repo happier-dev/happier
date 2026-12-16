@@ -10892,7 +10892,6 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       },
       refinementPlaceholder: "Что нужно уточнить?",
       actions: {
-        applyTriage: "Применить действия по ревью",
         applying: "Применение…",
         askReviewer: "Спросить ревьюера",
         answerQuestion: "Ответить ревьюеру",
@@ -10901,7 +10900,6 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
         sending: "Отправка…",
       },
       errors: {
-        applyTriageFailed: "Не удалось применить действия по ревью.",
         followUpFailed: "Не удалось отправить уточнение по ревью.",
         applyAcceptedFailed: "Не удалось отправить выбранные исправления.",
       },

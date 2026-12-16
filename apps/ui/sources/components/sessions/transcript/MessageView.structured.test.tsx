@@ -91,7 +91,6 @@ vi.mock('@/text', async () => {
                     return `Review findings (${params.count})`;
                 }
                 if (key === 'session.reviewFindings.actions.applyAcceptedFindings') return 'Implement selected fixes';
-                if (key === 'session.reviewFindings.actions.applyTriage') return 'Apply review actions';
                 if (key === 'session.reviewFindings.actions.sending') return 'Sending…';
                 if (key === 'session.reviewFindings.actions.applying') return 'Applying…';
                 return key;
