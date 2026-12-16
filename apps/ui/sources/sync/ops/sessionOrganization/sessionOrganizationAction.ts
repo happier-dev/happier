@@ -2,7 +2,7 @@ import { ACTION_ID_FAMILIES_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { SessionOrganizationContentEnvelopeSchema, type SessionOrganizationContentEnvelope } from '@happier-dev/protocol/sessions/organization/content';
 import { CreateOrUpdateSessionOrganizationTagRequestSchema, DeleteSessionOrganizationTagRequestSchema, SetWorkflowFolderAssignmentResponseV1Schema, type MutateSessionTagAssignmentsRequest } from '@happier-dev/protocol/sessions/organization/mutations';
-import { executeSessionSectionActionV1, isSessionSectionActionIdV1 } from '@happier-dev/protocol/actions/sessionFolders';
+import { executeSessionSectionActionV1, isSessionSectionActionIdV1, SessionSectionSetInputV1Schema } from '@happier-dev/protocol/actions/sessionFolders';
 import { readSessionFolderProjectFactsV1 } from '@happier-dev/protocol/sessions/organization/folders';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { HomeDomainActionIdV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
@@ -53,6 +53,32 @@ export function createSessionOrganizationResourceAction(account: LazyActionAccou
     };
 }
 
+function readMountedFolderMoveSnapshot(
+    state: ReturnType<ReturnType<typeof getStorage>['getState']>,
+    serverId: string,
+    input: unknown,
+) {
+    const request = SessionSectionSetInputV1Schema.parse(input);
+    if ('entityKind' in request) return null;
+    const folderAssignments = [];
+    const complete = state.sessionOrganizationFolderAssignmentsCompleteByServerId[serverId] === true;
+    for (const sessionId of request.sessionIds) {
+        const assignment = state.sessionOrganizationFolderAssignmentsBySessionKey[buildSessionOrganizationSessionKey(serverId, sessionId)];
+        if (!assignment && !complete) return null;
+        if (assignment?.folderId) folderAssignments.push({ sessionId, folderId: assignment.folderId });
+    }
+    const folders = [];
+    const visited = new Set<string>();
+    for (let folderId = request.folderId; folderId !== null;) {
+        const folder = state.sessionOrganizationFoldersByFolderKey[buildSessionOrganizationServerKey(serverId, folderId)];
+        if (!folder || visited.has(folderId)) return null;
+        folders.push(folder);
+        visited.add(folderId);
+        folderId = folder.parentFolderId;
+    }
+    return { folders, folderAssignments };
+}
+
 function createResourceActionRunner(account: LazyActionAccountContext): NonNullable<ActionExecutorDeps['homeDomainAction']> {
     return async ({ actionId, input, archiveSession }) => {
         account.assertCurrent();
@@ -85,12 +111,9 @@ function createResourceActionRunner(account: LazyActionAccountContext): NonNulla
                             buildSessionOrganizationServerKey(account.serverId, id)]);
                         if (folders.every(folder => folder !== undefined)) return { folders, folderAssignments: [] };
                     }
-                    if (actionId === 'session.folder.set' && !request.includeFolders && request.assignmentSessionIds?.length) {
-                        const assignments = request.assignmentSessionIds.map(sessionId => ({ sessionId,
-                            assignment: state.sessionOrganizationFolderAssignmentsBySessionKey[
-                                buildSessionOrganizationSessionKey(account.serverId, sessionId)] }));
-                        if (assignments.every(entry => entry.assignment)) return { folders: [], folderAssignments: assignments
-                            .flatMap(({ sessionId, assignment }) => assignment!.folderId === null ? [] : [{ sessionId, folderId: assignment!.folderId }]) };
+                    if (actionId === 'session.folder.set') {
+                        const snapshot = readMountedFolderMoveSnapshot(state, account.serverId, input);
+                        if (snapshot) return snapshot;
                     }
                     let snapshotReceived = false;
                     const snapshot = await fetchAndApplySessionOrganizationSnapshot({ ...params, request,

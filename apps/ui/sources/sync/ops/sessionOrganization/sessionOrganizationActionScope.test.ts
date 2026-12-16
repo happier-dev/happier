@@ -502,8 +502,11 @@ describe('Session organization Action scope', () => {
             folderId: SetSessionFolderAssignmentRequestSchema.parse(input).folderId }) }));
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
         const account = await captureLazyActionAccountContext(serverId);
+        const { fetchAndApplySessionOrganizationSnapshot } = await import('./fetchSessionOrganizationSnapshot');
+        await fetchAndApplySessionOrganizationSnapshot({ credentials: account.credentials, serverId,
+            requestAtEndpoint: account.request, request: { includeFolders: true, includeAllFolderAssignments: true } });
+        const moveStartedAt = home.requests.length;
         const { getStorage } = await import('@/sync/domains/state/storageStore');
-        getStorage().getState().applySessionFolderAssignments(serverId, [previousAssignment]);
         const { createSessionOrganizationResourceAction, isSessionOrganizationResourceAction } = await import('./sessionOrganizationAction');
         expect(isSessionOrganizationResourceAction('session.folder.set')).toBe(true);
         const execute = createSessionOrganizationResourceAction(account);
@@ -512,6 +515,8 @@ describe('Session organization Action scope', () => {
         const { buildSessionOrganizationSessionKey } = await import('@/sync/domains/session/organization');
         expect(getStorage().getState().sessionOrganizationFolderAssignmentsBySessionKey[buildSessionOrganizationSessionKey(serverId, 'session-a')])
             .toEqual(expect.objectContaining({ sessionId: 'session-a', folderId: 'folder-a' }));
+        expect(home.requests.slice(moveStartedAt).filter(row => row.path.startsWith('/v2/session-organization'))
+            .map(row => new URL(row.path, row.serverUrl).pathname)).toEqual(['/v2/session-organization/batch']);
         account.dispose();
     });
 
