@@ -4,7 +4,7 @@ import { afterEach, expect, it } from 'vitest';
 import { renderScreenWithHappierUi, standardCleanup } from '@/dev/testkit';
 import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 
-import { SessionsLibraryLeadStatus } from './SessionsLibraryCells';
+import { readSessionsLibraryEngine, SessionsLibraryLeadStatus } from './SessionsLibraryCells';
 
 afterEach(standardCleanup);
 
@@ -34,4 +34,11 @@ it('gives an open lead the same done/total chip as the column row', async () => 
   expect(screen.findByTestId('session-row-progress-chip:lead-row')).toBeTruthy();
   expect(screen.getTextContent()).toContain('1/2');
   expect(screen.findByTestId('session-row-progress-chip:quiet-row')).toBeNull();
+});
+
+it('names the Engine by its Agent catalog title, not the raw agent id', () => {
+  const session = createSessionListRenderableSessionFixture({
+    metadata: { path: '/Users/tester/project', host: 'dev', flavor: 'claude' },
+  });
+  expect(readSessionsLibraryEngine(session)).toBe('Claude');
 });

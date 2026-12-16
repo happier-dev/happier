@@ -15,7 +15,7 @@ import { useSessionListBranches } from '@/components/sessions/shell/useSessionLi
 import { useSessionListFoldCommands } from '@/components/sessions/shell/useSessionListFoldCommands';
 import { buildSessionListProjectHeaderViewModels } from '@/components/sessions/shell/sessionListProjectHeaderViewModels';
 import { filterSessionListItemsForHeaderControls } from '@/components/sessions/shell/sessionListFilters';
-import { readSessionListDisplayModelId, readSessionListEndedDurationMs, readSessionListScmFacts } from '@/components/sessions/shell/sessionListRowViewModels';
+import { readSessionListEndedDurationMs, readSessionListScmFacts } from '@/components/sessions/shell/sessionListRowViewModels';
 import { sessionTagKey } from '@/components/sessions/shell/sessionTagUtils';
 import { resolveSessionListViewEmptyState } from '@/components/sessions/shell/sessionListViewEmptyStateModel';
 import { useSessionListSearchTextByKey } from '@/components/sessions/shell/useSessionListSearchTextByKey';
@@ -56,7 +56,7 @@ import { composeSessionsLibraryScene, type SessionsLibraryTab } from './sessions
 import { SESSIONS_LIBRARY_VIEW, useSessionsLibraryCoverage } from './useSessionsLibraryCoverage';
 import { formatSessionPath } from '@/utils/sessions/formatPathRelativeToHome';
 import { SessionsLibraryUsage } from './SessionsLibraryUsage';
-import { SessionsLibraryAge, SessionsLibraryGlyph, SessionsLibraryLeadStatus, SessionsLibraryMachine, SessionsLibraryStatus } from './SessionsLibraryCells';
+import { SessionsLibraryAge, SessionsLibraryGlyph, SessionsLibraryLeadStatus, SessionsLibraryMachine, SessionsLibraryStatus, readSessionsLibraryEngine } from './SessionsLibraryCells';
 
 const COLLECTION_ID = 'happier.sessions';
 const EMPTY = Object.freeze([]);
@@ -201,12 +201,8 @@ export function SessionsLibrary() {
                 const at = readSessionListMeaningfulActivityAt(row.session) || runOf(row)?.updatedAt;
                 return at ? <SessionsLibraryAge at={at} /> : null;
             } },
-            { key: 'engine', title: t('sessionsList.library.engineAndModel'), minWidth: 110, priority: 1, defaultHidden: true, render: row => {
-                if (!row.session) return null;
-                const engine = row.session.metadata?.flavor;
-                const model = readSessionListDisplayModelId(row.session);
-                return engine && model ? `${engine} · ${model}` : engine ?? model;
-            } },
+            { key: 'engine', title: t('sessionsList.library.engineAndModel'), minWidth: 110, priority: 1, defaultHidden: true,
+                render: row => row.session ? readSessionsLibraryEngine(row.session) : null },
             { key: 'branch', title: t('sessionsList.library.branch'), minWidth: 100, priority: 1, defaultHidden: true, render: row => row.session?.metadata?.branch },
             { key: 'pullRequest', title: t('sessionsList.library.pullRequest'), minWidth: 95, priority: 1, defaultHidden: true, visibleOnly: true,
                 render: row => <SessionsLibraryScm row={row} field="pullRequest" /> },

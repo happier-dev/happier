@@ -15,6 +15,9 @@ import type { SessionListRenderableSession } from '@/sync/domains/session/listin
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { useSessionStatus } from '@/utils/sessions/sessionUtils';
+import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
+import { readSessionListDisplayModelId } from '@/components/sessions/shell/sessionListRowViewModels';
+import { readSessionRowPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 
 const IDENTITY = resolveSessionListRowIdentityMetrics({
   density: 'minimal',
@@ -38,6 +41,17 @@ function useSessionsLibraryWorkStatus(session: SessionListRenderableSession) {
     }),
     [awareness, session],
   );
+}
+
+/**
+ * Engine and model: the Agent by its catalog name (the one the row's mark and the Agent filter use), then the model the
+ * Session runs, never the raw agent id.
+ */
+export function readSessionsLibraryEngine(session: SessionListRenderableSession): string | null {
+  const agentId = readSessionRowPresentationAgentId(session);
+  const engine = agentId ? resolveAgentCatalogTitle(agentId) : null;
+  const model = readSessionListDisplayModelId(session);
+  return engine && model ? `${engine} · ${model}` : engine ?? model;
 }
 
 /** The Agent mark the Session list row leads with. */
