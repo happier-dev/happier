@@ -78,7 +78,10 @@ describe('host review launch selection lifecycle', () => {
         const { handler } = mount();
         const selecting = handler(reviewRequest());
         const presentation = await shown.promise;
-        expect(show.mock.calls[0]?.[0].chrome).toMatchObject({ scrollHost: 'bounded', bodyScroll: 'none', anchor });
+        expect(show.mock.calls[0]?.[0]).toMatchObject({
+            webPlacement: 'top',
+            chrome: { header: 'question', scrollHost: 'bounded', bodyScroll: 'auto', anchor },
+        });
         expect(presentation).toMatchObject({ sessionId: 'prepared-session', serverId: 'session-home' });
         const result: LaunchSelection = { kind: 'executionRunLaunch', input: {
             secretReferenceOverlay: { v: 1, bindings: { OPENAI_API_KEY: { ref: 'happier:shared-secret:v1:selected-key', revision: 7 } } },
