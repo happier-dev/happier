@@ -5,7 +5,7 @@ export function ClaudeConnectRedirect() {
   const router = useRouter();
 
   React.useEffect(() => {
-    router.replace('/(app)/settings/connected-services/anthropic');
+    router.redirect('/(app)/settings/connected-services/anthropic');
   }, [router]);
 
   return null;

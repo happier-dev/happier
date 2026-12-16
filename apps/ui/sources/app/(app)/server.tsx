@@ -3,6 +3,7 @@ import { useLocalSearchParams } from 'expo-router';
 import { useMarkLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
 import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useAuth } from '@/auth/context/AuthContext';
 
 import { HomeRecoveryAuthenticationFlow } from '@/components/account/auth/HomeRecoveryAuthenticationFlow';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
@@ -30,6 +31,7 @@ function resolveForward(params: RouteParams): Readonly<{ pathname: string; param
  */
 export default function ServerConfigRoute() {
     const router = useRouter();
+    const signedIn = useAuth().isAuthenticated;
     const params = useLocalSearchParams<RouteParams>();
     const recovery = React.useMemo(() => parseServerSettingsRouteParams(params).recovery, [params]);
     useMarkLaunchDestinationBodyMounted(recovery !== null);
@@ -39,11 +41,11 @@ export default function ServerConfigRoute() {
         handledRef.current = true;
         const route = parseServerSettingsRouteParams(params);
         if (route.url) {
-            openAddHome(router, { replace: true, address: route.url, auto: route.auto, source: route.source ?? undefined });
+            openAddHome({ push: router.push, replace: router.redirect }, { replace: true, address: route.url, auto: route.auto, source: route.source ?? undefined, signedIn });
             return;
         }
-        router.replace(resolveForward(params) as never);
-    }, [params, recovery, router]);
+        router.redirect(resolveForward(params) as never);
+    }, [params, recovery, router, signedIn]);
 
     if (!recovery) return null;
     return (

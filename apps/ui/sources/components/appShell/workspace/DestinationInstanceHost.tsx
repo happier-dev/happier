@@ -478,12 +478,17 @@ function useWorkspaceOrExpoRouter() {
     const router = useRouter();
     return React.useMemo(() => {
         if (!workspace) return { ...router, redirect: router.replace, replaceAdmitted: router.replace, pushRetainingCurrent: router.push, retainCurrent: () => {} };
-        const { active, openHref, navigationForTab, back, read } = workspace;
+        const { active, openHref, navigationForTab, back, read, deferUntilAdmitted } = workspace;
         const navigate: typeof router.push = (href, options) => {
             if (!read().inputPending && !openHref(resolveHref(href))) router.push(href, options);
         };
         const replace: typeof router.replace = (href, options) => {
             if (!read().inputPending && !openHref(resolveHref(href), { replace: true })) router.replace(href, options);
+        };
+        // A programmatic redirect (a route qualifying or forwarding itself) waits for admission; input stays refused.
+        const redirect: typeof router.replace = (href, options) => {
+            if (read().inputPending) deferUntilAdmitted(() => redirect(href, options));
+            else replace(href, options);
         };
         const replaceAdmitted: typeof router.replace = (href, options) => {
             const current = read();
@@ -509,7 +514,7 @@ function useWorkspaceOrExpoRouter() {
             if (!navigation.retainCurrent) throw new Error('The workspace navigation owner did not supply pane retention');
             navigation.retainCurrent();
         };
-        return { ...router, push: navigate, navigate, replace, redirect: replace, replaceAdmitted, pushRetainingCurrent, retainCurrent,
+        return { ...router, push: navigate, navigate, replace, redirect, replaceAdmitted, pushRetainingCurrent, retainCurrent,
             back: () => { if (!read().inputPending) (active ? back : router.back)(); },
             canGoBack: () => !read().inputPending && (active ? read().canGoBack === true : router.canGoBack()) };
     }, [router, workspace]);

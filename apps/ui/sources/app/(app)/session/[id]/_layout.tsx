@@ -75,8 +75,9 @@ export default function OrdinarySessionRouteLayout() {
     React.useEffect(() => {
         if (qualifiedHref) {
             // The destination navigation owner must update the retained leaf,
-            // too. Expo layout setParams alone leaves that leaf unqualified.
-            router.replace(qualifiedHref);
+            // too. Expo layout setParams alone leaves that leaf unqualified. A cold link qualifies
+            // before the Account is admitted, so this is a redirect: it waits for admission.
+            router.redirect(qualifiedHref);
         }
     }, [qualifiedHref, router]);
     // Select the one carrier fact: the whole record changes on every streamed turn write.

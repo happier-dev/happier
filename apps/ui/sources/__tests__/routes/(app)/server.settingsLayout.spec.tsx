@@ -22,9 +22,11 @@ afterEach(standardCleanup);
 
 // Transform the real route graph during collection, outside the per-interaction test budget.
 const Screen = (await import('@/app/(app)/server')).default;
+const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+const { ModalProvider, useModal } = await import('@/modal/ModalProvider');
 
-async function renderServerRoute() {
-    return renderScreen(<Screen />);
+async function renderServerRoute(credentials: React.ComponentProps<typeof InjectedAuthProvider>['credentials'] = null) {
+    return renderScreen(<InjectedAuthProvider credentials={credentials}><Screen /></InjectedAuthProvider>);
 }
 
 describe('/server legacy entry', () => {
@@ -37,6 +39,24 @@ describe('/server legacy entry', () => {
         route.module.router.setParams({ url: 'https://company.example.test', auto: '1', source: 'notification' });
         await renderServerRoute();
         expect(route.spies.replace).toHaveBeenCalledWith('/?step=home&server=https%3A%2F%2Fcompany.example.test');
+    });
+
+    it('opens Add a Home with the link\'s address when a signed-in device launches cold on the link', async () => {
+        let open: ReturnType<typeof useModal>['state']['modals'] = [];
+        function OpenDialogs() {
+            open = useModal().state.modals;
+            return null;
+        }
+        route.module.router.setParams({ url: 'https://company.example.test' });
+        // The app's order (`app/_layout`): the Account, the dialog host and the link's route all mount in one commit,
+        // so neither the Account nor the host has run its effects when the route forwards.
+        await renderScreen(
+            <InjectedAuthProvider credentials={{ token: 'signed-in-token', secret: 'secret' }}>
+                <ModalProvider><OpenDialogs /><Screen /></ModalProvider>
+            </InjectedAuthProvider>,
+        );
+        expect(route.spies.replace).toHaveBeenCalledWith('/settings/server');
+        expect(open).toMatchObject([{ visible: true, props: { initialAddress: 'https://company.example.test' } }]);
     });
 
     it('preserves an explicitly empty group seed in the new-group draft', async () => {

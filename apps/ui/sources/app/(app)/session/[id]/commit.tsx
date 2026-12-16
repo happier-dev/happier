@@ -75,7 +75,7 @@ export function CommitScreen() {
             title: sha.slice(0, 7),
             resource: { kind: 'commit', commitHash: sha },
         }, { intent: 'preview' });
-        router.replace({ pathname: '/session/[id]', params: routeScope.withParams({ id: sessionId }) } as any);
+        router.redirect({ pathname: '/session/[id]', params: routeScope.withParams({ id: sessionId }) } as any);
     }, [openDetailsTab, routeScope, router, sessionId, sha, shouldRedirect]);
 
     React.useEffect(() => {
@@ -95,7 +95,7 @@ export function CommitScreen() {
             },
             { intent: 'preview' },
         );
-        router.replace({
+        router.redirect({
             pathname: '/session/[id]/details',
             params: routeScope.withParams({
                 id: sessionId,

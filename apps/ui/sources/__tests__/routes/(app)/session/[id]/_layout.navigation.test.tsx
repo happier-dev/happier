@@ -9,6 +9,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createSessionRouteHomesFixture, installSessionRouteCommonModuleMocks } from './sessionRouteTestHelpers';
+import type { WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 
 const routeRuntime = vi.hoisted(() => ({ pathname: '/session/session-unloaded', replace: vi.fn() }));
 
@@ -81,4 +82,35 @@ it('keeps the cold parsed child file target when its sole Home qualifies the rou
         <ExpoRoot context={context} location={new URL('https://happier.test/session/session-unloaded/file?path=src%2Fa.ts&startLine=7')} />
     </InjectedAuthProvider>);
     expect(routeRuntime.replace).toHaveBeenCalledWith('/session/session-unloaded/file?serverId=home-b&path=src%2Fa.ts&startLine=7');
+});
+
+it('qualifies a cold sole-Home Session link once the workspace admits the Account, so the page never stays blank', async () => {
+    homesFixture.seed(['home-b']);
+    // Loaded here, not at the top: a static import would load the navigation modules before this file installs their mocks.
+    const { WorkspaceNavigationProvider } = await import('@/components/appShell/workspace/WorkspaceNavigationContext');
+    const { createWorkspaceState } = await import('@/components/appShell/workspace/workspaceState');
+    const unavailable = () => { throw new Error('Unexpected workspace navigation'); };
+    const pending: WorkspaceNavigationContextValue = {
+        active: false, inputPending: true, canGoBack: false, canGoForward: false,
+        state: createWorkspaceState({ id: 'home-tab', target: { kind: 'home', params: {} }, pinned: false, preview: false }),
+        openHref: () => false, activateTab: unavailable, closeTab: unavailable, closeTabs: unavailable, dispatch: unavailable,
+        navigationForTab: unavailable, registerBackStep: () => () => {}, back: () => {}, forward: () => {},
+    };
+    let admit: () => void = () => {};
+    function AdmittingWorkspace(props: React.PropsWithChildren) {
+        const [value, setValue] = React.useState(pending);
+        admit = () => setValue({ ...pending, inputPending: false });
+        return <WorkspaceNavigationProvider value={value}>{props.children}</WorkspaceNavigationProvider>;
+    }
+    const context = getMockContext({
+        _layout: () => <AdmittingWorkspace><Root /></AdmittingWorkspace>,
+        'session/[id]/_layout': Layout,
+        'session/[id]/index': () => React.createElement('SessionChild'),
+    });
+    await renderScreen(<InjectedAuthProvider credentials={null}>
+        <ExpoRoot context={context} location={new URL('https://happier.test/session/session-unloaded')} />
+    </InjectedAuthProvider>);
+    // Account admission is the fact this route waits on: navigation issued before it is refused.
+    await act(async () => { admit(); });
+    expect(routeRuntime.replace).toHaveBeenCalledWith('/session/session-unloaded?serverId=home-b');
 });

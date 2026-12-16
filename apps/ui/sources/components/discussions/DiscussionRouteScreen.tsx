@@ -1,13 +1,11 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { Stack, useLocalSearchParams, useNavigation, useRouter, useIsFocused, type Href } from '@/components/appShell/workspace/destinationRoute';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
 import { normalizeSessionMobileSurface } from '@/components/workspaceCockpit/session/sessionCockpitState';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
-import { Icon } from '@/components/ui/icons/Icon';
-import { HAPPIER_PAGE_METRICS, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -19,16 +17,15 @@ import { DiscussionsColumn } from './DiscussionsColumn';
 import { DiscussionPaneHost } from './DiscussionRightSidebar';
 import { useOpenDiscussion } from './useOpenDiscussion';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
+import { UnavailableDestinationPage } from '@/components/navigation/UnavailableDestinationPage';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
 import { createDiscussionClient } from '@/sync/api/discussions/discussionActions';
 import { getDiscussionRepository } from '@/sync/ops/discussions/discussionRepositoryRegistry';
 import { useDiscussionActiveListSnapshot } from '@/sync/ops/discussions/useDiscussionRepositorySnapshot';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { buildDiscussionRouteHref, buildDiscussionsRouteHref, readDiscussionRouteAnchor, readDiscussionRouteDraftId } from './discussionRoutes';
-import { motionTokens } from '@/components/ui/motion/motionTokens';
-import { Text } from '@/components/ui/text/Text';
 import { artifactViewRoute } from '@/components/artifacts/artifactBrowserModel';
-import { useArtifact, useSetting } from '@/sync/domains/state/storage';
+import { useSetting } from '@/sync/domains/state/storage';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { isMobileWorkspaceCockpitEnabled } from '@/components/workspaceCockpit/mobileWorkspaceExperience';
 import { normalizeDiscussionMobileSurface } from '@/components/workspaceCockpit/discussion/discussionCockpitState';
@@ -36,14 +33,14 @@ import { randomUUID } from '@/platform/randomUUID';
 
 const NO_SERVER_IDS: readonly string[] = Object.freeze([]);
 
-const styles = StyleSheet.create((theme) => ({
+const styles = StyleSheet.create(() => ({
     root: { flex: 1 },
     // The index page's invitation sits in the middle of the page (lab T2-E).
     indexPage: { flex: 1, justifyContent: 'center' },
-    headerButton: { minWidth: HAPPIER_PAGE_METRICS.controlHeightPx, minHeight: HAPPIER_PAGE_METRICS.controlHeightPx, alignItems: 'center', justifyContent: 'center' },
-    headerBackLabelled: { flexDirection: 'row', gap: theme.space.s8 },
-    headerBackLabel: { flexShrink: 1 },
 }));
+
+// Every Discussion surface draws its own navigation band, the unavailable page included.
+const SCREEN_OPTIONS = Object.freeze({ headerShown: false });
 
 function readParam(value: string | string[] | undefined): string | null {
     const raw = Array.isArray(value) ? value[0] : value;
@@ -54,7 +51,6 @@ function readParam(value: string | string[] | undefined): string | null {
 export function DiscussionRouteScreen(props: Readonly<{
     kind: 'list' | 'new' | 'discussion' | 'conversation';
 }>): React.ReactElement {
-    const { theme } = useUnistyles();
     const router = useRouter();
     const navigation = useNavigation();
     const params = useLocalSearchParams<{
@@ -97,10 +93,8 @@ export function DiscussionRouteScreen(props: Readonly<{
     // focused route is the visible Discussion surface for read and presence.
     const routeFocused = useIsFocused();
     const sourceSurface = normalizeSessionMobileSurface(readParam(params.sourceSurface)) ?? 'discussions';
-    // Opened from a passage in a Doc: Back names that Doc and returns to it (lab K1-Ap).
+    // Opened from a passage in a Doc: Back returns to that Doc (lab K1-Ap).
     const returnArtifactId = readParam(params.returnArtifactId);
-    const returnArtifact = useArtifact(returnArtifactId ?? '');
-    const returnLabel = returnArtifactId && returnArtifact ? (returnArtifact.title || t('artifacts.untitled')) : null;
     const fallbackHref = returnArtifactId ? artifactViewRoute(returnArtifactId)
         : serverId ? buildDiscussionsRouteHref({ serverId }) : '/';
     React.useEffect(() => {
@@ -121,46 +115,23 @@ export function DiscussionRouteScreen(props: Readonly<{
         navigation,
         fallbackHref: fallbackHref as Href,
     }), [fallbackHref, navigation, router]);
-    const headerLeft = React.useCallback(() => (
-        <HappierPressable
-            accessibilityRole="button"
-            accessibilityLabel={returnLabel ?? t('common.back')}
-            testID="session-discussion-back"
-            onPress={onBack}
-            style={({ pressed }) => [styles.headerButton, returnLabel ? styles.headerBackLabelled : null,
-                pressed ? { opacity: motionTokens.press.opacity } : null]}
-        >
-            <Icon name="arrow-left" size={20} color={theme.colors.chrome.header.foreground} />
-            {returnLabel ? (
-                <Text variant="body" emphasis="medium" numberOfLines={1} style={[styles.headerBackLabel, { color: theme.colors.chrome.header.foreground }]}>
-                    {returnLabel}
-                </Text>
-            ) : null}
-        </HappierPressable>
-    ), [onBack, returnLabel, theme.colors.chrome.header.foreground]);
-    // Valid draft and thread surfaces own the same navigation band. Invalid draft
-    // parameters still need the route's way back because no conversation can mount.
     const columnVisible = useAppShellColumn().columnVisible;
     // The mounted Discussion lends this presentation to both phone chrome presenters.
     const deviceType = useDeviceType();
     const mobileWorkspaceExperience = useSetting('mobileWorkspaceExperienceV1');
     const phoneSurfaces = !columnVisible && isMobileWorkspaceCockpitEnabled({ deviceType, mobileWorkspaceExperience });
     const mobileSurface = normalizeDiscussionMobileSurface(readParam(params.mobileSurface)) ?? 'chat';
-    const screenOptions = React.useMemo(() => ({
-        headerShown: !columnVisible && kind === 'new' && (!address || anchor === null || draftId === null),
-        // The labelled Back already says where this thread lives; a second title would repeat it.
-        headerTitle: returnLabel ? '' : kind === 'new'
-            ? t('session.collaboration.discussion.newDiscussion')
-            : t('session.collaboration.discussion.title'),
-        headerLeft,
-    }), [address, anchor, columnVisible, draftId, headerLeft, kind, returnLabel]);
+    // No Discussion surface can mount for this link; on a phone its page keeps Back.
+    const unopenable = !address || (kind === 'new' && (anchor === null || draftId === null)) || (kind === 'discussion' && !discussionId);
 
     return (
         <View style={styles.root}>
-            <Stack.Screen options={screenOptions} />
+            <Stack.Screen options={SCREEN_OPTIONS} />
             <SurfaceStateSizeProvider size={deviceType === 'phone' ? 'phone' : 'page'}>
-            {!address || (kind === 'new' && (anchor === null || draftId === null)) || (kind === 'discussion' && !discussionId) ? (
-                <SurfaceStateCard kind="unavailable" title={t('common.unavailable')} />
+            {unopenable ? (
+                columnVisible
+                    ? <SurfaceStateCard kind="unavailable" title={t('common.unavailable')} />
+                    : <UnavailableDestinationPage testID="discussion-unavailable" title={t('common.unavailable')} fallbackHref={fallbackHref as Href} />
             ) : kind === 'list' ? (
                 !columnVisible
                     ? <DiscussionsColumn surface="page" />

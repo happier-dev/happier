@@ -107,6 +107,8 @@ export type WorkspaceRouterFacts = Readonly<Pick<WorkspaceNavigationContextValue
         catalog: readonly CompactAppDestination[];
         hasPhone: boolean;
         read: () => WorkspaceNavigationContextValue;
+        /** Runs `navigate` once the Account is admitted; the latest pending redirect wins. */
+        deferUntilAdmitted: (navigate: () => void) => void;
     }>;
 const WorkspaceRouterFactsContext = React.createContext<WorkspaceRouterFacts | null>(null);
 type WorkspaceRouterOperations = Omit<WorkspaceRouterFacts, 'catalog' | 'hasPhone'>;
@@ -168,9 +170,20 @@ export function WorkspaceNavigationProvider(props: React.PropsWithChildren<{
     }));
     React.useLayoutEffect(() => { for (const listener of focusedRouteListeners) listener(); }, [focusedRouteListeners, focusedRoute]);
     const { active, openHref, navigationForTab } = props.value;
+    // A redirect issued before admission (a cold link's route qualifying itself) is the route's only way
+    // forward; navigation is refused until then, so it runs when admission lands instead of being lost.
+    const admittedRedirect = React.useRef<(() => void) | null>(null);
+    const inputPending = props.value.inputPending === true;
+    React.useEffect(() => {
+        if (inputPending) return;
+        const navigate = admittedRedirect.current;
+        admittedRedirect.current = null;
+        navigate?.();
+    }, [inputPending]);
     // `back` is rebuilt per publication; the facts delegate to the latest one so their identity follows capabilities only.
     const routerOperations = React.useMemo<WorkspaceRouterOperations>(() => ({ active, openHref, navigationForTab,
-        back: () => latest.current.back(), read: () => latest.current }),
+        back: () => latest.current.back(), read: () => latest.current,
+        deferUntilAdmitted: (navigate) => { admittedRedirect.current = navigate; } }),
         [active, navigationForTab, openHref]);
     const routerFacts = React.useMemo<WorkspaceRouterFacts>(() => ({ ...routerOperations, catalog, hasPhone: phone }),
         [catalog, phone, routerOperations]);

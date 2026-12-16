@@ -345,22 +345,24 @@ export function ModalProvider({ active = true, children }: ModalProviderProps) {
         });
     }, []);
 
-    useEffect(() => {
-        if (!active) {
-            return undefined;
-        }
-
-        const unregisterProvider = Modal.registerProvider({
+    // Registered before any child's effect of the same commit: on a cold launch a link's route mounts together with
+    // this host and presents from its own effect, which would otherwise find no host and lose the dialog.
+    React.useLayoutEffect(() => {
+        if (!active) return undefined;
+        return Modal.registerProvider({
             isRoot: reportToParent === null,
             showModal,
             hideModal,
             hideAllModals,
             updateCustomModalProps,
         });
+    }, [active, reportToParent, showModal, hideModal, hideAllModals, updateCustomModalProps]);
+
+    useEffect(() => {
+        if (!active) return undefined;
         return () => {
-            // Restore the previous host before settling this host's work so a
-            // continuation can re-present through the canonical provider stack.
-            unregisterProvider();
+            // The layout cleanup above has already restored the previous host, so a
+            // continuation settled here re-presents through the canonical provider stack.
             const ownedModals = stateRef.current.modals;
             const nextState = { modals: [] };
             stateRef.current = nextState;
@@ -381,7 +383,7 @@ export function ModalProvider({ active = true, children }: ModalProviderProps) {
                 }
             }
         };
-    }, [active, reportToParent, showModal, hideModal, hideAllModals, updateCustomModalProps]);
+    }, [active]);
 
     const topVisibleIndex = findLastIndex(state.modals, modal => modal.visible && !isSuspended(modal, routeHref));
     const presentingModal = topVisibleIndex >= 0;

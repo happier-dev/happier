@@ -68,13 +68,13 @@ export function FileScreen() {
     React.useEffect(() => {
         if (!isUnsafeFilePath) return;
         if (!sessionId) return;
-        router.replace({ pathname: '/session/[id]', params: routeScope.withParams({ id: sessionId }) } as any);
+        router.redirect({ pathname: '/session/[id]', params: routeScope.withParams({ id: sessionId }) } as any);
     }, [isUnsafeFilePath, routeScope, router, sessionId]);
 
     React.useEffect(() => {
         if (!shouldRedirect) return;
         openDetailsTab(createWorkspaceFileDetailsTab(filePath, deepLinkAnchor?.anchor, deepLinkAnchor?.source, initialView), { intent: 'preview' });
-        router.replace({ pathname: '/session/[id]', params: routeScope.withParams({ id: sessionId }) } as any);
+        router.redirect({ pathname: '/session/[id]', params: routeScope.withParams({ id: sessionId }) } as any);
     }, [deepLinkAnchor, filePath, initialView, openDetailsTab, routeScope, router, sessionId, shouldRedirect]);
 
     React.useEffect(() => {
@@ -90,7 +90,7 @@ export function FileScreen() {
             createWorkspaceFileDetailsTab(filePath, deepLinkAnchor?.anchor, deepLinkAnchor?.source, initialView),
             { intent: 'preview' },
         );
-        router.replace({
+        router.redirect({
             pathname: '/session/[id]/details',
             params: routeScope.withParams({
                 id: sessionId,

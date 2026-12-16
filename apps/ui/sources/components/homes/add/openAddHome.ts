@@ -17,8 +17,13 @@ export function openAddHome(router: Pick<ImperativeRouter, 'push' | 'replace'>, 
     source?: 'notification';
     path?: AddHomePath;
     onWelcomeHomeStep?: () => void;
+    /**
+     * The caller's Account presentation (`useAuth().isAuthenticated`). A route that forwards on mount passes it: on a
+     * cold launch the route mounts in the Account provider's first commit, before `getCurrentAuth()` is published.
+     */
+    signedIn?: boolean;
 }> = {}): void {
-    const signedIn = getCurrentAuth()?.isAuthenticated === true;
+    const signedIn = options.signedIn ?? getCurrentAuth()?.isAuthenticated === true;
     if (!signedIn && options.onWelcomeHomeStep) {
         options.onWelcomeHomeStep();
         return;

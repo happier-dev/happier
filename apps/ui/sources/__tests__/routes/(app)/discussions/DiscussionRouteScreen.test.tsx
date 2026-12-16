@@ -51,6 +51,8 @@ vi.mock('@legendapp/list/react-native', async (importOriginal) => {
 });
 
 await prepareSessionPaneRuntimeForTests();
+// Load the screen's module graph here: a cold load inside the first case can spend its whole time budget.
+await import('@/components/discussions/DiscussionRouteScreen');
 const homes = createHomeGovernanceHarness();
 const runtime = installSessionPaneRuntimeTestHarness({ sessionId: 'session-1',
     credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }) },
@@ -208,6 +210,17 @@ describe('DiscussionRouteScreen', () => {
         });
         expect(screen.findByType(DiscussionDetailsView).props.target.address).not.toHaveProperty('sessionId');
         expect(screen.findAllByTestId('session-discussion-route-loading')).toHaveLength(0);
+    });
+
+    it('keeps Back when the link names no Discussion it can open, so the page is never a dead end', async () => {
+        routeParams = { serverId: runtime.serverId } as typeof routeParams;
+        const screen = await renderDiscussionRoute('discussion');
+        try {
+            expect(screen.findAllByTestId('discussion-unavailable')).not.toHaveLength(0);
+            await screen.pressByTestIdAsync('unavailable-destination.back');
+            // A cold link has nothing behind it, so Back leaves for this Home's Discussions.
+            expect(routerReplaceSpy).toHaveBeenCalledWith(`/discussions?serverId=${encodeURIComponent(runtime.serverId)}`);
+        } finally { await screen.unmount(); }
     });
 
     it('keeps an edited decision sheet mounted across desktop and phone layouts', async () => {

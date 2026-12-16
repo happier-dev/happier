@@ -77,7 +77,7 @@ export function TerminalScreenRoute() {
         if (!sessionId) return;
         if (!sessionHydrated) return;
         if (terminalEnabled && dockLocation === 'bottom') {
-            router.replace({ pathname: '/session/[id]', params: routeScope.withParams({ id: sessionId, bottom: 'terminal' }) });
+            router.redirect({ pathname: '/session/[id]', params: routeScope.withParams({ id: sessionId, bottom: 'terminal' }) });
         } else if (!terminalEnabled) {
             safeRouterBack({ router, navigation, fallbackHref: routeScope.buildHref(sessionId) });
         }
