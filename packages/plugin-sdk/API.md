@@ -3867,6 +3867,7 @@
 | `./scm/hosting` | `readScmHostingBasicCredentials` | value | any |
 | `./scm/hosting` | `readScmHostingBearerToken` | value | any |
 | `./scm/hosting` | `requestForgeJson` | value | any |
+| `./scm/hosting` | `resolveScmHostingConnectedAccountPurposeV1` | value | any |
 | `./scm/hosting` | `resolveScmHostingProviderFollowupAllowedBaseUrl` | value | any |
 | `./scm/hosting/runtime` | `readCurrentHostingProviderRuntimeServices` | value | daemon |
 | `./scm/hosting/runtime` | `runWithHostingProviderRuntimeServices` | value | daemon |
