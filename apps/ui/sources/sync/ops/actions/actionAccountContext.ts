@@ -339,13 +339,14 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
     };
     try {
         throwIfAborted(signal);
-        const credentials = await TokenStorage.getCredentialsForServerUrl(profile.serverUrl, { serverId });
+        const storedCredentials = await TokenStorage.getCredentialsForServerUrl(profile.serverUrl, { serverId });
         assertCurrent();
         throwIfAborted(signal);
-        if (!credentials) {
+        if (!storedCredentials) {
             const { AccountStorageCurrentnessUnavailableError } = await import('@/sync/encryption/accountStorageContext');
             throw new AccountStorageCurrentnessUnavailableError(undefined, 'unauthorized', 'action_home_signed_out');
         }
+        const credentials: AuthCredentials = storedCredentials;
         let currentCredentials = credentials;
         admittedCredentials = credentials;
         admitHomeCredential(serverId, credentials);
