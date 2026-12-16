@@ -1,3 +1,4 @@
+import { isConnectedServiceCredentialHealthStatusUsable } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
@@ -162,7 +163,7 @@ export function createDaemonTeamCredentialDirectMaterialReconciler(params: Reado
       && candidate.ref.service.localId === account.service.localId
       ? candidate
       : undefined;
-    if (!profile || profile.status !== 'connected') return null;
+    if (!profile || !isConnectedServiceCredentialHealthStatusUsable(profile.status)) return null;
     const material = await params.establishedRuntimeOwner.readMaterialSnapshot({ account, signal });
     return createConnectedAccountTeamCredentialSourceSnapshot({
       source,
@@ -292,7 +293,7 @@ export function createDaemonTeamCredentialDirectMaterialReconciler(params: Reado
               const account = { service: currentSource.target.service, accountId: sourceMember.connectedAccountId };
               const listed = await listAccounts(account.service, effectiveSignal);
               const profile = listed.byAccountId.get(account.accountId);
-              if (!profile || profile.status !== 'connected') return null;
+              if (!profile || !isConnectedServiceCredentialHealthStatusUsable(profile.status)) return null;
               const material = await params.establishedRuntimeOwner.readMaterialSnapshot({ account, signal: effectiveSignal });
               return createConnectedPoolMemberTeamCredentialSourceSnapshot({
                 source: currentSource,
