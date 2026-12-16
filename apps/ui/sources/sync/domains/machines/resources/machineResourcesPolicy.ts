@@ -1,3 +1,4 @@
+import { isVersionSupported } from '@/utils/system/versionUtils';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { readMachineResourcesPolicyV1SnapshotFromMetadata, type MachineResourcesPolicyGetResultV1 } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import { MachinePublishedResourceSummaryV1Schema } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
@@ -30,7 +31,10 @@ export function selectMachineResourcesPolicyEditInputs(machine: Machine | null, 
     const presence = machine ? resolveMachinePickerPresence(machine, undefined, scope, undefined, observedReachability).status : 'unknown';
     const state: unknown = machine?.daemonState;
     const resources = typeof state === 'object' && state !== null && 'resources' in state ? state.resources : null;
-    return [presence, MachinePublishedResourceSummaryV1Schema.safeParse(resources).success, canManageMachine(machine)] as const;
+    // Policy writes use their own Action; a first Vitals sample is not a prerequisite.
+    const supportsPolicy = MachinePublishedResourceSummaryV1Schema.safeParse(resources).success
+        || isVersionSupported(machine?.metadata?.happyCliVersion);
+    return [presence, supportsPolicy, canManageMachine(machine)] as const;
 }
 
 export function readMachineResourcesPolicyReadOnlyReason(

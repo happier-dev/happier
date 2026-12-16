@@ -241,6 +241,26 @@ describe('Machine resources policy Action saves', () => {
         expect(transport.rpc).not.toHaveBeenCalled();
     });
 
+    it('enables sampling through the policy Action before a supported daemon has its first sample', async () => {
+        const target = await actionHome();
+        const initial = machine();
+        setMachine({ ...initial, daemonState: {}, metadata: { ...initial.metadata!, happyCliVersion: '0.3.0' } }, target.id);
+        const policy = MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode: 'always' } });
+        transport.rpc.mockResolvedValue({ status: 'applied', policy, revision: 2 });
+        const hook = await renderHook(() => useMachineResourcesPolicy({ serverId: target.id, machineId: 'machine' }));
+        try {
+            await act(async () => { await waitForHomeGovernance(() => expect(hook.getCurrent()).toMatchObject({ editable: true, readOnlyReason: null })); });
+            await act(async () => {
+                expect(await hook.getCurrent().set({ monitoring: { mode: 'always' } }))
+                    .toMatchObject({ saved: true, status: 'applied', policy, revision: 2 });
+            });
+            expect(transport.rpc).toHaveBeenCalledWith(expect.objectContaining({ method: 'machines.resources.policy.set',
+                machineId: 'machine', serverId: target.portableId,
+                payload: expect.objectContaining({ expectedRevision: 1, patch: { monitoring: { mode: 'always' } } }) }));
+            expect(hook.getCurrent()).toMatchObject({ policy, revision: 2, editable: true });
+        } finally { await hook.unmount(); }
+    });
+
     it('sends a minimal patch through the canonical Action and keeps the policy-only receipt until sync catches up', async () => {
         const target = await actionHome();
         const initial = machine();
