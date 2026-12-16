@@ -6,7 +6,9 @@ import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-na
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useShallow } from 'zustand/react/shallow';
 import { deriveLinkFromHostedMetadata } from '@happier-dev/agents';
+import { readStoredSessionMessagesFromStateLike } from '@happier-dev/session-core/messages';
 
+import { buildActivityPreviewText } from '@/activity/attention/buildActivityPreviewText';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -28,9 +30,10 @@ import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalChromeCardConfig, CustomModalInjectedProps } from '@/modal/types';
 import { readLeavingSessionsForReview } from '@/sync/domains/session/retention/leavingSessionsResource';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { isMachineReplaced } from '@/sync/domains/machines/identity/machineIdentityTypes';
 import { isMachineRevoked } from '@/sync/domains/machines/identity/resolveReplacementAwareMachineRpcTarget';
-import { readSessionListRowForServerId, readSessionListRowsForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { readSessionListRowsForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import { refreshAccountPlan, useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { readSessionRowPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
@@ -114,7 +117,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
 }));
 
-/** The last thing the agent said, so a card is recognisable without opening it. Top two cards only. */
 function resolveLeavingHomeKeys(serverId: string): readonly string[] {
     const keys = new Set<string>([serverId]);
     const canonical = resolveServerProfileScopeIdForIdentifier(serverId);
@@ -133,27 +135,30 @@ function resolveLeavingHomeKeys(serverId: string): readonly string[] {
 
 const EMPTY_LEAVING_SCOPE_KEYS: readonly string[] = Object.freeze([]);
 
+/** The last thing the agent said, so a card is recognisable without opening it. Top two cards only. */
 const LeavingSessionPreview = React.memo(function LeavingSessionPreview({ sessionId, serverId }: Readonly<{ sessionId: string; serverId: string }>) {
     const previewScope = React.useMemo(() => ({
         profileScope: true as const,
         sessions: [normalizeSessionId(sessionId)],
-        sessionListRowsByServerId: resolveLeavingHomeKeys(serverId),
-    }), [serverId, sessionId]);
-    const { known, summary } = useStorage(useShallow((state: StorageState) => {
+        sessionMessages: [normalizeSessionId(sessionId)],
+    }), [sessionId]);
+    const { loaded, quote } = useStorage(useShallow((state: StorageState) => {
+        // The transcript store is keyed by bare id; this Home's own Session is what proves whose it is.
         const session = selectHomeQualifiedSession(state, sessionId, serverId, state.profileScope?.serverId);
-        const row = readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, sessionId);
-        return { known: Boolean(session ?? row), summary: session?.metadata?.summary?.text ?? row?.metadata?.summaryText ?? null };
+        const transcript = session ? state.sessionMessages[session.id] : undefined;
+        if (transcript?.isLoaded !== true) return { loaded: false, quote: null };
+        return { loaded: true, quote: buildActivityPreviewText({ messages: readStoredSessionMessagesFromStateLike(transcript) }) };
     }), previewScope);
     React.useEffect(() => {
-        if (known) return;
-        // The list is paged, so an old leaving session may not be held yet: hydrate (fetch and
-        // decrypt) this one card through the canonical by-id path.
+        if (loaded) return;
+        // An old leaving session is rarely held: read this one card's session and its newest transcript page.
         fireAndForget((async () => {
             const { sync } = await import('@/sync/sync');
-            await sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId, hydrateMessages: false });
+            const result = await sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId, hydrateMessages: false });
+            if (result.kind === 'available') sync.onSessionOpenRequested(sessionId);
         })(), { tag: 'KeepOrLetGoSheet.hydratePreview' });
-    }, [known, serverId, sessionId]);
-    return <KeepOrLetGoPreviewLine text={summary} testID={`keep-or-let-go-preview-${sessionId}`} />;
+    }, [loaded, serverId, sessionId]);
+    return <KeepOrLetGoPreviewLine text={quote} testID={`keep-or-let-go-preview-${sessionId}`} />;
 });
 
 export function KeepOrLetGoPreviewLine(props: Readonly<{ text: string | null; testID?: string }>) {
@@ -303,20 +308,22 @@ type LeavingRow = NonNullable<ReturnType<typeof readSessionListRowsForServerId>>
 type LeavingMachine = ReturnType<typeof resolveServerScopedMachine>;
 
 /**
- * Where the Agent's own copy of a leaving session stays. A full session answers from its metadata,
+ * Where the Agent's own copy of a leaving session stays. A full session answers from its owner metadata
+ * (the shared part never names a machine or a native transcript),
  * through the same link the app uses to read it back from the machine (current plugin links and
  * 0.2 sessions alike). A compact row may omit that link. Home can still confirm the source Machine
  * was withdrawn. Otherwise a compact row without a link only says the session stays in the list.
  */
 function resolveLeavingLocalCopy(full: LeavingFull, row: LeavingRow | undefined, machine: LeavingMachine | undefined): LeavingLocalCopy {
-    const metadata = full?.metadata ?? row?.metadata;
+    const owner = full ? readSessionOwnerMetadataView(full) : null;
+    const metadata = owner ?? row?.metadata;
     if (!metadata) return { kind: 'unknown' };
-    const link = full?.metadata ? deriveLinkFromHostedMetadata(full.metadata) : row?.metadata?.externalSessionV1;
+    const link = owner ? deriveLinkFromHostedMetadata(owner) : row?.metadata?.externalSessionV1;
     const machineId = metadata.machineId?.trim();
     if (machine && machine.id === (link?.machineId ?? machineId) && isMachineRevoked(machine) && !isMachineReplaced(machine)) {
         return { kind: 'none' };
     }
-    if (!link) return { kind: full?.metadata ? 'none' : 'unknown' };
+    if (!link) return { kind: owner ? 'none' : 'unknown' };
     if (!machineId) return { kind: 'machine', machine: null };
     return {
         kind: 'machine',
@@ -355,7 +362,7 @@ function useLeavingItems(view: LeavingSessionsView | null): readonly KeepStackIt
         return view.sessions.flatMap(({ id }) => {
             const full = selectHomeQualifiedSession(state, id, view.serverId, state.profileScope?.serverId);
             const row = rows?.[id];
-            const machineId = (full ?? row)?.metadata?.machineId;
+            const machineId = ((full && readSessionOwnerMetadataView(full)) ?? row?.metadata)?.machineId;
             return [full, row, machineId ? resolveServerScopedMachine(state, view.serverId, machineId) : null];
         });
     }), leavingScope);
@@ -370,7 +377,7 @@ function useLeavingItems(view: LeavingSessionsView | null): readonly KeepStackIt
             let subtitle: string | null = null;
             if (session) {
                 const lastActiveLine = t('keepOrLetGo.cardLastActive', { date: formatLeavingDate(Math.max(session.updatedAt, session.activeAt), nowMs) });
-                const host = session.metadata?.host ?? '';
+                const host = ((full && readSessionOwnerMetadataView(full)) ?? row?.metadata)?.host ?? '';
                 subtitle = host ? `${host} · ${lastActiveLine}` : lastActiveLine;
             }
             const departure = formatLeavingCardLine(leaving.leavesAt, nowMs, resolveLeavingLocalCopy(full, row, machine));

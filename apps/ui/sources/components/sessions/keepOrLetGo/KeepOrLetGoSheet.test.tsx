@@ -4,7 +4,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { V2SessionRecordSchema } from '@happier-dev/protocol/sessions/control/contract';
 
-import { createMachineFixture, createPlainAccountEncryptionCurrentnessFixture, createRootLayoutFeaturesResponse, createSessionFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture, createPlainAccountEncryptionCurrentnessFixture, createPlainSessionByIdResponseFixture, createRootLayoutFeaturesResponse, createSessionFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { SESSION_LEAVING_PAGE_LIMIT } from '@/sync/api/session/apiSessionLeaving';
@@ -14,6 +14,7 @@ import { useLeavingFootDismissal } from '@/sync/domains/session/retention/leavin
 import { storage } from '@/sync/domains/state/storage';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
+import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
@@ -47,19 +48,24 @@ function sessionIds(count: number): string[] {
     return Array.from({ length: count }, (_, index) => `leaving-${String(index).padStart(2, '0')}`);
 }
 
+/** What the Home holds, whatever this device has loaded of it. */
+const seeded = new Map<string, ReturnType<typeof createSessionFixture>>();
+
 function seedSessions(ids: readonly string[], metadataFor: (id: string) => Record<string, unknown> = () => ({})) {
     const activity = NOW - (RULE.retentionDays - 3) * DAY_MS;
-    storage.getState().applySessions(ids.map((id) => createSessionFixture({
+    const sessions = ids.map((id) => createSessionFixture({
         id,
         serverId: getActiveServerSnapshot().serverId,
         updatedAt: activity,
         activeAt: activity,
         metadata: {
             ...createSessionFixture().metadata!,
-            summary: { text: `What ${id} last said`, updatedAt: activity },
+            summary: { text: `Title of ${id}`, updatedAt: activity },
             ...metadataFor(id),
         } as ReturnType<typeof createSessionFixture>['metadata'],
-    })));
+    }));
+    for (const session of sessions) seeded.set(session.id, session);
+    storage.getState().applySessions(sessions);
     return {
         rule: RULE,
         count: ids.length,
@@ -100,6 +106,7 @@ describe('KeepOrLetGoSheet', () => {
     let plansEnabled: boolean;
     let keepResponse: (id: string) => Response;
     let planUsage: number;
+    let transcriptReads: string[];
     let planOffers: unknown;
     let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
     let restoreActionLoader: (() => void) | undefined;
@@ -111,12 +118,14 @@ describe('KeepOrLetGoSheet', () => {
         leavingContinuation = undefined;
         plansEnabled = false;
         planUsage = 3;
+        transcriptReads = [];
+        seeded.clear();
         planOffers = undefined;
         keepResponse = (sessionId) => Response.json({ pin: { sessionId, sortKey: null, pinnedAt: 1, listPinned: true, railPinned: false } });
         restoreActionLoader = await installRealActionExecutorModuleLoader();
         connection = await restoreServerAccountForTest({
             serverUrl: `https://keep-${++homeNumber}.example.test`, accountId: 'account-a',
-            request: async (input, init) => {
+            request: createSessionReadBatchFetchBoundary(async (input, init) => {
                 const url = String(input);
                 const path = new URL(url).pathname;
                 if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
@@ -138,6 +147,23 @@ describe('KeepOrLetGoSheet', () => {
                     requests.push({ method: String(init?.method ?? 'GET').toUpperCase(), url });
                     return keepResponse(decodeURIComponent(keep[1]));
                 }
+                const transcript = /^\/v1\/sessions\/([^/]+)\/messages$/.exec(path)?.[1];
+                if (transcript) {
+                    transcriptReads.push(transcript);
+                    const row = (seq: number, role: 'user' | 'assistant', block: Record<string, string>) => ({
+                        id: `${transcript}-${seq}`, seq, localId: null, createdAt: seq, updatedAt: seq, content: { t: 'plain', v: role === 'user'
+                            ? { role: 'user', content: { type: 'text', text: block.text } }
+                            : { role: 'agent', content: { type: 'output', data: { type: 'assistant', uuid: `${transcript}-${seq}`,
+                                parentUuid: null, isSidechain: false, message: { role: 'assistant', content: [block] } } } } },
+                    });
+                    return Response.json({ hasMore: false, nextBeforeSeq: null, nextAfterSeq: null, messages: [
+                        row(1, 'assistant', { type: 'text', text: 'An earlier reply' }),
+                        row(2, 'assistant', { type: 'text', text: `What ${transcript} last said` }),
+                        row(3, 'user', { type: 'text', text: 'Thanks, that is all' }),
+                    ] });
+                }
+                const held = seeded.get(/^\/v2\/sessions\/([^/]+)$/.exec(path)?.[1] ?? '');
+                if (held) return Response.json(createPlainSessionByIdResponseFixture(held));
                 if (!['/v1/features', '/v2/sessions/leaving'].includes(path)) return null;
                 const method = String(init?.method ?? 'GET').toUpperCase();
                 requests.push({ method, url });
@@ -153,7 +179,7 @@ describe('KeepOrLetGoSheet', () => {
                     return Response.json(leavingPayload);
                 }
                 return null;
-            },
+            }),
         });
         requests.length = 0;
         storage.getState().clearSessionOrganizationForServer(getActiveServerSnapshot().serverId);
@@ -215,6 +241,16 @@ describe('KeepOrLetGoSheet', () => {
             typeof node.props.testID === 'string' && node.props.testID.startsWith('keep-stack-card-')
         )).map((node) => node.props.testID));
         expect(cards.size).toBe(3);
+    });
+
+    it('quotes the last thing the Agent said on the card, not the Session title again', async () => {
+        const ids = sessionIds(3);
+        leavingPayload = seedSessions(ids);
+        const screen = await renderSheet(<KeepOrLetGoSheet onClose={vi.fn()} />);
+
+        await vi.waitFor(() => expect(screen.findByTestId(`keep-or-let-go-preview-${ids[0]}`)?.props.children).toBe(`What ${ids[0]} last said`), { timeout: 5_000 });
+        // One transcript page for each of the two cards that can be seen, however long the batch is.
+        await vi.waitFor(() => expect([...transcriptReads].sort()).toEqual([ids[0], ids[1]]), { timeout: 5_000 });
     });
 
     it('sends one atomic Keep from an archived due card and settles the deck', async () => {
@@ -338,7 +374,7 @@ describe('KeepOrLetGoSheet', () => {
         }
     });
 
-    it('names an inactive leaving session the list holds only as a row, without fetching it', async () => {
+    it('names an inactive leaving session the list holds only as a row, then reads its last words', async () => {
         const ids = sessionIds(1);
         leavingPayload = seedSessions(ids);
         // An inactive session from the list page: the store keeps its row projection, not the full session.
@@ -353,8 +389,9 @@ describe('KeepOrLetGoSheet', () => {
         const screen = await renderSheet(<KeepOrLetGoSheet onClose={vi.fn()} />);
         await flush();
 
-        expect(screen.getTextContent()).toContain(`What ${ids[0]} last said`);
+        expect(screen.getTextContent()).toContain(`Title of ${ids[0]}`);
         expect(screen.getTextContent()).not.toMatch(/\bunknown\b/i);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(`What ${ids[0]} last said`), { timeout: 5_000 });
     });
 
     it("says where each leaving session's own copy stays, by whether its agent keeps one on the machine", async () => {
@@ -373,6 +410,20 @@ describe('KeepOrLetGoSheet', () => {
         expect(screen.getTextContent()).not.toContain('Direct');
     });
 
+    it('says where the own copy stays for a session read from the Home', async () => {
+        const ids = sessionIds(1);
+        leavingPayload = seedSessions(ids, () => ({
+            flavor: 'claude', claudeSessionId: 'native-leaving-id', host: 'studio-mac', machineId: 'machine-studio',
+        }));
+        // An old leaving session is in neither the store nor the list: the card reads it from the Home.
+        storage.setState({ sessions: {} });
+        const screen = await renderSheet(<KeepOrLetGoSheet onClose={vi.fn()} />);
+
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(`Title of ${ids[0]}`));
+        expect(screen.getTextContent()).toContain('If the Agent log is still on studio-mac');
+        expect(screen.getTextContent()).not.toContain('no local copy');
+    });
+
     it.each(['session', 'list row'] as const)('offers to keep the cloud copy for a %s when the Home withdraws its source Machine', async (view) => {
         const ids = sessionIds(1);
         const machine = createMachineFixture({
@@ -383,6 +434,8 @@ describe('KeepOrLetGoSheet', () => {
         }));
         const scope = { sourceServerId: getActiveServerSnapshot().serverId, sourceAccountId: 'account-a' };
         if (view === 'list row') {
+            // The Home's answer has not arrived, so only the compact row is known.
+            seeded.delete(ids[0]!);
             const full = storage.getState().sessions[ids[0]!]!;
             storage.getState().mergeSessionListRowsForServerScope(scope.sourceServerId, [buildSessionListRenderableFromSession(full)]);
             storage.setState((state) => {
