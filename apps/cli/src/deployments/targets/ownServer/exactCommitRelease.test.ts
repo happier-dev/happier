@@ -360,7 +360,7 @@ describe('exact deployment source through the public port', () => {
             expect(git(source.sourcePath, ['rev-parse', 'HEAD'])).toBe(head);
         });
     });
-    it('admits current-home absolute binds in both separator styles without treating them as repository files', async () => {
+    it('refuses current-home binds outside the stored release in both separator styles', async () => {
         const root = await mkdtemp(join(tmpdir(), 'happier-stored-home-bind-'));
         const document = JSON.stringify({ services: { web: { image: 'app', volumes: [
             '~/data:/data', { type: 'bind', source: '~\\data', target: '/other' },
@@ -373,9 +373,7 @@ describe('exact deployment source through the public port', () => {
                 async assertCurrent() {} };
         } });
         try {
-            const release = await port.materialize(request);
-            expect(await readFile(join(release.rootPath, 'compose.yaml'), 'utf8')).toBe(document);
-            await release.abort();
+            await expect(port.materialize(request)).rejects.toMatchObject({ code: 'needs_repository' });
         } finally { await rm(root, { recursive: true, force: true }); }
     });
     it('pins declared public sidecar bytes and materializes them through the stored source port', async () => {

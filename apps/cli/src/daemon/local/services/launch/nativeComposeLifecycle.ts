@@ -18,7 +18,7 @@ import { nativeComposeContainerDnsName } from './nativeComposeDnsName';
 import type { NativeComposeConfigurationMatcher } from './nativeComposeConfiguration';
 import { createHash } from 'node:crypto';
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { authorizePluginExecLaunchForHost, type HostAuthorizedPluginExecLaunch } from '@/plugins/runtime/invocation/services/exec';
@@ -1354,6 +1354,20 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
             model = nativeModel((await runAuthorized(actualLaunch, signal)).stdout);
             if (!actualLaunch.secretRedactionLease) return nativeRefusal('secret_redaction_unavailable');
             if (!record(model.services)) return nativeRefusal('native_compose_configuration_invalid');
+            let storedReleaseRoot: string | undefined;
+            for (const service of input.sourceKind === 'stored' ? Object.values(model.services) : []) {
+                if (!record(service) || !Array.isArray(service.volumes)) continue;
+                for (const mount of service.volumes) {
+                    if (!record(mount) || mount.type !== 'bind' || typeof mount.source !== 'string') continue;
+                    storedReleaseRoot ??= await realpath(input.source.rootPath);
+                    let source = resolve(storedReleaseRoot, mount.source);
+                    try { source = await realpath(source); } catch (error) { if (!record(error) || error.code !== 'ENOENT') throw error; }
+                    const withinRelease = relative(storedReleaseRoot, source);
+                    if (isAbsolute(withinRelease) || withinRelease === '..' || withinRelease.startsWith(`..${sep}`)) {
+                        throw new PluginError({ code: 'needs_repository', message: 'Move to a repository, then Prepare if needed' });
+                    }
+                }
+            }
             const appEnrollments = projectNativeComposeAppEnrollments(model.services, () => nativeRefusal('native_compose_app_enrollment_invalid'));
             if (input.storage?.sharedData) {
                 const nativeBinds = createNativeComposeIncumbentBindReader({ projectName, run: args => run(args, signal),
@@ -1394,21 +1408,6 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                     service: actualLaunch.secretRedactionLease!.redact(service) }))] };
             // Keep this capture's redactor alive through resolved-image storage
             // review; structural service/mount values may contain bound secrets.
-            for (const service of input.sourceKind === 'stored' ? Object.values(model.services) : []) {
-                if (!record(service) || !Array.isArray(service.volumes)) continue;
-                for (const mount of service.volumes) {
-                    if (!record(mount) || typeof mount.source !== 'string') continue;
-                    if (mount.type === 'bind') {
-                        let source = resolve(mount.source);
-                        try { source = await realpath(source); } catch (error) { if (!record(error) || error.code !== 'ENOENT') throw error; }
-                        const withinRelease = relative(input.source.rootPath, source);
-                        if (!isAbsolute(withinRelease) && withinRelease !== '..'
-                            && !withinRelease.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`)) {
-                            throw new PluginError({ code: 'needs_repository', message: 'Move to a repository, then Prepare if needed' });
-                        }
-                    }
-                }
-            }
             const previousProof = previous && previous.engineId === engineId
                 ? renderedCaptures.get(previous)?.identity.readProvenNativeImage : undefined;
             const identity = createNativeComposeImageIdentity({ run: (args, identitySignal, registry, authority) =>

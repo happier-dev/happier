@@ -81,7 +81,7 @@ export function createDeploymentMoveToRepositoryForHost(host: Host): NonNullable
       const definition = current.content.definition;
       const coldContinuation = input.pullRequestReference !== undefined;
       if (!input.continuation && !coldContinuation && !isDeepStrictEqual(pinOf(definition), input.definition)) return { kind: 'conflict', reason: 'definition_changed' };
-      await admitStoredComposeDefinition(definition);
+      await admitStoredComposeDefinition(definition, 'repository');
       const files = [{ path: input.path, content: definition.document }, ...(definition.publicFiles ?? [])
         .map(file => ({ path: sidecarPath(input.path, file.path), content: file.content }))];
       if (input.mode === 'preview' && input.createRepository) {

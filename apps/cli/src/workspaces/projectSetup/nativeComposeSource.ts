@@ -7,7 +7,7 @@ import type { DeploymentMoveStorageFailureDetailsV1 } from '@happier-dev/protoco
 import { WorkspaceManifestRelativePathSchema } from '@happier-dev/protocol/workspaces/manifestSchema';
 import { interpolationReferences } from './nativeComposeInterpolation';
 import { isNativeDefinitionRecord } from './nativePackageScripts';
-import { expandHomeDirPath, isHomeDirPath } from '@/utils/path/expandHomeDirPath';
+import { isHomeDirPath } from '@/utils/path/expandHomeDirPath';
 import { parseDeploymentComposeSourceV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 
 /** Source syntax only. Native Compose remains the effective-model/merge owner. */
@@ -217,13 +217,12 @@ function assertStoredBind(source: string): void {
     // Interpolation is native-owned. Its effective bind is checked against the
     // contained release by the runtime codec; do not interpret expressions here.
     if (source.includes('$')) return;
-    const expanded = expandHomeDirPath(source);
-    if (!posix.isAbsolute(expanded) && !win32.isAbsolute(expanded)
-        && !WorkspaceManifestRelativePathSchema.safeParse(source.replace(/^\.\//u, '')).success) needsRepository();
+    if (!isStoredSourceRelativeBind(source)) needsRepository();
 }
 
 /** The sole stored source-file policy, before native tools can read sidecars. */
-export async function admitStoredComposeDefinition(definition: StoredComposeDefinition): Promise<StoredComposeDefinition> {
+export async function admitStoredComposeDefinition(definition: StoredComposeDefinition,
+    destination: 'stored' | 'repository' = 'stored'): Promise<StoredComposeDefinition> {
     if (storedComposeDefinitionDigest(definition) !== definition.composeDigest) {
         throw Object.assign(new Error('Stored Compose source changed'), { code: 'approval_stale' });
     }
@@ -241,7 +240,9 @@ export async function admitStoredComposeDefinition(definition: StoredComposeDefi
             if (files == null) continue;
             for (const file of Array.isArray(files) ? files : [files]) admitFile(isNativeDefinitionRecord(file) ? file.path : file);
         }
-        for (const mount of Array.isArray(service.volumes) ? service.volumes : []) {
+        // Moving existing source copies the declaration into Git for review. Only
+        // stored execution needs to confine it to Happier's captured folder.
+        for (const mount of destination === 'stored' && Array.isArray(service.volumes) ? service.volumes : []) {
             if (isNativeDefinitionRecord(mount) && mount.type === 'bind' && typeof mount.source === 'string') assertStoredBind(mount.source);
             if (typeof mount !== 'string') continue;
             const separator = shortComposeMountSeparator(mount);

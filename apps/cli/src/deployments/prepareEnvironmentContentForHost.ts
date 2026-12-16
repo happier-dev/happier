@@ -258,7 +258,9 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                 if (candidate.content.definition.contentRevision !== resolveDeploymentStoredDefinitionRevisionV1(previousDefinition, candidate.content.definition)) {
                     return { ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict' };
                 }
-                await admitStoredComposeDefinition(candidate.content.definition);
+                if (previousDefinition?.kind !== 'stored' || previousDefinition.contentRevision !== candidate.content.definition.contentRevision) {
+                    await admitStoredComposeDefinition(candidate.content.definition);
+                }
             }
             request.context.signal?.throwIfAborted();
             let preparedInput = hasPrivatePatch ? updateInput : undefined;

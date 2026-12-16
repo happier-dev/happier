@@ -504,6 +504,12 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
         else if (definition.build?.context) definition.build.context = path.resolve(projectDirectory, definition.build.context);
     }
     if (!args.includes('--no-interpolate')) {
+        // Effective config resolves bind sources from the Compose project directory.
+        for (const service of Object.values(model.services || {})) {
+            for (const mount of service.volumes || []) {
+                if (mount.type === 'bind') mount.source = path.resolve(projectDirectory, mount.source);
+            }
+        }
         // Native config selects the requested services and their dependency
         // closure. The unresolved source inventory still contains every service.
         const requested = args.slice(args.indexOf('config') + 1).filter(arg => Object.hasOwn(model.services || {}, arg));

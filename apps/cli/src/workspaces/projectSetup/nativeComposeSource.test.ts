@@ -1,7 +1,22 @@
 import { describe, expect, it } from 'vitest';
-import { parseNativeComposeSource, readStoredComposeMoveStorageFailure, reviewComposeCopyStorage } from './nativeComposeSource';
+import { admitStoredComposeDefinition, normalizeStoredComposeDefinitionInput, parseNativeComposeSource,
+    readStoredComposeMoveStorageFailure, reviewComposeCopyStorage, storedComposeDefinitionDigest } from './nativeComposeSource';
 
 describe('stored Compose source syntax', () => {
+    it('saves a captured bind and keeps a legacy outside bind movable to a repository', async () => {
+        const document = (source: string) => JSON.stringify({ services: { app: { image: 'app:1',
+            volumes: [{ type: 'bind', source, target: '/app.conf' }] } } });
+        const publicFiles = [{ path: 'cfg/app.conf', content: 'setting=value\n' }];
+        const captured = { from: 'compose' as const, document: document('./cfg/app.conf'), profiles: [], services: ['app'], publicFiles };
+        await expect(normalizeStoredComposeDefinitionInput(captured)).resolves.toMatchObject({ publicFiles });
+
+        const outside = { ...captured, document: document('/outside/app.conf') };
+        await expect(normalizeStoredComposeDefinitionInput(outside)).rejects.toMatchObject({ code: 'needs_repository' });
+        const legacy = { kind: 'stored' as const, contentRevision: 1, document: outside.document, profiles: outside.profiles,
+            services: outside.services, publicFiles, composeDigest: storedComposeDefinitionDigest(outside) };
+        await expect(admitStoredComposeDefinition(legacy, 'repository')).resolves.toEqual(legacy);
+    });
+
     it('preserves YAML merge semantics at the native source entry point', async () => {
         const source = await parseNativeComposeSource('x-base: &base\n  image: app:1\nservices:\n  app:\n    <<: *base\n    environment: ["MODE=production"]\n');
         expect(source.services).toEqual({ app: { image: 'app:1', environment: ['MODE=production'] } });

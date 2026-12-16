@@ -1134,12 +1134,13 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                     if (!latest.ok) throw new Error(latest.error);
                     return latest;
                 };
-                const saveCompose = async (base: Awaited<ReturnType<typeof readEnvironment>>, document: string) => {
+                const saveCompose = async (base: Awaited<ReturnType<typeof readEnvironment>>, document: string,
+                    publicFiles?: Array<{ path: string; content: string }>) => {
                     expect(await invoke('deployments.environments.update', { ...address, expectedRevision: base.environment.revision,
                         contentArtifactId: base.environment.contentArtifactId,
                         contentHeaderVersion: base.environment.contentHeaderVersion,
                         contentBodyVersion: base.environment.contentBodyVersion,
-                        patch: { definition: { from: 'compose', services: ['web'], profiles: [], document } },
+                        patch: { definition: { from: 'compose', services: ['web'], profiles: [], document, ...(publicFiles ? { publicFiles } : {}) } },
                     })).toMatchObject({ ok: true });
                 };
                 const current = await readEnvironment();
@@ -1234,41 +1235,40 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                 expect(movedEnvironment.targetLinks).toContainEqual(expect.objectContaining({ id: destination.targetLinkId,
                     activeDeploymentId: moved.deploymentId }));
 
-                // Native inventory leaves this host folder outside the stored source and shared data
-                // directory. The sealed receipt's Compose document is the remaining storage evidence.
-                const hostData = join(directory, 'move-host-data');
-                await mkdir(hostData);
+                const captured = [{ path: 'config/server.conf', content: 'mode=stored\n' }];
                 const boundCompose = JSON.stringify({ services: { web: { image: image.registryReference,
-                    volumes: [{ type: 'bind', source: hostData, target: '/data' }],
+                    volumes: [{ type: 'bind', source: './config/server.conf', target: '/app/server.conf', read_only: true }],
                 } } });
-                await saveCompose(movedEnvironment, boundCompose);
-                const withHostData = DeploymentReceiptResultV1Schema.parse(await invoke(deploy.actionId, {
+                await saveCompose(movedEnvironment, boundCompose, captured);
+                const withCapturedFile = DeploymentReceiptResultV1Schema.parse(await invoke(deploy.actionId, {
                     ...address, targetLinkId: destination.targetLinkId, requestKey: randomUUID(),
                 }));
-                if (!withHostData.ok) throw new Error(withHostData.error);
-                if (!('deploymentId' in withHostData)) throw new Error('The deployment with a host bind must settle');
-                expect(withHostData.state).toBe('succeeded');
-                const boundReceipt = await readStoredReceipt(withHostData.deploymentId);
-                expect(boundReceipt.sourceIntent.document).toBe(boundCompose);
-                expect(boundReceipt.content.ownServer?.sources).toEqual(expect.any(Array));
-                expect(boundReceipt.content.ownServer?.sources?.flatMap(source => source.namedVolumes ?? [])).toEqual([]);
-                expect(boundReceipt.content.ownServer?.sources?.flatMap(source => source.sharedBinds)).toEqual([]);
+                if (!withCapturedFile.ok) throw new Error(`The captured bind was refused: ${withCapturedFile.errorCode}`);
+                if (!('deploymentId' in withCapturedFile)) throw new Error('The deployment with a captured bind must settle');
+                expect(withCapturedFile.state).toBe('succeeded');
+                const boundReceipt = await readStoredReceipt(withCapturedFile.deploymentId);
+                expect(boundReceipt.sourceIntent).toMatchObject({ document: boundCompose, publicFiles: captured });
+                const activation = (await docker.readInvocations()).findLast(invocation => invocation.args.includes('up'));
+                const projectDirectoryFlag = activation?.args.indexOf('--project-directory') ?? -1;
+                const releaseFolder = projectDirectoryFlag >= 0 ? activation?.args[projectDirectoryFlag + 1] : undefined;
+                if (!releaseFolder) throw new Error('Native activation omitted the captured source folder');
+                expect(await readFile(join(releaseFolder, 'config/server.conf'), 'utf8')).toBe(captured[0]!.content);
                 const withBind = await readEnvironment();
-                const boundLink = withBind.targetLinks.find(link => link.id === destination.targetLinkId);
-                if (!boundLink) throw new Error('Stored Move must read the Link serving the host bind');
-                expect(boundLink.activeDeploymentId).toBe(withHostData.deploymentId);
-                const unsafe = await linkMove({ ...readyInputs, move: { ...readyInputs.move,
-                    expectedRevision: withBind.environment.revision, sourceLinkId: boundLink.id,
-                    sourceLinkRevision: boundLink.revision, sourceDeploymentId: withHostData.deploymentId,
-                    sourceIntent: boundReceipt.sourceIntent, linkRequestKey: randomUUID(),
-                } });
-                expect(unsafe, 'Move Link must refuse the serving writable host mount').toMatchObject({
-                    ok: false, errorCode: 'deployment_move_has_local_data',
-                    details: { service: 'web', mount: '/data', reason: 'writable_host_bind' },
+                expect(withBind.targetLinks).toContainEqual(expect.objectContaining({ id: destination.targetLinkId,
+                    activeDeploymentId: withCapturedFile.deploymentId }));
+
+                const hostData = join(directory, 'move-host-data');
+                const outsideCompose = JSON.stringify({ services: { web: { image: image.registryReference,
+                    volumes: [{ type: 'bind', source: hostData, target: '/data' }],
+                } } });
+                const outside = await invokeRaw('deployments.environments.update', { ...address, expectedRevision: withBind.environment.revision,
+                    contentArtifactId: withBind.environment.contentArtifactId,
+                    contentHeaderVersion: withBind.environment.contentHeaderVersion,
+                    contentBodyVersion: withBind.environment.contentBodyVersion,
+                    patch: { definition: { from: 'compose', services: ['web'], profiles: [], document: outsideCompose } },
                 });
-                const stillServing = await readEnvironment();
-                expect(stillServing.environment.runtimeTargetLinkId).toBe(boundLink.id);
-                expect(stillServing.targetLinks).toContainEqual(boundLink);
+                expect(outside).toMatchObject({ ok: false, errorCode: 'needs_repository' });
+                expect((await readEnvironment()).environment.revision).toBe(withBind.environment.revision);
             }
             if (isRailpack) {
                 const readReview = (artifactId: string) => invoke('approval.request.get', { artifactId });

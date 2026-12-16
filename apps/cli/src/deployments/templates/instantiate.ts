@@ -367,7 +367,7 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
             input.destination.kind === 'repositoryPullRequest' ? undefined : current?.content.definition, candidateDefinition);
         if (contentRevision === null) return refuse('deployment_conflict');
         const definition = { ...candidateDefinition, contentRevision };
-        await admitStoredComposeDefinition(definition);
+        await admitStoredComposeDefinition(definition, input.destination.kind === 'repositoryPullRequest' ? 'repository' : 'stored');
         // Every install root reviews selected-Domain deployment before allocating its Environment.
         if (!input.deploy && deployIntent) {
             input = { ...input, deploy: creationReview?.deploy ?? deployIntent };
