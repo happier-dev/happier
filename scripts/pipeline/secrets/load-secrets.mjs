@@ -70,20 +70,12 @@ export function loadSecrets({ baseEnv, secretsSource, keychainService, keychainA
       deployEnvironment,
     });
 
-    const legacyAllowed = !String(keychainAccount ?? '').trim();
-
     const baseRead = readKeychainBundleSafe({ service: keychainService, account: baseAccount });
     const envRead = envAccount
       ? readKeychainBundleSafe({ service: keychainService, account: envAccount })
       : { bundle: {}, found: false, unavailable: false };
 
-    // Optional legacy fallback: a single bundle stored without an account.
-    const legacyRead =
-      legacyAllowed && !baseRead.found && !envRead.found
-        ? readKeychainBundleSafe({ service: keychainService, account: undefined })
-        : { bundle: {}, found: false, unavailable: false };
-
-    const keychainUnavailable = baseRead.unavailable || envRead.unavailable || legacyRead.unavailable;
+    const keychainUnavailable = baseRead.unavailable || envRead.unavailable;
     if (keychainUnavailable) {
       if (secretsSource === 'keychain') {
         throw new Error(
@@ -97,7 +89,7 @@ export function loadSecrets({ baseEnv, secretsSource, keychainService, keychainA
       return { env: baseEnv, usedKeychain: false, secretValues: [] };
     }
 
-    const foundAny = baseRead.found || envRead.found || legacyRead.found;
+    const foundAny = baseRead.found || envRead.found;
     if (!foundAny && secretsSource === 'keychain') {
       throw new Error(
         [
@@ -109,14 +101,14 @@ export function loadSecrets({ baseEnv, secretsSource, keychainService, keychainA
       );
     }
 
-    const bundle = { ...legacyRead.bundle, ...baseRead.bundle, ...envRead.bundle };
+    const bundle = { ...baseRead.bundle, ...envRead.bundle };
 
     // Env-file/process env should override Keychain values for fast iteration.
     const merged = { ...bundle, ...baseEnv };
     return {
       env: merged,
       usedKeychain: Object.keys(bundle).length > 0,
-      secretValues: [...new Set([baseRead, envRead, legacyRead].flatMap(({ bundle }) => Object.values(bundle)))],
+      secretValues: [...new Set([baseRead, envRead].flatMap(({ bundle }) => Object.values(bundle)))],
     };
   }
 

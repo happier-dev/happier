@@ -130,6 +130,12 @@ test('loadSecrets merges base+env Keychain bundles and lets env override Keychai
 
     assert.equal(usedKeychain, true);
     assert.deepEqual(env, { A: 'baseA', B: 'envB', C: 'prodC', D: 'envD' });
+
+    fs.writeFileSync(storePath, JSON.stringify({ [`${service}::`]: JSON.stringify({ A: 'legacy' }) }));
+    const options = { baseEnv: { D: 'envD' }, keychainService: service, deployEnvironment: 'production' };
+    assert.deepEqual(loadSecrets({ ...options, secretsSource: 'auto' }),
+      { env: { D: 'envD' }, usedKeychain: false, secretValues: [] });
+    assert.throws(() => loadSecrets({ ...options, secretsSource: 'keychain' }), /Keychain bundle not found/);
   } finally {
     process.env.PATH = prevPath;
   }
