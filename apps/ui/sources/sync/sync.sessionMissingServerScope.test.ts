@@ -1453,13 +1453,13 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             agentId: 'codex',
             remoteSessionId: 'vendor-session-1',
             direction: 'older',
-        }), { serverId: 'server-owned', signal: expect.any(AbortSignal) });
+        }), { serverId: 'server-owned', linkedSessionId: sessionId, signal: expect.any(AbortSignal) });
         expect(machineExternalSessionTranscriptReadAfterMock).toHaveBeenCalledWith(expect.objectContaining({
             machineId: 'machine-1',
             agentId: 'codex',
             remoteSessionId: 'vendor-session-1',
             cursor: 'tail',
-        }), { serverId: 'server-owned', signal: expect.any(AbortSignal) });
+        }), { serverId: 'server-owned', linkedSessionId: sessionId, signal: expect.any(AbortSignal) });
         expect((storage.getState().sessions[sessionId]?.metadata as any)?.externalSessionAttentionV1).toEqual({
             v: 1,
             observedProgressToken: '1:direct-msg-1',
@@ -1567,13 +1567,13 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             agentId: 'codex',
             remoteSessionId: 'vendor-session-1',
             direction: 'older',
-        }), { serverId: undefined, signal: expect.any(AbortSignal) });
+        }), { serverId: undefined, linkedSessionId: sessionId, signal: expect.any(AbortSignal) });
         expect(machineExternalSessionTranscriptReadAfterMock).toHaveBeenCalledWith(expect.objectContaining({
             machineId: 'machine-1',
             agentId: 'codex',
             remoteSessionId: 'vendor-session-1',
             cursor: 'tail',
-        }), { serverId: undefined, signal: expect.any(AbortSignal) });
+        }), { serverId: undefined, linkedSessionId: sessionId, signal: expect.any(AbortSignal) });
         expect(storage.getState().sessionMessages[sessionId]?.isLoaded).toBe(true);
         const messagesById = storage.getState().sessionMessages[sessionId]?.messagesById ?? {};
         expect(Object.values(messagesById).some((message) => message.kind === 'user-text' && message.text === 'hello direct snapshotless')).toBe(true);
