@@ -10151,6 +10151,8 @@ retention.
 
 ### Session access projection normalization (development)
 
+Public Session-link owner profiles expose display name, username and picture but no Account id. The retained legacy token routes use the same id-free owner projection for consent prompts and successful reads. Signed-in direct-share profile contracts retain their authorized Account id; no replacement public identity is introduced.
+
 Retained 0.2 public Session links keep their legacy token and wrapped-key
 derivation. Flat layout-0 metadata is not recipient-safe: anonymous reads return
 typed `metadata_privacy_upgrade_required`, never the raw flat metadata. On the

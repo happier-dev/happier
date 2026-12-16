@@ -75,6 +75,8 @@ function createEmptyTurnDiffInput() {
     return {
         files: [],
         _happier: {
+            v: 2,
+            protocol: 'codex',
             sessionChangeScope: 'turn',
             workspaceMutationSignal: 'turn-change-set',
             turnId: 'turn-public-share-e2ee-1',
@@ -146,7 +148,7 @@ describe('PublicShareViewerScreen (e2ee)', () => {
                 session: { id: 's1', seq: 0, encryptionMode: 'e2ee', createdAt: 1, updatedAt: 2,
                     active: false, activeAt: 2, metadataVersion: migrated.metadataVersion,
                     metadataLayoutVersion: 1, metadata: migrated.sharedMetadataCiphertext },
-                owner: { id: 'u1', username: 'alice', firstName: null, lastName: null, avatar: null },
+                owner: { username: 'alice', firstName: null, lastName: null, avatar: null },
                 accessLevel: 'view', encryptedDataKey: 'encrypted-data-key-placeholder', isConsentRequired: false,
             }) })
             .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({
@@ -183,7 +185,7 @@ describe('PublicShareViewerScreen (e2ee)', () => {
                     active: false, activeAt: 2, metadataVersion: 1, metadataLayoutVersion: 1,
                     metadata: encodeBase64(metadataBytes, 'base64'),
                 },
-                owner: { id: 'u1', username: 'alice', firstName: null, lastName: null, avatar: null },
+                owner: { username: 'alice', firstName: null, lastName: null, avatar: null },
                 accessLevel: 'view', encryptedDataKey: 'encrypted-data-key-placeholder', isConsentRequired: false,
             }) })
             .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({
@@ -244,7 +246,7 @@ describe('PublicShareViewerScreen (e2ee)', () => {
                         agentState: null,
                         agentStateVersion: 1,
                     },
-                    owner: { id: 'u1', username: 'alice', firstName: null, lastName: null, avatar: null },
+                    owner: { username: 'alice', firstName: null, lastName: null, avatar: null },
                     accessLevel: 'view',
                     encryptedDataKey: 'encrypted-data-key-placeholder',
                     isConsentRequired: false,
@@ -351,7 +353,7 @@ describe('PublicShareViewerScreen (e2ee)', () => {
                         metadata: metadataCiphertext,
                         metadataVersion: 1,
                     },
-                    owner: { id: 'u1', username: 'alice', firstName: null, lastName: null, avatar: null },
+                    owner: { username: 'alice', firstName: null, lastName: null, avatar: null },
                     accessLevel: 'view',
                     encryptedDataKey: 'encrypted-data-key-placeholder',
                     isConsentRequired: false,
@@ -447,7 +449,7 @@ describe('PublicShareViewerScreen (e2ee)', () => {
                         metadata: encodeBase64(metadataCiphertextBytes, 'base64'),
                         metadataVersion: 1,
                     },
-                    owner: { id: 'u1', username: 'alice', firstName: null, lastName: null, avatar: null },
+                    owner: { username: 'alice', firstName: null, lastName: null, avatar: null },
                     accessLevel: 'view',
                     encryptedDataKey: 'encrypted-data-key-placeholder',
                     isConsentRequired: false,

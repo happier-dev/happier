@@ -4,7 +4,7 @@ import { type Fastify } from "../../types";
 import { z } from "zod/mini";
 import { logPublicShareAccess, getUserAgent } from "@/app/share/accessLogger";
 import { isPublicSessionShareActive } from "@/app/share/publicSessionSharePublication";
-import { ACCOUNT_DISPLAY_PROFILE_SELECT, toShareUserProfile } from "@/app/account/profile/accountDisplayProfile";
+import { ACCOUNT_DISPLAY_PROFILE_SELECT, toPublicSessionOwnerProfile } from "@/app/account/profile/accountDisplayProfile";
 import { createHash } from "crypto";
 import {
     SESSION_RUNTIME_PUBLIC_AUTH_FORBIDDEN_ERROR,
@@ -248,7 +248,7 @@ export function registerPublicShareReadRoutes(app: Fastify): void {
                     requiresConsent: true,
                     publicShareId: publicShare.id,
                     sessionId: publicShare.sessionId,
-                    owner: toShareUserProfile(session.account),
+                    owner: toPublicSessionOwnerProfile(session.account),
                 };
             }
 
@@ -357,7 +357,7 @@ export function registerPublicShareReadRoutes(app: Fastify): void {
                 activeAt: publicationProjection.activeAt,
                 ...result.metadataProjection,
             },
-            owner: toShareUserProfile(session.account),
+            owner: toPublicSessionOwnerProfile(session.account),
             accessLevel: 'view',
             encryptedDataKey: encryptedDataKeyB64,
             isConsentRequired: result.isConsentRequired,
@@ -445,7 +445,7 @@ export function registerPublicShareReadRoutes(app: Fastify): void {
                     error: 'Consent required',
                     requiresConsent: true,
                     sessionId: publicShare.sessionId,
-                    owner: toShareUserProfile(owner),
+                    owner: toPublicSessionOwnerProfile(owner),
                 };
             }
             const useLimit = resolvePublicShareUseLimit(publicShare.maxUses);

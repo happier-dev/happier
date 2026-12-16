@@ -48,7 +48,6 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 const SHARE_SCREEN_OPTIONS = { headerShown: false } as const;
 
 type ShareOwner = {
-    id: string;
     name?: string | null;
     username: string | null;
     firstName: string | null;

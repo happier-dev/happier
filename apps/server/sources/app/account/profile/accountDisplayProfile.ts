@@ -60,18 +60,21 @@ export function projectAccountDisplayProfileV1(row: AccountDisplayProfileRow): A
  */
 export { resolveAccountDisplayLabelV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
 
-/**
- * Released direct-share/public-owner wire shape. It is the same projection with
- * the Account id and the historical `avatar` field name that those APIs
- * already publish; keep it thin rather than reintroducing a second projector.
- */
-export function toShareUserProfile(row: AccountDisplayProfileRow): ReleasedDirectSessionShareProfileV1 {
+/** Public Session links disclose display fields, never the owner's Account id. */
+export function toPublicSessionOwnerProfile(row: AccountDisplayProfileRow): Omit<ReleasedDirectSessionShareProfileV1, 'id'> {
     const profile = projectAccountDisplayProfileV1(row);
-    return ReleasedDirectSessionShareProfileV1Schema.parse({
-        id: row.id,
+    return {
         firstName: profile.firstName,
         lastName: profile.lastName,
         username: profile.username,
         avatar: profile.avatarUrl,
+    };
+}
+
+/** Released signed-in direct-share profiles retain their authorized Account id. */
+export function toShareUserProfile(row: AccountDisplayProfileRow): ReleasedDirectSessionShareProfileV1 {
+    return ReleasedDirectSessionShareProfileV1Schema.parse({
+        id: row.id,
+        ...toPublicSessionOwnerProfile(row),
     });
 }

@@ -14,6 +14,7 @@ import {
 } from "@happier-dev/protocol";
 
 import { db } from "@/storage/db";
+import { initFilesLocalFromEnv } from "@/storage/blob/files";
 import { auth } from "@/app/auth/auth";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -65,7 +66,7 @@ describe("publicShareRoutes plaintext sessions (integration)", () => {
             initFiles: false,
             env: {
                 HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test',
-                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.example.test',
+                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.example.org',
                 HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOW_TEST_RATE_LIMIT_CHECKER: '1',
             },
         });
@@ -75,9 +76,10 @@ describe("publicShareRoutes plaintext sessions (integration)", () => {
         await harness.close();
     });
 
-    it("logs public-share client IPs through the configured proxy trust policy and preserves consent", async () => {
+    it("keeps public owner name and picture without Account identity through consent and successful guest reads", async () => {
+        initFilesLocalFromEnv({ PUBLIC_URL: "https://files.test" });
         const owner = await createCurrentE2eeAccount();
-        await db.account.update({ where: { id: owner.id }, data: { supporterRing: true } });
+        await db.account.update({ where: { id: owner.id }, data: { supporterRing: true, name: "Public owner", username: "public-owner", avatar: { path: "avatars/public-owner.png", width: 1, height: 1, thumbhash: "x" } } });
         await db.supporterRecord.create({ data: { accountId: owner.id, code: "public-share-supporter", number: 927,
             grantedAt: new Date("2024-06-02T00:00:00Z") } });
         const session = await db.session.create({
@@ -102,6 +104,17 @@ describe("publicShareRoutes plaintext sessions (integration)", () => {
         try {
             const withoutConsent = await app.inject({ method: "GET", url: `/v1/public-share/${token}` });
             expect(withoutConsent.statusCode).toBe(403);
+            const expectedOwner = {
+                firstName: "Public owner", lastName: null, username: "public-owner",
+                avatar: "https://files.test/files/avatars/public-owner.png",
+            };
+            const messagesWithoutConsent = await app.inject({ method: "GET", url: `/v1/public-share/${token}/messages` });
+            expect(messagesWithoutConsent.statusCode).toBe(403);
+            for (const response of [withoutConsent, messagesWithoutConsent]) {
+                expect(response.json().owner).toEqual(expectedOwner);
+                expect(response.json().owner).not.toHaveProperty("id");
+                expect(response.body).not.toContain(owner.id);
+            }
             await expect(db.publicShareAccessLog.count({ where: { publicShareId: share.id } })).resolves.toBe(0);
 
             for (const scenario of [
@@ -121,6 +134,8 @@ describe("publicShareRoutes plaintext sessions (integration)", () => {
                     },
                 });
                 expect(response.statusCode).toBe(200);
+                expect(response.json().owner).toEqual(expectedOwner);
+                expect(response.body).not.toContain(owner.id);
                 await expect(db.publicShareAccessLog.findFirst({
                     where: { publicShareId: share.id, userAgent: scenario.userAgent },
                     select: { ipAddress: true },
@@ -135,7 +150,9 @@ describe("publicShareRoutes plaintext sessions (integration)", () => {
                 headers: { "user-agent": "no-consent-recording", "x-forwarded-for": "198.51.100.7" },
             });
             expect(anonymous.statusCode).toBe(200);
-            expect(anonymous.json().owner).toMatchObject({ id: owner.id });
+            expect(anonymous.json().owner).toEqual(expectedOwner);
+            expect(anonymous.json().owner).not.toHaveProperty("id");
+            expect(anonymous.body).not.toContain(owner.id);
             expect(anonymous.json().owner).not.toHaveProperty("supporter");
             expect(anonymous.json().owner).not.toHaveProperty("badges");
             await expect(db.publicShareAccessLog.count({

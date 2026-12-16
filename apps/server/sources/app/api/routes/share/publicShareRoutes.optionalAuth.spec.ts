@@ -5,12 +5,11 @@ import { createDbMocks, createDbTransactionMock, installDbModuleMock, matchesDbM
 import { isPrismaErrorCode } from '@/storage/prismaErrors';
 import { createRouteTestBuilder } from "../../testkit/routeTestBuilder";
 import { homeConfigSnapshotPostgresQueryMock } from '@/app/home/settings/homeConfigSnapshot.testkit';
-import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 let auth: typeof import("@/app/auth/auth").auth;
 
 const dbMocks = createDbMocks({
-    account: ["create", "findUnique"],
+    account: ["create", "findUnique", "findUniqueOrThrow"],
     machine: ["create", "findFirst"],
     accessKey: ["create", "findUnique"],
     ephemeralRunnerActivation: ["create", "findFirst"],
@@ -51,9 +50,11 @@ const ownerProfile = { name: null, firstName: null, lastName: null, username: nu
 // Retain rows written by the canonical credential producers; never fabricate a
 // verifier result. Prisma IO is the substituted boundary, using its shared matcher.
 function retainCredentialRows() {
+    const tables = new Map<object, Record<string, unknown>[]>();
     for (const model of [dbMocks.db.account, dbMocks.db.machine, dbMocks.db.accessKey,
         dbMocks.db.ephemeralRunnerActivation, dbMocks.db.session, dbMocks.db.accountApiToken]) {
         const rows: Record<string, unknown>[] = [];
+        tables.set(model, rows);
         model.create.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => {
             const row = { id: crypto.randomUUID(), tokenEpoch: 0, status: "active",
                 revokedAt: null, replacedByMachineId: null, lastUsedAt: null,
@@ -64,11 +65,31 @@ function retainCredentialRows() {
         });
         const read = async ({ where }: { where: Record<string, unknown> }) => {
             const predicate = "accountId_machineId_sessionId" in where ? where.accountId_machineId_sessionId : where;
-            return rows.find(row => matchesDbMockWhere(row, predicate)) ?? null;
+            // Prisma relation predicates see the rows created by the real Runner producer.
+            const candidates = model === dbMocks.db.machine ? rows.map(row => ({
+                ...row,
+                account: {
+                    ...tables.get(dbMocks.db.account)?.find(account => account.id === row.accountId),
+                    EphemeralRunnerActivation: tables.get(dbMocks.db.ephemeralRunnerActivation)
+                        ?.filter(activation => activation.creatorAccountId === row.accountId) ?? [],
+                },
+                accessKeys: tables.get(dbMocks.db.accessKey)
+                    ?.filter(key => key.machineId === row.id)
+                    .map(key => ({
+                        ...key,
+                        session: tables.get(dbMocks.db.session)?.find(session => session.id === key.sessionId),
+                    })) ?? [],
+            })) : rows;
+            return candidates.find(row => matchesDbMockWhere(row, predicate)) ?? null;
         };
         if ("findFirst" in model) model.findFirst.mockImplementation(read);
         if ("findUnique" in model && model !== dbMocks.db.session) model.findUnique.mockImplementation(read);
     }
+    dbMocks.db.account.findUniqueOrThrow.mockImplementation(async request => {
+        const account = await dbMocks.db.account.findUnique(request);
+        if (!account) throw new Error("Account fixture row not found");
+        return account;
+    });
 }
 
 installDbModuleMock(() => ({
@@ -80,6 +101,11 @@ installDbModuleMock(() => ({
 }));
 // This testkit imports storage; load it after installing the database boundary.
 const { createSignedAccountContentBinding } = await import("@/testkit/accountEncryption");
+const { preparePlainAccountApiTokenLabel } = await import("@/testkit/privateLabelFixture");
+
+function createSessionOwnerProfile(id: string) {
+    return { ...ownerProfile, id, encryptionMode: "e2ee", ...createSignedAccountContentBinding() };
+}
 
 const STORED_OWNER_METADATA_ENVELOPE_V1 = JSON.stringify({
     t: "encrypted",
@@ -140,7 +166,7 @@ describe("publicShareRoutes optional auth (no reply-already-sent)", () => {
             encryptionMode: "e2ee",
             ...createSignedAccountContentBinding(),
         });
-        txDbMocks.db.account.findUniqueOrThrow.mockResolvedValue({ status: "active" });
+        txDbMocks.db.account.findUniqueOrThrow.mockImplementation(request => dbMocks.db.account.findUniqueOrThrow(request));
         vi.stubEnv("HANDY_MASTER_SECRET", "public-share-test-secret");
     });
 
@@ -212,7 +238,7 @@ describe("publicShareRoutes optional auth (no reply-already-sent)", () => {
             agentStateVersion: 0,
             active: true,
             lastActiveAt: new Date(3),
-            account: { ...ownerProfile, id: "owner" },
+            account: createSessionOwnerProfile("owner"),
             currentStorageState: "snapshot_complete",
             acceptedThroughServerSeq: null,
             materializationPublicationId: "publication-1",
@@ -244,7 +270,7 @@ describe("publicShareRoutes optional auth (no reply-already-sent)", () => {
             agentStateVersion: 0,
             active: true,
             lastActiveAt: new Date(3),
-            account: { ...ownerProfile, id: "owner" },
+            account: createSessionOwnerProfile("owner"),
         });
 
         const { publicShareRoutes } = await import("./publicShareRoutes");
@@ -336,7 +362,7 @@ describe("publicShareRoutes optional auth (no reply-already-sent)", () => {
             agentStateVersion: 3,
             active: true,
             lastActiveAt: new Date(3),
-            account: { ...ownerProfile, id: "owner" },
+            account: createSessionOwnerProfile("owner"),
             currentStorageState: "snapshot_complete",
             acceptedThroughServerSeq: null,
             materializationPublicationId: "publication-1",
@@ -413,7 +439,10 @@ describe("publicShareRoutes optional auth (no reply-already-sent)", () => {
             agentStateVersion: 0,
             active: true,
             lastActiveAt: new Date(3),
-            account: { ...ownerProfile, id: "owner" },
+            account: {
+                ...ownerProfile, id: "owner", encryptionMode: "plain",
+                publicKey: null, contentPublicKey: null, contentPublicKeySig: null,
+            },
             currentStorageState: "snapshot_complete",
             acceptedThroughServerSeq: null,
             materializationPublicationId: "publication-1",
@@ -473,7 +502,7 @@ describe("publicShareRoutes optional auth (no reply-already-sent)", () => {
             active: true,
             lastActiveAt: new Date(3),
             accountId: "owner",
-            account: { ...ownerProfile, id: "owner" },
+            account: createSessionOwnerProfile("owner"),
             currentStorageState: "snapshot_complete",
             acceptedThroughServerSeq: null,
             materializationPublicationId: "publication-1",
@@ -495,7 +524,7 @@ describe("publicShareRoutes optional auth (no reply-already-sent)", () => {
             active: true,
             lastActiveAt: new Date(3),
             accountId: "owner",
-            account: { ...ownerProfile, id: "owner" },
+            account: createSessionOwnerProfile("owner"),
         });
         txDbMocks.db.publicSessionShare.update.mockResolvedValue({});
         txDbMocks.db.publicSessionShare.updateMany.mockImplementation(async (args: any) => ({
@@ -567,7 +596,7 @@ describe("publicShareRoutes optional auth (no reply-already-sent)", () => {
             active: true,
             lastActiveAt: new Date(3),
             accountId: "owner",
-            account: { ...ownerProfile, id: "owner" },
+            account: createSessionOwnerProfile("owner"),
             currentStorageState: "hosted",
             acceptedThroughServerSeq: null,
             materializationPublicationId: null,
@@ -587,7 +616,7 @@ describe("publicShareRoutes optional auth (no reply-already-sent)", () => {
             active: true,
             lastActiveAt: new Date(99),
             accountId: "owner",
-            account: { ...ownerProfile, id: "owner" },
+            account: createSessionOwnerProfile("owner"),
             currentStorageState: "machine_only",
             acceptedThroughServerSeq: null,
             materializationPublicationId: null,
@@ -657,7 +686,7 @@ describe("publicShareRoutes optional auth (no reply-already-sent)", () => {
             active: true,
             lastActiveAt: new Date(3),
             accountId: "admitted-owner",
-            account: { ...ownerProfile, id: "admitted-owner" },
+            account: createSessionOwnerProfile("admitted-owner"),
             currentStorageState: "hosted",
             acceptedThroughServerSeq: null,
             materializationPublicationId: null,
@@ -666,7 +695,7 @@ describe("publicShareRoutes optional auth (no reply-already-sent)", () => {
         });
         dbMocks.db.session.findUnique.mockResolvedValue({
             accountId: "newer-owner",
-            account: { ...ownerProfile, id: "newer-owner" },
+            account: createSessionOwnerProfile("newer-owner"),
             currentStorageState: "machine_only",
         });
 
@@ -690,7 +719,7 @@ describe("publicShareRoutes optional auth (no reply-already-sent)", () => {
         expect(reply.statusCode).toBe(403);
         expect(payload).toEqual(expect.objectContaining({
             requiresConsent: true,
-            owner: { id: "admitted-owner", firstName: null, lastName: null, username: null, avatar: null },
+            owner: { firstName: null, lastName: null, username: null, avatar: null },
         }));
         expect(dbMocks.db.session.findUnique).not.toHaveBeenCalled();
     });
@@ -741,7 +770,7 @@ describe("publicShareRoutes optional auth (no reply-already-sent)", () => {
             active: true,
             lastActiveAt: new Date(3),
             accountId: "owner",
-            account: { ...ownerProfile, id: "owner" },
+            account: createSessionOwnerProfile("owner"),
             currentStorageState: "snapshot_complete",
             acceptedThroughServerSeq: null,
             materializationPublicationId: "publication-1",
@@ -763,7 +792,7 @@ describe("publicShareRoutes optional auth (no reply-already-sent)", () => {
             active: true,
             lastActiveAt: new Date(3),
             accountId: "owner",
-            account: { ...ownerProfile, id: "owner" },
+            account: createSessionOwnerProfile("owner"),
         });
 
         const { publicShareRoutes } = await import("./publicShareRoutes");
