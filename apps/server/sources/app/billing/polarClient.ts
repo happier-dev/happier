@@ -216,7 +216,7 @@ export type PolarTeamClient = Readonly<{
     changeTeamSubscriptionUnits(subscriptionId: string, units: number, proration?: PolarUnitProration): Promise<{ units: number }>;
 }>;
 
-type PolarAccountSessionClient = Readonly<{
+export type PolarAccountSessionClient = Readonly<{
     getProduct(productId: string): Promise<PolarCatalogProduct>;
     getOrder(orderId: string): Promise<PolarOrder>;
     getCheckoutReceipt(checkoutId: string): Promise<z.infer<typeof PolarCheckoutReceiptSchema>>;

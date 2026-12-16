@@ -383,7 +383,7 @@ describe("Polar billing end to end on a real database", () => {
         });
         const check = (accountId = account.id) => app.inject({ method: "POST", url: "/v1/billing/refresh",
             headers: { "x-test-user-id": accountId }, payload: { checkoutId } });
-        const paid = (checkout_id: string) => ({
+        const paid = (checkout_id: string): FakeItem => ({
             ...order(account.id, "voice_pack", "paid"), paid: true, product_id: productId, checkout_id,
             customer: { external_id: account.id },
         });

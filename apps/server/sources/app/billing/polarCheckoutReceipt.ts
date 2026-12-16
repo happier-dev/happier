@@ -1,6 +1,6 @@
 import type { BillingCheckoutReceiptV1 } from "@happier-dev/protocol/plans/accountPlanV1";
 
-import { PolarRequestError, isPolarSettledOrderStatus, teamCustomerId, type PolarClient, type PolarOrder } from "./polarClient";
+import { PolarRequestError, isPolarSettledOrderStatus, teamCustomerId, type PolarAccountSessionClient, type PolarOrder } from "./polarClient";
 
 type UnsettledCheckout = Exclude<BillingCheckoutReceiptV1, { status: "settled" }>;
 export type PaidPolarCheckout = Readonly<{
@@ -15,7 +15,7 @@ export const polarCheckoutUnavailable = { status: "refused", reason: "checkout_u
 
 /** Resolve the provider session once and disclose it only to its authorized billing customer. */
 export async function readPolarCheckoutForCustomer(
-    polar: Pick<PolarClient, "getCheckoutReceipt"> | null | undefined, customerId: string, checkoutId: string,
+    polar: Pick<PolarAccountSessionClient, "getCheckoutReceipt"> | null | undefined, customerId: string, checkoutId: string,
 ): Promise<UnsettledCheckout | PaidPolarCheckout> {
     if (!polar) return polarCheckoutUnavailable;
     try {

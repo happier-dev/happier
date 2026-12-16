@@ -4,7 +4,7 @@ import { readBackupVaultConfig } from '@/app/plans/backupVaultConfig';
 import { readVoicePacksConfig } from '@/app/voice/voicePacksConfig';
 
 import { LIVE_SUBSCRIPTION_STATUSES } from './billingFacts';
-import type { PolarClient, PolarSubscription } from './polarClient';
+import type { PolarAccountSessionClient, PolarClient, PolarSubscription } from './polarClient';
 import { listMappedPolarAccountPlanProductIds, readPolarAccountPlanFacts } from './polarProductFacts';
 
 type PlanPrice = PlansConfigV1['plans'][number]['prices'][number];
@@ -111,7 +111,8 @@ export async function estimatePolarAccountPlanSwitch(
 }
 
 export async function changePolarAccountPlanSubscription(
-    polar: Pick<PolarClient, 'listSubscriptionsForRef' | 'changeSubscriptionProduct' | 'clearPendingSubscriptionUpdate'>,
+    polar: Pick<PolarClient, 'listSubscriptionsForRef'>
+        & Pick<PolarAccountSessionClient, 'changeSubscriptionProduct' | 'clearPendingSubscriptionUpdate'>,
     accountId: string,
     config: PlansConfigV1,
     productId: string,
