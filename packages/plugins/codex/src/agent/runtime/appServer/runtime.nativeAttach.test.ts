@@ -2,6 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { mkdir, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { deriveLinkFromHostedMetadata } from '@happier-dev/agents';
+import { resolveModelSelectionIntentFromSessionMetadata } from '@happier-dev/agents/session/state/metadataReaders';
+import { createModelIntentMetadataCasCandidate } from '@happier-dev/agents/session/state/metadataWriters';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { writeProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
 import {
   buildConnectedServiceCredentialRecord,
@@ -863,6 +866,59 @@ describe('native Codex attachment preparation', () => {
       const request = requests.findLast(row => row.method === (kind === 'resume' ? 'thread/resume' : 'thread/start'));
       expect(request?.params.config).toMatchObject({ 'features.apps': false });
     }, { providerBinding: codexNativeRetryProviderBinding() });
+  });
+
+  it('keeps a stopped Provider model change through retained open, Send and model readback', async () => {
+    const binding = codexNativeRetryProviderBinding();
+    const previousModel = 'deepseek-flash';
+    const nextModel = 'deepseek-v4-pro';
+    const previousSelection = {
+      agentTargetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }),
+      providerConnectionId: binding.connectionId,
+      modelId: previousModel,
+    };
+    const previous = createModelIntentMetadataCasCandidate({ selection: previousSelection, nowMs: () => 1 });
+    const change = createModelIntentMetadataCasCandidate({
+      selection: { ...previousSelection, modelId: nextModel }, nowMs: () => 2,
+    });
+    const persistedMetadata = change.update(previous.update({}));
+    const saved = resolveModelSelectionIntentFromSessionMetadata(persistedMetadata, previousSelection.agentTargetKey);
+    expect(saved).toMatchObject({ updatedAt: 2, selection: { ...previousSelection, modelId: nextModel } });
+    if (!saved?.selection) throw new Error('Expected the saved Provider model selection');
+
+    const publications = createNativeAgentSessionPublications({ agentId: 'codex', session: null,
+      signal: new AbortController().signal, isCurrent: () => true, supportsInFlightSteer: true });
+    try {
+      await withFixture(async ({ runtime, openConfiguredSession, requests, emitNotification }) => {
+        const providerSessionId = await runtime.prepareProviderCliAttach();
+        const session = await openConfiguredSession(providerSessionId);
+        try {
+          const resume = requests.findLast(request => request.method === 'thread/resume');
+          expect(resume?.params).toMatchObject({
+            threadId: providerSessionId, model: nextModel,
+            modelProvider: binding.materialization.engineConfig.modelProvider,
+          });
+          expect(publications.modelsSource.read().currentModelId).toBe(previousModel);
+
+          await expect(session.send({ inputIds: ['retained-model-choice'], input: { text: 'Reply OK.' },
+            delivery: { kind: 'newTurn', turnId: 'retained-model-turn' } })).resolves.toMatchObject({ status: 'admitted' });
+          const turn = requests.findLast(request => request.method === 'turn/start');
+          expect.soft(turn?.params).toMatchObject({ threadId: providerSessionId, model: nextModel });
+          emitNotification('turn/completed', { threadId: providerSessionId,
+            turn: { id: 'provider-turn-1', status: 'completed' } });
+          expect(publications.modelsSource.read().currentModelId).toBe(nextModel);
+        } finally {
+          await session.dispose();
+        }
+      }, {
+        models: publications.services.models,
+        providerBinding: { ...binding, model: { ...binding.model, id: saved.selection.modelId } },
+        threadStartModel: previousModel,
+        threadResumeModel: previousModel,
+      });
+    } finally {
+      publications.dispose();
+    }
   });
 
   it('preserves native connection retry policy for interactive Sessions', async () => {

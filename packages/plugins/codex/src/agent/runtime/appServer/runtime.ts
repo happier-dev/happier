@@ -3052,7 +3052,11 @@ export function createCodexAppServerRuntime(
     }
     startedEmptyThreadWithoutExplicitModel = !requestedThreadId && !Object.prototype.hasOwnProperty.call(commonFields, 'model');
     startedEmptyThreadPolicyKey = requestedThreadId ? null : policyKey;
-    currentModelId = readModelId(response) ?? currentModelId;
+    const observedModelId = readModelId(response);
+    // Resume can report the previous native model before the next turn applies the Provider selection.
+    if (!requestedThreadId || !params.initialProviderBinding || !hasExplicitModelSelection) {
+      currentModelId = observedModelId ?? currentModelId;
+    }
     const nextNativeModelProvider = trimStringValue(readRecord(response)?.modelProvider);
     if (currentNativeModelProvider !== nextNativeModelProvider) invalidatePromptCacheEvidence();
     currentNativeModelProvider = nextNativeModelProvider;
@@ -3061,14 +3065,14 @@ export function createCodexAppServerRuntime(
     }
     currentServiceTier = readServiceTier(response) ?? (hasServiceTierOverride ? currentServiceTier : null);
     if (params.initialProviderBinding) {
-      publishCurrentModel(readModelId(response));
+      publishCurrentModel(observedModelId);
     } else if (modelsBinding) {
-      const observedModelId = readModelId(response) ?? trimStringValue(commonFields.model);
+      const modelForControls = observedModelId ?? trimStringValue(commonFields.model);
       const controls = await readCodexAppServerSessionControls({ client: appServerClient,
-        currentModelId: observedModelId, currentModeId: currentCollaborationModeId,
+        currentModelId: modelForControls, currentModeId: currentCollaborationModeId,
         currentReasoningEffort, currentServiceTier });
       if (!disposed && client === appServerClient && controls.modelsObserved) {
-        modelsSnapshot = { ...modelsSnapshot, models: controls.availableModels, observedAt: Date.now(), currentModelId: observedModelId ?? controls.currentModelId };
+        modelsSnapshot = { ...modelsSnapshot, models: controls.availableModels, observedAt: Date.now(), currentModelId: modelForControls ?? controls.currentModelId };
         for (const listener of modelListeners) listener(modelsSnapshot);
       }
     }
