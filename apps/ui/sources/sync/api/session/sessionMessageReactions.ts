@@ -23,6 +23,7 @@ import {
 } from '@/sync/encryption/messageReactionContent';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import { storage } from '@/sync/domains/state/storage';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { getAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { serverAccountScopedResourceKey, serverAccountScopeKeySuffix, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { captureServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
@@ -85,14 +86,17 @@ export function setSessionMessageReactions(
     if (reactions.length === 0) {
         if (!values?.delete(key)) return;
     } else {
+        const previous = values?.get(key);
+        const retained = retainDeep(previous, reactions);
+        if (retained === previous) return;
         if (!values) {
-            const ownedValues = new Map([[key, reactions]]);
+            const ownedValues = new Map([[key, retained]]);
             const retirement = lifetime.onRetire(() => {
                 reactionsByScope.delete(scopeKey);
                 for (const ownedKey of ownedValues.keys()) notifyKey(ownedKey);
             });
             reactionsByScope.set(scopeKey, { lifetime, values: ownedValues, dispose: retirement.dispose });
-        } else values.set(key, reactions);
+        } else values.set(key, retained);
     }
     notifyKey(key);
 }
