@@ -102,7 +102,7 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
       { path: 'machineId', title: 'Runtime Machine', widget: 'text', required: true },
       { path: 'installationId', title: 'Machine installation', widget: 'text', required: true },
       { path: 'targetLinkId', title: 'Deployment target', widget: 'text', required: true },
-      { path: 'deploymentId', title: 'Deployment receipt', widget: 'text', required: true },
+      { path: 'deploymentId', title: 'Deployment receipt', widget: 'text' },
       { path: 'expectedRevision', title: 'Environment revision', widget: 'number', required: true },
       { path: 'configRevision', title: 'Backup configuration revision', widget: 'number', required: true },
       ...(id === deploymentActionIds.DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1 ? [
@@ -120,7 +120,7 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
       { path: 'machineId', title: 'Runtime Machine', widget: 'text', required: true },
       { path: 'installationId', title: 'Machine installation', widget: 'text', required: true },
       { path: 'targetLinkId', title: 'Current deployment target', widget: 'text', required: true },
-      { path: 'deploymentId', title: 'Backup capture receipt', widget: 'text', required: true },
+      { path: 'deploymentId', title: 'Backup capture receipt', widget: 'text' },
       { path: 'source', title: 'Repository snapshot or uploaded backup', widget: 'json', required: true },
       { path: 'destination', title: 'Database or named volume destination', widget: 'json' },
       { path: 'dataCheck', title: 'Confidential restored-data statement', widget: 'secret' },

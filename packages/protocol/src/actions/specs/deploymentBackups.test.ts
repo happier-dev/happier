@@ -1,3 +1,5 @@
+import { ApprovalRequestV2Schema } from '../../approvals/approvalRequestV1.js';
+import { resolveApprovalRequestApproveAdmission } from '../actionApprovalPresentation.js';
 import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { projectExternalActionMachineRuntimeDemandV1 } from '../actionSpecs.js';
 import { describe, expect, it } from 'vitest';
@@ -113,6 +115,32 @@ describe('configured deployment backup Actions', () => {
     expect(admission).toMatchObject({ kind: 'backup', actionId: entry.actionId, environmentId: common.environmentId,
       machineId: common.machineId, installationId: common.installationId, configRevision: common.configRevision });
     expect(admission).not.toHaveProperty('serverId');
+  });
+
+  it.each(['managed link', 'deployment receipt'])('admits a Backup Ask for a %s', async target => {
+    const { deploymentId, ...managed } = common;
+    const input = target === 'managed link' ? managed : { ...managed, deploymentId };
+    const actionId = 'deployments.backups.run';
+    const settings = setScopedActionApprovalPreference({ actionId,
+      scope: { kind: 'environment', environmentId: common.environmentId }, surface: 'cli', mode: 'required',
+      settings: ActionsSettingsV1Schema.parse({ v: 1, actions: {} }) });
+    let stored: unknown;
+    let nativeEffects = 0;
+    const executor = createActionExecutor({
+      resolveEnvironmentApprovalScope: async () => ({ scope: { kind: 'environment', environmentId: common.environmentId } }),
+      // Artifact persistence and execution on the native Machine are host boundaries.
+      approvalsCreate: async ({ request }) => { stored = request; return { artifactId: 'backup-ask' }; },
+      deploymentBackupAction: async () => { nativeEffects++; throw new Error('Backup ran before approval'); },
+    });
+    expect(await executor.execute(actionId, input, { ...context, surface: 'cli',
+      machineId: common.machineId, actionsSettings: settings })).toMatchObject({
+      ok: true, result: { kind: 'approval_request_created', artifactId: 'backup-ask' },
+    });
+    expect(nativeEffects).toBe(0);
+    expect(resolveApprovalRequestApproveAdmission(ApprovalRequestV2Schema.parse(stored))).toMatchObject({
+      status: 'available',
+      presentation: { rows: expect.arrayContaining([expect.objectContaining({ path: 'targetLinkId', value: common.targetLinkId })]) },
+    });
   });
 
   it('requires an explicit retention choice and honours a person-selected Ask preference before prune', async () => {
