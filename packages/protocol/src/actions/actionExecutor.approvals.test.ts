@@ -5151,13 +5151,15 @@ describe('createActionExecutor (approvals)', () => {
   });
 
   it.each([
-    { flow: 'blocking', deciderRequirement: undefined },
-    { flow: 'blocking', deciderRequirement: 'person' },
-    { flow: 'deferred', deciderRequirement: 'person' },
-  ] as const)('decides an approval with $flow custody from stored admission ($deciderRequirement)', async ({ flow, deciderRequirement }) => {
+    { flow: 'blocking', deciderRequirement: undefined, managedAction: 'start' },
+    { flow: 'blocking', deciderRequirement: undefined, managedAction: 'exec' },
+    { flow: 'blocking', deciderRequirement: 'person', managedAction: 'start' },
+    { flow: 'deferred', deciderRequirement: 'person', managedAction: undefined },
+  ] as const)('decides an approval with $flow custody from stored admission ($deciderRequirement, $managedAction)', async ({ flow, deciderRequirement, managedAction }) => {
     const managedStart = { homeId: 'home', managedId: 'guest', expectedRevision: 1, intent: 'start', when: 'now' };
     const proposal = ApprovalRequestV2Schema.parse(createApprovalRequest('open', {
-      ...(flow === 'blocking' ? { actionId: 'machines.managed.power.set', actionArgs: managedStart }
+      ...(managedAction === 'start' ? { actionId: 'machines.managed.power.set', actionArgs: managedStart }
+        : managedAction === 'exec' ? { actionId: 'machines.managed.exec', actionArgs: { homeId: 'home', managedId: 'guest', argv: ['id'] } }
         : { actionId: 'session.message.send', actionArgs: { sessionId: 's1', message: 'Reviewed message' } }),
       createdBy: { surface: 'cli' }, requestedSurface: 'cli',
       approval: { flow, result: 'required' },
@@ -5165,11 +5167,12 @@ describe('createActionExecutor (approvals)', () => {
     const { sessionId: _session, ...machineOrigin } = proposal.executionOriginV1;
     let stored = ApprovalRequestV2Schema.parse({ ...proposal, ...(deciderRequirement ? { deciderRequirement } : {}),
       executionOriginV1: flow === 'blocking' ? { ...machineOrigin, accountId: 'owner',
-        requestId: deriveManagedStartApprovalRequestIdV1(managedStart), target: { kind: 'machine', machineId: 'machine-1' },
+        requestId: managedAction === 'start' ? deriveManagedStartApprovalRequestIdV1(managedStart) : 'managed-exec',
+        target: { kind: 'machine', machineId: 'machine-1' },
       } : { ...proposal.executionOriginV1, accountId: 'owner' },
     });
-    if (flow === 'blocking') expect(readLiveCliApprovalOriginScope(stored)).not.toBeNull();
-    else expect(resolveApprovalExecutor(stored)).toMatchObject({ kind: 'daemon' });
+    const route = resolveApprovalExecutor(stored);
+    const liveCliScope = readLiveCliApprovalOriginScope(stored);
 
     const liveDelivery = vi.fn(async () => ({ ok: true as const, result: { ok: true, status: 'executed' } }));
     const send = vi.fn(async () => ({ status: 'accepted' as const, localId: 'person-only' }));
@@ -5207,6 +5210,10 @@ describe('createActionExecutor (approvals)', () => {
     expect(stored.status).toBe('open');
     expect(liveDelivery).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
+    if (flow === 'deferred') expect(route).toMatchObject({ kind: 'daemon' });
+    // The policy's marked Ask is answered at its controller; an unmarked one at the host that is waiting on it.
+    else if (deciderRequirement) expect(route).toEqual({ kind: 'live_invocation', daemonMachineId: 'machine-1' });
+    else expect(liveCliScope).not.toBeNull();
 
     const accepted = await owner.execute('approval.request.decide', input, person);
     expect(accepted, JSON.stringify(accepted)).toMatchObject({ ok: true, result: { status: 'executed' } });

@@ -68,7 +68,9 @@ export function resolveApprovalExecutor(request: ApprovalRequest | TargetActionA
       && (origin.caller.kind === 'host' || origin.caller.kind === 'plugin')
       && (origin.surface === 'ui' || origin.surface === 'voice' || origin.surface === 'plugin' || origin.surface === 'cli'
         || origin.surface === 'mcp' && origin.caller.kind === 'host');
-    const retainedControllerPolicy = origin.caller.kind === 'host'
+    // The installed Machine policy marks its Ask for a person. Any other blocking Ask stays with the host that is waiting on it.
+    const retainedControllerPolicy = request.deciderRequirement === 'person'
+      && origin.caller.kind === 'host'
       && origin.authority === 'account_automation'
       && isManagedRetainedControlInvocation(actionId, request.actionArgs);
     const daemonMachineId = (origin.caller.kind === 'plugin' || retainedControllerPolicy)

@@ -601,6 +601,9 @@ describe('resolveApprovalExecutor', () => {
         executionOriginV1: { ...policy.executionOriginV1, authority: 'present_user' },
       });
       expect(resolveApprovalExecutor(terminal)).toEqual({ kind: 'live_invocation' });
+      // Without the policy's person mark, the Ask keeps its original waiter and that waiter's decision rule.
+      const { deciderRequirement: _mark, ...unmarked } = policy;
+      expect(resolveApprovalExecutor(ApprovalRequestV2Schema.parse(unmarked))).toEqual({ kind: 'live_invocation' });
     }
   });
 
