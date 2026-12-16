@@ -711,3 +711,54 @@ it('closes a card hung from a control inside a dialog when that dialog closes, a
         container.remove();
     }
 });
+
+it('suspends an open plugin sheet with its retained tab and restores the same draft', async () => {
+    const { PluginFlowSheet } = await import('@/components/plugins/surfaces/PluginFlowSheet');
+    const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const onOpenChange = vi.fn();
+    const dialog = () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="Add Site"]');
+    const scrimCount = () => document.querySelectorAll('[data-testid="modal-scrim"]').length;
+    const draft = () => dialog()?.querySelector<HTMLInputElement>('input[aria-label="Site URL"]');
+
+    function Harness({ tabVisible }: { tabVisible: boolean }) {
+        return <>
+            <PluginSurfaceFocusEligibilityProvider active={tabVisible} presentationActive={tabVisible}>
+                <PluginFlowSheet open title="Add Site" onOpenChange={onOpenChange}>
+                    <input aria-label="Site URL" />
+                </PluginFlowSheet>
+            </PluginSurfaceFocusEligibilityProvider>
+            {tabVisible ? null : <button type="button">Machine setup</button>}
+        </>;
+    }
+
+    try {
+        await act(async () => root.render(<Harness tabVisible />));
+        const firstDraft = draft()!;
+        expect(firstDraft).toBeInstanceOf(HTMLInputElement);
+        expect(scrimCount()).toBe(1);
+        firstDraft.value = 'https://draft.example';
+
+        await act(async () => root.render(<Harness tabVisible={false} />));
+        expect(dialog()?.style.display).toBe('none');
+        expect(dialog()?.hasAttribute('inert')).toBe(true);
+        expect(scrimCount()).toBe(0);
+        const machineSetup = container.querySelector('button')!;
+        machineSetup.focus();
+        expect(document.activeElement).toBe(machineSetup);
+        expect(draft()).toBe(firstDraft);
+
+        await act(async () => root.render(<Harness tabVisible />));
+        expect(dialog()?.style.display).not.toBe('none');
+        expect(dialog()?.hasAttribute('inert')).toBe(false);
+        expect(scrimCount()).toBe(1);
+        expect(draft()).toBe(firstDraft);
+        expect(draft()?.value).toBe('https://draft.example');
+        expect(onOpenChange).not.toHaveBeenCalled();
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});

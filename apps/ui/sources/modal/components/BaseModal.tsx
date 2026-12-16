@@ -12,6 +12,7 @@ import type { ModalPortalTarget } from '@/modal/portal/ModalPortalTarget';
 import { ModalBoundaryProvider } from '@/modal/context/ModalBoundaryContext';
 import { useModalCovered } from '@/modal/context/ModalCoveredContext';
 import { ModalRoutePresentationContext } from '@/modal/context/ModalRoutePresentationContext';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { t } from '@/text';
 import { createFloatingScrimWebStyle, FloatingScrim, useFloatingScrimFrost } from '@/components/ui/overlays/FloatingScrim';
 import { resolveOverlayPointerEvents } from '@/components/ui/overlays/resolveOverlayPointerEvents';
@@ -131,7 +132,10 @@ export function BaseModal({
     onPresenceChange,
 }: BaseModalProps) {
     const { theme } = useUnistyles();
-    const suspended = React.useContext(ModalRoutePresentationContext)?.suspended === true;
+    const routePresentation = React.useContext(ModalRoutePresentationContext);
+    const layoutPresented = useLayoutPresentationActive();
+    const suspended = routePresentation?.suspended ?? !layoutPresented;
+    const showPresentedBackdrop = showBackdrop && !suspended;
     const presented = visible && !suspended;
     // A bottom sheet that closes on its scrim also closes by dragging it down (its frame draws the grabber).
     const isBottomSheet = placement === 'bottom';
@@ -348,7 +352,7 @@ export function BaseModal({
 
         const webModalNode = (
             <EscapeLayerProvider layer={escapeLayer}>
-                {showBackdrop ? (
+                {showPresentedBackdrop ? (
                     <Animated.View
                         testID="modal-scrim"
                         pointerEvents={modalPointerEvents.nativePointerEvents}
@@ -497,7 +501,7 @@ export function BaseModal({
                     ]}
                     {...webEventHandlers}
                 >
-                    {showBackdrop ? (
+                    {showPresentedBackdrop ? (
                         // The one popover/sheet scrim (0.2): a light frost under a very light dim; only its wrapper fades.
                         // It only draws: the scroll host below covers the screen, so its tap target lives inside that host.
                         <Animated.View pointerEvents="none" style={[styles.backdrop, { opacity: scrimOpacity }]}>
@@ -534,7 +538,7 @@ export function BaseModal({
                                 centerContent={placement === 'center'}
                             >
                                 {/* A tap outside the card lands on this full-screen scroll host, never on the scrim behind it. */}
-                                {showBackdrop ? (
+                                {showPresentedBackdrop ? (
                                     <Pressable
                                         testID="modal-scrim-target"
                                         accessible={false}
