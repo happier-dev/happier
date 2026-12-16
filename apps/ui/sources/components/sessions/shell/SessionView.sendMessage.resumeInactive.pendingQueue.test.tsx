@@ -35,7 +35,7 @@ import { PendingResetStartBindingV1Schema } from '@happier-dev/protocol/sessions
 import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema, type ProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec, SessionSendMessageInputSchema, type SessionMessageSendAuthoredInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { SessionMessageSendResultV1Schema, type SessionMessageSendResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -248,12 +248,14 @@ const homeSends: Array<Readonly<{ input: ComposerSendInput; localId: string; mac
 const homeOrigin = 'https://session-pane.test';
 let sendHome: ExternalActionAccountHttpBoundary | undefined;
 let descriptorHome: ExternalActionAccountHttpBoundary | undefined;
+const unavailableHomeSendRefusal = {
+    ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+} as const satisfies ActionExecuteFailure;
 const offlineHomeSendRefusal = {
-    errorCode: 'target_unavailable',
-    error: 'target_unavailable',
+    ...unavailableHomeSendRefusal,
     details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' },
 };
-type HomeSendResult = SessionMessageSendResultV1 | typeof offlineHomeSendRefusal;
+type HomeSendResult = SessionMessageSendResultV1 | ActionExecuteFailure;
 let homeSendResult: (localId: string) => HomeSendResult | Promise<HomeSendResult>;
 let resumeResponse: (call: RpcCall) => Promise<ResumeSessionResult>;
 let guestResumeHttp: Readonly<{ machine: ReturnType<typeof createPlainMachineRowFixture>;
@@ -642,7 +644,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         [sendHome, descriptorHome] = await Promise.all([
             createExternalActionAccountHttpBoundary({
                 ...home, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
-                failure: result => result === offlineHomeSendRefusal ? offlineHomeSendRefusal : null,
+                failure: parseActionExecuteFailure,
                 execute: async (authoredInput, { target, requestId }) => {
                     const input = SessionSendMessageInputSchema.parse(authoredInput);
                     if (!('message' in input) || !requestId) throw new Error('Expected a composer Send request');
@@ -650,7 +652,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
                     const localId = input.localId ?? requestId;
                     homeSends.push({ input, localId, machineId: target.machineId });
                     const result = await homeSendResult(localId);
-                    return result === offlineHomeSendRefusal ? result : SessionMessageSendResultV1Schema.parse(result);
+                    return 'ok' in result ? result : SessionMessageSendResultV1Schema.parse(result);
                 },
             }),
             createExternalActionAccountHttpBoundary({
@@ -1711,6 +1713,46 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             expect(readActionFailureDetails(modalMockState.current?.spies.alert.mock.calls.at(-1)?.[1])).toMatchObject({
                 code: 'target_unavailable', reason: 'machine_offline',
             });
+        } finally { await screen.unmount(); }
+    });
+
+    it.each([
+        { refusal: unavailableHomeSendRefusal, messageKey: 'errors.actionTargetUnavailable' },
+        { refusal: offlineHomeSendRefusal, messageKey: 'errors.machineNotAnswering' },
+    ])('keeps an ordinary Send draft when Home has no daemon route and retries the same input after recovery ($messageKey)', async ({ refusal, messageKey }) => {
+        setMachineOnline(true);
+        updateSession({ active: true, presence: 'online', agentStateVersion: 1 });
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        const alert = modalMockState.current!.spies.alert;
+        try {
+            await changeText(screen, 'Send while the daemon is ready');
+            await send(screen);
+            await expectHomeSend({ message: 'Send while the daemon is ready' });
+            await vi.waitFor(() => expect(readComposerText(findAgentInput(screen))).toBe(''));
+            expect(alert).not.toHaveBeenCalled();
+
+            // Home can lose its daemon route before the mounted Session receives an offline update.
+            homeSendResult = () => refusal;
+            const draft = 'Keep this draft through the reconnect';
+            await changeText(screen, draft);
+            await send(screen);
+            const localId = await expectHomeSend({ message: draft });
+            await vi.waitFor(() => expect(alert.mock.calls.at(-1)?.[1]).toBe(messageKey));
+            await waitForSubmittedDraft(screen);
+            expect(readComposerText(findAgentInput(screen))).toBe(draft);
+            expect(findAgentInput(screen).props.isSendDisabled).toBe(false);
+            expect(homeSends).toHaveLength(2);
+            expect(homeSends[1]?.input.localId).toBe(localId);
+            expect(storage.getState().sessionPending.s1.messages).toEqual([]);
+            expect(await loadPendingOutboxForSession('s1', scope())).toEqual([]);
+            expect(pendingWrites()).toEqual([]);
+
+            homeSendResult = retryLocalId => ({ status: 'accepted', localId: retryLocalId });
+            await send(screen);
+            await vi.waitFor(() => expect(readComposerText(findAgentInput(screen))).toBe(''));
+            expect(homeSends).toHaveLength(3);
+            expect(homeSends[2]?.input).toMatchObject({ message: draft, localId });
+            expect(alert).toHaveBeenCalledTimes(1);
         } finally { await screen.unmount(); }
     });
 
