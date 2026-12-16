@@ -17,4 +17,12 @@ export function isNewSessionDraftEditActionIdV1(actionId: string): actionId is
         || actionId === SESSION_DRAFT_MODEL_SET_ACTION_ID_V1
         || actionId === SESSION_DRAFT_AGENT_SET_ACTION_ID_V1;
 }
-export const APP_SHELL_ACTION_IDS = ['session.work.get', INBOX_GET_ACTION_ID_V1, 'inbox.mark_all_read', INBOX_NOTICE_DISMISS_ACTION_ID_V1, INBOX_NOTICE_REMINDER_SET_ACTION_ID_V1, 'session.draft.open', 'session.draft.delete', SESSION_DRAFT_DIRECTORY_SET_ACTION_ID_V1, SESSION_DRAFT_MODEL_SET_ACTION_ID_V1, SESSION_DRAFT_AGENT_SET_ACTION_ID_V1, 'session.draft.append', ...Object.values(SIDE_CHAT_ACTION_IDS)] as const;
+export const ACCOUNT_APP_SHELL_ACTION_IDS = [
+    INBOX_GET_ACTION_ID_V1, 'inbox.mark_all_read', INBOX_NOTICE_DISMISS_ACTION_ID_V1, INBOX_NOTICE_REMINDER_SET_ACTION_ID_V1,
+    'session.draft.open', 'session.draft.delete',
+] as const;
+export const APP_SHELL_ACTION_IDS = [
+    'session.work.get', ...ACCOUNT_APP_SHELL_ACTION_IDS, SESSION_DRAFT_DIRECTORY_SET_ACTION_ID_V1,
+    SESSION_DRAFT_MODEL_SET_ACTION_ID_V1, SESSION_DRAFT_AGENT_SET_ACTION_ID_V1,
+    'session.draft.append', ...Object.values(SIDE_CHAT_ACTION_IDS),
+] as const;

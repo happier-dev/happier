@@ -22,6 +22,7 @@ import { projectSettledApprovalExecution } from '@happier-dev/protocol/actions/e
 import { uiBrowserAutomationDispatchMethod, UiBrowserAutomationDispatchRequestV1Schema } from '@happier-dev/protocol/browser/automation/reverseDispatchV1';
 import { BrowserDiagnosticsEvalResultV1Schema } from '@happier-dev/protocol/browser/diagnostics/v1';
 import { WidgetInstanceActionInputSchemasV1 } from '@happier-dev/protocol/widgets/actionsV1';
+import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { ExternalActionExecutionAuthorizationV1Schema, projectExternalActionExecutionResultV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { normalizeActionExecuteResult, projectCliActionFailure } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
@@ -171,6 +172,23 @@ describe('client Action reverse delivery', () => {
     { actionId: 'supporter.ring.set', input: { visible: true }, execution: { ok: true, result: { visible: true } } },
     { actionId: 'session.retention.leaving.list', input: {},
       execution: { ok: true, result: { count: 1, sessions: [{ id: 'due-session', title: 'Private title', leavesAt: 1000 }] } } },
+    { actionId: 'clipboard.write', input: { text: 'mounted clipboard' },
+      execution: { ok: true, result: { status: 'copied' } } },
+    { actionId: 'ui.command_palette.list', input: {},
+      execution: { ok: true, result: { commands: [{ id: 'mounted-command', title: 'Mounted command' }] } } },
+    { actionId: 'ui.command_palette.invoke', input: { commandId: 'mounted-command' },
+      execution: { ok: true, result: { invoked: true } } },
+    { actionId: 'session.list.view.get', input: { view: { kind: 'sessionsLibrary' } },
+      execution: { ok: true, result: { view: { kind: 'sessionsLibrary' }, storage: 'active', tab: 'active',
+        filters: { ...normalizeSessionListFilterV1(), searchQuery: '' }, selectedSpaceId: 'my-work', coverage: 'complete', includeInactive: false,
+        queryEnabled: true, followingAvailable: false, sourceAvailable: false, homes: [] } } },
+    { actionId: 'session.list.view.set', input: { filters: { searchQuery: 'mounted search' } },
+      execution: { ok: true, result: { ok: true } } },
+    { actionId: 'session.list.view.reset', input: {}, execution: { ok: true, result: { ok: true } } },
+    { actionId: 'session.draft.open', input: { draftId: '996ddc7f-38ea-4fa2-bb0a-1cd030cbd938' },
+      execution: { ok: true, result: { status: 'opened', draftId: '996ddc7f-38ea-4fa2-bb0a-1cd030cbd938' } } },
+    { actionId: 'inbox.mark_all_read', input: { targets: [{ serverId: 'home', sessionId: 'inbox-session' }] },
+      execution: { ok: true, result: { results: [{ serverId: 'home', sessionId: 'inbox-session', status: 'succeeded' }] } } },
   ] as const)('delivers $actionId to the same Account app from a standalone CLI and a background Session', async ({ actionId, input, execution }) => {
     const actions = executor({
       hasConnectedClientRpcHandler: method => method === RPC_METHODS.UI_ACTION_EXECUTE,

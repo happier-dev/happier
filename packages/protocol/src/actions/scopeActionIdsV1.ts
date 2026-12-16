@@ -24,12 +24,16 @@ export function isWorkflowRunViewActionId(id: string): id is typeof runViewIds[n
 }
 
 /** Client view controls; these never change a Session's access or ownership. */
-export const SCOPE_ACTION_IDS = [
+export const ACCOUNT_CLIENT_VIEW_ACTION_IDS = [
   'session.list.view.get', 'session.list.view.set', 'session.list.view.reset',
   ...libraryViewIds, ...runViewIds,
   'discussion.list.view.get', 'discussion.list.view.set', 'discussion.list.view.reset',
   'settings.column.filter.get', 'settings.column.filter.set', 'settings.column.filter.clear',
   'shell.column.get', 'shell.column.set',
+] as const;
+
+export const SCOPE_ACTION_IDS = [
+  ...ACCOUNT_CLIENT_VIEW_ACTION_IDS,
   'file.view.get', 'file.view.set', 'file.view.preference.set',
   'file.editor.save', 'file.editor.resolve',
 ] as const;

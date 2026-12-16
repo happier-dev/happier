@@ -1,5 +1,5 @@
 import { THEME_ACTION_IDS, isThemeActionId } from '@happier-dev/protocol/actions/themeActionIdsV1';
-import { WORKFLOW_LIBRARY_VIEW_ACTION_IDS, WORKFLOW_RUN_VIEW_ACTION_IDS, isWorkflowLibraryViewActionId, isWorkflowRunViewActionId } from '@happier-dev/protocol/actions/scopeActionIdsV1';
+import { ACCOUNT_CLIENT_VIEW_ACTION_IDS, WORKFLOW_LIBRARY_VIEW_ACTION_IDS, WORKFLOW_RUN_VIEW_ACTION_IDS } from '@happier-dev/protocol/actions/scopeActionIdsV1';
 import { USAGE_HISTORY_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RPC_ERROR_CODES, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
@@ -31,7 +31,8 @@ import { isSideChatActionId } from '@happier-dev/protocol/actions/sideChatAction
 import { isSettingsDeclarationActionIdV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { isUpdatesActionId } from '@happier-dev/protocol/actions/updatesActionFamily';
 import { isWorkspaceActionId } from '@happier-dev/protocol/actions/workspaceActionFamily';
-import { APP_ICON_LIST_ACTION_ID_V1, APP_ICON_SET_ACTION_ID_V1, isCurrentUiContextActionId, isSessionClientControlActionId, isSessionOrganizationAppearanceActionId, SESSION_PENDING_SEND_NOW_ACTION_ID_V1, SUPPORTER_CODE_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACCOUNT_APP_SHELL_ACTION_IDS } from '@happier-dev/protocol/actions/appShellActionIdsV1';
+import { ACTION_ID_FAMILIES_V1, APP_ICON_LIST_ACTION_ID_V1, APP_ICON_SET_ACTION_ID_V1, isCurrentUiContextActionId, isSessionClientControlActionId, isSessionOrganizationAppearanceActionId, SESSION_PENDING_SEND_NOW_ACTION_ID_V1, SUPPORTER_CODE_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readWidgetActionSessionTargetV1, readWidgetActionSurfaceV1 } from '@happier-dev/protocol/widgets/actionsV1';
 
 export type ClientActionMachineRpc = Readonly<{
@@ -112,6 +113,10 @@ export function createClientActionReverseDispatcher(
     };
     const accountClientAction = isVoiceConversationActionId(actionId) || isSettingsDeclarationActionIdV1(actionId)
       || isUpdatesActionId(actionId)
+      || ACCOUNT_APP_SHELL_ACTION_IDS.some(id => id === actionId)
+      || ACCOUNT_CLIENT_VIEW_ACTION_IDS.some(id => id === actionId)
+      || ACTION_ID_FAMILIES_V1.clipboard.some(id => id === actionId)
+      || ACTION_ID_FAMILIES_V1.command_palette.some(id => id === actionId)
       || isPlanClientActionId(actionId)
       || requesterAppReview
       || isSessionClientControlActionId(actionId)
@@ -142,7 +147,6 @@ export function createClientActionReverseDispatcher(
       : callerSessionId ? readCliActionBoundSessionId(callerSessionId) : null);
     const originAction = PluginExecutionOriginActionIdSchema.safeParse(actionId);
     const originInput = originAction.success ? PluginExecutionOriginActionInputSchemas[originAction.data].parse(input) : null;
-    const workflowViewAction = isWorkflowLibraryViewActionId(actionId) || isWorkflowRunViewActionId(actionId);
     const readsWorkflowView = actionId === WORKFLOW_LIBRARY_VIEW_ACTION_IDS.get || actionId === WORKFLOW_RUN_VIEW_ACTION_IDS.get;
     const listsThemeDevices = actionId === THEME_ACTION_IDS.list && input !== null && typeof input === 'object' && Reflect.get(input, 'includeDevices') === true;
     const reportsAnsweringClient = actionId === 'plugins.execution_origin.list' || readsWorkflowView;
@@ -167,7 +171,7 @@ export function createClientActionReverseDispatcher(
       : currentUiContextAction || actionId === 'account.home_continuation.invoke'
         ? currentUiContextReadClientRpcMethod()
       : address?.success ? workflowDraftClientRpcMethod(address.data)
-      : !clientId && !originInput && !workflowViewAction && !listsThemeDevices && !accountClientAction && targetSessionId ? sessionUiActionClientRpcMethod()
+      : !clientId && !originInput && !listsThemeDevices && !accountClientAction && targetSessionId ? sessionUiActionClientRpcMethod()
       : RPC_METHODS.UI_ACTION_EXECUTE;
     if (!client) return exactUiRoute ? clientNotAvailable() : machineTransportUnavailable();
     // Advertisements are hints, not receiver authority: reconnect/withdrawal can

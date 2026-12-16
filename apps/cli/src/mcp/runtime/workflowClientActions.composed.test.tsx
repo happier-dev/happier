@@ -12,7 +12,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { AccountSettingsSchema, createActionExecutor, type ActionExecutorDeps, UiActionDispatchRequestV1Schema,
   projectSessionAccessCapabilitiesV1, WorkflowDefinitionV1Schema, WorkflowRunAcceptedContextV1Schema,
-  WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol';
+  WorkflowProgressEnvelopeV1Schema, RPC_ERROR_CODES } from '@happier-dev/protocol';
 import { WorkflowDraftGetResultV1Schema } from '@happier-dev/protocol/actions/workflowAuthoringAction';
 import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createActionAutomationHttpPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
@@ -52,6 +52,7 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { storage } = await import('../../../../ui/sources/sync/domains/state/storage');
 await (await import('../../../../ui/sources/dev/testkit/harness/syncSingletonLoader')).loadSyncSingletonForTests();
+const { registerCommandPaletteActionCatalog } = await import('../../../../ui/sources/components/appShell/commandPalette/commandPaletteActionRuntime');
 const { ClientActionReverseRuntime } = await import('../../../../ui/sources/components/appShell/runtime/ClientActionReverseRuntime');
 const { useWorkflowLibraryView } = await import('../../../../ui/sources/components/workflows/library/useWorkflowLibraryView');
 const { WorkflowEditorHostScreen } = await import('../../../../ui/sources/components/workflows/screens/WorkflowEditorHostScreen');
@@ -104,6 +105,9 @@ it.each(['legacy', 'legacy-terminal', 'current', 'malformed'] as const)('routes 
   const reverse = createClientActionReverseDispatcher(() => ({
     hasConnectedClientRpcHandler: method => registered.has(`${machine.id}:${method}`),
     callConnectedClientRpc: async (method, payload, options) => {
+      if (!registered.has(`${machine.id}:${method}`)) {
+        return { ok: false, errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE };
+      }
       const wire = UiActionDispatchRequestV1Schema.parse(JSON.parse(JSON.stringify(payload)));
       expect(wire.context.actionCaller).toMatchObject({ kind: 'session', sessionId: 'driver-session' });
       expect(wire.context.authority).toBe('account_automation');
@@ -127,7 +131,7 @@ it.each(['legacy', 'legacy-terminal', 'current', 'malformed'] as const)('routes 
   const { auth } = await import('../../../../server/sources/app/auth/auth');
   await auth.init();
   const generator = await privacyKit.createPersistentTokenGenerator({ service: 'handy', seed: 'workflow-client-real-issuer-secret' });
-  const token = kind === 'current' ? await auth.createToken(accountId, undefined, { kind: 'account', authority: 'present_user' })
+  const token = kind === 'current' ? await auth.createToken(accountId, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' })
     : await generator.new({ user: accountId, ...(kind === 'legacy-terminal' ? { extras: { session: 'paired-request' } }
       : kind === 'malformed' ? { extras: { provenance: { v: 1, kind: 'account', authority: 'account_automation' } } } : {}) });
   const { createAuthenticatedTestApp } = await import('../../../../server/sources/app/api/testkit/sqliteFastify');
@@ -256,6 +260,18 @@ it.each(['legacy', 'legacy-terminal', 'current', 'malformed'] as const)('routes 
       return;
     }
     expect(current, JSON.stringify(outcomes)).toMatchObject({ view: 'all', searchQuery: '' });
+    if (kind === 'current') {
+      // The App presents the Account library while the calling Session runs in the background.
+      const command = { id: 'mounted-library', title: 'Open library', action() {} };
+      const dispose = registerCommandPaletteActionCatalog(() => [command]);
+      try {
+        expect(await call('ui.command_palette.list', {})).toEqual({
+          commands: [{ id: command.id, title: command.title }],
+        });
+      } finally {
+        dispose();
+      }
+    }
     await act(async () => { expect(await call('workflow.library.view.set', { searchQuery: 'QA-FIN36b' })).toMatchObject({ ok: true }); });
     const firstSetRequestId = preparedRequest?.requestId;
     expect(await call('workflow.library.view.get', {})).toMatchObject({ searchQuery: 'QA-FIN36b' });
