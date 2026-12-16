@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -6,10 +6,16 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TerminalHostAdapter } from '@/integrations/terminalHost/_types';
 import type { Credentials } from '@/persistence';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
-import { acquireSessionRunnerLock } from '@/daemon/sessionRunnerLock';
+import { acquireSessionRunnerLock, sessionRunnerLockPathForSessionId } from '@/daemon/sessionRunnerLock';
 import { hashProcessCommand } from '@/daemon/sessionRegistry';
+import {
+  readTerminalAttachmentState,
+  removeTerminalAttachmentInfo,
+  writeTerminalAttachmentInfo,
+} from '@/terminal/attachment/terminalAttachmentInfo';
 
 import { recoverStrandedTerminalControlServiceability } from './recoverStrandedTerminalControlServiceability';
+import { createStopSession } from './stopSession';
 
 // `ps` state is an OS boundary: a SIGSTOPped process cannot be produced portably in-process, so the
 // run-state reader reports `stopped` for one chosen pid and stays real for every other pid.
@@ -255,6 +261,107 @@ describe('recoverStrandedTerminalControlServiceability', () => {
     expect(probe).toHaveBeenCalledWith(4321, 0);
     expect(evaluateLiveness).not.toHaveBeenCalled();
     expect(retire).not.toHaveBeenCalled();
+  });
+
+  it.each(['attachment-1', 'replacement'])('checks exact borrowed custody before completing Stop (%s)', async (attachmentId) => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-borrowed-stop-'));
+    const sessionId = 'session-1';
+    const terminal = { mode: 'tmux', tmux: { target: 'work:pane' } } as const;
+    const metadata = createMetadata({
+      hostPid: 4321,
+      terminal: {
+        ...terminal,
+        controlServiceabilityV1: {
+          v: 1, attachmentId: 'attachment-1', state: 'unknown', observedAt: 100, reason: 'attachment_retired', retired: true,
+        },
+      },
+    });
+    const realKill = process.kill.bind(process);
+    vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: number | string) => {
+      if (pid === 4321) throw Object.assign(new Error('process probe'), { code: 'ESRCH' });
+      return realKill(pid, signal);
+    }) as typeof process.kill);
+    const evaluateLiveness = vi.fn(async () => ({ paneAlive: true, observedAt: 200 }));
+    const loadTerminalHostAdapters = async () => ({ tmux: createAdapter(evaluateLiveness) });
+    let unlinkFails = true;
+    try {
+      await writeTerminalAttachmentInfo({
+        happyHomeDir,
+        sessionId,
+        attachmentId,
+        lifecycle: 'borrowed',
+        terminal,
+        handle: {
+          kind: 'tmux',
+          sessionName: 'work',
+          paneId: 'pane',
+          attachMetadata: { attachStrategy: 'terminal_host', topology: 'shared', locality: 'same_machine', liveProbe: 'required' },
+        },
+      });
+      const readAttachment = () => readTerminalAttachmentState({ happyHomeDir, sessionId });
+      const stop = createStopSession({
+        pidToTrackedSession: new Map(),
+        readAttachmentState: readAttachment,
+        removeAttachmentInfo: async (input) => {
+          if (unlinkFails) throw Object.assign(new Error('descriptor unlink'), { code: 'EACCES' });
+          return await removeTerminalAttachmentInfo({ ...input, happyHomeDir });
+        },
+        loadTerminalHostAdapters,
+        recoverStrandedTerminalControlServiceability: async (input) => await recoverStrandedTerminalControlServiceability({
+          credentials,
+          currentMachineId: 'machine-current',
+          happyHomeDir,
+          fetchSession: async () => createRawSession(metadata),
+          loadTerminalHostAdapters,
+          retireExactTerminalControlServiceability: async () => 'retired',
+          ...input,
+        }),
+        retireExactTerminalControlServiceability: async () => 'retired',
+      });
+
+      const isExact = attachmentId === 'attachment-1';
+      await expect(stop(sessionId)).resolves.toEqual({
+        status: 'incomplete',
+        reason: isExact ? 'terminal_attachment_descriptor_retirement_failed' : 'attachment_mismatch',
+      });
+      await expect(readAttachment()).resolves.toMatchObject({ status: 'present', info: { attachmentId } });
+
+      if (isExact) {
+        unlinkFails = false;
+        await expect(stop(sessionId)).resolves.toEqual({ status: 'stopped' });
+        await expect(readAttachment()).resolves.toEqual({ status: 'absent' });
+        await expect(stop(sessionId)).resolves.toEqual({ status: 'stopped' });
+      }
+      expect(evaluateLiveness).not.toHaveBeenCalled();
+    } finally {
+      await rm(happyHomeDir, { recursive: true, force: true });
+    }
+  });
+
+  it('distinguishes an unreadable runner lock from a live plain-session runner', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-unreadable-runner-lock-'));
+    const sessionId = 'session-1';
+    vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw Object.assign(new Error('process probe'), { code: 'ESRCH' });
+    });
+    try {
+      const lockPath = sessionRunnerLockPathForSessionId({ happyHomeDir, sessionId });
+      if (!lockPath) throw new Error('test session must have a runner lock path');
+      await mkdir(join(lockPath, '..'), { recursive: true });
+      await writeFile(lockPath, '{');
+
+      await expect(recoverStrandedTerminalControlServiceability({
+        credentials,
+        currentMachineId: 'machine-current',
+        happyHomeDir,
+        sessionId,
+        loadTerminalHostAdapters: async () => ({}),
+        fetchSession: async () => createRawSession({ machineId: 'machine-current', hostPid: 4321 }),
+        retireExactTerminalControlServiceability: async () => 'retired',
+      })).resolves.toEqual({ status: 'incomplete', reason: 'missing_topology_proof' });
+    } finally {
+      await rm(happyHomeDir, { recursive: true, force: true });
+    }
   });
 
   it.each([
