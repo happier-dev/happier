@@ -75,7 +75,7 @@ beforeEach(() => {
 });
 afterEach(async () => { await homes.reset(); });
 
-async function renderDiscussionRoute(kind: 'discussion' | 'new' = 'discussion', columnVisible = false) {
+async function renderDiscussionRoute(kind: 'list' | 'discussion' | 'new' = 'discussion', columnVisible = false) {
     // The SDK context establishes a standalone screen. Its focus measurement is
     // the native boundary; Home qualification and the view are real.
     const { DiscussionRouteScreen } = await import('@/components/discussions/DiscussionRouteScreen');
@@ -221,6 +221,23 @@ describe('DiscussionRouteScreen', () => {
             // A cold link has nothing behind it, so Back leaves for this Home's Discussions.
             expect(routerReplaceSpy).toHaveBeenCalledWith(`/discussions?serverId=${encodeURIComponent(runtime.serverId)}`);
         } finally { await screen.unmount(); }
+    });
+
+    it('opens this Home\'s Discussions from a cold link without a Home once the Account is admitted', async () => {
+        const { publishAppliedActiveServerRuntimeAvailability } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+        routeParams = {} as typeof routeParams;
+        // A cold launch mounts the route before the Home's runtime is applied, so no Account scope exists yet.
+        publishAppliedActiveServerRuntimeAvailability(false);
+        let screen: Awaited<ReturnType<typeof renderDiscussionRoute>> | undefined;
+        try {
+            screen = await renderDiscussionRoute('list');
+            await act(async () => { publishAppliedActiveServerRuntimeAvailability(true); });
+            expect(screen.findAllByTestId('discussion-unavailable')).toHaveLength(0);
+            expect(routerReplaceSpy).toHaveBeenCalledWith(`/discussions?serverId=${encodeURIComponent(runtime.serverId)}`);
+        } finally {
+            publishAppliedActiveServerRuntimeAvailability(true);
+            await screen?.unmount();
+        }
     });
 
     it('keeps an edited decision sheet mounted across desktop and phone layouts', async () => {

@@ -7,7 +7,6 @@ import { normalizeSessionMobileSurface } from '@/components/workspaceCockpit/ses
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
-import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
@@ -25,7 +24,7 @@ import { useDiscussionActiveListSnapshot } from '@/sync/ops/discussions/useDiscu
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { buildDiscussionRouteHref, buildDiscussionsRouteHref, readDiscussionRouteAnchor, readDiscussionRouteDraftId } from './discussionRoutes';
 import { artifactViewRoute } from '@/components/artifacts/artifactBrowserModel';
-import { useSetting } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScopeLifetime, useSetting } from '@/sync/domains/state/storage';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { isMobileWorkspaceCockpitEnabled } from '@/components/workspaceCockpit/mobileWorkspaceExperience';
 import { normalizeDiscussionMobileSurface } from '@/components/workspaceCockpit/discussion/discussionCockpitState';
@@ -67,8 +66,11 @@ export function DiscussionRouteScreen(props: Readonly<{
     }>();
     const explicitServerId = readSessionRouteServerId(params);
     // An unqualified Home launcher captures its destination once. Changing the
-    // selected Home cannot retarget a retained draft or in-flight operation.
-    const [capturedServerId] = React.useState(() => explicitServerId ?? getActiveServerAccountScope()?.serverId ?? null);
+    // selected Home cannot retarget a retained draft or in-flight operation. A cold
+    // launch mounts before the Account is admitted: the capture waits for its scope.
+    const activeServerId = useActiveServerAccountScopeLifetime(explicitServerId === null)?.scope.serverId ?? null;
+    const [capturedServerId, setCapturedServerId] = React.useState(() => explicitServerId ?? activeServerId);
+    if (capturedServerId === null && activeServerId !== null) setCapturedServerId(activeServerId);
     const requestedServerId = explicitServerId ?? capturedServerId;
     const requestedServerIds = React.useMemo(
         () => requestedServerId ? [requestedServerId] : NO_SERVER_IDS,
@@ -108,7 +110,7 @@ export function DiscussionRouteScreen(props: Readonly<{
                 : discussionId
                     ? buildDiscussionRouteHref({ target: { kind: 'discussion', address, discussionId, ...(messageId ? { messageId } : {}) }, sourceSurface, ...(returnArtifactId ? { returnArtifactId } : {}) })
                     : null;
-        if (href) router.replace(href as Href);
+        if (href) router.redirect(href as Href);
     }, [address, anchor, discussionId, draftId, messageId, explicitServerId, params.draftId, kind, returnArtifactId, router, sourceSurface]);
     const onBack = React.useCallback(() => safeRouterBack({
         router,
