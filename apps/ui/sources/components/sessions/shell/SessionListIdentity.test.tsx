@@ -211,6 +211,37 @@ describe('SessionListIdentity', () => {
         expect(column.findAllByType(SessionAgentCatalogIdentityIcon)).toHaveLength(0);
         await column.unmount();
 
+        // Without a favicon that one glyph would be the Folder rows' own, so the Agent stands in (2026-12-15),
+        // in the ordinary Agent mark's inks: the row's when live, the dimmer one when not.
+        const standIn = async (connected: boolean) => {
+            const row = (display: 'projectWithAgent' | 'agentLogo') => renderScreen(
+                <SessionListIdentity session={{ ...session, active: true }} display={display} projectFavicon={null}
+                    serverId="server-a" color="currentColor" avatarSize={28} agentLogoSize={HAPPIER_COLLECTION_LIST_METRICS.rowGlyph}
+                    connected={connected} testID="identity" />,
+            );
+            const small = await row('projectWithAgent');
+            expect(small.tree.root.findAllByProps({ testID: 'identity-project-fallback' })).toHaveLength(0);
+            const mark = small.findByType(SessionAgentCatalogIdentityIcon).props;
+            expect(mark).toMatchObject({ agentId: 'codex', size: HAPPIER_COLLECTION_LIST_METRICS.rowGlyph });
+            await small.unmount();
+            const agent = await row('agentLogo');
+            expect(mark).toEqual(agent.findByType(SessionAgentCatalogIdentityIcon).props);
+            await agent.unmount();
+            return mark.color;
+        };
+        expect(await standIn(true)).toBe('currentColor');
+        expect(await standIn(false)).not.toBe('currentColor');
+
+        // A person who chose to see only the Project keeps its folder at that size.
+        const smallProject = await renderScreen(
+            <SessionListIdentity session={session} display="project" projectFavicon={null}
+                serverId="server-a" color="currentColor" avatarSize={28} agentLogoSize={HAPPIER_COLLECTION_LIST_METRICS.rowGlyph}
+                connected={true} testID="identity" />,
+        );
+        expect(smallProject.tree.root.findAllByProps({ testID: 'identity-project-fallback' }).length).toBeGreaterThan(0);
+        expect(smallProject.findAllByType(SessionAgentCatalogIdentityIcon)).toHaveLength(0);
+        await smallProject.unmount();
+
         // Project alone: the favicon leads and the Agent stays in accessible detail only.
         const project = await render('project', favicon);
         expect(project.tree.root.findAllByProps({ testID: 'identity-project-favicon' }).length).toBeGreaterThan(0);

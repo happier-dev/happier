@@ -62,7 +62,7 @@ export const SessionListIdentity = React.memo(function SessionListIdentity(props
     presentationSource?: SessionListPresentationSource;
     /** A resolved row mark (`project`/`projectWithAgent` come from the list's row context). */
     display: SessionListIdentityDisplay | 'project' | 'projectWithAgent';
-    /** The row Project's favicon, observed from the shared resource; null keeps the folder fallback. */
+    /** The row Project's favicon, observed from the shared resource; null keeps the mark's fallback. */
     projectFavicon?: WorkspaceFavicon | null;
     serverId: string | null;
     color: string;
@@ -125,11 +125,13 @@ export const SessionListIdentity = React.memo(function SessionListIdentity(props
         );
     }
 
-    if (props.display === 'project' || props.display === 'projectWithAgent') {
-        // A column row's mark is one 14 px glyph (owner, 2026-12-10): a badge cut out of it would be a few pixels of
-        // noise that also overhangs the icon column, so a mark that small draws the Project alone. The Agent stays
-        // in the row's name and in every larger mark (the comfortable and detailed rows, previews).
-        const badgeFits = props.agentLogoSize > HAPPIER_COLLECTION_LIST_METRICS.rowGlyph;
+    // A column row's mark is one 14 px glyph (owner, 2026-12-10): a badge cut out of it would be a few pixels of
+    // noise that also overhangs the icon column, so a mark that small draws the Project's favicon alone. Without a
+    // favicon its fallback is the Folder glyph, which reads as a Folder row in the same tree (2026-12-15):
+    // there the Agent mark below stands in. Larger marks keep both, and a person's plain `project` keeps the folder.
+    const badgeFits = props.agentLogoSize > HAPPIER_COLLECTION_LIST_METRICS.rowGlyph;
+    const agentStandsIn = props.display === 'projectWithAgent' && !badgeFits && !props.projectFavicon;
+    if ((props.display === 'project' || props.display === 'projectWithAgent') && !agentStandsIn) {
         const badge = props.display === 'projectWithAgent' && badgeFits ? (
             <SessionAgentCatalogIdentityIcon
                 agentId={agentId ?? ''}
