@@ -39,7 +39,7 @@ import { useWorktreeDatabaseTargetChanges } from '@/hooks/databases/useWorktreeD
 import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { createDatabaseStatsLastLook } from '@/sync/domains/databases/lastLook';
 import type { HostDatabaseWorkbench, HostTaskShareSheet } from '@happier-dev/plugin-ui/hostApi';
-import { DeploymentWorkbenchAccessObserver, DeploymentWorkbenchAccessSettings, useDeploymentWorkbenchViewerAccess } from '@/components/projects/deployments/DeploymentWorkbenchAccess';
+import { DeploymentWorkbenchAccessObserver, DeploymentWorkbenchAccessSettings } from '@/components/projects/deployments/DeploymentWorkbenchAccess';
 import { showTaskShareSheet } from '@/components/sharing/tasks/showTaskShareSheet';
 import { PluginUiMenuPresentation } from './pluginUiMenuPresentation';
 import type { PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
@@ -1004,9 +1004,6 @@ export function createPluginUiPrivatePresentationHost(
                     },
                 } : {}),
                 renderEnvironmentAccessObserver: input => <DeploymentWorkbenchAccessObserver {...input} scope={automations} />,
-                useEnvironmentViewerAccess: function useEnvironmentViewerAccess(target, demanded) {
-                    return useDeploymentWorkbenchViewerAccess(target, automations, demanded);
-                },
                 renderEnvironmentAccessSettings: input => <DeploymentWorkbenchAccessSettings {...input} scope={automations} />,
                 renderProductionBackup: target => <React.Suspense fallback={null}>
                     <LazyDeploymentWorkbenchProductionBackup target={target} scope={automations} />

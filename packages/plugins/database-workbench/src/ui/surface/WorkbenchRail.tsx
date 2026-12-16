@@ -60,7 +60,7 @@ export function AccessWord(
   const translate = usePluginTranslation();
   const host = useHostDatabaseWorkbench();
   const [open, setOpen] = React.useState(false);
-  const { target, origin } = props.descriptor;
+  const { target } = props.descriptor;
   const targetKey = workbenchTargetKey(target);
   const selected = useDatabaseAccess(targetKey, open);
   const policy = selected.value?.setBy === 'environment' ? selected.value : null;
@@ -68,25 +68,17 @@ export function AccessWord(
   if (!access) return null;
   const unavailable = selected.status === 'unavailable' || selected.status === 'stale';
   const failure = isPluginError(selected.error) ? selected.error : undefined;
-  const { liveViewerAccess } = selected;
-  const showLiveViewerAccess = !open && liveViewerAccess;
-  const word = unavailable && !showLiveViewerAccess
+  const word = unavailable
     ? translate('plugins.database.access.unavailable', 'Access unavailable')
     : selected.canWrite
     ? translate('plugins.database.access.canEdit', 'Can edit')
     : translate('plugins.database.access.readOnly', 'Read only');
   if (props.asText) return <Text variant="meta" tone="secondary" value={word} />;
-  return <>
-    {environmentTarget && (open || !liveViewerAccess) ? host?.renderEnvironmentAccessObserver?.({
-      target: environmentTarget, environment: origin.environment,
-      policyEnvironmentId: policy?.environmentId, onChanged: selected.refresh,
-    }) : null}
+  return (
     <Popover
       open={open}
       onOpenChange={next => {
-        if (next && (!environmentTarget || liveViewerAccess) && selected.status !== 'loading') {
-          selected.refresh();
-        }
+        if (next && !environmentTarget && selected.status !== 'loading') selected.refresh();
         setOpen(next);
       }}
       trigger={word}
@@ -127,7 +119,7 @@ export function AccessWord(
           value={translate('plugins.database.access.setByEnvironment', 'Agent access is managed by the Environment.')} /> : null}
       </Stack>
     </Popover>
-  </>;
+  );
 }
 
 function databaseAccessLine(t: PluginTranslate, access: DatabaseAccessSummaryV1, isEnvironment: boolean): string {

@@ -431,9 +431,6 @@ export function StagedReview(
           ? <ErrorState layout="line" kind="error" title={outcome.text} details={refusalCode} />
           : null)}
       {reloadFailure ? <Action.Failure execution={projectPluginActionRejectionV1(reloadFailure.error, translate)} /> : null}
-      {refusalStands && policyRefusal && policy && target ? host?.renderEnvironmentAccessObserver?.({
-        target, environment: descriptor.origin.environment, policyEnvironmentId: policy.environmentId, onChanged: refreshAccess,
-      }) : null}
       {refusalStands && policyRefusal && policy && target ? host?.renderEnvironmentAccessSettings?.({ target, policy, onEditingAllowed }) : null}
       {/* The notice and the footer stand on the page's text edge, as the header and the rows above them do. */}
       <ContentInset>

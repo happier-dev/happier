@@ -1,6 +1,5 @@
 import type {
   DatabaseAccessReadResultV1,
-  DatabaseAccessSummaryV1,
   DatabaseDescriptorV1,
   DatabaseTargetV1,
   DatabaseTargetsListInputV1,
@@ -41,8 +40,7 @@ export type HostDatabaseWorkbench = Readonly<{
   }>): HostDatabaseActivityResource<T>;
   /** Scope is the mounted viewer's explicit Home/Account, never the focused tab. */
   lastLook(scope: Readonly<{ serverId: string; accountId: string }>, target: DatabaseTargetV1): HostDatabaseLastLook;
-  /** Display the mounted Person's Environment access from the Home record once demanded (e.g. Access popover opened). */
-  useEnvironmentViewerAccess?(target: DeploymentDatabaseTarget | null, demanded?: boolean): DatabaseAccessSummaryV1 | undefined;
+  /** Revalidate the selected database's access on its Environment's Home wake. */
   renderEnvironmentAccessObserver?(input: Readonly<{
     target: DeploymentDatabaseTarget;
     environment?: DatabaseDescriptorV1['origin']['environment'];

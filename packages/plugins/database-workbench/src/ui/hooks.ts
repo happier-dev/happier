@@ -1,6 +1,5 @@
 import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type {
-    DatabaseAccessSummaryV1,
     DatabaseCompletenessV1,
     DatabaseRelationsListInputV1,
     DatabaseRelationV1,
@@ -79,30 +78,17 @@ export function useDatabasePicker(scope: DatabaseTargetsListInputV1['scope'], id
 }
 
 const WorkbenchContext = createContext<WorkbenchInstance | null>(null);
-const EnvironmentViewerAccess = createContext<Readonly<{
-    targetKey: string;
-    summary: DatabaseAccessSummaryV1 | undefined;
-    demand(): () => void;
-}> | null>(null);
-type EnvironmentTarget = Extract<ReturnType<WorkbenchInstance['target']>['target'], { environment: unknown }>;
-const useNoEnvironmentViewerAccess = () => undefined;
-
-function EnvironmentViewerAccessProvider({ target, targetKey, children }: Readonly<{
-    target: EnvironmentTarget;
-    targetKey: string;
-    children?: ReactNode;
-}>) {
-    const viewerAccessHook = useHostDatabaseWorkbench()?.useEnvironmentViewerAccess;
-    const useViewerAccess = viewerAccessHook ?? useNoEnvironmentViewerAccess;
-    const [demandCount, setDemandCount] = useState(0);
-    const demand = useCallback(() => {
-        setDemandCount(count => count + 1);
-        return () => { setDemandCount(count => Math.max(0, count - 1)); };
-    }, []);
-    const summary = useViewerAccess(target, demandCount > 0);
-    const value = useMemo(() => viewerAccessHook ? { targetKey, summary, demand } : null,
-        [viewerAccessHook, targetKey, summary, demand]);
-    return createElement(EnvironmentViewerAccess.Provider, { value }, children);
+function WorkbenchAccessObserver({ targetKey }: Readonly<{ targetKey: string }>) {
+    const instance = useWorkbenchInstance();
+    const host = useHostDatabaseWorkbench();
+    const { environmentTarget, value, refresh } = useDatabaseAccess(targetKey, false);
+    if (!environmentTarget) return null;
+    return host?.renderEnvironmentAccessObserver?.({
+        target: environmentTarget,
+        environment: instance.target(targetKey).origin.environment,
+        policyEnvironmentId: value?.setBy === 'environment' ? value.environmentId : undefined,
+        onChanged: refresh,
+    }) ?? null;
 }
 
 export function WorkbenchProvider({ instance, targetKey, children }: Readonly<{
@@ -112,9 +98,8 @@ export function WorkbenchProvider({ instance, targetKey, children }: Readonly<{
 }>) {
     const target = targetKey ? instance.target(targetKey).target : null;
     return createElement(WorkbenchContext.Provider, { value: instance },
-        targetKey && target && 'environment' in target
-            ? createElement(EnvironmentViewerAccessProvider, { target, targetKey }, children)
-            : children);
+        targetKey && target && 'environment' in target ? createElement(WorkbenchAccessObserver, { targetKey }) : null,
+        children);
 }
 export function useWorkbenchInstance(): WorkbenchInstance {
     const instance = useContext(WorkbenchContext);
@@ -290,25 +275,17 @@ export function useDatabaseAccess(targetKey: string, demand = true) {
     const snapshot = useResource(resource, { demand, observeWithoutDemand: true });
     const target = descriptor.target;
     const environmentTarget = target.kind === 'managed_deployment' || target.kind === 'deployment_service' ? target : null;
-    const viewerAccess = useContext(EnvironmentViewerAccess);
-    const sameViewerTarget = environmentTarget !== null && viewerAccess?.targetKey === targetKey;
-    useEffect(() => {
-        if (!demand || !sameViewerTarget) return;
-        return viewerAccess.demand();
-    }, [demand, sameViewerTarget, viewerAccess]);
-    const liveSummary = sameViewerTarget ? viewerAccess.summary : undefined;
-    const liveViewerAccess = sameViewerTarget && liveSummary !== undefined;
     const refresh = useCallback(() => {
         resource.invalidate();
         void resource.demand();
     }, [resource]);
     return useMemo(() => {
         const status = projectWorkbenchStatus(snapshot);
-        const summary = liveSummary ?? snapshot.data?.access ?? descriptor.access;
-        const canWrite = (liveViewerAccess || (status !== 'stale' && status !== 'unavailable')) && summary?.canWrite === true;
-        return { value: snapshot.data, summary, environmentTarget, liveViewerAccess, canWrite, status, error: snapshot.error,
+        const summary = snapshot.data?.access ?? descriptor.access;
+        const canWrite = status !== 'stale' && status !== 'unavailable' && summary?.canWrite === true;
+        return { value: snapshot.data, summary, environmentTarget, canWrite, status, error: snapshot.error,
             refresh };
-    }, [descriptor, environmentTarget, refresh, snapshot, liveSummary, liveViewerAccess]);
+    }, [descriptor, environmentTarget, refresh, snapshot]);
 }
 export function useWorkbenchDraft(instance: WorkbenchInstance, scope?: Readonly<{ targetKey: string; relation: DatabaseRelationV1 }>) {
     const select = useCallback((location: WorkbenchLocation) => {

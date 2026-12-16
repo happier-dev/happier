@@ -1972,7 +1972,7 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); await host.dispose(); }
   });
 
-  it('reads Environment access on demand and carries a registered handler refusal to the access sheet', async () => {
+  it('follows selected Environment access in the header and Console after a Home wake', async () => {
     const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1280);
     const target = { kind: 'deployment_service', environment: { serverId: 'home', environmentId: 'env', projectSourceId: 'source' },
       deploymentId: 'deployment', targetLinkId: 'link', serviceId: 'postgres', database: 'billing_dev' } as const;
@@ -1981,9 +1981,11 @@ describe('Database workbench surfaces', () => {
     const watchResource = vi.fn(connection.watchResource);
     const readResource = vi.fn(connection.readResource);
     const commits = vi.fn();
+    const control = createPluginUiActionControlTestHost(async () => { throw new Error('Unexpected Console run'); });
     const readAccess = databaseActionLocalIdV1(DATABASE_ACCESS_READ_ACTION_ID_V1);
     const daemon = daemonAnswers([connected]);
     let refused = false;
+    let allowed = false;
     const refusalCode = 'deployment_target_role_unavailable';
     const refusalMessage = 'The Environment’s database reader is unavailable.';
     const unexpected = async (): Promise<never> => { throw new Error('Unexpected database request'); };
@@ -1994,7 +1996,8 @@ describe('Database workbench surfaces', () => {
           expect(access).toBe('read');
           if (refused) throw new PluginError({ code: refusalCode, message: refusalMessage });
           return { environment: { serverId: 'home', environmentId: 'template', revision: 2 },
-            access: { canRead: true, canWrite: false, reason: 'database_not_an_editor' } };
+            access: allowed ? { canRead: true, canWrite: true }
+              : { canRead: true, canWrite: false, reason: 'database_not_an_editor' } };
         },
       } },
     });
@@ -2003,16 +2006,10 @@ describe('Database workbench surfaces', () => {
       return host.invokeAction(readAccess, request.input ?? null);
     });
     let publish: (() => void) | undefined;
-    let viewerAccess = { canRead: true, canWrite: true };
-    const viewerListeners = new Set<() => void>();
-    const subscribeViewerAccess = (listener: () => void) => {
-      viewerListeners.add(listener);
-      return () => { viewerListeners.delete(listener); };
-    };
     const databaseWorkbench = {
       activityResource: () => { throw new Error('Unexpected Activity demand'); },
       lastLook: () => { throw new Error('Unexpected Last Look demand'); },
-      useEnvironmentViewerAccess: () => useSyncExternalStore(subscribeViewerAccess, () => viewerAccess),
+      useEnvironmentViewerAccess: () => ({ canRead: true, canWrite: true }),
       renderEnvironmentAccessObserver: ({ onChanged }: { onChanged: () => void }) => {
         publish = onChanged;
         return null;
@@ -2030,7 +2027,7 @@ describe('Database workbench surfaces', () => {
       surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
         pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-      handlers: { ...connection, executeAction, watchResource, readResource },
+      handlers: { ...connection, executeAction, watchResource, readResource, actionControl: control.handler },
     });
     try {
       await settle(20);
@@ -2050,17 +2047,9 @@ describe('Database workbench surfaces', () => {
       ]));
       const reads = () => executeAction.mock.calls.filter(([request]) => request.action === readAccess);
       expect(reads()).toHaveLength(0);
-      expect(publish).toBeUndefined();
-      await act(async () => {
-        viewerAccess = { canRead: true, canWrite: false };
-        for (const listener of viewerListeners) listener();
-      });
-      expect(reads()).toHaveLength(0);
-      const button = await fixture.queryByRole('button', { name: 'Read only' });
-      expect(button).toBeTruthy();
-      await fixture.press(button!);
+      await fixture.press(await fixture.getByRole('button', { name: 'Can edit' }));
       expect(publish).toBeTypeOf('function');
-      expect(document.body.textContent).toContain('You can browse tables and run read-only SQL.');
+      expect(await fixture.getByText('Only this Environment’s database editors can make changes.')).toBeTruthy();
       expect(reads()).toHaveLength(1);
       commits.mockClear();
       vi.useFakeTimers();
@@ -2076,12 +2065,24 @@ describe('Database workbench surfaces', () => {
       await settle(20);
       expect(reads()).toHaveLength(2);
       expect(document.body.textContent).toContain(refusalMessage);
-      expect(commits).toHaveBeenCalledTimes(1);
+      expect(await fixture.getByRole('button', { name: 'Access unavailable' })).toBeTruthy();
       await fixture.press(await fixture.getByRole('button', { name: 'Details' }));
       expect(document.body.textContent).toContain(refusalCode);
+      refused = false;
+      allowed = true;
+      await fixture.press(await fixture.getByRole('button', { name: 'Try again' }));
+      await settle(20);
+      expect(await fixture.getByRole('button', { name: 'Can edit' })).toBeTruthy();
       await fixture.updatePageLocation(`${encodeWorkbenchRootSubPath(target)}/data/public/invoices`);
       await fixture.findByRole('button', { name: '48212' });
-      expect(viewerListeners.size).toBe(1);
+      await fixture.updatePageLocation(`${encodeWorkbenchRootSubPath(target)}/console`);
+      await fixture.press(await fixture.getByRole('radio', { name: 'Write' }));
+      expect(control.presentation('Run')).toMatchObject({ disabled: false });
+      refused = true;
+      await act(async () => { publish?.(); });
+      await settle(20);
+      expect(control.presentation('Run')).toMatchObject({ disabled: true });
+      expect(await fixture.getByRole('button', { name: 'Access unavailable' })).toBeTruthy();
     } finally {
       vi.useRealTimers();
       await fixture.dispose();
@@ -3304,7 +3305,7 @@ describe('Database workbench surfaces', () => {
     const readAccess = databaseActionLocalIdV1(DATABASE_ACCESS_READ_ACTION_ID_V1);
     const reason = 'Database editing is off for this Environment.';
     let canEdit = false;
-    let viewerCanWrite = true;
+    let notifyAccessChanged: (() => void) | undefined;
     const policyListeners = new Set<() => void>();
     const subscribe = (listener: () => void) => {
       policyListeners.add(listener);
@@ -3320,20 +3321,18 @@ describe('Database workbench surfaces', () => {
     const daemon = daemonAnswers([connected], true);
     const executeAction = vi.fn(async (request: PluginUiTestkitExecuteActionInput) => request.action !== readAccess ? daemon(request)
       : projectNativeJsonValueForTransport({ setBy: 'environment', serverId: 'home', environmentId: 'env', expectedRevision: 2,
-        access: { canRead: true, canWrite: false, reason: code } }));
+        access: canEdit ? { canRead: true, canWrite: true } : { canRead: true, canWrite: false, reason: code } }));
     const write = vi.fn(async (_request: Parameters<Parameters<typeof createPluginUiActionControlTestHost>[0]>[0]) => {
       if (canEdit) return { ok: true as const, result: { ok: true, operation: 'edits.apply', status: 'committed', inserted: '1', updated: '0', deleted: '0' } };
-      viewerCanWrite = false;
-      for (const listener of policyListeners) listener();
       return { ok: false as const, errorCode: code, error: code };
     });
     const control = createPluginUiActionControlTestHost(write);
     const databaseWorkbench = {
       activityResource: () => { throw new Error('Unexpected Activity demand'); },
       lastLook: () => { throw new Error('Unexpected Last Look demand'); },
-      useEnvironmentViewerAccess() {
-        const canWrite = useSyncExternalStore(subscribe, () => viewerCanWrite);
-        return { canRead: true, canWrite, ...(canWrite ? {} : { reason: code }) };
+      renderEnvironmentAccessObserver: ({ onChanged }: { onChanged: () => void }) => {
+        notifyAccessChanged = onChanged;
+        return null;
       },
       renderEnvironmentAccessSettings: ({ onEditingAllowed }: { target: unknown; onEditingAllowed?: () => void }) => (
         <EnvironmentAccess onEditingAllowed={onEditingAllowed} />
@@ -3383,13 +3382,13 @@ describe('Database workbench surfaces', () => {
       // Settings publishes the saved capability to the same Review while the earlier Action result stays held.
       await act(async () => {
         canEdit = true;
-        viewerCanWrite = true;
+        notifyAccessChanged?.();
         for (const listener of policyListeners) listener();
       });
       expect(await fixture.queryByText(reason)).toBeUndefined();
       expect(await fixture.queryByRole('button', { name: 'Open Environment settings' })).toBeUndefined();
       expect(control.presentation('Apply 1 change')?.variant).toBe('primary');
-      expect(accessReads()).toBe(readsBeforeSave);
+      expect(accessReads()).toBe(readsBeforeSave + 1);
       expect(await fixture.getByRole('heading', { name: 'Review 1 change' })).toBeTruthy();
       expect(write).toHaveBeenCalledTimes(1);
       await act(async () => control.press('Apply 1 change'));

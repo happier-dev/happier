@@ -80,11 +80,7 @@ it('publishes the current access answer to observers without admitting another a
     } finally { await act(async () => root.unmount()); instance.close(); }
 });
 
-it('uses descriptor.access at rest without demanding host viewer access until Access opens (NEON-DBW-UI-HUNT-1208 UI-6)', async () => {
-    const { PluginUiHostPresentationScope } = await import('@happier-dev/plugin-ui/advanced');
-    const { projectHappierUiEnvironment } = await import('@happier-dev/plugin-ui/environment');
-    const { createSurfaceContextFixture } = await import('@happier-dev/plugin-sdk/testing');
-    const { createWorkbenchInstance, workbenchTargetKey } = await import('./workbench.js');
+it('holds the selected descriptor access until Access opens its exact Home read', async () => {
     const envTarget = {
         kind: 'deployment_service' as const,
         environment: { serverId: 'srv-1', projectSourceId: 'src-1', environmentId: 'env-1' },
@@ -116,41 +112,20 @@ it('uses descriptor.access at rest without demanding host viewer access until Ac
         statementRanges: () => [],
         consoleStorage: () => ({ read: async () => null, write: async () => {} }),
     });
-    const demandedCalls: Array<boolean | undefined> = [];
     let observed: ReturnType<typeof useDatabaseAccess> | undefined;
     function Probe({ open }: { open: boolean }) {
         observed = useDatabaseAccess(envTargetKey, open);
         return null;
     }
-    const presentationHost = {
-        renderCodeBlock: () => null,
-        renderIcon: () => null,
-        renderMarkdown: () => null,
-        renderPopover: () => null,
-        databaseWorkbench: {
-            activityResource: () => { throw new Error('Unexpected Activity demand'); },
-            lastLook: () => { throw new Error('Unexpected Last Look demand'); },
-            useEnvironmentViewerAccess(_target: unknown, demanded?: boolean) {
-                demandedCalls.push(demanded);
-                return demanded ? { canRead: true, canWrite: true } : undefined;
-            },
-        },
-    };
     const container = document.createElement('div');
     const root = createRoot(container);
     const render = (open: boolean) => act(async () => root.render(createElement(
-        PluginUiHostPresentationScope,
-        { environment: projectHappierUiEnvironment(createSurfaceContextFixture()), presentationHost },
-        createElement(WorkbenchProvider, { instance, targetKey: envTargetKey }, createElement(Probe, { open })),
+        WorkbenchProvider, { instance, targetKey: envTargetKey }, createElement(Probe, { open }),
     )));
     try {
         await render(false);
-        expect(demandedCalls.every(d => d === false)).toBe(true);
         expect(observed?.summary).toEqual({ canRead: true, canWrite: false, reason: 'database_not_an_editor' });
-        expect(observed?.canWrite).toBe(false);
-
         await render(true);
-        expect(demandedCalls.at(-1)).toBe(true);
         expect(observed?.summary).toEqual({ canRead: true, canWrite: true });
         expect(observed?.canWrite).toBe(true);
     } finally { await act(async () => root.unmount()); instance.close(); }
