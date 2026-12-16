@@ -65,6 +65,8 @@ export type SessionLifecycleWhen = {
         nextTimeOnly?: true;
         /** Retained until the person deliberately chooses a different firing policy. */
         policy?: Extract<AutomationSessionLifecyclePolicy, { kind: 'nextMatches' }>;
+        /** Invalid or unfinished count text stays in the editable When, outside the saved definition. */
+        policyCountDraft?: string;
     }> & (Kind extends 'turnEnds' ? Readonly<{ sourceTurnId?: string }> : object);
 }[keyof typeof AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1];
 
@@ -299,7 +301,7 @@ export function buildTriggerDefinition(params: Readonly<{
             ...(when.deadline === undefined ? {} : { deadline: when.deadline }),
             ...(when.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: when.defaultApprovalProfileId }) };
     }
-    if (when.filterInvalid) return null;
+    if (when.filterInvalid || when.policyCountDraft !== undefined) return null;
     if (when.kind === 'turnEnds' && when.sourceTurnId !== undefined && when.subject?.kind !== 'session') return null;
     return {
         kind: 'sessionLifecycle',
@@ -329,7 +331,7 @@ export function buildInitialTriggerDefinition(params: Readonly<{
             ...(when.deadline === undefined ? {} : { deadline: when.deadline }),
             ...(when.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: when.defaultApprovalProfileId }) };
     }
-    if (when.filterInvalid) return null;
+    if (when.filterInvalid || when.policyCountDraft !== undefined) return null;
     if (when.kind === 'turnEnds' && when.sourceTurnId !== undefined) return null;
     return SessionInitialTriggerDefinitionV1Schema.parse({
         kind: 'sessionLifecycle', enabled, events: [...(when.events ?? LIFECYCLE_EVENTS[when.kind])],

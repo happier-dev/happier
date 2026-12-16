@@ -97,7 +97,7 @@ describe('Action trigger catalog read presentation', () => {
     });
 
     it('offers each lifecycle scope and saves a counted policy from the mounted trigger', async () => {
-        const { buildTriggerDefinition } = await import('./sessionTriggerForm');
+        const { buildInitialTriggerDefinition, buildTriggerDefinition } = await import('./sessionTriggerForm');
         const changes: import('./sessionTriggerForm').TriggerWhenValue[] = [];
         function Habit() {
             const [when, setWhen] = React.useState<import('./sessionTriggerForm').TriggerWhenValue>({ kind: 'turnEnds' });
@@ -114,9 +114,14 @@ describe('Action trigger catalog read presentation', () => {
         const countField = () => screen.findAll(node => node.props.testID === 'habit-match-count'
             && typeof node.props.onChangeText === 'function')[0]!;
         await act(async () => countField().props.onChangeText(''));
-        expect(buildTriggerDefinition({ when: changes.at(-1)!, enabled: true, sessionId: null })).toBeNull();
+        const unfinished = { when: changes.at(-1)!, enabled: true };
+        expect.soft(buildTriggerDefinition({ ...unfinished, sessionId: null })).toBeNull();
+        expect.soft(buildInitialTriggerDefinition(unfinished)).toBeNull();
         await act(async () => countField().props.onChangeText('3'));
-        expect(buildTriggerDefinition({ when: changes.at(-1)!, enabled: true, sessionId: null })).toMatchObject({ policy: { kind: 'nextMatches', count: 3 } });
+        const finished = { when: changes.at(-1)!, enabled: true };
+        const countedPolicy = { policy: { kind: 'nextMatches', count: 3 } };
+        expect(buildTriggerDefinition({ ...finished, sessionId: null })).toMatchObject(countedPolicy);
+        expect(buildInitialTriggerDefinition(finished)).toMatchObject(countedPolicy);
         await screen.pressByTestIdAsync('habit-how-often:everyTime');
         expect(buildTriggerDefinition({ when: changes.at(-1)!, enabled: true, sessionId: null })).toMatchObject({ policy: { kind: 'everyMatch' } });
     });
