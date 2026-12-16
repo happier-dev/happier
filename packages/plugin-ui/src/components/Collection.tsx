@@ -614,9 +614,10 @@ export type CollectionProps<Item> = HappierCollectionRailSizingProps & Readonly<
   /**
    * The chosen fields the measured width admits, in order, each time that changes: the Columns menu marks a chosen
    * column that doesn't fit as too narrow. `null` while the rows draw no columns at all (a narrow page list, a
-   * phone), where there is nothing for a Columns menu to arrange.
+   * phone), where there is nothing for a Columns menu to arrange. `emptyFieldKeys` names the admitted default columns
+   * that stand aside because no loaded row has a value, so the menu can say so instead of blaming the width.
    */
-  onColumnsFit?: (fieldKeys: readonly string[] | null) => void;
+  onColumnsFit?: (fieldKeys: readonly string[] | null, emptyFieldKeys: readonly string[]) => void;
   /** Keep a page List's fitted field columns and omit their header row. */
   hideListColumnHeader?: boolean;
   /** The one detail component, in every container. */
@@ -3364,15 +3365,25 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const gridRowsWidth = !gridScroll ? 0 : rowGeometry === 'table'
     ? Math.max(tableContentWidth(anatomy, columns, rowAccessoryWidth, treeLeadingWidth), tableWidth)
     : tableWidth;
-  // Which of the chosen fields the width admits, once per change: the Columns menu marks the rest too narrow.
-  const fittedFieldKeys = size === null ? undefined
-    : rowGeometry === 'table' ? columns.flatMap((column) => (column.fieldKey === null ? [] : [column.fieldKey])).join('\u0000')
-      : columnsShown ? listColumns.map((field) => field.key).join('\u0000') : null;
+  // Which of the chosen fields the width admits, once per change: the Columns menu marks the rest too narrow. A chosen
+  // column no row has a value for stands aside by its content (`resolveColumns`), not by the width, so it counts as
+  // admitted: widening the page would not bring it back.
+  const admittedFieldKeys = size === null ? undefined
+    : rowGeometry === 'table' ? columns.flatMap((column) => (column.fieldKey === null ? [] : [column.fieldKey]))
+      : columnsShown ? listColumns.map((field) => field.key) : null;
+  const emptyFieldKeys = admittedFieldKeys == null ? ''
+    : (anatomy.fields ?? NO_FIELDS).filter((field) => (rowGeometry === 'table' || field.listColumn === true)
+      && hiddenColumns.has(`field:${field.key}`)).map((field) => field.key).join('\u0000');
+  const fittedFieldKeys = admittedFieldKeys == null ? admittedFieldKeys
+    : (anatomy.fields ?? NO_FIELDS).filter((field) => admittedFieldKeys.includes(field.key)
+      || ((rowGeometry === 'table' || field.listColumn === true) && hiddenColumns.has(`field:${field.key}`)))
+      .map((field) => field.key).join('\u0000');
   const onColumnsFit = props.onColumnsFit;
   useEffect(() => {
     if (fittedFieldKeys === undefined || onColumnsFit === undefined) return;
-    onColumnsFit(fittedFieldKeys === null ? null : fittedFieldKeys === '' ? [] : fittedFieldKeys.split('\u0000'));
-  }, [fittedFieldKeys, onColumnsFit]);
+    const split = (keys: string) => (keys === '' ? [] : keys.split('\u0000'));
+    onColumnsFit(fittedFieldKeys === null ? null : split(fittedFieldKeys), split(emptyFieldKeys));
+  }, [emptyFieldKeys, fittedFieldKeys, onColumnsFit]);
   const setBranchOpen = model.actions.setBranchOpen;
   const treeStage = useMemo<CollectionTreeStage | null>(() => (tree === null || (!nestedRows && presentation !== 'table') ? null
     : { showRows: nestedRows, nodes: tree, openBranches, setBranchOpen }), [nestedRows, openBranches, presentation, setBranchOpen, tree]);

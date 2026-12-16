@@ -2026,6 +2026,7 @@ export const zhHans: TranslationStructure = {
     builtIn: "内置",
     reset: "恢复默认",
     tooNarrow: "已隐藏：宽度不足",
+    noValues: "已隐藏：没有行包含值",
   },
   organizationPolicy: {
     machineTitle: "组织策略",

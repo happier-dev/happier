@@ -1827,6 +1827,56 @@ describe('workflow library page anatomy', () => {
         await screen.pressByTestIdAsync('workflows-home:new');
         expect(routerPush).toHaveBeenCalledWith('/workflows/new');
     });
+    it('says through the real table and its View menu that Steps is hidden because no row has steps, then draws it once one does', async () => {
+        windowSize.width = 1440;
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const { t } = await import('@/text');
+        const definitionId = '10000000-0000-4000-8000-000000000086';
+        // An unreadable body has no step count, so no loaded row fills Steps; a readable one does.
+        let readable = false;
+        const definition = () => ({
+            kind: 'workflow-definition.v1', definitionId, revision: { headerVersion: readable ? 2 : 1, bodyVersion: readable ? 2 : 1 },
+            metadata: { title: 'Saved workflow' }, ownerAccountId: 'account-a', access: 'owner', triggers: [], nextRunAt: null,
+            ...(readable ? { contentStatus: 'available', stepCount: 3 }
+                : { contentStatus: 'unavailable', contentUnavailableReason: 'invalid_body', stepCount: null }),
+        });
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [definition()] } };
+            if (actionId === 'workflow.run.summaries') return { ok: true, result: { summaries: [], remainingSourceArtifactIds: [] } };
+            if (actionId === 'workflow.trigger.list') return { ok: true, result: { sets: [] } };
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
+            return { ok: false, errorCode: 'unexpected', error: 'unexpected' };
+        });
+        const { AppShellColumnContext } = await import('@/components/navigation/shell/appRail/appShellColumnContext');
+        const screen = await renderScreen(<AppShellColumnContext.Provider value={{ present: true, columnVisible: true }}>
+            <WorkflowsDestinationIndex />
+        </AppShellColumnContext.Provider>, { wrapper: Wrapper });
+        // Opens the View menu when it isn't open, then reads the Steps row's reason.
+        const stepsReason = async () => {
+            if (screen.findByTestId('workflows-home:view.column:steps') === null) await screen.pressByTestIdAsync('workflows-home:view');
+            const steps = screen.findByTestId('workflows-home:view.column:steps')!;
+            const says = (key: 'collectionColumns.noValues' | 'collectionColumns.tooNarrow') =>
+                steps.findAll(child => child.props.children === t(key)).length > 0;
+            return { noValues: says('collectionColumns.noValues'), tooNarrow: says('collectionColumns.tooNarrow') };
+        };
+        const stepCount = () => {
+            const row = screen.findByTestId(`workflows-home:row:${definitionId}:cell`);
+            return row !== null && findAllHostTestInstances(row, node => node.children.includes('3')).length > 0;
+        };
+        try {
+            await vi.waitFor(() => expect(screen.findHostByTestId(`workflows-home:row:${definitionId}`)).not.toBeNull());
+            await reportCollectionLayout(screen, 'workflows-home:collection', { width: 1440, height: 900 });
+            expect(stepCount()).toBe(false);
+            expect(await stepsReason()).toEqual({ noValues: true, tooNarrow: false });
+            readable = true;
+            await act(async () => { publishHomeAccountChange(storage.getState().profileScope!.serverId, undefined, { workflowDefinitionsAffect: true }); });
+            await vi.waitFor(() => expect(stepCount(), screen.getTextContent()).toBe(true));
+            expect(await stepsReason()).toEqual({ noValues: false, tooNarrow: false });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('shows the settled empty library while its first-visit history is pending', async () => {
         let finishHistory!: () => void;
         const history = new Promise<void>(resolve => { finishHistory = resolve; });

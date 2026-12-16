@@ -1806,6 +1806,7 @@ export const de: TranslationStructure = {
     builtIn: "Integriert",
     reset: "Auf Standard zurücksetzen",
     tooNarrow: "Ausgeblendet: zu schmal",
+    noValues: "Ausgeblendet: keine Zeile hat einen Wert",
   },
   organizationPolicy: {
     machineTitle: "Organisationsrichtlinie",

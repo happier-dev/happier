@@ -220,9 +220,9 @@ function DeploymentEnvironmentRowsBody(props: DeploymentEnvironmentRowsProps & R
   const phone = useDeviceType() === 'phone';
   const [truncateTitle, setTruncateTitle] = React.useState(!phone);
   const reportFit = props.columns?.onColumnsFit;
-  const onColumnsFit = React.useCallback((keys: readonly string[] | null) => {
+  const onColumnsFit = React.useCallback((keys: readonly string[] | null, emptyKeys: readonly string[]) => {
     setTruncateTitle((keys?.length ?? 0) > 0);
-    reportFit?.(keys);
+    reportFit?.(keys, emptyKeys);
   }, [reportFit]);
   const { theme } = useUnistyles();
   const contributed = React.useMemo(() => props.contributed ?? deploymentEnvironmentFields(hereMachine),
@@ -418,8 +418,8 @@ export const SERVICES_APPS_COLLECTION_ID = 'happier.services.apps';
 
 export type DeploymentEnvironmentColumnsBinding = Readonly<{
   collectionId: string;
-  /** The columns the width admits now, for the Columns menu's "too narrow". */
-  onColumnsFit?: (fieldKeys: readonly string[] | null) => void;
+  /** The columns the width admits now and those no row fills, for the Columns menu's reasons. */
+  onColumnsFit?: (fieldKeys: readonly string[] | null, emptyFieldKeys: readonly string[]) => void;
 }>;
 
 export const SERVICES_APPS_COLUMNS_BINDING: DeploymentEnvironmentColumnsBinding = { collectionId: SERVICES_APPS_COLLECTION_ID };

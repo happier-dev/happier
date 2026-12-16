@@ -1976,6 +1976,7 @@ export const fr: TranslationStructure = {
     builtIn: "Intégrées",
     reset: "Rétablir par défaut",
     tooNarrow: "Masquée : trop étroit",
+    noValues: "Masquée : aucune ligne n'a de valeur",
   },
   organizationPolicy: {
     machineTitle: "Politique de l’organisation",

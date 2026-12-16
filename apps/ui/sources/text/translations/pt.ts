@@ -2062,6 +2062,7 @@ export const pt: TranslationStructure = {
     builtIn: "Integradas",
     reset: "Restaurar padrão",
     tooNarrow: "Oculta: estreito demais",
+    noValues: "Oculta: nenhuma linha tem valor",
   },
   organizationPolicy: {
     machineTitle: "Política da organização",

@@ -26783,6 +26783,7 @@ export const en: TranslationStructure = {
     builtIn: "Built in",
     reset: "Reset to default",
     tooNarrow: "Hidden: too narrow",
+    noValues: "Hidden: no row has a value",
   },
   organizationPolicy: enOrganizationPolicy,
   botTemplates: botTemplateTranslations['en'],
@@ -27383,7 +27384,7 @@ type DeepTranslationShape<T> = T extends (...args: infer Args) => infer Return
 type TranslationOverlay<Base, Overlay> = Omit<Base, keyof Overlay> & Overlay;
 
 type EnglishNamespaces0 = {
-  readonly collectionColumns: Readonly<{ title: string; alwaysFirst: string; builtIn: string; reset: string; tooNarrow: string }>;
+  readonly collectionColumns: Readonly<{ title: string; alwaysFirst: string; builtIn: string; reset: string; tooNarrow: string; noValues: string }>;
   readonly llmTaskRunner: typeof llmTaskRunnerTranslations.en;
   readonly transcriptPassage: Readonly<{ quote: string; annotate: string; noteTitle: string; note: string; notePlaceholder: string; saveError: string; quoteError: string }>;
   readonly resourceProposal: typeof resourceProposalTranslations.en;

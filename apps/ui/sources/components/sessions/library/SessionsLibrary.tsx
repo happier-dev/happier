@@ -24,7 +24,7 @@ import { ActionListSection } from '@/components/ui/lists/ActionListSection';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
-import { CollectionColumnsMenuButton, collectionColumnsMenuColumns } from '@/components/ui/lists/collection/CollectionColumnsMenu';
+import { CollectionColumnsMenuButton, collectionColumnsMenuColumns, useCollectionColumnsFit } from '@/components/ui/lists/collection/CollectionColumnsMenu';
 import { useSessionsCollectionDisplayOptions } from '@/components/ui/lists/collection/useCollectionDisplayOptions';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { useTabBarNewSessionPress } from '@/components/ui/navigation/TabBarNewSessionButton';
@@ -255,7 +255,7 @@ export function SessionsLibrary() {
             item.type === 'session' ? branches.title(item) : runTitle(item) };
     }, [branches, model.openBranches, model.tree, runTitle, searchedItems]);
     useSessionListFoldCommands({ branches: foldBranches, collapseContextKey: filters.retentionScopeKey, active });
-    const [fittedColumns, setFittedColumns] = React.useState<readonly string[] | null>(null);
+    const columnsFit = useCollectionColumnsFit();
     const menuColumns = React.useMemo(() => collectionColumnsMenuColumns(
         { id: 'title', title: anatomy.columnTitles.title }, grouped ? [...anatomy.fields ?? [], {
             key: 'folder', title: t('sessionsList.library.folder'), defaultHidden: true, description: t('sessionsList.library.folderShownInTree'),
@@ -342,7 +342,8 @@ export function SessionsLibrary() {
                 create={showCreate ? { label: t('commandPalette.commands.newSessionTitle'), onPress: startSession, testID: 'sessions-library:new' } : null}
                 search={{ value: filters.filters.searchQuery, onChangeText: filters.setSearchQuery, placeholder: t('sessionsList.searchSessionsPlaceholder'), testID: 'sessions-library:search' }}
                 actions={<>{chrome.filterMenu}<CollectionColumnsMenuButton testID="sessions-library:view" trigger="labelled" phoneSheet
-                    label={t('workflows.destination.columns.view')} collectionId={COLLECTION_ID} columns={menuColumns} fittedIds={fittedColumns}
+                    label={t('workflows.destination.columns.view')} collectionId={COLLECTION_ID} columns={menuColumns} fittedIds={columnsFit.fit?.fittedIds ?? null}
+                    emptyIds={columnsFit.fit?.emptyIds}
                     beforeColumns={<ActionListSection title={t('workflows.destination.display.groupBy')} actions={CollectionSessionsGroupingSchema.options.map(groupBy => ({
                         id: groupBy, testID: `sessions-library:group:${groupBy}`, selected: groupBy === display.groupBy, singleChoice: true,
                         label: groupBy === 'none' ? t('sessionsList.library.groupNone') : t('sessionsList.library.sectionsAndFolders'),
@@ -361,7 +362,7 @@ export function SessionsLibrary() {
                     {state}
                     {(!state || showEmptyFolders) && <Collection model={model} anatomy={anatomy} accessibilityLabel={title} presentation={phone ? 'list' : 'table'} responsiveBranches
                         detail="none" scroll="page-virtualized" columns={{ collectionId: COLLECTION_ID }}
-                        onColumnsFit={setFittedColumns} minListWidth={320} minDetailWidth={320} preferredListRatio={1} />}
+                        onColumnsFit={columnsFit.onColumnsFit} minListWidth={320} minDetailWidth={320} preferredListRatio={1} />}
                     </SessionListSurfaceDataActiveProvider>
                     {recovery && recovery.mode !== 'none' && recovery.titleKey !== 'sessionsList.querySpaceEmptyTitle'
                         ? <SurfaceStateCard size="line" kind="warning" title={t(recovery.titleKey)}

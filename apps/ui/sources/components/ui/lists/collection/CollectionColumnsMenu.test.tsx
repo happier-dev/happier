@@ -66,6 +66,7 @@ const COLUMNS = collectionColumnsMenuColumns(
 function Harness(
   props: Readonly<{
     fittedIds?: readonly string[] | null;
+    emptyIds?: readonly string[];
     writes: NavigationPlacementPreferences[];
     initialPreferences?: NavigationPlacementPreferences;
   }>,
@@ -111,6 +112,7 @@ function Harness(
       controller={controller}
       reorder={reorder as never}
       fittedIds={props.fittedIds ?? null}
+      {...(props.emptyIds ? { emptyIds: props.emptyIds } : {})}
       testID="columns"
     />
   );
@@ -227,6 +229,21 @@ describe('CollectionColumnsMenuView', () => {
     expect(JSON.stringify(screen.tree.toJSON())).toContain(
       'collectionColumns.tooNarrow',
     );
+    expect(
+      runsOn.props.accessibilityChecked ??
+        runsOn.props.accessibilityState?.checked ??
+        runsOn.props['aria-checked'],
+    ).toBe(true);
+  });
+
+  it('says a shown column no row has a value for is hidden for that reason, not for want of room', async () => {
+    const screen = await renderScreen(
+      <Harness writes={[]} fittedIds={['lastDeploy', 'runsOn', 'state']} emptyIds={['runsOn']} />,
+    );
+    const tree = JSON.stringify(screen.tree.toJSON());
+    expect(tree).toContain('collectionColumns.noValues');
+    expect(tree).not.toContain('collectionColumns.tooNarrow');
+    const runsOn = row(screen, 'runsOn')!;
     expect(
       runsOn.props.accessibilityChecked ??
         runsOn.props.accessibilityState?.checked ??

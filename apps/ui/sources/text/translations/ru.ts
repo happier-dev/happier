@@ -2045,6 +2045,7 @@ export const ru: TranslationStructure = {
     builtIn: "Встроенные",
     reset: "Сбросить по умолчанию",
     tooNarrow: "Скрыт: слишком узко",
+    noValues: "Скрыт: ни в одной строке нет значения",
   },
   organizationPolicy: {
     machineTitle: "Политика организации",

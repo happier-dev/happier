@@ -2010,6 +2010,7 @@ export const ja: TranslationStructure = {
     builtIn: "組み込み",
     reset: "デフォルトに戻す",
     tooNarrow: "非表示：幅が足りません",
+    noValues: "非表示：値のある行がありません",
   },
   organizationPolicy: {
     machineTitle: "組織ポリシー",

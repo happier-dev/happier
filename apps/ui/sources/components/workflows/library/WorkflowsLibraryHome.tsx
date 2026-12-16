@@ -31,7 +31,7 @@ import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { CollectionViewSwitch } from '@/components/ui/lists/collection/CollectionViewSwitch';
-import { CollectionColumnsMenuButton, CollectionColumnsMenuTrigger, collectionColumnsMenuColumns } from '@/components/ui/lists/collection/CollectionColumnsMenu';
+import { CollectionColumnsMenuButton, CollectionColumnsMenuTrigger, collectionColumnsMenuColumns, useCollectionColumnsFit, type CollectionColumnsFit } from '@/components/ui/lists/collection/CollectionColumnsMenu';
 import { useCollectionDisplayOptions } from '@/components/ui/lists/collection/useCollectionDisplayOptions';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -269,8 +269,8 @@ export function WorkflowsLibraryHome(): React.ReactElement {
     const { anatomy, pluginDetails } = useLibraryAnatomy(display.presentation, commands.openRun, display.lines, display.details);
     const groupOptions = <WorkflowsViewGroupBy groupBy={display.groupBy} onChange={display.setGroupBy} testIDPrefix="workflows-home:view:group" />;
     const newSectionOption = <WorkflowsViewNewSection onPress={workflowSections.create} testID="workflows-home:view:new-section" />;
-    const [fittedColumns, setFittedColumns] = React.useState<readonly string[] | null>(null);
-    const columns = React.useMemo(() => ({ collectionId: WORKFLOWS_COLLECTION_ID, onColumnsFit: setFittedColumns }), []);
+    const columnsFit = useCollectionColumnsFit();
+    const columns = React.useMemo(() => ({ collectionId: WORKFLOWS_COLLECTION_ID }), []);
     const menuColumns = React.useMemo(() => collectionColumnsMenuColumns(
         { id: 'title', title: t('workflows.destination.columns.workflow') }, anatomy.fields ?? [],
     ), [anatomy.fields]);
@@ -368,7 +368,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
                 search={search}
                 display={display}
                 menuColumns={menuColumns}
-                fittedColumns={fittedColumns}
+                columnsFit={columnsFit.fit}
                 groupOptions={groupOptions}
                 newSectionOption={newSectionOption}
                 pluginDetails={pluginDetails}
@@ -446,6 +446,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
                                 // The column binding stays fixed for the mounted Collection (its column hook is chosen once):
                                 // toggling it with the presentation crashed the Table ⇄ Cards switch. Cards declare no fields.
                                 columns={columns}
+                                onColumnsFit={columnsFit.onColumnsFit}
                                 minCardWidth={WORKFLOW_CARD_MIN_WIDTH_PX}
                                 minListWidth={LIBRARY_MIN_WIDTH_PX}
                                 minDetailWidth={LIBRARY_MIN_WIDTH_PX}
@@ -487,7 +488,7 @@ type WorkflowsHomeSpaceHeaderBandProps = Readonly<{
     search: React.ReactNode;
     display: ReturnType<typeof useCollectionDisplayOptions>;
     menuColumns: ReturnType<typeof collectionColumnsMenuColumns>;
-    fittedColumns: readonly string[] | null;
+    columnsFit: CollectionColumnsFit | null;
     groupOptions: React.ReactNode;
     newSectionOption: React.ReactNode;
     pluginDetails: ReturnType<typeof useLibraryAnatomy>['pluginDetails'];
@@ -527,7 +528,8 @@ function WorkflowsHomeToolbar(props: WorkflowsHomeSpaceHeaderBandProps & Readonl
                     trigger="labelled"
                     collectionId={WORKFLOWS_COLLECTION_ID}
                     columns={props.menuColumns}
-                    fittedIds={props.fittedColumns}
+                    fittedIds={props.columnsFit?.fittedIds ?? null}
+                    emptyIds={props.columnsFit?.emptyIds}
                     label={t('workflows.destination.columns.view')}
                     beforeColumns={<><WorkflowListExtensionDemand />{props.groupOptions}</>}
                     afterColumns={props.newSectionOption}

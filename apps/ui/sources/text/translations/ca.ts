@@ -1994,6 +1994,7 @@ export const ca: TranslationStructure = {
     builtIn: "Integrades",
     reset: "Restableix els valors per defecte",
     tooNarrow: "Amagada: massa estret",
+    noValues: "Amagada: cap fila no té valor",
   },
   organizationPolicy: {
     machineTitle: "Política de l’organització",

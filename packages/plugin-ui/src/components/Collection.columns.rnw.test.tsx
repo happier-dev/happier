@@ -74,7 +74,7 @@ function mount(
     fields?: readonly CollectionField<Row>[];
     width?: number;
     titleMinWidth?: number;
-    onColumnsFit?: (keys: readonly string[] | null) => void;
+    onColumnsFit?: (keys: readonly string[] | null, emptyKeys: readonly string[]) => void;
     /** The rows stand on a widget body's edge (a Home card). */
     bodyEdge?: boolean;
   }>,
@@ -437,6 +437,17 @@ describe('Collection Columns choice', () => {
       expect(fits.at(-1)).toEqual(['deploy', 'state']);
       // One report per fit, not per render.
       expect(fits).toHaveLength(1);
+    } finally { view.unmount(); }
+  });
+
+  it('reports a chosen column with no value in any row as admitted and empty, so only width marks a column too narrow', () => {
+    const fits: (readonly (readonly string[] | null)[])[] = [];
+    // Room for every chosen column; no row has a host for Runs on, so it stands aside by its content, not the width.
+    const items = ROWS.map((row) => ({ ...row, runsOn: '' }));
+    const { view, drawnOrder } = mount({ shownKeys: null, items, width: 1200, onColumnsFit: (keys, empty) => fits.push([keys, empty]) });
+    try {
+      expect(drawnOrder()).toEqual(['deploy', 'state']);
+      expect(fits.at(-1)).toEqual([['deploy', 'runsOn', 'state'], ['runsOn']]);
     } finally { view.unmount(); }
   });
 

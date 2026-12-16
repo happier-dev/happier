@@ -2044,6 +2044,7 @@ export const pl: TranslationStructure = {
     builtIn: "Wbudowane",
     reset: "Przywróć domyślne",
     tooNarrow: "Ukryta: za wąsko",
+    noValues: "Ukryta: żaden wiersz nie ma wartości",
   },
   organizationPolicy: {
     machineTitle: "Zasady organizacji",

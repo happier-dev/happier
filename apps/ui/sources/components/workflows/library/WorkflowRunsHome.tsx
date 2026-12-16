@@ -33,7 +33,7 @@ import { WorkflowListExtensionDemand, WORKFLOW_RUNS_COLLECTION_ID } from './Work
 import { WorkflowRunsViewGroupBy, WorkflowRunsViewMenu } from './WorkflowsViewMenu';
 import { resolveWorkflowRunRowDetails, workflowRunRowDetailChoices } from './workflowLibraryCells';
 import { formatCachedDateTime } from '../presentation/workflowDateFormatCache';
-import { CollectionColumnsMenuButton, collectionColumnsMenuColumns } from '@/components/ui/lists/collection/CollectionColumnsMenu';
+import { CollectionColumnsMenuButton, collectionColumnsMenuColumns, useCollectionColumnsFit } from '@/components/ui/lists/collection/CollectionColumnsMenu';
 
 import {
   useWorkflowRunCollection,
@@ -324,8 +324,8 @@ export function WorkflowRunsPage(props: Readonly<{
 
   // The table chooses its Columns through the one Collection Columns owner, so a contributed default-hidden column can
   // be turned on (B1 list review 2); the View menu leads with Group by.
-  const [fittedColumns, setFittedColumns] = React.useState<readonly string[] | null>(null);
-  const columns = React.useMemo(() => ({ collectionId: WORKFLOW_RUNS_COLLECTION_ID, onColumnsFit: setFittedColumns }), []);
+  const columnsFit = useCollectionColumnsFit();
+  const columns = React.useMemo(() => ({ collectionId: WORKFLOW_RUNS_COLLECTION_ID }), []);
   const menuColumns = React.useMemo(() => collectionColumnsMenuColumns(
     { id: 'title', title: t('workflows.destination.columns.run') }, anatomy.fields ?? [],
   ), [anatomy.fields]);
@@ -334,7 +334,8 @@ export function WorkflowRunsPage(props: Readonly<{
     trigger="labelled"
     collectionId={WORKFLOW_RUNS_COLLECTION_ID}
     columns={menuColumns}
-    fittedIds={fittedColumns}
+    fittedIds={columnsFit.fit?.fittedIds ?? null}
+    emptyIds={columnsFit.fit?.emptyIds}
     label={t('workflows.destination.columns.view')}
     beforeColumns={<><WorkflowListExtensionDemand /><WorkflowRunsViewGroupBy groupBy={model.display.groupBy} onGroupBy={model.display.setGroupBy} testID="workflow-runs:view" /></>}
   /> : null;
@@ -362,6 +363,7 @@ export function WorkflowRunsPage(props: Readonly<{
             detail="none"
             scroll="page-virtualized"
             columns={columns}
+            onColumnsFit={columnsFit.onColumnsFit}
             minListWidth={RUNS_MIN_WIDTH_PX}
             minDetailWidth={RUNS_MIN_WIDTH_PX}
             preferredListRatio={1}

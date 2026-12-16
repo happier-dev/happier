@@ -18,7 +18,7 @@ import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
-import { CollectionColumnsMenuButton, collectionColumnsMenuColumns } from '@/components/ui/lists/collection/CollectionColumnsMenu';
+import { CollectionColumnsMenuButton, collectionColumnsMenuColumns, useCollectionColumnsFit } from '@/components/ui/lists/collection/CollectionColumnsMenu';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { resolveBrowseProjectionFailureCopy } from './browseProjectionFailureCopy';
 import { ConversationHitStatus, ConversationHitSummary, isConversationHitStatusInMeta, resolveConversationHitSnippet, resolveConversationHitStatusLabel } from './ConversationHitSummary';
@@ -718,8 +718,8 @@ function ExternalSessionBrowseCollection(props: Readonly<{
     contentSearch: boolean;
     pagination: SelectionListPagination | undefined;
     focusRequest: Readonly<{ key: string }> | undefined;
-    /** The shown columns the table's width admits, for the band's View menu; `null` until the table has a width. */
-    onColumnsFit: (ids: readonly string[] | null) => void;
+    /** The shown columns the table's width admits and those no row fills, for the band's View menu. */
+    onColumnsFit: (ids: readonly string[] | null, emptyIds: readonly string[]) => void;
 }>) {
     const { projection, contentSearch, pagination, focusRequest } = props;
     const label = t('externalSessions.browseHeaderTitle');
@@ -1020,14 +1020,16 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
     const hasLoadedRows = props.candidates.length > 0;
     // The table's View menu stands in the band beside the page's own menu (the Sessions page's View), never as a bare
     // "⋯" over the table; a phone's list draws no columns, so it never reports a fit and keeps no View.
-    const [fittedColumns, setFittedColumns] = React.useState<readonly string[] | null>(null);
+    const columnsFit = useCollectionColumnsFit();
+    const fittedColumns = columnsFit.fit?.fittedIds ?? null;
     const columnsLanguage = usePreferredLanguage();
     const menuColumns = React.useMemo(() => collectionColumnsMenuColumns(
         { id: 'title', title: t('sessionsList.library.session') }, browseCollectionFields(),
     ), [columnsLanguage]);
     const columnsMenu = browseCollection && hasLoadedRows && fittedColumns !== null ? (
         <CollectionColumnsMenuButton testID="external-session-browse-collection:columns" trigger="labelled"
-            label={t('workflows.destination.columns.view')} collectionId={BROWSE_COLLECTION_ID} columns={menuColumns} fittedIds={fittedColumns} />
+            label={t('workflows.destination.columns.view')} collectionId={BROWSE_COLLECTION_ID} columns={menuColumns} fittedIds={fittedColumns}
+            emptyIds={columnsFit.fit?.emptyIds} />
     ) : null;
     // "Search more conversations" that adds no row changes nothing on screen, so the list says what happened.
     // The row count at the press is the reference; a page that failed is the error line's to report.
@@ -1393,7 +1395,7 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
                 fillAvailableSpace
                 showsVerticalScrollIndicator
                 contentState={browseCollection && hasLoadedRows ? <ExternalSessionBrowseCollection projection={browseCollection}
-                    pagination={pagination} contentSearch={isContentSearch} focusRequest={focusRequest} onColumnsFit={setFittedColumns} /> : contentState}
+                    pagination={pagination} contentSearch={isContentSearch} focusRequest={focusRequest} onColumnsFit={columnsFit.onColumnsFit} /> : contentState}
                 onFocusContent={browseCollection ? onFocusContent : undefined}
                 pagination={browseCollection && hasLoadedRows ? undefined : pagination}
             />

@@ -83,6 +83,24 @@ const TRAILING_EDGE_PORTAL = {
   sizeToContent: true,
 } as const;
 
+const NO_EMPTY_COLUMNS: readonly string[] = Object.freeze([]);
+
+/** What a Collection's `onColumnsFit` last reported; `fittedIds` is `null` while its rows draw no columns. */
+export type CollectionColumnsFit = Readonly<{ fittedIds: readonly string[] | null; emptyIds: readonly string[] }>;
+
+/**
+ * Holds a Collection's column fit for its Columns menu: pass `onColumnsFit` to the Collection and `fit` (`null` until
+ * the first report) to the menu, so every menu explains a hidden shown column with the same reason.
+ */
+export function useCollectionColumnsFit() {
+  const [fit, setFit] = React.useState<CollectionColumnsFit | null>(null);
+  const onColumnsFit = React.useCallback(
+    (fittedIds: readonly string[] | null, emptyIds: readonly string[]) => setFit({ fittedIds, emptyIds }),
+    [],
+  );
+  return { fit, onColumnsFit };
+}
+
 /**
  * A wide table's "⋯" in its page head, opening the one Columns menu (D35, UI refinements 11-17): the person shows,
  * hides and orders the table's columns; the choice is an Account preference read and written through the
@@ -94,6 +112,8 @@ export function CollectionColumnsMenuButton(
     columns: readonly CollectionColumnsMenuColumn[];
     /** The shown columns the table's width admits now (`Collection` `onColumnsFit`); omitted: all of them. */
     fittedIds?: readonly string[] | null;
+    /** The shown columns standing aside because no loaded row has a value (`onColumnsFit`'s second argument). */
+    emptyIds?: readonly string[];
     label?: string;
     beforeColumns?: React.ReactNode;
     /** What follows the columns (a "New section" row): the menu's foot. */
@@ -124,6 +144,7 @@ export function CollectionColumnsMenuButton(
         controller={controller}
         reorder={reorder}
         fittedIds={props.fittedIds ?? null}
+        emptyIds={props.emptyIds ?? NO_EMPTY_COLUMNS}
         testID={props.testID}
       />
       {props.afterColumns}
@@ -217,11 +238,14 @@ export function CollectionColumnsMenuView(
     reorder: EntityFlatReorderBinding;
     /** The shown columns the width admits; a shown column outside it says it is hidden for want of room. */
     fittedIds: readonly string[] | null;
+    /** The shown columns no loaded row has a value for; each says so rather than blaming the width. */
+    emptyIds?: readonly string[];
     testID: string;
   }>,
 ) {
   const { theme } = useUnistyles();
   const fitted = React.useMemo(() => (props.fittedIds === null ? null : new Set(props.fittedIds)), [props.fittedIds]);
+  const empty = React.useMemo(() => new Set(props.emptyIds ?? NO_EMPTY_COLUMNS), [props.emptyIds]);
   const { columns, controller, testID } = props;
   const byId = React.useMemo(
     () => new Map(columns.map((column) => [column.id, column])),
@@ -266,8 +290,10 @@ export function CollectionColumnsMenuView(
     id: column.id,
     testID: `${testID}.column:${column.id}`,
     label: column.title,
-    // The choice stands; the width decides. Widening the page brings it back.
-    ...(visible.has(column.id) && fitted !== null && !fitted.has(column.id)
+    // The choice stands; the rows' values and the width decide. A value or a wider page brings it back.
+    ...(visible.has(column.id) && empty.has(column.id)
+      ? { subtitle: t('collectionColumns.noValues') }
+      : visible.has(column.id) && fitted !== null && !fitted.has(column.id)
       ? { subtitle: t('collectionColumns.tooNarrow') }
       : column.description === undefined
         ? {}

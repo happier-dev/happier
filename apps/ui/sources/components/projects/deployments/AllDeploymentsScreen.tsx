@@ -29,7 +29,7 @@ import { t } from '@/text';
 
 import { AllDeploymentsGroups } from './AllDeploymentsGroups';
 import { deploymentEnvironmentColumns, SERVICES_APPS_COLLECTION_ID, ServicesPageSheetAfterContext, type DeploymentEnvironmentColumnsBinding } from './DeploymentEnvironmentRows';
-import { CollectionColumnsMenuButton, collectionColumnsMenuColumns } from '@/components/ui/lists/collection/CollectionColumnsMenu';
+import { CollectionColumnsMenuButton, collectionColumnsMenuColumns, useCollectionColumnsFit } from '@/components/ui/lists/collection/CollectionColumnsMenu';
 import { PluginSurfaceProjectionDemand } from '@/components/plugins/surfaces/PluginSurfaceProjectionDemand';
 import { LIST_EXTENSION_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -233,9 +233,9 @@ function AllDeploymentsContent(props: AllDeploymentsContentProps & { servicesVie
   [shownItems, showsAccountCount, pagedRead, total, view]);
   const count = view === 'apps' ? appsCount : viewCount?.view === view ? viewCount.parts : null;
   // Keep the desktop menu when the rows fold so it can explain which shown columns lack room.
-  const [fittedColumnIds, setFittedColumnIds] = React.useState<readonly string[] | null | undefined>(undefined);
+  const columnsFit = useCollectionColumnsFit();
   const appsColumns = React.useMemo<DeploymentEnvironmentColumnsBinding>(() => ({ collectionId: SERVICES_APPS_COLLECTION_ID,
-    onColumnsFit: setFittedColumnIds }), []);
+    onColumnsFit: columnsFit.onColumnsFit }), [columnsFit.onColumnsFit]);
   const columnProjection = useAppShellPluginUiDeclarationProjection();
   const localizeColumn = useProjectedPluginLocalizedTextResolver();
   const appsMenuColumns = React.useMemo(() => collectionColumnsMenuColumns(
@@ -243,7 +243,8 @@ function AllDeploymentsContent(props: AllDeploymentsContentProps & { servicesVie
   const columnsMenu = view === 'apps' && !phone ? <>
     {props.lifetime && props.presented !== false ? <PluginSurfaceProjectionDemand accountScope={props.lifetime.scope} sections={LIST_EXTENSION_PROJECTION_SECTIONS} /> : null}
     <CollectionColumnsMenuButton collectionId={SERVICES_APPS_COLLECTION_ID} columns={appsMenuColumns}
-      fittedIds={fittedColumnIds === null ? NO_FITTED_COLUMNS : fittedColumnIds ?? null} testID="all-deployments.columns" />
+      fittedIds={columnsFit.fit === null ? null : columnsFit.fit.fittedIds ?? NO_FITTED_COLUMNS}
+      emptyIds={columnsFit.fit?.emptyIds} testID="all-deployments.columns" />
   </> : null;
   const header = (create: boolean) => {
     const headerProps: React.ComponentProps<typeof MainScreenHeader> = {

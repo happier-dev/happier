@@ -2026,6 +2026,7 @@ export const it: TranslationStructure = {
     builtIn: "Integrate",
     reset: "Ripristina predefiniti",
     tooNarrow: "Nascosta: troppo stretto",
+    noValues: "Nascosta: nessuna riga ha un valore",
   },
   organizationPolicy: {
     machineTitle: "Criteri dell’organizzazione",

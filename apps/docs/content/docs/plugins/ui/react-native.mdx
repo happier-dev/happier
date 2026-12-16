@@ -2464,7 +2464,9 @@ To have a Collection draw the host's saved column choices, pass
 for the table kind and a stable `key` for each `anatomy.fields` entry. The
 primary title stays first and visible. Set `defaultHidden: true` on optional
 fields. `onColumnsFit` reports the field keys that fit, or `null` when the
-current layout draws no columns. The column binding reads preferences. Host
+current layout draws no columns. Its second argument lists the default columns
+that stand aside because no loaded row has a value; those count as fitting, so
+a Columns menu can say why they are missing. The column binding reads preferences. Host
 pages such as Services provide their own Columns menu. To contribute a field
 to the Services menu, use [a service list extension](/plugins/manifest/contributions#common-contribution-families).
 
