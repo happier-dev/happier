@@ -3105,13 +3105,15 @@ function readReviewedMachineSetupHttpPurpose(verified: Pick<VerifiedExternalActi
 
 /** Canonical Artifact detail/header reads retain the Artifact owner's per-record access checks. */
 function isReadOnlyArtifactHttpPurpose(proof: Readonly<{ method: string; path: string; body?: unknown; routeInput?: unknown }>): boolean {
-    if (isAccountEncryptionCurrentnessHttpRead(proof)) return true;
-    if (proof.method.toUpperCase() === 'POST' && proof.path === '/v1/artifacts/read') {
-        const read = ArtifactReadBatchHttpInputV1Schema.safeParse(proof.body);
-        return read.success && sameManagedInput(proof.body, read.data)
-            && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, read.data));
-    }
-    return readArtifactGetHttpPurpose(proof) !== null;
+    return isAccountEncryptionCurrentnessHttpRead(proof) || readArtifactBatchHttpPurpose(proof) !== null
+        || readArtifactGetHttpPurpose(proof) !== null;
+}
+
+function readArtifactBatchHttpPurpose(proof: Readonly<{ method: string; path: string; body?: unknown; routeInput?: unknown }>) {
+    if (proof.method.toUpperCase() !== 'POST' || proof.path !== '/v1/artifacts/read') return null;
+    const read = ArtifactReadBatchHttpInputV1Schema.safeParse(proof.body);
+    return read.success && sameManagedInput(proof.body, read.data)
+        && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, read.data)) ? read.data : null;
 }
 
 function readArtifactGetHttpPurpose(proof: Readonly<{ method: string; path: string; body?: unknown; routeInput?: unknown }>): string | null {
@@ -3882,6 +3884,7 @@ async function isContributedRootEnvironmentRead(verified: VerifiedSignedChildReq
     const contributedRoot = isContributedActionRoot(binding.actionId);
     if (!(contributedRoot || binding.actionId === ACTION_OPTIONS_RESOLVE_ACTION_ID_V1) || verified.effectActionId !== binding.actionId
         || listing !== undefined && !('databaseEnvironment' in listing)) return false;
+    const batch = listing ? readArtifactBatchHttpPurpose(proof) : null;
     let environmentId: string;
     if (isAccountActionHttpOperation(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, proof)) {
         const read = DeploymentEnvironmentGetInputV1Schema.safeParse(proof.routeInput);
@@ -3896,6 +3899,15 @@ async function isContributedRootEnvironmentRead(verified: VerifiedSignedChildReq
             ...(read.data.environmentId === undefined ? {} : { environmentId: read.data.environmentId }) }, select: { environmentId: true } });
         if (!receipt) return false;
         environmentId = receipt.environmentId;
+    } else if (listing && batch && !('projection' in batch)) {
+        // An unselected database picker opens only the live managed data links from its admitted Environment.
+        const links = await db.deploymentTargetLink.findMany({ where: {
+            environmentId: listing.environmentId, contentArtifactId: { in: batch.artifactIds },
+            role: 'data', sourceKind: 'plugin', ...liveDeploymentTargetLinkWhere, environment: { deletedAt: null },
+        }, select: { contentArtifactId: true } });
+        const admittedArtifactIds = new Set(links.map(link => link.contentArtifactId));
+        if (batch.artifactIds.some(artifactId => !admittedArtifactIds.has(artifactId))) return false;
+        environmentId = listing.environmentId;
     } else {
         // The content Artifact is the Environment's own, or a current target link's that it names.
         const artifactId = readArtifactGetHttpPurpose(proof);

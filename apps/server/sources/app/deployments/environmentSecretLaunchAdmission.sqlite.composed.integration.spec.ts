@@ -529,6 +529,74 @@ describe('private installed Environment secret launch transport', () => {
             .toMatchObject({ ok: true, grants: [fixture.grant] });
     });
 
+    it('opens the managed database picker batch only for live data links in the admitted Environment', async () => {
+        const fixture = await admittedTeamDelivery('plain');
+        const machine = await ownInstalledMachine(fixture.requester.id);
+        await db.machine.update({ where: { id: machine.machineId }, data: { active: true } });
+        await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: fixture.team.id, accessLevel: 'view',
+            createdByAccountId: fixture.requester.id }), machineId: machine.machineId } });
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: fixture.requester.id,
+            machineId: machine.machineId, principal: { kind: 'account', accountId: fixture.owner.id }, level: 'admin' })))
+            .toMatchObject({ kind: 'saved' });
+        const environment = await db.deploymentEnvironment.update({ where: { id: fixture.payload.environmentId },
+            data: { controllerMachineId: machine.machineId } });
+        const environmentAddress = { serverId, projectSourceId: environment.projectSourceId, environmentId: environment.id };
+        const linkArtifacts = [];
+        let revision = environment.revision;
+        for (const localId of ['postgresql', 'mysql'] as const) {
+            const content = await fixture.artifact('deployment-target-link.v1');
+            const linked = await inTx(tx => linkDeploymentTargetInTx(tx, fixture.owner.id, { serverId,
+                environmentId: environment.id, expectedRevision: revision, role: 'data', machines: [], targetKind: `railway-${localId}`,
+                source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.railway-data', localId } },
+                machineId: machine.machineId, installationId: machine.installationId, requestKey: crypto.randomUUID(), ...content }));
+            if (!linked.ok) throw new Error(linked.error);
+            revision = linked.revision;
+            linkArtifacts.push(content.contentArtifactId);
+        }
+        const otherContent = await fixture.artifact('deployment-environment.v1', fixture.content);
+        const otherEnvironment = await inTx(tx => createDeploymentEnvironmentInTx(tx, fixture.owner.id, {
+            serverId, projectSourceId: environment.projectSourceId, requestKey: crypto.randomUUID(),
+            controllerMachineId: machine.machineId, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', ...otherContent,
+        }));
+        if (!otherEnvironment.ok) throw new Error(otherEnvironment.error);
+        const otherData = await fixture.artifact('deployment-target-link.v1');
+        const otherLink = await inTx(tx => linkDeploymentTargetInTx(tx, fixture.owner.id, { serverId,
+            environmentId: otherEnvironment.environmentId, expectedRevision: otherEnvironment.revision, role: 'data', machines: [],
+            targetKind: 'railway-postgresql', source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.railway-data', localId: 'postgresql' } },
+            machineId: machine.machineId, installationId: machine.installationId, requestKey: crypto.randomUUID(), ...otherData }));
+        if (!otherLink.ok) throw new Error(otherLink.error);
+        const action = parseQualifiedPluginActionId(DATABASE_TARGETS_LIST_ACTION_ID_V1)!;
+        const actionId = ACTION_INVOKE_ACTION_ID_V1;
+        const input = { action, input: { scope: { kind: 'environment' as const, environment: environmentAddress } } };
+        const target = { kind: 'machine' as const, machineId: machine.machineId };
+        const requestId = crypto.randomUUID();
+        const envelope = { v: 1 as const, requestId, target, input };
+        const root = await auth.mintExternalActionExecutionAuthorization({ accountId: fixture.requester.id, serverIdentityId: serverId,
+            authentication: { kind: 'account', tokenEpoch: fixture.requester.tokenEpoch }, actionId, machineId: machine.machineId,
+            target, requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+            deploymentReadAdmission: projectDeploymentReadAdmissionV1(actionId, input) });
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const batch = (artifactIds: string[]) => {
+                const url = '/v1/artifacts/read';
+                const payload = { artifactIds };
+                return app.inject({ method: 'POST', url, payload, headers: {
+                    [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
+                    [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+                    [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                    [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: root.token,
+                        effectActionId: actionId, target, installationId: machine.installationId, requestId, method: 'POST',
+                        path: url, body: payload, privateKey: machine.keys.secretKey }),
+                } });
+            };
+            const allowed = await batch(linkArtifacts);
+            expect(allowed.statusCode, allowed.body).toBe(200);
+            expect(allowed.json()).toMatchObject({ items: linkArtifacts.map(artifactId => ({ artifactId, ok: true })) });
+            const mixed = await batch([linkArtifacts[0]!, otherData.contentArtifactId]);
+            expect(mixed.statusCode).toBe(401);
+        }, { authentication: 'real' });
+    });
+
+
     it('prepares a managed data-only binding for a reviewed terminal root on the controller', async () => {
         const f = await admittedTeamDelivery('plain', true, undefined, 'plugin');
         const row = await db.deploymentEnvironment.update({ where: { id: f.payload.environmentId },
