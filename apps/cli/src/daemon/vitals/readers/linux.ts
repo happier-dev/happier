@@ -26,7 +26,7 @@ export interface LinuxMachineVitalsReaderOptions {
 }
 type Mount = { device: string; root: string; mount: string; kind: string; source: string; options: string };
 type CpuCounters = { busy: number; total: number; user: number; system: number; iowait: number; steal: number };
-type Cgroup = { memoryPath?: string; cpuPath?: string; root?: string; version: 1 | 2; memoryLimit?: number; quotaCores?: number; current?: number; inactiveFile: number; events: Record<string, number>; usageUsec?: number; userUsec?: number; systemUsec?: number; throttles?: Record<string, number>; pids?: { used: number; max: number }; pressure?: string; swap?: { totalBytes: number; usedBytes: number } };
+type Cgroup = { memoryPath?: string; cpuPath?: string; root?: string; version: 1 | 2; memoryLimit?: number; memoryAvailable?: number; quotaCores?: number; events: Record<string, number>; usageUsec?: number; userUsec?: number; systemUsec?: number; throttles?: Record<string, number>; pids?: { used: number; max: number }; pressure?: string; swap?: { totalBytes: number; usedBytes: number } };
 const missing = { reported: false, reason: 'unavailable' } as const;
 const clampPct = (value: number) => Math.round(Math.max(0, Math.min(100, value)) * 10) / 10;
 const decodeMount = (value: string) => value.replace(/\\([0-7]{3})/gu, (_, octal: string) => String.fromCharCode(Number.parseInt(octal, 8)));
@@ -117,17 +117,31 @@ export function createLinuxMachineVitalsReader(options: LinuxMachineVitalsReader
             if (relative === '..' || relative.startsWith('../')) return undefined;
             return posix.join(mount.mount, relative);
         };
+        let memoryLimit = hostMemory;
+        let memoryAvailable: number | undefined = hostMemory;
+        const readMemoryScope = async (path: string, limit: number, version: 1 | 2) => {
+            memoryLimit = Math.min(memoryLimit, limit);
+            const usageFile = version === 1 ? 'memory.usage_in_bytes' : 'memory.current';
+            const [usage, stats] = await Promise.all([text(`${path}/${usageFile}`), text(`${path}/memory.stat`)]);
+            if (usage === null || !/^\d+\s*$/u.test(usage)) {
+                memoryAvailable = undefined;
+                return;
+            }
+            const counters = keyedNumbers(stats);
+            const inactiveFile = (version === 1 ? counters.total_inactive_file : undefined) ?? counters.inactive_file ?? 0;
+            const workingSet = Math.max(0, Number(usage) - inactiveFile);
+            if (memoryAvailable !== undefined) memoryAvailable = Math.min(memoryAvailable, Math.max(0, limit - workingSet));
+        };
         if (unified && unifiedMount) {
             const leaf = resolvePath(unified[2], unifiedMount);
             if (!leaf) return undefined;
-            let memoryLimit = hostMemory, quotaCores: number | undefined;
+            let quotaCores: number | undefined;
             let pids: Cgroup['pids'];
             const events: Record<string, number> = {}, throttles: Record<string, number> = {};
             for (let path = leaf; ; path = dirname(path)) {
                 const [max, high, cpuMax, pidMax, pidUsed] = await Promise.all([text(`${path}/memory.max`), text(`${path}/memory.high`), text(`${path}/cpu.max`), text(`${path}/pids.max`), text(`${path}/pids.current`)]);
-                for (const value of [max, high]) {
-                    if (value !== null && /^\d+\s*$/u.test(value)) memoryLimit = Math.min(memoryLimit, Number(value));
-                }
+                const scopeLimit = Math.min(...[max, high].map((value) => value !== null && /^\d+\s*$/u.test(value) ? Number(value) : Infinity));
+                if (scopeLimit < hostMemory) await readMemoryScope(path, scopeLimit, 2);
                 const quota = cpuMax?.trim().split(/\s+/u);
                 const hasQuota = quota?.length === 2 && quota[0] !== 'max' && Number(quota[0]) > 0 && Number(quota[1]) > 0;
                 if (hasQuota) {
@@ -136,7 +150,7 @@ export function createLinuxMachineVitalsReader(options: LinuxMachineVitalsReader
                     const stats = keyedNumbers(await text(`${path}/cpu.stat`));
                     if (stats.nr_throttled !== undefined) throttles[`throttle:${path}`] = stats.nr_throttled;
                 }
-                if (path === leaf || [max, high].some((value) => value !== null && /^\d+\s*$/u.test(value) && Number(value) < hostMemory)) {
+                if (path === leaf || scopeLimit < hostMemory) {
                     const scoped = keyedNumbers(await text(`${path}/memory.events`));
                     for (const key of ['oom_kill', 'high']) if (scoped[key] !== undefined) events[`${key}:${path}`] = scoped[key];
                 }
@@ -147,13 +161,13 @@ export function createLinuxMachineVitalsReader(options: LinuxMachineVitalsReader
                 }
                 if (path === unifiedMount.mount || path === '/') break;
             }
-            const [current, stats, cpu, pressure, swapMax, swapCurrent] = await Promise.all([
-                text(`${leaf}/memory.current`), text(`${leaf}/memory.stat`), text(`${leaf}/cpu.stat`),
+            const [cpu, pressure, swapMax, swapCurrent] = await Promise.all([
+                text(`${leaf}/cpu.stat`),
                 text(`${leaf}/memory.pressure`), text(`${leaf}/memory.swap.max`), text(`${leaf}/memory.swap.current`),
             ]);
             const cpuStats = keyedNumbers(cpu);
             return { version: 2, memoryPath: leaf, cpuPath: leaf, root: unifiedMount.mount, memoryLimit: memoryLimit < hostMemory ? memoryLimit : undefined,
-                quotaCores, current: current !== null ? Number(current) : undefined, inactiveFile: keyedNumbers(stats).inactive_file ?? 0,
+                quotaCores, memoryAvailable,
                 events, usageUsec: cpuStats.usage_usec, userUsec: cpuStats.user_usec, systemUsec: cpuStats.system_usec, throttles, pressure: pressure ?? undefined,
                 pids,
                 swap: swapMax !== null && /^\d+\s*$/u.test(swapMax) && swapCurrent !== null ? { totalBytes: Number(swapMax), usedBytes: Number(swapCurrent) } : undefined,
@@ -164,15 +178,12 @@ export function createLinuxMachineVitalsReader(options: LinuxMachineVitalsReader
         if (!memoryEntry || !memoryMount) return undefined;
         const leaf = resolvePath(memoryEntry[2], memoryMount);
         if (!leaf) return undefined;
-        let memoryLimit = hostMemory;
         for (let path = leaf; ; path = dirname(path)) {
-            const limit = await text(`${path}/memory.limit_in_bytes`);
-            if (limit !== null && Number(limit) > 0) memoryLimit = Math.min(memoryLimit, Number(limit));
+            const limit = Number(await text(`${path}/memory.limit_in_bytes`));
+            if (limit > 0 && limit < hostMemory) await readMemoryScope(path, limit, 1);
             if (path === memoryMount.mount || path === '/') break;
         }
-        const [current, stats] = await Promise.all([text(`${leaf}/memory.usage_in_bytes`), text(`${leaf}/memory.stat`)]);
-        const memoryStats = keyedNumbers(stats);
-        return { version: 1, memoryPath: leaf, memoryLimit: memoryLimit < hostMemory ? memoryLimit : undefined, current: current === null ? undefined : Number(current), inactiveFile: memoryStats.total_inactive_file ?? memoryStats.inactive_file ?? 0, events: {} };
+        return { version: 1, memoryPath: leaf, memoryLimit: memoryLimit < hostMemory ? memoryLimit : undefined, memoryAvailable, events: {} };
     }
 
     async function volumes(mounts: Mount[]): Promise<MachineVitalsSampleV1['disk']> {
@@ -441,23 +452,23 @@ export function createLinuxMachineVitalsReader(options: LinuxMachineVitalsReader
             const eventDelta = eventRates({ monotonicMs: input.monotonicMs, counters: events }, input.intervalMs);
             const swapping = eventDelta !== null && (eventDelta.deltas.swapIn > 0 || eventDelta.deltas.swapOut > 0);
             const totalBytes = group?.memoryLimit ?? mem.MemTotal;
-            const usedBytes = isContainer && group?.current !== undefined ? Math.max(0, Math.min(totalBytes, group.current - group.inactiveFile)) : mem.MemTotal - mem.MemAvailable;
-            const availableBytes = isContainer ? Math.max(0, totalBytes - usedBytes) : mem.MemAvailable;
+            const availableBytes = isContainer ? group.memoryAvailable : mem.MemAvailable;
             if (pageSize === undefined) pageSize = await kernelPageSize();
             const watermarks = { min: 0, high: 0 };
             for (const match of (zones ?? '').matchAll(/^\s+(min|high)\s+(\d+)\s*$/gmu)) watermarks[match[1] as 'min' | 'high'] += Number(match[2]) * pageSize;
             const scopedPsi = isContainer && group?.version === 2 ? group.pressure : psi;
             let level: 'calm' | 'elevated' | 'critical' = 'calm';
             const eventIncreased = (kind: 'oom' | 'high') => Object.entries(eventDelta?.deltas ?? {}).some(([key, value]) => value > 0 && (key === kind || key.startsWith(`${kind === 'oom' ? 'oom_kill' : kind}:`)));
-            if ((psiAvg60(scopedPsi, 'full') > 0 && isMachineMemoryScarceV1({ totalBytes, availableBytes })) || eventIncreased('oom') || (!isContainer && pageSize > 0 && availableBytes <= watermarks.min)) level = 'critical';
-            else if ((psiAvg60(scopedPsi, 'some') > 0 && swapping) || eventIncreased('high') || (!isContainer && pageSize > 0 && availableBytes <= watermarks.high)) level = 'elevated';
-            const memory: MachineVitalsSampleV1['memory'] = { reported: true, totalBytes, availableBytes, usedBytes,
+            if ((psiAvg60(scopedPsi, 'full') > 0 && availableBytes !== undefined && isMachineMemoryScarceV1({ totalBytes, availableBytes })) || eventIncreased('oom') || (!isContainer && pageSize > 0 && mem.MemAvailable <= watermarks.min)) level = 'critical';
+            else if ((psiAvg60(scopedPsi, 'some') > 0 && swapping) || eventIncreased('high') || (!isContainer && pageSize > 0 && mem.MemAvailable <= watermarks.high)) level = 'elevated';
+            const memory: MachineVitalsSampleV1['memory'] = availableBytes === undefined ? missing : { reported: true, totalBytes, availableBytes, usedBytes: totalBytes - availableBytes,
                 pressure: { level, source: scopedPsi ? 'psi' : 'events' }, ...(isContainer ? { limitSource: 'cgroup' as const } : {}),
                 ...(mem.SwapTotal !== undefined ? { swap: { kind: 'swap' as const, totalBytes: group?.swap?.totalBytes ?? mem.SwapTotal, usedBytes: group?.swap?.usedBytes ?? mem.SwapTotal - (mem.SwapFree ?? mem.SwapTotal), swapping } } : {}) };
-            if (!isContainer) {
+            if (!isContainer && memory.reported) {
                 // Composition belongs to this meminfo observation.
                 // MemAvailable already credits reclaimable cache. Preserve the
                 // resident app/kernel footprint before attributing its remainder.
+                const { usedBytes } = memory;
                 const kernel = Math.min(usedBytes, Math.max(0, (mem.Slab ?? 0) - (mem.SReclaimable ?? 0) + (mem.KernelStack ?? 0) + (mem.PageTables ?? 0)));
                 const apps = Math.min(usedBytes - kernel, Math.max(0, (mem.AnonPages ?? 0) + (mem.Shmem ?? 0)));
                 memory.composition = [{ kind: 'apps', bytes: apps }, { kind: 'kernel', bytes: kernel }, { kind: 'cached_files', bytes: usedBytes - apps - kernel }];

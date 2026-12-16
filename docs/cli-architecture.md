@@ -11564,6 +11564,12 @@ a separate extras schedule or cache. Summary RPCs keep composition with its
 totals; a sibling UI view never supplies composition for a newer memory observation. Linux
 cgroup working sets omit the host-wide decomposition because it describes a
 different memory scope; the Overview already leaves absent composition out.
+For Linux cgroups that constrain memory below host capacity, each limit is
+compared with the working set of the same cgroup. Available memory is the
+smallest headroom across the daemon's cgroup and its ancestors. The reader
+uses `memory.max` and `memory.high` on cgroup v2 and the hard memory limit on
+cgroup v1. If a constraining scope's usage is unreadable, memory is unreported
+for that sample.
 
 An explicitly powered-off GPU is a quiet `powerState: 'off'` fact in the existing
 More-from slot, without utilization or memory readings. Linux recognizes the

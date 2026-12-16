@@ -316,6 +316,8 @@ describe('Linux machine vitals reader', () => {
         await f.put('/proc/self/mountinfo', '1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n2 0 8:1 / / rw - ext4 /dev/sda rw\n');
         await f.put('/sys/fs/cgroup/parent/memory.max', '50000000');
         await f.put('/sys/fs/cgroup/parent/memory.high', '40000000');
+        await f.put('/sys/fs/cgroup/parent/memory.current', '33000000');
+        await f.put('/sys/fs/cgroup/parent/memory.stat', 'inactive_file 13000000\n');
         await f.put('/sys/fs/cgroup/parent/cpu.max', '50000 100000');
         await f.put('/sys/fs/cgroup/parent/cpu.stat', 'nr_throttled 0\n');
         await f.put('/sys/fs/cgroup/parent/memory.events', 'oom_kill 0\nhigh 0\n');
@@ -340,6 +342,32 @@ describe('Linux machine vitals reader', () => {
         expect(result.sample.cpu).toMatchObject({ busyPct: 50, userPct: 30, systemPct: 20, throttled: true, perCoreNotReportedReason: 'container' });
         expect(result.host.effectiveCores).toBe(0.5);
         expect(result.sample.limits).toMatchObject({ processes: { used: 5, max: 5 } });
+    });
+
+    it.each([
+        { version: 2, limit: 'memory.high', parentLimit: '40000000', leafLimit: '50000000', availableBytes: 1000000 },
+        { version: 2, limit: 'memory.max', parentLimit: '50000000', leafLimit: '40000000', availableBytes: 11000000 },
+        { version: 1, limit: 'memory.limit_in_bytes', parentLimit: '40000000', leafLimit: '50000000', availableBytes: 1000000 },
+        { version: 1, limit: 'memory.soft_limit_in_bytes', parentLimit: '40000000', leafLimit: '50000000', availableBytes: 40960000 },
+        { version: 2, limit: 'memory.max', parentLimit: 'max', leafLimit: 'max', availableBytes: 40960000 },
+        { version: 2, limit: 'memory.max', parentLimit: '40000000', leafLimit: '50000000', availableBytes: null },
+    ])('reports $availableBytes available with $limit on cgroup v$version ($parentLimit / $leafLimit)', async ({
+        version, limit, parentLimit, leafLimit, availableBytes,
+    }) => {
+        const f = await fixture();
+        const mount = version === 2 ? '/sys/fs/cgroup' : '/sys/fs/cgroup/memory';
+        const parent = `${mount}/parent`;
+        const leaf = `${parent}/child`;
+        const usage = version === 2 ? 'memory.current' : 'memory.usage_in_bytes';
+        await f.put('/proc/self/cgroup', version === 2 ? '0::/parent/child\n' : '5:memory:/parent/child\n');
+        await f.put('/proc/self/mountinfo', `1 0 0:1 / ${mount} rw - ${version === 2 ? 'cgroup2 cgroup rw' : 'cgroup cgroup rw,memory'}\n`);
+        await f.put(`${parent}/${limit}`, parentLimit);
+        await f.put(`${leaf}/${limit}`, leafLimit);
+        if (availableBytes !== null) await f.put(`${parent}/${usage}`, '39000000');
+        await f.put(`${leaf}/${usage}`, '10000000');
+        await expect(createLinuxMachineVitalsReader({ root: f.root }).read(input(0))).resolves.toMatchObject({
+            state: 'reporting', sample: { memory: availableBytes === null ? { reported: false, reason: 'unavailable' } : { reported: true, availableBytes } },
+        });
     });
 
     it('uses host PSI for v1 limits and falls back to events where PSI is unavailable', async () => {
