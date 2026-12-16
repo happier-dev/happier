@@ -12,6 +12,10 @@ const TERMINAL_ARROW_PAD_PLACEMENT_SCHEMA = z.strictObject({
     tucked: z.boolean(),
 });
 
+export const NAVIGATION_PRESENTATIONS = ['rail', 'sidebarTop', 'sidebarBottom'] as const;
+export type NavigationPresentation = (typeof NAVIGATION_PRESENTATIONS)[number];
+const DEFAULT_NAVIGATION_PRESENTATION = 'sidebarTop' satisfies NavigationPresentation;
+
 export const LAYOUT_LOCAL_SETTING_DEFINITIONS = {
     paneArrangement: {
         schema: z.catch(z.enum(['session', 'editor']), 'session'), default: 'session',
@@ -31,7 +35,7 @@ export const LAYOUT_LOCAL_SETTING_DEFINITIONS = {
     // edge, rows at the top of the navigation column (`sidebarTop`, the default), or one row of icons at its foot
     // (`sidebarBottom`). Window geometry, like the arrangement; anything unknown reads as the default.
     navigationPresentation: {
-        schema: z.catch(z.enum(['rail', 'sidebarTop', 'sidebarBottom']), 'sidebarTop'), default: 'sidebarTop',
+        schema: z.catch(z.enum(NAVIGATION_PRESENTATIONS), DEFAULT_NAVIGATION_PRESENTATION), default: DEFAULT_NAVIGATION_PRESENTATION,
         description: 'Where the app destinations stand on this device', storageScope: 'local',
     },
     // How a session that needs you stands out in the list (owner ruling 2026-11-01): Dot (the amber dot alone),

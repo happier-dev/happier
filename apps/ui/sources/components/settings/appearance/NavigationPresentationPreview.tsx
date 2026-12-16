@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
-import type { NavigationPresentation } from '@/components/navigation/shell/appRail/navigationPresentation';
+import type { NavigationPresentation } from '@/sync/domains/settings/registry/local/localSettingDefinitions.layout';
 
 const LIST_WIDTHS = [0.8, 0.65, 0.75, 0.55, 0.7] as const;
 const DESTINATION_WIDTHS = [0.6, 0.5, 0.55] as const;

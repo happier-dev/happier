@@ -9,7 +9,8 @@ import { PageSectionSurfacePreview } from '@/components/settings/appearance/Page
 import { PaneArrangementPreview } from '@/components/settings/appearance/PaneArrangementPreview';
 import { useRightPanelPlacement } from '@/components/appShell/panes/arrangement/useRightPanelPlacement';
 import { NavigationPresentationPreview } from '@/components/settings/appearance/NavigationPresentationPreview';
-import { isNavigationPresentation, useNavigationPresentation } from '@/components/navigation/shell/appRail/navigationPresentation';
+import { useNavigationPresentation } from '@/components/navigation/shell/appRail/navigationPresentation';
+import { NAVIGATION_PRESENTATIONS, type NavigationPresentation } from '@/sync/domains/settings/registry/local/localSettingDefinitions.layout';
 import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
@@ -74,6 +75,12 @@ type AvatarStyle = Settings['avatarStyle'];
 type UiFontScalePresetId = keyof typeof UI_FONT_SCALE_PRESETS;
 type UiItemDensity = LocalSettings['uiItemDensity'];
 type DetailsPaneTabsBehavior = LocalSettings['detailsPaneTabsBehavior'];
+
+const NAVIGATION_PRESENTATION_COPY = {
+    rail: ['settingsAppearance.navigationPresentationRail', 'settingsAppearance.navigationPresentationRailCaption'],
+    sidebarTop: ['settingsAppearance.navigationPresentationSidebarTop', 'settingsAppearance.navigationPresentationSidebarTopCaption'],
+    sidebarBottom: ['settingsAppearance.navigationPresentationSidebarBottom', 'settingsAppearance.navigationPresentationSidebarBottomCaption'],
+} as const satisfies Record<NavigationPresentation, readonly [string, string]>;
 
 const isUiItemDensity = (value: string): value is UiItemDensity => (
     value === 'comfortable' || value === 'cozy' || value === 'compact'
@@ -534,12 +541,11 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
                                     accessibilityLabel={t(APPEARANCE_SETTINGS.settings.navigationPresentation.titleKey)}
                                     testIdPrefix="settings-appearance-navigationPresentation"
                                     value={navigationPresentation}
-                                    onChange={(next) => { if (isNavigationPresentation(next)) setNavigationPresentation(next); }}
-                                    options={[
-                                        { id: 'rail', title: t('settingsAppearance.navigationPresentationRail'), subtitle: t('settingsAppearance.navigationPresentationRailCaption'), preview: <NavigationPresentationPreview presentation="rail" /> },
-                                        { id: 'sidebarTop', title: t('settingsAppearance.navigationPresentationSidebarTop'), subtitle: t('settingsAppearance.navigationPresentationSidebarTopCaption'), preview: <NavigationPresentationPreview presentation="sidebarTop" /> },
-                                        { id: 'sidebarBottom', title: t('settingsAppearance.navigationPresentationSidebarBottom'), subtitle: t('settingsAppearance.navigationPresentationSidebarBottomCaption'), preview: <NavigationPresentationPreview presentation="sidebarBottom" /> },
-                                    ]}
+                                    onChange={(next) => { if (next !== null) setNavigationPresentation(next); }}
+                                    options={NAVIGATION_PRESENTATIONS.map((id) => {
+                                        const [title, subtitle] = NAVIGATION_PRESENTATION_COPY[id];
+                                        return { id, title: t(title), subtitle: t(subtitle), preview: <NavigationPresentationPreview presentation={id} /> };
+                                    })}
                                 />
                             }
                         />

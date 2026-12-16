@@ -36,7 +36,7 @@ import {
   AppRailPopoverSideContext,
   type AppRailPopoverSide,
 } from './appRailPopoverSide';
-import type { NavigationPresentation } from './navigationPresentation';
+import type { NavigationPresentation } from '@/sync/domains/settings/registry/local/localSettingDefinitions.layout';
 
 /** The navigation column's two presentations of the app's destinations (owner 2026-12-10). */
 export type SidebarNavigationPresentation = Exclude<

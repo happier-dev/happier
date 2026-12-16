@@ -11,7 +11,6 @@ import { resolveFoldAlignedSidebarWidthPx, resolveSidebarDockMaxWidthPx, SIDEBAR
 import { AppRail } from './appRail/AppRail';
 import { HappierColumnLeadContext, HAPPIER_PAGE_METRICS, useHappierColumnOfferClaims, type HappierColumnOffer } from '@happier-dev/plugin-ui/presentation';
 import { AppSidebarNavigation, AppSidebarNavigationFoot, AppSidebarNavigationTop, createAppSidebarNavigationModelStore } from './appRail/AppSidebarNavigation';
-import { useNavigationPresentation } from './appRail/navigationPresentation';
 import { AppShellColumn } from './appRail/AppShellColumn';
 import { AppShellTitleStrip } from './appRail/AppShellTitleStrip';
 import { AppShellTitleMoreSlot } from './appShellTail';
@@ -264,7 +263,7 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
     const rightPanelPlacement = useLocalSetting('rightPanelPlacement');
     // Where the destinations stand (owner 2026-12-10): on the rail, or in the column, which then always stands while
     // shown, a full-page destination keeping the Sessions column under them.
-    const { presentation } = useNavigationPresentation();
+    const presentation = useLocalSetting('navigationPresentation');
     const railShown = presentation === 'rail';
     const automaticRail = railShown && sidebarCollapsed === null;
     // The Account inventory owns membership. Select just existence, so ordinary row updates never redraw chrome.
