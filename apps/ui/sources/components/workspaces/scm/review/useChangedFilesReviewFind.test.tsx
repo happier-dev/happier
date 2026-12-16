@@ -217,7 +217,7 @@ describe('review Find', () => {
         const unchangedPublications = onStatus.mock.calls.length;
         const keptStatus = model.getSnapshot() === waiting;
         // Earlier files arrive last and out of display order, so an append-only match list cannot pass.
-        for (const path of matchingPaths.toReversed()) {
+        for (const path of matchingPaths.slice().reverse()) {
             source.setDiffState(path, { status: 'loaded', diff: diff('needle new'), error: null });
         }
         expect(model.status).toEqual({ kind: 'results', total: fileCount + 1, current: fileCount + 1,
