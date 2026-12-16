@@ -23,6 +23,45 @@ function parseJsonLines(raw: string): any[] {
 }
 
 describe('fake Claude CLI fixture', () => {
+  it('streams partial assistant packets on stdout and persists the completed conversation', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'happier-fake-claude-stream-history-'));
+    try {
+      const configDir = join(dir, 'claude-config');
+      const fixturePath = resolve(process.cwd(), 'src/fixtures/fake-claude-code-cli.cjs');
+      const prompt = 'lsl 1 2 20';
+      const input = JSON.stringify({ type: 'user', uuid: 'b6d048d2-a7c8-4ea6-9ec8-cbd08f3f42e2',
+        message: { role: 'user', content: prompt } });
+      const result = spawnSync(process.execPath, [fixturePath, '--print', '--input-format', 'stream-json',
+        '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--replay-user-messages'], {
+        cwd: dir, env: { CLAUDE_CONFIG_DIR: configDir }, input: `${input}\n`, encoding: 'utf8',
+      });
+      expect(result.status, result.stderr).toBe(0);
+      const stdout = parseJsonLines(result.stdout);
+      const streamPackets = stdout.filter(row => row.type === 'stream_event');
+      expect(streamPackets.map(row => row.event.type)).toEqual([
+        'message_start', 'content_block_start', 'content_block_delta', 'content_block_delta',
+        'content_block_stop', 'message_delta', 'message_stop',
+      ]);
+      const text = streamPackets.filter(row => row.event.delta?.type === 'text_delta')
+        .map(row => row.event.delta.text).join('');
+      expect(text).toContain('item 0.0 alpha beta');
+      const conversation = stdout.filter(row => row.type === 'user' || row.type === 'assistant');
+      expect(conversation.map(row => row.message.content)).toEqual([
+        prompt,
+        [{ type: 'text', text }],
+        [{ type: 'tool_use', id: expect.any(String), name: 'Bash', input: { command: 'echo round 0' } }],
+        [{ type: 'tool_result', tool_use_id: conversation[2]?.message.content[0]?.id, content: 'round 0' }],
+      ]);
+      expect(stdout.find(row => row.type === 'result')?.subtype).toBe('success');
+
+      const transcriptFiles = (await readdir(configDir, { recursive: true })).filter(file => file.endsWith('.jsonl'));
+      expect(transcriptFiles).toHaveLength(1);
+      const transcript = parseJsonLines(await readFile(join(configDir, transcriptFiles[0]!), 'utf8'));
+      expect(transcript.filter(row => row.type === 'stream_event').map(row => row.event.type)).toEqual([]);
+      expect(transcript.filter(row => row.type === 'user' || row.type === 'assistant')).toEqual(conversation);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
   it('answers the legacy Claude launch-control probes without opening a conversation', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'happier-fake-claude-probes-'));
     try {

@@ -362,7 +362,8 @@ async function runSdkStreamUntilEof() {
 
   function emitSdk(obj) {
     process.stdout.write(`${JSON.stringify(obj)}\n`);
-    safeAppendTranscriptJsonl(obj);
+    // Claude's partial SDK packets are live-only. The assembled assistant message is durable.
+    if (obj?.type !== 'stream_event') safeAppendTranscriptJsonl(obj);
     safeAppendJsonl(logPath, {
       type: 'sdk_stdout',
       invocationId,
