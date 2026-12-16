@@ -1674,7 +1674,7 @@ it('consumes authoritative writeTransition results directly and keeps reconcilia
             acceptedExecution: {
                 v: 1,
                 controller: { machineId: environment.environment.controllerMachineId, installationId: 'installation-a' },
-                members: link.members,
+                builder: { machineId: 'machine-a', installationId: 'installation-a' },
             },
         };
         const nativeBasis = {
@@ -1890,7 +1890,6 @@ it('consumes authoritative writeTransition results directly and keeps reconcilia
             { machineId: 'machine-b', installationId: 'installation-b', state: 'active' },
         ];
         link.activeDeploymentId = 'uniform-v1';
-        receipt.deployment.acceptedExecution!.members = link.members;
         receipt.content.machines = [...link.machines];
         receipt.content.machineResults = link.members.map(({ machineId, installationId }) => ({
             machineId, installationId, activation: 'pending' as const, health: 'unknown' as const, steps: [],
@@ -1994,7 +1993,7 @@ it('consumes authoritative writeTransition results directly and keeps reconcilia
                 receipt.content.failure = { code: 'deployment_health_failed', phase: 'activate' };
                 return {
                     ok: false, errorCode: 'deployment_health_failed', error: 'deployment_health_failed',
-                    failureCause: { phase: 'deployment.activate', errorCode: 'deployment_health_failed', errorClass: 'ActionFailure' },
+                    failureCause: { phase: 'deployment.activate', errorCode: 'deployment_health_failed', errorClass: 'ActionFailure', httpStatus: null },
                 };
             },
             runtime: { async acquire() { throw new Error('runtime unused'); } },

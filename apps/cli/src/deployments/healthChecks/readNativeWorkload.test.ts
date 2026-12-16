@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
-import { createFetchPluginHttpRuntime } from '@happier-dev/cli-common/plugins/http';
+import { createPluginHttpService } from '@/plugins/runtime/fetch/service';
+import { createGlobalFetchRuntime } from '@/plugins/runtime/fetch/globalFetchRuntime';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { DeploymentDomainHeaderV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -173,7 +174,7 @@ describe('current workload aggregate', () => {
         try {
             const publicUrl = `http://127.0.0.1:${(publicServer.address() as AddressInfo).port}/health`;
             const memberUrl = `http://127.0.0.1:${(memberServer.address() as AddressInfo).port}/health`;
-            const http = createFetchPluginHttpRuntime(globalThis.fetch);
+            const http = createPluginHttpService({ adapter: createGlobalFetchRuntime() });
             const environment = createDeploymentEnvironmentHeaderV1({
                 controllerMachineId: 'controller',
                 ingress: { kind: 'edgeCaddy', edgeMachineId: 'edge' },
