@@ -6,10 +6,12 @@ import {
   HAPPIER_COLLECTION_LIST_ROW_STYLE,
   HappierItemGroupSelectionContext,
   resolveHappierCollectionListRowPadding,
+  useHappierHostFontScale,
 } from '@happier-dev/plugin-ui/presentation';
 
 import { Item } from '@/components/ui/lists/Item';
 import { CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
+import { useLocalSetting } from '@/sync/store/settingsReadHooks';
 import { useIsTablet } from '@/utils/platform/responsive';
 
 import {
@@ -82,15 +84,21 @@ export const SESSION_LIST_GROUP_ROW_PROPS: Readonly<{
   style: resolveHappierCollectionListRowPadding(0),
 });
 
+/** The in-app and system text sizes a group row's words are drawn at, for its height (`resolveSessionListGroupRowGeometry`). */
+export function useSessionListGroupRowTextScale(): Readonly<{ uiFontScale: number; hostFontScale: number }> {
+  const uiFontScale = useLocalSetting('uiFontScale');
+  return { uiFontScale, hostFontScale: useHappierHostFontScale(uiFontScale) };
+}
+
 /** One geometry for every row of a session-list group's sheet: its rows and its "Show …" row. */
 export function resolveSessionListGroupRowGeometry(
   density: SessionListRowDensity,
-  window: Readonly<{ isTablet: boolean; windowWidth: number }>,
+  window: Readonly<{ isTablet: boolean; windowWidth: number; uiFontScale?: number; hostFontScale?: number }>,
 ) {
   const itemDensity = resolveSessionListItemDensity(density);
   const densityViewState = resolveSessionListDensityViewState(
     density === 'minimal' ? 'narrow' : density === 'compact' ? 'cozy' : 'comfortable',
-    { isTablet: window.isTablet, platform: Platform.OS, windowWidth: window.windowWidth },
+    { ...window, platform: Platform.OS },
   );
   // The touch decision's owner, never a height comparison: the phone's touch row and the pointer row can share a
   // height, and then a group's rows lost the touch row's identity column (owner 1250 #05).
@@ -113,8 +121,9 @@ export const SessionListGroupMoreRow = React.memo(function SessionListGroupMoreR
   const { theme } = useUnistyles();
   const isTablet = useIsTablet();
   const { width: windowWidth } = useWindowDimensions();
+  const textScale = useSessionListGroupRowTextScale();
   const { itemDensity, densityViewState, readableNativePhoneMinimal, titleTextMetrics } =
-    resolveSessionListGroupRowGeometry(props.density, { isTablet, windowWidth });
+    resolveSessionListGroupRowGeometry(props.density, { isTablet, windowWidth, ...textScale });
   const identityMetrics = resolveSessionListRowIdentityMetrics({ density: props.density, readableNativePhoneMinimal });
   return (
     <Item

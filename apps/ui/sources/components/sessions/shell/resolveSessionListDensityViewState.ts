@@ -8,6 +8,7 @@ import {
     resolveHappierCollectionRowIdentityMetrics,
     resolveHappierCollectionRowLineMetrics,
     resolveHappierCollectionRowTitleMetrics,
+    resolveHappierRowTextGrowth,
     type HappierCollectionRowDensity,
 } from '@happier-dev/plugin-ui/presentation';
 import { shouldUseTouchCompactRow } from '@/components/ui/lists/collection/CollectionRowContent';
@@ -98,15 +99,16 @@ export type ResolveSessionListDensityViewStateOptions = Readonly<{
     isTablet: boolean;
     platform: SessionListRowPlatform | string;
     uiFontScale?: number;
+    /** The system text size the row's words follow (`useHappierHostFontScale`); it compounds with `uiFontScale`. */
+    hostFontScale?: number;
     /** Web's narrow window, not a short desktop window, uses phone row anatomy. */
     windowWidth?: number;
     sidebar?: boolean;
 }>;
 
-function scaleRowHeight(height: number, uiFontScale: number | undefined): number {
-    const scale = typeof uiFontScale === 'number' && Number.isFinite(uiFontScale)
-        ? Math.max(1, Math.min(uiFontScale, 2.5))
-        : 1;
+function scaleRowHeight(height: number, uiFontScale: number | undefined, hostFontScale: number | undefined): number {
+    // The collection row's own growth, so a fixed-height row grows exactly as far as the rows that draw their lines.
+    const scale = resolveHappierRowTextGrowth(uiFontScale, hostFontScale);
     return scale > 1.1 ? Math.ceil(height * scale) : height;
 }
 
@@ -178,7 +180,7 @@ export function resolveSessionListDensityViewState(
         const rowHeight = scaleRowHeight(typeof selection === 'object' && selection !== null
             ? lines === 1 ? resolveHappierCollectionRowHeight('compact', touch, options?.sidebar)
                 : lines === 2 ? HAPPIER_COLLECTION_ROW_METRICS.height.comfortable : HAPPIER_COLLECTION_ROW_METRICS.height.detailed
-            : state.rowHeight, options?.uiFontScale);
+            : state.rowHeight, options?.uiFontScale, options?.hostFontScale);
         return rowHeight === state.rowHeight ? state : { ...state, rowHeight };
     };
     if (lines === 1) {

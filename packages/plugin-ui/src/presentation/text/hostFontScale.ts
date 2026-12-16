@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from 'react';
 import { Dimensions, Platform } from 'react-native';
 
+import { useHappierTextPresentation } from './Text.js';
+
 function subscribeToWindow(onChange: () => void): () => void {
   const subscription = Dimensions.addEventListener?.('change', onChange);
   return () => subscription?.remove?.();
@@ -15,10 +17,23 @@ const readUnscaled = () => 1;
 const subscribeNever = () => () => {};
 
 /**
- * @internal The system text size a native text host applies on top of a text's own scale (Dynamic Type, Android's font
- * scale); 1 in a browser, which scales text through its own settings. Re-renders only when the value changes.
+ * @internal The system text size a native text host applies on top of a text drawn at `textScale` (Dynamic Type,
+ * Android's font scale): 1 in a browser, which scales text through its own settings, and 1 where the text's scale
+ * ownership turns host scaling off. Re-renders only when the value changes.
  */
-export function useHappierHostFontScale(): number {
+export function useHappierHostFontScale(textScale: number | undefined): number {
   const native = Platform.OS === 'ios' || Platform.OS === 'android';
-  return useSyncExternalStore(native ? subscribeToWindow : subscribeNever, native ? readHostFontScale : readUnscaled, readUnscaled);
+  const fontScale = useSyncExternalStore(native ? subscribeToWindow : subscribeNever, native ? readHostFontScale : readUnscaled, readUnscaled);
+  return useHappierTextPresentation({ textScale }).allowHostFontScaling ? fontScale : 1;
+}
+
+/**
+ * @internal How many times its resting height a row of text grows: the in-app size (up to its 2.5 bound) times the
+ * system size the host applies on top of it ({@link useHappierHostFontScale}). Rows that draw their own lines and rows
+ * with a fixed height read the same factor, so neither clips words the other fits.
+ */
+export function resolveHappierRowTextGrowth(textScale: number | undefined, hostFontScale: number | undefined): number {
+  const inApp = typeof textScale === 'number' && Number.isFinite(textScale) ? Math.min(Math.max(1, textScale), 2.5) : 1;
+  const host = typeof hostFontScale === 'number' && Number.isFinite(hostFontScale) ? Math.max(1, hostFontScale) : 1;
+  return inApp * host;
 }

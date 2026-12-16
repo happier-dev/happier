@@ -26,8 +26,7 @@ import {
   resolveHappierListRowRuleShown,
 } from './CollectionList.js';
 import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
-import { useHappierHostFontScale } from '../text/hostFontScale.js';
-import { useHappierTextPresentation } from '../text/Text.js';
+import { resolveHappierRowTextGrowth, useHappierHostFontScale } from '../text/hostFontScale.js';
 import { useHappierMaterialColorResolver } from '../layout/Surface.js';
 
 /**
@@ -480,15 +479,9 @@ export function HappierCollectionRowContent(
   const touchCompact =
     props.touchCompact === true && props.density === 'compact';
   const height = resolveHappierCollectionRowHeight(props.density, touchCompact, props.sidebar === true);
-  const inAppScale =
-    typeof props.textScale === 'number' && Number.isFinite(props.textScale)
-      ? Math.max(1, props.textScale)
-      : 1;
-  // The row's lines are as tall as the words they hold: the in-app size (up to its 2.5 bound) times the system text size
-  // a native host applies on top of it. Without the second factor the largest system size clipped line 2 and the age.
-  const hostFontScale = useHappierHostFontScale();
-  const hostScales = useHappierTextPresentation({ textScale: props.textScale }).allowHostFontScaling;
-  const growth = Math.min(inAppScale, 2.5) * (hostScales ? Math.max(1, hostFontScale) : 1);
+  // The row's lines are as tall as the words they hold: the in-app size times the system text size a native host applies
+  // on top of it. Without the second factor the largest system size clipped line 2 and the age.
+  const growth = resolveHappierRowTextGrowth(props.textScale, useHappierHostFontScale(props.textScale));
   const beneath = props.trailingBeneath === true;
   const wraps = props.wraps === true;
   const grows = growth > 1.1 || beneath || wraps;

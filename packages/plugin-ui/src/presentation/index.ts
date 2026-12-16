@@ -16,6 +16,8 @@ export { HAPPIER_READ_ONLY_WEB_CURSOR_STYLE, useHappierFieldReadOnly } from './f
 // Host-only: one node drawn by one owner and shown in another subtree (Collection's toolbar lends, Deploy an app's
 // Where row).
 export { createHappierNodeOutlet, HappierNodeOutletView, type HappierNodeOutlet } from './layout/nodeOutlet.js';
+// Host-only: fixed-height host rows grow by the same factor as the collection row's own lines.
+export { resolveHappierRowTextGrowth, useHappierHostFontScale } from './text/hostFontScale.js';
 export * from './index.public.js';
 export {
   WorkflowWaitCard, WorkflowWaitSummary, projectWorkflowWaitV1, type WorkflowWaitCardProps,

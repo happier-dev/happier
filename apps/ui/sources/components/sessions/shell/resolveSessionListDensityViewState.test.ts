@@ -112,6 +112,19 @@ describe('resolveSessionListDensityViewState', () => {
         }).rowHeight).toBe(SESSION_LIST_ROW_HEIGHT_DEFAULT);
     });
 
+    it('grows a phone row with the system text size, so a fixed-height group row never clips its title', () => {
+        const phone = { isTablet: false, platform: 'ios', windowWidth: 390 } as const;
+        const base = resolveSessionListDensityViewState('narrow', phone).rowHeight;
+        expect(base).toBe(SESSION_LIST_ROW_HEIGHT_MINIMAL_NATIVE_PHONE);
+        expect(resolveSessionListDensityViewState('narrow', { ...phone, hostFontScale: 1 }).rowHeight).toBe(base);
+        // The largest iOS accessibility size (AX5), as React Native reports it.
+        expect(resolveSessionListDensityViewState('narrow', { ...phone, hostFontScale: 3.571 }).rowHeight)
+            .toBeGreaterThanOrEqual(Math.ceil(base * 3.571));
+        // The in-app size and the system size compound, as they do in the row's text.
+        expect(resolveSessionListDensityViewState('narrow', { ...phone, uiFontScale: 1.3, hostFontScale: 2 }).rowHeight)
+            .toBeGreaterThanOrEqual(Math.ceil(base * 1.3 * 2));
+    });
+
     it('allows long localized row title and context lines to reflow at large text scale', () => {
         const title = SessionListRowTitle({
             density: 'detailed',

@@ -63,7 +63,7 @@ import {
 import { homeDisplayName } from '@/components/settings/home/governance/homeGovernanceLabels';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionListViewContext } from './search/sessionListViewFilters';
-import { resolveSessionListGroupRowGeometry, SESSION_LIST_GROUP_ROW_PROPS, SessionListGroup, SessionListGroupMoreRow } from './SessionListGroup';
+import { resolveSessionListGroupRowGeometry, SESSION_LIST_GROUP_ROW_PROPS, SessionListGroup, SessionListGroupMoreRow, useSessionListGroupRowTextScale } from './SessionListGroup';
 import { runWithSessionDraftRepositoryScopedRuntime } from '@/sync/ops/sessionDrafts/runWithSessionDraftRepositoryScopedRuntime';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { deleteNewSessionDraft } from '@/components/sessions/drafts/deleteNewSessionDraft';
@@ -199,8 +199,9 @@ const NewSessionDraftRow = React.memo(function NewSessionDraftRow(props: Readonl
     });
     const status = presentation.statusKey ? t(presentation.statusKey) : null;
     const minimal = props.density === 'minimal';
+    const textScale = useSessionListGroupRowTextScale();
     const { itemDensity, densityViewState, readableNativePhoneMinimal, titleTextMetrics } = resolveSessionListGroupRowGeometry(
-        props.density, { isTablet, windowWidth },
+        props.density, { isTablet, windowWidth, ...textScale },
     );
     const identityMetrics = resolveSessionListRowIdentityMetrics({
         density: props.density,
