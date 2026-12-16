@@ -7,9 +7,8 @@ import type { PluginUiResourceClient } from '@happier-dev/plugin-ui/advanced';
 import type { PluginUiResourceSnapshot } from '@happier-dev/plugin-ui/hostApi';
 import type { PluginDynamicResourceInvocationOptionsV1, ResourcesService } from '@happier-dev/plugin-sdk/resources';
 import { readCommittedAppShellClientActionAdmission, readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
-import { isPluginUiClientExecutableAccountCurrent } from '@/components/plugins/reactNative/clientActionAdmission';
-import { getInstalledPluginUiClientExecutableComposition, resolvePluginUiAccountResourceRefusal,
-    resolvePluginUiAccountResourceRegistration } from '@/components/plugins/reactNative/clientExecutableContributions';
+import { isPluginUiClientActivationEstablishing, waitForPluginUiClientActivation } from '@/components/plugins/reactNative/clientActionAdmission';
+import { resolvePluginUiAccountResourceRefusal, resolvePluginUiAccountResourceRegistration } from '@/components/plugins/reactNative/clientExecutableContributions';
 import { createPluginUiProjectedActionResolver, readPluginUiResourceProjection, resolvePluginUiClientExecutablePlatform,
     type PluginUiResourceProjection } from '@/sync/domains/plugins/ui/projection';
 import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
@@ -17,7 +16,6 @@ import { readPluginAccountAvailability } from '@/sync/domains/plugins/availabili
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { createPluginUiAccountStorageScope } from '@/sync/api/plugins/data/pluginUiDataClient';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
-import { createPluginConnectionSettlement } from './connectionSettlement';
 import { readPluginSurfaceResourceReference } from './pluginSurfaceResourceRead';
 import { createPluginSurfaceResourceActionServices } from './pluginSurfaceResourceActionServices';
 import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
@@ -95,27 +93,17 @@ export function createPluginAccountResourceClient(input: Readonly<{
     // waits for that activation to settle, as a contributed Action does, instead of failing until somebody retries.
     const settleActivation = async (signal?: AbortSignal) => {
         const source = readCommittedAppShellClientActionAdmission();
-        const isPending = () => {
-            const admission = source?.read();
-            if (admission?.activation.status !== 'establishing'
-                || !isPluginUiClientExecutableAccountCurrent(admission.accountLifetime, input.accountLifetime)) return false;
-            try {
-                const { selected, refusal } = admit();
-                return !selected && !refusal;
-            } catch { return false; }
-        };
-        if (!source || !isPending()) return;
-        const settlement = createPluginConnectionSettlement();
-        const unsubscribeAdmission = source.subscribe(settlement.notify);
-        const unsubscribeRegistration = getInstalledPluginUiClientExecutableComposition().subscribe(settlement.notify);
-        const retirement = input.accountLifetime.onRetire(settlement.notify);
-        try { await settlement.wait({ isPending, isCurrent: input.isCurrent, signal }); }
-        finally {
-            unsubscribeAdmission();
-            unsubscribeRegistration();
-            retirement.dispose();
-            settlement.dispose();
-        }
+        const pending = source && waitForPluginUiClientActivation({ source, lifetimes: [input.accountLifetime], isCurrent: input.isCurrent, signal,
+            isPending: () => {
+                if (!isPluginUiClientActivationEstablishing(source.read(), input.accountLifetime)) return false;
+                // A declaration withdrawn meanwhile ends the wait; admitting it again below reports why.
+                try {
+                    const { selected, refusal } = admit();
+                    return !selected && !refusal;
+                } catch { return false; }
+            } });
+        if (!pending) return;
+        await pending;
         if (signal?.aborted) throw Object.assign(new Error('Resource operation was aborted'), { code: 'plugin_resource_aborted' });
     };
     const resolve = async (signal?: AbortSignal) => {

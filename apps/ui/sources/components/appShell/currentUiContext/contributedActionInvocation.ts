@@ -5,9 +5,9 @@ import { withActionAutomationNoticesV1, type ActionExecuteResult } from '@happie
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { createPluginSurfaceActionFailureError } from '@/components/plugins/surfaces/actionFailure';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
-import { getInstalledPluginUiClientExecutableComposition, resolvePluginUiClientActionRegistration, resolvePluginUiClientActionRefusal, type PluginUiClientActionRegistration } from '@/components/plugins/reactNative/clientExecutableContributions';
-import { isPluginUiClientActionPending, isPluginUiClientExecutableAccountCurrent, type PluginUiClientActionAdmissionSource } from '@/components/plugins/reactNative/clientActionAdmission';
-import { createPluginConnectionSettlement } from '@/components/plugins/surfaces/connectionSettlement';
+import { resolvePluginUiClientActionRegistration, resolvePluginUiClientActionRefusal, type PluginUiClientActionRegistration } from '@/components/plugins/reactNative/clientExecutableContributions';
+import { isPluginUiClientActionPending, isPluginUiClientExecutableAccountCurrent, waitForPluginUiClientActivation,
+    type PluginUiClientActionAdmissionSource } from '@/components/plugins/reactNative/clientActionAdmission';
 import { readPluginUiAccountExecutableOrigin, type PluginUiAccountExecutableOrigin } from '@/components/plugins/reactNative/executableModuleHost';
 import { dispatchPluginSurfaceAction, isPluginSurfaceClientActionOccurrencePinned, type PluginSurfaceHostActionBinding } from '@/components/plugins/surfaces/pluginSurfaceActionDispatch';
 import { createPluginUiProjectedActionResolver, type PluginUiActionProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
@@ -16,8 +16,7 @@ import { resolvePluginUiClientExecutablePlatform } from '@/sync/domains/plugins/
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readCommittedAppShellClientActionAdmission, readCurrentAppShellDeclarationsPending,
-    readCurrentAppShellPluginUiExecutionOriginSelectionPending, readCurrentAppShellPluginUiProjection,
-    subscribeCommittedAppShellPluginUiProjection } from '../plugins/committedPluginUiProjection';
+    readCurrentAppShellPluginUiExecutionOriginSelectionPending, readCurrentAppShellPluginUiProjection } from '../plugins/committedPluginUiProjection';
 
 export type CurrentContributedAction = Readonly<{ action: PluginUiActionProjection }> & (
     | Readonly<{ kind: 'machine'; origin: PluginUiContributionOriginV1 }>
@@ -108,37 +107,14 @@ export async function acquireCurrentContributedAction(input: Readonly<{
         }
         return isPluginUiClientActionPending({ admission, accountLifetime: owner, action, currentAction: action });
     };
-    const settlement = createPluginConnectionSettlement();
-    let unsubscribeAdmission: (() => void) | undefined;
-    let unsubscribeRegistration: (() => void) | undefined;
-    let unsubscribeProjection: (() => void) | undefined;
-    let unsubscribeAvailability: (() => void) | undefined;
-    const retirement = owner.onRetire(settlement.notify);
-    const callerRetirement = input.callerLifetime !== owner ? input.callerLifetime?.onRetire(settlement.notify) : undefined;
-    try {
-        const pending = settlement.wait({ isPending, isCurrent, signal: input.signal });
-        if (pending) {
-            unsubscribeAdmission = source.subscribe(settlement.notify);
-            unsubscribeRegistration = getInstalledPluginUiClientExecutableComposition().subscribe(settlement.notify);
-            unsubscribeProjection = subscribeCommittedAppShellPluginUiProjection(settlement.notify);
-            unsubscribeAvailability = availability?.subscribe(settlement.notify, input.identity.pluginId);
-            // Close the read/subscribe gap through the same push-driven waiter.
-            settlement.notify();
-            await pending;
-        }
-        if (!isCurrent()) return null;
-        // Borrow only the registration current after the settlement await;
-        // no earlier declaration owns this not-yet-started observation.
-        return resolveDeclaredContributedAction(readExpectedAction(readAction()));
-    } finally {
-        unsubscribeAdmission?.();
-        unsubscribeRegistration?.();
-        unsubscribeProjection?.();
-        unsubscribeAvailability?.();
-        callerRetirement?.dispose();
-        retirement.dispose();
-        settlement.dispose();
-    }
+    const pending = waitForPluginUiClientActivation({ source, isPending, isCurrent, signal: input.signal,
+        lifetimes: input.callerLifetime && input.callerLifetime !== owner ? [owner, input.callerLifetime] : [owner],
+        ...(availability ? { subscribe: listener => availability.subscribe(listener, input.identity.pluginId) } : {}) });
+    if (pending) await pending;
+    if (!isCurrent()) return null;
+    // Borrow only the registration current after the settlement await;
+    // no earlier declaration owns this not-yet-started observation.
+    return resolveDeclaredContributedAction(readExpectedAction(readAction()));
 }
 
 export function isResolvedContributedActionCurrent(readProjection: () => PluginUiProjectionModel | null,
