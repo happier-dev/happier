@@ -2534,15 +2534,16 @@ test('sequential shell placement derives the largest known phase without interpr
   const commands = 'pnpm run build:packages @happier-dev/protocol @happier-dev/agents @happier-dev/plugin-sdk @happier-dev/plugin-ui && pnpm --dir apps/cli run typecheck';
   const leaf = await commandPolicy.resolvePackageCommandPolicy(['pnpm', '--dir', 'apps/cli', 'run', 'typecheck'], { repoRoot, cwd: repoRoot });
   const composed = await commandPolicy.resolvePackageCommandPolicy(['sh', '-c', commands], { repoRoot, cwd: repoRoot });
-  assert.equal(commandPolicy.resolveHeavyweightMemoryFloorKiB(composed.heavyClass),
-    commandPolicy.resolveHeavyweightMemoryFloorKiB(leaf.heavyClass));
-  assert.equal(commandPolicy.resolveHeavyweightMemoryFloorKiB(composed.heavyClass),
-    commandPolicy.resolveHeavyweightMemoryFloorKiB('compilation-ui'));
+  assert.equal(leaf.heavyClass, 'compilation-cli');
+  assert.equal(composed.heavyClass, leaf.heavyClass, 'the CLI check is heavier than the preceding package builds');
   assert.equal(composed.selfPublisher, '1', 'public producers and compiler leaves retain phase admission');
   const rawTest = await commandPolicy.resolvePackageCommandPolicy(['sh', '-c', 'node --test example.test.mjs'], { repoRoot, cwd: repoRoot });
   assert.equal(rawTest.heavyClass, 'validation');
   assert.equal(rawTest.selfPublisher, '0', 'a raw test process still needs outer admission');
-  for (const body of ['cd apps/ui && pnpm run typecheck', 'pnpm run "$SELECTED_SCRIPT"', 'pnpm run build | pnpm run typecheck']) {
+  const ui = await commandPolicy.resolvePackageCommandPolicy(['pnpm', 'run', 'typecheck'], { repoRoot, cwd: join(repoRoot, 'apps/ui') });
+  const cd = await commandPolicy.resolvePackageCommandPolicy(['sh', '-c', 'cd apps/ui && pnpm run typecheck'], { repoRoot, cwd: repoRoot });
+  assert.equal(cd.heavyClass, ui.heavyClass, 'a static directory change selects its own compiler');
+  for (const body of ['cd "$APP" && pnpm run typecheck', 'pnpm run "$SELECTED_SCRIPT"', 'pnpm run build | pnpm run typecheck']) {
     const unresolved = await commandPolicy.resolvePackageCommandPolicy(['sh', '-c', body], { repoRoot, cwd: repoRoot });
     assert.deepEqual(unresolved, commandPolicy.resolveRemoteCommandPolicy(['sh', '-c', body], { repoRoot, cwd: repoRoot }),
       'unsupported shell state retains its existing policy rather than assuming a directory or executing it');

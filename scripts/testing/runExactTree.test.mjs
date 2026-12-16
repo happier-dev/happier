@@ -188,6 +188,48 @@ test('exact project compilers reserve their project class while CLI tests keep f
   assert.equal(input('--test', 'foo.test.ts').resourceClass, 'focused-validation-cli');
 });
 
+test('exact shell chains reserve the heaviest compiler class before dispatch', t => {
+  const component = 'packages/protocol';
+  const { repo, baseTree } = fixture(t, { component });
+  const input = (script, ...flags) => prepareExactTreeInput(repo,
+    ['--base', baseTree, '--component', component, ...flags, '--', 'bash', '-c', script]);
+  const checks = 'pnpm run typecheck:local && pnpm --dir ../plugin-ui run typecheck:local';
+  const request = input(checks);
+  assert.equal(request.resourceClass, 'runtime-build');
+  assert.deepEqual(request.command, ['bash', '-c', checks]);
+  assert.equal(input(checks, '--class', 'compilation').resourceClass, 'compilation');
+
+  const test = 'pnpm exec vitest run src/example.test.ts';
+  assert.equal(input(test + ' && pnpm --dir ../../apps/ui run typecheck:local').resourceClass, 'compilation-ui');
+  assert.equal(input('pnpm run build && ' + test).resourceClass, 'package-dist');
+  assert.equal(prepareExactTreeInput(repo,
+    ['--base', baseTree, '--component', component, '--', 'pnpm', 'run', 'build']).resourceClass, 'package-dist');
+  assert.equal(input('cd ../protocol && pnpm run build').resourceClass, 'package-dist');
+  assert.equal(input(test + ' && ' + test).resourceClass, 'focused-validation');
+});
+
+test('exact placement counts a redirected Protocol build before website tests without interpreting failure handlers', t => {
+  const component = 'apps/website';
+  const { repo, baseTree } = fixture(t, { component });
+  const input = (script, ...flags) => prepareExactTreeInput(repo,
+    ['--base', baseTree, '--component', component, ...flags, '--', 'bash', '-c', script]);
+  const build = 'pnpm --dir ../../packages/protocol run build';
+  const script = build + ' > /tmp/ofpwf-protocol-build.log 2>&1 || { tail -20 /tmp/ofpwf-protocol-build.log; exit 3; }; '
+    + 'pnpm exec vitest run --maxWorkers=1 src/r11/pages/html/plans.test.ts';
+  assert.equal(input(script).resourceClass, 'package-dist');
+  assert.equal(input(script, '--class', 'compilation').resourceClass, 'compilation');
+  assert.equal(input('').resourceClass, 'focused-validation');
+  assert.equal(input('unknown || ' + script).resourceClass, 'focused-validation');
+  assert.equal(input('node report.mjs "pnpm run build" && pnpm exec vitest run').resourceClass, 'focused-validation');
+  assert.equal(input('pnpm exec vitest run > log || ' + build).resourceClass, 'focused-validation');
+  assert.equal(input('pnpm --dir "$package" run build > log').resourceClass, 'focused-validation');
+  assert.equal(input(build + ' 2>"$log" || exit 3').resourceClass, 'package-dist');
+  assert.equal(input('node report.mjs ">" || ' + build).resourceClass, 'focused-validation');
+  for (const suffix of ['`printf :metadata`', '$(printf :metadata)', '${script}']) {
+    assert.equal(input(build + suffix + ' > log').resourceClass, 'focused-validation', suffix);
+  }
+});
+
 test('exact placement carries the Today PostgreSQL runner through its component shell without changing argv', t => {
   const component = 'apps/server';
   const { repo, baseTree } = fixture(t, { component });

@@ -2342,13 +2342,15 @@ node "$coordinating_checkout/scripts/testing/runExactTree.mjs" --base "$base" --
 Exact UI and Voice Playwright journeys in `packages/tests` prepare host-native
 Session helpers and reserve the CLI tools declared in `apps/cli/package.json`.
 
-Direct typechecks use the command policy's project class for worker selection
-and admission. This happens before installation, so the controller cannot
+Direct typechecks and package-dist builds use the command policy's class for
+worker selection and admission. This happens before installation, so the controller cannot
 refine the class from the candidate's compiler or referenced projects.
-Other commands default to the component's focused-test class. For scripts
-with multiple steps or heavier prerequisites, specify the heaviest step's
-`--class` before `--`. For example, use `--class compilation-cli` when a shell
-script runs focused tests followed by a full CLI typecheck. Keep diagnostics
+For literal shell chains of direct Node or package-manager commands, the
+runner uses the largest memory class among recognized typechecks and
+package-dist builds. In more complex scripts it can recognize a leading literal command
+before redirection. Other commands default to the component's focused-test
+class. For an opaque script or a heavier prerequisite, specify the heaviest
+step's `--class` before `--`. An explicit class takes precedence. Keep diagnostics
 and compare them by file, line and code against the baseline. A wrapper that exits
 according to which source it sees cannot establish a RED or GREEN result.
 

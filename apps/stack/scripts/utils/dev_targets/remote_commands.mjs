@@ -804,6 +804,19 @@ export function resolveSessionTestPreparation(facts, policy, { repoRoot, toolsRe
   return sourceVitest ? hostPreparation() : {};
 }
 
+function isDirectShellCommand(args) {
+  return ['node', 'nodejs', 'corepack', 'hstack-exec',
+    ...REMOTE_COMMAND_CLASSIFICATION.packageManagerCommands].includes(commandBasename(args[0]));
+}
+
+function exactCommandPolicy(args, options) {
+  const facts = normalizeCommandArguments(args, options.cwd, options.repoRoot);
+  const policy = initialCommandPolicy(facts);
+  applyComponentRules(facts, policy, options.repoRoot);
+  const compilerClass = policy.kind === 'typecheck' || policy.heavyClass === 'package-dist' ? policy.heavyClass : undefined;
+  return { facts, policy, compilerClass };
+}
+
 export function resolveExactTreeRunnerPlacement(commandArgs, options) {
   const { resourceClass: declaredClass } = options;
   const component = options.cwd?.split('/').slice(0, 2).join('/');
@@ -814,33 +827,39 @@ export function resolveExactTreeRunnerPlacement(commandArgs, options) {
   if (['sh', 'bash'].includes(commandBasename(args[0])) && args[1] === '-c') {
     // The Today contract passes its file as a final positional argument. Only
     // inspect the literal command prefix for placement, never expand the shell.
-    const script = args[2]?.replace(/\s+"\$[1-9]"\s*$/u, '');
-    const sequence = script && workspaceBuildSequence(script);
-    if (!sequence) return { resourceClass: validationClass };
-    if (sequence.commands.length === 1) args = sequence.commands[0];
+    const script = args[2]?.replace(/\s+"\$[1-9]"\s*$/u, '') ?? '';
+    const sequence = workspaceBuildSequence(script);
+    if (sequence?.commands.length === 1) args = sequence.commands[0];
     else {
       const payload = staticDirectoryCommand(sequence, options);
-      if (!payload) return { resourceClass: validationClass };
+      if (!payload) {
+        // A redirected build can run before an opaque failure handler. Only
+        // inspect the literal first command when the full chain is unknown.
+        let commands = script.includes('#') ? undefined : sequence?.commands;
+        if (!commands) {
+          const redirect = script.indexOf('>');
+          if (redirect < 0) return { resourceClass: validationClass };
+          const prefix = script.slice(0, redirect).replace(/\s+\d+$/u, '');
+          commands = workspaceBuildSequence(prefix)?.commands;
+          if (commands?.length !== 1) return { resourceClass: validationClass };
+        }
+        if (declaredClass || !commands.every(isDirectShellCommand)) return { resourceClass: validationClass };
+        const classes = commands.map(step => exactCommandPolicy(step, options).compilerClass);
+        return { resourceClass: largestHeavyweightClass(...classes) || validationClass };
+      }
       args = payload.args;
       options = payload;
     }
   }
   // Exact placement precedes dependency preparation. Compiler and Vitest
   // refinements belong to the judged tree, not the controller checkout.
-  const facts = normalizeCommandArguments(args, options.cwd, options.repoRoot);
-  const policy = initialCommandPolicy(facts);
-  applyComponentRules(facts, policy, options.repoRoot);
-  if (policy.kind === 'typecheck') {
-    // Use the ordinary project envelope without loading the local compiler
-    // to refine single-file checks before the judged tree is installed.
-    return { resourceClass: declaredClass ?? policy.heavyClass ?? validationClass };
-  }
+  const { facts, policy, compilerClass } = exactCommandPolicy(args, options);
   // Sparse callers can omit apps/cli. The coordinating launcher supplies
   // the tool declaration used for placement before the judged tree is installed.
   const { preparationScope, requiredTools = policy.requiredTools } = resolveSessionTestPreparation(facts, policy, {
     repoRoot: options.repoRoot, toolsRepoRoot: COMMAND_REPO_ROOT, env: options.env,
   });
-  return { resourceClass: validationClass, requiredTools, ...(preparationScope ? { preparationScope } : {}) };
+  return { resourceClass: declaredClass ?? compilerClass ?? validationClass, requiredTools, ...(preparationScope ? { preparationScope } : {}) };
 }
 
 export function resolveCoherenceCompilerClass(projects, { repoRoot, scope }) {
@@ -1051,8 +1070,7 @@ async function resolveShellPrefixPlacementClass(commandArgs, options) {
   });
   let placementHeavyClass = '';
   for (const args of commands) {
-    if (!['node', 'nodejs', 'corepack', 'hstack-exec',
-      ...REMOTE_COMMAND_CLASSIFICATION.packageManagerCommands].includes(commandBasename(args[0]))) break;
+    if (!isDirectShellCommand(args)) break;
     const child = await resolvePackageCommandPolicy(args, options);
     if (!child.heavyClass && !child.placementHeavyClass) break;
     placementHeavyClass = largestHeavyweightClass(placementHeavyClass, child.placementHeavyClass, child.heavyClass);
@@ -1341,8 +1359,7 @@ export async function resolvePackageCommandPolicy(commandArgs, options = {}) {
     && commandArgs.length === 3 && /^-[a-z]*c[a-z]*$/u.test(commandArgs[1])) {
     const sequence = workspaceBuildSequence(commandArgs[2]);
     const commands = sequence?.commands;
-    const supported = commands?.every(args => ['node', 'nodejs', 'corepack', 'hstack-exec',
-      ...REMOTE_COMMAND_CLASSIFICATION.packageManagerCommands].includes(commandBasename(args[0])));
+    const supported = commands?.every(isDirectShellCommand);
     if (supported) {
       const policy = resolveRemoteCommandPolicy(commandArgs, options);
       const requiredTools = new Set(policy.requiredTools.split(/\s+/u).filter(Boolean));
