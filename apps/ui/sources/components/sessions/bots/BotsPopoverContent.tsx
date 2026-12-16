@@ -127,6 +127,8 @@ function buildBotsRosterQueryHomes(mountedHomeServerIds: readonly string[]) {
     mountedHomeServerIds,
   }).map(home => ({
     ...home,
+    // Cold encrypted Bot identity is required before this roster can select the row.
+    hydration: 'required' as const,
     ordinaryAdapter: resolveSessionListFilterOrdinaryPageAdapter(filters, home.query),
   }));
 }

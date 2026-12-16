@@ -42,6 +42,10 @@ import { TaskResourcesListResponseV1Schema } from '@happier-dev/protocol/actions
 import { FeedResponseSchema } from '@/sync/domains/social/feedTypes';
 import type { KvListResponse } from '@/sync/api/account/apiKv';
 import { CHANGES_AFTER_CURSOR_HTTP_HEADER, ChangesResponseSchema, CurrentCursorResponseSchema } from '@happier-dev/protocol/changes';
+import {
+    ACCOUNT_STORED_CONTENT_SESSION_ACCESS_WITNESS_PROTOCOL_VERSION,
+    parseAccountStoredContentCompatibilityHttpHeadersV1,
+} from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { HomeGovernanceGetInputV1Schema } from '@happier-dev/protocol/home/governance/actionsV1';
 import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 
@@ -59,8 +63,19 @@ export function createEmptyAccountBootstrapHttpResponse(path: string, init?: Req
         }
         if (pathname === '/v2/cursor') return Response.json(CurrentCursorResponseSchema.parse({ cursor: 0, changesFloor: 0 }));
         if (pathname === '/v2/changes') {
-            const afterHeader = new Headers(init?.headers).get(CHANGES_AFTER_CURSOR_HTTP_HEADER);
-            return Response.json(ChangesResponseSchema.parse({ changes: [], nextCursor: 0 }), {
+            const headers = new Headers(init?.headers);
+            const afterHeader = headers.get(CHANGES_AFTER_CURSOR_HTTP_HEADER);
+            const compatibility = parseAccountStoredContentCompatibilityHttpHeadersV1(Object.fromEntries(headers));
+            const supportsSessionAccessWitness = compatibility.status === 'valid'
+                && compatibility.declaration.protocolVersion >= ACCOUNT_STORED_CONTENT_SESSION_ACCESS_WITNESS_PROTOCOL_VERSION;
+            const nextCursor = 0;
+            return Response.json(ChangesResponseSchema.parse({
+                changes: [],
+                nextCursor,
+                ...(supportsSessionAccessWitness
+                    ? { full: false, sessionAccessWitness: { v: 1, throughCursor: nextCursor, entries: [] } }
+                    : {}),
+            }), {
                 ...(afterHeader === null ? {} : { headers: { [CHANGES_AFTER_CURSOR_HTTP_HEADER]: afterHeader } }),
             });
         }

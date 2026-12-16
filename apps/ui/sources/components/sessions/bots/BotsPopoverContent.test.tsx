@@ -793,6 +793,93 @@ describe('Bots roster', () => {
     expect(queriedCursors).toContain(botPageCursor);
   });
 
+  it('opens cold encrypted Bot identities before roster membership is projected', async () => {
+    const { Encryption } = await import('@/sync/encryption/encryption');
+    const { encodeBase64 } = await import('@/encryption/base64');
+    const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
+    const { createLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+    const { createPlainSessionCurrentProjectionRecordFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    const { createPredecessorSessionOwnerWriteContentFixture } = await import('@/dev/testkit/fixtures/sessionDisplayFixtures');
+    const { createSessionDisplayCrypto } = await import('@/sync/encryption/sessionDisplayCrypto');
+    const { projectSessionDisplayV1 } = await import('@happier-dev/protocol/sessions');
+    const { SessionSharedMetadataV1Schema, SessionOwnerMetadataV1Schema } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1');
+    const { sealSessionOwnerMetadataEnvelopeV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
+    const { getRandomBytes } = await import('@/platform/cryptoRandom');
+    const { createEmptyAccountBootstrapHttpResponse } = await import('@/dev/testkit/fixtures/accountBootstrapHttpBoundary');
+    const { createCompactSessionListRowFixture } = await import('@/dev/testkit/harness/sessionReadBatchHttpBoundary');
+    const { SessionListQueryResponseV1Schema } = await import('@happier-dev/protocol/sessions/listing/response');
+    const secret = new Uint8Array(32).fill(61);
+    const key = new Uint8Array(32).fill(62);
+    const sidecarId = 'encrypted-bot-display';
+    const legacyId = 'encrypted-bot-legacy';
+    const accountId = 'account-bot-encrypted';
+    const credentials = { token: createAccountTokenForTests(accountId), secret: encodeBase64(secret) };
+    const encryption = await Encryption.create(secret);
+    await encryption.initializeSessions(new Map([[sidecarId, key], [legacyId, key]]));
+    const dataEncryptionKey = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }));
+    const sessionCipher = encryption.getSessionEncryption(sidecarId)!;
+    const accountOwnerContent = createPredecessorSessionOwnerWriteContentFixture('e2ee', credentials);
+    if (!accountOwnerContent.material) throw new Error('Expected the encrypted Bot Account fixture material');
+    const displayCrypto = createSessionDisplayCrypto({ sessionMode: 'e2ee', accountMode: 'e2ee', credentials, accountOwnerContent, sessionEncryption: sessionCipher });
+    const shared = SessionSharedMetadataV1Schema.parse({ v: 1, bot: { kind: 'bot' } });
+    const owner = SessionOwnerMetadataV1Schema.parse({ v: 1, workspace: { path: '/repo', host: 'dev', name: 'Current Bot' } });
+    const display = projectSessionDisplayV1({ sharedMetadata: shared, ownerMetadata: owner });
+    const { ownerMetadata: _ownerMetadata, ...legacyBase } = createPlainSessionCurrentProjectionRecordFixture({ id: legacyId, active: false, metadataVersion: 1 });
+    const records = [{
+      ...createPlainSessionCurrentProjectionRecordFixture({ id: sidecarId, active: false, metadataVersion: 1 }),
+      encryptionMode: 'e2ee' as const, dataEncryptionKey,
+      metadata: await sessionCipher.encryptRaw(shared),
+      ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: accountOwnerContent.material,
+        writePolicy: accountOwnerContent.writePolicy, ownerMetadata: owner, randomBytes: getRandomBytes }),
+      displayProjectionV1: { v: 1, sourceMetadataVersion: 1, metadataLayoutVersion: 1,
+        shared: await displayCrypto.encodeSharedDisplay(display.shared), owner: displayCrypto.encodeOwnerDisplay(display.owner!) },
+    }, {
+      ...legacyBase, encryptionMode: 'e2ee' as const, metadataLayoutVersion: 0, dataEncryptionKey,
+      metadata: await encryption.getSessionEncryption(legacyId)!.encryptRaw({ path: '/repo', host: 'dev', name: 'Legacy Bot', bot: { kind: 'bot' } }),
+    }];
+    const queryRows = records.map(record => createCompactSessionListRowFixture({
+      ...record, viewer: createSessionOwnerViewerFixture(createSessionFixture({
+        id: record.id, seq: record.seq, encryptionMode: record.encryptionMode,
+      })),
+    }));
+    const queryPage = SessionListQueryResponseV1Schema.parse({
+      sessions: queryRows, nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+    });
+    const documentReads: string[] = [];
+    const { updateEffectiveHomeViewState } = await import('@/sync/domains/server/selection/homeViewSelectionState');
+    await connection?.dispose();
+    connection = await restoreServerAccountForTest({ credentials, credentialScope: 'restored-home',
+      serverUrl: 'https://encrypted-bots-roster.example.test', serverIdentityId: 'srv_encrypted-bots-roster',
+      request: async (url, init) => {
+        const { pathname: path, search } = new URL(String(url));
+        if (path === '/v1/features') return Response.json(queryFeatures);
+        if (path === '/v1/account/encryption/currentness') return Response.json(createLegacyAccountEncryptionCurrentnessFixture({ secret }));
+        if (path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
+        if (path === '/v1/account/profile') return Response.json(AccountProfileSchema.parse({ id: accountId }));
+        if (path === '/v2/account/settings') return Response.json(AccountSettingsV2GetResponseSchema.parse({ content: null, version: 0 }));
+        if (path === '/v2/sessions/query') return Response.json(queryPage);
+        const record = records.find(row => path === `/v2/sessions/${row.id}`);
+        if (record) { documentReads.push(record.id); return Response.json({ session: record }); }
+        return createEmptyAccountBootstrapHttpResponse(`${path}${search}`, init);
+      },
+    });
+    const serverId = connection.serverId;
+    await updateEffectiveHomeViewState(current => ({ ...current, activeTargetKind: 'server', activeTargetId: serverId }), { scope: 'tab' });
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: queryFeatures } });
+    const { sync } = await import('@/sync/sync');
+    await sync.refreshProfile();
+    const { BotsPopoverContent } = await import('./BotsPopoverContent');
+    const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
+      <BotsPopoverContent close={() => {}} maxHeight={520} />
+    </InjectedAuthProvider>);
+    await waitForHomeGovernance(async () => {
+      const state = await describeRosterState(screen);
+      expect(screen.findByTestId(`session-list-item-${sidecarId}`), `Encrypted sidecar Bot: ${state}`).not.toBeNull();
+      expect(screen.findByTestId(`session-list-item-${legacyId}`), `Encrypted legacy Bot: ${state}`).not.toBeNull();
+    });
+    expect(new Set(documentReads)).toEqual(new Set([legacyId]));
+  });
+
   it('keeps saying it is loading while the Bot query is still answering, without settled-roster lines', async () => {
     const serverId = connection!.home.id;
     holdBotQuery = true;
