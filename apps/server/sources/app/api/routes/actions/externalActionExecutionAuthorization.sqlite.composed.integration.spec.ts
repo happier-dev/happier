@@ -7726,6 +7726,61 @@ describe("external Action execution authorization", () => {
         }
     });
 
+    it('reads the signed Review inventory requester purpose row on a shared Machine', async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.machine.update({ where: { id: fixture.machine.id }, data: {
+            active: true, operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1,
+        } });
+        await db.machineGrant.create({ data: {
+            principalKind: 'account', machineId: fixture.machine.id, accountId: requester.id, accessLevel: 'view',
+            createdByAccountId: fixture.account.id,
+        } });
+        const { app } = await createApp(fixture.team.id, false, undefined, undefined, false,
+            registerConnectedAccountConfigurationRowsRoutes);
+        const actionId = 'review.engines.list';
+        const catalogPath = `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`;
+        const accountToken = (accountId: string) => auth.createToken(accountId, undefined,
+            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        try {
+            const token = await accountToken(requester.id);
+            const content = { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [] } } };
+            const initialized = await app.inject({ method: 'POST', url: catalogPath, headers: {
+                ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${token}`,
+            }, payload: { expectedRevision: 'absent', sourceSettingsVersion: requester.settingsVersion, content } });
+            expect(initialized.json()).toMatchObject({ status: 'updated' });
+            const custodian = await app.inject({ method: 'GET', url: catalogPath, headers: {
+                ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${await accountToken(fixture.account.id)}`,
+            } });
+            expect(custodian.json()).toMatchObject({ status: 'absent' });
+
+            const envelope = { ...fixture.envelope, input: { sessionId: null, machineId: fixture.machine.id } };
+            const root = await mint(app, fixture, actionId, envelope, token);
+            expect(root.binding).toMatchObject({ accountId: requester.id, custodianAccountId: fixture.account.id });
+            const signed = (method: 'GET' | 'POST', path: string, body?: unknown, effectActionId = actionId) =>
+                app.inject({ method, url: path, ...(body === undefined ? {} : { payload: JSON.stringify(body) }),
+                    headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+                        ...machineHeaders({ authorizationToken: root.token, effectActionId, method, path, body,
+                            privateKey: fixture.keyPair.secretKey }) },
+                });
+            const currentness = await signed('GET', '/v1/account/encryption/currentness');
+            expect(currentness.statusCode, currentness.body).toBe(200);
+            const read = await signed('GET', catalogPath);
+            expect(read.statusCode, read.body).toBe(200);
+            expect(read.json()).toMatchObject({ status: 'present', content });
+
+            for (const refused of [
+                await signed('GET', `${catalogPath}?accountId=${fixture.account.id}`),
+                await signed('GET', `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/configurations`),
+                await signed('POST', catalogPath, { expectedRevision: 0, content: null, referencedSavedSecretIds: [] }),
+                await signed('GET', catalogPath, undefined, 'machines.agents.list'),
+            ]) expect(refused.statusCode, refused.body).toBe(401);
+            const reopened = await signed('GET', catalogPath);
+            expect(reopened.json()).toMatchObject({ status: 'present', content });
+        } finally { await app.close(); }
+    });
+
     it('admits only the Summary model catalog metadata reads under an authenticated Account root', async () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const retainedSettings = { preferredLanguage: 'fr', secrets: [{ id: 'unrelated-secret', name: 'Unrelated credential', kind: 'apiKey',

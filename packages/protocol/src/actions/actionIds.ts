@@ -119,6 +119,7 @@ export const SIDE_QUESTION_PROMOTE_ACTION_ID = 'side_question.promote' as const;
 export const SIDE_QUESTION_START_ACTION_ID = 'subagents.side_question.start' as const;
 export const SESSION_SUBAGENTS_GET_ACTION_ID = 'sessions.subagents.get' as const;
 export const SESSION_SUBAGENTS_CONTROL_ACTION_ID = 'sessions.subagents.control' as const;
+export const REVIEW_ENGINES_LIST_ACTION_ID_V1 = 'review.engines.list' as const;
 export const REVIEW_START_ACTION_ID_V1 = 'review.start' as const;
 export const REVIEW_IMPORT_ACTION_ID_V1 = 'review.import' as const;
 export const REVIEW_PREPARE_ROUND_ACTION_ID_V1 = 'review.prepare_round' as const;
@@ -160,7 +161,7 @@ export function isReviewAgentRunActionIdV1(actionId: string): boolean {
 }
 /** Inventory roots that observe the selected Machine's Agent prerequisites. */
 export function isMachineAgentInventoryReadActionIdV1(actionId: string): boolean {
-  return actionId === 'machines.agents.list' || actionId === 'review.engines.list';
+  return actionId === 'machines.agents.list' || actionId === REVIEW_ENGINES_LIST_ACTION_ID_V1;
 }
 export const MACHINE_AGENT_INSTALL_LIST_ACTION_ID_V1 = 'machines.agents.install.list' as const;
 const LIVE_AGENT_INVENTORY_ACTION_IDS_V1 = ['agents.models.list', 'agents.config_options.list'] as const;
@@ -836,7 +837,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     MACHINE_DETAIL_ACTION_ID_V1,
   'machines.presence.read',
     SERVERS_LIST_ACTION_ID_V1,
-    'review.engines.list',
+    REVIEW_ENGINES_LIST_ACTION_ID_V1,
     'agents.backends.list',
     ...LIVE_AGENT_INVENTORY_ACTION_IDS_V1,
     'agents.session_modes.list',

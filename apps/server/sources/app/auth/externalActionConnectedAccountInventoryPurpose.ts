@@ -1,4 +1,5 @@
-import { ACTION_INVOKE_ACTION_ID_V1, SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1, SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { ExternalActionSignedAuthenticationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { CONNECTED_SERVICES_ACCOUNTS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -34,7 +35,7 @@ export function isManagedProvisionerCatalogHttpPurpose(
 
 /** Read-only preparation under the original requester, never the Machine custodian. */
 export function isExternalActionConnectedAccountInventoryHttpPurpose(
-    binding: Readonly<{ actionId: string }>, effectActionId: string,
+    binding: Readonly<{ actionId: string; authentication?: ExternalActionSignedAuthenticationV1 }>, effectActionId: string,
     proof: Readonly<{ method: string; path: string; body?: unknown; routeInput?: unknown }>,
 ): boolean {
     // Direct and contributed inventory Actions read the requester profile and
@@ -45,9 +46,15 @@ export function isExternalActionConnectedAccountInventoryHttpPurpose(
             && proof.body === undefined
             && (proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, {}));
     }
-    return binding.actionId === SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1 && effectActionId === binding.actionId
-        && proof.method.toUpperCase() === 'GET' && proof.body === undefined
+    if (effectActionId !== binding.actionId || proof.method.toUpperCase() !== 'GET' || proof.body !== undefined) return false;
+    const purposes = proof.path === `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`;
+    // The Review inventory reads only the requester's default-route row.
+    if (binding.actionId === REVIEW_ENGINES_LIST_ACTION_ID_V1) {
+        return binding.authentication !== undefined && purposes
+            && (proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, { key: 'purposes' }));
+    }
+    return binding.actionId === SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1
         && (proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, {}))
-        && (proof.path === '/v1/account/profile' || proof.path === '/v1/account/encryption/currentness'
-            || proof.path === '/v2/account/settings' || proof.path === `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`);
+        && (purposes || proof.path === '/v1/account/profile' || proof.path === '/v1/account/encryption/currentness'
+            || proof.path === '/v2/account/settings');
 }

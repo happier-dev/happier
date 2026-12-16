@@ -19,7 +19,7 @@ import { ReviewPrepareRoundInputV1Schema, ReviewPreparedRoundV1Schema, ReviewSet
   ReviewNewRoundInputV1Schema, ReviewNewRoundResultV1Schema } from '../../reviews/reviewRoundActionsV1.js';
 import { ReviewRoundBindingV1Schema } from '../../reviews/reviewArtifactV1.js';
 import { MachineTargetV1Schema } from '../../machines/machineAccessV1.js';
-import { REVIEW_IMPORT_ACTION_ID_V1, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '../actionIds.js';
+import { REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_IMPORT_ACTION_ID_V1, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '../actionIds.js';
 
 const ReviewImportInputSchema = lazyZodSchema(() => z.strictObject({
   engineId: ReviewEngineIdSchema,
@@ -421,7 +421,7 @@ export const ReviewEnginesListInputSchema = lazyZodSchema(() => z.looseObject({
 function createReviewEngineDiscoveryActionSpecs() {
   return Object.freeze([
   {
-    id: 'review.engines.list', executionPlacement: 'session', approval: {result: 'required'},
+    id: REVIEW_ENGINES_LIST_ACTION_ID_V1, executionPlacement: 'session', approval: {result: 'required'},
     originalExecution: { daemonIngressSurfaces: ['cli'] },
     title: 'List review engines',
     sideEffectClass: 'read',
