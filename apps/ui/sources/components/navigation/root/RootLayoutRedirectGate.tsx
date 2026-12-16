@@ -355,6 +355,13 @@ export function WebServerOverrideGate({ children, serverUrlOverride }: Readonly<
                     return;
                 } catch (error) {
                     if (cancelled) return;
+                    if (overrideAction.kind !== 'switch_server') {
+                        console.warn('Home link refresh failed:', error instanceof Error ? error.name : 'unexpected');
+                        // The link names the Home this app already opens, so its own page shows why the start failed, with Retry.
+                        consumeWebServerUrlOverrideFromLocation({ serverUrl: overrideAction.serverUrl, signal: controller.signal, retainSelection: true });
+                        webServerOverrideHandledRef.current = true;
+                        return;
+                    }
                     const dismissOverride = async (next: 'draft' | 'chooseHome' = 'draft') => {
                         consumeWebServerUrlOverrideFromLocation({ serverUrl: overrideAction.serverUrl, signal: controller.signal });
                         webServerOverrideHandledRef.current = true;
