@@ -1,4 +1,5 @@
 import { PersistedBackendTargetRefV2Schema, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { SessionInPlaceWorkspaceSelectionV1Schema, type SessionPlacementSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { z } from 'zod/mini';
 import { LOCAL_ACCOUNT_SETTING_DEFINITIONS, parseLocalAccountSettings } from '@/sync/domains/settings/registry/local/localAccountSettingDefinitions';
@@ -28,6 +29,43 @@ const selectionKey = (scope: ServerAccountScope | null) => scope ? serverAccount
 const pickerViews = createPersistentUiState('new-session-picker-view-v1', value => z.catch(NewSessionAgentPickerViewV1Schema, null).parse(value));
 const OrdinaryDraftMemorySchema = z.nullable(NewSessionOrdinaryEntryDraftIdSchema);
 const ordinaryDraftIds = createPersistentUiState('new-session-ordinary-draft-v1', value => z.catch(OrdinaryDraftMemorySchema, null).parse(value));
+
+type InPlaceSelection = Extract<SessionPlacementSelectionV1, { kind: 'in_place' }>;
+type ProjectAgentWorkspace = Pick<InPlaceSelection['workspace'], 'serverId' | 'workspaceId'>;
+type ProjectAgentLocation = NonNullable<InPlaceSelection['agent']>;
+const ProjectAgentLocationSchema = z.lazy(() => z.nonoptional(SessionInPlaceWorkspaceSelectionV1Schema.shape.agent));
+const projectAgents = createPersistentUiState('new-session-project-agent-v1',
+    value => ProjectAgentLocationSchema.safeParse(value).data, { syncWebKeys: true });
+
+function projectAgentKey(workspace: ProjectAgentWorkspace): string {
+    return `${workspace.serverId}\u0000${workspace.workspaceId}`;
+}
+
+export function useLastNewSessionProjectAgent(workspace: ProjectAgentWorkspace | undefined): ProjectAgentLocation | undefined {
+    return usePersistentUiStateValue(projectAgents, workspace ? projectAgentKey(workspace) : null);
+}
+
+export function rememberLastNewSessionProjectAgent(workspace: ProjectAgentWorkspace, agent: ProjectAgentLocation): void {
+    try { projectAgents.set(projectAgentKey(workspace), agent); }
+    catch (error) {
+        if (!(error instanceof UiStatePersistenceError)) throw error;
+        console.warn('[new-session] Project Agent choice could not be persisted.');
+    }
+}
+
+export const retainedNewSessionProjectAgentMemoryKey = 'remoteWorkspaceAgentV1';
+
+export function migrateNewSessionProjectAgentMemoryFromSettings(settings: unknown): unknown {
+    if (!settings || typeof settings !== 'object' || !Object.hasOwn(settings, retainedNewSessionProjectAgentMemoryKey)) return settings;
+    const { [retainedNewSessionProjectAgentMemoryKey]: seed, ...retained } = settings as Record<string, unknown>;
+    const previousChoices = z.record(z.string(), ProjectAgentLocationSchema).parse(seed);
+    for (const [key, agent] of Object.entries(previousChoices)) {
+        if (projectAgents.readStrict(key, value => ProjectAgentLocationSchema.parse(value)) === undefined) {
+            projectAgents.set(key, agent);
+        }
+    }
+    return retained;
+}
 
 export function readLastNewSessionAgentPickerView(scope: ServerAccountScope | null): NewSessionAgentPickerViewV1 {
     return pickerViews.read(selectionKey(scope)) ?? null;

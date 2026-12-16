@@ -8,7 +8,8 @@ import { clearPersistenceStorage, getPersistenceStorage } from './persistenceSto
 import { loadAccountSettings, prepareAccountSettingsScopeForActivation, saveAccountSettings } from './accountSettingsPersistence';
 import { clearOrdinaryNewSessionDraftIdExact, migrateNewSessionUiState, migrateNewSessionUiStateScope, readLastNewSessionAgentPickerView, readLastUsedBackendSelection, readOrdinaryNewSessionDraftId, rememberLastNewSessionAgentPickerView, rememberLastUsedBackendSelection, rememberOrdinaryNewSessionDraftId, useLastUsedBackendSelectionForScope, useOrdinaryNewSessionDraftId } from './newSessionTargetUiState';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
-import { loadSettings, saveSettings } from './settingsPersistence';
+import { loadLocalSettingsSnapshot, loadSettings, saveLocalSettingsDelta, saveSettings } from './settingsPersistence';
+import { LOCAL_SETTINGS_STORAGE_KEY } from './persistenceStorageKeys';
 
 afterEach(() => { standardCleanup(); vi.restoreAllMocks(); clearPersistenceStorage(); });
 
@@ -18,6 +19,42 @@ const cacheKey = `account-settings:v2:${accountSettingsScopeKeySuffix(scope)}`;
 const target = writePersistedBackendTargetRefV2({ kind: 'backend', backendId: 'codex' });
 
 describe('device-local New Session target memory', () => {
+    it('imports retained Project placement history by Home and workspace without replacing a newer choice', () => {
+        const device = getPersistenceStorage();
+        const firstKey = 'home-a\u0000workspace';
+        const secondKey = 'home-b\u0000workspace';
+        const destination = 'ui-state:new-session-project-agent-v1:';
+        device.set(destination + secondKey, JSON.stringify('workspace'));
+        device.set(LOCAL_SETTINGS_STORAGE_KEY, JSON.stringify({
+            remoteWorkspaceAgentV1: { [firstKey]: 'controller', [secondKey]: 'controller' },
+        }));
+
+        expect(loadLocalSettingsSnapshot().storedValue).not.toHaveProperty('remoteWorkspaceAgentV1');
+        expect(device.getString(destination + firstKey)).toBe(JSON.stringify('controller'));
+        expect(device.getString(destination + secondKey)).toBe(JSON.stringify('workspace'));
+        expect(JSON.parse(device.getString(LOCAL_SETTINGS_STORAGE_KEY) ?? '{}')).not.toHaveProperty('remoteWorkspaceAgentV1');
+    });
+
+    it('preserves Project placement history through a preference save when device storage refuses the import', () => {
+        const device = getPersistenceStorage();
+        const key = 'home-a\u0000workspace';
+        const destination = 'ui-state:new-session-project-agent-v1:' + key;
+        const legacy = { [key]: 'controller' };
+        device.set(LOCAL_SETTINGS_STORAGE_KEY, JSON.stringify({ remoteWorkspaceAgentV1: legacy }));
+        const set = device.set.bind(device);
+        const refusal = vi.spyOn(device, 'set').mockImplementation((storageKey, value) => {
+            if (storageKey === destination) throw new Error('device full');
+            set(storageKey, value);
+        });
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+        saveLocalSettingsDelta({ uiMachineSummaryMetrics: [] });
+        expect(JSON.parse(device.getString(LOCAL_SETTINGS_STORAGE_KEY) ?? '{}').remoteWorkspaceAgentV1).toEqual(legacy);
+        refusal.mockRestore();
+        expect(loadLocalSettingsSnapshot().storedValue).not.toHaveProperty('remoteWorkspaceAgentV1');
+        expect(device.getString(destination)).toBe(JSON.stringify('controller'));
+    });
+
     it('keeps a valid legacy target when its warmed destination only projected an invalid target to empty memory', () => {
         const device = getPersistenceStorage();
         const destination = `ui-state:new-session-target-v1:${serverAccountScopeKeySuffix(scope)}`;

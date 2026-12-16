@@ -12,7 +12,7 @@ import { normalizeWorkspaceRootPathV1 } from '@happier-dev/protocol/workspaces/w
 import type { ScmCredentialFreeRepositorySelectorV1 } from '@happier-dev/protocol/scm/repositoryClone';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type { GitHubAppCloneSelectionV1 } from '@happier-dev/protocol/identity/githubApps';
-import { storage, useStorage } from '@/sync/domains/state/storage';
+import { rememberLastNewSessionProjectAgent, useLastNewSessionProjectAgent } from '@/sync/domains/state/newSessionTargetUiState';
 import type { AgentControllerWorkspaceSupport } from '@/agents/backendCatalog/currentAgentCapabilities';
 
 export type NewSessionProjectFilesOutcome = Readonly<{
@@ -26,11 +26,6 @@ type InPlaceSelection = Extract<SessionPlacementSelectionV1, { kind: 'in_place' 
 export type InPlaceAgentLocation = NonNullable<InPlaceSelection['agent']>;
 /** `unknown` while the controller's declaration is being read: the requested choice stands rather than flipping. */
 type ControllerAgentSupport = AgentControllerWorkspaceSupport;
-
-/** The device-local memory of where the Agent runs, per Project (Home + NUL + workspace ref id). */
-function remoteWorkspaceAgentKey(workspace: InPlaceSelection['workspace']): string {
-    return `${workspace.serverId}\u0000${workspace.workspaceId}`;
-}
 
 const MANAGED_PROJECT_COPY_DEFAULT = { kind: 'copy_once' } as const satisfies SessionProjectFilesV1;
 
@@ -115,10 +110,7 @@ export function useNewSessionProjectFilesPlacement(input: Readonly<{
     const managedProjectMode = managedProject
         ? currentEdit?.managedProjectMode ?? (hydratedManagedSource ? 'copy' : 'in_place')
         : undefined;
-    const agentKey = managedProject ? remoteWorkspaceAgentKey(managedProject) : null;
-    const rememberedAgent = useStorage(React.useCallback((state: ReturnType<typeof storage.getState>) => agentKey
-        ? state.localSettings.remoteWorkspaceAgentV1[agentKey] : undefined, [agentKey]),
-    { localSettings: ['remoteWorkspaceAgentV1'] });
+    const rememberedAgent = useLastNewSessionProjectAgent(managedProject);
     const controllerAgent = input.controllerAgent ?? 'unknown';
     const requestedAgent: InPlaceAgentLocation = currentEdit?.agent
         ?? (hydrated?.kind === 'in_place' ? hydrated.agent : undefined) ?? rememberedAgent ?? 'workspace';
@@ -155,11 +147,8 @@ export function useNewSessionProjectFilesPlacement(input: Readonly<{
     const selectManagedProjectAgent = React.useCallback((next: InPlaceAgentLocation) => {
         if (next === 'controller' && controllerAgent !== 'available') return;
         setEdit({ key: placementKey, value: undefined, managedProjectMode: 'in_place', agent: next });
-        if (!agentKey) return;
-        const remembered = storage.getState().localSettings.remoteWorkspaceAgentV1;
-        if (remembered[agentKey] === next) return;
-        storage.getState().applyLocalSettings({ remoteWorkspaceAgentV1: { ...remembered, [agentKey]: next } }, { source: 'ui' });
-    }, [agentKey, controllerAgent, placementKey]);
+        if (managedProject) rememberLastNewSessionProjectAgent(managedProject, next);
+    }, [controllerAgent, managedProject, placementKey]);
     const selectManagedProjectCopyOption = React.useCallback((optionId: ProjectFilesOptionId) => {
         const nextValue = projectFilesValueForOption(optionId, currentChoice);
         setEdit({ key: placementKey, value: nextValue, managedProjectMode: 'copy' });

@@ -11,7 +11,7 @@ import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { migrateDisclosureUiStateFromSettings } from './disclosureUiState';
 import { UiStatePersistenceError } from './persistentUiState';
 import { migrateMainAppTabFromSettings, migrateSessionMobileSurfacesFromSettings } from './navigationUiState';
-import { migrateNewSessionUiState } from './newSessionTargetUiState';
+import { migrateNewSessionProjectAgentMemoryFromSettings, migrateNewSessionUiState, retainedNewSessionProjectAgentMemoryKey } from './newSessionTargetUiState';
 import { migrateProgressHealthUiState } from './onboardingUiState';
 import { migratePetCompanionPositionFromSettings } from '../pets/companionPosition/companionPosition';
 import { migrateSessionMruFromSettings } from '../session/navigation/recentSessions';
@@ -127,7 +127,8 @@ function migrateDeviceUiStateFromSettings(input: unknown): unknown {
     let retainedFailedSource = false;
     for (const migrate of [migrateMainAppTabFromSettings, migrateSessionMobileSurfacesFromSettings, migrateDisclosureUiStateFromSettings,
         migrateProgressHealthUiState, migrateSessionMruFromSettings, migrateComposerBannerUiStateFromSettings,
-        migratePetCompanionPositionFromSettings, migratePaneGeometryFromSettings, migrateShellColumnUiStateFromSettings]) {
+        migratePetCompanionPositionFromSettings, migratePaneGeometryFromSettings, migrateShellColumnUiStateFromSettings,
+        migrateNewSessionProjectAgentMemoryFromSettings]) {
         try { storedValue = migrate(storedValue); }
         catch {
             // Independent device domains must still import when one retained
@@ -238,7 +239,8 @@ function persistLocalSettings(settings: LocalSettings, storedValue: unknown, pre
     }
     for (const legacyKey of ['mainAppTab', 'sessionMruOrderV1', 'sessionComposerCollapsedBannerKinds',
         'sessionLastMobileSurfaceBySessionId', 'collapsedGroupKeysV1', 'brandHeroSeenAt', 'hasCompletedAuthOnce',
-        'acknowledgedCliVersions', 'petsDismissedCompanionTrayItemKeys', 'petsCompanionPosition', 'sidebarCollapsed', ...retainedPaneGeometryKeys]) {
+        'acknowledgedCliVersions', 'petsDismissedCompanionTrayItemKeys', 'petsCompanionPosition', 'sidebarCollapsed',
+        retainedNewSessionProjectAgentMemoryKey, ...retainedPaneGeometryKeys]) {
         if (storedValue && typeof storedValue === 'object' && Object.hasOwn(storedValue, legacyKey)) {
             retained = { ...(retained as LocalSettings), [legacyKey]: Reflect.get(storedValue, legacyKey) };
         }

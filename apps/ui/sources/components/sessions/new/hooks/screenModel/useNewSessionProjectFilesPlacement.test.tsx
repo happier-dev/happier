@@ -4,6 +4,7 @@ import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { useNewSessionProjectFilesPlacement } from './useNewSessionProjectFilesPlacement';
 import { ManagedCreationSelectionV1Schema } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { loadLocalSettings } from '@/sync/domains/state/settingsPersistence';
 
 describe('Project files authoring in the current placement', () => {
     it('submits the same preset with explicit no files in Cloud and restores the local choice', async () => {
@@ -122,9 +123,9 @@ describe('Project files authoring in the current placement', () => {
             controller: { machineId: target.machineId, installationId: 'install' } };
         type Input = Parameters<typeof useNewSessionProjectFilesPlacement>[0];
         const render = (draftKey: string, hydratedPlacement: Input['hydratedPlacement'],
-            controllerAgent: Input['controllerAgent'] = 'available') =>
+            controllerAgent: Input['controllerAgent'] = 'available', selectedTarget = target) =>
             renderHook(() => useNewSessionProjectFilesPlacement({
-                draftKey, selectedPath: workspace.rootPath, executionTarget: { kind: 'machine', target },
+                draftKey, selectedPath: workspace.rootPath, executionTarget: { kind: 'machine', target: selectedTarget },
                 managedMachineSelection: null, hydratedPlacement, controllerAgent,
             }));
         // A Project seed has made no choice yet: the Agent runs in the workspace, and the draft says so explicitly.
@@ -142,6 +143,7 @@ describe('Project files authoring in the current placement', () => {
         const second = await render('second', { kind: 'in_place', workspace });
         await act(async () => second.getCurrent().managedProjectPlacement?.selectAgent('controller'));
         expect(second.getCurrent().sessionPlacement).toEqual({ kind: 'in_place', workspace, agent: 'controller' });
+        expect(loadLocalSettings()).not.toHaveProperty('remoteWorkspaceAgentV1');
         // A round trip through a copy keeps the choice.
         await act(async () => second.getCurrent().managedProjectPlacement?.select('copy'));
         await act(async () => second.getCurrent().managedProjectPlacement?.select('in_place'));
@@ -160,6 +162,12 @@ describe('Project files authoring in the current placement', () => {
         const other = await render('fourth', { kind: 'in_place', workspace: { ...workspace, workspaceId: 'other-project' } });
         expect(other.getCurrent().managedProjectPlacement?.agent).toBe('workspace');
         await other.unmount();
+        const otherTarget = { ...target, serverId: 'another-home' };
+        const otherHome = await render('other-home', {
+            kind: 'in_place', workspace: { ...workspace, serverId: otherTarget.serverId },
+        }, 'available', otherTarget);
+        expect(otherHome.getCurrent().managedProjectPlacement?.agent).toBe('workspace');
+        await otherHome.unmount();
         // An Agent that cannot run from the controller is never sent there, even when the Project remembers it.
         const unsupported = await render('fifth', { kind: 'in_place', workspace }, 'unavailable');
         expect(unsupported.getCurrent().managedProjectPlacement).toMatchObject({ agent: 'workspace', controllerAgent: 'unavailable' });
