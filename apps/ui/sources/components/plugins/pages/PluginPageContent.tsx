@@ -42,7 +42,8 @@ import { PluginPageNavigationContext } from './pluginPageNavigationContext';
 
 import type { PluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import type { AppShellPluginUiPageProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
-import { isAppShellPluginCatalogPending } from '@/components/appShell/plugins/projectionAvailability';
+import { usePluginPageCatalogState } from '@/components/appShell/plugins/usePluginPageCatalogState';
+import { PageNotFound } from '@/components/navigation/PageNotFound';
 import { resolvePluginPageView, type PluginPage } from './pluginPages';
 import type { PluginUiPolicyEvaluationContext } from '@/sync/domains/plugins/ui/policy';
 import {
@@ -381,7 +382,13 @@ export function PluginPageContent(props: Readonly<{
         }); },
     } : undefined;
     const chromeTitle = resolvePluginPageView(page, props.views, props.pluginId, selectedView)?.label ?? null;
-    const headerTitle = chromeTitle ?? t('pluginSurfaces.appPage.title');
+    const catalogState = usePluginPageCatalogState(props.pluginId, isVisible && page === null);
+    const declarationPending = props.subPath !== null && page === null
+        && (catalogState === 'pending' || (accountLifetime === null && props.accountScopeRestoring === true));
+    // Until a declaration names a plugin, its package's display name is its id.
+    const packageName = projection.pluginUiProjection?.installedPackagesById[props.pluginId]?.displayName;
+    const pluginName = packageName === props.pluginId ? undefined : packageName;
+    const headerTitle = chromeTitle ?? pluginName ?? '';
 
     const pageHeaderActions = React.useMemo(
         () => resolvePluginPageHeaderActions(page),
@@ -478,8 +485,7 @@ export function PluginPageContent(props: Readonly<{
 
     // A declared page keeps its physical host while execution revalidates.
     // The host owns its notice and retention; only a missing declaration waits here.
-    if (props.subPath !== null && !page && (isAppShellPluginCatalogPending(projection)
-        || (accountLifetime === null && props.accountScopeRestoring))) {
+    if (declarationPending) {
         const loading = (
             <View testID="plugin-app-page-establishing" style={{ flex: 1 }}>
                 {props.appChrome ? <PluginAppPageLoadingFrame testID="plugin-app-page-loading" entryDetail={props.entryDetail === true} /> : (
@@ -497,6 +503,15 @@ export function PluginPageContent(props: Readonly<{
         );
     }
 
+    if (props.appChrome && !props.reviewContext && props.subPath !== null && !page && catalogState === 'absent') {
+        return renderPage(
+            <>
+                <PluginPageRouteChrome title={t('navigation.pageNotFound')} options={headerOptions} />
+                <PageNotFound testID="plugin-app-page-not-found" onHome={() => router.replace('/')} />
+            </>
+        );
+    }
+
     if (props.subPath === null || !page || page.disabledReason) {
         const unavailableReasonCode = props.subPath === null
             ? 'plugin_surface_open_sub_path_invalid'
@@ -504,10 +519,10 @@ export function PluginPageContent(props: Readonly<{
 
         return renderPage(
             <>
-                {props.appChrome ? <PluginPageRouteChrome title={chromeTitle} options={headerOptions} /> : null}
+                {props.appChrome ? <PluginPageRouteChrome title={chromeTitle ?? pluginName ?? t('common.unavailable')} options={headerOptions} /> : null}
                 <PluginSurfaceFallback
                     testID="plugin-app-page-unavailable"
-                    subjectName={props.pluginId}
+                    subjectName={pluginName ?? props.pluginId}
                     reasonCode={unavailableReasonCode}
                     reason={page?.disabledReasonCode ? page.disabledReason ?? undefined : undefined}
                     action={recoveryAction}

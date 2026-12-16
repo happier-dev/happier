@@ -50,6 +50,7 @@ import {
     createPluginUiExecutionOriginCandidatePublication,
     projectPluginUiProjectionAvailability,
     type PluginUiExecutionOriginCandidateFacts,
+    type PluginUiProjectionUnion,
 } from '@/sync/domains/plugins/ui/projectionUnion';
 import {
     readPluginAccountAvailability,
@@ -144,6 +145,8 @@ export type AppShellPluginUiProjectionValue = Readonly<{
     hasEstablishingMembers?: boolean;
     /** The Account's initial declaration census is still in flight. */
     accountCensusPending?: boolean;
+    /** Per plugin, the Machines whose answer its presented surfaces still await; absent means none. */
+    establishingExecutionTargetsByPluginId?: PluginUiProjectionUnion['establishingExecutionTargetsByPluginId'];
     /** A registry source may still arrive (the publication's fact); absent means settled. */
     registrySourcesPending?: boolean;
     /** The Machines still owing registry sources, for the surface that waits on them to read. */
@@ -633,7 +636,7 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
         triggers: ['memory_warning'],
         shed: releaseRetainedInstalledPluginUiReactNativeArtifacts,
     }), []);
-    const hasEstablishingMembers = projectionUnion.hasEstablishingMembers;
+    const { hasEstablishingMembers, establishingExecutionTargetsByPluginId } = projectionUnion;
     const hasCurrentAccountUi = accountUiProjection !== null && isCurrentAccountLifetime(accountLifetime);
     const { interactionEnabled, phase, unavailableReasonCode } = projectPluginUiProjectionAvailability(
         projectionUnion, hasCurrentAccountUi ? accountUiProjection : null,
@@ -1012,6 +1015,7 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
         unavailableReasonCode,
         hasEstablishingMembers,
         accountCensusPending,
+        establishingExecutionTargetsByPluginId,
         registrySourcesPending,
         registrySourcesPendingTargets,
         interactionEnabled,
@@ -1025,7 +1029,7 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
         getVoiceProviderActivation,
         reloadClientExecutables,
         reloadConnectedAccountProjection,
-    }), [accountCensusPending, accountLifetime, getVoiceProviderActivation, clientExecutableActivation, connectedAccountProjectionRevision, connectedAccountProjectionState, destinationSurfacePlacements, hasEstablishingMembers, interactionEnabled, phase, platform, pluginBrowserProjection, pluginUiProjection, mountedActionProjections, projectionUnion.machineId, registrySourcesPending, registrySourcesPendingTargets, projectionUnion.serverId, reloadClientExecutables, reloadConnectedAccountProjection, unavailableReasonCode]);
+    }), [accountCensusPending, accountLifetime, getVoiceProviderActivation, clientExecutableActivation, connectedAccountProjectionRevision, connectedAccountProjectionState, destinationSurfacePlacements, establishingExecutionTargetsByPluginId, hasEstablishingMembers, interactionEnabled, phase, platform, pluginBrowserProjection, pluginUiProjection, mountedActionProjections, projectionUnion.machineId, registrySourcesPending, registrySourcesPendingTargets, projectionUnion.serverId, reloadClientExecutables, reloadConnectedAccountProjection, unavailableReasonCode]);
     return (
         <AppShellPluginUiProjectionValueProvider value={value} declarationReady={declarationReady} publication={projectionPublication}>
             {machineProjectionReaders.map((projectionTarget) => (

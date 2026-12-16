@@ -1171,10 +1171,12 @@ export function resolvePluginSurfaceStatePresentation(input: Readonly<{
     });
     // A widget's own durable fact is one sentence: the generic "unavailable" title would only repeat it.
     const widgetFactCard = input.reasonKind === 'widget' && !!reasonCode && resolveKnownMessage('widget', reasonCode) !== null;
+    // The catalog has settled, so "it may still be starting" would be untrue; the title says the whole fact.
+    const titleOnly = widgetFactCard || reasonCode === 'plugin_app_page_unavailable';
     const unavailableCard = (): PluginSurfaceStatePresentation['card'] => Object.freeze({
         kind: 'unavailable',
         title: widgetFactCard ? reason.body : copy.title ?? reason.title,
-        ...(widgetFactCard ? {} : { reason: copy.reason }),
+        ...(titleOnly ? {} : { reason: copy.reason }),
         accessibilitySemantics: 'status',
     });
     const loadingCard = (): PluginSurfaceStatePresentation['card'] => Object.freeze({

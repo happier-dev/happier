@@ -1529,6 +1529,13 @@ describe('plugin app page host route (EU-5b)', () => {
     it('keeps a restored deep link pending until the app projection has described its exact page', async () => {
         const { PluginAppPageScreen } = await import('./PluginAppPageScreen');
         const { AppShellPluginUiProjectionValueProvider } = await import('./AppShellPluginUiProjection');
+        // The Machine the union says still owes Notes has Notes installed.
+        replacePluginAccountAvailabilityProjection({ scope: pluginSurfaceAccountLifetime.value!.scope, snapshot: {
+            availabilityCursor: 2, intentReads: [], snapshots: [], materializations: [{
+                serverIdentityId: 'srv_account_one', machineId: 'machine-1', materializationId: 'notes-install',
+                pluginId: NOTES_PLUGIN_ID, version: '1.0.0', sourceClass: 'localPath', portableRelease: false,
+                uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: 1,
+            }] } });
 
         const screen = await renderScreen(
             <AppShellPluginUiProjectionValueProvider
@@ -1537,6 +1544,9 @@ describe('plugin app page host route (EU-5b)', () => {
                     pluginBrowserProjection: null,
                     phase: 'current',
                     hasEstablishingMembers: true,
+                    establishingExecutionTargetsByPluginId: {
+                        [NOTES_PLUGIN_ID]: [{ serverIdentityId: 'srv_account_one', machineId: 'machine-1' }],
+                    },
                     interactionEnabled: true,
                     machineId: null,
                     serverId: null,
@@ -1567,19 +1577,23 @@ describe('plugin app page host route (EU-5b)', () => {
         const { PluginAppPageScreen } = await import('./PluginAppPageScreen');
         const { AppShellPluginUiProjectionValueProvider } = await import('./AppShellPluginUiProjection');
         const { MultiPaneHostWithBottom } = await import('@/components/ui/panels/MultiPaneHostWithBottom');
+        const { readPaneGeometry, writePaneGeometry } = await import('@/sync/domains/state/paneGeometryUiState');
         const detailsPaneWidthPx = 610;
+        const previousWidth = readPaneGeometry('detailsPaneWidthPx');
         const previousSettings = storage.getState().localSettings;
-        storage.setState({ localSettings: { ...previousSettings, detailsPaneWidthPx, uiMultiPanePanelsEnabled: true } });
+        storage.setState({ localSettings: { ...previousSettings, uiMultiPanePanelsEnabled: true } });
         const selectedEntry = buildTriageEntryRouteSegmentV1({
             source: { pluginId: 'happier.scm.forge.github', localId: 'pull-requests' },
             kindId: 'pull-request', collisionScope: 'repository', entryId: '4',
         });
         try {
+            writePaneGeometry('detailsPaneWidthPx', detailsPaneWidthPx);
             const screen = await renderScreen(
                 <AppPaneProvider>
                     <AppShellPluginUiProjectionValueProvider value={{
                         pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION, pluginBrowserProjection: null,
                         phase: 'establishing', interactionEnabled: false, machineId: null, serverId: null, platform: 'web',
+                        accountCensusPending: true,
                         accountLifetime: captureActiveServerAccountScopeLifetime(), clientExecutableActivation: { status: 'establishing' },
                         reloadClientExecutables: () => {}, reloadConnectedAccountProjection: () => {},
                     }}>
@@ -1597,6 +1611,7 @@ describe('plugin app page host route (EU-5b)', () => {
             expect(reactNativeSurfaceProps).toHaveLength(0);
             await screen.unmount();
         } finally {
+            writePaneGeometry('detailsPaneWidthPx', previousWidth);
             storage.setState({ localSettings: previousSettings });
             window.mockRestore();
         }
@@ -1773,6 +1788,14 @@ describe('plugin app page host route (EU-5b)', () => {
             projection: daemonProjection({ reviewContext: true }) });
         expect(screen.findByTestId('plugin-app-page-unavailable')).toBeTruthy();
         expect(reactNativeSurfaceProps).toHaveLength(0);
+        await screen.unmount();
+    });
+
+    it('keeps the Review in place when its selected page belongs to a removed plugin', async () => {
+        const screen = await renderPage({ reviewId: 'review-1', pluginId: 'acme.removed',
+            projection: daemonProjection({ reviewContext: true }) });
+        expect(screen.findByTestId('plugin-app-page-unavailable')).toBeTruthy();
+        expect(screen.findByTestId('plugin-app-page-not-found')).toBeNull();
         await screen.unmount();
     });
 
@@ -1961,7 +1984,7 @@ describe('plugin app page host route (EU-5b)', () => {
             state: 'disabled', reason: 'plugin_disabled', diagnostics: [],
         } }) });
         expect(screen.findByTestId('plugin-app-page-unavailable')).not.toBeNull();
-        expect(screen.getTextContent()).toContain(NOTES_PLUGIN_ID);
+        expect(screen.getTextContent()).toContain('Notes');
         expect(screen.findByTestId('plugin-surface-execution.chip')).toBeNull();
         const headerRight = stackOptions.at(-1)?.headerRight;
         const header = await renderScreen((headerRight as () => React.ReactElement)());
@@ -1995,7 +2018,9 @@ describe('plugin app page host route (EU-5b)', () => {
         const action = screen.findByTestId('plugin-app-page-unavailable-action');
         expect(action).toBeTruthy();
         expect(action?.props.accessibilityLabel).toBe('Manage plugin');
-        expect(screen.getTextContent()).toContain(NOTES_PLUGIN_ID);
+        expect(screen.getTextContent()).toContain('Notes');
+        expect(screen.getTextContent()).not.toContain(NOTES_PLUGIN_ID);
+        expect(stackOptions.at(-1)?.headerTitle).toBe('Notes');
     });
 
     it('offers no Manage plugin detour for an invalid link, which plugin management cannot fix', async () => {
@@ -2590,6 +2615,23 @@ describe('plugin app page host route (EU-5b)', () => {
 
         expect(screen.findByTestId('plugin-app-page-unavailable')).toBeTruthy();
         expect(reactNativeSurfaceProps).toHaveLength(0);
+    });
+
+    it.each([
+        { case: 'a built-in plugin the Account turned off', intent: true, state: 'plugin-app-page-unavailable' },
+        { case: 'a plugin the Account has never had', intent: false, state: 'plugin-app-page-not-found' },
+    ])('names $case without any Machine installation', async ({ intent, state }) => {
+        const pluginId = 'happier.builtin-fixture';
+        replacePluginAccountAvailabilityProjection({ scope: pluginSurfaceAccountLifetime.value!.scope, snapshot: {
+            availabilityCursor: 2, materializations: [], snapshots: [],
+            intentReads: intent ? [{ pluginId, response: { availabilityCursor: 2, release: null,
+                intent: { pluginId, desiredVersion: null, enabled: false, offlineUiHosting: 'enabled', writableCollections: [], revision: 'off' },
+                hostingCapability: { enabled: false }, packageAssets: [], uiArtifacts: [] } }] : [] } });
+        const screen = await renderPage({ pluginId, localId: 'panel' });
+
+        expect(screen.findByTestId(state)).toBeTruthy();
+        if (intent) expect(screen.findByTestId('plugin-app-page-unavailable-action')?.props.accessibilityLabel).toBe('Manage plugin');
+        await screen.unmount();
     });
 
     it('degrades visibly with localized plugin-runtime copy when the plugin lost availability', async () => {

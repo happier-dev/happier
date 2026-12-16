@@ -3411,6 +3411,50 @@ describe('AppShellPluginUiProjectionProvider', () => {
         });
     });
 
+    it.each([
+        { case: 'a plugin nobody installed', installed: false, state: 'plugin-app-page-not-found' },
+        { case: 'an installed plugin without that page', installed: true, state: 'plugin-app-page-unavailable' },
+    ])('settles an unknown page address of $case while another Machine is never read', async ({ installed, state }) => {
+        onTestFinished(answerEmptyAppShellAvailability());
+        const activeAt = Date.now();
+        storageState.machines = ['machine-a', 'machine-unread'].map(id => ({ id, active: true, activeAt, metadata: { host: id } }));
+        const pluginId = 'acme.addressed';
+        const scope = captureActiveServerAccountScopeLifetime()!.scope;
+        replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 1, intentReads: [], snapshots: [],
+            materializations: installed ? [{ serverIdentityId: scope.serverId, machineId: 'machine-a', materializationId: 'addressed-install',
+                pluginId, version: '1.0.0', sourceClass: 'localPath', portableRelease: false, uiArtifacts: [],
+                enabled: true, trustState: 'trusted', observedAt: 1 }] : [] } });
+        const answer = createDeferred<void>();
+        projectionDescribeSpy.mockImplementation(async () => {
+            await answer.promise;
+            return { supported: true, projection: pluginUiProjectionWithAppTab({ generation: 1, pluginId, container: 'appPage',
+                title: 'Another page', origin: unselectedAppScopeOrigin({ machineId: 'machine-a', pluginId }) }) };
+        });
+        const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
+        const { PluginAppPageScreen } = await import('./PluginAppPageScreen');
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { NavigationTitleChromeProvider } = await import('@/components/ui/layout/navigationTitleChrome');
+        const tabTitle = vi.fn();
+        const publisher = { setTitle: vi.fn(), setPageTitle: tabTitle } as unknown as
+            React.ComponentProps<typeof NavigationTitleChromeProvider>['publisher'];
+        const screen = await renderScreen(<AppPaneProvider><NavigationTitleChromeProvider showsTitle={false} publisher={publisher}>
+            <AppShellPluginUiProjectionProvider>
+                <PluginAppPageScreen pluginId={pluginId} localId="no-such-page" subPath="" />
+            </AppShellPluginUiProjectionProvider>
+        </NavigationTitleChromeProvider></AppPaneProvider>);
+        await flushHookEffects({ cycles: 6 });
+        // Its own Machine still owes an answer: the page is not called missing yet.
+        if (installed) expect(screen.findByTestId('plugin-app-page-establishing')).toBeTruthy();
+        answer.resolve();
+        await flushHookEffects({ cycles: 6 });
+        expect(projectionDescribeSpy.mock.calls.map(([machineId]) => machineId)).not.toContain('machine-unread');
+        expect(screen.findByTestId('plugin-app-page-establishing')).toBeNull();
+        expect(screen.findByTestId(state)).toBeTruthy();
+        // A named tab, never the workspace's "Loading…" for an untitled one.
+        const { t } = await import('@/text');
+        expect(tabTitle).toHaveBeenLastCalledWith(installed ? t('common.unavailable') : t('navigation.pageNotFound'));
+    });
+
     it('does not mount a projection reader for every Machine on idle shell startup', async () => {
         const activeAt = Date.now();
         storageState.machines = Array.from({ length: 326 }, (_, index) => ({

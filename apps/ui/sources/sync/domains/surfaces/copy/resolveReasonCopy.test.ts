@@ -1033,6 +1033,12 @@ describe('resolvePluginSurfaceStatePresentation', () => {
     expect(loading.card?.title).not.toContain('Review collection');
   });
 
+  it('gives a settled missing page no starting-up reason, and keeps every other cause', () => {
+    const read = (reasonCode: string) => resolvePluginSurfaceStatePresentation({ state: 'unavailable', reasonCode }).card;
+    expect(read('plugin_app_page_unavailable')?.reason).toBeUndefined();
+    expect(read('plugin_daemon_unsupported')?.reason).toBeTruthy();
+  });
+
   it('classifies transient host failures as Retry and configuration failures as Manage plugin', () => {
     const cases = [
       // Transient: asking again can change the answer.

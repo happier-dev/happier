@@ -5,6 +5,7 @@ import { Platform } from 'react-native';
 import { Stack, useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { usePluginPageCatalogState } from '@/components/appShell/plugins/usePluginPageCatalogState';
 import { createPluginPageLocationOwner } from '@/components/plugins/pages/pluginPageLocation';
 import { PluginSettingsPageHost } from '@/components/plugins/surfaces';
 import type { BoundPluginSurfaceBinding } from '@/components/plugins/surfaces/boundPluginSurfaceController';
@@ -52,7 +53,6 @@ export const PluginSettingsPageScreen = React.memo(function PluginSettingsPageSc
         pluginUiProjection: value.pluginUiProjection,
         accountLifetime: value.accountLifetime,
         phase: value.phase,
-        hasEstablishingMembers: value.hasEstablishingMembers,
         machineId: value.machineId,
         serverId: value.serverId,
         platform: value.platform,
@@ -78,6 +78,7 @@ export const PluginSettingsPageScreen = React.memo(function PluginSettingsPageSc
             })
             : null
     ), [appShell.pluginUiProjection, localize, locale, props.pageId, props.pluginId]);
+    const catalogPending = usePluginPageCatalogState(props.pluginId, isFocused && destination === null) === 'pending';
     const needsMachineExecution = destination !== null && isPluginSurfaceMachineBound({
         pluginId: destination.page.pluginId, surface: destination.page, projection: appShell.pluginUiProjection,
     });
@@ -109,7 +110,7 @@ export const PluginSettingsPageScreen = React.memo(function PluginSettingsPageSc
         <PageNavigationContextActionsProvider actions={executionChip}>
             {props.pluginId && props.pageId && props.subPath !== null ? <PluginSurfaceProjectionDemand
                 pluginId={props.pluginId} sections={mountedPluginUiSections(props.pluginId)} accountScope={appShell.accountLifetime?.scope ?? null}
-                enabled={isFocused && (needsMachineExecution || !destination && (appShell.phase === 'establishing' || appShell.hasEstablishingMembers))} /> : null}
+                enabled={isFocused && (needsMachineExecution || !destination && catalogPending)} /> : null}
             <Stack.Screen options={headerOptions} />{body}
         </PageNavigationContextActionsProvider>
     </PluginMachineExecutionOriginPickerProvider>;
@@ -202,7 +203,7 @@ export const PluginSettingsPageScreen = React.memo(function PluginSettingsPageSc
         && props.pageId
         && subPath !== null
         && !destination
-        && (appShell.phase === 'establishing' || appShell.hasEstablishingMembers)
+        && catalogPending
     ) {
         return renderFallbackPage(<PluginSurfaceFallback testID="plugin-settings-page-loading" state="loading" />);
     }

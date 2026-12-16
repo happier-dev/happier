@@ -727,6 +727,25 @@ describe('PluginSettingsPageScreen', () => {
         }));
     });
 
+    it('settles an unknown Settings page while a Machine that lacks its plugin is still unread', async () => {
+        appShellState.hasEstablishingMembers = true;
+        const { replacePluginAccountAvailabilityProjection, clearPluginAccountAvailabilityProjection } = await import(
+            '@/sync/domains/plugins/availability/projection');
+        const scope = captureActiveServerAccountScopeLifetime()?.scope;
+        if (!scope) throw new Error('The Settings fixture needs an active Account');
+        replacePluginAccountAvailabilityProjection({ scope,
+            snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+        try {
+            const { PluginSettingsPageScreen } = await import('./PluginSettingsPageScreen');
+            await renderScreen(<PluginSettingsPageScreen pluginId="examples.removed" pageId="settings" />);
+
+            expect(hostSpy).not.toHaveBeenCalled();
+            expect(fallbackSpy.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({ testID: 'plugin-settings-page-unavailable' }));
+        } finally {
+            clearPluginAccountAvailabilityProjection();
+        }
+    });
+
     it('keeps an unknown page at its own unavailable route instead of redirecting to another plugin', async () => {
         const { PluginSettingsPageScreen } = await import('./PluginSettingsPageScreen');
 
