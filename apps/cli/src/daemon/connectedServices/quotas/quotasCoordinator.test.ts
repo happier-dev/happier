@@ -2352,11 +2352,23 @@ describe('ConnectedServiceQuotasCoordinator', () => {
           lastObservedAtMs: now - (scenario === 'within_policy_cooldown' ? 40_000 : 60_000),
           quotaExhaustedUntilMs: now + 600_000, providerResetsAtMs: now + 600_000 } },
       });
-      const initialState = group.members[0]!.state;
+      const ownedMember = group.members[0]!;
+      const borrowedMember = {
+        v: 1,
+        memberKey: 'borrowed-share',
+        teamCredential: { teamId: 'upstream-team', resourceId: 'upstream-share' },
+        priority: 0,
+        enabled: true,
+        state: { quotaExhaustedUntilMs: now + 600_000 },
+        createdAt: 1,
+        updatedAt: 1,
+      } satisfies QualifiedConnectedAccountGroupV4['members'][number];
+      group = { ...group, members: [borrowedMember, ownedMember] };
       const accountUsageStore = createProviderAccountUsageStore();
       const updateGroupRuntimeState: NonNullable<QualifiedConnectedAccountQuotaRuntime['updateGroupRuntimeState']> = async input => {
         group = { ...group, runtimeStateRevision: group.runtimeStateRevision + 1,
           members: group.members.map(member => {
+            if (!('connectedAccountId' in member)) return member;
             const patch = input.runtimeState.memberStates?.find(candidate => candidate.connectedAccountId === member.connectedAccountId);
             return patch ? { ...member, state: patch.state } : member;
           }) };
@@ -2389,7 +2401,10 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         bindingKind: 'group_member', groupId: 'team', groupGeneration: 1 })).toMatchObject({
         meters: [expect.objectContaining({ remaining: 80 })],
       });
-      expect(group.members[0]!.state).toEqual(scenario === 'same_window' ? {} : initialState);
+      expect(group.members).toEqual([
+        borrowedMember,
+        { ...ownedMember, state: scenario === 'same_window' ? {} : ownedMember.state },
+      ]);
     },
   );
 

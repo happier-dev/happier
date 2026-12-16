@@ -1,3 +1,4 @@
+import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { AgentPluginAccountSettingsSource } from '@/plugins/runtime/agentPluginSettings';
 import { ConnectedServiceIdSchema, readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -3690,17 +3691,11 @@ export class ConnectedServiceRefreshCoordinator {
           && value.ref.service.localId === service.localId
         ) {
           const activeConnectedAccountId = value.activeConnectedAccountId;
-          const activeMember = activeConnectedAccountId
-            ? value.members.find((member) => (
-                member.connectedAccountId === activeConnectedAccountId
-                && member.enabled
-              ))
-            : null;
-          group = activeMember
-            ? {
-                activeProfileId: activeMember.connectedAccountId,
-                generation: value.generation,
-              }
+          group = activeConnectedAccountId && value.members.some(member =>
+            isOwnedQualifiedConnectedAccountGroupMemberV4(member)
+            && member.connectedAccountId === activeConnectedAccountId
+            && member.enabled)
+            ? { activeProfileId: activeConnectedAccountId, generation: value.generation }
             : null;
         }
       }

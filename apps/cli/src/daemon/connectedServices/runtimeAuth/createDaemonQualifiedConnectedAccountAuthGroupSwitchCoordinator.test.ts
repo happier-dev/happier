@@ -436,11 +436,25 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
     });
 
     it.each([true, false])('PORT-PS-AB selects before disabling the active model-ineligible member (replacement %s)', async usable => {
+        const baseGroup = group({ activeConnectedAccountId: 'primary', generation: 7, runtimeStateRevision: 3 });
+        const borrowedMember = {
+            v: 1,
+            memberKey: 'borrowed-share',
+            teamCredential: { teamId: 'upstream-team', resourceId: 'upstream-share' },
+            priority: 30,
+            enabled: true,
+            state: { autoDisabledReason: 'model_not_entitled' },
+            createdAt: 3,
+            updatedAt: 3,
+        } satisfies QualifiedConnectedAccountGroupV4['members'][number];
         let currentGroup = QualifiedConnectedAccountGroupV4Schema.parse({
-            ...group({ activeConnectedAccountId: 'primary', generation: 7, runtimeStateRevision: 3 }),
+            ...baseGroup,
+            members: [...baseGroup.members, borrowedMember],
             policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, autoSwitch: true, autoDisablePlanInvalidAccounts: true },
         });
-        if (!usable) currentGroup = { ...currentGroup, members: currentGroup.members.map(member => member.connectedAccountId === 'backup'
+        const borrowedBefore = currentGroup.members.at(-1);
+        if (!usable) currentGroup = { ...currentGroup, members: currentGroup.members.map(member =>
+            'connectedAccountId' in member && member.connectedAccountId === 'backup'
             ? { ...member, state: { authInvalidUntilMs: 100_000 } } : member) };
         const effects: string[] = [];
         const coordinator = createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator({
@@ -453,8 +467,11 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
                 },
                 updateRuntimeState: async ({ patch }) => {
                     currentGroup = { ...currentGroup, runtimeStateRevision: currentGroup.runtimeStateRevision + 1,
-                        members: currentGroup.members.map(member => ({ ...member,
-                            state: patch.runtimeState.memberStates?.find(change => change.connectedAccountId === member.connectedAccountId)?.state ?? member.state })) };
+                        members: currentGroup.members.map(member => {
+                            if (!('connectedAccountId' in member)) return member;
+                            const change = patch.runtimeState.memberStates?.find(change => change.connectedAccountId === member.connectedAccountId);
+                            return change ? { ...member, state: change.state } : member;
+                        }) };
                     return currentGroup;
                 },
                 updateMember: async ({ mutation }) => {
@@ -462,8 +479,9 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
                     // Simulate the real server fallback: disabling the active member chooses priority, so doing this first is wrong.
                     if (currentGroup.activeConnectedAccountId === mutation.connectedAccountId) effects.push('server-fallback');
                     return currentGroup = { ...currentGroup, generation: currentGroup.generation + 1,
-                        members: currentGroup.members.map(member => member.connectedAccountId === mutation.connectedAccountId
-                            ? { ...member, enabled: false, state: mutation.state ?? member.state } : member) };
+                        members: currentGroup.members.map(member =>
+                            'connectedAccountId' in member && member.connectedAccountId === mutation.connectedAccountId
+                                ? { ...member, enabled: false, state: mutation.state ?? member.state } : member) };
                 },
             },
             applyGeneration: async () => ({ ok: true, mode: 'spawn_next_turn' }),
@@ -472,10 +490,11 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
             limitCategory: 'plan_invalid', quotaScope: 'model', providerLimitId: 'gpt-5.6-sol', observedProfileId: 'primary', planType: 'free' });
         expect(effects).toEqual(usable ? ['select:backup', 'disable:primary'] : []);
         expect(currentGroup.activeConnectedAccountId).toBe(usable ? 'backup' : 'primary');
-        expect(currentGroup.members.find(member => member.connectedAccountId === 'primary')).toMatchObject({
+        expect(currentGroup.members.find(member => 'connectedAccountId' in member && member.connectedAccountId === 'primary')).toMatchObject({
             enabled: !usable, state: { autoDisabledReason: 'model_not_entitled',
                 modelUnavailableUntilMsByModelId: { 'gpt-5.6-sol': 1_000 + currentGroup.policy.cooldownMs } },
         });
+        expect(currentGroup.members).toContainEqual(borrowedBefore);
     });
 
     it('PORT-PS-AB still disables an already inactive failed member without invoking server fallback', async () => {

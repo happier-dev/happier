@@ -8,7 +8,7 @@ import type { RequesterConnectedAccountObservation } from '@/api/client/accountE
 import { ConnectedAccountMaterializationRequestSchema } from '@happier-dev/protocol/connect/connected-account-purposes';
 import { MAX_INTERACTION_TRANSIENT_CHOICES_V1 } from '@happier-dev/protocol/plugins/interactions/transientV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { isQualifiedConnectedAccountProfileUsableV4, resolveQualifiedConnectedAccountGroupActiveAccountV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { isOwnedQualifiedConnectedAccountGroupMemberV4, isQualifiedConnectedAccountProfileUsableV4, resolveQualifiedConnectedAccountGroupActiveAccountV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { ConnectedAccountServiceIdentityV1Schema, sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type { ConnectedServiceCredentialRevisionV1, PluginConnectedAccountAuthenticationV2, QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4, QualifiedConnectedAccountPurposeV1, QualifiedConnectedAccountPurposeBindingTargetV1, QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 import { PluginError } from '@happier-dev/plugin-sdk';
@@ -986,7 +986,8 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
         throw new Error('Qualified Connected Account group quota target identity mismatch');
       }
       const accounts = await listServiceAccounts(input.service, input.signal, true);
-      const groupMemberIds = new Set(group.members.map((member) => member.connectedAccountId));
+      const groupMemberIds = new Set(group.members.flatMap(member =>
+        isOwnedQualifiedConnectedAccountGroupMemberV4(member) ? [member.connectedAccountId] : []));
       const requestedIds = input.accountIds ? new Set(input.accountIds) : null;
       return Object.freeze(accounts.filter((profile) => (
         (!requestedIds || requestedIds.has(profile.ref.accountId))

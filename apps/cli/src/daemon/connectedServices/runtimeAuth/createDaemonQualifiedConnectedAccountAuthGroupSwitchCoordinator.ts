@@ -326,7 +326,8 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
             // The server's priority fallback remains available for manual/older-client disables.
             if (api.updateMember) {
                 for (const member of group.members) {
-                    if (!member.enabled || member.connectedAccountId === group.activeConnectedAccountId
+                    if (!member.enabled || !isOwnedQualifiedConnectedAccountGroupMemberV4(member)
+                        || member.connectedAccountId === group.activeConnectedAccountId
                         || member.state.autoDisabledReason !== 'model_not_entitled') continue;
                     await assertCurrent();
                     group = await api.updateMember({ token: params.token, mutation: {
@@ -409,10 +410,8 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
                 },
                 buildPatch: (group) => {
                     const member = group.members.find(
-                        (candidate) => (
-                            candidate.connectedAccountId
-                                === observedAccountId
-                        ),
+                        (candidate) => isOwnedQualifiedConnectedAccountGroupMemberV4(candidate)
+                            && candidate.connectedAccountId === observedAccountId,
                     );
                     if (!member) return null;
                     return {

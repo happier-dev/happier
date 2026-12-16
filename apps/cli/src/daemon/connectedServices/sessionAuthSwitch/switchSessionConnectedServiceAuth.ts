@@ -1,3 +1,4 @@
+import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { isDeepStrictEqual } from 'node:util';
@@ -865,11 +866,8 @@ function resolveGroupFallbackProfileId(input: Readonly<{
   activeProfileId: string;
 }>): string {
   const requestedFallbackProfileId = readNonEmptyString(input.requestedFallbackProfileId);
-  if (requestedFallbackProfileId) {
-    const requestedFallbackMember = input.group.members.find((member) =>
-      member.connectedAccountId === requestedFallbackProfileId && member.enabled !== false
-    ) ?? null;
-    if (requestedFallbackMember) return requestedFallbackProfileId;
+  if (requestedFallbackProfileId && groupHasEnabledMember({ group: input.group, profileId: requestedFallbackProfileId })) {
+    return requestedFallbackProfileId;
   }
   return input.activeProfileId;
 }
@@ -878,9 +876,8 @@ export function groupHasEnabledMember(input: Readonly<{
   group: QualifiedConnectedAccountGroupV4;
   profileId: string;
 }>): boolean {
-  return input.group.members.some((member) =>
-    member.connectedAccountId === input.profileId && member.enabled !== false
-  );
+  return input.group.members.some(member => isOwnedQualifiedConnectedAccountGroupMemberV4(member)
+    && member.connectedAccountId === input.profileId && member.enabled !== false);
 }
 
 function findTrackedSession(children: ReadonlyArray<TrackedSession>, sessionId: string): TrackedSession | null {

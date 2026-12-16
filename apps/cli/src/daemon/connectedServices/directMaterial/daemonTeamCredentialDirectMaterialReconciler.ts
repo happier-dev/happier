@@ -1,3 +1,4 @@
+import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
@@ -233,10 +234,9 @@ export function createDaemonTeamCredentialDirectMaterialReconciler(params: Reado
           } else if (source.kind === 'connected_pool') {
             const group = await readGroup(source, signal ?? new AbortController().signal);
             if (!group || group.incarnation !== source.poolIncarnation) return { resource, members: [] as readonly TeamCredentialSourceMemberV1[] };
-            members = group.members.filter((member) => member.enabled).map((member) => connectedMember({
-              service: source.target.service,
-              accountId: member.connectedAccountId,
-            }));
+            members = group.members.flatMap(member => member.enabled && isOwnedQualifiedConnectedAccountGroupMemberV4(member)
+              ? [connectedMember({ service: source.target.service, accountId: member.connectedAccountId })]
+              : []);
           } else {
             members = [{
               kind: 'provider_credential_slot',
@@ -281,7 +281,7 @@ export function createDaemonTeamCredentialDirectMaterialReconciler(params: Reado
               if (currentSource.kind !== 'connected_pool' || sourceMember.kind !== 'connected_account') return null;
               const group = await readGroup(currentSource, effectiveSignal);
               const groupMember = group?.members.find((candidate) => (
-                'connectedAccountId' in candidate && candidate.connectedAccountId === sourceMember.connectedAccountId && candidate.enabled
+                isOwnedQualifiedConnectedAccountGroupMemberV4(candidate) && candidate.connectedAccountId === sourceMember.connectedAccountId && candidate.enabled
               ));
               if (
                 !group

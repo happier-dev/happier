@@ -1,3 +1,4 @@
+import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountRef, ConnectedServiceCredentialRevisionV1 } from '@happier-dev/protocol';
 import type { ConnectedServiceAuthGroupSwitchResult } from './ConnectedServiceAuthGroupSwitchCoordinator';
 
@@ -18,7 +19,8 @@ export async function rotateReauthPools(event: ConnectedAccountReauthEvent, deps
         if (group.ref.service.pluginId !== event.account.service.pluginId
             || group.ref.service.localId !== event.account.service.localId
             || group.activeConnectedAccountId !== event.account.accountId
-            || !group.members.some(member => member.connectedAccountId === event.account.accountId && member.enabled)) continue;
+            || !group.members.some(member => isOwnedQualifiedConnectedAccountGroupMemberV4(member)
+                && member.connectedAccountId === event.account.accountId && member.enabled)) continue;
         await deps.switchAfterCredentialHealth({ ...event, groupId: group.ref.groupId });
     }
 }

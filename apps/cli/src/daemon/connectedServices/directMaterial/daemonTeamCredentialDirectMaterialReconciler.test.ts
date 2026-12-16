@@ -239,8 +239,11 @@ describe('daemon Team credential direct-material reconciler', () => {
         displayName: 'Shared pool', policy: { v: 2, autoSwitch: false, preTurnProbeMode: 'when_stale' },
         activeConnectedAccountId: account.accountId, generation: 1, runtimeStateRevision: 0,
         state: {}, createdAt: 1, updatedAt: 1,
-        members: [{ v: 1, connectedAccountId: account.accountId, priority: 1, enabled: true,
-          state: {}, createdAt: 1, updatedAt: 1 }],
+        members: [
+          { v: 1, connectedAccountId: account.accountId, priority: 1, enabled: true, state: {}, createdAt: 1, updatedAt: 1 },
+          { v: 1, memberKey: 'borrowed-share', teamCredential: { teamId: 'upstream-team', resourceId: 'upstream-share' },
+            priority: 2, enabled: true, state: {}, createdAt: 1, updatedAt: 1 },
+        ],
       });
       const readGroup = vi.fn(async () => group);
       const resourceSource = kind === 'account' ? source : {
@@ -280,7 +283,7 @@ describe('daemon Team credential direct-material reconciler', () => {
         sourceCredentialIncarnation: 'incarnation', publishedSourceVersion: snapshot.currentness.sourceVersion, recipients: [], nextCursor: null,
       });
       vi.mocked(withdrawTeamCredentialDirectMaterial).mockClear();
-      expect(await owner.reconcile('startup')).toMatchObject({ failures: [] });
+      await expect(owner.reconcile('startup')).resolves.toMatchObject({ failures: [] });
       expect(reads).toBe(1);
       expect(readGroup).toHaveBeenCalledTimes(kind === 'pool' ? 1 : 0);
       const initialSourceReads = sourceReads;

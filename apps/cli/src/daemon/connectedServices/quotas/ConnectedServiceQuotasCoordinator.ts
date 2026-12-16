@@ -1464,7 +1464,7 @@ export class ConnectedServiceQuotasCoordinator {
         buildPatch: (group) => {
           clearedFields = [];
           const member = group.members.find((candidate) => (
-            candidate.connectedAccountId.trim() === profileId
+            isOwnedQualifiedConnectedAccountGroupMemberV4(candidate) && candidate.connectedAccountId.trim() === profileId
           )) ?? null;
           if (!member) return null;
           const reconciled = reconcileMemberRuntimeStateWithFreshQuotaEvidence({
@@ -3582,8 +3582,9 @@ export class ConnectedServiceQuotasCoordinator {
     const profilesById = new Map(input.profiles.map(profile => [profile.ref.accountId, profile]));
     const resolveUsageIdentity = this.createQuotaUsageIdentityResolver(input.signal);
     const profiles = input.group.members.flatMap(member => {
+      if (!member.enabled || !isOwnedQualifiedConnectedAccountGroupMemberV4(member)) return [];
       const profile = profilesById.get(member.connectedAccountId);
-      return member.enabled && profile && isConnectedServiceCredentialHealthStatusUsable(profile.status) ? [profile] : [];
+      return profile && isConnectedServiceCredentialHealthStatusUsable(profile.status) ? [profile] : [];
     });
     if (profiles.length === 0) return;
     const storage = await this.admitAccountStorage(input.signal).catch(error => {
