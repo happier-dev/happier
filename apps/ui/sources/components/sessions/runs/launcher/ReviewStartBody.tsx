@@ -194,6 +194,7 @@ function StepWho(props: Props & Readonly<{ stepIndex: number; step: ReturnType<t
     const changeReviewers = (reviewers: typeof step.reviewers) => props.onChange(previous =>
         updateReviewLauncherStepInput(previous, props.stepIndex, current => ({ ...current, reviewers })));
     const source: ContextualStartSource = { ...props.source, where: null,
+        busy: props.disabled || props.source.busy,
         selectedIds: new Set(props.choices.flatMap(choice => {
             const positions = enginePositions.get(choice.reviewEngineId ?? choice.backendId) ?? [];
             return positions.length > 1 ? positions.map(index => reviewReviewerIdForSelectionV1(index))
@@ -240,6 +241,7 @@ function EngineStepWho(props: Readonly<{ source: ContextualStartSource; stepInde
     controls: Pick<React.ComponentProps<typeof ContextualStartComposerBody>, 'details' | 'whoAccessory'> }>) {
     const model = useContextualStartComposer(props.source, ADMISSIBLE);
     return <ContextualStartComposerBody model={model} presentationKey={`review-step:${props.stepIndex}`}
+        whoCommandScope={`review.start.step.${props.stepIndex}.who`}
         whoLabel={t('reviewWalkthrough.start.whoReviews')} {...props.controls} />;
 }
 
@@ -299,6 +301,7 @@ function ParticipantStepWho(props: Props & Readonly<{
     };
     const model = useContextualStartComposer(source, ADMISSIBLE);
     return <ContextualStartComposerBody model={model} presentationKey={`review-step:${props.stepIndex}`}
+        whoCommandScope={`review.start.step.${props.stepIndex}.who`}
         whoLabel={t('reviewWalkthrough.start.whoReviews')} {...props.controls} />;
 }
 

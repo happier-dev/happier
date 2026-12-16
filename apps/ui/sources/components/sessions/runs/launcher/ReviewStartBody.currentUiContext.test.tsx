@@ -6,6 +6,7 @@ import type { PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
 import { standardCleanup } from '@/dev/testkit';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { renderMountedCurrentUiContext } from '@/dev/testkit/harness/mountedCurrentUiContext';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { readCurrentUiContextActionReader } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { Item } from '@/components/ui/lists/Item';
@@ -37,6 +38,7 @@ it('edits the mounted Review controls through semantic commands and the existing
     const server = home.homes.a!;
     publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
     let draftInput: Record<string, unknown> = {};
+    const codexKey = 'agent:happier.agent.codex/codex';
     const engines = [
         { engineId: 'claude', label: 'Claude', enabled: true, structuredNarration: true },
         { engineId: 'codex', label: 'Codex', enabled: true, structuredNarration: true },
@@ -52,17 +54,34 @@ it('edits the mounted Review controls through semantic commands and the existing
                 && 'engineId' in draft.actionInput.narrator && typeof draft.actionInput.narrator.engineId === 'string'
                 ? draft.actionInput.narrator.engineId : null });
         return <ReviewStartBody input={draft.actionInput} onChange={draft.setUserActionInput}
-            source={{ enabled: true, where: null, sections: [], selectedIds: new Set() }} choices={[{
+            source={{ enabled: true, busy: disabled, where: null, selectedIds: new Set(), sections: [{
+                category: 'engine', section: { kind: 'static', id: 'engines', options: [
+                    { id: 'agent:happier.agent.claude/claude', label: 'Claude', onSelect: () => {} },
+                    { id: codexKey, label: 'Codex', onSelect: () => {} },
+                ] },
+            }] }} choices={[{
                 backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
                 targetKey: 'agent:happier.agent.claude/claude', backendId: 'claude', agentId: 'claude', title: 'Claude', disabled: false,
                 reviewInventoryItem: ReviewEngineListItemSchema.parse({ engineId: 'claude', label: 'Claude', enabled: true,
                     capabilities: { structuredNarration: true }, costConsent: { optionKey: 'confirmedCostWarning', title: 'Accept this run cost' } }),
+            }, {
+                backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                targetKey: codexKey, backendId: 'codex', agentId: 'codex', title: 'Codex', disabled: false,
             }]}
             transcriptAvailable walkthrough={walkthrough}
             narrator={{ plan, onSelect: engineId => draft.setUserActionInput(previous => ({ ...previous, narrator: { engineId } })) }}
             disabled={disabled} />;
     }
-    const screen = await renderMountedCurrentUiContext(<Draft />);
+    function ForegroundMenu() {
+        useCurrentUiContextLocalCommands([{
+            key: 'launcher-test.menu', title: 'Foreground menu', description: 'launcher-test.menu', invoke: () => {},
+        }], { foregroundOverlay: true });
+        return null;
+    }
+    function Surface({ overlay = false, disabled = false }: Readonly<{ overlay?: boolean; disabled?: boolean }>) {
+        return <><Draft disabled={disabled} />{overlay ? <ForegroundMenu /> : null}</>;
+    }
+    const screen = await renderMountedCurrentUiContext(<Surface />);
     const executor = createDefaultActionExecutor();
     const commands = () => readCurrentUiContextActionReader({ surface: 'agent' })!.readCurrentUiContext()!.commands;
     const invoke = async (control: string, input?: PluginUiJsonValueV1) => {
@@ -81,10 +100,23 @@ it('edits the mounted Review controls through semantic commands and the existing
     expect(await invoke('review.start.step.0.transcript', { value: true })).toMatchObject({ ok: true });
     expect(screen.tree.findAllByType(Item).find(row => row.props.testID === 'review-start-step:0:transcript')!
         .findByType(Switch).props.value).toBe(true);
+    await screen.update(<Surface overlay />);
+    await vi.waitFor(() => expect(commands().some(row => row.description === 'launcher-test.menu')).toBe(true));
+    expect(commands().some(row => row.description?.startsWith('review.start.step.0.who.edit'))).toBe(false);
+    await screen.pressByTestIdAsync('contextual-start-change-who');
+    expect(screen.findByTestId('contextual-start-done-who')).not.toBeNull();
+    await screen.pressByTestIdAsync('contextual-start-done-who');
+    expect(screen.findByTestId('contextual-start-change-who')).not.toBeNull();
+    await screen.update(<Surface />);
     expect(await invoke('review.start.steps.add')).toMatchObject({ ok: true });
     expect(await invoke('review.start.step.1.kind', { value: 'review' })).toMatchObject({ ok: true });
     expect(screen.tree.findAllByType(DropdownMenu).find(menu => menu.props.testID === 'review-start-step:1:menu:list')!
         .props.items.find((item: { id: string }) => item.id === 'review').checked).toBe(true);
+    expect(await invoke('review.start.step.1.who.activate', { id: codexKey })).toMatchObject({ ok: true });
+    expect(screen.getTextContent()).toContain('Codex');
+    expect(await invoke('review.start.step.0.who.edit')).toMatchObject({ ok: true });
+    expect(await invoke('review.start.step.0.who.activate', { id: codexKey })).toMatchObject({ ok: true });
+    expect(await invoke('review.start.step.0.who.activate', { id: codexKey })).toMatchObject({ ok: true });
     expect(await invoke('review.start.then', { value: 'fix' })).toMatchObject({ ok: true });
     expect(screen.tree.findByType(SegmentedChoiceItem).props.value).toBe('fix');
     expect(await invoke('review.start.walkthrough', { value: true })).toMatchObject({ ok: true });
@@ -102,7 +134,7 @@ it('edits the mounted Review controls through semantic commands and the existing
     expect(draftInput.outputs).toEqual([]);
     expect(draftInput).toMatchObject({ then: 'fix', steps: [
         { kind: 'review', instructions: 'Check account isolation', reviewers: [{ includeSessionTranscript: true }] },
-        { kind: 'review', instructions: '', reviewers: [] },
+        { kind: 'review', instructions: '', reviewers: [{ kind: 'engine', engineId: 'codex' }] },
     ] });
     expect(await invoke('review.start.step.0.focus', { value: 42 })).toMatchObject({ ok: false });
     const stale = commands().find(row => row.description?.startsWith('review.start.step.1.kind'))!;
@@ -111,6 +143,13 @@ it('edits the mounted Review controls through semantic commands and the existing
     expect(await executor.execute(ACTION_ID_FAMILIES_V1.current_ui_context[1], {
         commandId: stale.id, input: { value: 'verify' },
     }, { surface: 'agent' })).toMatchObject({ ok: false });
-    await screen.update(<Draft disabled />);
+    await screen.update(<Surface disabled />);
     expect(commands().some(row => row.description?.startsWith('review.start.'))).toBe(false);
+    await screen.update(<Surface />);
+    const roster = commands().find(row => row.description?.startsWith('review.start.step.0.who.activate'))!;
+    expect(roster).toBeDefined();
+    await screen.update(<></>);
+    expect(await executor.execute(ACTION_ID_FAMILIES_V1.current_ui_context[1], {
+        commandId: roster.id, input: { id: codexKey },
+    }, { surface: 'agent' })).toMatchObject({ ok: false, errorCode: 'unsupported_action' });
 });

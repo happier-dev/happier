@@ -26,6 +26,7 @@ import { getPermissionModeLabelForAgentType } from '@/sync/domains/permissions/p
 import { isPermissionMode } from '@/sync/domains/permissions/permissionTypes';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useDetailsTabPresentationField } from '@/components/appShell/panes/details/workspace/detailsTabLifetime';
 import { resolveExecutableModelParticipantDisplay, useExecutableParticipantLabels } from './useExecutableParticipantLabel';
 import { t } from '@/text';
@@ -199,10 +200,11 @@ type ModelSelection = Extract<ExecutableParticipantSelectionV1, { kind: 'model' 
  * under the list.
  * Change opens that recipe there too and sets the question aside until it closes.
  */
-export function ContextualStartComposerBody({ model, whoLabel, whoHint, question, whoContent, whoAccessory, details, presentationKey }: Readonly<{
+export function ContextualStartComposerBody({ model, whoLabel, whoHint, question, whoContent, whoAccessory, details, presentationKey, whoCommandScope }: Readonly<{
     model: ContextualStartComposerModel;
     /** The host's stable step identity within its Details tab, when responsive presenters remount. */
     presentationKey?: string;
+    whoCommandScope?: string;
     /** The host's word for the list ("Who reviews" on a Reviews start); "Who answers" otherwise. */
     whoLabel?: string;
     /** A quiet note at the Who label's trailing edge ("Pick two or more to run Fresh opinions"). */
@@ -384,6 +386,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
     }, [display.allSections, display.selectedIds, model.rootStep]);
     const hasChosen = chosenStep.sections.length > 0 || display.added.length > 0;
     const choosingWho = whoEditing || !hasChosen;
+    const toggleWhoEditing = () => setWhoEditing(value => !value);
     // Lab dpRev: the Who list always offers its search and, when it mixes kinds, one chip per kind beneath it.
     const whoKinds = React.useMemo(() => {
         const present = new Set(source.sections.filter(entry => model.admissible.who.includes(entry.category)
@@ -422,7 +425,9 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
                             row beside the role field (U8 R4 E3). */}
                         {hasChosen ? <View style={styles.linkSlot}><TextLinkButton testID={`contextual-start-${choosingWho ? 'done' : 'change'}-who`}
                             tone="strong" size="meta" label={t(choosingWho ? 'common.done' : 'common.change')}
-                            disabled={busy} onPress={() => setWhoEditing(value => !value)} /></View> : null}
+                            disabled={busy} onPress={toggleWhoEditing} /></View> : null}
+                        {whoCommandScope && hasChosen && !busy ? <WhoEditCommand scope={whoCommandScope}
+                            editing={choosingWho} onToggle={toggleWhoEditing} /> : null}
                         {addAgent ? <View style={styles.linkSlot}><TextLinkButton testID="contextual-start-add-agent-button" tone="strong" size="meta"
                             label={t('session.collaboration.discussion.secondOpinion.addAgentShort')}
                             disabled={busy || openRecipe !== null} onPress={startAdd} /></View> : null}
@@ -430,12 +435,13 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
             </View>
             <View style={styles.hang}>
                 <SelectionList testID="contextual-start-who" rootStep={choosingWho ? choosingStep : chosenStep}
+                    currentUiContextCommandScope={busy ? undefined : whoCommandScope}
                     inputValue={choosingWho ? source.search?.value : undefined}
                     onChangeInputValue={choosingWho ? source.search?.onChange : undefined}
                     inputAccessoryRow={choosingWho && whoFilters.length > 0
                         ? <SelectionListFilterChips filters={whoFilters} placement="row" testID="contextual-start-who-filters" /> : undefined}
                     selection={{ kind: 'multiple', selectedIds: display.selectedIds }}
-                    onSelect={() => undefined} onRequestClose={() => undefined}
+                    onSelect={() => undefined} onRequestClose={() => { if (whoCommandScope) setWhoEditing(false); }}
                     listAccessibilityLabel={whoLabel ?? t('agentStart.chips.engineTitle')}
                     optionsHostInlineControls selectionMark="check" surface="none" disableTransitions
                 />
@@ -459,6 +465,17 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
         </FieldItem> : null)}
         {!changing ? <ContextualStartWhere model={model} /> : null}
     </View>;
+}
+
+function WhoEditCommand({ scope, editing, onToggle }: Readonly<{ scope: string; editing: boolean; onToggle: () => void }>) {
+    const key = `${scope}.edit`;
+    useCurrentUiContextLocalCommands([{
+        key,
+        title: t(editing ? 'common.done' : 'common.change'),
+        description: `${key} — ${editing ? 'Finish editing the roster.' : 'Show other eligible reviewers.'}`,
+        invoke: onToggle,
+    }]);
+    return null;
 }
 
 /** A chosen recipe in one quiet line: model, Machine, folder and what it may do. */
