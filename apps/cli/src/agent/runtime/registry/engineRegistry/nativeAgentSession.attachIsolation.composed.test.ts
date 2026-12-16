@@ -27,9 +27,19 @@ import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerE
 import { runTerminalRemoteSessionModeLoop } from '@/agent/runtime/session/loop/runTerminalRemoteSessionModeLoop';
 import { withHerdrApi } from '@/integrations/herdr/herdrApi.testkit';
 import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
-import { writeStoredCredentialsForServerId } from '@/persistence';
-import { SessionProviderCliAttachPrepareRequestV1Schema } from '@happier-dev/protocol';
-import { createTerminalAttachmentId, readTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
+import { bindRequesterSessionCredentialScope, writeStoredCredentialsForServerId } from '@/persistence';
+import axios from 'axios';
+import { applyProviderSessionIdSessionMetadata, applyRuntimeDescriptorSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import nacl from 'tweetnacl';
+import { SessionMetadataTuplePatchSuccessV1Schema, SessionMetadataTuplePatchV1Schema, SessionProviderCliAttachPrepareRequestV1Schema } from '@happier-dev/protocol';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { decryptStoredSessionPayload, tryOpenSessionOwnerMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { writeSessionMarker } from '@/daemon/sessionRegistry';
+import { createTerminalAttachmentId, readTerminalHostAttachmentInfo, writeTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { waitForCondition } from '@/testkit/async/waitFor';
 
@@ -56,7 +66,7 @@ afterAll(() => pluginReloadController.shutdown());
 const attachAgent = {
   manifest: createPluginManifestV2Fixture({ id: 'acme.project-launch', contributes: { agents: [{
     id: 'agent', title: 'Native attach boundary Agent', runtime: { kind: 'custom' }, primary: 'sessions',
-    capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: false } },
+    capabilities: { sessions: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false } },
   }] } }),
   // A real installed Agent leaf supplies only its native presentation. It
   // cannot issue an execution identity, and an accidental model turn fails.
@@ -74,6 +84,70 @@ const attachAgent = {
   },
 };
 
+function createProtectedBorrowedClientHome() {
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.fixture`;
+    const machineKeys = nacl.box.keyPair();
+    const contentRoot = nacl.randomBytes(32);
+    const credentials = { token, encryption: {
+        type: 'dataKey' as const, machineKey: machineKeys.secretKey, publicKey: machineKeys.publicKey, contentRoot,
+    } };
+    const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 });
+    const currentness = createAccountEncryptionCurrentnessFixture({
+        mode: 'e2ee', accountScopedWriteV2At: 1, settingsVersion: 1,
+        contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(machineKeys.publicKey),
+    });
+    const settings = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
+        writePolicy, kind: 'account_settings', material: { type: 'contentRoot', contentRoot },
+        payload: {}, randomBytes: nacl.randomBytes,
+    }) };
+    let row: ReturnType<typeof createSessionRecordFixture> | undefined;
+    return {
+        credentials,
+        read: async (url: string, request: import('axios').AxiosRequestConfig | undefined) => {
+            if (request?.headers?.Authorization !== `Bearer ${token}`) return undefined;
+            const path = new URL(url).pathname;
+            if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+            if (path === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
+            if (path === '/v2/account/settings') return { status: 200, data: { content: settings, version: 1 } };
+            if (row && path === `/v2/sessions/${row.id}`) return { status: 200, data: { session: { ...row } } };
+            return undefined;
+        },
+        bind: async (id: string, metadata: ReturnType<typeof createTestMetadata>) => {
+            const admission = await createResourceDataKey({ credentials, mode: 'e2ee', suite: 'self', purpose: 'session' });
+            if (admission.mode !== 'e2ee') throw new Error('Expected the requester Session data key');
+            const fields = buildSessionMetadataEnvelopeFields({ credentials, writePolicy,
+                accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee', encryptionKey: admission.dataKey,
+                encryptionVariant: 'dataKey', metadata, agentState: null });
+            const record = createSessionRecordFixture({ id, encryptionMode: 'e2ee', metadataLayoutVersion: 1,
+                metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata,
+                agentState: fields.agentState, dataEncryptionKey: admission.dataEncryptionKey, share: null });
+            row = record;
+            vi.spyOn(axios, 'patch').mockImplementation(async (url, body, request) => {
+                expect(new URL(url).pathname).toBe(`/v2/sessions/${id}`);
+                expect(request?.headers?.Authorization).toBe(`Bearer ${token}`);
+                const patch = SessionMetadataTuplePatchV1Schema.parse(body);
+                if (patch.mode !== 'owner') throw new Error('Expected the requester owner tuple write');
+                record.ownerMetadata = patch.ownerMetadata;
+                record.metadata = patch.sharedMetadata.ciphertext;
+                record.metadataVersion += 1;
+                record.agentState = patch.agentState.ciphertext;
+                return { status: 200, data: SessionMetadataTuplePatchSuccessV1Schema.parse({
+                    success: true, metadataLayoutVersion: 1, sharedMetadata: { version: record.metadataVersion },
+                    agentState: { version: record.agentStateVersion },
+                }) };
+            });
+            return {
+                terminal: () => tryOpenSessionOwnerMetadata({ credentials, accountEncryptionMode: 'e2ee',
+                    rawSession: record })?.ownerMetadata.runtime?.terminal,
+                shared: () => decryptStoredSessionPayload({
+                    mode: 'e2ee', ctx: { encryptionVariant: 'dataKey', encryptionKey: admission.dataKey },
+                    value: typeof record.metadata === 'string' ? record.metadata : '',
+                }),
+            };
+        },
+    };
+}
+
 it.skipIf(process.platform === 'win32').for([
   { shape: 'owner-off', hosted: false },
   { shape: 'owner-off', hosted: true },
@@ -83,14 +157,17 @@ it.skipIf(process.platform === 'win32').for([
   { shape: 'withdrawn-during-host-resolution', hosted: true },
   { shape: 'owner-adoption', hosted: false },
   { shape: 'member-adoption', hosted: false },
+  { shape: 'protected-adoption', hosted: false },
   { shape: 'withdrawn-during-adoption-write', hosted: false },
 ] as const)('retains original requester custody before native attach effects ($shape, hosted=$hosted)', async ({ shape, hosted }, { task, onTestFinished }) => {
   await withHerdrApi(async api => {
     api.setServerVersion('0.9.3');
     const lifetime = new AbortController();
     const home = 'srv_s0_attach_agent';
-    const member = shape === 'member-off' || shape === 'member-adoption';
-    const adoption = shape === 'owner-adoption' || shape === 'member-adoption' || shape === 'withdrawn-during-adoption-write';
+    const protectedHome = shape === 'protected-adoption' ? createProtectedBorrowedClientHome() : null;
+    const member = shape === 'member-off' || shape === 'member-adoption' || protectedHome !== null;
+    const adoption = shape === 'owner-adoption' || shape === 'member-adoption'
+      || shape === 'protected-adoption' || shape === 'withdrawn-during-adoption-write';
     const unknown = shape === 'unknown';
     const custodian = member ? 'company' : 'requester';
     let runnerCommand = '';
@@ -102,6 +179,8 @@ it.skipIf(process.platform === 'win32').for([
       ordinaryAccountSession: !member && !unknown,
       ...(unknown ? { retainIncompleteRequesterCustody: true } : {}),
       machineAccess: { custodianAccountId: custodian, role: 'manage' },
+      ...(protectedHome ? { requesterCredentials: protectedHome.credentials, freshRequesterCustody: true,
+        readAdditionalHttpResponse: protectedHome.read } : {}),
       runnerIdentity: directory => {
         runnerCommand = `${process.execPath} ${join(directory, '.runner-snapshots', 'attach-runner', 'index.mjs')}`;
         return { pid: process.pid, processStartTimeMs: 1, processCommandHash: hashProcessCommand(runnerCommand), snapshotIdentity: 'snapshot:attach-runner' };
@@ -153,6 +232,19 @@ it.skipIf(process.platform === 'win32').for([
     const authorityFilePath = await createAgentRuntimeDaemonServiceAuthorityPath({ happyHomeDir: h.f.directory, publicReleaseRing: configuration.publicReleaseRing });
     await publishAgentRuntimeDaemonServiceAuthority({ happyHomeDir: h.f.directory, publicReleaseRing: configuration.publicReleaseRing,
       path: authorityFilePath, sessionId: h.sessionId, runner: h.runner, retainedAgent: h.retainedAgent, httpPort: address.port });
+    if (protectedHome) {
+      const { tracked, runner, retainedAgent } = h;
+      tracked.agentRuntimeDaemonServiceAuthorityFilePath = authorityFilePath;
+      tracked.hostedSession = { end: async () => true, observed: Promise.resolve() };
+      await writeSessionMarker({ trackingKey: tracked.trackingKey, pid: tracked.pid, happySessionId: h.sessionId,
+        startedBy: 'daemon', processStartTimeMs: runner.processStartTimeMs, processCommandHash: runner.processCommandHash,
+        runnerAgentSourceCustodyV1: retainedAgent.sourceCustody, agentRuntimeDaemonServiceAuthorityFilePath: authorityFilePath });
+      const homePost = vi.mocked(axios.post).getMockImplementation();
+      if (!homePost) throw new Error('Missing Home transport fixture');
+      vi.mocked(axios.post).mockImplementation(async (url, ...args) => String(url).endsWith('/project-rows/list')
+        ? { status: 200, data: { status: 'listed', coverage: 'complete', rows: [] } }
+        : await homePost(url, ...args));
+    }
     const source = await createRunnerAgentSessionRuntimeSource({ happyHomeDir: h.f.directory, publicReleaseRing: configuration.publicReleaseRing,
       authorityFilePath, expectedSessionId: h.sessionId });
     if (!source) throw new Error('Missing genuine native attach source');
@@ -192,18 +284,43 @@ it.skipIf(process.platform === 'win32').for([
       native = spawn(root.command[0]!, root.command.slice(1), { stdio: 'ignore', detached: true });
     });
     api.beforeResponse.set('pane.close', async () => { if (native) await terminateProcessTree(native, { ownedProcessGroup: true }); });
-    const session = createMutableApiSessionClientFixture({ sessionId: h.sessionId, metadata: createTestMetadata({ path: h.cwd,
-      ...(adoption ? { terminal: { mode: 'herdr',
-        herdr: { sessionName: 'attach', socketPath: api.socketPath, paneId: 'managed', terminalId: 'terminal_before_restart' },
-        controlServiceabilityV1: { v: 1, attachmentId: createTerminalAttachmentId(), state: 'unknown', observedAt: 1,
-          retired: true, reason: 'attachment_retired' } } } : {}),
-    }) });
+    // A previous host's descriptor survives the restart. Herdr now reports a
+    // different terminal in that pane. The protected runner only sees its shared layer.
+    const previousHandle = { kind: 'herdr' as const, sessionName: 'attach', socketPath: api.socketPath,
+      paneId: 'managed', terminalId: 'terminal_before_restart', attachmentId: createTerminalAttachmentId(),
+      attachMetadata: { attachStrategy: 'terminal_host' as const, topology: 'shared' as const,
+        locality: 'same_machine' as const, liveProbe: 'required' as const } };
+    const previousTerminal = { mode: 'herdr' as const, herdr: { sessionName: previousHandle.sessionName,
+      socketPath: previousHandle.socketPath, paneId: previousHandle.paneId, terminalId: previousHandle.terminalId },
+      controlServiceabilityV1: { v: 1 as const, attachmentId: previousHandle.attachmentId, state: 'unknown' as const,
+        observedAt: 1, retired: true, reason: 'attachment_retired' as const } };
+    const ownerRecord = protectedHome ? await protectedHome.bind(h.sessionId,
+      applyProviderSessionIdSessionMetadata(applyRuntimeDescriptorSessionMetadata(
+        createTestMetadata({ path: h.cwd, terminal: previousTerminal }),
+        { v: 1, agentId: source.identity.agentId, agent: {} },
+      ), { metadataKey: null, value: 'native-attach-session' })) : null;
+    if (protectedHome) await writeTerminalHostAttachmentInfo({ happyHomeDir: h.f.directory, sessionId: h.sessionId, handle: previousHandle });
+    const session = createMutableApiSessionClientFixture({ sessionId: h.sessionId,
+      metadata: createTestMetadata({ path: h.cwd, ...(adoption && !protectedHome ? { terminal: previousTerminal } : {}) }),
+      ...(protectedHome ? { overrides: { canWriteOwnerMetadata: () => false } } : {}),
+    });
     if (adoption) api.panes.add('managed');
     const attach = createProviderCliAttachSurface({ agentId: source.identity.agentId,
       resolveTarget: () => ({ ok: true, value: { baseUrl: 'http://127.0.0.1:43130' } }),
       createArgs: () => [], cliVersionArgs: ['--version'],
       resolveLaunchSpec: () => ({ source: 'managed', resolvedPath: nativePath, command: nativePath, args: [] }),
+      // The exact-tree launcher is source, so its real process needs workspace module resolution.
+      spawnProcess: (command, args, options) => spawn(command, [
+        '--conditions=happier-source', `--import=${join(args[0]!, '../../../../packages/cli-common/registerSourceRuntime.mjs')}`,
+        ...args,
+      ], options),
     });
+    const runnerCredentials = protectedHome ? bindRequesterSessionCredentialScope({ token: protectedHome.credentials.token,
+      encryption: { type: 'dataKey', machineKey: protectedHome.credentials.encryption.machineKey,
+        publicKey: protectedHome.credentials.encryption.publicKey } }, {
+      serverId: configuration.activeServerId, serverHttpBaseUrl: configuration.apiServerUrl,
+      requesterSession: { sessionId: h.sessionId, homeServerIdentityId: home, attribution: h.f.bootstrap.attribution },
+    }) : credentials;
     const plan = await createNativeAgentRuntimeSessionPlanFixture({
       identity: source.identity, createRuntime: source.createRuntime, authorizeNewTurn: source.authorizeNewTurn,
       agent: source.agentContribution, backend: projectEngineRuntimeContributionFromAgent(source.agentContribution, source.identity.agentId),
@@ -213,7 +330,9 @@ it.skipIf(process.platform === 'win32').for([
       executionSurfaces: { attach }, createSessionHostServiceOwners, generationSignal: lifetime.signal,
       reportSessionMetadataToDaemon: async () => {},
       resolveProviderCliAttachManagedServiceAccess: source.resolveProviderCliAttachManagedServiceAccess,
-      sessionInput: buildPluginSessionBindingInput({ credentials, directory: h.cwd, startedBy: 'daemon', startingMode: 'remote',
+      ...(protectedHome ? { attestSessionOpen: source.attestSessionOpen } : {}),
+      sessionInput: buildPluginSessionBindingInput({ credentials: runnerCredentials, directory: h.cwd, startedBy: 'daemon', startingMode: 'remote',
+        ...(protectedHome ? { existingSessionId: h.sessionId, resume: 'native-attach-session' } : {}),
         backendTarget: { kind: 'backend', backendId: source.identity.agentId },
         terminalRuntime: { mode: 'plain', requested: hosted ? 'herdr' : 'plain', herdrSessionName: 'attach', herdrSocketPath: api.socketPath } }),
     });
@@ -290,7 +409,7 @@ it.skipIf(process.platform === 'win32').for([
           return { refused: true, code: error instanceof PluginError ? error.code : undefined };
         });
         // November 2 guest fallback: provisioning-off members use the owner's OS user.
-        if (shape === 'owner-adoption' || shape === 'member-adoption') {
+        if (shape === 'owner-adoption' || shape === 'member-adoption' || shape === 'protected-adoption') {
           let effects = await readEffects();
           // The containing test already owns real process startup/census. Race
           // successful publication against actual external completion, rather
@@ -304,10 +423,28 @@ it.skipIf(process.platform === 'win32').for([
           expect({ attached: session.getAgentStateSnapshot()?.localControl?.attached === true, externalOutcome,
             prepareOutcomes, ...effects, privateErrors, privateThrows }).toEqual({ attached: true, externalOutcome: 'pending',
               prepareOutcomes: ['accepted', 'accepted'], versions: 2, native: 1, unknown: 0, privateErrors: [], privateThrows: [] });
-          expect(await readTerminalHostAttachmentInfo({ happyHomeDir: h.f.directory, sessionId: h.sessionId }))
-            .toMatchObject({ version: 3, lifecycle: 'borrowed', nativeClientProcess: { pid: expect.any(Number) } });
+          const attached = await readTerminalHostAttachmentInfo({ happyHomeDir: h.f.directory, sessionId: h.sessionId });
+          expect(attached).toMatchObject({ version: 3, lifecycle: 'borrowed', nativeClientProcess: { pid: expect.any(Number) } });
+          if (ownerRecord) {
+            if (!attached || attached.version !== 3) throw new Error('Expected the admitted borrowed attachment');
+            expect(created.daemonOpenIdentityPublication).toBe('descriptor');
+            expect(attached.attachmentId).not.toBe(previousHandle.attachmentId);
+            expect(ownerRecord.terminal()).toMatchObject({ mode: 'herdr', herdr: { terminalId: 'terminal_1' },
+              controlServiceabilityV1: { attachmentId: attached.attachmentId } });
+            expect(ownerRecord.shared()).not.toHaveProperty('terminal');
+            expect(session.getMetadataSnapshot()).not.toHaveProperty('terminal');
+          }
           await expect(session.rpcHandlerManager.invokeLocal('switch', { to: 'remote' })).resolves.toBe(true);
           await expect(externalAttach).resolves.toMatchObject({ result: { ok: true } });
+          if (ownerRecord && attached?.version === 3) {
+            expect(ownerRecord.terminal()).toMatchObject({ controlServiceabilityV1: {
+              attachmentId: attached.attachmentId, retired: true, reason: 'attachment_retired',
+            } });
+            expect(ownerRecord.shared()).not.toHaveProperty('terminal');
+            expect(session.getMetadataSnapshot()).not.toHaveProperty('terminal');
+            await vi.waitFor(() => expect(session.getAgentStateSnapshot()?.localControl)
+              .toMatchObject({ attached: false, canDetach: false }));
+          }
           expect(await readEffects()).toEqual({ versions: 2, native: 1, unknown: 0 });
         } else {
           await expect(externalAttach).resolves.toMatchObject({ result: { ok: false } });
