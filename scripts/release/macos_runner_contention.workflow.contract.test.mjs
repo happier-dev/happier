@@ -38,7 +38,7 @@ for (const devEntry of [false, true]) test(`nightly priority dev=${devEntry} con
     await execute({rest:{actions:{listWorkflowRuns:async request=>{
       assert.equal(request.workflow_id,'release.yml');assert.equal(request.status,'in_progress');
       assert.equal(request.event, devEntry ? 'workflow_dispatch' : undefined, 'scheduled dev excludes itself while alpha preserves all active release admission');
-      return {data:{total_count:count}};
+      return {data:{workflow_runs: count ? [{ display_title: 'RELEASE — Publish (manual)' }] : []}};
     }}}},{eventName:'schedule',repo:{owner:'owner',repo:'repo'}},{setOutput:(key,value)=>outputs[key]=value,notice:()=>{}});
     assert.equal(outputs.admitted,String(count===0));
   }
@@ -50,7 +50,7 @@ for (const devEntry of [false, true]) test(`nightly priority dev=${devEntry} con
     assert.equal(outputs.admitted, 'true');
   } else {
     const outputs = {};
-    await execute({ rest: { actions: { listWorkflowRuns: async () => ({ data: { total_count: 1 } }) } } },
+    await execute({ rest: { actions: { listWorkflowRuns: async () => ({ data: { workflow_runs: [{ display_title: 'RELEASE — Publish (manual)' }] } }) } } },
       { eventName: 'workflow_dispatch', repo: {} }, { setOutput: (key, value) => { outputs[key] = value; }, notice: () => {} });
     assert.equal(outputs.admitted, 'false', 'alpha manual ingress retains its priority decision');
   }

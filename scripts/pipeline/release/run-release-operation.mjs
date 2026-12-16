@@ -248,7 +248,7 @@ async function runHostedGraph(request, { env, read, resolveCommand, previous }) 
   });
 }
 
-async function executeHostedNpm(input, env) {
+export async function executeHostedNpm(input, env) {
   if (input.dryRun) return {};
   const npm = projectNpmGraphInputs(input, input.targets);
   if (!npm) return {};
@@ -269,7 +269,7 @@ async function executeHostedNpm(input, env) {
   return runHostedGraph(request, { env, read, resolveCommand, previous });
 }
 
-async function executeHostedDelivery(input, env) {
+export async function executeHostedDelivery(input, env) {
   if (!input.selected || input.dryRun) return;
   if (!shaPattern.test(input.sourceSha) || !shaPattern.test(input.controlSha)) {
     throw new Error('[release] delivery requires the admitted source and workflow control');
@@ -289,7 +289,7 @@ async function executeHostedDelivery(input, env) {
       && (run.status !== 'completed' || run.conclusion === 'success'));
     if (prior) previous[node.id] = { run: { ...resumeRun(request.repository, prior), controlSha: prior.head_sha } };
   }
-  return runHostedGraph(request, { env, read, resolveCommand, previous });
+  await runHostedGraph(request, { env, read, resolveCommand, previous });
 }
 
 function fromEnvironment(env) {
@@ -297,7 +297,7 @@ function fromEnvironment(env) {
   if (env.RELEASE_PRODUCT_REQUEST && (
     env.GITHUB_REPOSITORY !== 'happier-dev/happier' || env.WORKFLOW_REPOSITORY !== env.GITHUB_REPOSITORY
     || !['main', 'preview', 'dev', 'v0.3'].includes(env.GITHUB_REF_NAME)
-    || !['release.yml', 'nightly-alpha.yml', 'promote-server.yml', ...(input.product === 'hosted-ui' ? ['promote-ui.yml'] : [])].some((file) =>
+    || !['release.yml', 'promote-server.yml', ...(input.product === 'hosted-ui' ? ['promote-ui.yml'] : [])].some((file) =>
       env.GITHUB_WORKFLOW_REF === `${env.GITHUB_REPOSITORY}/.github/workflows/${file}@${env.GITHUB_REF}`)
   )) throw new Error('[release] release product requires trusted workflow control');
   if (input.entry === 'server-promotion' && env.GITHUB_WORKFLOW_REF !==

@@ -274,7 +274,9 @@ for (const [channel, environment] of [['dev', 'dev'], ['alpha', 'alpha'], ['stab
     needs.plan.outputs.changed_iroh_relay = String(changes.iroh_relay);
 
     const forced = { environment, validation_profile: 'integrated', force_deploy: true };
-    assert.equal(evaluate(job.if, forced, needs), true, 'the channel still publishes ordinary Docker images');
+    if (channel !== 'alpha') {
+      assert.equal(evaluate(job.if, forced, needs), true, 'the channel still publishes ordinary Docker images');
+    }
     const { docker } = projectDeliveryGraphInputs({ product: 'docker', environment });
     assert.equal(Object.keys(docker).some((key) => /iroh/iu.test(key)), false);
     const selected = publisher.on.workflow_call.inputs.build_iroh_relay?.default ?? false;
@@ -303,9 +305,9 @@ test('SQLite helper publication follows its release planner decision', async () 
   assert.equal(publishDocker.on.workflow_dispatch.inputs.build_sqlite_helper.default, false);
   assert.equal(plan.jobs.plan.outputs.changed_sqlite_helper, '${{ steps.plan.outputs.changed_sqlite_helper }}');
   const job = release.jobs.publish_docker;
-  for (const environment of ['dev', 'alpha']) {
-    assert.equal(evaluate(dockerRequestValue(job, 'buildSqliteHelper'), { environment }), true);
-  }
+  assert.equal(evaluate(dockerRequestValue(job, 'buildSqliteHelper'), { environment: 'dev' }), true);
+  const alpha = await readFile(join(repoRoot, 'scripts/pipeline/release/release-alpha.mjs'), 'utf8');
+  assert.match(alpha, /executeHostedDelivery\(\{[\s\S]*?product: 'docker',[\s\S]*?buildSqliteHelper: true/u);
   assert.equal(evaluate(dockerRequestValue(job, 'buildSqliteHelper'), { environment: 'production' }, {
     plan: { outputs: { changed_sqlite_helper: 'true' } },
   }), true);

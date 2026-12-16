@@ -17,16 +17,6 @@ test('dev and standard enter release.yml and consume a single admitted plan befo
   assert.equal(plan.steps.some(step => step.name === 'Validate release dispatch'), false, 'admitted dispatch is consumed, not re-admitted');
   assert.ok(plan.steps.some(step => step.id === 'public_sdk_analysis'), '0.3 public SDK planning remains intact');
 });
-test('alpha keeps its cross-ref ingress and source policy while consuming shared execution without native products', () => {
-  const alpha = workflow('nightly-alpha.yml');
-  assert.equal(alpha.on.schedule, undefined);
-  assert.equal(alpha.on.workflow_dispatch.inputs.source_ref.default, 'v0.3');
-  assert.equal(alpha.jobs.release_channel.uses, './.github/workflows/release-channel.yml');
-  assert.equal(alpha.jobs.release_channel.with.environment, 'alpha');
-  assert.equal(alpha.jobs.release_channel.with.ui_expo_action, 'none');
-  assert.equal(alpha.jobs.release_channel.with.desktop_mode, 'none');
-  assert.ok(alpha.jobs.performance);
-});
 test('shared channel retains trusted decisions and runner, and dev mobile waits for all verified candidates', () => {
   const channel = workflow('release-channel.yml');
   assert.ok(channel.jobs.trusted_decisions);

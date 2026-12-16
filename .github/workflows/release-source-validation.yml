@@ -90,6 +90,8 @@ on:
         value: ${{ jobs.results.outputs.mysql_result }}
       platform_result:
         value: ${{ jobs.results.outputs.platform_result }}
+      required_gates:
+        value: ${{ jobs.results.outputs.required_gates }}
       trust_roots_result:
         value: ${{ jobs.results.outputs.trust_roots_result }}
 
@@ -432,6 +434,12 @@ jobs:
       mysql_result: ${{ steps.evidence.outputs.mysql_result }}
       platform_result: ${{ steps.evidence.outputs.platform_result }}
       trust_roots_result: ${{ steps.evidence.outputs.trust_roots_result }}
+      required_gates: >-
+        {
+          "mysqlContract": ${{ toJSON(needs.source_plan.outputs.run_mysql == 'true') }},
+          "platformServices": ${{ toJSON(needs.source_plan.outputs.run_platform == 'true') }},
+          "trustRoots": ${{ toJSON(needs.source_plan.outputs.run_trust_roots == 'true') }}
+        }
     steps:
       - name: Verify and project source-validation results
         id: evidence

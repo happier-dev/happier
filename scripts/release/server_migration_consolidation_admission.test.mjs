@@ -143,7 +143,7 @@ test('every orchestrated release channel plan runs the consolidation check and n
   assert.equal(step.if, undefined, 'the version owner, not a workflow condition, decides applicability');
   assert.ok(steps.indexOf(step) > steps.indexOf(checkout));
 
-  for (const [workflow, job] of [['release.yml', 'plan_production'], ['release.yml', 'plan_dev'], ['nightly-alpha.yml', 'plan_alpha']]) {
+  for (const [workflow, job] of [['release.yml', 'plan_production'], ['release.yml', 'plan_dev']]) {
     const parsed = YAML.parse(await readFile(join(workflowsDir, workflow), 'utf8'));
     assert.equal(parsed.jobs[job]?.uses, './.github/workflows/release-channel-plan.yml', `${workflow} ${job}`);
   }

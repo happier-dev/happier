@@ -398,35 +398,25 @@ test('runtime consumers require the external signed Mutagen engine release gate'
   const raw = await readFile(join(repoRoot, '.github', 'workflows', 'release-channel.yml'), 'utf8');
   const workflow = YAML.parse(raw);
   const gateJobName = 'mutagen_engine_release_gate';
-  const gateJobNames = Object.entries(workflow.jobs)
-    .filter(([, job]) => (job.steps ?? []).some(
-      (step) => step.env?.HAPPIER_TEST_MUTAGEN_ENGINE_LIVE_ACQUISITION === '1',
-    ))
-    .map(([name]) => name);
-  assert.deepEqual(
-    gateJobNames,
-    [gateJobName],
-    'release.yml must keep exactly one Mutagen managed-component preflight gate',
-  );
-
   const gate = workflow.jobs[gateJobName];
   assert.deepEqual(gate.needs, ['plan', 'trusted_decisions'], 'the Mutagen gate must run after the release plan');
   assert.equal(gate.permissions?.contents, 'read');
   assert.match(gate.if, /inputs\.dry_run != true/);
   assert.match(gate.if, /publish_cli_binaries_needed/);
-  const checkouts = gate.steps.filter((step) => String(step.uses ?? '').startsWith('actions/checkout'));
+  assert.equal(gate.with.source_sha, '${{ needs.plan.outputs.source_sha }}');
+  const alpha = YAML.parse(await readFile(join(repoRoot, '.github', 'workflows', 'nightly-alpha.yml'), 'utf8'));
+  assert.equal(alpha.jobs.mutagen.uses, gate.uses);
+  assert.equal(alpha.jobs.mutagen.with.source_sha, '${{ needs.resolve_resume.outputs.source_sha }}');
+  const signedEngine = YAML.parse(await readFile(join(repoRoot, gate.uses), 'utf8')).jobs.verify;
+  const checkouts = signedEngine.steps.filter((step) => String(step.uses ?? '').startsWith('actions/checkout'));
   assert.equal(checkouts.length, 1);
-  assert.equal(
-    checkouts[0].with.ref,
-    '${{ needs.plan.outputs.source_sha }}',
-    'the gate must acquire the exact source verified by the release plan, including dry runs',
-  );
+  assert.equal(checkouts[0].with.ref, '${{ inputs.source_sha }}');
   assert.equal(checkouts[0].with.repository, '${{ github.repository }}');
   assert.equal(checkouts[0].with['persist-credentials'], false);
 
-  const install = gate.steps.find((step) => String(step.uses ?? '').startsWith('./.github/actions/install-pnpm-dependencies'));
+  const install = signedEngine.steps.find((step) => String(step.uses ?? '').startsWith('./.github/actions/install-pnpm-dependencies'));
   assert.ok(install, 'the gate must install workspace dependencies through the existing shared action');
-  const liveRuns = gate.steps.filter((step) => step.env?.HAPPIER_TEST_MUTAGEN_ENGINE_LIVE_ACQUISITION === '1');
+  const liveRuns = signedEngine.steps.filter((step) => step.env?.HAPPIER_TEST_MUTAGEN_ENGINE_LIVE_ACQUISITION === '1');
   assert.equal(liveRuns.length, 1, 'the gate must run only the existing live acquisition test without duplicating its assertions');
   assert.match(
     liveRuns[0].run,
@@ -581,12 +571,12 @@ test('release workflow consumes the public validation profile, projects exact-ca
     '${{ needs.plan.outputs.validation_profile }}',
   );
 
-  for (const environment of ['preview', 'production', 'dev', 'alpha']) {
+  for (const environment of ['preview', 'production', 'dev']) {
     for (const [output, projection] of [['release_notes_github_markdown', 'github_markdown'], ['release_notes_expo_message', 'expo_message']]) {
       const projected = `projected-${projection}`;
       assert.equal(evaluate(candidate.outputs[output], { environment }, { plan: { outputs: { release_message: 'admitted rolling message' } } }, {},
         { release_notes: { outputs: { [projection]: projected } } }),
-      ['dev', 'alpha'].includes(environment) ? 'admitted rolling message' : projected);
+      environment === 'dev' ? 'admitted rolling message' : projected);
     }
   }
   assert.match(
@@ -632,10 +622,13 @@ test('release workflow consumes the public validation profile, projects exact-ca
     /actions\/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9/,
   );
   const artifactName = status.steps.find((step) => String(step.uses ?? '').startsWith('actions/upload-artifact@')).with.name;
-  for (const environment of ['production', 'dev', 'alpha']) {
+  for (const environment of ['production', 'dev']) {
     assert.equal(evaluate(artifactName, { environment }, {}),
-      ['dev', 'alpha'].includes(environment) ? `happier-release-status-${environment}` : 'happier-release-status');
+      environment === 'dev' ? 'happier-release-status-dev' : 'happier-release-status');
   }
+  const alpha = YAML.parse(await readFile(join(repoRoot, '.github/workflows/nightly-alpha.yml'), 'utf8'));
+  const alphaArtifact = alpha.jobs.finalize.steps.find((step) => String(step.uses ?? '').startsWith('actions/upload-artifact@'));
+  assert.equal(alphaArtifact.with.name, 'happier-release-status-alpha');
 });
 
 test('one channel verification resolves the selected product suite union once', async () => {
@@ -653,6 +646,6 @@ test('canonical planning consumes artifact decisions and adds only admitted resu
     assert.equal(decision(product), 'false', 'unrequested standard products stay out');
     assert.equal(decision(product, {bump: {[`publish_${product}`]: 'true'}}), 'true');
     assert.equal(decision(product, {resume: {[resumed]: 'true'}}), 'true');
-    for (const environment of ['dev', 'alpha']) assert.equal(decision(product, {}, environment), 'true');
+    assert.equal(decision(product, {}, 'dev'), 'true');
   }
 });

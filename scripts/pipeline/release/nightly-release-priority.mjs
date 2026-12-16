@@ -3,11 +3,19 @@ export async function checkNightlyReleasePriority({ github, context, core, devEn
     core.setOutput('admitted', 'true');
     return;
   }
-  const { data } = await github.rest.actions.listWorkflowRuns({
-    ...context.repo, workflow_id: 'release.yml', status: 'in_progress', per_page: 1,
+  const query = {
+    ...context.repo, workflow_id: 'release.yml', status: 'in_progress', per_page: 100,
     ...(devEntry ? { event: 'workflow_dispatch' } : {}),
-  });
-  const admitted = data.total_count === 0;
+  };
+  let admitted = true;
+  for (let page = 1; ; page += 1) {
+    const { data: { workflow_runs: runs } } = await github.rest.actions.listWorkflowRuns({ ...query, page });
+    if (runs.some((run) => !run.display_title?.startsWith('RELEASE node ('))) {
+      admitted = false;
+      break;
+    }
+    if (runs.length < query.per_page) break;
+  }
   core.setOutput('admitted', String(admitted));
   if (!admitted) core.notice('Nightly skipped: a release is in progress. The next nightly can retry.');
 }

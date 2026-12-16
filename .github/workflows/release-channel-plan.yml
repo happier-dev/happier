@@ -91,18 +91,18 @@ jobs:
       bump_plugin_sdk: ${{ steps.bump_plan.outputs.bump_plugin_sdk }}
       bump_sdk: ${{ steps.bump_plan.outputs.bump_sdk }}
       should_bump: ${{ steps.bump_plan.outputs.should_bump }}
-      publish_cli: ${{ format('{0}', (inputs.environment == 'dev' || inputs.environment == 'alpha') && 'true' || (steps.bump_plan.outputs.publish_cli)) }}
-      publish_stack: ${{ format('{0}', (inputs.environment == 'dev' || inputs.environment == 'alpha') && 'true' || (steps.resolve_resume.outputs.stack_requested == 'true' || steps.bump_plan.outputs.publish_stack == 'true')) }}
-      publish_server: ${{ (inputs.environment == 'dev' || inputs.environment == 'alpha') && 'false' || (steps.bump_plan.outputs.publish_server) }}
-      publish_plugin_sdk: ${{ (inputs.environment == 'dev' || inputs.environment == 'alpha') && 'false' || (steps.bump_plan.outputs.publish_plugin_sdk) }}
-      publish_plugins: ${{ (inputs.environment == 'dev' || inputs.environment == 'alpha') && '[]' || (steps.select_plugins.outputs.publish_plugins) }}
-      publish_sdk: ${{ (inputs.environment == 'dev' || inputs.environment == 'alpha') && 'false' || (steps.bump_plan.outputs.publish_sdk) }}
+      publish_cli: ${{ format('{0}', (inputs.environment == 'dev') && 'true' || (steps.bump_plan.outputs.publish_cli)) }}
+      publish_stack: ${{ format('{0}', (inputs.environment == 'dev') && 'true' || (steps.resolve_resume.outputs.stack_requested == 'true' || steps.bump_plan.outputs.publish_stack == 'true')) }}
+      publish_server: ${{ (inputs.environment == 'dev') && 'false' || (steps.bump_plan.outputs.publish_server) }}
+      publish_plugin_sdk: ${{ (inputs.environment == 'dev') && 'false' || (steps.bump_plan.outputs.publish_plugin_sdk) }}
+      publish_plugins: ${{ (inputs.environment == 'dev') && '[]' || (steps.select_plugins.outputs.publish_plugins) }}
+      publish_sdk: ${{ (inputs.environment == 'dev') && 'false' || (steps.bump_plan.outputs.publish_sdk) }}
       source_sha: ${{ steps.planning_source.outputs.source_sha }}
-      publish_server_runtime_needed: ${{ format('{0}', (inputs.environment == 'dev' || inputs.environment == 'alpha') && 'true' || (steps.resolve_resume.outputs.server_requested == 'true' || steps.bump_plan.outputs.publish_server_runtime == 'true')) }}
-      publish_cli_binaries_needed: ${{ format('{0}', (inputs.environment == 'dev' || inputs.environment == 'alpha') && 'true' || (steps.resolve_resume.outputs.cli_requested == 'true' || steps.bump_plan.outputs.publish_cli_binaries == 'true')) }}
+      publish_server_runtime_needed: ${{ format('{0}', (inputs.environment == 'dev') && 'true' || (steps.resolve_resume.outputs.server_requested == 'true' || steps.bump_plan.outputs.publish_server_runtime == 'true')) }}
+      publish_cli_binaries_needed: ${{ format('{0}', (inputs.environment == 'dev') && 'true' || (steps.resolve_resume.outputs.cli_requested == 'true' || steps.bump_plan.outputs.publish_cli_binaries == 'true')) }}
       publish_homebrew_tap_needed: ${{ fromJSON(steps.request.outputs.request_json).environment == 'production' && vars.HOMEBREW_TAP_REPO_NAME != '' && (steps.resolve_resume.outputs.cli_requested == 'true' || steps.bump_plan.outputs.publish_cli_binaries == 'true') }}
-      publish_runner_binaries_needed: ${{ format('{0}', (inputs.environment == 'dev' || inputs.environment == 'alpha') && 'true' || (steps.resolve_resume.outputs.runner_requested == 'true' || steps.bump_plan.outputs.publish_runner_binaries == 'true')) }}
-      publish_ui_web_needed: ${{ format('{0}', (inputs.environment == 'dev' || inputs.environment == 'alpha') && 'true' || (steps.resolve_resume.outputs.ui_web_requested == 'true' || steps.bump_plan.outputs.publish_ui_web == 'true')) }}
+      publish_runner_binaries_needed: ${{ format('{0}', (inputs.environment == 'dev') && 'true' || (steps.resolve_resume.outputs.runner_requested == 'true' || steps.bump_plan.outputs.publish_runner_binaries == 'true')) }}
+      publish_ui_web_needed: ${{ format('{0}', (inputs.environment == 'dev') && 'true' || (steps.resolve_resume.outputs.ui_web_requested == 'true' || steps.bump_plan.outputs.publish_ui_web == 'true')) }}
       reuse_ui_web_version: ${{ steps.ui_web_candidate.outputs.reuse_version }}
       validation_profile: ${{ fromJSON(steps.request.outputs.request_json).validation_profile }}
       compatibility_analysis_required: ${{ steps.plan.outputs.compatibility_analysis_required }}
@@ -159,10 +159,10 @@ jobs:
             const request = JSON.parse(process.env.REQUEST_JSON);
             const admitted = JSON.parse(process.env.ADMISSION_JSON);
             const environment = process.env.RELEASE_ENVIRONMENT;
-            const rolling = environment === "dev" || environment === "alpha";
+            const rolling = environment === "dev";
             const result = { ...request, ...admitted, environment,
               authorized_promotion_source_sha: admitted.source_sha,
-              ...(rolling ? { source_ref: environment === "alpha" ? "v0.3" : "dev", source_branch: environment === "alpha" ? "v0.3" : "dev", validation_profile: "integrated", checks_profile: resolveNormalReleaseProfile("integrated").checksProfile, deploy_targets: "", ui_expo_action: "none", desktop_mode: "none", force_deploy: false, dry_run: false, waive_ci: false } : {}),
+              ...(rolling ? { source_ref: "dev", source_branch: "dev", validation_profile: "integrated", checks_profile: resolveNormalReleaseProfile("integrated").checksProfile, deploy_targets: "", ui_expo_action: "none", desktop_mode: "none", force_deploy: false, dry_run: false, waive_ci: false } : {}),
             };
             appendFileSync(process.env.GITHUB_OUTPUT, `request_json=${JSON.stringify(result)}\n`);
           '
@@ -174,7 +174,7 @@ jobs:
           include_validation_suites: ${{ fromJSON(steps.request.outputs.request_json).include_validation_suites }}
           waive_validation_suites: ${{ fromJSON(steps.request.outputs.request_json).waive_validation_suites }}
           origin_run_id: ${{ fromJSON(steps.request.outputs.request_json).resume_run_id }}
-          expected_workflow: ${{ inputs.environment == 'alpha' && '.github/workflows/nightly-alpha.yml' || '.github/workflows/release.yml' }}
+          expected_workflow: .github/workflows/release.yml
           expected_channel: ${{ fromJSON(steps.request.outputs.request_json).environment }}
           expected_source_sha: ${{ fromJSON(steps.request.outputs.request_json).authorized_promotion_source_sha }}
           expected_operation_id: ${{ fromJSON(steps.request.outputs.request_json).hmaint_operation_id }}
@@ -206,7 +206,7 @@ jobs:
           fi
         working-directory: release-source
       - name: Resolve rolling channel risk since the last promoted source
-        if: ${{ (inputs.environment == 'dev' || inputs.environment == 'alpha') && steps.resolve_resume.outputs.verification_risks_json == '' }}
+        if: ${{ (inputs.environment == 'dev') && steps.resolve_resume.outputs.verification_risks_json == '' }}
         id: rolling_risk
         working-directory: release-source
         env:
@@ -254,7 +254,7 @@ jobs:
             --approval-value "$QUALIFIED_V4_ACTIVATION_APPROVAL" \
             --summary-file "$GITHUB_STEP_SUMMARY"
         working-directory: release-source
-        if: ${{ !(inputs.environment == 'dev' || inputs.environment == 'alpha') && (true) }}
+        if: ${{ !(inputs.environment == 'dev') && (true) }}
       - name: Require consolidated 0.3 server migrations
         run: |
           set -euo pipefail
@@ -283,9 +283,9 @@ jobs:
             --head "$plan_head_sha" \
             --out "$GITHUB_OUTPUT"
         working-directory: release-source
-        if: ${{ !(inputs.environment == 'dev' || inputs.environment == 'alpha') && (true) }}
+        if: ${{ !(inputs.environment == 'dev') && (true) }}
       - name: Verify pinned Iroh version parity
-        if: ${{ !(inputs.environment == 'dev' || inputs.environment == 'alpha') && (steps.plan.outputs.changed_iroh_transport == 'true' || steps.plan.outputs.changed_iroh_relay == 'true') }}
+        if: ${{ !(inputs.environment == 'dev') && (steps.plan.outputs.changed_iroh_transport == 'true' || steps.plan.outputs.changed_iroh_relay == 'true') }}
         run: |
           set -euo pipefail
           node packages/iroh-native/scripts/verify-iroh-lock-parity.mjs
@@ -306,7 +306,7 @@ jobs:
             --head "$plan_head_sha" \
             --out "$GITHUB_OUTPUT"
         working-directory: release-source
-        if: ${{ !(inputs.environment == 'dev' || inputs.environment == 'alpha') && (true) }}
+        if: ${{ !(inputs.environment == 'dev') && (true) }}
       - name: Release plan summary
         env:
           APP_BASELINE_TAG: ${{ steps.versioned_plan.outputs.app_baseline_tag || 'none' }}
@@ -381,7 +381,7 @@ jobs:
             echo "- SDK: \`$VERSIONED_SDK_CHANGED\`"
           } >> "$GITHUB_STEP_SUMMARY"
         working-directory: release-source
-        if: ${{ !(inputs.environment == 'dev' || inputs.environment == 'alpha') && (true) }}
+        if: ${{ !(inputs.environment == 'dev') && (true) }}
       - name: Select publishable plugins
         id: select_plugins
         env:
@@ -392,7 +392,7 @@ jobs:
             --select-targets "$DEPLOY_TARGETS" \
             --github-output "$GITHUB_OUTPUT"
         working-directory: release-source
-        if: ${{ !(inputs.environment == 'dev' || inputs.environment == 'alpha') && (true) }}
+        if: ${{ !(inputs.environment == 'dev') && (true) }}
       - name: Resolve publish + bump plan
         id: bump_plan
         env:
@@ -467,7 +467,7 @@ jobs:
             --resume-server-version "${RESUME_SERVER_VERSION}" \
             --github-output "$GITHUB_OUTPUT"
         working-directory: release-source
-        if: ${{ !(inputs.environment == 'dev' || inputs.environment == 'alpha') && (true) }}
+        if: ${{ !(inputs.environment == 'dev') && (true) }}
       - name: Resolve immutable UI-web candidate
         id: ui_web_candidate
         env:
@@ -484,10 +484,10 @@ jobs:
             --resume-version "$RESUME_VERSION" \
             --github-output "$GITHUB_OUTPUT"
         working-directory: release-source
-        if: ${{ !(inputs.environment == 'dev' || inputs.environment == 'alpha') && (true) }}
+        if: ${{ !(inputs.environment == 'dev') && (true) }}
       - name: Resolve selected public SDK versions before approval admission
         id: public_sdk_versions
-        if: ${{ !(inputs.environment == 'dev' || inputs.environment == 'alpha') && (steps.bump_plan.outputs.publish_plugin_sdk == 'true' || steps.bump_plan.outputs.publish_sdk == 'true') }}
+        if: ${{ !(inputs.environment == 'dev') && (steps.bump_plan.outputs.publish_plugin_sdk == 'true' || steps.bump_plan.outputs.publish_sdk == 'true') }}
         env:
           RELEASE_CHANNEL: ${{ fromJSON(steps.request.outputs.request_json).environment }}
           SOURCE_REF: ${{ fromJSON(steps.request.outputs.request_json).environment == 'production' && 'main' || 'preview' }}
@@ -509,7 +509,7 @@ jobs:
             --github-output "$GITHUB_OUTPUT"
         working-directory: release-source
       - name: Install dependencies for public SDK API generation
-        if: ${{ !(inputs.environment == 'dev' || inputs.environment == 'alpha') && (steps.bump_plan.outputs.publish_plugin_sdk == 'true' || steps.bump_plan.outputs.publish_sdk == 'true') }}
+        if: ${{ !(inputs.environment == 'dev') && (steps.bump_plan.outputs.publish_plugin_sdk == 'true' || steps.bump_plan.outputs.publish_sdk == 'true') }}
         env:
           npm_config_production: "false"
         uses: ./.github/actions/install-pnpm-dependencies
@@ -517,7 +517,7 @@ jobs:
           args: --frozen-lockfile
           working-directory: release-source
       - name: Prepare public SDK declarations for API generation
-        if: ${{ !(inputs.environment == 'dev' || inputs.environment == 'alpha') && (steps.bump_plan.outputs.publish_plugin_sdk == 'true' || steps.bump_plan.outputs.publish_sdk == 'true') }}
+        if: ${{ !(inputs.environment == 'dev') && (steps.bump_plan.outputs.publish_plugin_sdk == 'true' || steps.bump_plan.outputs.publish_sdk == 'true') }}
         env:
           PUBLISH_PLUGIN_SDK: ${{ steps.bump_plan.outputs.publish_plugin_sdk }}
           PUBLISH_SDK: ${{ steps.bump_plan.outputs.publish_sdk }}
@@ -533,7 +533,7 @@ jobs:
         working-directory: release-source
       - name: Compare public SDK APIs for the exact planning source
         id: public_sdk_analysis
-        if: ${{ !(inputs.environment == 'dev' || inputs.environment == 'alpha') && (steps.bump_plan.outputs.publish_plugin_sdk == 'true' || steps.bump_plan.outputs.publish_sdk == 'true') }}
+        if: ${{ !(inputs.environment == 'dev') && (steps.bump_plan.outputs.publish_plugin_sdk == 'true' || steps.bump_plan.outputs.publish_sdk == 'true') }}
         env:
           RELEASE_CHANNEL: ${{ fromJSON(steps.request.outputs.request_json).environment }}
           PLAN_BASE_REF: ${{ fromJSON(steps.request.outputs.request_json).base_ref }}
@@ -642,18 +642,18 @@ jobs:
           PLAN_bump_plugin_sdk: ${{ steps.bump_plan.outputs.bump_plugin_sdk }}
           PLAN_bump_sdk: ${{ steps.bump_plan.outputs.bump_sdk }}
           PLAN_should_bump: ${{ steps.bump_plan.outputs.should_bump }}
-          PLAN_publish_cli: ${{ format('{0}', (inputs.environment == 'dev' || inputs.environment == 'alpha') && 'true' || (steps.bump_plan.outputs.publish_cli)) }}
-          PLAN_publish_stack: ${{ format('{0}', (inputs.environment == 'dev' || inputs.environment == 'alpha') && 'true' || (steps.resolve_resume.outputs.stack_requested == 'true' || steps.bump_plan.outputs.publish_stack == 'true')) }}
-          PLAN_publish_server: ${{ (inputs.environment == 'dev' || inputs.environment == 'alpha') && 'false' || (steps.bump_plan.outputs.publish_server) }}
-          PLAN_publish_plugin_sdk: ${{ (inputs.environment == 'dev' || inputs.environment == 'alpha') && 'false' || (steps.bump_plan.outputs.publish_plugin_sdk) }}
-          PLAN_publish_plugins: ${{ (inputs.environment == 'dev' || inputs.environment == 'alpha') && '[]' || (steps.select_plugins.outputs.publish_plugins) }}
-          PLAN_publish_sdk: ${{ (inputs.environment == 'dev' || inputs.environment == 'alpha') && 'false' || (steps.bump_plan.outputs.publish_sdk) }}
+          PLAN_publish_cli: ${{ format('{0}', (inputs.environment == 'dev') && 'true' || (steps.bump_plan.outputs.publish_cli)) }}
+          PLAN_publish_stack: ${{ format('{0}', (inputs.environment == 'dev') && 'true' || (steps.resolve_resume.outputs.stack_requested == 'true' || steps.bump_plan.outputs.publish_stack == 'true')) }}
+          PLAN_publish_server: ${{ (inputs.environment == 'dev') && 'false' || (steps.bump_plan.outputs.publish_server) }}
+          PLAN_publish_plugin_sdk: ${{ (inputs.environment == 'dev') && 'false' || (steps.bump_plan.outputs.publish_plugin_sdk) }}
+          PLAN_publish_plugins: ${{ (inputs.environment == 'dev') && '[]' || (steps.select_plugins.outputs.publish_plugins) }}
+          PLAN_publish_sdk: ${{ (inputs.environment == 'dev') && 'false' || (steps.bump_plan.outputs.publish_sdk) }}
           PLAN_source_sha: ${{ steps.planning_source.outputs.source_sha }}
-          PLAN_publish_server_runtime_needed: ${{ format('{0}', (inputs.environment == 'dev' || inputs.environment == 'alpha') && 'true' || (steps.resolve_resume.outputs.server_requested == 'true' || steps.bump_plan.outputs.publish_server_runtime == 'true')) }}
-          PLAN_publish_cli_binaries_needed: ${{ format('{0}', (inputs.environment == 'dev' || inputs.environment == 'alpha') && 'true' || (steps.resolve_resume.outputs.cli_requested == 'true' || steps.bump_plan.outputs.publish_cli_binaries == 'true')) }}
+          PLAN_publish_server_runtime_needed: ${{ format('{0}', (inputs.environment == 'dev') && 'true' || (steps.resolve_resume.outputs.server_requested == 'true' || steps.bump_plan.outputs.publish_server_runtime == 'true')) }}
+          PLAN_publish_cli_binaries_needed: ${{ format('{0}', (inputs.environment == 'dev') && 'true' || (steps.resolve_resume.outputs.cli_requested == 'true' || steps.bump_plan.outputs.publish_cli_binaries == 'true')) }}
           PLAN_publish_homebrew_tap_needed: ${{ fromJSON(steps.request.outputs.request_json).environment == 'production' && vars.HOMEBREW_TAP_REPO_NAME != '' && (steps.resolve_resume.outputs.cli_requested == 'true' || steps.bump_plan.outputs.publish_cli_binaries == 'true') }}
-          PLAN_publish_runner_binaries_needed: ${{ format('{0}', (inputs.environment == 'dev' || inputs.environment == 'alpha') && 'true' || (steps.resolve_resume.outputs.runner_requested == 'true' || steps.bump_plan.outputs.publish_runner_binaries == 'true')) }}
-          PLAN_publish_ui_web_needed: ${{ format('{0}', (inputs.environment == 'dev' || inputs.environment == 'alpha') && 'true' || (steps.resolve_resume.outputs.ui_web_requested == 'true' || steps.bump_plan.outputs.publish_ui_web == 'true')) }}
+          PLAN_publish_runner_binaries_needed: ${{ format('{0}', (inputs.environment == 'dev') && 'true' || (steps.resolve_resume.outputs.runner_requested == 'true' || steps.bump_plan.outputs.publish_runner_binaries == 'true')) }}
+          PLAN_publish_ui_web_needed: ${{ format('{0}', (inputs.environment == 'dev') && 'true' || (steps.resolve_resume.outputs.ui_web_requested == 'true' || steps.bump_plan.outputs.publish_ui_web == 'true')) }}
           PLAN_reuse_ui_web_version: ${{ steps.ui_web_candidate.outputs.reuse_version }}
           PLAN_validation_profile: ${{ fromJSON(steps.request.outputs.request_json).validation_profile }}
           PLAN_compatibility_analysis_required: ${{ steps.plan.outputs.compatibility_analysis_required }}
@@ -691,4 +691,4 @@ jobs:
             const plan = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.startsWith("PLAN_")).map(([key, value]) => [key.slice(5), value]));
             appendFileSync(process.env.GITHUB_OUTPUT, `plan_json=${JSON.stringify(plan)}\n`);
           '
-    if: ${{ (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v0.3' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/nightly-alpha.yml@{1}', github.repository, github.ref)) }}
+    if: ${{ (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) }}

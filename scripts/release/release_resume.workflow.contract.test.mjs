@@ -200,7 +200,7 @@ test('full release resume binds the prior run to the same operation and authoriz
   assert.equal(resume.uses, './.github/actions/resolve-release-resume');
   assert.equal(
     resume.with.expected_workflow,
-    "${{ inputs.environment == 'alpha' && '.github/workflows/nightly-alpha.yml' || '.github/workflows/release.yml' }}",
+    '.github/workflows/release.yml',
   );
   assert.equal(resume.with.expected_source_sha, '${{ fromJSON(steps.request.outputs.request_json).authorized_promotion_source_sha }}');
   assert.equal(resume.with.expected_operation_id, '${{ fromJSON(steps.request.outputs.request_json).hmaint_operation_id }}');

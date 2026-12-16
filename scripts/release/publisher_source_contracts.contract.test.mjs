@@ -6,7 +6,7 @@ import { evaluate } from './releaseConditionsTestkit.mjs';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 for (const [name, environment, sourceJob, channelJob] of [
   ['release.yml', 'dev', 'source_validation', 'release_channels'],
-  ['nightly-alpha.yml', 'alpha', 'verify_source_ci', 'release_channel'],
+  ['nightly-alpha.yml', 'alpha', 'verify_source_ci', 'candidates'],
 ]) test(`${name} carries stable production proof through the shared exact-source owner`, async () => {
   const { readFileSync } = await import('node:fs');
   const { join } = await import('node:path');
@@ -26,12 +26,20 @@ for (const [name, environment, sourceJob, channelJob] of [
   assert.equal(Boolean(evaluate(consumer.if, inputs, needs, github)), true);
   needs[sourceJob].result = 'failure';
   assert.equal(Boolean(evaluate(consumer.if, inputs, needs, github)), false, 'failed source proof cannot reach signing or publication');
-  assert.equal(consumer.with[`shared_source_contracts_${environment}`], '${{ needs.' + sourceJob + '.outputs.source_contracts_production }}');
-  assert.equal(consumer.with[`shared_binary_smoke_${environment}`], '${{ needs.' + sourceJob + '.outputs.binary_smoke_production }}');
-  const channel = parse(readFileSync(join(root, '.github/workflows/release-channel.yml'), 'utf8'));
-  const smoke = channel.jobs.verify_candidates.with.source_binary_smoke_validated;
-  assert.equal(evaluate(smoke, { environment, [`shared_binary_smoke_${environment}`]: 'success' }, {}), true);
-  assert.equal(evaluate(smoke, { environment, [`shared_binary_smoke_${environment}`]: 'failure' }, {}), false);
+  if (environment === 'alpha') {
+    const graph = consumer.steps.find(step => step.id === 'run');
+    assert.equal(graph.env.SOURCE_CONTRACTS_RESULT, '${{ needs.verify_source_ci.outputs.source_contracts_production }}');
+    assert.match(graph.env.ALPHA_RELEASE_EVIDENCE, /needs\.verify_source_ci\.outputs\.source_sha/u);
+    assert.equal(workflow.jobs.verify_candidates.with.source_binary_smoke_validated,
+      "${{ needs.verify_source_ci.outputs.binary_smoke_production == 'success' }}");
+  } else {
+    assert.equal(consumer.with[`shared_source_contracts_${environment}`], '${{ needs.' + sourceJob + '.outputs.source_contracts_production }}');
+    assert.equal(consumer.with[`shared_binary_smoke_${environment}`], '${{ needs.' + sourceJob + '.outputs.binary_smoke_production }}');
+    const channel = parse(readFileSync(join(root, '.github/workflows/release-channel.yml'), 'utf8'));
+    const smoke = channel.jobs.verify_candidates.with.source_binary_smoke_validated;
+    assert.equal(evaluate(smoke, { environment, [`shared_binary_smoke_${environment}`]: 'success' }, {}), true);
+    assert.equal(evaluate(smoke, { environment, [`shared_binary_smoke_${environment}`]: 'failure' }, {}), false);
+  }
   const source = parse(readFileSync(join(root, '.github/workflows/release-source-validation.yml'), 'utf8'));
   assert.equal(source.on.workflow_call.inputs.nightly.default, false);
   assert.equal(source.jobs.ci['timeout-minutes'], '${{ inputs.nightly == true && 180 || 15 }}');

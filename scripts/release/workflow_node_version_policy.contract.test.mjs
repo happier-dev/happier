@@ -122,6 +122,8 @@ const UNMEASURED_RUNNER_JOBS = new Set([
   // These graph coordinators await native/signing placements under GitHub's job deadline.
   'release-channel.yml/publish_cli_binaries',
   'release-channel.yml/promote_cli_binaries',
+  'nightly-alpha.yml/candidates',
+  'nightly-alpha.yml/finalize',
   'release.yml/cli_node_build_native',
   'release.yml/cli_node_attest_native',
   'release.yml/cli_node_admit_publication',

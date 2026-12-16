@@ -146,11 +146,34 @@ The dispatched dev commit must agree with the resumed source; a new dispatch
 after dev advances cannot resume that older candidate. Failed-job rerun remains
 appropriate when workflow control has not changed.
 
-Alpha remains a separate 0.3 channel sourced from `v0.3`, with its existing
-cross-ref dispatch trigger, alpha tags/npm/status, and no mobile or desktop
-publication. The npm node uses `release.yml` as its top-level caller. Changing the alpha trigger belongs
-to the hmaint owner. The shared channel executor does not grant environment
-access: the ordered `v0.3` ruleset/environment prerequisites below still apply.
+### Standalone alpha on `v0.3`
+
+`nightly-alpha.yml` accepts a dispatch on `v0.3` and passes the exact admitted
+source, candidate versions, and verification results to the hosted release
+graph. Alpha yields to an active manual or scheduled release coordinator.
+An exact SHA with a successful alpha run and matching CLI, HStack, server,
+Runner, and web rolling tags exits before candidate admission. A resume
+consumes the admitted origin and can finish interrupted graph nodes.
+
+The alpha graph publishes those five rolling releases, the CLI npm `alpha`
+dist-tag, and the rolling relay, dev-box, and SQLite helper images. Its
+terminal artifact is `happier-release-status-alpha`. Native and stable
+publication remain on their respective release entries. The protected
+`release-shared` environment must allow the `v0.3` coordinator and the
+`release.yml` nodes. npm uses `release.yml` as its top-level publisher.
+
+The release owner runs the hosted alpha check after the exact source passes
+D412 migration consolidation. Dispatch canonical `tests.yml` on `v0.3`
+with `select_jobs_explicitly=true` and `run_release_contracts=true`. Pass the
+successful exact-SHA run ID to `nightly-alpha.yml` as `ci_run_id`. If
+`v0.3` advances before dispatch, obtain CI for the new SHA. Resume with
+`resume_run_id` and CI for the admitted origin SHA.
+
+The dev and production workflows still call the shared channel planner and
+scheduler. Desktop continues through `build-tauri.yml`, `publish-ui-release.yml`,
+and `publish-github-release.yml`. Operator promotion, protected deployments,
+WebKit SDK builds, weekly Docker build validation, and manual TestFlight
+recovery keep their existing entries.
 
 Hosted CLI, server runtime, HStack, Runner, and self-hosted web releases use
 `scripts/pipeline/release/release-graph.mjs` for build, immutable publication,
@@ -204,7 +227,7 @@ divergent history.
 
 ### Active release flow: dev → stable
 
-Preview is retired in the canonical release-ring catalog. New release plans, dispatches, and publishers omit or refuse it; combined preview/production publication is unavailable while retired. The alpha channel on 0.3 is unchanged.
+Preview is retired in the canonical release-ring catalog. New release plans, dispatches, and publishers omit or refuse it; combined preview/production publication is unavailable while retired. Standalone alpha remains available on `v0.3` through the hosted release graph.
 
 Prepare and approve the exact development candidate through the existing private conductor, then publish production with `confirm=release dev to main` (or its existing guarded reset form). On 0.3 that historical phrase selects `v0.3`; on 0.2 it selects `dev`. The source review, selected validation, publication approvals, and post-publication verification still apply. Stable completion advances proven source/dev and historical preview issue snapshots directly to `stage:stable`.
 
@@ -285,8 +308,9 @@ including historical preview corrections proven present in a stable candidate.
 
 ### Release status and recovery
 
-New dev origins use `happier-release-status-dev`; dev and alpha channel status
-artifacts include their environment. Existing single-channel standard origins
+Dev origins use `happier-release-status-dev`. Graph-backed alpha origins use
+`happier-release-status-alpha`. The resume resolver also reads historical alpha
+status artifacts. Existing single-channel standard origins
 retain `happier-release-status`. Historical combined origins used
 `happier-release-status-preview` and `happier-release-status-production`.
 Exact per-channel resume facts are admitted by the canonical resume resolver.
