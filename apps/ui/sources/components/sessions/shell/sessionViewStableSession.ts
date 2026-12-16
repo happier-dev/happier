@@ -8,7 +8,10 @@ import { areServerProfileIdentifiersEquivalent, getActiveServerId } from '@/sync
 import type { StorageState } from '@/sync/store/types';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readRollbackEligibleTurnStarts } from '@/sync/domains/session/rollback/rollbackEligibleTurnStarts';
-import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import {
+    readSessionListRowForServerId,
+    resolveSessionListHomeSubscriptionKeys,
+} from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { buildSessionFromListRenderable } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { readSessionDisplayTitleField } from '@/sync/state/selectors';
 
@@ -169,27 +172,149 @@ export function selectSessionViewShellSessionForRouteState(
     return session;
 }
 
+const EMPTY_SHELL_FALLBACK_SCOPE = Object.freeze({});
+const selectNullShellSession = (): Session | null => null;
+
+function inspectDirectSessionDisplayTitle(session: Session | null): Readonly<{
+    directTitle: string | null;
+    needsRowTitleFallback: boolean;
+}> {
+    if (!session) return { directTitle: null, needsRowTitleFallback: false };
+    const directTitle = readSessionDisplayTitleField(session).value;
+    if (directTitle !== null) return { directTitle, needsRowTitleFallback: false };
+    // Ask the canonical title owner whether a list-row fallbackTitle can affect this Session
+    // (explicit metadata.name and absent metadata ignore fallbackTitle).
+    return {
+        directTitle: null,
+        needsRowTitleFallback: readSessionDisplayTitleField(session, { fallbackTitle: 'x' }).value !== null,
+    };
+}
+
+type DirectShellSessionState = Readonly<{
+    session: Session | null;
+    fallbackMode: 'none' | 'title' | 'route';
+    rowServerId: string | null;
+}>;
+
 export function useSessionViewShellSession(sessionId: string, expectedServerId?: string | null): Session | null {
-    const selectShellSession = React.useMemo(() => {
+    const directScope = React.useMemo(
+        () => ({ sessions: sessionId ? [sessionId] : [] }),
+        [sessionId],
+    );
+    const selectDirectShellSession = React.useMemo(() => {
+        let previousSession: Session | null = null;
+        let previousSignature = 'null';
+        let previousSource: Session | null = null;
+        let previousResult: DirectShellSessionState = {
+            session: null,
+            fallbackMode: 'none',
+            rowServerId: null,
+        };
+        const normalizedExpectedServerId = normalizeServerId(expectedServerId);
+        return (state: StorageState): DirectShellSessionState => {
+            const rawSession = sessionId ? state.sessions[sessionId] ?? null : null;
+            if (!rawSession) {
+                const fallbackMode: DirectShellSessionState['fallbackMode'] =
+                    sessionId && normalizedExpectedServerId ? 'route' : 'none';
+                const rowServerId = fallbackMode === 'route' ? normalizedExpectedServerId : null;
+                if (
+                    previousSource === null
+                    && previousSession === null
+                    && previousResult.fallbackMode === fallbackMode
+                    && previousResult.rowServerId === rowServerId
+                ) {
+                    return previousResult;
+                }
+                previousSource = null;
+                previousSession = null;
+                previousSignature = 'null';
+                previousResult = { session: null, fallbackMode, rowServerId };
+                return previousResult;
+            }
+            const rawServerId = normalizeServerId((rawSession as { serverId?: unknown }).serverId);
+            if (normalizedExpectedServerId && !rawServerId) {
+                if (
+                    previousSource === rawSession
+                    && previousSession === null
+                    && previousResult.fallbackMode === 'route'
+                    && previousResult.rowServerId === normalizedExpectedServerId
+                ) {
+                    return previousResult;
+                }
+                previousSource = rawSession;
+                previousSession = null;
+                previousSignature = 'null';
+                previousResult = {
+                    session: null,
+                    fallbackMode: 'route',
+                    rowServerId: normalizedExpectedServerId,
+                };
+                return previousResult;
+            }
+            const session = selectSessionViewShellSessionForRouteState(state, sessionId, expectedServerId);
+            if (session !== null && session === previousSource) {
+                return previousResult;
+            }
+            previousSource = session;
+            const { directTitle, needsRowTitleFallback } = inspectDirectSessionDisplayTitle(session);
+            const fallbackMode: DirectShellSessionState['fallbackMode'] = needsRowTitleFallback ? 'title' : 'none';
+            const rowServerId = needsRowTitleFallback
+                ? normalizeServerId(expectedServerId || session?.serverId || getActiveServerId())
+                : null;
+            const signature = session ? JSON.stringify([buildSessionViewShellSessionSignature(session), directTitle]) : 'null';
+            // Seq/pending updates have leaf subscriptions. Structured turns instead travel on
+            // this Session prop; ingestion retains their reference for equal hydration echoes.
+            if (
+                signature !== previousSignature
+                || (session?.sessionTurns ?? null) !== (previousSession?.sessionTurns ?? null)
+            ) {
+                previousSignature = signature;
+                previousSession = session;
+            }
+            if (
+                previousSession === previousResult.session
+                && fallbackMode === previousResult.fallbackMode
+                && rowServerId === previousResult.rowServerId
+            ) {
+                return previousResult;
+            }
+            previousResult = { session: previousSession, fallbackMode, rowServerId };
+            return previousResult;
+        };
+    }, [sessionId, expectedServerId]);
+
+    const direct = useStorage(selectDirectShellSession, directScope);
+    const needsFallback = direct.fallbackMode !== 'none';
+
+    const selectFallbackShellSession = React.useMemo(() => {
         let previousSession: Session | null = null;
         let previousSignature = 'null';
         let previousSource: Session | null = null;
         let previousTitle: string | null = null;
         return (state: StorageState): Session | null => {
             const session = selectSessionViewShellSessionForRouteState(state, sessionId, expectedServerId);
-            const row = session ? readSessionListRowForServerId(state.sessionListRowsByServerId,
-                expectedServerId || session.serverId || getActiveServerId(), sessionId) : null;
-            const title = readSessionDisplayTitleField(session, {
-                fallbackTitle: readSessionDisplayTitleField(row).value,
-            }).value;
+            const { directTitle, needsRowTitleFallback } = inspectDirectSessionDisplayTitle(session);
+            const title = needsRowTitleFallback && session
+                ? readSessionDisplayTitleField(session, {
+                    fallbackTitle: readSessionDisplayTitleField(
+                        readSessionListRowForServerId(
+                            state.sessionListRowsByServerId,
+                            expectedServerId || session.serverId || getActiveServerId(),
+                            sessionId,
+                        ),
+                    ).value,
+                }).value
+                : directTitle;
             if (session === previousSource && title === previousTitle) return previousSession;
             previousSource = session;
             previousTitle = title;
             const signature = session ? JSON.stringify([buildSessionViewShellSessionSignature(session), title]) : 'null';
             // Seq/pending updates have leaf subscriptions. Structured turns instead travel on
             // this Session prop; ingestion retains their reference for equal hydration echoes.
-            if (signature !== previousSignature
-                || (session?.sessionTurns ?? null) !== (previousSession?.sessionTurns ?? null)) {
+            if (
+                signature !== previousSignature
+                || (session?.sessionTurns ?? null) !== (previousSession?.sessionTurns ?? null)
+            ) {
                 previousSignature = signature;
                 // A row-only title hydration must notify memoized header consumers even when
                 // the full Session is unchanged. Other transcript changes retain its identity.
@@ -198,11 +323,23 @@ export function useSessionViewShellSession(sessionId: string, expectedServerId?:
             return previousSession;
         };
     }, [sessionId, expectedServerId]);
-    const sessionScope = React.useMemo(
-        () => ({ sessions: sessionId ? [sessionId] : [] }),
-        [sessionId],
+
+    const fallbackScope = React.useMemo(() => {
+        if (!needsFallback) return EMPTY_SHELL_FALLBACK_SCOPE;
+        const homeKeys = resolveSessionListHomeSubscriptionKeys(direct.rowServerId);
+        return {
+            sessions: sessionId ? [sessionId] : [],
+            sessionListRowsByServerId: homeKeys,
+            ...(direct.fallbackMode === 'route' ? { sessionListIndexByServerId: homeKeys } : {}),
+        };
+    }, [direct.fallbackMode, direct.rowServerId, needsFallback, sessionId]);
+
+    const fallbackSession = useStorage(
+        needsFallback ? selectFallbackShellSession : selectNullShellSession,
+        fallbackScope,
     );
-    return useStorage(selectShellSession, sessionScope);
+
+    return needsFallback ? fallbackSession : direct.session;
 }
 
 export function useSessionViewShellSessionSeq(sessionId: string): number {

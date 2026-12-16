@@ -33,6 +33,8 @@ import {
 } from '@/sync/domains/state/storage';
 import { markSessionRouteEnteredForSessionUiTelemetry } from '@/sync/runtime/performance/sessionUiTelemetry';
 import { useStorage } from '@/sync/domains/state/storageStore';
+import type { StorageState } from '@/sync/store/types';
+import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { useSessionTerminalAvailability } from '@/components/sessions/terminal/useSessionTerminalAvailability';
 import { AtmosphereSurfaceFrame } from '@/components/atmosphere/AtmosphereSurfaceFrame';
 import {
@@ -87,6 +89,9 @@ function useInitialMobileSurfaceHint(
     return cacheRef.current?.persistedSurface ?? null;
 }
 
+
+const EMPTY_SESSION_CACHE_SCOPE = Object.freeze({});
+const selectSessionCacheFalse = () => false;
 
 /** The two pane facts that choose the phone surface; the rest of the pane (a side tab's state, sizes) is not read here. */
 const selectSessionSurfaceFacts = (scope: PaneScopeState | null) => ({
@@ -217,22 +222,61 @@ export function SessionDestinationBody(props: Readonly<{
         explicitSurface: explicitMobileSurfaceHint,
         companionAddressQualified: routeSessionAddress !== null,
     });
-    const sessionCacheScope = React.useMemo(
+    const directSessionScope = React.useMemo(
         () => ({ sessions: sessionId ? [sessionId] : [] }),
         [sessionId],
     );
-    const sessionCached = useStorage(
-        (state) => Boolean(selectSessionViewShellSessionForRouteState(
-            {
-                sessions: state.sessions,
-                sessionListIndexByServerId: state.sessionListIndexByServerId,
-                sessionListRowsByServerId: state.sessionListRowsByServerId,
+    const directSessionState = useStorage(
+        React.useCallback(
+            (state: StorageState): 'none' | 'missing' | 'unqualified' | 'cached' | 'mismatched' => {
+                if (!sessionId) return 'none';
+                const session = state.sessions[sessionId] ?? null;
+                if (!session) return 'missing';
+                const normalizedExpected = typeof expectedSessionServerId === 'string'
+                    ? expectedSessionServerId.trim()
+                    : '';
+                if (!normalizedExpected) {
+                    return selectSessionViewShellSessionForRouteState(state, sessionId, expectedSessionServerId)
+                        ? 'cached'
+                        : 'mismatched';
+                }
+                const sessionServerId = typeof (session as { serverId?: unknown }).serverId === 'string'
+                    ? ((session as { serverId?: string }).serverId ?? '').trim()
+                    : '';
+                if (!sessionServerId) return 'unqualified';
+                return selectSessionViewShellSessionForRouteState(state, sessionId, expectedSessionServerId)
+                    ? 'cached'
+                    : 'mismatched';
             },
+            [sessionId, expectedSessionServerId],
+        ),
+        directSessionScope,
+    );
+    const needsFallbackSessionCache =
+        (directSessionState === 'missing' || directSessionState === 'unqualified')
+        && Boolean(expectedSessionServerId?.trim());
+    const fallbackSessionCacheScope = React.useMemo(() => {
+        if (!needsFallbackSessionCache) return EMPTY_SESSION_CACHE_SCOPE;
+        const homeKeys = resolveSessionListHomeSubscriptionKeys(expectedSessionServerId);
+        return {
+            sessions: sessionId ? [sessionId] : [],
+            sessionListRowsByServerId: homeKeys,
+            sessionListIndexByServerId: homeKeys,
+        };
+    }, [needsFallbackSessionCache, sessionId, expectedSessionServerId]);
+    const selectFallbackSessionCached = React.useCallback(
+        (state: StorageState) => Boolean(selectSessionViewShellSessionForRouteState(
+            state,
             sessionId,
             expectedSessionServerId,
         )),
-        sessionCacheScope,
+        [sessionId, expectedSessionServerId],
     );
+    const fallbackSessionCached = useStorage(
+        needsFallbackSessionCache ? selectFallbackSessionCached : selectSessionCacheFalse,
+        fallbackSessionCacheScope,
+    );
+    const sessionCached = directSessionState === 'cached' || fallbackSessionCached;
     const authRecoveryState = React.useMemo(() => {
         return resolveSessionRouteAuthRecoveryState({
             routeParams: params as Record<string, string | string[] | undefined>,

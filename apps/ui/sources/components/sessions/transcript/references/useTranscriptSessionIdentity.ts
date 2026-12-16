@@ -2,7 +2,13 @@ import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
-import { useStorage, selectSessionDisplayNameSource, selectSessionReferenceTarget, useSessionDisplayNameSource } from '@/sync/domains/state/storage';
+import {
+  buildSessionDisplayNameSubscriptionScope,
+  useStorage,
+  selectSessionDisplayNameSource,
+  selectSessionReferenceTarget,
+  useSessionDisplayNameSource,
+} from '@/sync/domains/state/storage';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { getSessionName, isUntitledSessionName } from '@/utils/sessions/sessionUtils';
 import { readableSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
@@ -46,7 +52,8 @@ export function useTranscriptSessionReferenceIdentities(
   serverId: string | null | undefined,
 ): readonly TranscriptSessionReferenceIdentity[] {
   const enabled = sessionIds.length > 0;
-  const activeServerId = useActiveServerSnapshot(enabled && !serverId?.trim()).serverId;
+  const normalizedServerId = serverId?.trim() || '';
+  const activeServerId = useActiveServerSnapshot(enabled && !normalizedServerId).serverId;
   const isSessionVisible = useSessionRecordingVisibility(enabled);
   const subscriptionScope = React.useMemo(() => {
     if (!enabled) return EMPTY_REFERENCE_SCOPE;
@@ -59,8 +66,12 @@ export function useTranscriptSessionReferenceIdentities(
         normalizedIds.push(trimmed);
       }
     }
-    return normalizedIds.length > 0 ? { sessions: normalizedIds } : EMPTY_REFERENCE_SCOPE;
-  }, [enabled, sessionIds]);
+    if (normalizedIds.length === 0) return EMPTY_REFERENCE_SCOPE;
+    return {
+      ...buildSessionDisplayNameSubscriptionScope(normalizedIds, normalizedServerId || null),
+      deletedSessionIds: normalizedIds,
+    };
+  }, [enabled, normalizedServerId, sessionIds]);
   const facts = useStorage(useShallow((state) => {
     if (!enabled) return NO_FACTS;
     const out: unknown[] = [];

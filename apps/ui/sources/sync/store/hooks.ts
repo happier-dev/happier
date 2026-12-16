@@ -350,11 +350,56 @@ export type SessionDisplayNameSource = Readonly<Pick<
   | 'lockedDisplayTitle' | 'access' | 'accessLevel'
 > & { metadata: Session['metadata'] | SessionListRenderableSession['metadata'] }>;
 
+const EMPTY_SESSION_DISPLAY_NAME_SCOPE: StorageSubscriptionScope = Object.freeze({});
+
+/**
+ * Canonical subscription scope matching every slice {@link selectSessionDisplayNameSource} reads:
+ * Home-scoped list caches when `serverId` is known, and the full list-cache maps plus membership
+ * when `serverId` is omitted so unqualified title updates never go stale while unrelated slices
+ * (and unrelated `sessions[otherId]` writes) trigger 0 wakes.
+ */
+export function buildSessionDisplayNameSubscriptionScope(
+  sessionIds: readonly string[],
+  serverId?: string | null,
+): StorageSubscriptionScope {
+  if (sessionIds.length === 0) return EMPTY_SESSION_DISPLAY_NAME_SCOPE;
+  const normalizedServerId = normalizeTrimmedString(serverId);
+  if (normalizedServerId) {
+    const homeKeys = resolveSessionListHomeSubscriptionKeys(normalizedServerId);
+    if (homeKeys.length > 0) {
+      return {
+        sessions: sessionIds,
+        sessionListRowsByServerId: homeKeys,
+        sessionListIndexByServerId: homeKeys,
+        concurrentSessionListCacheByServerId: homeKeys,
+      };
+    }
+  }
+  return {
+    sessions: sessionIds,
+    ordinarySessionListMembershipByServerId: true,
+    sessionListRowsByServerId: true,
+    sessionListIndexByServerId: true,
+    concurrentSessionListCacheByServerId: true,
+  };
+}
+
 export function useSessionDisplayNameSource(sessionId: string, serverId?: string | null): SessionDisplayNameSource | null {
   const normalizedSessionId = normalizeSessionId(sessionId);
   const normalizedServerId = normalizeTrimmedString(serverId);
+  const subscriptionScope = React.useMemo<StorageSubscriptionScope>(
+    () => (normalizedSessionId
+      ? buildSessionDisplayNameSubscriptionScope([normalizedSessionId], normalizedServerId)
+      : EMPTY_SESSION_DISPLAY_NAME_SCOPE),
+    [normalizedServerId, normalizedSessionId],
+  );
   return useStorage(
-    useShallow((state) => selectSessionDisplayNameSource(state, normalizedSessionId, normalizedServerId)),
+    useShallow((state) => (
+      normalizedSessionId
+        ? selectSessionDisplayNameSource(state, normalizedSessionId, normalizedServerId)
+        : null
+    )),
+    subscriptionScope,
   );
 }
 

@@ -17,9 +17,12 @@ import { SheetGrabber } from '@/modal/components/card/sheetDragDismiss';
 import { shadowLevelStyle } from '@/shadowElevation';
 import { resolveSessionModelLabel } from '@/sync/domains/models/modelOptions';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { findSessionListLookupSession } from '@/sync/domains/session/listing/sessionListLookupState';
-import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import {
+  readSessionListRowForServerId,
+  resolveSessionListHomeSubscriptionKeys,
+} from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { readSessionListRenderableSharedMetadata } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { readSessionRowPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -184,15 +187,10 @@ export const SideChatWindowSurface = React.memo(function SideChatWindowSurface(
 function useSideChatHeaderFacts(address: SessionAddress, includeTitle: boolean): SideChatHeaderFacts {
   const { serverId, sessionId } = address;
   const scope = React.useMemo(() => {
-    const canonical = serverId ? resolveServerProfileScopeIdForIdentifier(serverId) : null;
-    const serverKeys = serverId
-      ? canonical && canonical !== serverId
-        ? [serverId, canonical]
-        : [serverId]
-      : [];
+    const homeKeys = resolveSessionListHomeSubscriptionKeys(serverId);
     return {
       sessions: sessionId ? [sessionId] : [],
-      ...(serverKeys.length > 0 ? { sessionListRowsByServerId: serverKeys } : {}),
+      ...(homeKeys.length > 0 ? { sessionListRowsByServerId: homeKeys } : {}),
     };
   }, [serverId, sessionId]);
   const memoRef = React.useRef<{
@@ -363,9 +361,18 @@ export const SideChatWindowTitle = React.memo(function SideChatWindowTitle(
 });
 
 function SideChatMinimizedStatus({ address }: Readonly<{ address: SessionAddress }>) {
-  const session = useStorage(state => readSessionListRowForServerId(
-    state.sessionListRowsByServerId, address.serverId, address.sessionId,
-  ));
+  const { serverId, sessionId } = address;
+  const scope = React.useMemo(
+    () => ({
+      sessionListRowsByServerId: resolveSessionListHomeSubscriptionKeys(serverId),
+    }),
+    [serverId],
+  );
+  const selectRow = React.useCallback(
+    (state: StorageState) => readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, sessionId),
+    [serverId, sessionId],
+  );
+  const session = useStorage(selectRow, scope);
   const status = useSessionStatus(session, { subscribeToSession: false, subscribeToTranscript: false });
   if (!status?.shouldShowStatus) return null;
   return (
