@@ -189,6 +189,43 @@ describe('recoverStrandedTerminalControlServiceability', () => {
     expect(retire).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['ESRCH', { status: 'stopped' }],
+    ['EPERM', null],
+    [null, null],
+  ])('stops a session whose borrowed terminal was released after its runner was lost (%s)', async (code, expected) => {
+    // The person's own terminal outlives an abruptly killed runner. The daemon released the borrowed
+    // attachment and retired its serviceability, so only the runner's absence can prove Stop.
+    const probe = vi.spyOn(process, 'kill').mockImplementation(() => {
+      if (code) throw Object.assign(new Error('process probe'), { code });
+      return true;
+    });
+    const evaluateLiveness = vi.fn(async () => ({ paneAlive: true, observedAt: 200 }));
+    const retire = vi.fn(async () => 'retired' as const);
+    const metadata = createMetadata({
+      hostPid: 4321,
+      terminal: {
+        mode: 'tmux',
+        tmux: { target: 'happy-session:owned-pane' },
+        controlServiceabilityV1: {
+          v: 1, attachmentId: 'attachment-1', state: 'unknown', observedAt: 100, reason: 'attachment_retired', retired: true,
+        },
+      },
+    });
+    await expect(recoverStrandedTerminalControlServiceability({
+      credentials,
+      currentMachineId: 'machine-current',
+      happyHomeDir: '/happy-home',
+      sessionId: 'session-1',
+      loadTerminalHostAdapters: async () => ({ tmux: createAdapter(evaluateLiveness) }),
+      fetchSession: async () => createRawSession(metadata),
+      retireExactTerminalControlServiceability: retire,
+    })).resolves.toEqual(expected);
+    expect(probe).toHaveBeenCalledWith(4321, 0);
+    expect(evaluateLiveness).not.toHaveBeenCalled();
+    expect(retire).not.toHaveBeenCalled();
+  });
+
   it('does not claim success when a replacement wins the exact retirement fence', async () => {
     await expect(recoverStrandedTerminalControlServiceability({
       credentials,

@@ -10,6 +10,11 @@ import { fetchSessionByIdCompat, type RawSessionRecord } from '@/session/transpo
 import { SessionTerminalMetadataSchema } from '@happier-dev/protocol';
 import { incompleteStopSession, type StopSessionResult } from './stopSessionContract';
 
+function readHostPid(metadata: Readonly<{ hostPid?: unknown }>): number | null {
+  const pid = metadata.hostPid;
+  return typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0 ? pid : null;
+}
+
 function readNonEmptyString(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const normalized = value.trim();
@@ -47,10 +52,8 @@ export async function recoverStrandedTerminalControlServiceability(params: Reado
   // createSessionMetadata omits terminal when no terminal runtime was requested.
   if (metadata.terminal === undefined || (parsedTerminal.success && parsedTerminal.data.mode === 'plain')) {
     if (params.expectedAttachmentId) return incompleteStopSession('attachment_mismatch');
-    const pid = metadata.hostPid;
-    if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0) {
-      return incompleteStopSession('missing_topology_proof');
-    }
+    const pid = readHostPid(metadata);
+    if (pid === null) return incompleteStopSession('missing_topology_proof');
     // Only the owning machine can prove this runner absent. The RPC server captures
     // publisher authority before Stop and fences the inactive transition after this proof.
     return !isPidAliveBySignal(pid)
@@ -62,13 +65,18 @@ export async function recoverStrandedTerminalControlServiceability(params: Reado
   const serviceability = terminal.controlServiceabilityV1;
   const attachmentId = readNonEmptyString(serviceability?.attachmentId);
   const expectedAttachmentId = readNonEmptyString(params.expectedAttachmentId);
+  if (serviceability?.v === 1 && serviceability.retired === true && !expectedAttachmentId) {
+    // The attachment was already released, as a borrowed terminal is when its runner is lost while the
+    // person's shell lives on. No terminal probe can speak for the session then: only the runner can.
+    const pid = readHostPid(metadata);
+    return pid !== null && !isPidAliveBySignal(pid) ? { status: 'stopped' } : null;
+  }
   if (
     !serviceability
     || serviceability.v !== 1
     || !attachmentId
     || (serviceability.state !== 'servable' && serviceability.state !== 'recoverable_unservable')
     || !terminal.mode
-    || (serviceability.retired === true && !expectedAttachmentId)
   ) {
     return null;
   }

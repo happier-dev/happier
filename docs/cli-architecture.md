@@ -1923,7 +1923,11 @@ In the development source, daemon startup reattachment uses the same terminal
 serviceability publication owner as live session reports. This retains the exact
 attachment identity and borrowed lifecycle before runner exit, even if the runner
 releases its local descriptor first; exit retirement cannot clear a replacement
-attachment's serviceability.
+attachment's serviceability. A borrowed terminal outlives an abruptly lost runner, so
+after that retirement no terminal probe can speak for the session: Stop recovery
+(`daemon/sessions/recoverStrandedTerminalControlServiceability.ts`) proves the session
+stopped from the runner's absence (`hostPid`), as for a plain session, instead of
+leaving it active until the server's presence timeout.
 Owned runner exit also invokes the existing disconnected-host supervisor: a
 positively dead pane retires its exact attachment, while an alive independent
 provider host remains recoverable rather than being closed on controller loss.
