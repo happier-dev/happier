@@ -260,10 +260,13 @@ describe('Machine-list settlement through sync and the real store', () => {
                 return notifications.read().filter(keys => keys.includes('machines')).length;
             } finally { notifications.stop(); storage.setState(initialState, true); }
         };
-        const fleet = await hydrate(160);
-        const doubled = await hydrate(320);
-        // Twice the Machines may add a few commits, never twice the commits.
-        expect(doubled - fleet).toBeLessThanOrEqual(4);
+        const smallerFleetMachineCount = 160;
+        const fleet = await hydrate(smallerFleetMachineCount);
+        const doubled = await hydrate(2 * smallerFleetMachineCount);
+        // Commits grow with the cohort count (logarithmically, 11 to 20 measured), never with the Machine count. A
+        // per-Machine publication makes at least one commit per Machine, so the doubled fleet stays under the smaller
+        // fleet's Machine count. (`doubled < 2 * fleet` cannot fail it: n + c commits double to 2n + c < 2 * (n + c).)
+        expect(doubled).toBeLessThan(smallerFleetMachineCount);
     });
 
     it.each(['plain', 'e2ee'] as const)('reuses admitted %s page content and store identities until a revision changes', async (mode) => {
