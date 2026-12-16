@@ -13,6 +13,7 @@ import { readNativeComposeDeploymentImageReferences, removeNativeComposeDeployme
     resolveNativeComposeDeploymentImageReferences } from '@/daemon/local/services/launch/nativeComposeImageIdentity';
 import { removeNativeComposeExitedDeploymentContainers,
     resolveNativeComposeCandidateProjectName } from '@/daemon/local/services/launch/nativeComposeLifecycle';
+import { removeUnusedNativeComposeNetworks } from '@/daemon/local/services/launch/nativeComposeNetworks';
 import { computeWorkspaceSyncRootFingerprint, readWorkspaceSyncRootObjectIdentity, workspaceSyncRootObjectIdentitiesEqual } from '@/workspaces/sync/workspaceSyncRootIdentity';
 import { removeStoragePath, readStoragePathIdentity } from '@/storage/trash/removeStoragePath';
 import { filesystemPathComparisonKey, isFilesystemPathAbsolute } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
@@ -371,8 +372,12 @@ export function createOwnServerSourceRetention(host: OwnServerDeploymentTargetHo
                 await machineNativeEffectAdmission.run({ operation: { operationId: snapshot.receipt.deployment.actionOperationId,
                     kind: input.request.actionId, ...(input.request.context.signal ? { signal: input.request.context.signal } : {}) },
                     keys: [{ kind: 'dockerEngine', dockerEndpoint: engine.id }], settleNative: runtime.settleNative }, async () => {
-                    const containerWarning = retiredProjects.size ? await removeNativeComposeExitedDeploymentContainers({ projects: retiredProjects, run }) : null;
-                    if (containerWarning) warnings.add(containerWarning);
+                    if (retiredProjects.size) {
+                        const containerWarning = await removeNativeComposeExitedDeploymentContainers({ projects: retiredProjects, run });
+                        if (containerWarning) warnings.add(containerWarning);
+                        const networkWarning = await removeUnusedNativeComposeNetworks({ projects: [...retiredProjects], run });
+                        if (networkWarning) logger.warnLocalFile('[Deployment] Retired release network cleanup incomplete', { reason: networkWarning });
+                    }
                     if (retiredImageReferences.size) {
                         const present = await readNativeComposeDeploymentImageReferences(environmentInstanceId, run);
                         const imageWarning = present === null ? 'image_observation_unavailable'

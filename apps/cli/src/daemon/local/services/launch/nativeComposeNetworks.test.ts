@@ -40,3 +40,20 @@ it('lists networks across multiple projects in one label-filtered query and isol
     expect(networkLsCalls).toBe(1);
     expect(removed.sort()).toEqual(['net-a', 'net-b']);
 });
+
+it('is idempotent when the project network is already absent', async () => {
+    const commands: string[][] = [];
+    const result = await removeUnusedNativeComposeNetworks({
+        projects: ['already-gone-project'],
+        run: async args => {
+            commands.push([...args]);
+            if (args[0] === 'network' && args[1] === 'ls') {
+                return { exitCode: 0, stdout: 'net-foreign\tproject-other\n' };
+            }
+            throw new Error(`Unexpected Docker command: ${args.join(' ')}`);
+        },
+    });
+    expect(result).toBeNull();
+    expect(commands).toHaveLength(1);
+    expect(commands[0]?.slice(0, 2)).toEqual(['network', 'ls']);
+});

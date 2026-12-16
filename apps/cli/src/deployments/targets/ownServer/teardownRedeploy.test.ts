@@ -44,7 +44,7 @@ it('releases superseded and failed Compose networks, tears down the project, and
     // Substitute Home HTTP/storage, installed identity and Docker OS only.
     // Projection, rollout, native teardown, build and activation remain real.
     const settings = await persistence.readSettings();
-    vi.spyOn(persistence, 'readSettings').mockResolvedValue({ ...settings, servers: { home: {
+    vi.spyOn(persistence, 'readSettingsWithServerProfileObservations').mockResolvedValue({ ...settings, servers: { home: {
         id: 'home', name: 'Home', serverUrl: 'https://redeploy-home.test', webappUrl: 'https://redeploy-home.test',
         createdAt: 1, updatedAt: 1, homeConnectionDescriptorAuthority: 'exact',
         homeConnectionDescriptor: HomeConnectionDescriptorV1Schema.parse({ v: 1, homeServerIdentityId: 'srv_redeploy_home',
@@ -109,6 +109,8 @@ it('releases superseded and failed Compose networks, tears down the project, and
             happierHomeDir: root, serverId: host.serverId, environmentId: environment.environment.id });
         const foreignNetworkId = 'f'.repeat(64);
         await docker.seedNetwork(foreignNetworkId, 'another-project');
+        const networksBefore = await docker.readNetworkIds();
+        expect(networksBefore).toEqual([foreignNetworkId]);
         const target = createOwnServerDeploymentTargetForHost(host);
         const teardown = createOwnServerTeardownForHost({ ...host, async findReceipt() { return null; },
             async *readHistoryHeaders() { for (const receipt of [...receipts.values()].reverse()) yield structuredClone(receipt.deployment); },
@@ -163,7 +165,7 @@ it('releases superseded and failed Compose networks, tears down the project, and
             expect(await docker.readRunningImageConfig('app')).toBeNull();
             expect(await docker.readContainerIds(projectName)).toEqual([]);
             expect(await docker.readNetworkIds(projectName)).toEqual([]);
-            expect(await docker.readNetworkIds()).toEqual([foreignNetworkId]);
+            expect(await docker.readNetworkIds()).toEqual(networksBefore);
         };
         const first = await candidate('v1', 'retired');
         expect(await target.execute(first.request)).toMatchObject({ ok: true, state: 'succeeded' });
@@ -185,6 +187,8 @@ it('releases superseded and failed Compose networks, tears down the project, and
         await docker.stopCurrentContainers();
         expect((await docker.readContainerIds(projectName)).length).toBeGreaterThan(0);
         await stop('stop-v1');
+        // Teardown stays idempotent when containers and project networks are already absent.
+        await stop('stop-v1-idempotent');
         for (const unhealthy of [false, true]) {
             if (unhealthy) await stop('stop-v2');
             const fresh = await candidate(unhealthy ? 'unhealthy' : 'v2');

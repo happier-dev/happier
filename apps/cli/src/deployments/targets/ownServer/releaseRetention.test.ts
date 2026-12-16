@@ -98,6 +98,10 @@ it.each(['staging-only', 'promoted-to-production'] as const)('keeps the serving 
                 async acquirePluginRuntimeRegistryLease() { throw new Error('Retention has no plugin/source/secret acquisition'); } }),
         };
         const retention = createOwnServerSourceRetention(host);
+        const foreignNetworkId = 'e'.repeat(64);
+        await tools.seedNetwork(foreignNetworkId, 'unrelated-persistent-project');
+        const networksBefore = await tools.readNetworkIds();
+        expect(networksBefore).toEqual([foreignNetworkId]);
         const windowSize = environment.content.retainPreviousDeployments;
         for (let index = 0; index < windowSize + 4; index++) {
             receipt = structuredClone(initial);
@@ -124,6 +128,7 @@ it.each(['staging-only', 'promoted-to-production'] as const)('keeps the serving 
             if (expiredIndex >= 0) {
                 const project = resolveNativeComposeCandidateProjectName(identity.projectName, history[expiredIndex]!.deployment.id);
                 await tools.setImageContainerReference(imageIds[expiredIndex]!, 'exited', project);
+                await tools.seedNetwork(`${project}_default`, project);
                 departedProjects.push(project);
             }
             const request: OwnServerDeploymentRequest = { actionId: 'deployments.deploy',
@@ -152,7 +157,11 @@ it.each(['staging-only', 'promoted-to-production'] as const)('keeps the serving 
                     nativeCleanupWarnings: [{ machineId: 'machine-a', code: 'image_removal_failed' }] });
                 expect(await tools.readPruneReference(reference)).toBe(nativeId);
             }
-            for (const project of departedProjects) expect(await tools.readContainerIds(project)).toEqual([]);
+            for (const project of departedProjects) {
+                expect(await tools.readContainerIds(project)).toEqual([]);
+                expect(await tools.readNetworkIds(project)).toEqual([]);
+            }
+            expect(await tools.readNetworkIds()).toEqual(networksBefore);
             for (const [releaseIndex, archive] of archivePaths.entries()) {
                 if (releaseIndex <= expiredIndex && !liveReferences.includes(history[releaseIndex]!.deployment.id)) {
                     await expect.soft(readFile(archive)).rejects.toMatchObject({ code: 'ENOENT' });
