@@ -1589,7 +1589,7 @@ describe('installed deployment storage and target composition', () => {
             }]);
         } finally { await requester.dispose(); }
     });
-    it.each(['controller build failure', 'controller build success', 'controller build log write failure', 'provider teardown Cloudflare absence', 'provider teardown Vercel absence', 'provider teardown changed identity', 'provider teardown preview', 'provider teardown linked default', 'provider teardown created default', 'provider teardown explicit unlink', 'provider teardown', 'provider teardown wrong controller', 'provider teardown wrong key', 'provider teardown stale receipt', 'provider teardown ambiguous', 'provider teardown ambiguous unverified', 'provider teardown Home refusal', 'provider teardown recovery', 'provider teardown queued observation', 'provider teardown review', 'provider teardown confirm re-entry', 'provider teardown with reviewed assigned Domain', 'provider teardown with assigned Domain attached after review', 'provider teardown denied', 'promote retained platform', 'rollback retained platform', 'provider Domain add', 'provider Domain Vercel active add', 'provider Domain verify', 'provider Domain remove', 'provider Domain assigned add', 'provider Domain assigned verify', 'provider Domain retained native teardown', 'variable telemetry remote endpoint', 'variable telemetry managed header cleanup', 'variable Vercel telemetry off', 'variable Vercel telemetry acknowledged', 'variable Vercel telemetry provider refused', 'variable Worker destination off', 'variable Worker destination activate', 'variable Worker destination activation refused', 'variable Worker activation custody refused with saved revision', 'variable Worker destination CAS refused', 'variable synchronization', 'variable metadata', 'variable sync storage conflict', 'variable sync storage rollback', 'variable sync transport failure', 'leased target preparation', 'explicit failure policy', 'build logs', 'runtime logs', 'teardown without role', 'teardown without role, descriptor unavailable', 'teardown without role, remove Environment', 'teardown with data target', 'compact repository missing SCM provider', 'reviewed child', 'upload source', 'retained receipt observe', 'background receipt observe', 'settlement observation refused', 'uncertain receipt observe', 'SDK background receipt observe', 'settlement pointer changed', 'provider failure', 'Home source read refusal', 'source admission failure', 'root source custodian', 'root source approval custodian', 'root source approval missing Home', 'root source foreign', 'root source missing proof', 'confirmed repository upload', 'requester revoked', 'receipt Home unavailable', 'receipt source differs', 'admission cause retained approval', 'child policy requires approval', 'qualified child policy requires approval'] as const)(
+    it.each(['controller build failure', 'controller build success', 'controller build log write failure', 'provider teardown Cloudflare absence', 'provider teardown Vercel absence', 'provider teardown changed identity', 'provider teardown preview', 'provider teardown linked default', 'provider teardown created default', 'provider teardown explicit unlink', 'provider teardown', 'provider teardown wrong controller', 'provider teardown wrong key', 'provider teardown stale receipt', 'provider teardown ambiguous', 'provider teardown ambiguous unverified', 'provider teardown Home refusal', 'provider teardown recovery', 'provider teardown queued observation', 'provider teardown review', 'provider teardown confirm re-entry', 'provider teardown with reviewed assigned Domain', 'provider teardown with assigned Domain attached after review', 'provider teardown denied', 'promote retained platform', 'rollback retained platform', 'provider Domain add', 'provider Domain Vercel active add', 'provider Domain verify', 'provider Domain remove', 'provider Domain assigned add', 'provider Domain assigned verify', 'provider Domain retained native teardown', 'variable telemetry remote endpoint', 'variable telemetry managed header cleanup', 'variable Vercel telemetry off', 'variable Vercel telemetry acknowledged', 'variable Vercel telemetry provider refused', 'variable Worker destination off', 'variable Worker destination activate', 'variable Worker destination activation refused', 'variable Worker activation custody refused with saved revision', 'variable Worker destination CAS refused', 'variable synchronization', 'variable metadata', 'variable sync storage conflict', 'variable sync storage rollback', 'variable sync transport failure', 'leased target preparation', 'explicit failure policy', 'build logs', 'runtime logs', 'runtime logs follow only', 'teardown without role', 'teardown without role, descriptor unavailable', 'teardown without role, remove Environment', 'teardown with data target', 'compact repository missing SCM provider', 'reviewed child', 'upload source', 'retained receipt observe', 'background receipt observe', 'settlement observation refused', 'uncertain receipt observe', 'SDK background receipt observe', 'settlement pointer changed', 'provider failure', 'Home source read refusal', 'source admission failure', 'root source custodian', 'root source approval custodian', 'root source approval missing Home', 'root source foreign', 'root source missing proof', 'confirmed repository upload', 'requester revoked', 'receipt Home unavailable', 'receipt source differs', 'admission cause retained approval', 'child policy requires approval', 'qualified child policy requires approval'] as const)(
     'admits the declared platform target without native history, a builder or an app-host Machine (%s)', async scenario => {
         const pluginId = 'example.platform';
         const receiptId = `platform-receipt-${scenario.replaceAll(' ', '-')}`;
@@ -1633,7 +1633,8 @@ describe('installed deployment storage and target composition', () => {
         const nativeVariableRequests: { method: string | undefined; path: string; body?: unknown }[] = [];
         let nativeVariableSecretReads = 0;
         let telemetryRuntimeLinkReads = 0;
-        const runtimeLogs = scenario === 'runtime logs';
+        const followOnly = scenario === 'runtime logs follow only';
+        const runtimeLogs = scenario === 'runtime logs' || followOnly;
         const domainScenario = scenario.startsWith('provider Domain');
         const domainTeardown = scenario === 'provider Domain retained native teardown';
         const domainRemove = scenario === 'provider Domain remove';
@@ -1931,8 +1932,8 @@ describe('installed deployment storage and target composition', () => {
                     return { kind: 'page', page: { sourceRevision: input.providerDeploymentId, text: 'Build complete\\n', nextCursor: null, truncated: false } };` : ''}
                     ${role === 'logs.runtime' ? `if (input.providerDeploymentId !== 'existing-provider-deployment' || input.service) throw new Error('Wrong retained platform receipt');
                     observationCount++;
-                    return { kind: 'page', page: { sourceRevision: input.providerDeploymentId,
-                        text: 'Runtime ready\\n', truncated: true, nextCursor: null } };` : ''}
+                    return ${followOnly ? `{ kind: 'unavailable', reason: 'follow_only' }` : `{ kind: 'page', page: {
+                        sourceRevision: input.providerDeploymentId, text: 'Runtime ready\\n', truncated: true, nextCursor: null } }`};` : ''}
                     ${backgroundObservation && role === 'observe' ? `if (++observationCount === 1) return {
                         v: 1, state: 'queued', providerDeploymentId: 'existing-provider-deployment', observedAtMs: 2 };` : ''}
                     ${rootApproval && role === 'uploadDeploy' ? `
@@ -3346,21 +3347,22 @@ describe('installed deployment storage and target composition', () => {
                             ? formatQualifiedPluginActionId({ pluginId, localId: 'upload-deploy' }) : 'action.invoke']:
                             { approvalRequiredSurfaces: ['api'] } } } : {}) }) };
             if (runtimeLogs) {
+                const finiteLogs = followOnly ? { kind: 'unavailable', reason: 'follow_only' } : {
+                    kind: 'page', page: { sourceRevision: 'existing-provider-deployment', text: 'Runtime ready\n', truncated: true },
+                };
                 const acceptedExecution = receipt.acceptedExecution;
                 receipt.acceptedExecution = undefined;
                 const result = await executor.execute('deployments.logs.read', { serverId: 'home', environmentId: receipt.environmentId,
                     deploymentId: receipt.id, kind: 'runtime' },
                 context);
-                expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { ok: true, kind: 'runtime', logs: {
-                    kind: 'page', page: { sourceRevision: 'existing-provider-deployment', text: 'Runtime ready\n', truncated: true } } } });
+                expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { ok: true, kind: 'runtime', logs: finiteLogs } });
                 receipt.acceptedExecution = acceptedExecution;
                 const hostRead = createDaemonHostResourceRead({ readAccountId: () => 'owner', resolveActionExecutor: async () => executor });
                 const reference = { hostRead: 'deployments.logs' as const, sourceRevision: 'existing-provider-deployment', input: {
                     serverId: 'home', environmentId: receipt.environmentId, deploymentId: receipt.id, targetLinkId: receipt.targetLinkId,
                     machineId: 'machine-a', installationId: 'installation-a', kind: 'runtime' as const } };
                 const resourceContext = { signal: new AbortController().signal, localActionContext: context };
-                await expect(hostRead.read(reference, 'machine-a', resourceContext)).resolves.toMatchObject({ value: {
-                    kind: 'page', page: { sourceRevision: 'existing-provider-deployment', text: 'Runtime ready\n', truncated: true } } });
+                await expect(hostRead.read(reference, 'machine-a', resourceContext)).resolves.toMatchObject({ value: finiteLogs });
                 const { createStablePluginUiResourceWatchOwner } = await import('@/plugins/runtime/invocation/services/uiResourceWatch');
                 const watches = createStablePluginUiResourceWatchOwner({ isPluginConsumerCurrent: () => false,
                     readPluginOccurrenceId: () => null });
@@ -3386,8 +3388,7 @@ describe('installed deployment storage and target composition', () => {
                 // and an explicit selector for another Machine still refuses before execution.
                 const compact = { ...reference, input: { serverId: 'home', environmentId: receipt.environmentId,
                     deploymentId: receipt.id, kind: 'runtime' as const } };
-                await expect(hostRead.read(compact, 'machine-a', resourceContext)).resolves.toMatchObject({ value: {
-                    kind: 'page', page: { sourceRevision: 'existing-provider-deployment', text: 'Runtime ready\n' } } });
+                await expect(hostRead.read(compact, 'machine-a', resourceContext)).resolves.toMatchObject({ value: finiteLogs });
                 await expect(hostRead.read({ ...reference, input: { ...reference.input, machineId: 'machine-b' } }, 'machine-a',
                     resourceContext)).rejects.toMatchObject({ code: 'machine_target_mismatch' });
                 expect(nativeReads).toBe(0);

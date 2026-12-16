@@ -223,7 +223,7 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
         description: 'Check a saved Environment Domain, or request a temporary public Caddy name before adding a Domain. For an own-server ingress, use mode: "preview" and content: { hostname: null, target } with the native service target and current Environment and target link revisions. If addressOffer is available, use a hostname from its choices as content.hostname in the reviewed deployments.domains.add Action with the same target and content.addressKind: "generatedCaddy".',
       } : {}),
       ...(id === deploymentActionIds.DEPLOYMENT_LOGS_READ_ACTION_ID_V1 ? {
-        description: 'Read the retained deployment log. Platform targets need serverId, environmentId, deploymentId and kind; the receipt supplies routing. Native Machine logs also need targetLinkId, machineId and installationId, plus service for runtime logs.',
+        description: 'Read a finite deployment log page. For live-only runtime logs such as Vercel, the result is unavailable with reason follow_only. Open Runtime logs and choose Follow to stream new entries. Platform targets need serverId, environmentId, deploymentId and kind; the receipt supplies routing. Native Machine logs also need targetLinkId, machineId and installationId, plus service for runtime logs.',
       } : {}),
       fields: [
       { path: 'serverId', title: 'Home', widget: 'text', required: true },
