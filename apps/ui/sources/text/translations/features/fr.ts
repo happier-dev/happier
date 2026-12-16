@@ -3165,6 +3165,7 @@ const fr: Copy = {
     recoverAutomationTemplatesAction: 'Récupérer',
     recoverAutomationTemplatesComplete: 'Déclencheurs récupérés. L’ancienne clé reste sur cet appareil jusqu’à ce que tu décides de l’oublier.',
     recoverAutomationTemplatesRetained: 'Récupération vérifiée. Certains déclencheurs restent chiffrés, verrouillés ou modifiés. L’ancienne clé reste sur cet appareil.',
+    turnOffEncryption: 'Désactiver le chiffrement',
     forgetEncryptionKey: 'Oublier l’ancienne clé de chiffrement',
     forgetEncryptionKeyDescription: 'Les anciennes sessions chiffrées deviennent verrouillées sur cet appareil.',
     forgetEncryptionKeyAction: 'Oublier',

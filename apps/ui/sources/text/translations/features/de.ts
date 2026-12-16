@@ -3141,6 +3141,7 @@ const de: Copy = {
     recoverAutomationTemplatesAction: 'Wiederherstellen',
     recoverAutomationTemplatesComplete: 'Ältere Auslöser wiederhergestellt. Der alte Schlüssel bleibt auf diesem Gerät, bis du ihn vergisst.',
     recoverAutomationTemplatesRetained: 'Wiederherstellung geprüft. Einige Auslöser bleiben verschlüsselt, gesperrt oder geändert. Der alte Schlüssel bleibt auf diesem Gerät.',
+    turnOffEncryption: 'Verschlüsselung deaktivieren',
     forgetEncryptionKey: 'Den alten Verschlüsselungsschlüssel vergessen',
     forgetEncryptionKeyDescription: 'Ältere verschlüsselte Sitzungen werden auf diesem Gerät gesperrt.',
     forgetEncryptionKeyAction: 'Vergessen',

@@ -3140,6 +3140,7 @@ const pl: Copy = {
     recoverAutomationTemplatesAction: 'Odzyskaj',
     recoverAutomationTemplatesComplete: 'Wyzwalacze odzyskane. Stary klucz pozostaje na tym urządzeniu, dopóki nie wybierzesz jego usunięcia.',
     recoverAutomationTemplatesRetained: 'Sprawdzono odzyskiwanie. Niektóre wyzwalacze pozostają zaszyfrowane, zablokowane lub zmienione. Stary klucz pozostaje na urządzeniu.',
+    turnOffEncryption: 'Wyłącz szyfrowanie',
     forgetEncryptionKey: 'Zapomnij stary klucz szyfrowania',
     forgetEncryptionKeyDescription: 'Starsze zaszyfrowane sesje zostaną zablokowane na tym urządzeniu.',
     forgetEncryptionKeyAction: 'Zapomnij',

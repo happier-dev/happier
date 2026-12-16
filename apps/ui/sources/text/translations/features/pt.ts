@@ -3122,6 +3122,7 @@ const pt: Copy = {
     recoverAutomationTemplatesAction: 'Recuperar',
     recoverAutomationTemplatesComplete: 'Gatilhos recuperados. A chave antiga permanece neste dispositivo até você escolher esquecê-la.',
     recoverAutomationTemplatesRetained: 'Recuperação verificada. Alguns gatilhos continuam criptografados, bloqueados ou alterados. A chave antiga permanece neste dispositivo.',
+    turnOffEncryption: 'Desativar a criptografia',
     forgetEncryptionKey: 'Esquecer a chave de criptografia antiga',
     forgetEncryptionKeyDescription: 'As sessões criptografadas antigas ficam bloqueadas neste dispositivo.',
     forgetEncryptionKeyAction: 'Esquecer',

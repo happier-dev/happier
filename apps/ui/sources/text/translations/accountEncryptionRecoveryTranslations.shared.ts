@@ -13,6 +13,7 @@ export const en = {
     recoverAutomationTemplatesAction: 'Recover',
     recoverAutomationTemplatesComplete: 'Older triggers recovered. The old encryption key stays on this device until you choose to forget it.',
     recoverAutomationTemplatesRetained: 'Recovery checked. Some triggers remain encrypted, locked, or changed. The old encryption key stays on this device.',
+    turnOffEncryption: 'Turn off encryption',
     forgetEncryptionKey: 'Forget the old encryption key',
     forgetEncryptionKeyDescription: 'Older encrypted sessions on this device become locked.',
     forgetEncryptionKeyAction: 'Forget',

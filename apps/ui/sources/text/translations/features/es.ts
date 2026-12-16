@@ -3023,6 +3023,7 @@ const es: Copy = {
     recoverAutomationTemplatesAction: 'Recuperar',
     recoverAutomationTemplatesComplete: 'Disparadores recuperados. La clave anterior permanece en este dispositivo hasta que decidas olvidarla.',
     recoverAutomationTemplatesRetained: 'Recuperación comprobada. Algunos disparadores siguen cifrados, bloqueados o modificados. La clave anterior permanece en este dispositivo.',
+    turnOffEncryption: 'Desactivar el cifrado',
     forgetEncryptionKey: 'Olvidar la clave de cifrado anterior',
     forgetEncryptionKeyDescription: 'Las sesiones cifradas anteriores se bloquean en este dispositivo.',
     forgetEncryptionKeyAction: 'Olvidar',

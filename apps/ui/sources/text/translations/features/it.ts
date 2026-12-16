@@ -3135,6 +3135,7 @@ const it: Copy = {
     recoverAutomationTemplatesAction: 'Recupera',
     recoverAutomationTemplatesComplete: 'Trigger recuperati. La vecchia chiave rimane su questo dispositivo finché non scegli di dimenticarla.',
     recoverAutomationTemplatesRetained: 'Recupero verificato. Alcuni trigger restano crittografati, bloccati o modificati. La vecchia chiave rimane su questo dispositivo.',
+    turnOffEncryption: 'Disattiva la crittografia',
     forgetEncryptionKey: 'Dimentica la vecchia chiave di crittografia',
     forgetEncryptionKeyDescription: 'Le vecchie sessioni crittografate diventano bloccate su questo dispositivo.',
     forgetEncryptionKeyAction: 'Dimentica',

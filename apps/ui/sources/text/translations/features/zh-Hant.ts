@@ -3052,6 +3052,7 @@ const zhHant: Copy = {
     recoverAutomationTemplatesAction: '復原',
     recoverAutomationTemplatesComplete: '已復原觸發器。舊金鑰會保留在此裝置上，直到你選擇忘記它。',
     recoverAutomationTemplatesRetained: '已檢查復原。部分觸發器仍處於加密、鎖定或已變更狀態。舊金鑰保留在此裝置上。',
+    turnOffEncryption: '關閉加密',
     forgetEncryptionKey: '忘記舊加密金鑰',
     forgetEncryptionKeyDescription: '此裝置上的舊加密工作階段將被鎖定。',
     forgetEncryptionKeyAction: '忘記',

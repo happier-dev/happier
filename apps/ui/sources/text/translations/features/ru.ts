@@ -3139,6 +3139,7 @@ const ru: Copy = {
     recoverAutomationTemplatesAction: 'Восстановить',
     recoverAutomationTemplatesComplete: 'Триггеры восстановлены. Старый ключ останется на этом устройстве, пока вы не решите его забыть.',
     recoverAutomationTemplatesRetained: 'Восстановление проверено. Некоторые триггеры остаются зашифрованными, заблокированными или изменёнными. Старый ключ остаётся на устройстве.',
+    turnOffEncryption: 'Отключить шифрование',
     forgetEncryptionKey: 'Забыть старый ключ шифрования',
     forgetEncryptionKeyDescription: 'Старые зашифрованные сессии будут заблокированы на этом устройстве.',
     forgetEncryptionKeyAction: 'Забыть',

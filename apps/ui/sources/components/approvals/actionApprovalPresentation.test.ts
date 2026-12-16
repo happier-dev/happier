@@ -171,6 +171,21 @@ describe('the shared Action approval presentation owner', () => {
             anchor: binding.anchor, input: { ...basis, operation: 'bind' },
         } }).title).not.toBe(chosen.title);
     });
+    it.each(['en', 'fr'] as const)('names turning encryption off in the title and button, and keeps its consequence (%s)', async language => {
+        await preloadTranslations(language);
+        setPreferredLanguageFromSettings(language);
+        const actionArgs = { anchor: 'account.encryptionMode', input: { kind: 'account_encryption_mode_convert', toMode: 'plain' } };
+        const name = t('settingsAccount.turnOffEncryption');
+        const confirmation = presentActionApproval({ actionId: 'settings.invoke', kind: 'confirmation', actionArgs });
+        expect(confirmation).toMatchObject({ title: name, confirmLabel: name });
+        expect(confirmation.summary).toBeTruthy();
+        // A retained request says the same name and keeps its approval verb.
+        expect(presentActionApproval({ actionId: 'settings.invoke', actionArgs }))
+            .toMatchObject({ title: name, confirmLabel: t('approvals.approve') });
+        // Turning it on is not this operation.
+        expect(presentActionApproval({ actionId: 'settings.invoke', kind: 'confirmation',
+            actionArgs: { ...actionArgs, input: { ...actionArgs.input, toMode: 'e2ee' } } }).title).not.toBe(name);
+    });
     it.each(['en', 'fr'] as const)('discloses retained HTML copy network access and exact origins in %s', async language => {
         await preloadTranslations(language);
         setPreferredLanguageFromSettings(language);

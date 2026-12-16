@@ -3086,6 +3086,7 @@ const ja: Copy = {
     recoverAutomationTemplatesAction: '復元',
     recoverAutomationTemplatesComplete: 'トリガーを復元しました。古い鍵は、削除を選ぶまでこの端末に保持されます。',
     recoverAutomationTemplatesRetained: '復元を確認しました。一部のトリガーは暗号化・ロック・変更されたままです。古い鍵はこの端末に保持されます。',
+    turnOffEncryption: '暗号化をオフにする',
     forgetEncryptionKey: '古い暗号化キーを削除',
     forgetEncryptionKeyDescription: 'この端末では古い暗号化セッションがロックされます。',
     forgetEncryptionKeyAction: '削除',

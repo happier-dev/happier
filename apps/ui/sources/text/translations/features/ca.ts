@@ -3128,6 +3128,7 @@ const ca: Copy = {
     recoverAutomationTemplatesAction: 'Recupera',
     recoverAutomationTemplatesComplete: 'Activadors recuperats. La clau antiga es queda en aquest dispositiu fins que decideixis oblidar-la.',
     recoverAutomationTemplatesRetained: 'Recuperació comprovada. Alguns activadors continuen xifrats, bloquejats o modificats. La clau antiga es queda en aquest dispositiu.',
+    turnOffEncryption: 'Desactiva el xifratge',
     forgetEncryptionKey: 'Oblida la clau de xifratge antiga',
     forgetEncryptionKeyDescription: 'Les sessions xifrades antigues queden bloquejades en aquest dispositiu.',
     forgetEncryptionKeyAction: 'Oblida',

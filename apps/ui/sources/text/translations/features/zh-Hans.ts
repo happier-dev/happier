@@ -3031,6 +3031,7 @@ const zhHans: Copy = {
     recoverAutomationTemplatesAction: '恢复',
     recoverAutomationTemplatesComplete: '已恢复触发器。旧密钥会保留在此设备上，直到你选择忘记它。',
     recoverAutomationTemplatesRetained: '已检查恢复。部分触发器仍处于加密、锁定或已更改状态。旧密钥保留在此设备上。',
+    turnOffEncryption: '关闭加密',
     forgetEncryptionKey: '忘记旧加密密钥',
     forgetEncryptionKeyDescription: '此设备上的旧加密会话将被锁定。',
     forgetEncryptionKeyAction: '忘记',
