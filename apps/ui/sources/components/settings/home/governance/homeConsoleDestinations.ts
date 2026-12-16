@@ -1,6 +1,8 @@
+import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { isActiveHomeAccountStatus, type HomeGovernanceProjectionV1, type HomeRoleV1 } from '@happier-dev/protocol/home/governance';
 
 import type { IconName } from '@/components/ui/icons/Icon';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import type { TranslationKeyNoParams } from '@/text';
 
 import {
@@ -11,6 +13,7 @@ import {
     homeAdministrationEconomicsPath,
     homeAdministrationEmailPath,
     homeAdministrationFeaturesPath,
+    homeAdministrationHappierCloudPath,
     homeAdministrationOverviewPath,
     homeAdministrationPeoplePath,
     homeAdministrationPlansPath,
@@ -35,6 +38,7 @@ export type HomeConsoleDestinationId =
     | 'reach'
     | 'email'
     | 'features'
+    | 'happier-cloud'
     | 'data'
     | 'runtime'
     | 'server-settings'
@@ -49,10 +53,11 @@ export type HomeConsoleViewerAccess = Pick<HomeGovernanceProjectionV1, 'viewer' 
  * The Home's server features a console page exists for, from the canonical feature decision. A page
  * whose feature is off is not offered at all; nothing is known means off. `paidPlans` is the Home's
  * `plans.paid` decision (it sells a plan or Team seats), not `plans`, which a Home with only base
- * limits to show also has.
+ * limits to show also has. `cloudSwitches` says this Home is not Happier Cloud itself, so what its
+ * people may use from Happier Cloud is its owner's to set (owner 2026-12-05 §5).
  */
-export type HomeConsoleFeatures = Readonly<{ communityIndex: boolean; paidPlans: boolean }>;
-export const NO_HOME_CONSOLE_FEATURES: HomeConsoleFeatures = Object.freeze({ communityIndex: false, paidPlans: false });
+export type HomeConsoleFeatures = Readonly<{ communityIndex: boolean; paidPlans: boolean; cloudSwitches: boolean }>;
+export const NO_HOME_CONSOLE_FEATURES: HomeConsoleFeatures = Object.freeze({ communityIndex: false, paidPlans: false, cloudSwitches: false });
 
 export type HomeConsoleDestination = Readonly<{
     id: HomeConsoleDestinationId;
@@ -93,6 +98,8 @@ export const HOME_CONSOLE_DESTINATION_GROUPS: readonly (readonly HomeConsoleDest
         { id: 'reach', titleKey: 'homeGovernance.reach.title', icon: 'globe', path: homeAdministrationReachPath, available: viewsAdministration },
         { id: 'email', titleKey: 'homeGovernance.email.title', icon: 'envelope', path: homeAdministrationEmailPath, available: viewsAdministration },
         { id: 'features', titleKey: 'homeGovernance.features.title', icon: 'flask', path: homeAdministrationFeaturesPath, available: viewsAdministration },
+        // A self-hosted Home's Happier Cloud switches; Happier Cloud itself has none.
+        { id: 'happier-cloud', titleKey: 'homeGovernance.cloud.title', icon: 'cloud', path: homeAdministrationHappierCloudPath, available: (p, features) => features.cloudSwitches && p.capabilities.viewAdministration },
         { id: 'data', titleKey: 'homeGovernance.data.title', icon: 'hard-drives', path: homeAdministrationDataPath, available: viewsAdministration },
         { id: 'runtime', titleKey: 'homeGovernance.runtime.title', icon: 'cpu', path: homeAdministrationRuntimePath, available: viewsAdministration },
         { id: 'server-settings', titleKey: 'homeGovernance.console.serverSettings', icon: 'sliders-horizontal', path: homeAdministrationServerSettingsPath, available: viewsAdministration },
@@ -124,6 +131,15 @@ export function resolveHomeConsoleDestinations(
     return HOME_CONSOLE_DESTINATION_GROUPS
         .map((group) => group.filter((destination) => destination.available(projection, features)))
         .filter((group) => group.length > 0);
+}
+
+/**
+ * Whether this Home has the Happier Cloud switches page: a self-hosted Home does, Happier Cloud itself has none. The
+ * console's rail, the page's direct entry and Settings search all decide it here, from the Home's exact profile.
+ */
+export function homeOffersCloudSwitches(serverId: string): boolean {
+    const profile = getServerProfileById(serverId);
+    return profile ? !isHappierCloudServerUrl(profile.canonicalServerUrl ?? profile.serverUrl) : false;
 }
 
 /**

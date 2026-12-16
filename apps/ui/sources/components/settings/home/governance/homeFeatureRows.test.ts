@@ -29,6 +29,25 @@ describe('homeFeatureRowState', () => {
         expect(HOME_FEATURE_SETTINGS.settings).not.toHaveProperty('automations');
     });
 
+    it('gives the Happier Cloud switches to the Happier Cloud page, in catalog order, and keeps them out of Advanced', () => {
+        const cloud = ['happierCloud.publishToCommunity', 'happierCloud.suggest', 'happierCloud.hostLinks'] as const;
+        const settings = homeSettingsProjectionFixture({ entries: [
+            ...cloud.map((id) => homeSettingEntryFixture(`HAPPIER_FEATURE_${id.replace(/[.A-Z]/g, (c) => `_${c}`).toUpperCase()}__ENABLED`, {
+                value: true,
+                declaration: { type: 'boolean', section: 'features', family: 'happierCloud', featureId: id, default: true },
+            })),
+            homeSettingEntryFixture('HAPPIER_FEATURE_PETS_SYNC__ENABLED', {
+                value: true,
+                declaration: { type: 'boolean', section: 'features', family: 'pets', featureId: 'pets.sync', default: true },
+            }),
+        ], featureDecisions: [...cloud.map((id) => featureDecisionFixture(id)), featureDecisionFixture('pets.sync')] });
+        const rows = selectHomeFeatureRows(settings);
+        expect(rows.cloud.map((row) => row.featureId)).toEqual(['happierCloud.publishToCommunity', 'happierCloud.hostLinks', 'happierCloud.suggest']);
+        expect(rows.advanced.flatMap((family) => family.switches).map((row) => row.featureId)).toEqual(['pets.sync']);
+        expect(rows.advancedCount).toBe(1);
+        expect(Object.keys(HOME_FEATURE_SETTINGS.settings).filter((id) => id.startsWith('happierCloud.'))).toEqual([]);
+    });
+
     it('says the deployment decides, with no control, when a feature without a Home switch is off on the server', () => {
         // Live: Happier voice has no Home key and is off because the deployment does not provide the
         // voice service. Neither the owner nor the Happier build is what turns it on.

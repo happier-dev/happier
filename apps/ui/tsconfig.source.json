@@ -560,6 +560,7 @@
     "sources/app/(app)/settings/home/[serverId]/economics.tsx",
     "sources/app/(app)/settings/home/[serverId]/email.tsx",
     "sources/app/(app)/settings/home/[serverId]/features.tsx",
+    "sources/app/(app)/settings/home/[serverId]/happier-cloud.tsx",
     "sources/app/(app)/settings/home/[serverId]/index.tsx",
     "sources/app/(app)/settings/home/[serverId]/people/[accountId].tsx",
     "sources/app/(app)/settings/home/[serverId]/people/index.tsx",

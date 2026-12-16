@@ -50,6 +50,7 @@ import {
     type HomeFeatureFamily,
     type HomeFeatureSwitchRow,
 } from './homeFeatureRows';
+import { HOME_CLOUD_SETTINGS } from './homeCloudSettings';
 import { HOME_FEATURE_SETTINGS } from './homeFeatureSettings';
 import { homeGovernanceFailureNotice, homeSettingsFieldFailure } from './homeGovernanceLabels';
 import { buildHomeSettingWrite, type HomeSettingDraft, type HomeSettingDraftValue } from './homeSettingDraft';
@@ -62,8 +63,10 @@ const NO_DEPENDENTS: readonly FeatureId[] = Object.freeze([]);
 const FEATURE_ROW_TESTID = 'home-feature';
 const LOADING: ItemLoadState = Object.freeze({ kind: 'loading' as const });
 
+/** The search anchor of a feature's row, on Features or, for a Happier Cloud switch, on the Happier Cloud page. */
 function featureSetting(featureId: FeatureId): SettingRef | undefined {
-    return (HOME_FEATURE_SETTINGS.settings as Readonly<Record<string, SettingRef | undefined>>)[featureId];
+    return (HOME_FEATURE_SETTINGS.settings as Readonly<Record<string, SettingRef | undefined>>)[featureId]
+        ?? (HOME_CLOUD_SETTINGS.settings as Readonly<Record<string, SettingRef | undefined>>)[featureId];
 }
 
 function ignoredReasonLabel(reason: HomeSettingIgnoredReasonV1): string {
@@ -159,9 +162,10 @@ const FeatureDependentsNotice = React.memo(function FeatureDependentsNotice(prop
 /**
  * One feature switch. A deployment-fixed key and a feature this build leaves out show their state in
  * words with no control; a feature waiting on another names it and opens that row. Flipping the
- * switch stages the value; turning a parent off names the enabled features that follow it.
+ * switch hands the value to `onStage` (Features stages it for Save; the Happier Cloud page commits
+ * it); turning a parent off names the enabled features that follow it.
  */
-const FeatureSwitchRow = React.memo(function FeatureSwitchRow(props: HomeFeatureSwitchRow & Readonly<{
+export const FeatureSwitchRow = React.memo(function FeatureSwitchRow(props: HomeFeatureSwitchRow & Readonly<{
     staged: boolean | undefined;
     decisionsById: ReadonlyMap<FeatureId, FeatureDecision> | null;
     readOnly: boolean;

@@ -77,6 +77,7 @@ import { HOME_DATA_SETTINGS } from '@/components/settings/home/governance/homeDa
 import { HOME_EMAIL_SETTINGS } from '@/components/settings/home/governance/homeEmailSettings';
 import { HOME_REACH_SETTINGS } from '@/components/settings/home/governance/homeReachSettings';
 import { HOME_FEATURE_SETTINGS } from '@/components/settings/home/governance/homeFeatureSettings';
+import { HOME_CLOUD_SETTINGS } from '@/components/settings/home/governance/homeCloudSettings';
 import { HOME_OVERVIEW_SETTINGS } from '@/components/settings/home/governance/homeOverviewSettings';
 import { HOME_SERVER_SETTINGS } from '@/components/settings/home/governance/homeServerSettings';
 import { HOME_SIGN_IN_PROVIDERS_SETTINGS } from '@/components/settings/home/signInProviders/homeSignInProvidersSettings';
@@ -110,6 +111,7 @@ export const SETTINGS_PAGE_DECLARATIONS: readonly SettingsPageDeclaration[] = [
     HOME_REACH_SETTINGS,
     HOME_EMAIL_SETTINGS,
     HOME_FEATURE_SETTINGS,
+    HOME_CLOUD_SETTINGS,
     HOME_DATA_SETTINGS,
     HOME_SERVER_SETTINGS,
     HOME_OVERVIEW_SETTINGS,

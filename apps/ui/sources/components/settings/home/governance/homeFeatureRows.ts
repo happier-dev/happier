@@ -27,6 +27,13 @@ export const HOME_COMMON_FEATURE_IDS = [
     'teams.credentialResources',
 ] as const satisfies readonly FeatureId[];
 
+/**
+ * The Happier Cloud family: what people on this Home may use from Happier Cloud. Its switches are
+ * the Happier Cloud page's (owner 2026-12-05 §5, OWNED-FINAL ruling 2026-12-14 20:43Z), never
+ * Features', so each switch has one place.
+ */
+export const HOME_CLOUD_FEATURE_FAMILY = 'happierCloud';
+
 /** Families with one member are listed together under "Other". */
 export const HOME_OTHER_FEATURE_FAMILY = 'other';
 
@@ -73,6 +80,8 @@ export type HomeFeatureFamily = Readonly<{
 
 export type HomeFeatureRows = Readonly<{
     common: readonly HomeFeatureSwitchRow[];
+    /** The Happier Cloud switches, in catalog order: the Happier Cloud page lists these, Features does not. */
+    cloud: readonly HomeFeatureSwitchRow[];
     advanced: readonly HomeFeatureFamily[];
     advancedCount: number;
     /** Where each rendered feature sits, for opening a dependency's row. */
@@ -82,7 +91,7 @@ export type HomeFeatureRows = Readonly<{
 
 const COMMON = new Set<FeatureId>(HOME_COMMON_FEATURE_IDS);
 
-function familyOf(featureId: string): string {
+export function familyOf(featureId: string): string {
     return featureId.split('.')[0] ?? featureId;
 }
 
@@ -178,16 +187,18 @@ export function selectHomeFeatureRows(settings: HomeSettingsProjectionV1): HomeF
     const commonById = new Map(rows.filter((row) => COMMON.has(row.featureId)).map((row) => [row.featureId, row]));
     const common = HOME_COMMON_FEATURE_IDS.flatMap((id) => commonById.get(id) ?? []);
 
+    const cloud = rows.filter((row) => familyOf(row.featureId) === HOME_CLOUD_FEATURE_FAMILY);
+
     const byFamily = new Map<string, HomeFeatureSwitchRow[]>();
     for (const row of rows) {
-        if (COMMON.has(row.featureId)) continue;
+        if (COMMON.has(row.featureId) || familyOf(row.featureId) === HOME_CLOUD_FEATURE_FAMILY) continue;
         const family = familyOf(row.featureId);
         const list = byFamily.get(family) ?? [];
         list.push(row);
         byFamily.set(family, list);
     }
     for (const family of limitsByFamily.keys()) {
-        if (!byFamily.has(family)) byFamily.set(family, []);
+        if (family !== HOME_CLOUD_FEATURE_FAMILY && !byFamily.has(family)) byFamily.set(family, []);
     }
 
     const advanced: HomeFeatureFamily[] = [];
@@ -207,8 +218,9 @@ export function selectHomeFeatureRows(settings: HomeSettingsProjectionV1): HomeF
 
     return Object.freeze({
         common,
+        cloud,
         advanced,
-        advancedCount: rows.length - common.length,
+        advancedCount: rows.length - common.length - cloud.length,
         familyByFeature,
         decisionsById,
     });

@@ -85,13 +85,13 @@ describe('the Home console viewer', () => {
     const answered = { answered: true, setupRequired: false } as const;
     expect(ids(resolveHomeConsoleViewer({ ...answered, access: owner }))).not.toContain('community-reports');
     expect(
-      ids(resolveHomeConsoleViewer({ ...answered, access: owner, features: { communityIndex: false, paidPlans: false } })),
+      ids(resolveHomeConsoleViewer({ ...answered, access: owner, features: { communityIndex: false, paidPlans: false, cloudSwitches: false } })),
     ).not.toContain('community-reports');
     expect(
-      ids(resolveHomeConsoleViewer({ ...answered, access: owner, features: { communityIndex: true, paidPlans: false } })),
+      ids(resolveHomeConsoleViewer({ ...answered, access: owner, features: { communityIndex: true, paidPlans: false, cloudSwitches: false } })),
     ).toContain('community-reports');
     expect(
-      ids(resolveHomeConsoleViewer({ ...answered, access: member, features: { communityIndex: true, paidPlans: false } })),
+      ids(resolveHomeConsoleViewer({ ...answered, access: member, features: { communityIndex: true, paidPlans: false, cloudSwitches: false } })),
     ).toEqual(['overview', 'activity']);
   });
 
@@ -99,7 +99,7 @@ describe('the Home console viewer', () => {
     const answered = { answered: true, setupRequired: false } as const;
     const homeOwner = { ...owner, capabilities: { ...owner.capabilities, manageHomeSettings: true } };
     const admin = { ...owner, viewer: { ...owner.viewer, homeRole: 'admin' as const } };
-    const selling = { communityIndex: false, paidPlans: true };
+    const selling = { communityIndex: false, paidPlans: true, cloudSwitches: false };
     expect(ids(resolveHomeConsoleViewer({ ...answered, access: homeOwner, features: selling }))).toContain(page);
     // A Home that sells nothing has no money to read; an administrator who is not an owner never reads it.
     expect(
@@ -111,9 +111,20 @@ describe('the Home console viewer', () => {
     expect(isHomeConsoleDestinationAvailable(page, homeOwner, { ...selling, paidPlans: false })).toBe(false);
   });
 
+  it('offers Happier Cloud after Features to administrators of a self-hosted Home, and not on Happier Cloud itself', () => {
+    const answered = { answered: true, setupRequired: false } as const;
+    const selfHosted = { communityIndex: false, paidPlans: false, cloudSwitches: true };
+    const rail = ids(resolveHomeConsoleViewer({ ...answered, access: owner, features: selfHosted }));
+    expect(rail.slice(rail.indexOf('features'), rail.indexOf('features') + 2)).toEqual(['features', 'happier-cloud']);
+    expect(ids(resolveHomeConsoleViewer({ ...answered, access: owner, features: { ...selfHosted, cloudSwitches: false } })))
+      .not.toContain('happier-cloud');
+    expect(ids(resolveHomeConsoleViewer({ ...answered, access: member, features: selfHosted }))).toEqual(['overview', 'activity']);
+    expect(resolveActiveHomeConsoleDestination('/settings/home/home-a/happier-cloud', 'home-a')).toBe('happier-cloud');
+  });
+
   it('places Plans between Billing and Economics, where the Home’s money is read', () => {
     const homeOwner = { ...owner, capabilities: { ...owner.capabilities, manageHomeSettings: true } };
-    const selling = { communityIndex: false, paidPlans: true };
+    const selling = { communityIndex: false, paidPlans: true, cloudSwitches: false };
     const rail = ids(resolveHomeConsoleViewer({ answered: true, setupRequired: false, access: homeOwner, features: selling }));
     expect(rail.slice(rail.indexOf('billing'), rail.indexOf('economics') + 1)).toEqual(['billing', 'plans', 'economics']);
     expect(resolveActiveHomeConsoleDestination('/settings/home/home-a/plans', 'home-a')).toBe('plans');

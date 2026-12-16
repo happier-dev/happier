@@ -73,6 +73,11 @@ export function homeAdministrationFeaturesPath(serverId: string): `/settings/hom
     return `${homeAdministrationOverviewPath(serverId)}/features`;
 }
 
+/** What people on a self-hosted Home may use from Happier Cloud: its switches, content-service keys and who can use them. */
+export function homeAdministrationHappierCloudPath(serverId: string): `/settings/home/${string}/happier-cloud` {
+    return `${homeAdministrationOverviewPath(serverId)}/happier-cloud`;
+}
+
 /** What this Home keeps and for how long: automatic deletion and its dry run. */
 export function homeAdministrationDataPath(serverId: string): `/settings/home/${string}/data` {
     return `${homeAdministrationOverviewPath(serverId)}/data`;

@@ -41,6 +41,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { homeAdministrationHomesPath } from './homeAdministrationRoutes';
 import {
     HOME_CONSOLE_DESTINATION_GROUPS,
+    homeOffersCloudSwitches,
     resolveActiveHomeConsoleDestination,
     resolveHomeConsoleViewer,
     type HomeConsoleFeatures,
@@ -131,7 +132,8 @@ type HomeConsoleIdentity = Readonly<{
 export function useHomeConsoleFeatures(serverId: string): HomeConsoleFeatures {
     const communityIndex = useFeatureEnabled('communityIndex', { scopeKind: 'spawn', serverId });
     const paidPlans = useFeatureEnabled('plans.paid', { scopeKind: 'spawn', serverId });
-    return React.useMemo(() => ({ communityIndex, paidPlans }), [communityIndex, paidPlans]);
+    const cloudSwitches = React.useMemo(() => homeOffersCloudSwitches(serverId), [serverId]);
+    return React.useMemo(() => ({ communityIndex, paidPlans, cloudSwitches }), [cloudSwitches, communityIndex, paidPlans]);
 }
 
 /** Which Home this is and as whom, as the rail header and the header menu name it. */

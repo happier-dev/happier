@@ -82,6 +82,7 @@ export const SETTINGS_ROUTE_CHROME_DEFINITIONS: readonly SettingsRouteChromeDefi
     { name: 'reach', navigator: 'home/[serverId]', titleKey: 'homeGovernance.reach.title' },
     { name: 'email', navigator: 'home/[serverId]', titleKey: 'homeGovernance.email.title' },
     { name: 'features', navigator: 'home/[serverId]', titleKey: 'homeGovernance.features.title' },
+    { name: 'happier-cloud', navigator: 'home/[serverId]', titleKey: 'homeGovernance.cloud.title' },
     { name: 'data', navigator: 'home/[serverId]', titleKey: 'homeGovernance.data.title' },
     { name: 'runtime', navigator: 'home/[serverId]', titleKey: 'homeGovernance.runtime.title' },
     { name: 'server-settings', navigator: 'home/[serverId]', titleKey: 'homeGovernance.console.serverSettings' },

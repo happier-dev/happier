@@ -12,7 +12,7 @@ import {
 import { identitySettingHomeId } from '@/components/settings/identity/identitySettingsRoutes';
 
 import { homeAdministrationFeaturesPath } from './homeAdministrationRoutes';
-import { HOME_COMMON_FEATURE_IDS, selectHomeFeatureRows } from './homeFeatureRows';
+import { HOME_CLOUD_FEATURE_FAMILY, HOME_COMMON_FEATURE_IDS, familyOf, selectHomeFeatureRows } from './homeFeatureRows';
 
 const COMMON = new Set<FeatureId>(HOME_COMMON_FEATURE_IDS);
 
@@ -27,7 +27,8 @@ const sections = {
     common: { titleKey: 'homeGovernance.features.common', settings: featureSettings(HOME_COMMON_FEATURE_IDS) },
     advanced: {
         titleKey: 'homeGovernance.features.advanced',
-        settings: featureSettings(FEATURE_IDS.filter((id) => !COMMON.has(id))),
+        // The Happier Cloud switches are the Happier Cloud page's (`homeCloudSettings`).
+        settings: featureSettings(FEATURE_IDS.filter((id) => !COMMON.has(id) && familyOf(id) !== HOME_CLOUD_FEATURE_FAMILY)),
     },
 } satisfies Record<string, SettingsSectionDeclaration>;
 

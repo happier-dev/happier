@@ -24,6 +24,7 @@ export const SETTINGS_DISCOVERY_ENGLISH: Readonly<Record<string, string>> = {
   "files.editing.aiSuggestions.title": "AI suggestions",
   "homeFeatures.auth.pairing.desktopQrMobileScan.description": "Sign in on a phone by scanning a code on a machine.",
   "homeFeatures.sessions.board.description": "Pin notes and live views beside a session's chat.",
+  "homeGovernance.cloud.switches": "Switches",
   "homeGovernance.data.deletion": "Automatic deletion",
   "homeGovernance.data.runDryRun": "Run a dry run",
   "homeGovernance.email.mailServer": "Mail server",
