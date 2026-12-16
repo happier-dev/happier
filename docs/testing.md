@@ -1647,7 +1647,10 @@ For a long manual compiler run, pass the flag to the compiler command in the
 On a Linux worker, the run's separately admitted dependency installs, package
 distributions, native custody and source assets inherit this priority. These
 submissions take the next grant ahead of ordinary and overdue waiters. Multiple
-queue-first submissions keep their arrival order. The broker retains existing
+queue-first submissions keep their arrival order. For targeted validation that
+manages its own payload admissions, such as a routed Stack test suite,
+`hstack-exec --queue-first` applies to the launcher's worker preparation.
+The suite keeps its existing payload admission policy. The broker retains existing
 grants and applies its workspace, memory, CPU and disk checks. Its head and
 queue snapshot show
 `queueFirst: true`. To prioritize an existing wait, its owner cancels it, confirms

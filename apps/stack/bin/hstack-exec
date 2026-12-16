@@ -1444,9 +1444,14 @@ heavyweight_placement_required=0
 [ -n "${policy_placementHeavyClass:-$policy_heavyClass}" ] && heavyweight_placement_required=1
 heavyweight_admission_required=0
 [ -n "$policy_heavyClass" ] && heavyweight_admission_required=1
+queue_first_preparation_only=0
 if [ -n "$queue_first_option" ] && { [ "$heavyweight_admission_required" -ne 1 ] || [ "${policy_selfPublisher-0}" = 1 ]; }; then
-  printf '%s\n' '[preferred-execution] --queue-first requires a Linux worker command with broker admission' >&2
-  exit 64
+  if [ "$requires_remote_workspace_preparation" -eq 1 ]; then
+    queue_first_preparation_only=1
+  else
+    printf '%s\n' '[preferred-execution] --queue-first requires a Linux worker command with broker admission' >&2
+    exit 64
+  fi
 fi
 heavyweight_placement_class=${policy_placementHeavyClass:-$policy_heavyClass}
 minimum_memory_capacity_kib=0
@@ -2937,6 +2942,10 @@ if [ "$resource_governor_priority" = background ]; then
 fi
 # Explicit per-invocation environment wins over inherited caller budgets.
 remote_command_environment="$remote_command_environment$explicit_remote_environment"
+if [ "$queue_first_preparation_only" -eq 1 ]; then
+  # The suite or publisher still owns its payload admission.
+  remote_command_environment="$remote_command_environment unset HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST;"
+fi
 if [ "${policy_browserRunner-0}" = 1 ]; then
   # Run after mounting the command's dependency view and exporting its cache environment.
   remote_command_environment="$remote_command_environment node $(quote_remote "$remote_executor_repo/apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs") --prepare-playwright $(quote_remote "--repo-dir=$remote_repo");"

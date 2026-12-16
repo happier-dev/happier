@@ -190,7 +190,8 @@ esac
   // Native runtime dispatch consumes these real source preparation owners.
   // Forward the entry identity too: a plain symlink skips their CLI main guard
   // because Node resolves import.meta.url to the original module's real path.
-  for (const entry of ['remote_dependency_bootstrap.mjs', 'remote_validation_preparation.mjs', 'native_execution_projection.mjs', 'historical_temp_roots.mjs', 'registered_scratch.mjs']) {
+  for (const entry of ['remote_dependency_bootstrap.mjs', 'remote_validation_preparation.mjs', 'native_execution_projection.mjs',
+    'command_replica_retirement.mjs', 'historical_temp_roots.mjs', 'registered_scratch.mjs']) {
     const canonicalEntry = join(sourceRoot, 'apps/stack/scripts/utils/dev_targets', entry);
     if (entry === 'native_execution_projection.mjs') {
       // --repo imports prepareCommandRepository from this owner as well as

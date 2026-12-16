@@ -1032,6 +1032,163 @@ async function isolatedRoutingController(fixture) {
   return controller.launcher;
 }
 
+test('outer queue-first prioritizes worker preparation for a self-publishing Stack suite', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const fixture = await runtimeAdmissionTransportFixture(t, { rawTransport: true });
+  const controller = await isolatedRoutingController(fixture);
+  const worker = fixture.workers.starved;
+  const workerRepo = resolve(worker.launcher, '../../../..');
+  const controllerRepo = resolve(controller, '../../../..');
+  const sibling = join(dirname(controllerRepo), 'priority-sibling');
+  const replica = join(dirname(workerRepo), 'priority-sibling');
+  const entry = 'apps/stack/scripts/test_ci.mjs';
+  const selectors = ['scripts/first.test.mjs', 'scripts/second.test.mjs'];
+  const clientUrl = pathToFileURL(worker.admissionClientPath).href;
+  const { requestAdmissionSample } = await import(clientUrl);
+  const queue = () => requestAdmissionSample(worker.admissionRoot, { kind: 'sample', includeQueue: true });
+  // Placement sees a compatible worker. The separate physical broker fixture
+  // holds package-dist capacity until the preparation shows up in its queue.
+  await writeFile(worker.sample, '8 0.1 0.9 22000000 20 0 28000000 28311552 0 0 0 0 0 0 0 linux 28000000\n');
+  await executable(join(fixture.binDir, 'bun'), '#!/bin/sh\nexit 0\n');
+  const prepare = join(workerRepo, 'apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs');
+  const originalPreparation = await readFile(prepare, 'utf8');
+  // Substitute a finite package build at the preparation executable boundary.
+  // The actual worker client requests package-dist from its real broker.
+  await writeFile(prepare, `import { spawnSync } from 'node:child_process';
+const result = spawnSync('/bin/sh', [${JSON.stringify(worker.launcher)}, '--heavyweight-admission',
+  '--class=package-dist', '--machine=starved', '--', process.execPath, '-e', 'console.log("fixture preparation admitted")'],
+  { stdio: 'inherit' });
+if (result.status !== 0 || result.error) throw result.error ?? new Error('Package preparation failed');
+${originalPreparation}`);
+  const payload = `import assert from 'node:assert/strict';
+assert.equal(process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT, undefined,
+  'the self-publisher enters without an outer payload reservation');
+console.log(JSON.stringify({ priority: process.env.HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST ?? null,
+  arrival: process.env.HAPPIER_COMMIT_GATE_ARRIVED_AT,
+  marker: process.env.HAPPIER_TEST_PREPARATION_PAYLOAD ?? null,
+  args: process.argv.slice(2) }));\n`;
+  for (const checkout of [workerRepo, controllerRepo]) await writeFile(join(checkout, entry), payload);
+  await cp(workerRepo, sibling, { recursive: true, filter: path => !path.split(sep).includes('node_modules') });
+  await cp(sibling, replica, { recursive: true });
+  const prepared = await prepareCommandRepository({ configPath: fixture.configPath, repoRoot: sibling,
+    executorRepoRoot: controllerRepo, synchronize: false, env: fixture.invocation.env });
+  const runtime = resolveDevTargetMutagenRuntime({ stackBaseDir: dirname(prepared.path), sourceDir: sibling,
+    env: fixture.invocation.env });
+  await mkdir(dirname(runtime.projectFile), { recursive: true });
+  await writeFile(runtime.projectFile, renderMutagenProject({ sourceDir: sibling, targets: prepared.config.targets,
+    config: prepared.config, ownerId: 'dev-target-sync-service' }));
+  await writeFile(runtime.syncServiceStateFile, JSON.stringify({ version: 1, state: 'ready', targets: {
+    starved: { state: 'ready' }, roomy: { state: 'ready' },
+  } }));
+
+  const command = ['--', 'node', entry, ...selectors];
+  const remote = ['--allow-target', '--target=starved'];
+  const carriedArrival = Date.now() - 3_600_000;
+  const explicitArrival = carriedArrival + 1000;
+  const invocation = { ...fixture.invocation, env: { ...fixture.invocation.env,
+    HAPPIER_COMMIT_GATE_ARRIVED_AT: String(carriedArrival) } };
+  const explicitEnvironment = ['--env=HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST=1',
+    `--env=HAPPIER_COMMIT_GATE_ARRIVED_AT=${explicitArrival}`, '--env=HAPPIER_TEST_PREPARATION_PAYLOAD=kept'];
+  const payloadOutput = (priority, arrival, marker = null) =>
+    JSON.stringify({ priority, arrival: String(arrival), marker, args: selectors });
+  const testOptions = { timeout: 60_000 };
+  function invoke(context, options, payloadArgs = command) {
+    const child = spawn('/bin/sh', [controller, ...options, ...payloadArgs], {
+      ...invocation, signal: context.signal, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const turn = { stdout: '', stderr: '', completion: null, result: null, error: null };
+    child.stdout.on('data', chunk => { turn.stdout += chunk; });
+    child.stderr.on('data', chunk => { turn.stderr += chunk; });
+    child.once('error', error => { turn.error = error; });
+    turn.completion = new Promise(resolve => child.once('close', (code, signal) => {
+      turn.result = { code, signal };
+      resolve(turn.result);
+    }));
+    context.signal.addEventListener('abort', () => {
+      if (!turn.result) context.diagnostic(`Launcher still active with pid ${child.pid}\n${turn.stderr}${turn.stdout}`);
+    }, { once: true });
+    context.after(async () => {
+      if (!turn.result) child.kill('SIGTERM');
+      await turn.completion;
+    });
+    return turn;
+  }
+
+  await t.test('a sibling waits with preparation priority and keeps its payload environment isolated', testOptions, async stage => {
+    const turn = invoke(stage, [`--repo=${sibling}`, ...remote, '--queue-first', ...explicitEnvironment]);
+    let waiting;
+    await waitForRuntime(async () => {
+      if (turn.result) return true;
+      stage.signal.throwIfAborted();
+      waiting = (await queue()).queue.waiting;
+      return waiting.length > 0;
+    }, () => turn.stderr + turn.stdout);
+    assert.ifError(turn.error);
+    assert.equal(turn.result, null, turn.stderr + turn.stdout);
+    assert.equal(waiting.length, 1);
+    assert.equal(waiting[0].queueFirst, true);
+    assert.doesNotMatch(turn.stdout, /fixture preparation admitted/);
+    stage.diagnostic('The private broker observed one preparation waiter with queue-first');
+
+    await worker.pressure.release();
+    stage.diagnostic('The fixture capacity holder retired');
+    const terminal = await turn.completion;
+    assert.ifError(turn.error);
+    assert.deepEqual(terminal, { code: 0, signal: null }, turn.stderr + turn.stdout);
+    assert.match(turn.stdout, /fixture preparation admitted/);
+    assert.ok(turn.stdout.includes(payloadOutput(null, explicitArrival, 'kept')), turn.stdout);
+    const provenance = join(worker.admissionRoot, 'dev-target-command-load-native', 'provenance.jsonl');
+    const grants = (await readFile(provenance, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+      .filter(row => row.phase === 'admitted' && row.className === 'package-dist');
+    assert.equal(grants.length, 1);
+    assert.equal(grants[0].enqueuedAt, explicitArrival);
+  });
+  // The published RED refuses before the waiter, so it leaves the fixture
+  // holder for this shared setup to release before the independent controls.
+  await worker.pressure.release();
+
+  for (const [name, options, expected] of [
+    ['ordinary primary dispatch keeps arrival', [], payloadOutput(null, carriedArrival)],
+    ['primary queue-first clears preparation priority before payload', ['--queue-first'], payloadOutput(null, carriedArrival)],
+    ['ordinary primary dispatch preserves explicit payload variables', explicitEnvironment, payloadOutput('1', explicitArrival, 'kept')],
+  ]) {
+    await t.test(name, testOptions, async stage => {
+      const turn = invoke(stage, [...remote, ...options]);
+      const terminal = await turn.completion;
+      assert.ifError(turn.error);
+      assert.deepEqual(terminal, { code: 0, signal: null }, turn.stderr + turn.stdout);
+      assert.ok(turn.stdout.includes(expected), turn.stdout);
+    });
+  }
+
+  await t.test('local queue-first refuses', testOptions, async stage => {
+    const turn = invoke(stage, ['--local', '--queue-first']);
+    const terminal = await turn.completion;
+    assert.ifError(turn.error);
+    assert.deepEqual(terminal, { code: 64, signal: null }, turn.stderr);
+  });
+  await t.test('Darwin queue-first refuses before payload dispatch', testOptions, async stage => {
+    const readDispatches = () => readFile(fixture.invocation.env.DISPATCHES, 'utf8').catch(error => {
+      if (error.code === 'ENOENT') return '';
+      throw error;
+    });
+    const dispatches = await readDispatches();
+    await writeFile(fixture.workers.roomy.sample, '8 0.1 0.9 22000000 20 0 28000000 28311552 0 0 0 0 0 0 0 darwin 28000000\n');
+    const turn = invoke(stage, ['--allow-target', '--target=roomy', '--queue-first']);
+    const terminal = await turn.completion;
+    assert.ifError(turn.error);
+    assert.deepEqual(terminal, { code: 1, signal: null }, turn.stderr);
+    assert.equal(await readDispatches(), dispatches);
+  });
+  await t.test('sibling bootstrap alone does not accept queue-first', testOptions, async stage => {
+    const turn = invoke(stage, [`--repo=${sibling}`, ...remote, '--queue-first'], ['--', 'true']);
+    const terminal = await turn.completion;
+    assert.ifError(turn.error);
+    assert.deepEqual(terminal, { code: 64, signal: null }, turn.stderr);
+  });
+});
+
 test('private worktree payloads reuse worker dependencies and resolve their own workspace sources', {
   skip: process.platform !== 'linux',
 }, async t => {
