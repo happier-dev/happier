@@ -1619,6 +1619,8 @@ For a run named by P03 on the board, pass `--queue-first` to
 `scripts/testing/runExactTree.mjs`, `scripts/workspaces/checkCommitTypeCoherence.mjs`, a manual
 `scripts/workspaces/commitPackageTypecheck.mjs` replay,
 or to `hstack-exec` before the command delimiter (after `--target` when pinned).
+For a long manual compiler run, pass the flag to the compiler command in the
+[packet-check service](#run-long-packet-checks-in-a-user-service).
 On a Linux worker, the run's separately admitted dependency installs, package
 distributions, native custody and source assets inherit this priority. These
 submissions take the next grant ahead of ordinary and overdue waiters. Multiple
@@ -2293,7 +2295,8 @@ Only the publication gate's comparison follows HEAD: when a landing changes
 its compiler inputs, it stops so the packet can move to the new parent. A direct
 `checkCommitTypeCoherence.mjs --base=<rev> --tree=<tree>` run judges the named
 pair to its verdict even when its base is HEAD's tree, so a landing never ends
-it with exit 75.
+it with exit 75. For a long agent-owned comparison, use the
+[packet-check service](#run-long-packet-checks-in-a-user-service).
 
 Run this from your lane worktree. Use the launcher from the coordinating
 checkout by absolute path so sparse worktrees can use its tooling. Name the
@@ -2399,6 +2402,39 @@ confirmation of the live admitted ancestor gives only the service's
 own memory grant and meets the host floor. An older or unavailable broker and
 launches without a live admitted ancestor use ordinary priority.
 
+### Run long packet checks in a user service
+
+On the Linux controller, submit a long agent-owned manual coherence comparison
+or [fixed-revision typecheck replay](#typescript-toolchain) under a uniquely
+named one-shot user service. Run from the checkout that owns the Git objects
+and use the exact revisions for the packet. Interactive calls, publication
+finalization (`--message-file`), and scripts that consume the command's output
+or exit status invoke the checker directly.
+
+```bash
+unit=packet-check-my-lane-r1.service
+packet=(scripts/workspaces/checkCommitTypeCoherence.mjs "--base=$base" "--tree=$tree")
+# For an app replay, use packet=(scripts/workspaces/commitPackageTypecheck.mjs --scope=apps/ui "--tree=$tree").
+HAPPIER_COMMIT_GATE_ARRIVED_AT="${HAPPIER_COMMIT_GATE_ARRIVED_AT:-$(date +%s%3N)}" \
+  systemd-run --user --unit="$unit" --service-type=exec --collect --no-ask-password \
+    --working-directory="$PWD" --expand-environment=no \
+    --setenv=PATH --setenv=HAPPIER_COMMIT_GATE_ARRIVED_AT \
+    --property=KillMode=control-group \
+    --property=StandardOutput=journal --property=StandardError=journal \
+    --property='ExecStopPost=-/bin/echo [packet-check] terminal result=${SERVICE_RESULT} code=${EXIT_CODE} status=${EXIT_STATUS}' \
+    -- "$(command -v node)" "${packet[@]}"
+```
+
+Pass any SSH, routing, or compiler override used by the packet with
+`--setenv=NAME`. The service takes the existing `HAPPIER_COMMIT_GATE_ARRIVED_AT`
+for an authorized replacement and otherwise records a new arrival at submission.
+Exit 0 from `systemd-run` confirms startup. Read `journalctl --user-unit="$unit"`
+for the compiler output and `[packet-check] terminal` result. To retrieve the
+same output by invocation, read `_SYSTEMD_INVOCATION_ID` from the verbose unit
+journal (`journalctl --user-unit="$unit" -o verbose`) and query
+`journalctl "_SYSTEMD_INVOCATION_ID=$invocation"`. Use `systemctl --user stop "$unit"`
+to cancel. Confirm the original ticket or slot cleared before an authorized replacement.
+
 ## TypeScript toolchain
 
 For ad hoc development dist refreshes, use `HAPPIER_WORKSPACE_BUILD_MODE=source-dev ./apps/stack/bin/hstack-exec -- node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs <workspace-package>`; CI and publication retain strict checking.
@@ -2413,6 +2449,9 @@ The repository deliberately separates the compiler from the programmatic TypeScr
 ### Agent rules (moved from root AGENTS.md "TypeScript compiler ownership")
 
 For a fixed-revision app replay in 0.3 development, run `node scripts/workspaces/commitPackageTypecheck.mjs --scope=apps/ui --tree=<revision>` (also supports `apps/cli` and `apps/server`). This uses the existing exact-tree worker, including its worktree lock, pinned HEAD and dependency generation, before route/partition derivation and declaration preparation. It reports all diagnostics for that revision, exits 1 for diagnostics and 2 for an incomplete or unavailable replay. Ordinary public package typechecks continue to use the live tree.
+
+For a long agent-owned replay on the Linux controller, use the
+[packet-check service](#run-long-packet-checks-in-a-user-service).
 
 For a manual replay named by P03 on the board, append `--queue-first` to the app command above or to `node scripts/workspaces/commitPackageTypecheck.mjs --base=<revision> --tree=<revision>` (or `node scripts/workspaces/commitPackageTypecheck.mjs <commit>` for a comparison against its parent). Linux worker selection, dependency preparation and both compiler admissions share the replay’s priority and arrival. For an authorized replacement, preserve the original `HAPPIER_COMMIT_GATE_ARRIVED_AT` in epoch milliseconds. Other manual replays use ordinary priority. Native Windows runs locally without a worker queue.
 
