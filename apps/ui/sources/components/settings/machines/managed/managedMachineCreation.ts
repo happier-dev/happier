@@ -61,7 +61,7 @@ export function managedCreationThrownFailure(error: unknown): Extract<ManagedMac
 }
 
 export type ManagedMachineCreationResult =
-    | Readonly<{ kind: 'enrolled'; machine: ManagedMachineReadSnapshotV1 & { enrolledMachineId: string }; agentUpdate?: SessionAgentUpdateNoticeV1 }>
+    | Readonly<{ kind: 'enrolled'; machine: ManagedMachineReadSnapshotV1 & { enrolledMachineId: string }; childSessionId?: string; agentUpdate?: SessionAgentUpdateNoticeV1 }>
     | Readonly<{ kind: 'pending'; managedId: string }>
     | Readonly<{ kind: 'delete_requested'; managedId: string }>
     | Readonly<{ kind: 'failed'; code: string; agentStartFailure?: Extract<
@@ -126,6 +126,7 @@ export async function runManagedMachineCreation(input: Readonly<{
     let acquisition = input.acquisition;
     let observedOperation: ActionOperationSnapshotV1 | undefined;
     let agentUpdate: SessionAgentUpdateNoticeV1 | undefined;
+    let childSessionId: string | undefined;
     let setupMachine: ManagedMachineReadSnapshotV1 | undefined;
     const fail = (code: string, retryInstallationAvailable?: boolean, diagnosticDetail?: string, failure?: ActionExecuteFailure): ManagedMachineCreationResult => {
         const error = failure ?? (observedOperation?.error?.errorCode === code ? observedOperation.error : undefined);
@@ -259,9 +260,6 @@ export async function runManagedMachineCreation(input: Readonly<{
         if (input.acquireOnly) return { kind: 'pending', managedId: accepted.value.managedId };
     }
     if (!current()) return fail('continuation_retired');
-    const awaitingSetupWithoutGuestOperation = alreadyAdmitted?.machineSetup
-        && (alreadyAdmitted.machineSetup.state === 'pending' || alreadyAdmitted.machineSetup.state === 'running')
-        && !alreadyAdmitted.machineSetup.operation;
     // Pool selection binds the controller at admission. Continue from that exact
     // admitted row rather than selecting again or requiring a controller grant.
     const scopedMachine = alreadyAdmitted ?? (acquisition.operation && acquisition.selection.kind === 'preset' ? await read() : null);
@@ -269,7 +267,9 @@ export async function runManagedMachineCreation(input: Readonly<{
     if (acquisition.operation && acquisition.selection.kind === 'preset' && !scopedMachine) return fail(readFailureCode, undefined, undefined, readFailure);
     controller ??= scopedMachine?.controller;
     let machine: ManagedMachineReadSnapshotV1 | null = null;
-    if (controller && acquisition.operation && (input.retryInstallation || !alreadyAdmitted?.enrolledMachineId || awaitingSetupWithoutGuestOperation)) {
+    // Enrollment can precede the child Start's settlement. Reopening consumes
+    // the same operation receipt, including its already-created Session.
+    if (controller && acquisition.operation) {
         let promptMachine = scopedMachine && isManagedMachineEnrollmentRequester(scopedMachine, input.scope.accountId) ? scopedMachine : null;
         input.onProgress({ kind: 'acquiring', managedId: acquisition.managedId });
         while (current()) {
@@ -296,7 +296,10 @@ export async function runManagedMachineCreation(input: Readonly<{
                 promptMachine = machine;
             }
             observedOperation = found.operation;
-            if (found.operation.domainRef?.kind === 'managedMachine') agentUpdate = found.operation.domainRef.agentUpdate;
+            if (found.operation.domainRef?.kind === 'managedMachine') {
+                agentUpdate = found.operation.domainRef.agentUpdate;
+                childSessionId = found.operation.domainRef.childSessionId;
+            }
             input.onProgress({ kind: 'acquiring', managedId: acquisition.managedId, operation: found.operation });
             if (promptMachine && question) {
                 const { taskId, ...prompt } = question;
@@ -454,5 +457,6 @@ export async function runManagedMachineCreation(input: Readonly<{
         return { kind: 'pending', managedId: machine.id };
     }
     input.onProgress({ kind: 'ready', managedId: machine.id, machineId: enrolledMachineId });
-    return { kind: 'enrolled', machine: { ...machine, enrolledMachineId }, ...(agentUpdate ? { agentUpdate } : {}) };
+    return { kind: 'enrolled', machine: { ...machine, enrolledMachineId },
+        ...(childSessionId ? { childSessionId } : {}), ...(agentUpdate ? { agentUpdate } : {}) };
 }

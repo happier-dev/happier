@@ -811,6 +811,7 @@ export function useCreateNewSession(params: Readonly<{
         const poolSuppliesLaunchRoute = current.poolLaunchSelection?.suppliesLaunchRoute === true;
         const poolSuppliesAgent = poolSuppliesLaunchRoute && !current.authoringDraft?.agentTarget;
         let managedCreation: SessionManagedCreationV1 | undefined;
+        let managedChildSessionId: string | undefined;
         let managedAgentUpdate: SessionAgentUpdateNoticeV1 | undefined;
         let agentInstallConsent: SessionSpawnNewInputV2['agentInstallConsent'];
         const collectAgentInstallConsent = async (machine: Readonly<{
@@ -1116,6 +1117,7 @@ export function useCreateNewSession(params: Readonly<{
                 managedCreation = { homeId: result.machine.homeId, managedId: result.machine.id,
                     controller: result.machine.controller };
                 managedAgentUpdate = result.agentUpdate;
+                managedChildSessionId = result.childSessionId;
                 if (createsMachineOnly) {
                     await onManagedMachineEnrolled(result.machine.enrolledMachineId, cancellation.signal, { waitForAgent: false });
                     return;
@@ -1971,6 +1973,9 @@ export function useCreateNewSession(params: Readonly<{
                 configurationUpdatedAtMs: spawnPermissionModeUpdatedAt,
                 meta: null,
             });
+            if (managedChildSessionId) {
+                launchAttempt = markNewSessionLaunchAttemptCreated(launchAttempt, { createdSessionId: managedChildSessionId });
+            }
             if (!retryableLaunchAttempt && launchUserAttemptIdForCurrentIntentRef.current !== launchAttempt.attemptId) {
                 current.onLaunchUserAttemptIdChange?.(launchAttempt.attemptId);
             }

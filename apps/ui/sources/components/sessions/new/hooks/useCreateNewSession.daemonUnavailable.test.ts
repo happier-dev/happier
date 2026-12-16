@@ -487,7 +487,7 @@ async function setupCurrentAccountSessionActionHarness(
   if (!identified) throw new Error('The synthetic Home identity must be established before Account restore');
   const context = await setupTaskHarness({ currentAccount: true });
   const boundary = await installSessionActionHttpBoundary(context, custodian, executeAuthored);
-  return { ...context, machineAccess: boundary.machine.access };
+  return { ...context, machineAccess: boundary.machine.access, sessionActionBoundary: boundary };
 }
 
 type CreateSessionParams = Parameters<(typeof import('./useCreateNewSession'))['useCreateNewSession']>[0];
@@ -765,6 +765,137 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     await harness?.disposeAuth();
     vi.useRealTimers();
     vi.clearAllMocks();
+  });
+
+  it.each(['fresh', 'reopened-preset', 'prewarmed-without-child'] as const)('reuses the managed child Session receipt without duplicate persisted Sessions (%s)', async mode => {
+    const context = await setupCurrentAccountSessionActionHarness();
+    const { scope } = context;
+    const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
+    const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    const { createManagedMachineSelectionDraft } = await import('@/sync/domains/state/newSessionManagedMachineDraft');
+    const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
+    const { ManagedAcquireInputV1Schema } = await import('@happier-dev/protocol/machines/managed/actionsV1');
+    const profile = getServerProfileById(scope.serverId)!;
+    const startAdmissions: string[] = [];
+    // The daemon transport is external to this UI process. Its persistence
+    // boundary records every POST and retained row, independently of navigation.
+    const persistedSessions = new Map<string, ReturnType<typeof createSessionFixture>>();
+    const sessionPosts: string[] = [];
+    const childSessionId = 'preset-child-session';
+    const publishSession = async (id: string) => {
+      startAdmissions.push(id);
+      const response = await fetch(`${profile.serverUrl}/v1/sessions`, { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) });
+      expect(response.status).toBe(200);
+    };
+    const boundary = await createExternalActionAccountHttpBoundary({
+      serverUrl: profile.serverUrl, serverIdentityId: profile.serverIdentityId!, accountId: scope.accountId,
+      machineId: 'controller', actionId: 'machines.managed.acquire', tokenEpoch: 0,
+      execute: async input => {
+        expect(ManagedAcquireInputV1Schema.parse(input).agentStart).toBeDefined();
+        await publishSession(childSessionId);
+        return { managedId: 'sandbox', operation: { operationId: 'sandbox-create' } };
+      },
+    });
+    const controller = { machineId: boundary.machine.id, installationId: boundary.machine.installationId! };
+    const launch = { provider: { pluginId: 'custom.compute', localId: 'native' }, schemaVersion: 1, name: 'Sandbox', choices: {} };
+    const resource = { contributionRef: launch.provider, schemaVersion: 1, value: { nativeId: 'sandbox' } };
+    const machine = { id: 'sandbox', homeId: profile.serverIdentityId!, custodianAccountId: scope.accountId, controller, launch,
+      resource, allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
+      retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false, enrolledMachineId: 'm1' };
+    const operationBoundary = await createExternalActionAccountHttpBoundary({
+      serverUrl: profile.serverUrl, serverIdentityId: profile.serverIdentityId!, accountId: scope.accountId,
+      machineId: controller.machineId, installationId: controller.installationId,
+      actionId: 'action.operations.get', tokenEpoch: 0, requesterInvocation: 'optional',
+      execute: () => ({
+        kind: 'found', operation: { version: 1, operationId: 'sandbox-create', revision: 2,
+        actionId: 'machines.managed.acquire', state: 'succeeded', scope: { accountId: scope.accountId, machineId: controller.machineId },
+        title: 'Create sandbox', createdAt: 1, startedAt: 1, settledAt: 2, cancellation: 'supported',
+        domainRef: { kind: 'managedMachine', id: 'sandbox', controller, resource, ...(mode !== 'prewarmed-without-child' ? { childSessionId } : {}) } },
+      }),
+    });
+    context.additionalBoundary.http = async (url, init) => {
+      if (url.pathname === '/v1/sessions' && init?.method === 'POST') {
+        const { id } = JSON.parse(String(init.body)) as { id: string };
+        sessionPosts.push(id);
+        const row = createSessionFixture({ id, serverId: scope.serverId, encryptionMode: 'plain' });
+        persistedSessions.set(id, row);
+        context.storageState.applySessions([...persistedSessions.values()]);
+        return Response.json({ session: row });
+      }
+      if (url.pathname === '/v1/machines/managed/actions/get') return Response.json(machine);
+      // Compose the Home inventory before the per-controller handlers: their
+      // batch reader reports every other Machine as not_found, including m1.
+      const readMachine = (id: string) => id === controller.machineId ? operationBoundary.projectMachineRow(init)
+        : id === context.sessionActionBoundary.machine.id ? context.sessionActionBoundary.projectMachineRow(init) : null;
+      if (url.pathname === '/v1/machines/read-batch' && init?.method === 'POST') {
+        return createMachineReadBatchResponseFixture(init.body, readMachine);
+      }
+      if (url.pathname === '/v1/machines') return Response.json([
+        operationBoundary.projectMachineRow(init), context.sessionActionBoundary.projectMachineRow(init),
+      ]);
+      return await operationBoundary.handle(url, init) ?? boundary.handle(url, init);
+    };
+    context.sessionSpawnNewActionBoundarySpy.mockImplementation(async () => {
+      const id = mode === 'prewarmed-without-child' ? childSessionId : 'duplicate-session';
+      await publishSession(id);
+      return spawnSuccess(id);
+    });
+    const selection = createManagedMachineSelectionDraft({
+      enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' },
+      selection: mode === 'reopened-preset'
+        ? { kind: 'preset', homeId: profile.serverIdentityId!, id: 'sandbox-preset', revision: 1 }
+        : { kind: 'one-off', homeId: profile.serverIdentityId!, launch, controller,
+          retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
+      receipt: { launch, controller, optionStatus: 'current', prerequisites: [], billing: { location: 'local', stoppedBilling: 'not-billed' },
+        retentionCapabilities: { supportedIntents: ['start', 'stop', 'delete'] }, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
+    });
+    const target = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+    const router = { push: vi.fn(), replace: vi.fn() };
+    const enrollmentRequested = createDeferred<void>();
+    const enrolledTargetReady = createDeferred<void>();
+    const afterCreated = vi.fn();
+    let params = createRetryParams(context.storageState.settings, {
+      router, draftScope: scope, targetAccountScope: scope, targetServerId: scope.serverId, allowedTargetServerIds: [scope.serverId],
+      agentType: 'codex', backendTarget: target, spawnBackendTarget: target,
+      managedMachineSelection: selection, managedMachineAcquisition: mode === 'fresh' ? null : {
+        requestId: 'original-acquire', selection: selection.selection, managedId: machine.id, operation: { operationId: 'sandbox-create' },
+      }, selectedMachineId: null, selectedMachine: null,
+      authoringDraft: buildNewSessionAuthoringDraftFromResolvedInputs({ directory: '/tmp', prompt: '', agentTarget: target, connectedServices: null }),
+      onManagedMachineAcquisitionChange: () => {},
+      onManagedMachineEnrolled: async () => {
+        enrollmentRequested.resolve(undefined);
+        await enrolledTargetReady.promise;
+      },
+    });
+    if (mode === 'reopened-preset') await publishSession(childSessionId);
+    const hook = await renderHook(() => context.useCreateNewSession(params));
+    try {
+      let creation: Promise<void> | undefined;
+      await act(async () => {
+        creation = hook.getCurrent().handleCreateSession({ initialMessage: 'skip', afterCreated });
+        await enrollmentRequested.promise;
+      });
+      // Enrollment refreshes the screen before its callback resolves. Commit
+      // that render outside the creation act; a nested act leaves the old
+      // selected Machine in latestParamsRef until the outer act has finished.
+      params = { ...params, selectedMachineId: 'm1', selectedMachine: createMachineFixture({ id: 'm1' }),
+        daemonMergedProjectionInputs: { mergedBackendProjectionById: {}, mergedProviderProjectionById: {} } };
+      await hook.rerender();
+      await act(async () => {
+        enrolledTargetReady.resolve(undefined);
+        await creation;
+      });
+      const diagnostics = JSON.stringify({ progress: hook.getCurrent().managedMachineCreationProgress,
+        startAdmissions, sessionPosts, persistedSessionIds: [...persistedSessions.keys()], alerts: context.modalAlertSpy.mock.calls });
+      expect(hook.getCurrent().managedMachineCreationProgress, diagnostics).toMatchObject({ kind: 'ready' });
+      expect(afterCreated, diagnostics).toHaveBeenCalledWith(expect.objectContaining({ sessionId: childSessionId }));
+      expect({ startAdmissions, sessionPosts, persistedSessionIds: [...persistedSessions.keys()] }, diagnostics).toEqual({
+        startAdmissions: [childSessionId], sessionPosts: [childSessionId], persistedSessionIds: [childSessionId],
+      });
+      expect(context.sessionSpawnNewActionBoundarySpy).toHaveBeenCalledTimes(mode === 'prewarmed-without-child' ? 1 : 0);
+      expect(router.replace, diagnostics).toHaveBeenCalledWith(`/session/${childSessionId}?serverId=${scope.serverId}`, expect.anything());
+    } finally { await hook.unmount(); }
   });
 
   it('retains the terminal creation explanation and its typed Technical details', async () => {
