@@ -36,11 +36,15 @@ export const AccountPlanSwitchEstimateV1Schema = lazyZodSchema(() => z.object({
 }));
 export type AccountPlanSwitchEstimateV1 = z.infer<typeof AccountPlanSwitchEstimateV1Schema>;
 
+export const PLAN_INTERVALS_V1 = ['month', 'year'] as const;
+export const PlanIntervalV1Schema = lazyZodSchema(() => z.enum(PLAN_INTERVALS_V1));
+export type PlanIntervalV1 = z.infer<typeof PlanIntervalV1Schema>;
+
 export const BILLING_PLAN_CHANGE_PATH_V1 = '/v1/billing/plan-switch';
 
 export const BillingPlanChangeInputV1Schema = lazyZodSchema(() => z.strictObject({
   offerId: z.string().check(z.trim(), z.minLength(1)),
-  interval: z.optional(z.enum(['month', 'year'])),
+  interval: z.optional(PlanIntervalV1Schema),
 }));
 export type BillingPlanChangeInputV1 = z.infer<typeof BillingPlanChangeInputV1Schema>;
 
@@ -198,7 +202,7 @@ export const StorePlanProductIdsV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 
 const planPriceShape = () => ({
-  interval: z.enum(['month', 'year']),
+  interval: PlanIntervalV1Schema,
   amountMinor: z.int().check(z.minimum(0)),
   currency: z.string().check(z.minLength(1)),
   /** Hosted checkout link (web, desktop). Public value. */
@@ -540,8 +544,8 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
     name: z.string(),
     via: AccountPlanViaV1Schema,
     source: z.nullable(z.string()),
-    interval: z.optional(z.enum(['month', 'year'])),
-    nextInterval: z.optional(z.enum(['month', 'year'])),
+    interval: z.optional(PlanIntervalV1Schema),
+    nextInterval: z.optional(PlanIntervalV1Schema),
     /** Epoch ms of the paid period end; null = no end (manual grant). */
     endsAt: z.nullable(z.int()),
     renews: z.boolean(),

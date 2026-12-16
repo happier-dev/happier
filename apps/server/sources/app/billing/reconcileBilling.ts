@@ -1,4 +1,4 @@
-import type { AlwaysOnAddOnV1, BillingCheckoutReceiptV1, PlansConfigV1 } from "@happier-dev/protocol/plans/accountPlanV1";
+import type { AlwaysOnAddOnV1, BillingCheckoutReceiptV1, PlanIntervalV1, PlansConfigV1 } from "@happier-dev/protocol/plans/accountPlanV1";
 import type { SupporterKindV1 } from "@happier-dev/protocol";
 
 import { resolveLimitTable } from "@/app/plans/accountLimits";
@@ -124,7 +124,7 @@ export function isBillingRef(ref: string): boolean {
 
 export type DerivedPlanFacts = Readonly<{
     planId: string; source: AccountPlanSource; endsAt: Date | null; renews: boolean; voiceBillingBlocked: boolean;
-    interval?: "month" | "year"; nextInterval?: "month" | "year";
+    interval?: PlanIntervalV1; nextInterval?: PlanIntervalV1;
 }>;
 
 export type DerivedBillingFacts = Readonly<{

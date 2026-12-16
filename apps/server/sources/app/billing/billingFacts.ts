@@ -1,4 +1,4 @@
-import { readPlanStoreProductId, type PlansConfigV1 } from "@happier-dev/protocol/plans/accountPlanV1";
+import { readPlanStoreProductId, type PlanIntervalV1, type PlansConfigV1 } from "@happier-dev/protocol/plans/accountPlanV1";
 
 import { isSandboxPlanSource } from "@/app/plans/accountPlanState";
 
@@ -10,7 +10,7 @@ import type { SubscriberTerm } from "./subscriberIntake";
 /** Past due retains non-Voice access until Polar ends the subscription. */
 export const LIVE_SUBSCRIPTION_STATUSES: ReadonlySet<string> = new Set(["active", "trialing", "past_due"]);
 
-export function isPolarAccountPlanInterval(planId: string, interval: string): interval is "month" | "year" {
+export function isPolarAccountPlanInterval(planId: string, interval: string): interval is PlanIntervalV1 {
     return interval === "month" || (planId === "plus" && interval === "year");
 }
 

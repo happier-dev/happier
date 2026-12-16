@@ -3,7 +3,7 @@ import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { AccountPlanResponseV1Schema, BillingCheckoutIdV1Schema, BillingRefreshInputV1Schema, BillingRefreshResultV1Schema,
-  BillingPlanChangeInputV1Schema, BillingPlanChangeResultV1Schema, BillingPlanCancelResultV1Schema, AlwaysOnAddOnSetInputV1Schema, AlwaysOnAddOnSetResultV1Schema,
+  BillingPlanChangeInputV1Schema, BillingPlanChangeResultV1Schema, BillingPlanCancelResultV1Schema, PLAN_INTERVALS_V1, AlwaysOnAddOnSetInputV1Schema, AlwaysOnAddOnSetResultV1Schema,
   AlwaysOnServerEnrollmentSetInputV1Schema, AlwaysOnServerEnrollmentSetResultV1Schema,
   PlanResetRedeemByGrantInputV1Schema, PlanResetRedeemResultV1Schema, CUSTOMER_REFERRAL_LINK_PATH,
   CUSTOMER_REFERRAL_CLAIM_PATH, CustomerReferralLinkV1Schema, CustomerReferralClaimInputV1Schema,
@@ -63,7 +63,7 @@ const GithubStarInputSchema = z.strictObject({ machineId: trimmed });
 const GithubStarWriteInputSchema = z.strictObject({ machineId: trimmed, expectedLogin: trimmed });
 const BillingCheckoutOpenInputSchema = z.strictObject({
   offerId: trimmed,
-  interval: z.enum(['month', 'year', 'once']),
+  interval: z.enum([...PLAN_INTERVALS_V1, 'once']),
   amountMinor: z.optional(z.int().check(z.positive())),
   storeProductId: z.optional(trimmed),
 });

@@ -1,5 +1,6 @@
 import { z } from "zod/mini";
 import { isAccountIdForStorageKey } from "@happier-dev/protocol/auth/accountIdForStorageKey";
+import { PlanIntervalV1Schema } from "@happier-dev/protocol/plans/accountPlanV1";
 
 import { readKnownBackupVaultAccountIds } from "@/app/plans/accountPlanAddOns";
 import { admittedAlwaysOnChangePhases } from "@/app/plans/alwaysOnAddOnChange";
@@ -21,8 +22,8 @@ const CandidateSchema = z.object({
     endsAtMs: z.nullable(z.number()),
     renews: z.boolean(),
     voiceBillingBlocked: z.boolean(),
-    interval: z.optional(z.enum(["month", "year"])),
-    nextInterval: z.optional(z.enum(["month", "year"])),
+    interval: z.optional(PlanIntervalV1Schema),
+    nextInterval: z.optional(PlanIntervalV1Schema),
 });
 
 const QueueProviderHealthSchema = z.object({

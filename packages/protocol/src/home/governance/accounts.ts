@@ -3,7 +3,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { ManagedResourceDispositionV1Schema } from '../../machines/managed/managedDependencyV1.js';
 
 import { AccountDisplayProfileV1Schema } from '../../account/accountDisplayProfileV1.js';
-import { AccountPlanQuotaV1Schema } from '../../plans/accountPlanV1.js';
+import { AccountPlanQuotaV1Schema, PlanIntervalV1Schema } from '../../plans/accountPlanV1.js';
 import { TeamRoleV1Schema } from '../../teams/team.js';
 import { HomeAdministrationEventV1Schema } from './audit.js';
 import { AccountStatusV1Schema, HomeRoleV1Schema } from './roles.js';
@@ -223,7 +223,7 @@ export const HomeBillingPersonGetResultV1Schema = lazyZodSchema(() => z.strictOb
   providerFactsVerified: z.boolean(),
   providerPlans: z.array(z.strictObject({
     planId: z.string(), source: z.string(),
-    interval: z.optional(z.enum(['month', 'year'])),
+    interval: z.optional(PlanIntervalV1Schema),
     endsAt: z.nullable(z.number().check(z.int(), z.minimum(0))),
     renews: z.boolean(),
   })),

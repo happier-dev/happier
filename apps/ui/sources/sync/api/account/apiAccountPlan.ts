@@ -19,6 +19,7 @@ import {
     type NativeReferralOfferInputV1,
     BackupVaultCheckoutEmailV1Schema,
     type AccountPlanResponseV1,
+    type PlanIntervalV1,
 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { TEAM_BILLING_CHECKOUT_PATH, TEAM_BILLING_PORTAL_PATH, TeamBillingCheckoutV1Schema } from '@happier-dev/protocol/teams';
 import {
@@ -80,7 +81,7 @@ export async function fetchAccountPlan(signal?: AbortSignal, request: ServerFetc
     return { kind: 'ok', plan: AccountPlanResponseV1Schema.parse(await response.json()) };
 }
 
-export async function fetchAccountPlanSwitchEstimate(planId: string, interval: 'month' | 'year', signal: AbortSignal) {
+export async function fetchAccountPlanSwitchEstimate(planId: string, interval: PlanIntervalV1, signal: AbortSignal) {
     const path = ACCOUNT_PLAN_SWITCH_ESTIMATE_PATH;
     const query = new URLSearchParams({ product: `plan:${planId}:${interval}` });
     return serverFetch(`${path}?${query}`, { method: 'GET', signal }, undefined, async (response) => {

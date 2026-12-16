@@ -1,4 +1,4 @@
-import type { PlansConfigV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import type { PlanIntervalV1, PlansConfigV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { BACKUP_VAULT_TIER_IDS, resolveBackupVaultTierByProductId, type BackupVaultConfig } from '@/app/plans/backupVaultConfig';
 import { isMonthlyBillingPeriod, isPolarAccountPlanInterval, LIVE_SUBSCRIPTION_STATUSES } from './billingFacts';
 import type { PolarOrder, PolarSubscription } from './polarClient';
@@ -38,7 +38,7 @@ export function hasYearlyPlusProductTag(item: PolarSubscription | PolarOrder): b
 export function readPolarAccountPlanFacts(
     subscription: PolarSubscription,
     plans: readonly Pick<PlansConfigV1['plans'][number], 'id' | 'prices'>[],
-): Readonly<{ planId: string; interval: 'month' | 'year'; nextInterval?: 'month' | 'year' }> | null {
+): Readonly<{ planId: string; interval: PlanIntervalV1; nextInterval?: PlanIntervalV1 }> | null {
     const planId = resolvePolarBillingProductKind(subscription, plans);
     const plan = plans.find(candidate => candidate.id === planId);
     if (!plan) return null;

@@ -4,6 +4,7 @@ import type {
     AccountLimitsV1,
     AccountPlanResponseV1,
     PlanDefinitionV1,
+    PlanIntervalV1,
 } from '@happier-dev/protocol/plans/accountPlanV1';
 
 import { PlanSupporterBody } from '@/components/settings/plans/PlanSupporterScreen';
@@ -111,7 +112,7 @@ function yearly(state: PlansSpecimenState, nowMs: number): AccountPlanResponseV1
 
 /** What the Home answers before a change of plan or period, for the states that can make one. */
 function estimate(state: PlansSpecimenState, data: AccountPlanResponseV1) {
-    return async (planId: string, interval: 'month' | 'year') => {
+    return async (planId: string, interval: PlanIntervalV1) => {
         if (state === 'yearly-no-estimate') return null;
         if (interval === 'year') return { amountMinor: 6_201, currency: 'usd' };
         if (planId === data.plan?.id) return { amountMinor: 0, currency: 'usd', startsAt: new Date(data.plan.endsAt!).toISOString() };
