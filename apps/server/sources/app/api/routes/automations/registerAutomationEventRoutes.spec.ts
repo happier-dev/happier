@@ -7,6 +7,7 @@ import {
     type AutomationEventDeclarationReleaseV1,
     type PluginSourceCustodyV1,
 } from "@happier-dev/protocol";
+import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from "@happier-dev/protocol/actions/externalActionApi";
 import { createFakeRouteApp, createReplyStub, getRouteEntry, getRouteHandler } from "../../testkit/routeHarness";
 import { createAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { AutomationEventSourceStatusReportError } from "@/app/automations/automationEventSourceStatusService";
@@ -464,6 +465,28 @@ describe("Automation Event HTTP routes", () => {
 
         expect(reply.code).toHaveBeenCalledWith(401);
         expect(readStoredDefinitions).not.toHaveBeenCalled();
+    });
+
+    it("returns the typed authorization refusal although the route's own 401 carries no body", async () => {
+        const app = createAuthenticatedTestApp({ authentication: "real" });
+        const readStoredDefinitions = vi.fn();
+        registerAutomationEventRoutes(app, { readStoredDefinitions });
+        await app.ready();
+        try {
+            const response = await app.inject({
+                method: "POST",
+                url: STORED_DEFINITION_READ_PATH,
+                headers: { [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: "incomplete-proof" },
+                payload: STORED_DEFINITION_READ_BODY,
+            });
+            expect([response.statusCode, response.json()]).toEqual([401, {
+                error: "invalid_token",
+                authorizationRefusal: "proof_shape",
+            }]);
+            expect(readStoredDefinitions).not.toHaveBeenCalled();
+        } finally {
+            await app.close();
+        }
     });
 
     it("projects a private stored-definition currentness failure as a bounded conflict", async () => {

@@ -116,7 +116,7 @@ function sendInvalidConnectionCredentialFailure(request: FastifyRequest, reply: 
         ? configuredError
         : "invalid_token";
     if (authorizationRefusal === undefined && failure === undefined) return sendAuthenticationFailure(reply, error);
-    return reply.code(401).send({ error, ...(authorizationRefusal ? { authorizationRefusal } : {}),
+    return reply.code(401).serializer(JSON.stringify).send({ error, ...(authorizationRefusal ? { authorizationRefusal } : {}),
         ...(failure?.details === undefined ? {} : { details: failure.details }),
         ...(failure?.failureCause === undefined ? {} : { failureCause: failure.failureCause }) });
 }
