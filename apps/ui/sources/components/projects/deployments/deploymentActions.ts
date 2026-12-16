@@ -28,7 +28,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import { createFrontDoorActionExecute, createFrontDoorUiActionExecutor, prepareFrontDoorDeploymentCreate, requireActionSuccess, readActionApprovalRequestCreatedError,
     type UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { applyEnvironmentSecretBindingsPatchV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
+import { applyEnvironmentSecretBindingsPatchV1, type DeploymentBindingsCopyRestoreSealInputV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { EnvironmentSecretBindingInputV1Schema } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { HappyError } from '@/utils/errors/errors';
 import { randomUUID } from '@/platform/randomUUID';
@@ -67,6 +67,7 @@ export type DeploymentUiRollbackInput = (Pick<PreparedRollback, 'environmentId' 
 /** A restore step's operands; the Action owner checks them against the retained capture receipt. */
 export type DeploymentUiRestoreInput = DeploymentBackupRestoreInputV1 extends infer T ? T extends unknown ? Omit<T, 'serverId'> : never : never;
 export type DeploymentUiBindingsInput = Omit<DeploymentBindingsPatchInputV1, 'serverId'>;
+type DeploymentUiBindingsSetInput = DeploymentUiBindingsInput | Omit<DeploymentBindingsCopyRestoreSealInputV1, 'serverId'>;
 export type DeploymentUiBackupConfigureInput = DeploymentBackupConfigureInputV1 extends infer T
     ? T extends unknown ? Omit<T, 'serverId' | 'environmentId' | 'expectedRevision'> : never : never;
 
@@ -172,7 +173,7 @@ export interface DeploymentActions {
         operation?: UiActionOperation,
     ): Promise<DeploymentActionOutput<'deployments.observation.get'>>;
     saveWorkflow(definitionId: string, definition: WorkflowDefinitionV1, title: string): Promise<z.infer<typeof WorkflowDefinitionCreateResultV1Schema>>;
-    setBindings(input: DeploymentUiBindingsInput, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.bindings.set'>>;
+    setBindings(input: DeploymentUiBindingsSetInput, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.bindings.set'>>;
     configureBackup(
         environment: Pick<DeploymentEnvironmentHeaderV1, 'id' | 'revision'>,
         input: DeploymentUiBackupConfigureInput,
@@ -548,7 +549,7 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
                 definitionId, definition, metadata: { title }, accountLifetime: lifetime,
             });
         },
-        async setBindings(input: DeploymentUiBindingsInput, operation?: UiActionOperation) {
+        async setBindings(input: DeploymentUiBindingsSetInput, operation?: UiActionOperation) {
             assertCurrent();
             return DeploymentActionOutputSchemasV1['deployments.bindings.set'].parse(await invoke('deployments.bindings.set', {
                 ...input, serverId: lifetime.scope.serverId,

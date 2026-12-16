@@ -145,7 +145,7 @@ export function deploymentRestoreOperands(
 
 /** One inventory projection for recovery and read-only preview intent. */
 export type DeploymentBackupCaptureChoice = DeploymentRestoreChoice & Readonly<{
-  copyFrom: NonNullable<Extract<DeploymentPreviewDataSelectionV1, { kind: 'template' }>['copyFrom']> | null;
+  copyFrom: Required<NonNullable<Extract<DeploymentPreviewDataSelectionV1, { kind: 'template' }>['copyFrom']>> | null;
 }>;
 
 export function deploymentBackupCaptureChoices(input: Readonly<{
