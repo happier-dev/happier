@@ -18,7 +18,6 @@ export type ApprovalReviewModalProps = CustomModalInjectedProps &
   Readonly<{
     artifactId: string;
     serverId: string;
-    initialAccessGrants?: ApprovalReviewInput['initialAccessGrants'];
     /** The host owns withdrawal or reopening when the person closes the review. */
     onDismissed: () => void;
     onDecisionRecorded?: ApprovalReviewInput['onDecisionRecorded'];
@@ -44,7 +43,6 @@ export function ApprovalReviewModal(props: ApprovalReviewModalProps) {
   const review = useApprovalReview({
     artifactId: props.artifactId,
     serverId: props.serverId,
-    initialAccessGrants: props.initialAccessGrants,
     onBack: close,
     onDecisionRecorded: props.onDecisionRecorded,
     // A route opens behind this dialog, so the review closes first.

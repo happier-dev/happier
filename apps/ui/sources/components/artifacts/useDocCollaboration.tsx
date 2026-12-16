@@ -7,13 +7,14 @@ import {
 } from '@/components/appShell/workspace/destinationRoute';
 import { buildDiscussionRouteHref } from '@/components/discussions/discussionRoutes';
 import { resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel } from '@/components/discussions/discussionTimelineProjection';
+import type { ArtifactAudience } from '@/sync/domains/artifacts/artifactAudience';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { useDiscussionListRows } from '@/sync/ops/discussions/useDiscussionListRows';
 import { t } from '@/text';
 
-import { createArtifactActionsClient } from './artifactActionsClient';
+import { useArtifactActionsClient } from './artifactActionsClient';
 import { isArtifactTextDocument, readArtifactCodeLanguage } from './artifactBrowserModel';
 import type { ArtifactPassageMargin } from './ArtifactPassageSelection';
 import { ArtifactPassageThreadCard } from './ArtifactPassageThreadCard';
@@ -26,12 +27,11 @@ import { buildDocPassageMargin, readDocPassageThreadQuote } from './docPassageMa
 import { showArtifactHistorySheet } from './ArtifactHistorySheet';
 import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useDocPassageThreads } from './useDocPassageThreads';
-import { readDocAudience, type DocAudience } from './docAudience';
 import { rememberDocReturn } from './docThreadReturn';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { planDocSuggestionPaint } from './docSuggestionPaint';
-import { useArtifactAudienceWake } from './useArtifactAudience';
+import { useArtifactAudience } from './useArtifactAudience';
 import { ArtifactNewPassageThread, type DocNewPassageComment } from './ArtifactNewPassageThread';
 import { ArtifactPassageThreadCardPlaceholder } from './ArtifactPassageThreadCard';
 
@@ -55,7 +55,7 @@ export type DocCollaboration = Readonly<{
   /** The version whose thread membership is ready; `null` until that list settles. */
   version: number | null;
   /** Who the Doc reaches; `null` while unknown (the header then says nothing about it). */
-  audience: DocAudience | null;
+  audience: ArtifactAudience | null;
   threads: readonly DocThreadListItem[];
   /** Beside the passages: focus the thread there. Without a margin: show its card over the Doc (lab L8-STp). */
   selectThread: (id: string) => void;
@@ -103,15 +103,15 @@ export function useDocCollaboration(artifact: DecryptedArtifact | null, canResto
     serverId: scope?.serverId ?? '',
     artifactId: candidate?.id ?? '',
   });
-  const client = React.useMemo(
-    () => (scope ? createArtifactActionsClient(scope) : null),
-    [scope],
-  );
+  const client = useArtifactActionsClient(scope);
+  const audience = useArtifactAudience(prose ? {
+    artifactId: prose.id,
+    header: prose.rawHeader ?? {},
+    ownerAccountId: prose.ownerAccountId,
+    access: prose.access,
+    publicAudience: prose.publicAudience,
+  } : null, scope?.serverId);
   const router = useRouter();
-  const [audience, setAudience] = React.useState<Readonly<{
-    key: string;
-    value: DocAudience | null;
-  }> | null>(null);
   const marginShown = React.useRef(false);
   const [marginShownState, setMarginShown] = React.useState(false);
   const attentionItems = React.useMemo(() => read.threads.map(thread => thread.summary), [read.threads]);
@@ -156,29 +156,6 @@ export function useDocCollaboration(artifact: DecryptedArtifact | null, canResto
         seq: prose.seq, createdAt: prose.createdAt, updatedAt: prose.updatedAt,
         revision: { headerVersion: prose.headerVersion, bodyVersion: prose.bodyVersion } }), openCommentCount: membership.count } };
   }, [membership, prose, scope]);
-
-  const audienceArtifactId = prose?.id ?? null;
-  const ownerAccountId = prose?.ownerAccountId;
-  const access = prose?.access;
-  const publicAudience = prose?.publicAudience;
-  const audienceWake = useArtifactAudienceWake(scope?.serverId ?? null, audienceArtifactId);
-  React.useEffect(() => {
-    if (!client || !audienceArtifactId) return;
-    let current = true;
-    void readDocAudience({
-      current: { artifactId: audienceArtifactId, header: {}, ownerAccountId, access, publicAudience },
-      readGrants: async () => {
-        const outcome = await client.listAccessGrants(audienceArtifactId);
-        if (!outcome.ok) throw new Error(outcome.failure.code);
-        return outcome.value;
-      },
-    }).then((value) => {
-      if (current) setAudience({ key: audienceArtifactId, value });
-    });
-    return () => {
-      current = false;
-    };
-  }, [access, audienceArtifactId, audienceWake, client, ownerAccountId, publicAudience]);
 
   const model = React.useMemo(
     () =>
@@ -427,7 +404,7 @@ export function useDocCollaboration(artifact: DecryptedArtifact | null, canResto
     openCommentCount: membership.count,
     commentCountStatus: membership.status,
     version: membership.status === 'ready' ? candidate.bodyVersion ?? null : null,
-    audience: audience && audience.key === candidate.id ? audience.value : null,
+    audience,
     threads: list,
     selectThread,
     sheetThreadId: marginShownState ? null : sheetThreadId,

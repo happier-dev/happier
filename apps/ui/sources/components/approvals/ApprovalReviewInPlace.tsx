@@ -37,7 +37,6 @@ export function showApprovalReview(
   input: Readonly<{
     artifactId: string;
     serverId: string;
-    initialAccessGrants?: ApprovalReviewInput['initialAccessGrants'];
     onDismissed: () => void;
     onDecisionRecorded?: ApprovalReviewInput['onDecisionRecorded'];
   }>,

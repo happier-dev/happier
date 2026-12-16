@@ -2,6 +2,7 @@ import { act, createElement, Fragment, useEffect, useMemo, type ReactElement } f
 import { Platform } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred, renderHook, renderScreen, standardCleanup, waitForTestEvent } from '@/dev/testkit';
+import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { answerDiscussionThreadForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -113,6 +114,38 @@ describe('Doc passage thread demand', () => {
             if (docToo) homes.answer(serverId, 'GET /v1/artifacts/doc-a', { status: 409, body: { error: 'artifact_content_unavailable' } });
         } };
     }
+
+    it('keeps the settled Doc audience after an addressed roster refresh fails', async () => {
+        const { hook, scope, artifact } = await mountedDoc(0);
+        const path = `/v1/artifacts/${artifact.id}/access/grants`;
+        const wake = () => act(async () => {
+            publishHomeAccountChange(scope.serverId, [artifact.id], { feedPageConsumed: true, changeKinds: ['artifact'] });
+        });
+        const roster = (name: string) => ({
+            artifactId: artifact.id, ownerAccountId: scope.accountId, access: 'owner',
+            grants: [{ principal: { kind: 'team', teamId: 'studio' }, accessLevel: 'view',
+                createdByAccountId: scope.accountId, createdAt: 1, display: { name } }],
+        });
+        try {
+            homes.answer(scope.serverId, `GET ${path}`, { body: roster('Studio') });
+            await wake();
+            await waitForHomeGovernance(() => expect(hook.getCurrent()?.audience).toMatchObject({ shared: true, team: 'Studio' }));
+            const before = homes.requestsFor(path).length;
+
+            homes.answer(scope.serverId, `GET ${path}`, { status: 503, body: { error: 'unavailable' } });
+            await wake();
+            await waitForHomeGovernance(() => expect(homes.requestsFor(path)).toHaveLength(before + 1));
+            await flushHookEffects();
+            expect.soft(hook.getCurrent()?.audience).toMatchObject({ shared: true, team: 'Studio' });
+
+            homes.answer(scope.serverId, `GET ${path}`, { body: roster('Design team') });
+            await wake();
+            await waitForHomeGovernance(() => expect(hook.getCurrent()?.audience).toMatchObject({ shared: true, team: 'Design team' }));
+            expect(homes.requestsFor(path)).toHaveLength(before + 2);
+        } finally {
+            await hook.unmount();
+        }
+    });
 
     it('keeps this Doc read and projection idle for unrelated threads, while its root, replies and disposition remain live', async () => {
         const { scope, entries, second, network, client } = await mountedDoc(1);

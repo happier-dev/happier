@@ -60,11 +60,6 @@ export type ApprovalArtifactRead = Readonly<{
     invalidArtifact: boolean;
 }>;
 
-export type ApprovalArtifactAccessGrantsSeed = Readonly<{
-    scope: ServerAccountScope;
-    accessGrants: ArtifactAccessGrantsListResponseV1;
-}>;
-
 const subscribeNothing = () => () => {};
 const readFocused = () => true;
 const EMPTY_STRING_LIST: readonly string[] = Object.freeze([]);
@@ -89,8 +84,6 @@ export function useApprovalArtifact(input: Readonly<{
     onArtifactRead?: (read: ApprovalArtifactRead) => void;
     /** The detail page names requester/decider Accounts from this Artifact's direct-grant roster. */
     includeAccountActorRoster?: boolean;
-    /** A settled roster from the review that opened this reader, for its first load only. */
-    initialAccessGrants?: ApprovalArtifactAccessGrantsSeed;
 }>) {
     const hasApproval = input.artifactId !== null;
     const requestedServerIdentifier = input.serverId?.trim() || null;
@@ -217,7 +210,6 @@ export function useApprovalArtifact(input: Readonly<{
     }> | null>(null);
     const loadedRef = React.useRef(loaded);
     loadedRef.current = loaded;
-    const initialAccessGrants = React.useRef(input.initialAccessGrants);
     const currentLoad = loaded?.artifactId === artifactId && loaded.serverId === serverId && loaded.resolution === resolution
         ? loaded : null;
     const fetched = currentLoad?.artifact ?? null;
@@ -292,19 +284,13 @@ export function useApprovalArtifact(input: Readonly<{
             setError(false);
             setErrorCode(null);
         }
-        const seed = fresh ? undefined : initialAccessGrants.current;
-        if (!fresh) initialAccessGrants.current = undefined;
-        const seededGrants = seed?.accessGrants.artifactId === artifactId
-            && areServerAccountScopesEqual(seed.scope, resolution.scope)
-            ? seed.accessGrants
-            : null;
-        const existingGrants = seededGrants ?? (!fresh
+        const existingGrants = !fresh
             && options?.reuseLoadedAccessGrants === true
             && loadedRef.current?.artifactId === artifactId
             && loadedRef.current.serverId === serverId
             && loadedRef.current.resolution === resolution
             ? loadedRef.current.accessGrants
-            : null);
+            : null;
         const run = (async () => {
             try {
                 const result = await (async () => {
@@ -420,9 +406,6 @@ export function useApprovalArtifact(input: Readonly<{
         artifact,
         serverId,
         accessGrants,
-        accessGrantsSeed: accessGrants && currentLoad?.resolution.kind === 'bound'
-            ? { scope: currentLoad.resolution.scope, accessGrants }
-            : undefined,
         ...automaticChecksPresentation,
         isLoading: observing && !homeUnavailable && !artifact && Boolean(artifactId) && (loading || (serverId !== null && resolution.kind === 'resolving')),
         homeUnavailable,

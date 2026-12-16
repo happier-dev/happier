@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { act } from 'react-test-renderer';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
-import { ArtifactAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import {
     createHomeGovernanceHarness,
@@ -75,46 +74,6 @@ describe('useApprovalArtifact decision refresh cost contract', () => {
     });
 
     afterEach(() => standardCleanup());
-
-    it.each(['exact', 'another Home', 'another Account', 'another Artifact'] as const)('uses the first-load roster seed only for an exact match (%s)', async (match) => {
-        const serverId = await addHome();
-        const artifactId = await createOpenApproval(serverId);
-        const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
-        const grantsPath = `/v1/artifacts/${artifactId}/access/grants`;
-        const roster = ArtifactAccessGrantsListResponseV1Schema.parse({
-            artifactId, ownerAccountId: ACCOUNT_ID, access: 'owner', grants: [],
-        });
-        const seedArtifactId = match === 'another Artifact' ? 'different-approval' : artifactId;
-        const input = {
-            artifactId,
-            serverId,
-            includeAccountActorRoster: true,
-            initialAccessGrants: {
-                scope: {
-                    serverId: match === 'another Home' ? 'different-home' : resolveServerProfileScopeIdForIdentifier(serverId),
-                    accountId: match === 'another Account' ? 'different-account' : ACCOUNT_ID,
-                },
-                accessGrants: { ...roster, artifactId: seedArtifactId, writtenByOthers: true },
-            },
-        };
-        harness.answer(serverId, grantsPath, { body: roster });
-        const hook = await renderHook(() => useApprovalArtifact(input));
-        try {
-            await waitForHomeGovernance(() => {
-                expect(hook.getCurrent().artifact?.id).toBe(artifactId);
-                expect(hook.getCurrent().accessGrants).not.toBeNull();
-            });
-            expect(harness.requestsFor(grantsPath)).toHaveLength(match === 'exact' ? 0 : 1);
-            expect(hook.getCurrent().accessGrants?.writtenByOthers === true).toBe(match === 'exact');
-            if (match === 'exact') {
-                await act(async () => { await hook.getCurrent().refresh(); });
-                expect(harness.requestsFor(grantsPath)).toHaveLength(1);
-                expect(hook.getCurrent().accessGrants).toEqual(roster);
-            }
-        } finally {
-            await hook.unmount();
-        }
-    });
 
     it('joins an in-flight post-decision refresh instead of aborting and doubling HTTP reads, and reuses loaded access grants', async () => {
         const serverId = await addHome();

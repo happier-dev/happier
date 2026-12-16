@@ -174,10 +174,10 @@ it('reviews one Machine’s pending check consent and returns it to the mixed bu
     expect(screen.findByTestId('settings.plugins.installOnMachines.review.checked')).not.toBeNull();
     const rosterReads = () => account.home.requestsFor('/v1/artifacts/bulk-consent-checked/access/grants')
         .filter(request => request.method === 'GET' && request.serverId === serverId).length;
-    expect(rosterReads()).toBe(1);
+    expect(rosterReads()).toBe(0);
     await screen.pressByTestIdAsync('settings.plugins.installOnMachines.review.checked');
     await vi.waitFor(() => expect(screen.findByTestId('approvals.automatic-checks:consent')).not.toBeNull());
-    expect(rosterReads(), 'the held Machine row and its open review share one roster GET').toBe(1);
+    expect(rosterReads(), 'opening Review requests the held Machine roster once').toBe(1);
     expect(screen.getTextContent()).toContain('workflows.triggers.checks.allow');
     expect(screen.getTextContent()).toContain('workflows.triggers.checks.skip');
     await screen.pressByTestIdAsync('approvals.reject');
@@ -237,6 +237,9 @@ it('keeps a failed check out of bulk install and offers its explicit override in
             expect(screen.findByTestId(`${prefix}.review.checked`)).not.toBeNull();
             expect(screen.findByTestId(`${prefix}.outcome.ordinary`)).not.toBeNull();
         });
+        const getRosterReads = (id: string) => account.home.requestsFor(`/v1/artifacts/${id}/access/grants`)
+            .filter(request => request.method === 'GET' && request.serverId === serverId).length;
+        expect.soft([getRosterReads(overrideId), getRosterReads(ordinaryId)], 'two loaded Machine rows before opening Review').toEqual([0, 0]);
         expect.soft(screen.findByTestId(`${prefix}.outcome.checked`) === null).toBe(true);
         expect.soft(screen.findByTestId(`${prefix}.withheld.checked`) !== null).toBe(true);
         expect.soft(screen.getTextContent()).toContain('workflows.triggers.checks.overrideTitle');
@@ -253,6 +256,8 @@ it('keeps a failed check out of bulk install and offers its explicit override in
         expect(afterFooter).toMatchObject({ status: 'open', automaticChecks: { phase: 'override' } });
         await screen.pressByTestIdAsync(`${prefix}.review.checked`);
         await vi.waitFor(() => expect(screen.findByTestId('approvals.automatic-checks:override')).not.toBeNull());
+        expect.soft(getRosterReads(overrideId), 'opening one Review reads its roster once').toBe(1);
+        expect.soft(getRosterReads(ordinaryId), 'the other Machine stays unread').toBe(0);
         expect(screen.getTextContent()).toContain('workflows.triggers.checks.approveAnyway');
         await screen.pressByTestIdAsync('approvals.approve');
         await vi.waitFor(() => expect(JSON.parse(account.home.artifacts(serverId).readPlainBody(overrideId) ?? 'null')).toMatchObject({

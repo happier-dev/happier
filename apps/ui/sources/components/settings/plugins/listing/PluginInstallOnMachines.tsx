@@ -585,6 +585,7 @@ function MachineApprovalReview(
   const review = useApprovalReview({
     artifactId: row.artifactId,
     serverId: row.serverId,
+    includeAccountActorRoster: false,
   });
   const ready = review.kind === 'ready' ? review : null;
   const reviewModalId = React.useRef<string | null>(null);
@@ -599,7 +600,6 @@ function MachineApprovalReview(
     reviewModalId.current = showApprovalReview({
       artifactId: row.artifactId,
       serverId: row.serverId,
-      initialAccessGrants: ready?.accessGrantsSeed,
       onDismissed: () => { reviewModalId.current = null; },
     });
   };
