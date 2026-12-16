@@ -1,0 +1,39 @@
+name: Cache Android native build inputs
+description: Restore or save hosted Android Gradle downloads
+
+inputs:
+  digest:
+    description: Native input digest from the source build (restore only)
+    required: false
+    default: ''
+  save-key:
+    description: Key from the earlier restore after a completed build (save only)
+    required: false
+    default: ''
+
+outputs:
+  save-key:
+    description: Primary key to save on a cache miss
+    value: ${{ steps.restore.outputs.cache-hit != 'true' && steps.restore.outputs.cache-primary-key || '' }}
+
+runs:
+  using: composite
+  steps:
+    - name: Restore Android Gradle downloads
+      if: inputs.digest != ''
+      id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: |
+          ~/.gradle/caches/modules-2
+          ~/.gradle/wrapper/dists
+        key: android-native-v3-${{ runner.os }}-${{ inputs.digest }}
+        restore-keys: android-native-v3-${{ runner.os }}-
+    - name: Save Android Gradle downloads
+      if: inputs.save-key != ''
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: |
+          ~/.gradle/caches/modules-2
+          ~/.gradle/wrapper/dists
+        key: ${{ inputs.save-key }}

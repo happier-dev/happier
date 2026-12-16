@@ -257,15 +257,9 @@ test('local native builds reuse independent Android caches and honor fingerprint
     assert.equal(build.env.FINGERPRINT_MODE, '${{ inputs.fingerprint_mode }}');
     assert.equal(job.steps.find(step => step.uses?.startsWith('actions/checkout@')).with['fetch-depth'], 1);
   }
-  const cache = workflow.jobs.build_android.steps.find(step => step.id === 'android_native_cache');
-  assert.ok(cache);
-  for (const location of ['~/.gradle/caches', '~/.gradle/wrapper', '~/.ccache']) assert.ok(cache.with.path.includes(location));
-  assert.match(cache.with.key, /android-native-v1-/);
-  assert.doesNotMatch(cache.with.key, /modules-v1/);
-  const toolchain = workflow.jobs.build_android.steps.find(step => step.name === 'Select hosted Android toolchain and compiler cache');
-  assert.match(toolchain.run, /command -v ccache/);
-  for (const variable of ['CCACHE_EXECUTABLE', 'CMAKE_C_COMPILER_LAUNCHER', 'CMAKE_CXX_COMPILER_LAUNCHER']) assert.ok(toolchain.run.includes(`${variable}=$ccache_executable`));
-
+  const androidSteps = workflow.jobs.build_android.steps;
+  const toolchain = androidSteps.find(step => step.name === 'Select hosted Android toolchain');
+  assert.match(toolchain.run, /JAVA_HOME_17_X64/);
 });
 
 test('Android releases restore and save the canonical patched React Native AAR around admitted EAS builds', () => {
@@ -295,38 +289,13 @@ test('APK publication keeps fingerprint metadata from its separate native build'
   assert.equal(publish.env.RELEASE_MESSAGE, '${{ inputs.release_message }}');
 });
 
-test('APK publication installs signing dependencies and native cache survives candidate changes', () => {
+test('APK publication installs signing dependencies and downloads its candidate', () => {
   const workflow = YAML.parse(fs.readFileSync(path.join(repoRoot, '.github/workflows/build-ui-mobile-local.yml'), 'utf8'));
   const publish = workflow.jobs.publish_android_apk.steps;
   assert.ok(publish.some(step => step.uses === './.github/actions/install-signing-dependencies'));
   const download = publish.find(step => step.uses?.startsWith('actions/download-artifact@'));
   assert.ok(download.with.name);
   assert.equal(download.with.path, 'dist/ui-mobile');
-  const cache = workflow.jobs.build_android.steps.find(step => step.name === 'Restore Android native build inputs');
-  assert.doesNotMatch(cache.with.key, /yarn\.lock|pnpm-lock\.yaml/);
-  for (const nativeInput of ['apps/ui/eas.json', 'apps/ui/app.config.js', 'apps/ui/modules/**/android/**', 'packages/*-native/package.json', 'packages/*/android/**']) assert.ok(cache.with.key.includes(nativeInput));
-  assert.ok(!cache.with.key.includes('candidate_sha'));
-});
-
-
-test('Android native cache survives a failed build and preserves the restored key', () => {
-  const workflow = YAML.parse(fs.readFileSync(path.join(repoRoot, '.github/workflows/build-ui-mobile-local.yml'), 'utf8'));
-  const steps = workflow.jobs.build_android.steps;
-  const restore = steps.find(step => step.id === 'android_native_cache');
-  const save = steps.find(step => step.name === 'Save Android native build inputs');
-  assert.ok(restore?.uses?.startsWith('actions/cache/restore@'));
-  assert.ok(save?.uses?.startsWith('actions/cache/save@'));
-  assert.deepEqual(save.with.path, restore.with.path);
-  assert.equal(save.with.key, '${{ steps.android_native_cache.outputs.cache-primary-key }}');
-  const build = steps.find(step => step.name === 'EAS build (local runner) (pipeline)');
-  assert.ok(steps.indexOf(restore) < steps.indexOf(build));
-  assert.ok(steps.indexOf(save) > steps.indexOf(build));
-  assert.match(save.if, /always\(\)/);
-  for (const outcome of ['success', 'failure', 'skipped']) for (const hit of ['true', 'false']) {
-    assert.equal(Boolean(evaluate(save.if.replaceAll('outputs.cache-hit', "outputs['cache-hit']"), {}, {}, { event_name: 'workflow_dispatch' }, {
-      android_native_cache: { outcome, outputs: { 'cache-hit': hit } },
-    })), outcome === 'success' && hit !== 'true');
-  }
 });
 
 test('every mobile checkout leaves no persisted job credential beside candidate code', () => {

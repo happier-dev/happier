@@ -873,6 +873,7 @@ jobs:
       - if: matrix.part != 'host-rest'
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ !(github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) }}
           bun-version-file: apps/stack/scripts/provision/.bun-version
       - uses: ./.github/actions/install-pnpm-dependencies
         with:
@@ -2099,6 +2100,7 @@ jobs:
       - name: Setup Bun (pinned)
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ !(github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) }}
           bun-version-file: apps/stack/scripts/provision/.bun-version
 
       - name: Install dependencies
@@ -2483,6 +2485,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ !(github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) }}
           bun-version-file: apps/stack/scripts/provision/.bun-version
 
 
@@ -2530,6 +2533,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ !(github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) }}
           bun-version-file: apps/stack/scripts/provision/.bun-version
 
 
@@ -2584,6 +2588,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ !(github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) }}
           bun-version-file: apps/stack/scripts/provision/.bun-version
 
 
@@ -2651,6 +2656,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ !(github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) }}
           bun-version-file: apps/stack/scripts/provision/.bun-version
 
 
@@ -2717,6 +2723,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ !(github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) }}
           bun-version-file: apps/stack/scripts/provision/.bun-version
 
 
@@ -2771,6 +2778,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ !(github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) }}
           bun-version-file: apps/stack/scripts/provision/.bun-version
 
 
@@ -3003,6 +3011,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ !(github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) }}
           bun-version-file: apps/stack/scripts/provision/.bun-version
 
 
@@ -3048,6 +3057,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ !(github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) }}
           bun-version-file: apps/stack/scripts/provision/.bun-version
 
 
@@ -3082,6 +3092,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ !(github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) }}
           bun-version-file: apps/stack/scripts/provision/.bun-version
 
 
@@ -3131,6 +3142,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ !(github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) }}
           bun-version-file: apps/stack/scripts/provision/.bun-version
 
 
@@ -3170,6 +3182,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ !(github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) }}
           bun-version-file: apps/stack/scripts/provision/.bun-version
 
 
@@ -4001,13 +4014,37 @@ jobs:
         with:
           ref: ${{ github.event_name == 'schedule' && 'v0.3' || github.sha }}
           persist-credentials: false
+      - name: Locate pinned Node tool
+        id: node_tool
+        run: |
+          version="$(tr -d '\r\n' < .node-version)"
+          arch="$(printf '%s' "$RUNNER_ARCH" | tr '[:upper:]' '[:lower:]')"
+          printf 'path=%s/node/%s/%s\n' "$RUNNER_TOOL_CACHE" "$version" "$arch" >> "$GITHUB_OUTPUT"
+          printf 'key=packaged-cli-node-v1-%s-%s-%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "$version" >> "$GITHUB_OUTPUT"
+      - name: Restore pinned Node tool
+        id: node_tool_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ${{ steps.node_tool.outputs.path }}
+            ${{ steps.node_tool.outputs.path }}.complete
+          key: ${{ steps.node_tool.outputs.key }}
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
+      - name: Save pinned Node tool
+        if: ${{ (github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && steps.node_tool_cache.outputs['cache-hit'] != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ${{ steps.node_tool.outputs.path }}
+            ${{ steps.node_tool.outputs.path }}.complete
+          key: ${{ steps.node_tool_cache.outputs.cache-primary-key }}
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ !(github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) }}
           bun-version-file: apps/stack/scripts/provision/.bun-version
       - name: Setup pinned Rust toolchain
         run: |
@@ -4145,23 +4182,23 @@ jobs:
         id: android_native_inputs
         run: node scripts/pipeline/expo/native-build-cache-inputs.mjs HEAD android
 
-      # Release owns and saves this cache; CI only restores it.
       - name: Restore Android native build inputs
         if: ${{ matrix.platform == 'android' }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        id: android_native_cache
+        uses: ./.github/actions/cache-android-native-inputs
         with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-            ~/.ccache
-          key: android-native-v1-${{ runner.os }}-${{ steps.android_native_inputs.outputs.digest }}
-          restore-keys: |
-            android-native-v1-${{ runner.os }}-
+          digest: ${{ steps.android_native_inputs.outputs.digest }}
 
       - name: Compile Android Debug
         if: ${{ matrix.platform == 'android' }}
         working-directory: apps/ui/android
         run: ./gradlew :app:assembleDebug
+
+      - name: Save Android native build inputs
+        if: ${{ matrix.platform == 'android' && (github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && steps.android_native_cache.outputs.save-key != '' }}
+        uses: ./.github/actions/cache-android-native-inputs
+        with:
+          save-key: ${{ steps.android_native_cache.outputs.save-key }}
 
       - name: Publish patched React Native Android artifact
         if: ${{ matrix.platform == 'android' && steps.rn_android_artifact_cache.outputs.cache-hit != 'true' }}
@@ -4196,6 +4233,20 @@ jobs:
           )
           node --test --test-name-pattern="Android worker opens shared content vectors" apps/ui/modules/happier-activity-notifications/tests/nativeAlertTurnIdentityJvm.test.mjs
 
+      - name: Resolve iOS native cache inputs
+        if: ${{ matrix.platform == 'ios' }}
+        id: ios_native_inputs
+        run: node scripts/pipeline/expo/native-build-cache-inputs.mjs HEAD ios
+
+      - name: Restore iOS native build inputs
+        if: ${{ matrix.platform == 'ios' }}
+        id: ios_native_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/Library/Caches/CocoaPods
+          key: ios-native-v1-${{ runner.os }}-${{ steps.ios_native_inputs.outputs.digest }}
+          restore-keys: ios-native-v1-${{ runner.os }}-
+
       - name: Install iOS pods
         if: ${{ matrix.platform == 'ios' }}
         working-directory: apps/ui/ios
@@ -4214,6 +4265,13 @@ jobs:
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath "$RUNNER_TEMP/native-derived-data" \
             build CODE_SIGNING_ALLOWED=NO
+
+      - name: Save iOS native build inputs
+        if: ${{ matrix.platform == 'ios' && (github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && steps.ios_native_cache.outputs['cache-hit'] != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/Library/Caches/CocoaPods
+          key: ${{ steps.ios_native_cache.outputs.cache-primary-key }}
 
       - name: Verify Swift native shared content vectors and inflate ceiling
         if: ${{ matrix.platform == 'ios' }}

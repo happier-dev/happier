@@ -205,6 +205,8 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
+          # Tagging an older source can introduce workflow bytes missing from current refs.
+          permission-workflows: write
       - name: Configure git remote auth (release bot)
         if: ${{ steps.app_token.outcome == 'success' && steps.app_token.outputs.token != '' }}
         env:

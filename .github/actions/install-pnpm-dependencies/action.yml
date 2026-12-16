@@ -78,8 +78,11 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       run: pnpm --filter @happier-dev/release-runtime run build
     - name: Save pnpm store
-      # Pull-request caches are visible only to their merge ref and evict trunk entries.
-      if: ${{ inputs.prepared-artifact == '' && inputs.cache-dependencies == 'true' && steps.dependency-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' }}
+      # Keep the platform-specific store warm from default-branch CI.
+      if: >-
+        ${{ inputs.prepared-artifact == '' && inputs.cache-dependencies == 'true'
+        && steps.dependency-cache.outputs.cache-hit != 'true'
+        && (github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) }}
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: ${{ steps.pnpm-store.outputs.path }}

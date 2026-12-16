@@ -415,39 +415,21 @@ jobs:
         uses: ./.github/actions/install-pnpm-dependencies
         with:
           args: --frozen-lockfile
-      - name: Select hosted Android toolchain and compiler cache
+      - name: Select hosted Android toolchain
         run: |
           set -euo pipefail
           test -d "$JAVA_HOME_17_X64"
           test -d "$ANDROID_HOME"
           echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
           echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
-          echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
-          if ! command -v ccache >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y ccache
-          fi
-          ccache_executable="$(command -v ccache)"
-          echo "CCACHE_EXECUTABLE=$ccache_executable" >> "$GITHUB_ENV"
-          echo "CMAKE_C_COMPILER_LAUNCHER=$ccache_executable" >> "$GITHUB_ENV"
-          echo "CMAKE_CXX_COMPILER_LAUNCHER=$ccache_executable" >> "$GITHUB_ENV"
-          ccache --version
-      # Gradle/ccache stores are restored into signed builds without being re-verified against source.
-      # Snapshot on native configuration/source changes, rather than JS lock churn.
-      - name: Resolve android native cache inputs
+      - name: Resolve Android native cache inputs
         id: native_build_inputs
-        run: node scripts/pipeline/expo/native-build-cache-inputs.mjs HEAD android
+        run: node .mobile-control/scripts/pipeline/expo/native-build-cache-inputs.mjs HEAD android
       - name: Restore Android native build inputs
         id: android_native_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        uses: ./.mobile-control/.github/actions/cache-android-native-inputs
         with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-            ~/.ccache
-          key: android-native-v1-${{ runner.os }}-${{ steps.native_build_inputs.outputs.digest }}
-          restore-keys: |
-            android-native-v1-${{ runner.os }}-
+          digest: ${{ steps.native_build_inputs.outputs.digest }}
       - name: Resolve patched React Native Android artifact key
         id: rn_android_artifact
         working-directory: apps/ui
@@ -492,16 +474,10 @@ jobs:
             --secrets-source env
           printf 'skipped=%s\n' "$(node -p "require('./dist/ui-mobile/native-build_android.json').skipped === true")" >> "$GITHUB_OUTPUT"
       - name: Save Android native build inputs
-        # Preserve downloaded inputs after a failed Gradle build to avoid cold
-        # retries against Maven Central when it rate-limits the runner (HTTP 429).
-        if: always() && steps.android_native_cache.outcome == 'success' && steps.android_native_cache.outputs.cache-hit != 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: steps.native_build.outputs.skipped == 'false' && steps.android_native_cache.outputs.save-key != '' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
+        uses: ./.mobile-control/.github/actions/cache-android-native-inputs
         with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-            ~/.ccache
-          key: ${{ steps.android_native_cache.outputs.cache-primary-key }}
+          save-key: ${{ steps.android_native_cache.outputs.save-key }}
       - name: Save patched React Native Android artifact
         if: always() && steps.rn_android_artifact_cache.outcome == 'success' && steps.native_build.outcome == 'success' && steps.rn_android_artifact_cache.outputs.cache-hit != 'true' && steps.native_build.outputs.skipped != 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -588,6 +564,8 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
+          # Tagging an older source can introduce workflow bytes missing from current refs.
+          permission-workflows: write
       - name: Sign and publish APK with trusted control
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
@@ -1218,6 +1196,8 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
+          # Tagging an older source can introduce workflow bytes missing from current refs.
+          permission-workflows: write
       - name: Recover rolling APK projection from immutable bytes
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}

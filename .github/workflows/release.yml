@@ -947,7 +947,8 @@ jobs:
           set -euo pipefail
           archive="${RUNNER_TEMP}/cli-source/cli-source-${SOURCE_SHA}.tar.gz"
           test -f "$archive"
-          tar -xzf "$archive" -C "$GITHUB_WORKSPACE"
+          # Stream the archive so Git Bash tar does not treat a drive letter as a remote host.
+          tar -xzf - -C "$GITHUB_WORKSPACE" < "$archive"
           test -f "$GITHUB_WORKSPACE/apps/cli/package.json"
           test -f "$GITHUB_WORKSPACE/scripts/pipeline/run.mjs"
 
@@ -1707,6 +1708,8 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
+          # Tagging an older source can introduce workflow bytes missing from current refs.
+          permission-workflows: write
 
       - name: Execute admitted CLI publication node
         env:
@@ -1877,6 +1880,8 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
+          # Tagging an older source can introduce workflow bytes missing from current refs.
+          permission-workflows: write
 
       - name: Publish or promote the admitted product
         env:

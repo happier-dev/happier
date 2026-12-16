@@ -1172,6 +1172,12 @@ rolling channel promotions.
 Dependency caches retain the pnpm store, keyed by runner OS/architecture,
 `pnpm-lock.yaml`, workspace/configuration files and patches. Workspace version
 bumps do not invalidate this cache; the frozen install still runs on a cache hit.
+Dev pushes and scheduled source CI seed the store. Packaged CLI checks can also
+reuse the exact pinned Node tool and its installation marker. Android source CI
+and hosted Android release builds share Gradle module and wrapper downloads.
+Only completed builds seed the Android cache. iOS source CI and hosted release
+builds use the same CocoaPods downloads key. Desktop no longer transfers a
+compiled Cargo target cache between runs.
 
 ### Server runtime build and signing
 

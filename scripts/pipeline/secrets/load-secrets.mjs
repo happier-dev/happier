@@ -109,7 +109,10 @@ export function loadSecrets({ baseEnv, secretsSource, keychainService, keychainA
       );
     }
 
-    const bundle = { ...legacyRead.bundle, ...baseRead.bundle, ...envRead.bundle };
+    const bundle = Object.fromEntries(Object.entries({ ...legacyRead.bundle, ...baseRead.bundle, ...envRead.bundle })
+      .map(([name, value]) => [name, value.startsWith('-----BEGIN ') && !value.includes('\n')
+        ? value.replaceAll('\\n', '\n')
+        : value]));
 
     // Env-file/process env should override Keychain values for fast iteration.
     const merged = { ...bundle, ...baseEnv };

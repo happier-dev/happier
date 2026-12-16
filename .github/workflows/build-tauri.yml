@@ -462,6 +462,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ !(github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) }}
           bun-version-file: apps/stack/scripts/provision/.bun-version
 
 
@@ -501,18 +502,6 @@ jobs:
         with:
           toolchain: 1.94.1
           targets: ${{ matrix.tauri_target }}
-
-      - name: Cache Rust build (Cargo)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            apps/ui/src-tauri/target
-          key: tauri-cargo-${{ runner.os }}-${{ matrix.platform_key }}-${{ hashFiles('apps/ui/src-tauri/Cargo.lock') }}
-          restore-keys: |
-            tauri-cargo-${{ runner.os }}-${{ matrix.platform_key }}-
-            tauri-cargo-${{ runner.os }}-
 
       - name: Install Linux system dependencies (Tauri)
         if: runner.os == 'Linux'
@@ -599,6 +588,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ !(github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) }}
           bun-version-file: apps/stack/scripts/provision/.bun-version
 
 
@@ -1133,6 +1123,7 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
+          permission-workflows: write
 
       - name: Promote verified immutable desktop release
         env:
