@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { MMKV } from 'react-native-mmkv';
 import * as SecureStore from 'expo-secure-store';
 import { AccountSecurityGetResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
-import { renderScreen, standardCleanup, createDeferred } from '@/dev/testkit';
+import { renderScreen, renderHook, flushHookEffects, standardCleanup, createDeferred } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -23,7 +23,7 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
-const { AuthProvider } = await import('@/auth/context/AuthContext');
+const { AuthProvider, InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { AccountSecuritySettingsScreen } = await import('./AccountSecuritySettingsScreen');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { storage } = await import('@/sync/domains/state/storage');
@@ -62,6 +62,31 @@ it('focuses the notice Home through the real credential lifecycle before reading
         serverId: target, intent: 'email_password_connect', verificationToken: 'verify-home-a',
     } }));
     expect(screen.findByTestId('settings-account-security-home-switching')).toBeNull();
+});
+
+it('reuses Security facts when the Account overview opens on the same Home', async () => {
+    const { active } = await prepareHomes();
+    for (const key of Object.keys(navigation.params)) delete navigation.params[key];
+    const credentials = connection!.credentials;
+    const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><AccountSecuritySettingsScreen /></InjectedAuthProvider>);
+    await vi.waitFor(() => expect(screen.findByTestId('settings-account-recovery-key-not-applicable')).not.toBeNull());
+    expect(homes.requestsFor('/v1/account/security').map(request => request.serverId)).toEqual([active]);
+    await screen.unmount();
+
+    const { useAccountSecurityProjection } = await import('./useAccountSecurityProjection');
+    const overview = await renderHook(() => useAccountSecurityProjection(), {
+        wrapper: ({ children }) => <InjectedAuthProvider credentials={credentials}>{children}</InjectedAuthProvider>,
+    });
+    try {
+        expect(overview.getCurrent()).toMatchObject({
+            kind: 'ready',
+            projection: { nativeEmail: 'person@example.test' },
+        });
+        await flushHookEffects();
+        expect(homes.requestsFor('/v1/account/security').map(request => request.serverId)).toEqual([active]);
+    } finally {
+        await overview.unmount();
+    }
 });
 
 it('prefills the existing Account form with the exact Home’s successful Vault receipt', async () => {
