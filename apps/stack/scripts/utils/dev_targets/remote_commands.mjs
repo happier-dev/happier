@@ -825,6 +825,13 @@ function exactCompilerPreparation(steps) {
   };
 }
 
+// Reporter flags can only be passed to a Vitest executable with known argv.
+export function isDirectVitestCommand(args, cwd) {
+  const facts = normalizeCommandArguments(args, cwd, COMMAND_REPO_ROOT);
+  return facts.command === 'vitest' || (['vitest.mjs', 'run-vitest-with-heartbeat.mjs'].includes(facts.entry)
+    && (['node', 'nodejs', 'tsx'].includes(facts.command) || facts.managerNode === '1'));
+}
+
 export function resolveExactTreeRunnerPlacement(commandArgs, options) {
   const { resourceClass: declaredClass } = options;
   const component = options.cwd?.split('/').slice(0, 2).join('/');

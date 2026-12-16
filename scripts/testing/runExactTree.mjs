@@ -1,10 +1,12 @@
 import { execFileSync } from 'node:child_process';
 import { constants, existsSync } from 'node:fs';
-import { open, readFile, realpath, unlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, open, readFile, realpath, unlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { removeOwnedDirectorySync } from '../../apps/stack/scripts/utils/fs/fs.mjs';
 import { withRemoteValidationDependencies } from '../../apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs';
+import { isDirectVitestCommand } from '../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
 import { isRoutedCommandScratch } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
 import { redactFailureDiagnostic, runCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { commitLockfile, DEPENDENCY_INPUT } from '../workspaces/commitLockfile.mjs';
@@ -24,33 +26,70 @@ const run = async (command, args, options) => {
   return result.status;
 };
 
-export async function runTest({ phase, expected, cwd, report, tests, command, component, env, signal }) {
-  const started = Date.now();
+function testVerdictError(phase, verdict, detail) {
+  return Object.assign(new Error(`${phase} verdict=${verdict}: ${detail}`), {
+    code: `exact-tree-test-${verdict === 'setup-failure' ? 'setup-failed' : verdict}`,
+  });
+}
+
+async function runVitest({ phase, cwd, scratch, tests, command, component, env, signal }) {
   // Named CLI files share the admission and checkout. The unit config excludes
   // integration files, and either group may contain the intended RED assertion.
-  const groups = component === 'apps/cli' && report
+  const groups = component === 'apps/cli' && tests.length
     ? Map.groupBy(tests, file => CLI_INTEGRATION_RE.test(file))
     : new Map([[false, tests]]);
+  const reporter = fileURLToPath(new URL('./lib/exactVitestReporter.mjs', import.meta.url));
+  const directory = await mkdtemp(join(scratch ?? tmpdir(), 'exact-vitest-'));
   let status = 0;
-  for (const [integration, files] of groups) {
-    const output = integration ? report + '.integration.json' : report;
-    const args = files === tests ? command : [...command.slice(0, -tests.length),
-      ...(integration ? ['--config', 'vitest.source.integration.config.ts'] : []), ...files];
-    const argv = output ? [...args, '--reporter=default', '--reporter=json', '--outputFile.json=' + output] : args;
-    const exit = await run(argv[0], argv.slice(1), { cwd, env, signal });
-    status = Math.max(status, exit);
-    if (!output) continue;
-    const result = await readFile(output, 'utf8').then(JSON.parse, () => undefined);
-    const executed = new Set(result?.testResults
-      ?.filter(file => file.assertionResults?.some(test => ['passed', 'failed'].includes(test.status)))
-      .map(file => resolve(cwd, file.name)));
-    const untested = files.filter(file => !executed.has(resolve(cwd, file)));
-    if (untested.length || (exit === 1 ? !result?.numFailedTests : !result?.numPassedTests)) {
-      throw new Error(`${phase} did not run the expected tests${untested.length ? ` (${untested.join(', ')})` : ''}`);
+  try {
+    for (const [integration, files] of groups) {
+      const output = join(directory, integration ? 'integration.json' : 'run.json');
+      const args = files === tests ? command : [...command.slice(0, -tests.length),
+        ...(integration ? ['--config', 'vitest.source.integration.config.ts'] : []), ...files];
+      const reporters = args.some(arg => arg === '--reporter' || arg.startsWith('--reporter=')) ? [] : ['--reporter=default'];
+      const argv = [...args, ...reporters, '--reporter=' + reporter];
+      const exit = await run(argv[0], argv.slice(1), {
+        cwd, env: { ...env, HAPPIER_EXACT_VITEST_REPORT: output }, signal,
+      }).catch(cause => {
+        throw Object.assign(testVerdictError(phase, 'not-run', cause.message), { cause });
+      });
+      const result = await readFile(output, 'utf8').then(JSON.parse).catch(error => {
+        if (error.code === 'ENOENT') return undefined;
+        throw Object.assign(testVerdictError(phase, 'unrelated-failure', 'could not read the Vitest result'), { cause: error });
+      });
+      if (result?.setupFailure) throw testVerdictError(phase, 'setup-failure', 'Vitest failed during setup or collection');
+      const executed = result?.testResults.filter(file => file.passed || file.failed) ?? [];
+      const executedPaths = new Set(executed.map(file => resolve(cwd, file.name)));
+      const untested = files.filter(file => !executedPaths.has(resolve(cwd, file)));
+      if (result?.interrupted || !executed.length || untested.length) {
+        throw testVerdictError(phase, 'not-run', `did not run the expected tests${untested.length ? ` (${untested.join(', ')})` : ''}`);
+      }
+      const assertionFailed = executed.some(file => file.assertionFailures > 0);
+      if (result.otherFailure || executed.some(file => file.failed !== file.assertionFailures)
+        || exit !== Number(assertionFailed)) {
+        throw testVerdictError(phase, 'unrelated-failure', `Vitest exited ${exit} with a failure outside the expected assertions`);
+      }
+      status = Math.max(status, exit);
     }
+    return status;
+  } finally {
+    removeOwnedDirectorySync(directory);
   }
-  console.log(`[exact-tree] ${phase} exit=${status} tests=${seconds(Date.now() - started)}s`);
-  if (status !== expected) throw new Error(`${phase} expected exit ${expected}, received ${status}`);
+}
+
+export async function runTest({ phase, expected, cwd, scratch, tests, command, component, env, signal }) {
+  const started = Date.now();
+  const vitest = tests.length || isDirectVitestCommand(readExactTreeCommand(command).argv, cwd);
+  const status = vitest
+    ? await runVitest({ phase, cwd, scratch, tests, command, component, env, signal })
+    : await run(command[0], command.slice(1), { cwd, env, signal });
+  if (status !== expected) {
+    const detail = `expected exit ${expected}, received ${status}`;
+    if (vitest) throw testVerdictError(phase, 'unrelated-failure', detail);
+    throw new Error(`${phase} ${detail}`);
+  }
+  const verdict = vitest ? ` verdict=${status === 1 ? 'valid-red' : 'green'}` : '';
+  console.log(`[exact-tree] ${phase} exit=${status} tests=${seconds(Date.now() - started)}s${verdict}`);
 }
 
 function readWorkerRequest() {
@@ -151,9 +190,8 @@ async function runAdmittedPhase([name, tree, revision, expected, requestedAt, ..
           validationKind: 'source-test', focusedTest: true, requiredTools,
           preparationScope, pairedUiAssets, env, signal });
       }
-      const report = tests.length ? join(scratch, `${name}.json`) : '';
       try {
-        await runTest({ phase: name, expected: Number(expected), cwd, report, tests, command, component,
+        await runTest({ phase: name, expected: Number(expected), cwd, scratch, tests, command, component,
           env: { ...env, HAPPIER_ROUTED_VALIDATION_BORROWED: '1' }, signal });
       } catch (error) {
         if (preparationComponent === 'packages/tests') {

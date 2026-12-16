@@ -2369,9 +2369,15 @@ node "$coordinating_checkout/scripts/testing/runExactTree.mjs" --base "$base" --
 Each patch list applies independently to the named base. Repeat `--patch` or
 `--red-patch` to apply files in order. Use `--red` to test the base as RED.
 Omit the RED options for a single GREEN run. You can also use `-- command args`
-in place of `--test`. A custom command uses exit 1 for RED and exit 0 for GREEN.
-Named Vitest files must execute at least one test each, and RED must include a
-failed test. An unsuccessful preparation or collection fails the run.
+in place of `--test`. Named Vitest files and direct Vitest commands share the
+same execution check. Every named file must run a test. A Vitest RED requires
+exit 1 and assertion errors from the test body after Vitest finishes fixture
+setup. The runner reports setup or collection errors, missing execution, and unrelated failures
+as separate verdicts. Browser projects and custom Vitest runners keep their
+configured runner, so a failed run without test-body evidence is classified
+as unrelated. For a custom command that wraps several steps, its exit status
+supplies the verdict. Use a direct Vitest command when you need the runner to
+verify assertion evidence.
 
 For a UI test that imports Server sources, such as a test using the real SQLite
 harness, add `--server-source` before `--test` or the command separator `--`.

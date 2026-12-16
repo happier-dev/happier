@@ -1,0 +1,47 @@
+import { registerHooks } from 'node:module';
+
+// Vitest's public runner receives a callback that includes test.extend setup.
+// Observe where the pinned runner calls the test body, after fixture setup.
+// Leave the dependency untouched and install this hook only in exact Node workers.
+const runnerPrefix = new URL('./dist/chunks/run.', process.env.HAPPIER_EXACT_VITEST_MANIFEST).href;
+registerHooks({
+  load(url, context, nextLoad) {
+    const loaded = nextLoad(url, context);
+    if (!url.startsWith(runnerPrefix) || !url.endsWith('.js')) return loaded;
+
+    const source = String(loaded.source);
+    const registration = 'withFixtures(handler, { context })';
+    const fixtures = /function withFixtures\(fn, options\) \{[\s\S]*?\n\}(?=\nfunction isAutoFixture)/;
+    const fixtureSource = source.match(fixtures)?.[0];
+    const invoke = /return fn\((context|\{\})\);/g;
+    if (source.split(registration).length !== 2 || [...(fixtureSource ?? '').matchAll(invoke)].length !== 6) {
+      throw new Error('Exact Vitest cannot identify the test body in this Vitest runner');
+    }
+
+    return {
+      ...loaded,
+      source: source
+        .replace(registration, 'withFixtures(handler, { context, exactBody: exactTestBody(task, handler) })')
+        .replace(fixtures, body => body.replace(invoke, 'return (options?.exactBody ?? fn)($1);'))
+        + '\n' + exactTestBody.toString(),
+    };
+  },
+});
+
+function exactTestBody(task, fn) {
+  const execution = task.meta.happierExactExecution = { entered: false, callbackErrors: 0 };
+  return async context => {
+    const existingErrors = task.result.errors?.length ?? 0;
+    execution.entered = true;
+    try {
+      return await fn(context);
+    } catch (error) {
+      const errors = Array.isArray(error) ? error : [error];
+      execution.callbackErrors += errors.reduce((count, item) =>
+        count + (item instanceof AggregateError ? item.errors.length : 1), 0);
+      throw error;
+    } finally {
+      execution.callbackErrors += (task.result.errors?.length ?? 0) - existingErrors;
+    }
+  };
+}
