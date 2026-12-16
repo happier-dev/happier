@@ -1,3 +1,4 @@
+import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import type { ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { ReviewArtifactV1, ReviewRoundReviewerOutcomeV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { readReviewReviewerSlotV1 } from '@happier-dev/protocol/reviews/reviewStart';
@@ -60,7 +61,7 @@ export function reviewRoundReviewerStateLabel(reviewer: Pick<ReviewRoundReviewer
     : reviewer.outcome ? reviewRoundReviewerOutcomeLabel(reviewer.outcome) : null;
 }
 
-type NamedRound = Pick<ReviewRound, 'reviewerIds' | 'reviewerDisplayNames' | 'reviewerAgentIds'>;
+type NamedRound = Pick<ReviewRound, 'reviewerIds' | 'reviewerDisplayNames' | 'reviewerAgentIds' | 'reviewerEngineIds'>;
 type ReviewerReason = ReviewRoundReviewerOutcomeV1['reason'];
 
 /**
@@ -94,11 +95,12 @@ export function reviewRoundReviewerReasonWords(reason: ReviewerReason | undefine
  * Every reviewer the Review named across its rounds, with the names they recorded: a reviewer keeps one name in every
  * round ("Claude · step 2" in round 1 and in its retry round), so disambiguation reads the whole roster.
  */
-export function reviewRosterOf(rounds: readonly Pick<ReviewRound, 'reviewerIds' | 'reviewerDisplayNames' | 'reviewerAgentIds' | 'reviewerOutcomes'>[]): NamedRound {
+export function reviewRosterOf(rounds: readonly (NamedRound & Pick<ReviewRound, 'reviewerOutcomes'>)[]): NamedRound {
   const reviewerIds: string[] = [];
   const seenIds = new Set<string>();
   const reviewerDisplayNames: Record<string, string> = {};
   const reviewerAgentIds: Record<string, string> = {};
+  const reviewerEngineIds: Record<string, string> = {};
   for (const round of rounds) {
     for (const id of round.reviewerIds) {
       if (!seenIds.has(id)) {
@@ -117,14 +119,16 @@ export function reviewRosterOf(rounds: readonly Pick<ReviewRound, 'reviewerIds' 
     }
     if (round.reviewerDisplayNames) Object.assign(reviewerDisplayNames, round.reviewerDisplayNames);
     if (round.reviewerAgentIds) Object.assign(reviewerAgentIds, round.reviewerAgentIds);
+    if (round.reviewerEngineIds) Object.assign(reviewerEngineIds, round.reviewerEngineIds);
     if (outcomes) {
       for (const outcome of outcomes) {
         if (outcome.displayName) reviewerDisplayNames[outcome.reviewerId] = outcome.displayName;
         if (outcome.agentId) reviewerAgentIds[outcome.reviewerId] = outcome.agentId;
+        if (outcome.engineId) reviewerEngineIds[outcome.reviewerId] = outcome.engineId;
       }
     }
   }
-  return { reviewerIds, reviewerDisplayNames, reviewerAgentIds };
+  return { reviewerIds, reviewerDisplayNames, reviewerAgentIds, reviewerEngineIds };
 }
 
 /** Session titles stay names; their separately recorded Agent owns the mark. Older Agent names still use the catalog. */
@@ -133,6 +137,15 @@ function recordedReviewer(round: NamedRound, reviewerId: string): Readonly<{ bas
   const recordedAgentId = round.reviewerAgentIds?.[reviewerId];
   const identity = recordedAgentId ?? recorded;
   const agentId = identity ? resolveAgentIdFromFlavor(normalizeAgentCatalogId(identity)) : null;
+  const engineId = round.reviewerEngineIds?.[reviewerId];
+  if (engineId) {
+    const engine = recorded ?? resolveAgentCatalogTitle(engineId);
+    const runner = recordedAgentId && normalizeAgentCatalogId(recordedAgentId);
+    const base = runner && !areSameAgentRoutingIdentity(normalizeAgentCatalogId(engineId), runner)
+      ? t('reviewWalkthrough.detail.reviewerEngineOnRunner', { engine, runner: resolveAgentCatalogTitle(runner) })
+      : engine;
+    return { base, agentId };
+  }
   const titled = recordedAgentId && recorded && recorded !== recordedAgentId;
   return { base: titled ? recorded : agentId ? resolveAgentCatalogTitle(agentId) : recorded, agentId };
 }
@@ -147,6 +160,7 @@ type RosterIndex = Readonly<{
   reviewerIdsLength: number;
   reviewerDisplayNames: NamedRound['reviewerDisplayNames'];
   reviewerAgentIds: NamedRound['reviewerAgentIds'];
+  reviewerEngineIds: NamedRound['reviewerEngineIds'];
   recordedById: ReadonlyMap<string, Readonly<{ base: string | null; agentId: AgentId | null }>>;
   namesakeGroupsByBase: ReadonlyMap<string, RosterNamesakeGroup>;
 }>;
@@ -160,6 +174,7 @@ function getRosterIndex(roster: NamedRound): RosterIndex {
     && cached.reviewerIdsLength === roster.reviewerIds.length
     && cached.reviewerDisplayNames === roster.reviewerDisplayNames
     && cached.reviewerAgentIds === roster.reviewerAgentIds
+    && cached.reviewerEngineIds === roster.reviewerEngineIds
   ) {
     return cached;
   }
@@ -204,6 +219,7 @@ function getRosterIndex(roster: NamedRound): RosterIndex {
     reviewerIdsLength: roster.reviewerIds.length,
     reviewerDisplayNames: roster.reviewerDisplayNames,
     reviewerAgentIds: roster.reviewerAgentIds,
+    reviewerEngineIds: roster.reviewerEngineIds,
     recordedById,
     namesakeGroupsByBase,
   };
@@ -276,7 +292,7 @@ export function reviewCommentEngineName(engineId: string, index: number): string
  * supplies progress only while the round is open. Older settled rounds keep names without inventing individual facts.
  */
 export function projectReviewRoundReviewers(
-  round: Pick<ReviewRound, 'state' | 'reviewerIds' | 'reviewerDisplayNames' | 'reviewerAgentIds' | 'reviewerOutcomes' | 'runs'>,
+  round: NamedRound & Pick<ReviewRound, 'state' | 'reviewerOutcomes' | 'runs'>,
   reads: ReadonlyMap<string, ReviewRoundReviewerRead> | undefined,
   /** The whole Review's roster (`reviewRosterOf`), so names stay the same across rounds; this round alone otherwise. */
   roster?: NamedRound,
@@ -287,7 +303,8 @@ export function projectReviewRoundReviewers(
     }));
     // A settled result keeps its own recorded name and facts; a continued execution's later state never overrides them.
     const named = reviewRosterOf([{ reviewerIds: round.reviewerOutcomes.map(reviewer => reviewer.reviewerId),
-      reviewerDisplayNames: round.reviewerDisplayNames, reviewerAgentIds: round.reviewerAgentIds, reviewerOutcomes: round.reviewerOutcomes }]);
+      reviewerDisplayNames: round.reviewerDisplayNames, reviewerAgentIds: round.reviewerAgentIds,
+      reviewerEngineIds: round.reviewerEngineIds, reviewerOutcomes: round.reviewerOutcomes }]);
     return round.reviewerOutcomes.map(reviewer => ({
       reviewerId: reviewer.reviewerId, ...reviewRoundReviewerIdentity(named, reviewer.reviewerId, roster ?? named),
       // A stopped reviewer's outcome already says so; it has no further cause and no failure.

@@ -550,7 +550,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const findingRound = React.useMemo(() => round && record ? { round: { reviewId: record.reviewId,
     roundOrdinal: round.ordinal, reviewerIds: round.reviewerIds, state: round.state,
     comparisonCapture: round.comparisonCapture,
-    ...(round.reviewerDisplayNames ? { reviewerDisplayNames: round.reviewerDisplayNames } : {}) }, comments: comments.comments,
+    reviewerDisplayNames: round.reviewerDisplayNames, reviewerAgentIds: round.reviewerAgentIds,
+    reviewerEngineIds: round.reviewerEngineIds }, comments: comments.comments,
     roster } : undefined,
   [comments.comments, record, roster, round]);
   // The round's reviewer runs: questions on Findings, who ran and how it ended on Runs and Activity, and which

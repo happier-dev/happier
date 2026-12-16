@@ -618,6 +618,15 @@ The runtime target remains the engine while credential preparation uses the
 selected runner. Protocol, SDK and daemon deploy together for this closed
 development contract; no migration, compatibility epoch or adapter is added.
 
+An admitted Review round can record `reviewerEngineIds` by roster slot, alongside
+its Agent IDs. Settlement copies the admitted engine ID into each reviewer outcome,
+even when the Run produces no output. Older rounds may omit these optional fields.
+Earlier strict development readers refuse Reviews carrying the new fields until
+they reload with the writer under the unpublished 0.3 direct cut. The inspected
+`../0.2` frontier at `29ec467f74828543ba0f61e4b0014e0fc23928d0` has no Review
+Artifact reader. No Home schema migration is required because the fields live
+in the Review Artifact body.
+
 Runner declarations can restrict `connectedAccountPurposes`; omission accepts
 the runner's declared purposes and an empty list excludes runner Connected Accounts.
 The picker consumes this declaration rather than maintaining an engine-specific

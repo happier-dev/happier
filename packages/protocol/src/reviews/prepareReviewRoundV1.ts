@@ -6,7 +6,7 @@ import { isPersonOnlyReviewRoundV1, readReviewRoundRangeV1, type ReviewArtifactV
   type ReviewRoundComparisonCaptureV1, type ReviewRoundStartV1, type ReviewSourceKindV1 } from './reviewArtifactV1.js';
 import type { ReviewPrepareRoundInputV1, ReviewPreparedRoundV1 } from './reviewRoundActionsV1.js';
 import type { ReviewNewRoundRefusalV1, ReviewNewRoundScopeV1 } from './reviewNewRoundScopeV1.js';
-import { reviewReviewerDisplayNamesForStartV1, reviewReviewerIdsForStartV1, type ReviewBase, type ReviewStartInput } from './reviewStart.js';
+import { reviewReviewerIdentitiesForStartV1, reviewReviewerIdsForStartV1, type ReviewBase, type ReviewStartInput } from './reviewStart.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import type { ScmWorkingSnapshot } from '../scm/workingSnapshot.js';
 import { resolveCapturedReviewScmScopeV1, type ReviewScmScopeBaseRefV1 } from './scope.js';
@@ -268,7 +268,7 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
     ...(deps.workflowRunId ? { workflowRunId: deps.workflowRunId } : {}),
     reviewerIds: retried ?? roster,
     ...(typeof retryWorkflowRunId === 'string' ? { retryWorkflowRunId } : {}),
-    reviewerDisplayNames: reviewReviewerDisplayNamesForStartV1(input.reviewInput),
+    ...reviewReviewerIdentitiesForStartV1(input.reviewInput),
     ...(comparison ? { comparisonId: comparison.id } : {}),
     ...(comparison && comparisonCapture && deps.comparisonTarget ? { comparisonCapture: {
       target: deps.comparisonTarget, input: { ...retainedCaptureInput,

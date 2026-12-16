@@ -15232,6 +15232,7 @@ const pt: ReviewWalkthroughTranslations = {
         retryReviewer: ({ name }) => `Tentar ${name} novamente`,
         retryReviewerUnavailable: 'Esta revisão não pode tentar de novo só um revisor. Comece uma nova rodada com todos os revisores.',
         retryRoundDescription: 'Só este revisor lê o código de novo, numa nova rodada. Os resultados dos outros revisores ficam como estão.',
+        reviewerEngineOnRunner: ({ engine, runner }) => `${engine} com ${runner}`,
         reviewerInStep: ({ name, step }) => `${name} · passo ${step}`,
         reviewerOrdinal: ({ name, count }) => `${name} ${count}`,
         reviewerDidntFinish: 'Não terminou',

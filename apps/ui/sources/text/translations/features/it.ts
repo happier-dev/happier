@@ -15245,6 +15245,7 @@ const it: ReviewWalkthroughTranslations = {
         retryReviewer: ({ name }) => `Riprova ${name}`,
         retryReviewerUnavailable: 'Questa revisione non può riprovare un solo revisore. Avvia invece un nuovo round con tutti i revisori.',
         retryRoundDescription: 'Solo questo revisore rilegge il codice, in un nuovo round. I risultati degli altri revisori restano invariati.',
+        reviewerEngineOnRunner: ({ engine, runner }) => `${engine} con ${runner}`,
         reviewerInStep: ({ name, step }) => `${name} · passo ${step}`,
         reviewerOrdinal: ({ name, count }) => `${name} ${count}`,
         reviewerDidntFinish: 'Non ha finito',

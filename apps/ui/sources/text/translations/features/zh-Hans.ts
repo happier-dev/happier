@@ -15130,6 +15130,7 @@ const zhHans: ReviewWalkthroughTranslations = {
         retryReviewer: ({ name }) => `重试 ${name}`,
         retryReviewerUnavailable: '此审查无法只重试一位审查者。请改为让所有审查者开始新一轮。',
         retryRoundDescription: '只有这位审查者在新一轮中重新阅读代码。其他审查者的结果保持不变。',
+        reviewerEngineOnRunner: ({ engine, runner }) => `${engine}（由 ${runner} 运行）`,
         reviewerInStep: ({ name, step }) => `${name} · 步骤 ${step}`,
         reviewerOrdinal: ({ name, count }) => `${name} ${count}`,
         reviewerDidntFinish: '未完成',

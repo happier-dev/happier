@@ -89,6 +89,46 @@ it('keeps an explicit native model reviewer identified by its Agent and mark acr
   expect(projectReviewRoundReviewers(otherNamed, undefined)[0]?.agentId).toBeNull();
 });
 
+it('reopens the mixed roster with a plugin engine and its runner after a leaf cannot start', async () => {
+  const input = ReviewStartInputSchema.parse({ instructions: 'Review.', reviewers: [
+    { kind: 'engine', engineId: 'clawpatch',
+      runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+    { kind: 'engine', engineId: 'codex',
+      runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+  ] });
+  let row: Awaited<ReturnType<ReviewArtifactTransportV1['read']>> = null;
+  const transport: ReviewArtifactTransportV1 = {
+    read: async () => row && structuredClone(row),
+    create: async input => (row = { ...input, revision: { headerVersion: 1, bodyVersion: 1 } }),
+    update: async input => {
+      row = { ...row!, header: input.header, body: input.body, revision: { headerVersion: 2, bodyVersion: row!.revision.bodyVersion + 1 } };
+      return { ok: true, revision: row.revision };
+    },
+  };
+  const records = createReviewRecordPortV1(transport);
+  const reviewerIds = ['step-1-reviewer-1', 'step-1-reviewer-2'];
+  const { reviewRound } = await records.start({ reviewId: 'mixed-engine-roster', title: 'Review', subjectKind: 'repository',
+    sourceKind: 'workflow', reviewerIds, startedAt: 1, ...reviewReviewerIdentitiesForStartV1(input) });
+  expect((await records.read('mixed-engine-roster'))?.rounds[0]?.reviewerEngineIds).toEqual({
+    'step-1-reviewer-1': 'clawpatch', 'step-1-reviewer-2': 'codex',
+  });
+  await records.settle({ ...reviewRound, outcome: 'partial', finishedAt: 2, runs: [], reviewerOutcomes: [
+    ReviewReviewerOutcomeV1Schema.parse({ key: reviewerIds[0], outcome: 'launch_failed' }),
+    ReviewReviewerOutcomeV1Schema.parse({ key: reviewerIds[1], outcome: 'completed',
+      reviewOutcome: 'complete', materialization: { kind: 'complete' } }),
+  ] });
+  const reopened = await createReviewRecordPortV1(transport).read('mixed-engine-roster');
+  const round = reopened!.rounds[0]!;
+  expect(projectReviewRoundReviewers(round, undefined)).toMatchObject([
+    { name: 'clawpatch on Codex', agentId: 'codex', outcome: 'failed' },
+    { name: 'Codex', agentId: 'codex', outcome: 'completed' },
+  ]);
+  expect(round.reviewerOutcomes).toMatchObject([
+    { engineId: 'clawpatch', agentId: 'happier.agent.codex/codex' },
+    { engineId: 'codex', agentId: 'happier.agent.codex/codex' },
+  ]);
+});
+
 it.each(['running', 'completed'] as const)('keeps a titled Session reviewer and its recorded Agent mark while %s (U8 R8 NM1b)', state => {
   // b9002f44's titled Session slot, augmented with P03A's admitted NM1b identity contract.
   const captured = ReviewArtifactBodyV1Schema.parse(settledRound).rounds[0]!;

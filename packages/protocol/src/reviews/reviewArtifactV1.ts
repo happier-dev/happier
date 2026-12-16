@@ -16,6 +16,7 @@ import { SessionRuntimeFailureCauseV1Schema, SessionRuntimeIssueSourceV1Schema }
 import { parseQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
 import { ExternalActionTargetV1Schema } from '../actions/externalActionApi.js';
 import { ScmComparisonCaptureInputSchema } from '../scm/diffSummary.js';
+import { ReviewEngineIdSchema, type ReviewEngineId } from './reviewKindsV1.js';
 import type { ReviewRoundBindingV1 } from './reviewRoundBindingV1.js';
 export { ReviewRoundBindingV1Schema } from './reviewRoundBindingV1.js';
 export type { ReviewRoundBindingV1 } from './reviewRoundBindingV1.js';
@@ -84,6 +85,7 @@ export const ReviewRoundReviewerOutcomeV1Schema = lazyZodSchema(() => z.strictOb
   reviewerId: z.string().check(z.minLength(1)),
   displayName: z.optional(z.string().check(z.minLength(1))),
   agentId: z.optional(ReviewerAgentIdSchema),
+  engineId: z.optional(ReviewEngineIdSchema),
   outcome: z.enum(['completed', 'partial', 'failed', 'cancelled']),
   runId: z.optional(z.string().check(z.minLength(1))),
   startedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
@@ -114,6 +116,7 @@ export const ReviewArtifactBodyV1Schema = z.strictObject({ v: z.literal(1), roun
   reviewerIds: z.array(z.string()), runs: z.array(ReviewRunReferenceV1Schema),
   reviewerDisplayNames: z.optional(z.record(z.string(), z.string().check(z.minLength(1)))),
   reviewerAgentIds: z.optional(z.record(z.string(), ReviewerAgentIdSchema)),
+  reviewerEngineIds: z.optional(z.record(z.string(), ReviewEngineIdSchema)),
   reviewerQuality: z.optional(z.array(ReviewRoundReviewerQualityV1Schema)),
   medianQualityScore: z.optional(z.number().check(z.minimum(1), z.maximum(5))),
   reviewerOutcomes: z.optional(z.array(ReviewRoundReviewerOutcomeV1Schema)),
@@ -191,7 +194,8 @@ export type ReviewRoundStartV1 = Readonly<{ reviewId: string; title: string; sub
   roundWorkflowRunId?: string;
   comparisonCapture?: ReviewRoundComparisonCaptureV1; sourceSessionId?: string; reviewedHead?: string;
   reviewerIds: readonly string[]; reviewerDisplayNames?: Readonly<Record<string, string>>;
-  reviewerAgentIds?: Readonly<Record<string, string>>; startedAt: number; initialState?: 'running' | 'completed'; newRound?: boolean;
+  reviewerAgentIds?: Readonly<Record<string, string>>; reviewerEngineIds?: Readonly<Record<string, ReviewEngineId>>;
+  startedAt: number; initialState?: 'running' | 'completed'; newRound?: boolean;
   retryWorkflowRunId?: string; signal?: AbortSignal }>;
 export type ReviewRoundSettlementV1 = Readonly<ReviewRoundBindingV1 & {
   outcome: Exclude<ReviewRoundStateV1, 'running'>; finishedAt: number; runs: readonly ReviewRunReferenceV1[];
@@ -229,7 +233,7 @@ function reviewRoundStartMetadata(input: Omit<ReviewRoundStartV1, 'title'>, ordi
         ...(input.workflowRunId ? { workflowRunId: input.workflowRunId } : {}),
         ...(sourceSessionId ? { sourceSessionId } : {}) };
 }
-function settleReviewerOutcome(reviewerId: string, displayName: string | undefined, agentId: string | undefined,
+function settleReviewerOutcome(reviewerId: string, round: ReviewArtifactV1['rounds'][number],
   input: ReviewRoundSettlementV1): ReviewRoundReviewerOutcomeV1 {
   const own = (input.reviewerOutcomes ?? []).filter(item => item.key === reviewerId);
   const cancelled = own.length === 0 ? input.outcome === 'cancelled' : own.every(item => item.outcome === 'cancelled');
@@ -239,7 +243,10 @@ function settleReviewerOutcome(reviewerId: string, displayName: string | undefin
     || item.reviewOutcome !== 'complete' || item.materialization?.kind !== 'complete') ?? own[0];
   const starts = own.flatMap(item => item.startedAt === undefined ? [] : [item.startedAt]);
   const finishes = own.flatMap(item => item.finishedAt === undefined ? [] : [item.finishedAt]);
-  return { reviewerId, ...(displayName ? { displayName } : {}), ...(agentId ? { agentId } : {}),
+  const displayName = round.reviewerDisplayNames?.[reviewerId];
+  const agentId = round.reviewerAgentIds?.[reviewerId];
+  const engineId = round.reviewerEngineIds?.[reviewerId];
+  return { reviewerId, ...(displayName ? { displayName } : {}), ...(agentId ? { agentId } : {}), ...(engineId ? { engineId } : {}),
     outcome,
     ...(runId ? { runId } : {}),
     ...(receipt ? { reason: { run: receipt.outcome,
@@ -302,6 +309,10 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
           const agentId = admittedAgentIds[id];
           return agentId ? [[id, agentId]] : [];
         }));
+        const reviewerEngineIds = Object.fromEntries(input.reviewerIds.flatMap(id => {
+          const engineId = input.reviewerEngineIds?.[id];
+          return engineId ? [[id, engineId]] : [];
+        }));
         const comparisonId = input.comparisonCapture?.input.comparisonId ?? input.comparisonId;
         const reviewMetadata = reviewRoundStartMetadata(input, ordinal);
         const workflowRunId = input.roundWorkflowRunId ?? input.workflowRunId;
@@ -316,7 +327,8 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
             finishedAt: reviewMetadata.finishedAt, reviewerIds: [...input.reviewerIds],
             runs: workflowRunId ? [{ kind: 'workflow', runId: workflowRunId }] : [],
             ...(Object.keys(reviewerDisplayNames).length ? { reviewerDisplayNames } : {}),
-            ...(Object.keys(reviewerAgentIds).length ? { reviewerAgentIds } : {}) }] };
+            ...(Object.keys(reviewerAgentIds).length ? { reviewerAgentIds } : {}),
+            ...(Object.keys(reviewerEngineIds).length ? { reviewerEngineIds } : {}) }] };
         const nextContent = content(next);
         let revision: Revision;
         if (!row) {
@@ -387,7 +399,7 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
           return quality ? [{ reviewerId, ...(displayName ? { displayName } : {}), ...quality }] : [];
         });
         const reviewerOutcomes = round.reviewerIds.map(reviewerId =>
-          settleReviewerOutcome(reviewerId, round.reviewerDisplayNames?.[reviewerId], round.reviewerAgentIds?.[reviewerId], input));
+          settleReviewerOutcome(reviewerId, round, input));
         // Reviewer receipts own coverage even when the containing Workflow failed.
         // With no executable reviewers, the lifecycle owner supplies the result.
         const outcome = reviewerOutcomes.length === 0 ? input.outcome

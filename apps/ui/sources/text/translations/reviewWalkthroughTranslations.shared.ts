@@ -264,6 +264,7 @@ export type ReviewWalkthroughTranslations = {
         retryReviewer: (params: Readonly<{ name: string }>) => string;
         retryReviewerUnavailable: string;
         retryRoundDescription: string;
+        reviewerEngineOnRunner: (params: Readonly<{ engine: string; runner: string }>) => string;
         reviewerInStep: (params: Readonly<{ name: string; step: number }>) => string;
         reviewerOrdinal: (params: Readonly<{ name: string; count: number }>) => string;
         reviewerDidntFinish: string;
@@ -599,6 +600,7 @@ export const en: ReviewWalkthroughTranslations = {
         retryReviewer: ({ name }) => `Retry ${name}`,
         retryReviewerUnavailable: 'This Review can’t retry one reviewer. Start a new round with every reviewer instead.',
         retryRoundDescription: 'Only this reviewer reads the code again, in a new round. The others’ results stay as they are.',
+        reviewerEngineOnRunner: ({ engine, runner }) => `${engine} on ${runner}`,
         reviewerInStep: ({ name, step }) => `${name} · step ${step}`,
         reviewerOrdinal: ({ name, count }) => `${name} ${count}`,
         reviewerDidntFinish: 'Didn’t finish',

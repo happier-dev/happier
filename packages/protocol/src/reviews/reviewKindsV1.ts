@@ -1,6 +1,10 @@
 import { z } from '../zodRuntimePolicy.js';
+import { lazyZodSchema } from '../lazyZodSchema.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { defineProtocolLiteral, defineProtocolUnion } from '../plugins/actions/protocolComposableSchema.js';
+
+export const ReviewEngineIdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
+export type ReviewEngineId = z.infer<typeof ReviewEngineIdSchema>;
 
 export const ReviewSubjectKindV1ProtocolSchema = defineProtocolUnion([
   defineProtocolLiteral('comparison'), defineProtocolLiteral('pull_request'), defineProtocolLiteral('repository'),

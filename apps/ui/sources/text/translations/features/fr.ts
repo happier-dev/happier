@@ -15276,6 +15276,7 @@ const fr: ReviewWalkthroughTranslations = {
         retryReviewer: ({ name }) => `Relancer ${name}`,
         retryReviewerUnavailable: 'Cette revue ne peut pas relancer un seul relecteur. Lancez plutôt une nouvelle manche avec tous les relecteurs.',
         retryRoundDescription: 'Seul ce relecteur relit le code, dans une nouvelle manche. Les résultats des autres relecteurs restent tels quels.',
+        reviewerEngineOnRunner: ({ engine, runner }) => `${engine} avec ${runner}`,
         reviewerInStep: ({ name, step }) => `${name} · étape ${step}`,
         reviewerOrdinal: ({ name, count }) => `${name} ${count}`,
         reviewerDidntFinish: 'N’a pas terminé',

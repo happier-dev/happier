@@ -15280,6 +15280,7 @@ const ru: ReviewWalkthroughTranslations = {
         retryReviewer: ({ name }) => `Повторить ${name}`,
         retryReviewerUnavailable: 'В этой проверке нельзя повторить одного рецензента. Начните новый раунд со всеми рецензентами.',
         retryRoundDescription: 'Только этот рецензент заново читает код в новом раунде. Результаты остальных рецензентов остаются прежними.',
+        reviewerEngineOnRunner: ({ engine, runner }) => `${engine} на ${runner}`,
         reviewerInStep: ({ name, step }) => `${name} · шаг ${step}`,
         reviewerOrdinal: ({ name, count }) => `${name} ${count}`,
         reviewerDidntFinish: 'Не завершено',

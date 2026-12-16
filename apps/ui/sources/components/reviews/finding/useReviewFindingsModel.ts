@@ -114,7 +114,8 @@ function waitingLabelOf(members: readonly ReviewFindingsMember[]): string {
 export function useReviewFindingsModel<const Member extends ReviewFindingsMember>(params: Readonly<{
     members: readonly Member[];
     /** The Review resource supplies sealed findings; it supplies no Session follow-up authority. */
-    record?: Readonly<{ round: ReviewFindingRoundContextV1 & Readonly<{ reviewerDisplayNames?: Readonly<Record<string, string>> }>;
+    record?: Readonly<{ round: ReviewFindingRoundContextV1 & Pick<Parameters<typeof reviewRoundReviewerName>[0],
+        'reviewerDisplayNames' | 'reviewerAgentIds' | 'reviewerEngineIds'>;
         /** The Review's roster (`reviewRosterOf`), so a finding names its reviewer as every round does. */
         roster?: ReturnType<typeof reviewRosterOf>;
         comments: readonly ReviewCommentV1[] }>;

@@ -15270,6 +15270,7 @@ const pl: ReviewWalkthroughTranslations = {
         retryReviewer: ({ name }) => `Ponów ${name}`,
         retryReviewerUnavailable: 'Tej recenzji nie da się ponowić dla jednego recenzenta. Zacznij nową rundę ze wszystkimi recenzentami.',
         retryRoundDescription: 'Tylko ten recenzent czyta kod ponownie, w nowej rundzie. Wyniki pozostałych recenzentów pozostają bez zmian.',
+        reviewerEngineOnRunner: ({ engine, runner }) => `${engine} na ${runner}`,
         reviewerInStep: ({ name, step }) => `${name} · krok ${step}`,
         reviewerOrdinal: ({ name, count }) => `${name} ${count}`,
         reviewerDidntFinish: 'Nie ukończono',

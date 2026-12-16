@@ -18,8 +18,9 @@ import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/inte
 import { ActionSessionAddressV1Schema } from '../actions/sessionAddressV1.js';
 import { ExecutableSessionParticipantSelectionV1Schema, ExecutableModelParticipantSelectionV1Schema } from '../discussions/executableParticipants.js';
 import { ReviewRequestedReviewerInputV1Schema } from './reviewHumanV1.js';
-import { ReviewRoundBindingV1Schema } from './reviewArtifactV1.js';
+import { ReviewRoundBindingV1Schema } from './reviewRoundBindingV1.js';
 import { ReviewFindingSeveritySchema } from './reviewFindingClassification.js';
+import { ReviewEngineIdSchema, type ReviewEngineId } from './reviewKindsV1.js';
 import { buildQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
 import { AgentExecutionTargetV1Schema } from '../agents/executionTargetV1.js';
 import { parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
@@ -41,8 +42,7 @@ export const ReviewBaseSchema = lazyZodSchema(() => z.union([
 ]));
 export type ReviewBase = z.infer<typeof ReviewBaseSchema>;
 
-export const ReviewEngineIdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
-export type ReviewEngineId = z.infer<typeof ReviewEngineIdSchema>;
+export { ReviewEngineIdSchema, type ReviewEngineId } from './reviewKindsV1.js';
 
 const ReviewJsonInputSchema = lazyZodSchema(() => asProtocolZod(defineProtocolJsonValue()));
 export const ReviewEngineInputSchema = lazyZodSchema(() => z.record(z.string(), ReviewJsonInputSchema));
@@ -133,22 +133,19 @@ export function reviewReviewerIdsForStartV1(input: Pick<ReviewStartInput, 'revie
   return reviewExecutableRosterForStartV1(input).map(({ id }) => id);
 }
 
-/** Bind a display identity to the intentional roster slot when it is admitted. */
-export function reviewReviewerDisplayNamesForStartV1(input: Pick<ReviewStartInput, 'reviewers' | 'steps'>,
-  readEngineLabel?: (reviewer: ReviewEngineReviewerSelectionV1, id: string) => string | undefined,
-  readSessionLabel?: (reviewer: Extract<ReviewReviewerSelectionV1, { kind: 'session' }>) => string | undefined): Readonly<Record<string, string>> {
-  return reviewReviewerIdentitiesForStartV1(input, readEngineLabel,
-    readSessionLabel ? reviewer => ({ displayName: readSessionLabel(reviewer) }) : undefined).reviewerDisplayNames;
-}
-
 /** Projects the admitted roster with display facts from the Session and Agent catalog owners. */
 export function reviewReviewerIdentitiesForStartV1(input: Pick<ReviewStartInput, 'reviewers' | 'steps'>,
   readEngineLabel?: (reviewer: ReviewEngineReviewerSelectionV1, id: string) => string | undefined,
   readSessionIdentity?: (reviewer: Extract<ReviewReviewerSelectionV1, { kind: 'session' }>) => Readonly<{ displayName?: string; agentId?: string }> | undefined,
   readModelLabel?: (reviewer: Extract<ReviewReviewerSelectionV1, { kind: 'model' }>) => string | undefined,
-): Readonly<{ reviewerDisplayNames: Readonly<Record<string, string>>; reviewerAgentIds: Readonly<Record<string, string>> }> {
+): Readonly<{
+  reviewerDisplayNames: Readonly<Record<string, string>>;
+  reviewerAgentIds: Readonly<Record<string, string>>;
+  reviewerEngineIds: Readonly<Record<string, ReviewEngineId>>;
+}> {
   const reviewerDisplayNames: Record<string, string> = {};
   const reviewerAgentIds: Record<string, string> = {};
+  const reviewerEngineIds: Record<string, ReviewEngineId> = {};
   for (const { reviewer, id } of reviewExecutableRosterForStartV1(input)) {
     const sessionIdentity = reviewer.kind === 'session' ? readSessionIdentity?.(reviewer) : undefined;
     const engineKey = reviewer.kind === 'engine' && !reviewer.runnerAgentTarget
@@ -165,8 +162,9 @@ export function reviewReviewerIdentitiesForStartV1(input: Pick<ReviewStartInput,
       : undefined;
     if (name) reviewerDisplayNames[id] = name;
     if (agentId) reviewerAgentIds[id] = agentId;
+    if (reviewer.kind === 'engine') reviewerEngineIds[id] = reviewer.engineId;
   }
-  return { reviewerDisplayNames, reviewerAgentIds };
+  return { reviewerDisplayNames, reviewerAgentIds, reviewerEngineIds };
 }
 
 /** Read compatibility for observed persisted pre-roster Run inputs, once at this owner. */

@@ -15190,6 +15190,7 @@ const ja: ReviewWalkthroughTranslations = {
         retryReviewer: ({ name }) => `${name} を再試行`,
         retryReviewerUnavailable: 'このレビューでは 1 人のレビュアーだけを再試行できません。全レビュアーで新しいラウンドを開始してください。',
         retryRoundDescription: 'このレビュアーだけが新しいラウンドでコードを読み直します。他のレビュアーの結果はそのままです。',
+        reviewerEngineOnRunner: ({ engine, runner }) => `${runner} で ${engine}`,
         reviewerInStep: ({ name, step }) => `${name} · ステップ ${step}`,
         reviewerOrdinal: ({ name, count }) => `${name} ${count}`,
         reviewerDidntFinish: '完了しませんでした',
