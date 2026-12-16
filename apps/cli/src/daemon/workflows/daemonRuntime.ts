@@ -962,8 +962,7 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
       return { kind: 'requester' as const, identity: { kind: 'unknown' as const, reason: 'requester_authority_unavailable' as const } };
     }
     return { kind: 'requester' as const, identity: selectHostRequesterExecutionIdentity({
-      actionContext: { ...params.context, machineAdmission: stepAdmission,
-        ...(params.context.admittedHostWorkflowRequester ? { admittedHostWorkflowRequester: stepAdmission } : {}) },
+      actionContext: params.context,
       hostHomeServerIdentityId: params.homeServerIdentityId,
       hostExecutionTarget: { machineId: params.machineId, installationId: installation.installationId } }) };
   } : undefined;
