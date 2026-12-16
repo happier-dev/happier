@@ -30,6 +30,7 @@ export function SameFolderWorktreeHint(props: Readonly<{
     machineHomeDir: string | null;
     machinePlatform: string | null;
     snapshot: ScmWorkingSnapshot | null;
+    composerProjectDefaults?: ReturnType<typeof useProjectSessionDefaults>;
     checkoutCreationDraft: NewSessionCheckoutCreationDraft | null;
     quickCreateWorktreeRef: React.MutableRefObject<(() => void) | null>;
     sameFolderSelectedRef: React.MutableRefObject<(() => void) | null>;
@@ -53,7 +54,8 @@ export function SameFolderWorktreeHint(props: Readonly<{
         const project = projectWorkspaceRefV1(matching[0]!);
         return project ? { serverId: project.serverId, projectKey: project.projectKey } : undefined;
     }, [refs, props.serverId, props.machineId, props.path, props.machineHomeDir, props.machinePlatform]);
-    const read = useProjectSessionDefaults({ ...(projectRef ? { projectRef } : {}), demanded: working && Boolean(projectRef) });
+    const read = useProjectSessionDefaults({ ...(projectRef ? { projectRef } : {}), demanded: working && Boolean(projectRef),
+        reusePersonalProjectRead: props.composerProjectDefaults });
     const editor = useProjectSessionDefaultsEditor({ read, scope: 'personal-project' });
     const key = JSON.stringify([props.serverId, props.machineId, props.path, projectRef]);
     const appliedRef = React.useRef<string | null>(null);

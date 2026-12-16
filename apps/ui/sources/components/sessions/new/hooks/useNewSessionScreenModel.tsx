@@ -5114,12 +5114,13 @@ export function useNewSessionScreenModel(input?: Readonly<{
             ? <SameFolderWorktreeHint key={`worktree-hint:${draftId}`} serverId={targetServerId} machineId={selectedMachineId}
                 path={selectedPath} machineHomeDir={selectedMachineHomeDir}
                 machinePlatform={selectedMachine?.metadata?.platform ?? null} snapshot={repoScmSnapshot}
+                composerProjectDefaults={managedSessionDefaults.projectRead}
                 checkoutCreationDraft={checkoutCreationDraft} quickCreateWorktreeRef={quickCreateWorktreeRef}
                 sameFolderSelectedRef={sameFolderSelectedRef} /> : null}
         {draftScope && hasActionDefault ? <NewSessionActionDefaults key={`action-defaults:${draftId}`} scope={draftScope} draftId={draftId}
             getCurrentDraft={buildCurrentPersistedDraft} execute={authoringExecution.executeValue} onProfileSaved={setSelectedProfileId} /> : null}
     </>, [authoringExecution.executeValue, buildCurrentPersistedDraft, checkoutCreationDraft, cloudSelected, draftId, draftScope,
-        hasActionDefault, input?.composerBottomContent, managedMachineSelection, managedPlacementPreset, managedWake,
+        hasActionDefault, input?.composerBottomContent, managedMachineSelection, managedPlacementPreset, managedSessionDefaults.projectRead, managedWake,
         repoScmSnapshot, selectedMachine?.metadata?.platform, selectedMachineHomeDir, selectedMachineId, selectedPath,
         setSelectedProfileId, targetServerId, theme.colors.text.secondary]);
 

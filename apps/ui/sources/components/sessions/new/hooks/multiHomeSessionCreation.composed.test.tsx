@@ -602,6 +602,7 @@ describe('multi-Home Session creation composition', () => {
         draftId?: string;
         mountTemporaryController?: boolean;
         authoringOriginAtBirth?: boolean;
+        projectContext?: NonNullable<Parameters<typeof useNewSessionScreenModel>[0]>['projectContext'];
     }>) {
         const { createHydratedPlainMachineFixture, createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         const { storage } = await import('@/sync/domains/state/storageStore');
@@ -662,7 +663,7 @@ describe('multi-Home Session creation composition', () => {
         const credentials = await TokenStorage.getCredentialsForServerUrl(activeProfile.serverUrl, { serverId: params.activeServerId });
         if (!credentials) throw new Error('Creation fixture has no active Home credentials');
         return await renderHook(() => {
-            const model = useNewSessionScreenModel({ draftId: params.draftId ?? draftId });
+            const model = useNewSessionScreenModel({ draftId: params.draftId ?? draftId, projectContext: params.projectContext });
             // Mount the same controller and imperative handoff as the launch
             // surface; this fixture omits presentation, not preparation logic.
             if (params.mountTemporaryController) {
@@ -4169,6 +4170,64 @@ describe('multi-Home Session creation composition', () => {
         expect(record.ownerMetadata).toMatchObject({ t: 'plain', v: { work: { memoryEnabled: true } } });
         if (record.ownerMetadata?.t !== 'plain') throw new Error('Expected plain owner metadata');
         expect(record.ownerMetadata.v.work?.authoringOriginV1).toBeUndefined();
+    });
+
+    it.each([true, false])('reads Project defaults once per qualified Project for the composer and working-folder hint (same: %s)', async (sameProject) => {
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA());
+        const { createSessionFixture } = await import('@/dev/testkit');
+        const { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+        const { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowReadRequestV1Schema } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const directory = '/workspace/project';
+        const composerProject = { serverId: homeAScopeId, projectKey: 'composer-project' };
+        const hintProjectKey = sameProject ? composerProject.projectKey : 'working-folder-project';
+        const workspaceRefs = [{ id: 'working-folder', serverId: homeAScopeId, machineId: 'machine-b',
+            rootPath: directory, projectKey: hintProjectKey, createdAtMs: 1 }];
+        const projectReads: string[] = [];
+        const originalBoundary = sessionHttpBoundary;
+        sessionHttpBoundary = async (url, init) => {
+            const parsed = new URL(url);
+            if (parsed.origin === new URL(homeA.serverUrl).origin) {
+                if (parsed.pathname === PROJECT_ACCOUNT_ROWS_ROUTE_V1) {
+                    return Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs }));
+                }
+                if (parsed.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`) {
+                    const { key } = ProjectAccountRowReadRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                    if (key.kind !== 'project-session-defaults') return Response.json({ status: 'absent' });
+                    projectReads.push(key.projectKey);
+                    const value = { preferredLocalCheckout: key.projectKey === composerProject.projectKey ? 'same_folder' : 'own_worktree' };
+                    return Response.json({ status: 'present', row: { key, revision: 1, content: { t: 'plain', v: { key, value } } } });
+                }
+            }
+            return await originalBoundary?.(url, init) ?? null;
+        };
+        routeBoundary.params = { machineId: 'machine-b', directory, spawnServerId: homeAScopeId };
+        const hook = await renderProductionCreateCaller({ activeServerId: homeAScopeId, targetServerId: homeAScopeId,
+            projectContext: { projectRef: composerProject } });
+        try {
+            const now = Date.now();
+            const working = createSessionFixture({ id: 'working-folder-session', serverId: homeAScopeId,
+                active: true, thinking: true, activeAt: now, updatedAt: now, thinkingAt: now,
+                metadata: { path: directory, host: 'home-b-machine', machineId: 'machine-b' } as never });
+            await act(async () => {
+                applyProjectAccountRowsFixture(storage, { workspaceRefs });
+                storage.setState({ sessions: { [working.id]: working }, isDataReady: true });
+            });
+            function MountedComposerBottom() {
+                const model = React.useSyncExternalStore(hook.subscribe, hook.getCurrent);
+                return <>{(model.variant === 'simple' ? model.simpleProps : model.wizardProps.footer).composerBottomContent}</>;
+            }
+            const bottom = await renderScreen(<MountedComposerBottom />);
+            try {
+                await vi.waitFor(() => expect(hook.getCurrent().managedDefaults?.projectRead.data?.personalDefaultsRow).toMatchObject({
+                    defaults: { preferredLocalCheckout: 'same_folder' },
+                }));
+                await flushHookEffects();
+                if (!sameProject) await vi.waitFor(() => expect(projectReads).toContain(hintProjectKey));
+                expect(projectReads.filter(projectKey => projectKey === composerProject.projectKey)).toHaveLength(1);
+                expect(projectReads).toHaveLength(sameProject ? 1 : 2);
+            } finally { await bottom.unmount(); }
+        } finally { await hook.unmount(); }
     });
 
     it('files an in-session composer automation in the single Session birth', async () => {

@@ -6,6 +6,7 @@ import { whenLaunchUsable } from '@/boot/launchCurtain';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { ArtifactIdScopeV1 } from '@happier-dev/protocol';
+import type { AccountEncryptionModeResponse } from '@happier-dev/protocol/account/encryptionMode';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { doesApprovalInventoryKindMatchHeader, type ArtifactInventoryPublication } from '@/sync/domains/artifacts/artifactInventory';
 import { resolveArtifactReadOnlyViewer } from '@/components/artifacts/artifactReadOnlyViewer';
@@ -1732,6 +1733,8 @@ export type CreateArtifactWithHeaderParams = {
     body: ArtifactBodyInput;
     savedBy?: ArtifactSavedByV1 | null;
     source?: ArtifactWorkspaceSourceV1;
+    /** Mode already resolved by the caller for this preparation. The physical send still checks currentness. */
+    accountMode?: AccountEncryptionModeResponse['mode'];
     encryption: Encryption | null;
     artifactDataKeys: ArtifactDataKeyCache;
     addArtifact: (artifact: DecryptedArtifact) => void;
@@ -1769,7 +1772,8 @@ export async function createArtifactWithHeaderResultViaApi(params: CreateArtifac
         const capturedTransport = params.request ?? createServerFetchForActiveServer(active);
         const capturedRequest: ServerFetch = params.request ?? ((path, init, options) =>
             capturedTransport(path, init, { includeAuth: false, ...options }));
-        const accountMode = (await fetchAccountEncryptionMode(credentials, { request: params.request, usage: 'identity' })).mode;
+        const accountMode = params.accountMode
+            ?? (await fetchAccountEncryptionMode(credentials, { request: params.request, usage: 'identity' })).mode;
 
         let storedDataEncryptionKey: string;
         let storedHeader: string;

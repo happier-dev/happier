@@ -67,15 +67,20 @@ describe('workflow definition Action client through Account Artifact storage', (
         const schedule = { kind: 'cron' as const, everyMs: null, scheduleExpr: '0 9 * * 1-5', timezone: 'UTC' };
         const triggerId = 'c0cc39e1-a511-4168-a533-ff1f4f28a473';
 
+        const authorityReads = () => home.requests.filter(({ method, path }) => method === 'GET'
+            && /^\/v1\/account\/encryption(?:\/currentness)?$/u.test(path)).length;
+        const before = authorityReads();
         await createWorkflowDefinition({ definitionId, definition: draft, metadata,
             schedule: { project, triggers: [{ triggerId, trigger: { kind: 'schedule', enabled: true, schedule } }] } });
 
+        const createAuthorityReads = authorityReads() - before;
         expect((await getWorkflowDefinition({ definitionId })).definition).toEqual(draft);
         expect(automations.rows.get(definitionId)).toMatchObject({ workflowDefinitionId: definitionId, enabled: true, lastRunAt: null,
             assignments: [{ machineId: project.machineId, enabled: true }],
             executionRecipe: { workflow: { t: 'plain', v: { workspace: { directory: project.directory } } } },
             triggers: [{ id: triggerId, enabled: true, schedule }] });
         expect(automations.creates).toHaveLength(1);
+        expect(createAuthorityReads).toBe(3);
         expect(home.requests.filter(request => request.method === 'POST' && /(?:\/runs(?:\/|$)|\/sessions(?:\/|$))/u.test(request.path))).toEqual([]);
     });
 

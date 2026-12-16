@@ -21,6 +21,12 @@ import { t } from '@/text';
 
 type Snapshot = Readonly<{ data: ProjectSessionDefaultsGetOutputV1 | null; status: 'idle' | 'loading' | 'ready' | 'refreshing' | 'error' | 'unavailable'; error: unknown }>;
 const EMPTY: Snapshot = Object.freeze({ data: null, status: 'idle', error: null });
+type ProjectSessionDefaultsRead = Snapshot & Readonly<{
+    input: ProjectSessionDefaultsGetInputV1;
+    scope: ServerAccountScope | null;
+    refresh: () => Promise<void>;
+    applyDefaultsReceipt: (layer: 'personal-project' | 'project', row: ProjectSessionDefaultsRowV1) => void;
+}>;
 
 /** The editor and authoring use the same Project anchor and linked Source. */
 export function useProjectSessionDefaultsSelection(workspace: WorkspaceRefV1 | null) {
@@ -49,10 +55,20 @@ export function useProjectSessionDefaultsSelectionForOrigin(origin: PluginUiNewS
 }
 
 /** Selected record demand only; the incumbent scoped lifecycle owns push and cancellation. */
-export function useProjectSessionDefaults(input: ProjectSessionDefaultsGetInputV1 & Readonly<{ demanded: boolean }>) {
+export function useProjectSessionDefaults(input: ProjectSessionDefaultsGetInputV1 & Readonly<{
+    demanded: boolean;
+    reusePersonalProjectRead?: ProjectSessionDefaultsRead;
+}>): ProjectSessionDefaultsRead {
     const serverId = input.projectRef?.serverId ?? input.sourceRef?.serverId ?? '';
     const resolution = useServerCredentialAccountScopeResolution(input.demanded ? serverId : null);
     const scope = resolution.kind === 'bound' ? resolution.scope : null;
+    const candidate = input.reusePersonalProjectRead;
+    // The full composer selection can supply this personal row even when it also reads a Team or Source.
+    const reuse = input.demanded && candidate && scope && areServerAccountScopesEqual(scope, candidate.scope)
+        && input.projectRef && candidate.input.projectRef?.projectKey === input.projectRef.projectKey
+        && !input.sourceRef && input.primaryTeamId == null && !input.sharedTeamIds?.length
+        ? candidate : null;
+    const needsObservation = input.demanded && reuse === null;
     const inputKey = JSON.stringify([input.projectRef, input.sourceRef, input.primaryTeamId, input.sharedTeamIds]);
     const selected = React.useMemo<ProjectSessionDefaultsGetInputV1>(() => ({
         ...(input.projectRef ? { projectRef: input.projectRef } : {}),
@@ -95,9 +111,9 @@ export function useProjectSessionDefaults(input: ProjectSessionDefaultsGetInputV
         return { loader, target };
     }, [key, selected]);
     React.useEffect(() => {
-        if (!input.demanded || !lifecycle.target) return;
+        if (!needsObservation || !lifecycle.target) return;
         return lifecycle.loader.observe(lifecycle.target);
-    }, [input.demanded, lifecycle]);
+    }, [needsObservation, lifecycle]);
     const refresh = React.useCallback(async () => {
         if (input.demanded && lifecycle.target) await lifecycle.loader.invalidate(lifecycle.target);
     }, [input.demanded, lifecycle]);
@@ -113,7 +129,8 @@ export function useProjectSessionDefaults(input: ProjectSessionDefaultsGetInputV
     const visible: Snapshot = !input.demanded ? EMPTY : resolution.kind !== 'bound'
         ? { data: null, status: resolution.kind === 'resolving' ? 'loading' : 'unavailable', error: resolution }
         : snapshot;
-    return { ...visible, input: selected, scope, refresh, applyDefaultsReceipt };
+    return React.useMemo(() => reuse ?? { ...visible, input: selected, scope, refresh, applyDefaultsReceipt },
+        [reuse, visible, selected, scope, refresh, applyDefaultsReceipt]);
 }
 
 const NO_DEFAULTS: ProjectSessionDefaultsV1 = Object.freeze({});

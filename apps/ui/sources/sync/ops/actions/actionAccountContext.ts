@@ -642,9 +642,9 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
         };
         const artifactParams = async () => {
             assertCurrent();
-            const { encryption } = await resolveAccountEncryption();
+            const { accountMode, encryption } = await resolveAccountEncryption();
             assertCurrent();
-            return { request, readTransport, serverId, accountId, homeId: serverIdentityId, isCurrent: accountLifetime.isCurrent, credentials, encryption, artifactDataKeys,
+            return { request, readTransport, serverId, accountId, homeId: serverIdentityId, isCurrent: accountLifetime.isCurrent, credentials, accountMode, encryption, artifactDataKeys,
                 // Only this focused Account's admitted rows can seed a list or
                 // exact-header read. Background Homes retain invocation-local custody.
                 previousArtifacts: canPublish() ? storage.getState().artifacts : undefined };
