@@ -87,10 +87,13 @@ export function canAttemptCanonicalExternalSessionLiveFollow(params: Readonly<{
         && typeof params.providerOps.readAfterTranscript === 'function';
 }
 
+type CanonicalExternalSessionFollowLink = Pick<ExternalSessionFollowSource,
+    'agentId' | 'machineId' | 'remoteSessionId' | 'source' | 'linkGeneration' | 'rawSession'>;
+
 export async function acquireCanonicalExternalSessionFollowLease(params: Readonly<{
     sessionId: string;
     machineId: string;
-    linked: ExternalSessionFollowSource;
+    linked: CanonicalExternalSessionFollowLink;
     providerSessionTarget?: true;
     resource: ExternalSessionFollowResource;
     observation: ExternalSessionObservationLinkInput;
@@ -149,7 +152,7 @@ export async function acquireCanonicalExternalSessionFollowLease(params: Readonl
     let releasePromise: Promise<void> | null = null;
     const inFlightRefreshWork = new Set<Promise<unknown>>();
     const isActive = (): boolean => !streamSignal.aborted;
-    const loadCurrentLink = async (): Promise<ExternalSessionFollowSource | null> => {
+    const loadCurrentLink = async (): Promise<CanonicalExternalSessionFollowLink | null> => {
         if (!isActive()) return null;
         // The native target was resolved and admitted by this bound Run. Its
         // lifetime follows the local cancel/retirement signal, not parent metadata.

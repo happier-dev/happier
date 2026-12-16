@@ -1,11 +1,20 @@
 import '@happier-dev/protocol/workflows/workflowV1';
 import { appendFile, mkdir, readFile, realpath, utimes, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import axios from 'axios';
 
-import { buildLinkedExternalSessionQualifiedIdentityV1, type ExternalSessionsSource } from '@happier-dev/protocol';
+import { buildLinkedExternalSessionQualifiedIdentityV1, createPlainSessionOwnerMetadataEnvelopeV1,
+    SessionOwnerMetadataV1Schema, type ExternalSessionsSource } from '@happier-dev/protocol';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import { expect, it, vi } from 'vitest';
 
+import { getExternalSessionFollowInventory } from '@/api/session/external/backgroundFollow/externalSessionFollowInventory';
+import { loadLinkedExternalSessionFromRaw } from '@/api/session/external/takeover/loadLinkedExternalSession';
+import { logger } from '@/ui/logger';
+import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { writeCredentialsTokenOnly } from '@/persistence';
+import { createAccountEncryptionCurrentnessFixture, createSessionReadBatchResponseFixture,
+    createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { resolveOccurrenceBoundExternalSessionFollowSurface } from '@/session/actions/externalSessions/providerOpsResolution';
@@ -23,6 +32,9 @@ import { writeKimiFixture } from '../../../../../../../packages/plugins/kimi/src
 import { acquireCanonicalExternalSessionFollowLease, canAttemptCanonicalExternalSessionLiveFollow } from './acquireCanonicalExternalSessionFollowLease';
 import { createExternalSessionObservationDaemonProjection } from './createExternalSessionObservationDaemonProjection';
 import { resolveExternalSessionObservationLinkInput } from './resolveExternalSessionObservationLinkInput';
+
+import { createExternalSessionFollowLeaseManager } from './createExternalSessionFollowLeaseManager';
+import { startExternalSessionPassiveObservation } from './startExternalSessionPassiveObservation';
 
 const pluginFixtures = new URL('../../../../../../../packages/plugins/', import.meta.url);
 
@@ -228,6 +240,127 @@ it.each(vendors)('$name watches the linked vendor transcript after reopening', a
             await projection.dispose();
             await runtime?.dispose();
             fixture.close?.();
+            vi.unstubAllEnvs();
+        }
+    });
+});
+
+it('uses one batch for opted-in passive restore before guarded lease acquisition', async () => {
+    await withConfiguredDaemonTestHome({
+        prefix: 'passive-restore-count-',
+        env: {
+            HAPPIER_SERVER_URL: 'http://127.0.0.1:49153',
+            HAPPIER_LOCAL_SERVER_URL: undefined,
+            HAPPIER_TOKEN: undefined,
+            HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE: undefined,
+        },
+    }, async ({ homeDir }) => {
+        vi.stubEnv('HOME', homeDir);
+        vi.stubEnv('USERPROFILE', homeDir);
+        const pluginId = 'happier.agent.copilot';
+        const agentId = 'copilot';
+        const machineId = 'machine';
+        const sessionId = 'restore-copilot';
+        const archivedId = 'restore-archived-copilot';
+        const credentials = { token: 'fixture-passive-account', encryption: null };
+        const { source: requestedSource, remoteSessionId } = await vendors[0].seed(homeDir);
+        const runtime = await createAdmittedPluginRuntimeFixture({
+            controller: pluginReloadController, happyHomeDir: join(homeDir, 'happier'),
+            runtimeOptions: { pluginIds: [pluginId] },
+        });
+        const followLeaseManager = createExternalSessionFollowLeaseManager();
+        try {
+            const { providerOps, resource } = await resolveOccurrenceBoundExternalSessionFollowSurface(agentId, '1000');
+            if (!providerOps.resolveLinkIdentity || !providerOps.listCandidates) throw new Error('Expected the installed Copilot reader');
+            const listed = await providerOps.listCandidates({ source: requestedSource, includeTitles: false, limit: 10 });
+            const candidate = listed.candidates.find(item => item.remoteSessionId === remoteSessionId);
+            if (!candidate) throw new Error('Browse did not find the synthetic Copilot record');
+            const resolved = await providerOps.resolveLinkIdentity({
+                source: requestedSource, remoteSessionId, metadata: { linkData: candidate.linkData },
+            });
+            const { source } = resolved;
+            const qualifiedIdentity = buildLinkedExternalSessionQualifiedIdentityV1({
+                agent: { pluginId, localId: agentId }, sourceKind: source.kind,
+            });
+            const row = createSessionRecordFixture({
+                id: sessionId, encryptionMode: 'plain', metadataLayoutVersion: 1,
+                share: null,
+                metadata: JSON.stringify({ v: 1, agentPresentation: { agentId } }),
+                ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(SessionOwnerMetadataV1Schema.parse({
+                    v: 1, nativeSession: { externalSessionV1: {
+                        v: 1, agentId, machineId, remoteSessionId, source, qualifiedIdentity, linkedAtMs: 1000,
+                        linkData: resolved.externalSessionMetadata?.linkData ?? candidate.linkData,
+                        followPolicyV1: { v: 1, policy: 'background_follow', updatedAtMs: 1500 },
+                    } },
+                })),
+            });
+            const loaded = await loadLinkedExternalSessionFromRaw({
+                credentials, rawSession: row, accountEncryptionMode: 'plain', machineId,
+            });
+            if (!loaded.ok) throw new Error('Synthetic stored link was refused: ' + loaded.error);
+            const observation = await resolveExternalSessionObservationLinkInput({ linked: loaded.session, sessionId });
+            expect(canAttemptCanonicalExternalSessionLiveFollow({ observation, resource, providerOps }),
+                'synthetic stored link must resolve to a current transcript observer').toBe(true);
+            const sessions = [row, { ...row, id: archivedId, archivedAt: 2000 }];
+            await writeCredentialsTokenOnly(credentials);
+            const inventory = getExternalSessionFollowInventory(credentials, machineId);
+            for (const id of [sessionId, archivedId]) {
+                await inventory.writePolicy(id, true, async () => {}, error => { throw error; });
+            }
+            const batchRequests: unknown[] = [];
+            const exactReads: string[] = [];
+            const restoreDiagnostics = vi.spyOn(logger, 'debug');
+            const get = vi.spyOn(axios, 'get').mockImplementation(async (url, request) => {
+                const path = new URL(url).pathname;
+                expect(request?.headers?.Authorization).toBe('Bearer ' + credentials.token);
+                if (path === '/v1/account/encryption/currentness') {
+                    return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+                }
+                const session = sessions.find(candidate => path === '/v2/sessions/' + candidate.id);
+                if (!session) throw new Error('Unexpected Home GET ' + path);
+                exactReads.push(session.id);
+                return { status: 200, data: { session } };
+            });
+            const post = vi.spyOn(axios, 'post').mockImplementation(async (url, request, config) => {
+                expect(new URL(url).pathname).toBe('/v2/sessions/read-batch');
+                expect(config?.headers?.Authorization).toBe('Bearer ' + credentials.token);
+                batchRequests.push(request);
+                return { status: 200, data: createSessionReadBatchResponseFixture({ request, sessions }) };
+            });
+            const readsAtObservation: string[][] = [];
+            const lifecycle = startExternalSessionPassiveObservation({
+                machineId, startPaused: true, isRestoreEnabled: () => true, followLeaseManager,
+                projection: {
+                    reconcileLink: async () => {},
+                    reconcileTranscriptDemand: async ({ resolved: input, demanded }) => {
+                        expect(input.link.sessionId).toBe(sessionId);
+                        if (demanded) readsAtObservation.push([...exactReads]);
+                        // Settlement below the restore owner is covered by the
+                        // canonical lease tests. Count only the first guarded read.
+                        return { state: demanded ? 'not-observing' : 'not-demanded' };
+                    },
+                    removeLink: async () => {}, releaseLink: async () => {},
+                },
+            });
+            try {
+                await lifecycle.resume();
+                expect(batchRequests).toEqual([expect.objectContaining({ sessionIds: [sessionId, archivedId] })]);
+                const homePaths = get.mock.calls.map(([url]) => new URL(url).pathname);
+                const failures = restoreDiagnostics.mock.calls
+                    .filter(([event]) => event === '[externalSessions][internal_error]'
+                        || event === '[externalSessions.follow] Lease acquisition failed');
+                expect(readsAtObservation, `EA-07 reached guarded observation; Home paths: ${homePaths.join(', ')}; `
+                    + `restore failures: ${JSON.stringify(failures)}`).toEqual([[sessionId]]);
+                expect(exactReads).toEqual([sessionId]);
+            } finally {
+                await lifecycle.dispose();
+                get.mockRestore();
+                post.mockRestore();
+                restoreDiagnostics.mockRestore();
+            }
+        } finally {
+            await followLeaseManager.dispose();
+            await runtime.dispose();
             vi.unstubAllEnvs();
         }
     });
