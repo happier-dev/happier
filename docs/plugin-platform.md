@@ -9043,10 +9043,10 @@ the existing configuration and authentication flow. Merely opening a sheet does
 not begin authentication. Guidance belongs to the mode, with no descriptor-level
 `ui.manual` alternative or service-specific UI guide.
 
-In 0.3 development, Connected Account authorization-code modes declare their
-own `callbackUrl`. Manifest admission rejects a code-flow descriptor without
-one; the generic OAuth attempt and persistence owners have no vendor callback
-default. Codex declares its loopback callback in its own manifest.
+In 0.3 development, a Connected Account authorization-code mode can declare a
+provider-specific `callbackUrl`. Codex declares its loopback callback in its
+manifest. When a mode omits the URL, the attempt uses the Connected Account
+relay at the Home's web app, with the hosted relay as its fallback.
 
 Authorization-code begin results may supply `issuer` and
 `issuerResponseParameterRequired`. The generic attempt owner seals these facts
