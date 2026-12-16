@@ -146,7 +146,7 @@ import { resolveFilesystemTransferCustodyFailure } from './filesystemTransferCus
 import { ensureCliActionPolicySettings } from './ensureCliActionPolicySettings';
 import { reconcileExternalActionTarget, requiresManagedMachineDaemonIngress, resolveManagedControlControllerTarget, resolveExternalActionMachineTarget, resolveSelectedExternalActionMachineTarget } from '@/daemon/externalActions/reconcileExternalActionTarget';
 import { dispatchLocalManagedMachineSetup, dispatchLocalManagedMachineSetupPlan, dispatchOriginalAccountAction, keepsOriginalWorkspaceSyncApprovalOnRequester, prepareOriginalAccountPresetAcquire, readExactProviderRestartMachineId, readExternalActionRequesterInvocation, requiresOriginalAccountMachineActionProof, resolveExternalActionServerRequestHeaders, resolveOriginalAccountActionPlacement, withScopedExternalActionAuthorizationVerification, type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
-import { projectInstalledCredentialsForCall, projectRequesterAccountActionAuthorization, refusePluginCallWithoutAccountKeys, requireAccountKeysForClientActions } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { projectInstalledCredentialsForCall, projectRequesterAccountActionAuthorization, readRequesterActionCredentialRefusal, requireAccountKeysForClientActions } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { observeManagedChildApprovalExecution } from '@/api/managedChildApproval';
 import { ManagedResourceTargetV1Schema, MachineSetupApplyInputV1Schema, MachineSetupPlanInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { readManagedMachineRead } from '@/machines/managed/readManagedMachine';
@@ -2355,8 +2355,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         }
         const [actionId, input, rawContext, options] = args;
         const credentials = projectInstalledCredentialsForCall(selected, rawContext?.externalActionExecutionAuthorization);
-        const pluginRefusal = refusePluginCallWithoutAccountKeys(credentials, actionId, input);
-        if (pluginRefusal) return { kind: 'settled' as const, result: pluginRefusal };
+        const credentialRefusal = readRequesterActionCredentialRefusal(credentials, actionId, input);
+        if (credentialRefusal) return { kind: 'settled' as const, result: credentialRefusal };
         if (rawContext?.signal?.aborted || invocationSignal?.aborted) {
           return { kind: 'settled' as const, result: actionFailure('cancelled') };
         }
@@ -2439,8 +2439,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         }
         // Every reader below takes the keys this call was admitted with.
         const credentials = projectInstalledCredentialsForCall(selected, rawContext?.externalActionExecutionAuthorization);
-        const pluginRefusal = refusePluginCallWithoutAccountKeys(credentials, actionId, input);
-        if (pluginRefusal) return pluginRefusal;
+        const credentialRefusal = readRequesterActionCredentialRefusal(credentials, actionId, input);
+        if (credentialRefusal) return credentialRefusal;
         // A contributed child of another Account's Session root cannot run as this
         // executor's Account. Its requester's Session executor re-admits it under
         // that requester's own runtime and policy.

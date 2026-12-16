@@ -1,8 +1,9 @@
 import type { SharedSavedSecretHomeActionIdV1 } from './savedSecretResourceActionIdsV1.js';
 /** Action identity leaf: schema modules and the registry share these constants. */
 export const VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1 = 'secrets.sources.verify' as const;
+export const PERSONAL_SAVED_SECRET_CREATE_ACTION_ID_V1 = 'secrets.create' as const;
 const READ_ACTION_IDS = ['secrets.list', 'secrets.usedBy', VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1] as const;
-export const PERSONAL_SAVED_SECRET_ACTION_IDS_V1 = [...READ_ACTION_IDS, 'secrets.create', 'secrets.update', 'secrets.delete', 'secrets.link', 'secrets.export'] as const;
+export const PERSONAL_SAVED_SECRET_ACTION_IDS_V1 = [...READ_ACTION_IDS, PERSONAL_SAVED_SECRET_CREATE_ACTION_ID_V1, 'secrets.update', 'secrets.delete', 'secrets.link', 'secrets.export'] as const;
 
 export function isPersonalSavedSecretReadActionIdV1(value: string): boolean {
   return (READ_ACTION_IDS as readonly string[]).includes(value);
@@ -10,7 +11,7 @@ export function isPersonalSavedSecretReadActionIdV1(value: string): boolean {
 
 /** Resource effects used by the private Saved Secret writer, never audience management. */
 const PERSONAL_SAVED_SECRET_RESOURCE_MUTATIONS_V1 = {
-  'secrets.create': 'secrets.shared.create',
+  [PERSONAL_SAVED_SECRET_CREATE_ACTION_ID_V1]: 'secrets.shared.create',
   'secrets.update': 'secrets.shared.update',
   'secrets.delete': 'secrets.shared.delete',
   'secrets.link': 'secrets.shared.promote',

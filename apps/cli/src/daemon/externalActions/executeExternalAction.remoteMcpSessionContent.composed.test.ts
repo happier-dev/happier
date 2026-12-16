@@ -504,6 +504,39 @@ it('refuses a token without encryption access before its person is asked to appr
   });
 });
 
+it('refuses Saved Secret creation and external links before asking a person for approval without requester keys', async () => {
+  await withRemoteAssistantHome(async ({ accountId, token, callHome, connect, own, requireApproval, openApp }) => {
+    const tokenId = randomUUID();
+    const pat = await auth.createApiToken({ accountId, tokenId, grant: API_TOKEN_FULL_GRANT_V1,
+      label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, tokenId, 'Keyless approval fixture') });
+    const mcpCall = await connect(token);
+    const reached = openApp({});
+    const cases = [
+      { actionId: 'secrets.create', input: { name: 'Admission fixture', kind: 'apiKey', value: 'fixture-only' },
+        surface: 'api', call: (id: string, value: object) => callHome(pat.token, id, value),
+        refusalCodes: ['client_required', 'api_token_encryption_access'] },
+      { actionId: 'links.openExternal', input: { url: 'https://example.com' },
+        surface: 'mcp', call: mcpCall, refusalCodes: ['e2ee_machine_required'] },
+    ] as const;
+    for (const { actionId, input, surface, call, refusalCodes } of cases) {
+      await requireApproval(actionId, [surface]);
+      const before = await readApprovals(accountId);
+      let answered: string | undefined;
+      const answer = call(actionId, input).then(body => { answered = body; return body; });
+      let asked: string | undefined;
+      await vi.waitFor(async () => {
+        asked = (await readApprovals(accountId)).find(id => !before.includes(id));
+        expect(answered ?? asked, `${actionId} neither asked nor answered`).toBeDefined();
+      }, { timeout: 20_000, interval: 25 });
+      expect.soft(asked, `${actionId} filed an approval for a caller without the required keys`).toBeUndefined();
+      if (asked) await own('approval.request.decide', { artifactId: asked, decision: 'reject' });
+      const body = await answer;
+      for (const code of refusalCodes) expect.soft(body, actionId).toContain(code);
+    }
+    expect(reached).toEqual([]);
+  });
+}, 90_000);
+
 it("gives a guest's remote assistant none of the Machine owner's content", async () => {
   await withRemoteAssistantHome(async ({ accountId, machineId, sessionId, artifactId, connect, openApp, executed }) => {
     const guest = await createEncryptedAccount(31);
