@@ -1,3 +1,4 @@
+import { WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { freezeWave2StoreArtifactContentV1, getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import {
   projectBotTemplateArtifactHeaderV1,
@@ -9,7 +10,7 @@ import { encodeBase64 } from '@/encryption/base64';
 import { decodeRegistryAssetPackBodyV1, freezeRegistryWorkflowV1, freezeStoreWorkflowAutomationV1,
   isWave2CommunityArtifactKindV1, StorePublishedAsV1Schema, type StorePublishedAsV1, type StoreWorkflowAutomationV1 } from '@happier-dev/protocol/registries';
 import { parseThemeProfileDocument } from '@happier-dev/protocol/account/settings/themeProfiles';
-import { WorkflowDefinitionArtifactBodyV1ReadSchema,
+import { retargetWorkflowDefinitionArtifactHeaderV1, WorkflowDefinitionArtifactBodyV1ReadSchema,
   WorkflowDefinitionArtifactHeaderV1ReadSchema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1,
@@ -94,11 +95,19 @@ export async function recordArtifactPublishedAs(
       return false;
     }
     const rawHeader = artifact.rawHeader;
-    const isWorkflow = rawHeader.kind === 'workflow-definition.v1' && rawHeader.metadata && typeof rawHeader.metadata === 'object';
-    const nextHeader: Record<string, unknown> = isWorkflow
-      ? { ...rawHeader, metadata: { ...(rawHeader.metadata as Record<string, unknown>), publishedAs: valid } }
-      : { ...rawHeader, publishedAs: valid };
     const expectedRevision = { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion };
+    let nextHeader: Record<string, unknown>;
+    if (rawHeader.kind === WORKFLOW_DEFINITION_ARTIFACT_KIND_V1) {
+      const { revision } = retargetWorkflowDefinitionArtifactHeaderV1({
+        artifactId,
+        header: rawHeader,
+        expectedRevision,
+        nextRevision: { headerVersion: artifact.headerVersion + 1, bodyVersion: artifact.bodyVersion + 1 },
+      });
+      nextHeader = { ...rawHeader, revision, metadata: { ...(rawHeader.metadata as Record<string, unknown>), publishedAs: valid } };
+    } else {
+      nextHeader = { ...rawHeader, publishedAs: valid };
+    }
     const result = await account.updateArtifactDocument({
       artifactId,
       expectedRevision,

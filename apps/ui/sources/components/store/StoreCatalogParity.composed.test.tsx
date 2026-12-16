@@ -330,6 +330,42 @@ async function adoptStoreBundleUpdateFixture(suffix: string) {
     return { definitionId, root, lineage, member, memberLineage, memberDefinition, recipient };
 }
 
+it('keeps the private Workflow readable after recording its Store publication', async () => {
+    const { fixture, serverUrl } = await setup('workflow-publication-link', 'workflow');
+    const { decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
+    const { WorkflowDefinitionArtifactHeaderV1Schema } = await import('@happier-dev/protocol/workflows/workflowDefinitionV1');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { createWorkflowDefinition, getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+    const { recordArtifactPublishedAs } = await import('./publish/freezeArtifactForStore');
+    const account = await captureLazyActionAccountContext(fixture.home.id);
+    onTestFinished(() => account.dispose());
+    const { accountLifetime } = account;
+    const definitionId = 'c2d5a77e-3c7d-41c5-8740-3de3aa6c630b';
+    const metadata = { title: 'Private review', description: 'Retain the private source description.' };
+    const created = await createWorkflowDefinition({ definitionId, accountLifetime, metadata,
+        definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'wait', id: 'review',
+            document: { text: 'Read the source notes', references: [], attachments: [] } }] } });
+    const publishedAs = { indexUrl: serverUrl, listingId: 'published-review' };
+    const saved = fixture.boundary.read(definitionId);
+    if (!saved) throw new Error('Expected the committed Workflow Artifact');
+    const header = WorkflowDefinitionArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(saved.header));
+    const laterClientRow = { ...saved, header: encodePlainArtifactStoredContent({ ...header,
+        metadata: { ...header.metadata, laterClientNote: 'Retain the future metadata.' } }) };
+
+    fixture.boundary.replaceStoredRow(laterClientRow);
+    await expect(recordArtifactPublishedAs(accountLifetime.scope, definitionId, publishedAs))
+        .rejects.toMatchObject({ code: 'content_unavailable' });
+    expect(fixture.boundary.read(definitionId)).toEqual(laterClientRow);
+    fixture.boundary.replaceStoredRow(saved);
+
+    await expect(recordArtifactPublishedAs(accountLifetime.scope, definitionId, publishedAs)).resolves.toBe(true);
+
+    const reopened = await getWorkflowDefinition({ definitionId, accountLifetime });
+    expect(reopened).toMatchObject({ definitionId, definition: created.definition, metadata: { ...metadata, publishedAs } });
+    expect(reopened.revision).toEqual({ headerVersion: created.revision.headerVersion + 1, bodyVersion: created.revision.bodyVersion + 1 });
+    expect(fixture.boundary.read(definitionId)?.body).toBe(saved.body);
+});
+
 it('requires a choice before replacing a Store Workflow bundle with a locally edited member', async () => {
     const { definitionId, root, lineage, member, memberDefinition, recipient } = await adoptStoreBundleUpdateFixture('workflow-member-update');
     const { updateWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
