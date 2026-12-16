@@ -79,6 +79,7 @@ import { usePhoneDestinationBack } from '@/components/ui/layout/usePageBackContr
 import { NavigationBackChromeProvider } from '@/components/ui/layout/NavigationBackChrome';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
+import { PageColumnProvider } from '@/components/ui/lists/listPresentation';
 import { FloatingChromeClearedFrame } from '@/components/ui/layout/FloatingChromeClearedFrame';
 import { useDestinationInstanceKey } from '@/components/appShell/workspace/destinationInstanceContext';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
@@ -1154,7 +1155,7 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
         </FloatingChromeClearedFrame>
     );
 
-    return (
+    const surface = (
         <PopoverScope boundaryRef={popoverBoundaryRef}>
             <View
                 ref={popoverBoundaryRef}
@@ -1177,4 +1178,7 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
             </View>
         </PopoverScope>
     );
+    // As a page it declares the wide column, the one every library page (Sessions, Workflows, Machines) puts its
+    // title and table on; its list owns the scrolling, so no `ItemList` declares it.
+    return props.page ? <PageColumnProvider value="wide">{surface}</PageColumnProvider> : surface;
 });

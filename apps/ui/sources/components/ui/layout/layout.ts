@@ -6,7 +6,7 @@ import {
 import { useLocalSetting } from '@/sync/store/settingsReadHooks';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { PAGE_COLUMN_MAX_WIDTH_PX, resolveContentMaxWidthForMode, type PageColumn } from './contentWidthMode';
-import { useContainedPageScope, useListPresentation, usePageColumn } from '@/components/ui/lists/listPresentation';
+import { useContainedPageScope, useDeclaredPageColumn, useListPresentation } from '@/components/ui/lists/listPresentation';
 
 function readPreferredContentWidthMode(): unknown {
     return getStorage().getState().localSettings.uiContentWidthMode;
@@ -46,8 +46,10 @@ export const layout = {
 export function useLayoutMaxWidth(column?: PageColumn | 'conversation'): number {
     const preferredContentWidthMode = useLocalSetting('uiContentWidthMode');
     const presentation = useListPresentation();
-    const pageColumn = usePageColumn();
-    const isPage = column ? column !== 'conversation' : presentation === 'page';
+    const declaredColumn = useDeclaredPageColumn();
+    const pageColumn = declaredColumn ?? 'reading';
+    // A declared column is a page too: a page whose own list scrolls is not under an `ItemList`.
+    const isPage = column ? column !== 'conversation' : presentation === 'page' || declaredColumn !== null;
     // In a contained surface (a card modal) the container is a page list's column (R-APP-7).
     const contained = useContainedPageScope() && column === undefined;
     const contentMaxWidth = resolveConstrainedMaxWidth({ variant: 'content',

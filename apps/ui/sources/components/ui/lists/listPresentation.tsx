@@ -153,7 +153,11 @@ export function ListPresentationProvider(props: Readonly<{
                         {/* A floating surface opened from a widget body is off that body's edge: its rows keep their own inset.
                             One tree either way, so a scope that turns floating (a popover becoming a sheet) keeps its rows. */}
                         <HappierBodyEdgeContext.Provider value={props.floating === true ? false : bodyEdge}>
-                            <ListPresentationContext.Provider value={props.value}>{props.children}</ListPresentationContext.Provider>
+                            <ListPresentationContext.Provider value={props.value}>
+                                {props.value === 'grouped'
+                                    ? <PageColumnContext.Provider value={null}>{props.children}</PageColumnContext.Provider>
+                                    : props.children}
+                            </ListPresentationContext.Provider>
                         </HappierBodyEdgeContext.Provider>
                     </FloatingListSurfaceContext.Provider>
                 </PageNoticeActiveContext.Provider>
@@ -201,11 +205,11 @@ export function usePageListInsets(): PageListInsets {
 }
 
 /**
- * A configuration page's column (`reading` unless the page's `ItemList` declares `wide`). Everything in
- * the page that sizes itself to the content column (`useLayoutMaxWidth`) follows it, so the header,
- * sections, bars and footers keep one edge.
+ * A configuration page's column, as its `ItemList` (or, for a page whose own list scrolls, a `PageColumnProvider`)
+ * declares it; null where no page declared one. Everything in the page that sizes itself to the content column
+ * (`useLayoutMaxWidth`) follows it, so the header, sections, bars and footers keep one edge.
  */
-const PageColumnContext = React.createContext<PageColumn>('reading');
+const PageColumnContext = React.createContext<PageColumn | null>(null);
 
 /** The frame's border box for Back placement and its constrained content column for rows. */
 export const PageFrameWidthsContext = React.createContext<Readonly<{ outer: number; column: number }> | null>(null);
@@ -250,5 +254,14 @@ export function PageColumnProvider(props: Readonly<{ value: PageColumn; children
 }
 
 export function usePageColumn(): PageColumn {
+    return React.useContext(PageColumnContext) ?? 'reading';
+}
+
+/**
+ * The column a page declared here (`PageColumnProvider`, a `PageFrame`), or null. A declared column makes a page
+ * even where no page list is (a page whose own list scrolls), so its header and body share the column's edge; a
+ * grouped scope (a menu, a picker, a floating surface) starts outside it again.
+ */
+export function useDeclaredPageColumn(): PageColumn | null {
     return React.useContext(PageColumnContext);
 }

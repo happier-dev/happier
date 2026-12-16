@@ -156,6 +156,28 @@ describe('surfaces follow the content-width setting without a reload', () => {
         expect(mountCounts.constrainedViews).toBe(mountsAfterFirstPaint);
     });
 
+    it('gives a page that scrolls itself the column it declares, outside any page list', async () => {
+        // A page whose list owns its scrolling (External sessions) is not under an `ItemList`: declaring its column
+        // is enough for its header and body to share that column's edge. A grouped scope inside it, and a surface
+        // with no declared column, keep following the preference.
+        const screen = await renderScreen(<>
+            <PageColumnProvider value="wide">
+                <ConstrainedScreenContent><></></ConstrainedScreenContent>
+                <ListPresentationProvider value="grouped">
+                    <ConstrainedScreenContent><></></ConstrainedScreenContent>
+                </ListPresentationProvider>
+            </PageColumnProvider>
+            <ConstrainedScreenContent><></></ConstrainedScreenContent>
+        </>);
+        expect(readConstrainedMaxWidths(screen)).toEqual([
+            PAGE_COLUMN_MAX_WIDTH_PX.wide, CONTENT_WIDTH_PX_BY_MODE.compact, CONTENT_WIDTH_PX_BY_MODE.compact,
+        ]);
+        await setContentWidthMode('full');
+        expect(readConstrainedMaxWidths(screen)).toEqual([
+            PAGE_COLUMN_MAX_WIDTH_PX.wide, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY,
+        ]);
+    });
+
     it('lets a page list inside a card modal take the card as its column (R-APP-7)', async () => {
         // A card modal body is a contained scope: its page list is not held to the page reading column,
         // so its sheet starts on the card's own text edge rather than 68px in from the header.
