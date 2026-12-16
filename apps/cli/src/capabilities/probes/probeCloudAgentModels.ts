@@ -36,13 +36,16 @@ export async function probeCloudAgentModels(input: Readonly<{
     const requester = context.cloudModelAdmission?.requester;
     if (!requester) throw new PluginError({ code: 'requester_account_context_unavailable', effectAttempted: false });
     const selection = modelTarget.connectedServices;
-    if (selection && scope.serviceRefs.some(service => selection.bindingsByServiceId[buildQualifiedPluginContributionKey(service)]?.source === 'team_resource')) {
+    const explicitChoice = selection && scope.serviceRefs
+        .map(service => selection.bindingsByServiceId[buildQualifiedPluginContributionKey(service)])
+        .find(choice => choice !== undefined);
+    if (explicitChoice?.source === 'team_resource') {
         throw new PluginError({ code: 'team_credential_session_admission_required', effectAttempted: false });
     }
     const operation = await prepareRequesterOperationMaterial({ requesterAccount: requester, reloadController: pluginReloadController, signal });
     try {
         const { purposes } = await operation.readRuntime(signal);
-        const bindings = selection
+        const bindings = selection && explicitChoice
             ? projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot({
                 consumer, declarations: [purpose], bindings: selection,
             }).bindings
