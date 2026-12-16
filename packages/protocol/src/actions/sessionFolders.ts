@@ -2,6 +2,7 @@ import { generateKeyBetween, generateNKeysBetween } from 'fractional-indexing';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { collectSessionOrganizationFolderSubtreeIds, readSessionOrganizationFolderProject, projectSessionOrganizationFolderTreeV1,
+  createSessionFolderSiblingIdentityV1,
   projectSessionSectionV1, compareSessionSectionOrderV1, resolveSessionSectionCreatePlacementV1, sessionFolderProjectAcceptsSessionV1,
   SessionSectionV1Schema, SessionSectionDisplayV1Schema, type SessionSectionV1, type SessionFolderProjectFactsV1,
   type SessionFolderAssignment, type SessionOrganizationFolder, type SessionOrganizationOpenedDisplayStateV1 } from '../sessions/organization/folders.js';
@@ -13,6 +14,8 @@ import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, SessionOrganizationBatchReques
   readSessionOrganizationBatchResponseV1, type SessionOrganizationBatchResponseV1 } from '../sessions/organization/batch.js';
 import { SessionOrganizationSnapshotRequestSchema, sessionOrganizationSnapshotRequestFromQueryV1,
   type SessionOrganizationSnapshotRequest } from '../sessions/organization/snapshot.js';
+import type { WorkspaceRefV1 } from '../workspaces/workspaceRefV1.js';
+import type { WorkspaceRefResolutionContextV1 } from '../workspaces/workspaceRefResolutionV1.js';
 import { pluginJsonValuesEqual } from '../plugins/contributions/jsonSchemaValues.js';
 import { SessionSectionRefV1Schema, isSessionStopChildEffectV1 } from './sessionFolderArchive.js';
 export { SessionSectionRefV1Schema, readSessionStopChildTargetV1, isSessionStopChildV1, isSessionStopChildRootV1, isSessionStopChildEffectV1, isSessionStopPhaseRootV1 } from './sessionFolderArchive.js';
@@ -126,6 +129,8 @@ export type SessionSectionActionPortV1 = Readonly<{
   }> | ActionExecuteFailure>;
   upsertFolder(request: CreateOrUpdateSessionOrganizationFolderRequest): Promise<SessionSectionFolderV1 | ActionExecuteFailure>;
   deleteFolder(request: DeleteSessionOrganizationFolderRequest): Promise<DeleteSessionOrganizationFolderResponse | ActionExecuteFailure>;
+  readWorkspaceRefs?(): Promise<readonly WorkspaceRefV1[]>;
+  workspaceRefResolutionContext?: WorkspaceRefResolutionContextV1;
   readSessionProjects?(sessionIds: readonly string[]): Promise<ReadonlyMap<string, SessionFolderProjectFactsV1> | ActionExecuteFailure>;
   /** One batch write for every named Session; the response answers each in request order. */
   setAssignments(sessionIds: readonly string[], folderId: string | null): Promise<SessionOrganizationBatchResponseV1 | ActionExecuteFailure>;
@@ -151,9 +156,11 @@ function siblingFolders(
   folders: readonly SessionSectionFolderV1[],
   parentId: string | null,
   project: ReturnType<typeof readSessionOrganizationFolderProject>,
+  siblingIdentity: ReturnType<typeof createSessionFolderSiblingIdentityV1>,
 ): SessionSectionFolderV1[] {
-  return folders.filter(folder => folder.parentFolderId === parentId
-    && (parentId !== null || pluginJsonValuesEqual(readSessionOrganizationFolderProject(folder), project)));
+  const home = project?.serverId ?? null;
+  const identity = siblingIdentity(home, parentId, project);
+  return folders.filter(folder => siblingIdentity(home, folder.parentFolderId, readSessionOrganizationFolderProject(folder)) === identity);
 }
 
 function nextFolderSortKey(folders: readonly SessionSectionFolderV1[]): string {
@@ -267,6 +274,10 @@ export async function executeSessionSectionActionV1(actionId: SessionSectionActi
     return { archivedSessionIds, failures, unknownSessionIds };
   }
   const createFolderId = actionId === 'session.folders.create' ? port.allocateFolderId() : null;
+  const readSiblingIdentity = async (project: SessionSectionV1['project']) => createSessionFolderSiblingIdentityV1(
+    project ? await port.readWorkspaceRefs?.() : undefined,
+    port.workspaceRefResolutionContext,
+  );
   const snapshot = await port.readSnapshot(definitionsRequest);
   if ('ok' in snapshot) return snapshot;
   const folders = snapshot.folders.filter(row => row.archivedAt === null).slice().sort(compareFolders);
@@ -287,13 +298,17 @@ export async function executeSessionSectionActionV1(actionId: SessionSectionActi
     const moving = parentId !== folder.parentFolderId;
     const parentScope = parent && tree.get(parent.folderId);
     if (moving && parentScope?.projectLockedReason) return fail(parentScope.projectLockedReason);
-    if (moving && parentScope && !pluginJsonValuesEqual(parentScope.project, section.project)) return fail('folder_project_mismatch');
+    const siblingIdentity = moving ? await readSiblingIdentity(section.project) : null;
+    if (siblingIdentity && parentScope) {
+      const home = section.project?.serverId ?? parentScope.project?.serverId ?? null;
+      if (siblingIdentity(home, null, parentScope.project) !== siblingIdentity(home, null, section.project)) return fail('folder_project_mismatch');
+    }
     const value = folder.displayState.status === 'available' ? folder.displayState.value : null;
     const display = { ...(value && typeof value === 'object' && !Array.isArray(value) ? value : {}),
       name: request.name ?? section.displayState.value.name,
       icon: request.icon === undefined ? section.displayState.value.icon : request.icon,
       ...(moving && section.project ? { workspace: section.project } : {}) };
-    const sortKey = moving ? nextFolderSortKey(siblingFolders(folders, parentId, section.project)) : folder.sortKey;
+    const sortKey = siblingIdentity ? nextFolderSortKey(siblingFolders(folders, parentId, section.project, siblingIdentity)) : folder.sortKey;
     await port.assertCurrent();
     const result = await port.upsertFolder({ ...folderRequest(folder, sortKey),
       parentFolderId: parentId, parentFolderKey: parent?.folderKey ?? null, display: { t: 'plain', v: display } });
@@ -334,7 +349,8 @@ export async function executeSessionSectionActionV1(actionId: SessionSectionActi
     const parentScope = parent && tree.get(parent.folderId);
     if (parentScope?.projectLockedReason) return fail(parentScope.projectLockedReason);
     const project = parentScope ? parentScope.project : request.project ?? null;
-    const sortKey = nextFolderSortKey(siblingFolders(folders, request.parentId ?? null, project));
+    const siblingIdentity = await readSiblingIdentity(parent ? null : project);
+    const sortKey = nextFolderSortKey(siblingFolders(folders, request.parentId ?? null, project, siblingIdentity));
     const folderId = createFolderId!;
     await port.assertCurrent();
     const result = await port.upsertFolder({ folderId, folderKey: folderId, parentFolderId: parent?.folderId ?? null,
@@ -346,7 +362,8 @@ export async function executeSessionSectionActionV1(actionId: SessionSectionActi
   const folder = folders.find(row => row.folderId === request.folderId);
   if (!folder) return fail('folder_not_found');
   const section = projectSessionSectionV1(folder);
-  const ordered = siblingFolders(folders, folder.parentFolderId, section.project);
+  const siblingIdentity = await readSiblingIdentity(folder.parentFolderId === null ? section.project : null);
+  const ordered = siblingFolders(folders, folder.parentFolderId, section.project, siblingIdentity);
   if (request.beforeFolderId !== null && !ordered.some(row => row.folderId === request.beforeFolderId)) return fail('folder_not_found');
   if (section.displayState.status === 'locked') return fail(section.displayState.reason);
   if (request.beforeFolderId === request.folderId) return { folderId: folder.folderId, sortKey: folder.sortKey };

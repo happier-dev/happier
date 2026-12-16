@@ -95,4 +95,58 @@ describe('Folders through the SQLite organization route', () => {
             expect(await reload()).toEqual(filed);
         });
     });
+
+    it('reparents a nonempty folder using one checkpoint and one cursor allocation', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: 'filed', metadata: '{}', encryptionMode: 'plain' } });
+        const headers = { 'x-test-user-id': account.id };
+        const folderPath = '/v2/session-organization/folders';
+
+        await withAuthenticatedTestApp(registerSessionOrganizationRoutes, async app => {
+            const createFolder = async (name: string, parent: SessionOrganizationFolder | null) => {
+                const result = await app.inject({ method: 'POST', url: folderPath, headers, payload: {
+                    folderKey: name, sortKey: null, parentFolderId: parent?.folderId ?? null, parentFolderKey: parent?.folderKey ?? null,
+                    display: { t: 'plain', v: { name } },
+                } });
+                expect(result.statusCode, result.body).toBe(200);
+                return CreateOrUpdateSessionOrganizationFolderResponseSchema.parse(result.json()).folder;
+            };
+            const root = await createFolder('Release', null);
+            const folder = await createFolder('Hotfixes', root);
+            const child = await createFolder('Follow-ups', folder);
+            const placement = await app.inject({ method: 'POST', url: SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, headers, payload: {
+                sessionIds: [session.id], op: { kind: 'folder', request: { folderId: folder.folderId } },
+            } });
+            expect(SessionOrganizationBatchResponseV1Schema.parse(placement.json()).results[0]?.ok).toBe(true);
+
+            let checkpoints = 0;
+            let allocations = 0;
+            const stop = observeSqliteRequests({ before: ({ model, action, args, rawSql }) => {
+                if (model === 'SessionOrganizationCheckpoint' && action.startsWith('upsert')) checkpoints++;
+                const allocatesViaModel = model === 'Account' && action.startsWith('update') && args !== null
+                    && typeof args === 'object' && Reflect.has(Reflect.get(args, 'data') ?? {}, 'seq');
+                const allocatesViaBatch = rawSql?.startsWith('UPDATE `Account` SET `seq` = `seq` +');
+                if (allocatesViaModel || allocatesViaBatch) allocations++;
+            } });
+            try {
+                const removed = await app.inject({ method: 'DELETE', url: `${folderPath}/${folder.folderId}`, headers,
+                    payload: { folderId: folder.folderId, assignmentBehavior: 'moveAssignmentsToParent' } });
+                expect(removed.statusCode, removed.body).toBe(200);
+                expect(removed.json()).toMatchObject({ deletedFolderIds: [folder.folderId], assignmentTargetFolderId: root.folderId, affectedAssignmentCount: 1 });
+            } finally {
+                stop();
+            }
+            const state = await app.inject({ method: 'GET', url: '/v2/session-organization?includeAllFolderAssignments=true', headers });
+            const { snapshot } = SessionOrganizationSnapshotResponseSchema.parse(state.json());
+            expect(snapshot.folders.find(row => row.folderId === child.folderId)?.parentFolderId).toBe(root.folderId);
+            expect(snapshot.folderAssignments).toContainEqual({ sessionId: session.id, folderId: root.folderId });
+            expect({ checkpoints, allocations }).toEqual({ checkpoints: 1, allocations: 1 });
+            const changes = await db.accountChange.findMany({ where: { accountId: account.id, kind: 'account' } });
+            expect(changes.map(change => change.hint)).toEqual(expect.arrayContaining([
+                expect.objectContaining({ scope: 'folders', folderIds: [folder.folderId, child.folderId] }),
+                expect.objectContaining({ scope: 'folderAssignments', folderIds: [folder.folderId], toFolderId: root.folderId }),
+                expect.objectContaining({ scope: 'folderAssignments', folderIds: [folder.folderId, child.folderId], scopeKeys: [root.folderId] }),
+            ]));
+        });
+    });
 });

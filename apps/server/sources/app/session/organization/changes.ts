@@ -98,6 +98,9 @@ export async function bumpSessionOrganizationCheckpoint(
     return checkpoint.version;
 }
 
+const SESSION_ORGANIZATION_CHANGE_ENTITY_ID = "session-organization";
+const SESSION_FOLDER_ASSIGNMENTS_CHANGE_ENTITY_ID = "session-folder-assignments";
+
 export async function markSessionOrganizationChanged(
     tx: Tx,
     params: Readonly<{
@@ -123,7 +126,7 @@ export async function markSessionOrganizationChanged(
         entityId: params.scope === "folders" ? SESSION_ORGANIZATION_FOLDERS_CHANGE_ENTITY_ID_V1
             : params.scope === "pins" || params.scope === "attentionStandings" ? SESSION_ORGANIZATION_ROW_CHANGE_ENTITY_IDS[params.scope]
             : params.scope === "folderAssignments" && params.resourceIds?.length === 1
-                ? buildWorkflowFolderAssignmentChangeEntityIdV1(params.resourceIds[0]!) : "session-organization",
+                ? buildWorkflowFolderAssignmentChangeEntityIdV1(params.resourceIds[0]!) : SESSION_ORGANIZATION_CHANGE_ENTITY_ID,
         hint: buildSessionOrganizationHint(params),
     });
 }
@@ -199,6 +202,29 @@ export async function markSessionFolderAssignmentChanged(
     }
 }
 
+/** Folder removal advances the organization once and keeps each existing feed identity. */
+export async function markSessionOrganizationFolderDeleteChanged(tx: Tx, params: Readonly<{
+    accountId: string;
+    folderIds: readonly string[];
+    deletedFolderIds: readonly string[];
+    movedAssignmentsTo?: string | null;
+}>): Promise<void> {
+    const accountIds = [params.accountId];
+    const entries: MarkAccountChangeBatchEntry[] = [{ accountIds,
+        entityId: SESSION_ORGANIZATION_FOLDERS_CHANGE_ENTITY_ID_V1,
+        hint: buildSessionOrganizationHint({ scope: 'folders', folderIds: params.folderIds }),
+    }];
+    if (params.movedAssignmentsTo !== undefined) entries.push({ accountIds,
+        entityId: SESSION_FOLDER_ASSIGNMENTS_CHANGE_ENTITY_ID,
+        hint: buildBulkSessionFolderAssignmentHint({ folderIds: params.deletedFolderIds, toFolderId: params.movedAssignmentsTo }),
+    }, { accountIds, entityId: SESSION_ORGANIZATION_CHANGE_ENTITY_ID,
+        hint: buildSessionOrganizationHint({ scope: 'folderAssignments', folderIds: params.folderIds,
+            scopeKeys: [params.movedAssignmentsTo ?? 'root'] }),
+    });
+    await bumpSessionOrganizationCheckpoint(tx, params.accountId);
+    await markAccountChangesBatch(tx, entries);
+}
+
 export async function markBulkSessionFolderAssignmentsChanged(
     tx: Tx,
     params: Readonly<{
@@ -211,7 +237,7 @@ export async function markBulkSessionFolderAssignmentsChanged(
     return await markAccountChanged(tx, {
         accountId: params.accountId,
         kind: "account",
-        entityId: "session-folder-assignments",
+        entityId: SESSION_FOLDER_ASSIGNMENTS_CHANGE_ENTITY_ID,
         hint: buildBulkSessionFolderAssignmentHint({
             folderIds: params.folderIds,
             toFolderId: params.toFolderId,

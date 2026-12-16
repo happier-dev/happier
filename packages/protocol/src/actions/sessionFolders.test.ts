@@ -6,6 +6,43 @@ import { openSessionOrganizationDisplayEnvelopeV1 } from '../sessions/organizati
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 
 describe('Session section Actions', () => {
+  it('creates and reorders a Project folder among imported checkout siblings without crossing Projects', async () => {
+    const checkout = { t: 'workspaceScope' as const, serverId: 'home', machineId: 'machine', rootPath: '/repo/a' };
+    const project = { t: 'workspaceRef' as const, serverId: 'home', workspaceRefId: 'project-a' };
+    const otherCheckout = { ...checkout, rootPath: '/repo/b' };
+    const workspaceRefs = [checkout, otherCheckout].map(({ serverId, machineId, rootPath }, index) => ({
+      id: `checkout-${index}`, serverId, machineId, rootPath, projectKey: index === 0 ? 'project-a' : 'project-b', createdAtMs: 1,
+    }));
+    const folders = ['imported', 'foreign'].map((folderId, index): SessionSectionFolderV1 => {
+      const display = { t: 'plain' as const, v: { name: folderId, workspace: index === 0 ? checkout : otherCheckout } };
+      return { folderId, folderKey: folderId, parentFolderId: null, parentFolderKey: null, sortKey: index === 0 ? 'a7' : 'a9',
+        display, displayState: openSessionOrganizationDisplayEnvelopeV1({ envelope: display }), archivedAt: null, createdAt: 1, updatedAt: 1 };
+    });
+    const upsertFolder: SessionSectionActionPortV1['upsertFolder'] = async request => {
+      const folder = SessionOrganizationFolderSchema.parse({ ...request, archivedAt: null, createdAt: 1, updatedAt: 2 });
+      const opened = { ...folder, displayState: openSessionOrganizationDisplayEnvelopeV1({ envelope: folder.display }) };
+      const index = folders.findIndex(row => row.folderId === folder.folderId);
+      if (index < 0) folders.push(opened);
+      else folders[index] = opened;
+      return opened;
+    };
+    const port = {
+      assertCurrent: () => {}, allocateFolderId: () => 'new-folder',
+      readSnapshot: async () => ({ folders, folderAssignments: [] }), readWorkspaceRefs: async () => workspaceRefs,
+      upsertFolder: vi.fn(upsertFolder),
+      deleteFolder: async () => { throw new Error('unexpected_delete'); },
+      setAssignments: async () => { throw new Error('unexpected_assignment'); },
+    };
+    expect.soft(await executeSessionSectionActionV1('session.folders.create', { name: 'New folder', project }, port))
+      .toMatchObject({ folder: { folderId: 'new-folder', sortKey: 'a8' } });
+    expect.soft(await executeSessionSectionActionV1('session.folders.reorder', { folderId: 'new-folder', beforeFolderId: 'imported' }, port))
+      .toMatchObject({ folderId: 'new-folder', sortKey: expect.any(String) });
+    expect.soft(folders.find(folder => folder.folderId === 'new-folder')!.sortKey! < 'a7').toBe(true);
+    expect(await executeSessionSectionActionV1('session.folders.reorder', { folderId: 'new-folder', beforeFolderId: 'foreign' }, port))
+      .toMatchObject({ ok: false, errorCode: 'folder_not_found' });
+    expect(port.upsertFolder).toHaveBeenCalledTimes(2);
+  });
+
   it('refuses another Project before writing to a child with inherited Project scope', async () => {
     const project = { t: 'workspaceRef' as const, serverId: 'home', workspaceRefId: 'project-a' };
     const display = { name: 'Root', workspace: project };

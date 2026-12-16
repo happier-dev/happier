@@ -23,6 +23,8 @@ import { readSessionAccessAuthenticationFromRequest, type SessionAccessAuthentic
 import {
     applySessionOrganizationBatch, deleteSessionOrganizationFolder, upsertSessionOrganizationFolder,
 } from "@/app/session/organization/organizationMutations";
+import { listProjectAccountRowsInTx } from '@/app/projects/projectAccountRowService';
+import { inReadSnapshot } from '@/storage/inTx';
 import { fetchSessionOrganizationSnapshot } from "@/app/session/organization/organizationQueries";
 
 function fail(errorCode: string, error = errorCode): ActionExecuteFailure {
@@ -76,6 +78,13 @@ export async function executeAdmittedSessionSectionAction(params: Readonly<{
                     accountId, authentication, request: SessionOrganizationSnapshotRequestSchema.parse(requested),
                 });
                 return { folders: snapshot.folders.map(openFolder), folderAssignments: snapshot.folderAssignments };
+            },
+            readWorkspaceRefs: async () => {
+                const result = await inReadSnapshot(tx => listProjectAccountRowsInTx(tx, { accountId, kinds: ['workspace-ref'] }));
+                return result.status === 'listed' ? result.rows.flatMap(row => {
+                    const value = row.content?.t === 'plain' ? row.content.v.value : null;
+                    return value && 'rootPath' in value ? [value] : [];
+                }) : [];
             },
             readSessionProjects: async sessionIds => {
                 const [serverId, details] = await Promise.all([

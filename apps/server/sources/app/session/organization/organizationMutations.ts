@@ -28,6 +28,7 @@ import {
     acquireSessionOrganizationMutationAdmissionInTx,
     bumpSessionOrganizationCheckpoint,
     markBulkSessionFolderAssignmentsChanged,
+    markSessionOrganizationFolderDeleteChanged,
     markSessionFolderAssignmentChanged,
     markSessionOrganizationChanged,
 } from "./changes";
@@ -970,24 +971,12 @@ export async function deleteSessionOrganizationFolder(params: Readonly<{
             ? await tx.organizationFolderAssignment.deleteMany({ where: entityAssignmentWhere })
             : await tx.organizationFolderAssignment.updateMany({ where: entityAssignmentWhere, data: { folderId: assignmentTargetFolderId } });
 
-        await markSessionOrganizationChanged(tx, {
+        await markSessionOrganizationFolderDeleteChanged(tx, {
             accountId: params.accountId,
-            scope: "folders",
-            folderIds: [folder.id, ...children.map((child) => child.id)],
+            folderIds: [folder.id, ...children.map(child => child.id)],
+            deletedFolderIds,
+            ...(writeResult.count > 0 ? { movedAssignmentsTo: assignmentTargetFolderId } : {}),
         });
-        if (writeResult.count > 0) {
-            await markBulkSessionFolderAssignmentsChanged(tx, {
-                accountId: params.accountId,
-                folderIds: deletedFolderIds,
-                toFolderId: assignmentTargetFolderId,
-            });
-            await markSessionOrganizationChanged(tx, {
-                accountId: params.accountId,
-                scope: "folderAssignments",
-                folderIds: [folder.id, ...children.map((child) => child.id)],
-                scopeKeys: [assignmentTargetFolderId ?? "root"],
-            });
-        }
 
         return {
             deletedFolderIds,

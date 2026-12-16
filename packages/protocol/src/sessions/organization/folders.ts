@@ -2,8 +2,9 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { generateKeyBetween } from 'fractional-indexing';
 import { SessionFolderWorkspaceRefV1Schema, SessionFolderWorkspaceRefV1StoredSchema, type SessionFolderWorkspaceRefV1 } from '../folders/folderSettings.js';
-import { normalizeWorkspaceRootPathV1 } from '../../workspaces/workspaceRefResolutionV1.js';
-import type { QualifiedProjectKeyV1 } from '../../workspaces/workspaceRefV1.js';
+import { createProjectAnchorOfKeyV1, createWorkspaceRefResolverV1, normalizeWorkspaceRootPathV1,
+  projectWorkspaceRefV1, type WorkspaceRefResolutionContextV1 } from '../../workspaces/workspaceRefResolutionV1.js';
+import type { QualifiedProjectKeyV1, WorkspaceRefV1 } from '../../workspaces/workspaceRefV1.js';
 import { readSessionDirectoryKind } from '../metadata/sessionDirectoryV1.js';
 import { resolveSessionWorkspaceRootForMachine } from '../metadata/sessionWorkspaceLocationV1.js';
 
@@ -154,6 +155,33 @@ export function projectSessionOrganizationFolderTreeV1(
   };
   for (const row of rows.values()) resolve(row, new Set());
   return projected;
+}
+
+/** Root siblings share an Account's qualified Project, including retained checkout-scoped folder rows. */
+export function createSessionFolderSiblingIdentityV1(
+  refs: readonly WorkspaceRefV1[] | undefined,
+  context: WorkspaceRefResolutionContextV1 = {},
+) {
+  const anchorOf = createProjectAnchorOfKeyV1(refs, context);
+  const checkoutOf = createWorkspaceRefResolverV1(refs, context);
+  const normalizeHome = context.normalizeServerId ?? ((id: string) => id.trim());
+  const normalizeRoot = context.normalizeRootPath ?? normalizeWorkspaceRootPathV1;
+  return (homeId: string | null, parentId: string | null, scope: SessionFolderWorkspaceRefV1 | QualifiedProjectKeyV1 | null): string => {
+    const home = homeId === null ? null : normalizeHome(homeId);
+    if (parentId !== null) return JSON.stringify([home, 'parent', parentId]);
+    if (scope === null) return JSON.stringify([home, 'sections']);
+    if ('projectKey' in scope) return JSON.stringify([normalizeHome(scope.serverId), 'project', anchorOf(scope.serverId, scope.projectKey)]);
+    const serverId = scope.serverId ?? homeId;
+    const workspaceHome = serverId === null ? null : normalizeHome(serverId);
+    if (scope.t === 'workspaceRef') return JSON.stringify([workspaceHome, 'project',
+      serverId === null ? scope.workspaceRefId : anchorOf(serverId, scope.workspaceRefId)]);
+    if (scope.t === 'managedSessions') return JSON.stringify([workspaceHome, scope.t, scope.machineId]);
+    if (serverId !== null && scope.machineId) {
+      const checkout = checkoutOf({ serverId, machineId: scope.machineId, rootPath: scope.rootPath });
+      if (checkout.kind === 'resolved') return JSON.stringify([workspaceHome, 'project', projectWorkspaceRefV1(checkout.ref).projectKey]);
+    }
+    return JSON.stringify([workspaceHome, scope.t, scope.machineId, normalizeRoot(scope.rootPath) ?? scope.rootPath]);
+  };
 }
 
 export type SessionFolderProjectFactsV1 = Readonly<{

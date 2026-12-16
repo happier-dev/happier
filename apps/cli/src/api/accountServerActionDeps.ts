@@ -1885,6 +1885,15 @@ export function createAccountServerActionDeps(input: Readonly<{
           assertCurrent,
           allocateFolderId: () => sectionCreateFolderId ?? `folder_${randomUUID().replaceAll('-', '')}`,
           archiveSession,
+          readWorkspaceRefs: async () => {
+            // Low-level signed routes have only the admitted Action's operands, not private Project-row custody.
+            if (actionContext.externalActionCredential || actionContext.externalActionExecutionAuthorization) return [];
+            const observation = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readProjectAccountRowsObservation({
+              credentials, serverId: serverIdentityId ?? serverId, signal, selection: { kinds: ['workspace-ref'] },
+            }));
+            await assertCurrent();
+            return observation.snapshot.workspaceRefs;
+          },
           readSessionProjects: async (sessionIds: readonly string[]) => {
             const display = await getDisplay();
             const snapshots = await fetchSessionSnapshotsBatch({ token: credentials.token, serverUrl: serverHttpBaseUrl, sessionIds, signal,
