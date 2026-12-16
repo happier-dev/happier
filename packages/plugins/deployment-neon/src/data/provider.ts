@@ -115,10 +115,19 @@ function operations(body: RecordValue) {
   return list(body.operations ?? []).map(value => { const operation = record(value); return { id: text(operation.id), status: text(operation.status) }; });
 }
 const operationFinished = ({ status }: { status: string }) => status === 'finished' || status === 'skipped';
-async function readOperation(projectId: string, branchId: string, id: string, context: Context) {
+async function readOperation(
+  projectId: string,
+  branchId: string,
+  id: string,
+  context: Context,
+  source: 'mutation-response' | 'branch-list',
+) {
   const body = await request(context, `${projectPath(projectId)}/operations/${segment(id)}`);
   const value = record(body.operation);
-  if (value.id !== id || value.project_id !== projectId || value.branch_id !== branchId) {
+  // A mutation response already associates these operation IDs with the request.
+  // A branch list caller supplies its own IDs, so it needs the branch identity from Neon.
+  const matchesBranch = value.branch_id === branchId || (source === 'mutation-response' && value.branch_id === undefined);
+  if (value.id !== id || value.project_id !== projectId || !matchesBranch) {
     throw new PluginError({ code: 'deployment_conflict' });
   }
   return { id, status: text(value.status) };
@@ -128,7 +137,7 @@ async function waitForBranchOperations(projectId: string, branchId: string, pend
     if (pending.some(({ status }) => !['finished', 'skipped', 'running', 'scheduling', 'cancelling'].includes(status))) {
       throw new PluginError({ code: 'neon_branch_operation_failed' });
     }
-    pending = await Promise.all(pending.map(operation => operationFinished(operation) ? operation : readOperation(projectId, branchId, operation.id, context)));
+    pending = await Promise.all(pending.map(operation => operationFinished(operation) ? operation : readOperation(projectId, branchId, operation.id, context, 'mutation-response')));
     if (pending.some(({ status }) => ['running', 'scheduling', 'cancelling'].includes(status))) {
       // Neon recommends five seconds between reads. The invoking Action owns cancellation.
       await sleepWithSignal(5_000, context.signal);
@@ -219,14 +228,8 @@ export async function branches(input: Input & BranchListInput, context: Context)
       if (input.branchId && input.operationIds?.length && httpStatus(error, 404)) return {};
       throw error;
     }),
-    Promise.all((input.operationIds ?? []).map(async id => {
-      const body = await request(context, `${projectPath(selected.providerProjectId)}/operations/${segment(id)}`);
-      const value = record(body.operation);
-      if (value.id !== id || value.project_id !== selected.providerProjectId || value.branch_id !== (input.branchId ?? selected.branchId)) {
-        throw new PluginError({ code: 'deployment_conflict' });
-      }
-      return { id, status: text(value.status) };
-    })),
+    Promise.all((input.operationIds ?? []).map(id =>
+      readOperation(selected.providerProjectId, input.branchId ?? selected.branchId, id, context, 'branch-list'))),
   ]);
   const found = (input.branchId ? body.branch ? [body.branch] : [] : list(body.branches)).map(value => branch(value, selected.providerProjectId, observedOperations));
   if (input.branchId && found.length && found[0]?.branchId !== input.branchId) throw new PluginError({ code: 'deployment_conflict' });

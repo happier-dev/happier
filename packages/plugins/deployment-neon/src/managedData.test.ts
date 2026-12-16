@@ -480,21 +480,33 @@ describe('activated Neon managed data target', () => {
       } finally { await h.kit.dispose(); }
     });
 
-  it.each(['parent-schema', 'parent-data'] as const)('saves only the reset child role password for %s', async initialization => {
+  it.each([
+    { initialization: 'parent-schema', operationScope: 'branch' },
+    { initialization: 'parent-data', operationScope: 'project' },
+    { initialization: 'parent-data', operationScope: 'foreign branch' },
+  ] as const)('saves only the reset child password for $initialization with a $operationScope operation', async ({ initialization, operationScope }) => {
     const child = endpoint('ep-preview', branch.id);
     const resetOperation = nativeOperation('00000000-0000-4000-8000-000000000004', branch.id, 'apply_config');
+    const syncId = '00000000-0000-4000-8000-000000000005';
+    const { branch_id: _branchId, ...syncOperation } = nativeOperation(syncId, branch.id, 'epc_sync');
+    const sync = operationScope === 'foreign branch' ? { ...syncOperation, branch_id: mainBranch.id } : syncOperation;
+    const expectsSync = operationScope !== 'branch';
+    let annotationValue: unknown;
     let createFinished = false;
+    let syncFinished = false;
     let resetFinished = false;
     const h = await host(request => {
       const url = new URL(request.url);
       if (url.pathname.endsWith('/branches')) {
         if (request.method === 'GET') return { branches: [] };
-        expect(JSON.parse(new TextDecoder().decode(request.body))).toEqual({
+        const payload = JSON.parse(new TextDecoder().decode(request.body));
+        annotationValue = payload.annotation_value;
+        expect(payload).toEqual({
           branch: { name: branch.name, parent_id: 'br-main', init_source: initialization },
           endpoints: [{ type: 'read_write' }],
           annotation_value: { ...annotation, ...(initialization === 'parent-schema' ? { 'happier.sourceBranch': 'br-main' } : {}) },
         });
-        return { branch, operations: [nativeOperation(branchOperationId)], endpoints: [child], connection_uris: [{
+        return { branch, operations: [nativeOperation(branchOperationId), ...(expectsSync ? [syncOperation] : [])], endpoints: [child], connection_uris: [{
           connection_uri: 'postgresql://owner:copied-password@example/neondb',
           connection_parameters: { database: 'neondb', role: 'owner', host: 'example', pooler_host: 'pooler.example' },
         }] };
@@ -503,8 +515,17 @@ describe('activated Neon managed data target', () => {
         createFinished = true;
         return { operation: { ...nativeOperation(branchOperationId), status: 'finished' } };
       }
+      if (url.pathname.endsWith(`/operations/${syncId}`)) {
+        syncFinished = true;
+        return { operation: { ...sync, status: 'finished' } };
+      }
+      if (url.pathname.endsWith(`/branches/${branch.id}`)) {
+        if (request.method === 'DELETE') return { operations: [] };
+        return { branch, annotation: { object: { type: 'branch', id: branch.id }, value: annotationValue } };
+      }
       if (url.pathname.endsWith(`/branches/${branch.id}/roles/owner/reset_password`)) {
         expect(createFinished).toBe(true);
+        expect(syncFinished).toBe(expectsSync);
         return { role: { branch_id: branch.id, name: 'owner', password: 'child-password' }, operations: [resetOperation] };
       }
       if (url.pathname.endsWith(`/operations/${resetOperation.id}`)) {
@@ -517,7 +538,19 @@ describe('activated Neon managed data target', () => {
       return { uri: `postgresql://owner:${resetFinished ? 'child-password' : 'copied-password'}@example/neondb` };
     });
     try {
-      const result = await h.kit.invokeAction('branches-create', { ...linked, ...createdSaveIntent, name: branch.name, correlation, initialization });
+      const create = h.kit.invokeAction('branches-create', { ...linked, ...createdSaveIntent, name: branch.name, correlation, initialization });
+      if (operationScope === 'foreign branch') {
+        await expect(create).rejects.toMatchObject({ code: 'deployment_conflict' });
+        expect(h.saved).toHaveLength(0);
+        expect(h.requests.some(request => request.url.endsWith('/reset_password'))).toBe(false);
+        expect(h.requests.some(request => request.method === 'DELETE')).toBe(true);
+        return;
+      }
+      const result = await create;
+      if (expectsSync) {
+        await expect(h.kit.invokeAction('branches-list-read', { ...previewLink, branchId: branch.id, operationIds: [syncId] }))
+          .rejects.toMatchObject({ code: 'deployment_conflict' });
+      }
       expect(h.saved.map(item => new URL(item.value).password)).toEqual(['child-password', 'child-password']);
       expect(result).toMatchObject({ status: 'provisioned', branchId: branch.id, connectionSave: { status: 'complete' } });
       expect(JSON.stringify(result)).not.toMatch(/copied-password|child-password|postgresql/u);
