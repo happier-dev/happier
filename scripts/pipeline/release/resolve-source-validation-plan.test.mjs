@@ -134,6 +134,7 @@ test('pre-release planner selects release-only checks for their owning paths and
     ['apps/cli/src/cli.ts', 'run_packaged_cli'],
     ['scripts/pipeline/release/build-cli-binaries.mjs', 'run_packaged_cli'],
     ['apps/ui/app.config.js', 'run_mobile_native'],
+    ['patches/react-native+fixture.patch', 'run_mobile_native'],
     ['apps/ui/sources/app.tsx', 'run_mobile_native'],
   ]) {
     assert.equal(select([path])[lane], true, `${path} must select ${lane}`);

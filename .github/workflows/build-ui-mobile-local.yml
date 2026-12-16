@@ -432,6 +432,9 @@ jobs:
           ccache --version
       # Gradle/ccache stores are restored into signed builds without being re-verified against source.
       # Snapshot on native configuration/source changes, rather than JS lock churn.
+      - name: Resolve android native cache inputs
+        id: native_build_inputs
+        run: node scripts/pipeline/expo/native-build-cache-inputs.mjs HEAD android
       - name: Restore Android native build inputs
         id: android_native_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -440,7 +443,7 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
             ~/.ccache
-          key: android-native-v1-${{ runner.os }}-${{ hashFiles('apps/ui/eas.json', 'apps/ui/app.config.js', 'apps/ui/plugins/**', 'apps/ui/scripts/patch*', 'apps/ui/modules/**/android/**', 'apps/ui/modules/*/package.json', 'packages/*-native/package.json', 'packages/*/android/**', 'patches/react-native*.patch', 'patches/expo*.patch') }}
+          key: android-native-v1-${{ runner.os }}-${{ steps.native_build_inputs.outputs.digest }}
           restore-keys: |
             android-native-v1-${{ runner.os }}-
       - name: Resolve patched React Native Android artifact key
@@ -687,13 +690,16 @@ jobs:
         uses: ./.github/actions/install-pnpm-dependencies
         with:
           args: --frozen-lockfile
+      - name: Resolve ios native cache inputs
+        id: native_build_inputs
+        run: node scripts/pipeline/expo/native-build-cache-inputs.mjs HEAD ios
       - name: Restore iOS native build inputs
         id: ios_native_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           # EAS local host builds run pod install; keep its download cache only.
           path: ~/Library/Caches/CocoaPods
-          key: ios-native-v1-${{ runner.os }}-${{ hashFiles('apps/ui/eas.json', 'apps/ui/app.config.js', 'apps/ui/plugins/**', 'apps/ui/modules/**/*.podspec', 'apps/ui/modules/*/package.json', 'packages/*-native/package.json', 'packages/*/*.podspec', 'patches/react-native*.patch', 'patches/expo*.patch') }}
+          key: ios-native-v1-${{ runner.os }}-${{ steps.native_build_inputs.outputs.digest }}
           restore-keys: |
             ios-native-v1-${{ runner.os }}-
       - name: EAS build (local runner) (pipeline)

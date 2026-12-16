@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // @ts-check
 
+import { isNativeBuildInput } from '../expo/native-build-cache-inputs.mjs';
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { releaseTargets } from './component-registry.mjs';
@@ -129,6 +130,7 @@ export function resolvePreReleaseCheckPlan({ eventName, changedPaths }) {
     run_packaged_cli: common || changedPaths.some((path) =>
       /^(?:apps\/cli\/|packages\/|scripts\/pipeline\/release\/|scripts\/install\/)/.test(path)),
     run_mobile_native: common || changedPaths.some((path) =>
-      /^(?:apps\/ui\/(?!src-tauri\/)|packages\/|scripts\/pipeline\/expo\/|scripts\/mobile\/)/.test(path)),
+      isNativeBuildInput(path)
+      || /^(?:apps\/ui\/(?!src-tauri\/)|packages\/)/.test(path)),
   };
 }

@@ -4188,6 +4188,11 @@ jobs:
         working-directory: apps/ui
         run: pnpm run eas-build-post-install
 
+      - name: Resolve Android native cache inputs
+        if: ${{ matrix.platform == 'android' }}
+        id: android_native_inputs
+        run: node scripts/pipeline/expo/native-build-cache-inputs.mjs HEAD android
+
       # Release owns and saves this cache; CI only restores it.
       - name: Restore Android native build inputs
         if: ${{ matrix.platform == 'android' }}
@@ -4197,7 +4202,7 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
             ~/.ccache
-          key: android-native-v1-${{ runner.os }}-${{ hashFiles('apps/ui/eas.json', 'apps/ui/app.config.js', 'apps/ui/plugins/**', 'apps/ui/scripts/patch*', 'apps/ui/modules/**/android/**', 'apps/ui/modules/*/package.json', 'packages/*-native/package.json', 'packages/*/android/**', 'patches/react-native*.patch', 'patches/expo*.patch') }}
+          key: android-native-v1-${{ runner.os }}-${{ steps.android_native_inputs.outputs.digest }}
           restore-keys: |
             android-native-v1-${{ runner.os }}-
 
