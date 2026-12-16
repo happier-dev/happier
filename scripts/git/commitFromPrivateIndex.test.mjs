@@ -798,6 +798,25 @@ for (const merge of [false, true]) test('refuses stale paths before staging afte
   assert.equal(f.git('show', 'HEAD:changed'), 'my own edit to the base\nlanded by another lane\n');
 });
 
+test('a stale packet cannot restore a landed deletion through a neighboring replacement', async t => {
+  const f = fixture(t);
+  f.write('changed', 'first\nremoved by another lane\nold neighbor\nlast\n');
+  f.git('commit', '-qam', 'test: add neighboring lines');
+  const laneBase = f.git('rev-parse', 'HEAD').trim();
+  f.write('changed', 'first\nold neighbor\nlast\n');
+  f.git('commit', '-qam', 'test: remove one line');
+  const landed = f.git('rev-parse', 'HEAD').trim();
+  const candidate = 'first\nremoved by another lane\nnew neighbor\nlast\n';
+  f.write('changed', candidate);
+
+  await assert.rejects(commitFromPrivateIndex({ ...f, paths: ['changed'], laneBase }), /restored text removed by the landed hunk/);
+  assert.equal(f.git('rev-parse', 'HEAD').trim(), landed);
+  assert.equal(fs.readFileSync(path.join(f.cwd, 'changed'), 'utf8'), candidate);
+
+  await commitFromPrivateIndex({ ...f, paths: ['changed'], laneBase: landed });
+  assert.equal(f.git('show', 'HEAD:changed'), candidate);
+});
+
 test('refuses directories and empty packets without advancing HEAD', async (t) => {
   const f = fixture(t);
   const before = f.git('rev-parse', 'HEAD');
@@ -1068,6 +1087,27 @@ for (const conflict of ['declarations', 'consumer', 'staged consumer']) {
     assert.equal(read(shapes), conflict === 'declarations' ? contents : declarations);
     assert.equal(read(projection), conflict === 'consumer' ? contents : consumer);
     assert.equal(read(map), 'export const version = 1;\n');
+  });
+}
+
+for (const tracked of [true, false]) {
+  test(`an approval schema packet preserves the checkout with a draft SDK shard outside its commit (${tracked ? 'tracked' : 'untracked'})`, { skip: !hasFlock }, async t => {
+    const { f, source, projection, shapes, map, consumer, declarations } = approvalProjection(t);
+    const sibling = 'packages/plugin-sdk/src/actions/dtos/otherActionDtos.generated.ts';
+    if (tracked) {
+      f.write(sibling, 'export type Unrelated = string;\n');
+      f.git('add', '--', sibling);
+      f.git('commit', '-qm', 'test: add unchanged Action shard');
+    }
+    f.write(sibling, consumer);
+
+    const commit = await commitFromPrivateIndex({ ...f, paths: [source] });
+
+    assert.equal(f.git('show', `${commit}:${shapes}`), declarations.replace('Shape1', 'Shape2'));
+    for (const [file, contents] of [[shapes, declarations], [sibling, consumer],
+      [projection, consumer], [map, 'export const version = 1;\n']]) {
+      assert.equal(fs.readFileSync(path.join(f.cwd, file), 'utf8'), contents);
+    }
   });
 }
 

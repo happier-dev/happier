@@ -7,7 +7,7 @@ import { BOARD_PATH, commitLane, defaultBoard } from '../board/postBoardEntry.mj
 import { allocateRegisteredScratch } from '../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs';
 import { commitGateScratchRoot, installCommitIndexExitSignals, registerCommitIndexScratch } from '../workspaces/commitGateScratch.mjs';
 import { syncPublishedIndex } from '../workspaces/commitSharedIndex.mjs';
-import { isSdkActionDtoOutput } from '../workspaces/actionDtoCommitInputs.mjs';
+import { isSdkActionDtoOutput, SDK_ROOT } from '../workspaces/actionDtoCommitInputs.mjs';
 import { COMMIT_GATE_EXIT } from '../workspaces/commitGateStatus.mjs';
 
 function gitAt(cwd, env) {
@@ -58,7 +58,7 @@ function missingTextHunk(hunk, checkoutHunks) {
     if (hunk.newCount && edit.oldCount && line < Math.min(hunk.newLine + hunk.newCount, edit.oldLine + edit.oldCount)) {
       return `${line}: missing landed hunk`;
     }
-    if (!hunk.newCount && edit.oldLine === hunk.newLine && edit.added.some(line => hunk.removed.includes(line))) {
+    if (!hunk.newCount && coversDeletion(edit, hunk) && edit.added.some(line => hunk.removed.includes(line))) {
       return `${hunk.newLine}: restored text removed by the landed hunk`;
     }
   }
@@ -69,6 +69,11 @@ const nonTextChange = /^(?:new file|deleted file|old|new) mode |^Binary files .*
 
 function oldStart(hunk) {
   return hunk.oldLine - Number(hunk.oldCount > 0);
+}
+
+function coversDeletion(edit, deletion) {
+  const start = oldStart(edit);
+  return start <= deletion.newLine && deletion.newLine <= start + edit.oldCount;
 }
 
 // Translate a landed hunk only through disjoint working-tree edits. Then check
@@ -139,6 +144,9 @@ function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, renderedPa
   if (sdk.length) groups.push(sdk);
   for (const paths of groups) {
     const [name] = paths;
+    const sdkProjection = paths === sdk;
+    const scope = sdkProjection ? [`${SDK_ROOT}/src/actions`] : paths;
+    const listPaths = output => output.split('\0').filter(item => item && (!sdkProjection || isSdkActionDtoOutput(item)));
     let before;
     let missingHunks = [];
     let missing;
@@ -153,9 +161,12 @@ function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, renderedPa
     };
     try {
       const file = path.join(cwd, name);
+      const parentProjection = sdkProjection ? listPaths(git('ls-tree', '-r', '--name-only', '-z', parent, '--', ...scope)) : [];
       const snapshot = () => {
+        const presentPaths = sdkProjection ? [...new Set([...paths, ...parentProjection,
+          ...listPaths(sharedGit('ls-files', '--cached', '--others', '-z', '--', ...scope))])] : paths;
         git('read-tree', '--empty');
-        const present = paths.filter(item => {
+        const present = presentPaths.filter(item => {
           const stat = fs.lstatSync(path.join(cwd, item), { throwIfNoEntry: false });
           return stat && !stat.isDirectory();
         });
@@ -163,7 +174,7 @@ function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, renderedPa
         return git('write-tree').trim();
       };
       before = snapshot();
-      const staged = () => sharedGit('diff', '--cached', '--ita-invisible-in-index', ...diffOptions, '--name-only', '-z', commit, '--', ...paths);
+      const staged = () => listPaths(sharedGit('diff', '--cached', '--ita-invisible-in-index', ...diffOptions, '--name-only', '-z', commit, '--', ...scope))[0];
       const matchesRawCheckout = (item) => {
         const blob = git('rev-parse', `${before}:${item}`).trim();
         return git('hash-object', '--no-filters', '--', item).trim() === blob;
@@ -171,7 +182,7 @@ function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, renderedPa
       // An explicit frozen tree can update a whole file when the live checkout
       // still has its exact pre-image and the shared index has the landed entry.
       const applyProvenUpdate = (update, target, pending = paths) => {
-        if (git('diff', ...diffOptions, '--name-only', commit, 'HEAD', '--', ...paths) || before !== snapshot()) {
+        if (listPaths(git('diff', ...diffOptions, '--name-only', '-z', commit, 'HEAD', '--', ...scope)).length || before !== snapshot()) {
           warn('checkout-moved', 'HEAD or the checkout changed during reconciliation', missingHunks, { genuineMissingAddition: additions.length > 0 });
           return;
         }
@@ -200,11 +211,11 @@ function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, renderedPa
         // --index also checks the live path against our private snapshot at apply.
         apply(update, '--index');
       };
-      if (paths.length > 1) {
-        const differing = (tree, files) => git('diff', ...diffOptions, '--name-only', '-z', tree, before, '--', ...files).split('\0').filter(Boolean);
-        const pending = differing(commit, paths);
+      if (sdkProjection) {
+        const differing = (tree, files) => listPaths(git('diff', ...diffOptions, '--name-only', '-z', tree, before, '--', ...files));
+        const pending = differing(commit, scope);
         if (!pending.length) continue;
-        const conflict = staged().split('\0')[0] || differing(parent, pending)[0];
+        const conflict = staged() || differing(parent, pending)[0];
         if (conflict) {
           warn('unproven-preimage', `Held SDK Action DTO projection with draft or staged changes in ${conflict}`);
           continue;
@@ -242,8 +253,7 @@ function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, renderedPa
       const checkoutHunks = textHunks(checkout);
       missingHunks = landedHunks.filter(hunk => missingTextHunk(hunk, checkoutHunks));
       if (/^new file mode /m.test(landed) || missingHunks.some(hunk => hunk.newCount > 0)) additions.push(name);
-      const remainingDeletions = deletions.filter(hunk => checkoutHunks.some(edit =>
-        oldStart(edit) <= hunk.newLine && hunk.newLine <= oldStart(edit) + edit.oldCount));
+      const remainingDeletions = deletions.filter(hunk => checkoutHunks.some(edit => coversDeletion(edit, hunk)));
       // Only a gate-rendered replacement can remove rows from an untouched
       // projection. Never infer ownership from a generated-looking filename.
       if (remainingDeletions.length && renderedPaths?.has(name) && !nonTextChange.test(landed)
