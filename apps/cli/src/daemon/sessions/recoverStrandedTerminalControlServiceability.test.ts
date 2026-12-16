@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { TerminalHostAdapter } from '@/integrations/terminalHost/_types';
@@ -132,7 +132,7 @@ describe('recoverStrandedTerminalControlServiceability', () => {
       fetchSession: async () => createRawSession(sessionMetadata),
         currentMachineId: 'machine-current',
         sessionId: 'session-1',
-        expectedAttachmentId,
+        ...(expectedAttachmentId ? { expectedAttachment: { version: 2, attachmentId: expectedAttachmentId } } : {}),
         loadTerminalHostAdapters: async () => ({}),
         retireExactTerminalControlServiceability: async () => 'retired',
       })).resolves.toEqual(expected);
@@ -282,7 +282,8 @@ describe('recoverStrandedTerminalControlServiceability', () => {
       return realKill(pid, signal);
     }) as typeof process.kill);
     const evaluateLiveness = vi.fn(async () => ({ paneAlive: true, observedAt: 200 }));
-    const loadTerminalHostAdapters = async () => ({ tmux: createAdapter(evaluateLiveness) });
+    const dispose = vi.fn(async () => undefined);
+    const loadTerminalHostAdapters = async () => ({ tmux: { ...createAdapter(evaluateLiveness), dispose } });
     let unlinkFails = true;
     try {
       await writeTerminalAttachmentInfo({
@@ -333,6 +334,7 @@ describe('recoverStrandedTerminalControlServiceability', () => {
         await expect(stop(sessionId)).resolves.toEqual({ status: 'stopped' });
       }
       expect(evaluateLiveness).not.toHaveBeenCalled();
+      expect(dispose).not.toHaveBeenCalled();
     } finally {
       await rm(happyHomeDir, { recursive: true, force: true });
     }
@@ -347,7 +349,7 @@ describe('recoverStrandedTerminalControlServiceability', () => {
     try {
       const lockPath = sessionRunnerLockPathForSessionId({ happyHomeDir, sessionId });
       if (!lockPath) throw new Error('test session must have a runner lock path');
-      await mkdir(join(lockPath, '..'), { recursive: true });
+      await mkdir(dirname(lockPath), { recursive: true });
       await writeFile(lockPath, '{');
 
       await expect(recoverStrandedTerminalControlServiceability({
@@ -515,7 +517,7 @@ describe('recoverStrandedTerminalControlServiceability', () => {
       currentMachineId: 'machine-current',
       happyHomeDir: '/happy-home',
       sessionId: 'session-1',
-      expectedAttachmentId: 'attachment-1',
+      expectedAttachment: { version: 2, attachmentId: 'attachment-1' },
       loadTerminalHostAdapters: async () => ({ tmux: createAdapter(evaluateLiveness) }),
       fetchSession: async () => createRawSession(retiredMetadata),
       retireExactTerminalControlServiceability,
@@ -532,7 +534,7 @@ describe('recoverStrandedTerminalControlServiceability', () => {
       currentMachineId: 'machine-current',
       happyHomeDir: '/happy-home',
       sessionId: 'session-1',
-      expectedAttachmentId: 'attachment-local',
+      expectedAttachment: { version: 2 as const, attachmentId: 'attachment-local' },
       loadTerminalHostAdapters: async () => ({ tmux: createAdapter(evaluateLiveness) }),
       fetchSession: async () => createRawSession(createMetadata()),
       retireExactTerminalControlServiceability,

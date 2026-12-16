@@ -2510,12 +2510,12 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         const stopSessionCore = createStopSession({
           pidToTrackedSession,
           loadTerminalHostAdapters,
-          recoverStrandedTerminalControlServiceability: async ({ sessionId, expectedAttachmentId }) => await recoverStrandedTerminalControlServiceability({
+          recoverStrandedTerminalControlServiceability: async ({ sessionId, expectedAttachment }) => await recoverStrandedTerminalControlServiceability({
             credentials,
             currentMachineId: machineId,
             happyHomeDir: configuration.happyHomeDir,
             sessionId,
-            ...(expectedAttachmentId ? { expectedAttachmentId } : {}),
+            ...(expectedAttachment ? { expectedAttachment } : {}),
             loadTerminalHostAdapters,
             retireExactTerminalControlServiceability: retireTerminalControlServiceabilityForCurrentAccount,
           }),

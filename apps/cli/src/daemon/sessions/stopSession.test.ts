@@ -454,7 +454,7 @@ describe('createStopSession', () => {
     await expect(stop(attachmentInfo.sessionId)).resolves.toEqual({ status: 'stopped' });
     expect(recoverStrandedTerminalControlServiceability).toHaveBeenCalledWith({
       sessionId: attachmentInfo.sessionId,
-      expectedAttachmentId: attachmentInfo.attachmentId,
+      expectedAttachment: attachmentInfo,
     });
     expect(removeAttachmentInfo).toHaveBeenCalledWith({
       happyHomeDir: expect.any(String),

@@ -1923,16 +1923,18 @@ In the development source, daemon startup reattachment uses the same terminal
 serviceability publication owner as live session reports. This retains the exact
 attachment identity and borrowed lifecycle before runner exit, even if the runner
 releases its local descriptor first; exit retirement cannot clear a replacement
-attachment's serviceability. A borrowed terminal outlives an abruptly lost runner, so
-after that retirement no terminal probe can speak for the session: Stop recovery
-(`daemon/sessions/recoverStrandedTerminalControlServiceability.ts`) proves the session
-stopped from the runner's absence, as for a plain session, instead of leaving it
-active until the server's presence timeout. Absence needs both a dead `hostPid` and no
-session runner lock holder (`classifySessionRunnerLockPresence`): a resumed runner claims
-that lock before it connects or rewrites `hostPid`, so in that window the metadata still
-names the dead predecessor while the replacement is live. A suspended (SIGSTOPped) holder
-also blocks absence here: Stop does not claim the lock, so unlike a lock claimer it cannot
-kill that holder, and SIGCONT would revive it.
+attachment's serviceability. A borrowed terminal can outlive its runner. Stop
+recovery (`daemon/sessions/recoverStrandedTerminalControlServiceability.ts`) uses
+runner absence when the local borrowed descriptor matches the session's attachment metadata
+or when that metadata records retirement and the local descriptor is absent. If the
+exact borrowed descriptor remains, Stop retries release through the existing
+terminal disposition owner and leaves the user's shell open. A cleanup failure
+keeps the descriptor available for retry and yields an incomplete Stop.
+Runner absence requires a dead `hostPid` and a conclusive absence result from
+`classifySessionRunnerLockPresence`. A resumed runner claims that lock before
+it connects or rewrites `hostPid`, so metadata can still name the departed
+runner. A live or suspended holder blocks recovery, and unreadable lock
+evidence produces a missing-topology result.
 Owned runner exit also invokes the existing disconnected-host supervisor: a
 positively dead pane retires its exact attachment, while an alive independent
 provider host remains recoverable rather than being closed on controller loss.
