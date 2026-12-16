@@ -50,6 +50,10 @@ import { openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@h
 import type { Encryption } from '@/sync/encryption/encryption';
 import { createMachineFixture, createMachineMetadataFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '../fixtures/machineFixtures';
 import type { HomeGovernanceHarness } from './homeGovernanceHarness';
+import { ActionExecuteFailureSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import { resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
+import { resolveActionsSettingsV1FromState } from '@/sync/domains/settings/actionsSettings';
 
 type MachineTarget = Extract<ExternalActionTargetV1, { kind: 'machine' }>;
 
@@ -484,6 +488,55 @@ export function createServedTerminalActionRelay(params: Readonly<{
             const { serverId: _serverId, machineId: _machineId, ...payload } = input as Record<string, unknown>;
             return params.machineRpc({ ...target, method: TERMINAL_RELAY_RPC_METHODS[actionId as keyof typeof TERMINAL_RELAY_RPC_METHODS], payload });
         } });
+}
+
+/**
+ * One own-Machine Action whose receiver is the real Protocol executor, as the installed daemon hosts it. The daemon has
+ * no presenter: a person's unconfirmed press comes back as the executor's own `action_interactive_review_required` with
+ * its carried review, and only the confirmed replay reaches the executor's deps. Only the network transport and those
+ * deps (the daemon's native operations) are the test's.
+ */
+export async function createReceivingExecutorMachineActionBoundary(params: Readonly<{
+    serverId: string;
+    serverUrl: string;
+    serverIdentityId: string;
+    accountId: string;
+    machineId: string;
+    installationId?: string;
+    actionId: ActionId;
+    receiver: Readonly<{ execute(actionId: ActionId, input: unknown, context: ActionExecutorContext): Promise<ActionExecuteResult> }>;
+}>) {
+    const boundary: ExternalActionAccountHttpBoundary = await createExternalActionAccountHttpBoundary({
+        serverUrl: params.serverUrl, serverIdentityId: params.serverIdentityId, accountId: params.accountId,
+        machineId: params.machineId, actionId: params.actionId, tokenEpoch: 0, requesterInvocation: 'optional',
+        ...(params.installationId ? { installationId: params.installationId } : {}),
+        failure: result => ActionExecuteFailureSchema.safeParse(result).data ?? null,
+        async execute(input, transport) {
+            const { authorization } = transport;
+            if (!authorization || !('authentication' in authorization.binding)) throw new Error('Expected Home Account admission');
+            const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+            const account = await captureLazyActionAccountContext(params.serverId);
+            try {
+                const result = await params.receiver.execute(params.actionId, input, {
+                    surface: 'ui', authority: resolveInvocationAuthority({ credential: authorization.binding.authentication.kind,
+                        surface: 'ui', actionId: params.actionId }),
+                    ...(transport.invocation ? { actionCaller: transport.invocation.caller,
+                        presentUserConfirmation: transport.invocation.presentUserConfirmation } : {}),
+                    actionsSettings: resolveActionsSettingsV1FromState({ settings: await account.readSettings() }),
+                    interactivePresentation: 'unavailable',
+                    serverId: params.serverId, serverIdentityId: params.serverIdentityId, runtimeAccountId: params.accountId,
+                    ...(transport.requestId ? { actionRequestId: transport.requestId } : {}),
+                    externalActionTarget: transport.target, externalActionExecutionAuthorization: authorization,
+                    originalActionEnvelope: transport.envelope,
+                    signExternalActionApprovalInput: ({ actionId, input, target, requesterConfirmation, sessionTargetsV1 }) =>
+                        boundary.signApprovalInput({ authorizationToken: authorization.token, actionId, input, target,
+                            ...(requesterConfirmation ? { requesterConfirmation } : {}), ...(sessionTargetsV1 ? { sessionTargetsV1 } : {}) }),
+                });
+                return result.ok ? result.result : result;
+            } finally { account.dispose(); }
+        },
+    });
+    return boundary;
 }
 
 /** The deterministic installation key every `createExternalActionAccountHttpBoundary` Machine publishes. */

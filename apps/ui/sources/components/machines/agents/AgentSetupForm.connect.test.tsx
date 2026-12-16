@@ -94,11 +94,13 @@ describe('Machine agent Connect handoff', () => {
         if (!modal.component) throw new Error('Expected the connected account sheet');
         const sheet = await renderScreen(React.createElement(modal.component,
             { ...modal.props, onClose: () => modal.onRequestClose?.() }));
+        // The dialog shows its spinner until the lazily loaded sheet body arrives (ConnectedServiceSetupModal's retryableLazy);
+        // the body then decides account or unavailable synchronously from the operand.
         if (path === 'connect after focusing another Home') {
-            expect(sheet.findHostByTestId('connect-sheet:unavailable')).not.toBeNull();
+            await vi.waitFor(() => expect(sheet.findHostByTestId('connect-sheet:unavailable'), sheet.getTextContent()).not.toBeNull());
             expect(sheet.root.findAll(node => node.props.diagnosticCode === 'account_scope_mismatch')).not.toHaveLength(0);
         } else {
-            expect(sheet.findHostByTestId('connect-sheet:account'), sheet.getTextContent()).not.toBeNull();
+            await vi.waitFor(() => expect(sheet.findHostByTestId('connect-sheet:account'), sheet.getTextContent()).not.toBeNull());
         }
         modal.onRequestClose?.();
         await sheet.unmount();

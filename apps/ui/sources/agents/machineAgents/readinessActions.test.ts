@@ -1,6 +1,5 @@
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { AgentInstallJobSchema, DaemonAgentInstallStartRequestSchema, DaemonAgentInstallReadRequestSchema, DaemonAgentInstallCancelRequestSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
 import { MachineAgentInventoryItemSchema } from '@happier-dev/protocol/capabilities';
 import { flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
@@ -28,25 +27,28 @@ const { machineAgentInventoryStore } = await import('./machineAgentInventoryStor
 const { serverAccountScopedResourceKey } = await import('@/sync/domains/scope/serverAccountScope');
 const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
 const { router } = await import('expo-router');
+const { storage } = await import('@/sync/domains/state/storageStore');
+const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+const { resolveServerScopedMachine } = await import('@/sync/domains/machines/resolveServerScopedMachine');
+const { AccessibleMachineAccessV1Schema } = await import('@happier-dev/protocol/machines/machineAccessV1');
+const { createExternalActionAccountHttpBoundary, createReceivingExecutorMachineActionBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
+const { createActionExecutorBoundaryFixture } = await import('@/dev/testkit/fixtures/actionExecutorBoundary');
+const { fetchAndApplyMachines } = await import('@/sync/engine/machines/syncMachines');
+
+const served: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>>[] = [];
 
 describe('readiness user intents through mounted Actions', () => {
     beforeEach(async () => {
         await home.reset(); network.resetRequests();
+        served.length = 0;
         network.setHttpResponder(async (input, init) => {
-            const path = new URL(String(input)).pathname;
-            const method = path === '/v1/actions/machines.agents.install.status' ? 'daemon.agents.install.read'
-                : path === '/v1/actions/machines.agents.install.cancel' ? 'daemon.agents.install.cancel' : null;
-            if (method) {
-                const request = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init?.body)));
-                const schema = method === 'daemon.agents.install.read' ? DaemonAgentInstallReadRequestSchema : DaemonAgentInstallCancelRequestSchema;
-                // The Home/daemon HTTP boundary forwards the real Action envelope to its native executor.
-                if (!request.input || typeof request.input !== 'object' || !('machineId' in request.input)) throw new Error('Expected install job operands');
-                const { machineId: _machineId, ...operands } = request.input;
-                const result = await boundary.rpc({ method, payload: schema.parse(operands) });
-                return Response.json({ v: 1, actionId: path.split('/').at(-1), requestId: request.requestId,
-                    execution: { ok: true, result } });
+            const url = new URL(String(input));
+            for (const machine of served) {
+                const response = await machine.handle(url, init);
+                if (response) return response;
             }
-            return path.startsWith('/v1/machines/') ? null : home.request(input, init);
+            return url.pathname.startsWith('/v1/machines/') ? null : home.request(input, init);
         });
         network.setRpcResponder(request => boundary.rpc(request));
         boundary.rpc.mockReset(); boundary.alert.mockReset(); boundary.confirm.mockReset(); boundary.confirm.mockResolvedValue(false);
@@ -59,11 +61,54 @@ describe('readiness user intents through mounted Actions', () => {
     });
     afterAll(async () => { await network.dispose(); });
 
-    async function target(machineId: string, agentId = 'codex') {
+    // The Machine arrives as Home publishes it: its row carries the Account's role and the installation key the status
+    // and cancel Actions seal to, and Sync's fetch is what puts it in the store the row's Manage decision reads.
+    async function target(machineId: string, agentId = 'codex', role: 'manage' | 'use' = 'manage') {
         const serverIdentityId = 'srv_readiness';
-        const serverId = await home.addHome({ name: 'Readiness', serverUrl: 'https://readiness.test', accountId: 'alice', serverIdentityId, currentAccount: true });
-        await network.addHome('https://readiness.test', 'alice', { serverIdentityId });
-        return { serverId: resolveServerProfileScopeIdForIdentifier(serverId), machineId, agentId };
+        const serverUrl = 'https://readiness.test';
+        const serverId = await home.addHome({ name: 'Readiness', serverUrl, accountId: 'alice', serverIdentityId, currentAccount: true });
+        await network.addHome(serverUrl, 'alice', { serverIdentityId });
+        const scopeId = resolveServerProfileScopeIdForIdentifier(serverId);
+        const installJobs = [
+            ['machines.agents.install.status', 'daemon.agents.install.read', DaemonAgentInstallReadRequestSchema],
+            ['machines.agents.install.cancel', 'daemon.agents.install.cancel', DaemonAgentInstallCancelRequestSchema],
+        ] as const;
+        const relays = await Promise.all(installJobs.map(([actionId, method, schema]) => createExternalActionAccountHttpBoundary({
+            serverUrl, serverIdentityId, accountId: 'alice', machineId, installationId: 'test-installation', actionId, tokenEpoch: 0,
+            requesterInvocation: 'optional',
+            // The Home/daemon HTTP boundary forwards the real Action envelope to the daemon.
+            execute: input => {
+                const { machineId: _machineId, ...operands } = input as { machineId: string };
+                return boundary.rpc({ method, payload: schema.parse(operands) });
+            },
+        })));
+        // The daemon hosts the real Protocol executor: an unconfirmed press comes back as its own carried review,
+        // and only the confirmed replay reaches the daemon's native install start.
+        const receiver = createActionExecutor(createActionExecutorBoundaryFixture({
+            machineAgentInstallStart: ({ agentId, intent, consent, definitionId, force }) => boundary.rpc({ method: 'daemon.agents.install.start',
+                payload: DaemonAgentInstallStartRequestSchema.parse({ agentId, intent, consent,
+                    ...(definitionId === undefined ? {} : { definitionId }), ...(force === undefined ? {} : { force }) }) }),
+        }));
+        const installers = await Promise.all((['machines.agents.install', 'machines.agents.uninstall'] as const).map(actionId =>
+            createReceivingExecutorMachineActionBoundary({ serverId, serverUrl, serverIdentityId, accountId: 'alice', machineId,
+                installationId: 'test-installation', actionId, receiver })));
+        served.push(...relays, ...installers);
+        const published = { ...relays[0].machine, access: AccessibleMachineAccessV1Schema.parse({ ...relays[0].machine.access, role }) };
+        home.answer(serverId, '/v1/machines', { body: [published] });
+        const homeRecord = home.findByServerUrl(serverUrl);
+        if (!homeRecord?.token) throw new Error('Expected a credentialed Home');
+        let publication: Promise<void> | undefined;
+        await fetchAndApplyMachines({ credentials: { token: homeRecord.token }, expectedAccountMode: 'plain', encryption: null,
+            machineDataKeys: new Map(), sourceServerId: serverId, throwOnError: true, replace: true,
+            request: (path, init) => home.request(new URL(path, homeRecord.serverUrl), init),
+            applyMachines: rows => {
+                publication = publishMachineInventoryForTest({ serverId, accountId: 'alice' }, rows);
+            } });
+        await publication;
+        expect(resolveServerScopedMachine(storage.getState(), scopeId, machineId)).toMatchObject({
+            access: { role }, installationId: 'test-installation',
+        });
+        return { serverId: scopeId, machineId, agentId };
     }
 
     function installation(agentId: string, executionScope?: 'machine' | 'member') {
@@ -123,7 +168,7 @@ describe('readiness user intents through mounted Actions', () => {
     });
 
     it.each(['install', 'update', 'retry'] as const)('a member-scoped row %s reaches the same Action admission', async (kind) => {
-        const addressed = await target(`member-row-${kind}`); installation(addressed.agentId, 'member');
+        const addressed = await target(`member-row-${kind}`, 'codex', 'use'); installation(addressed.agentId, 'member');
         boundary.confirm.mockResolvedValue(true);
         const key = serverAccountScopedResourceKey({ serverId: addressed.serverId, accountId: 'alice' }, 'machine-agents', addressed.machineId);
         const facts = MachineAgentInventoryItemSchema.parse({
@@ -132,7 +177,7 @@ describe('readiness user intents through mounted Actions', () => {
             platform: { supported: true }, install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null, executionScope: 'member' }, dependencies: [],
         });
         machineAgentInventoryStore.publish(key, { status: 'ready', lastCheckedAt: 1, items: [facts] });
-        const hook = await renderHook(() => useMachineAgentRowActions({ ...addressed, machineName: 'Dev box', onOpenForm: () => {}, canManage: false }));
+        const hook = await renderHook(() => useMachineAgentRowActions({ ...addressed, machineName: 'Dev box', onOpenForm: () => {} }));
         await act(async () => { hook.getCurrent()(machineAgentInventoryStore.read(key).agents[0], { kind }); });
         await waitForHomeGovernance(() => expect(boundary.rpc).toHaveBeenCalledWith(expect.objectContaining({
             method: 'daemon.agents.install.start', payload: expect.objectContaining({ intent: kind === 'retry' ? 'install' : kind }),
@@ -221,6 +266,9 @@ describe('readiness user intents through mounted Actions', () => {
         home.answer(addressed.serverId, '/v2/account/settings', { body: { version: 1, content: { t: 'plain', v: {
             actionsSettingsV1: { v: 1, actions: { 'machines.agents.signIn.start': { enabled: false } } },
         } } } });
+        // An admitted start records the sign-in scope with one status read (c6baacbaee1; ruled part of the admitted start,
+        // not a second admission). A refused operation and a disabled status Action cause none.
+        const statusReads = () => boundary.rpc.mock.calls.filter(([request]) => request.method === 'daemon.agents.signIn.status').length;
         const first = await renderHook(() => useAgentSignIn(addressed));
         const second = await renderHook(() => useAgentSignIn(addressed));
         await act(async () => { await first.getCurrent().start(); });
@@ -229,20 +277,25 @@ describe('readiness user intents through mounted Actions', () => {
         home.answer(addressed.serverId, '/v2/account/settings', { body: { version: 2, content: { t: 'plain', v: {} } } });
         await act(async () => { await first.getCurrent().checkAgain(); });
         expect(second.getCurrent()).toMatchObject({ phase: 'waiting', terminalId: 'first-login' });
+        await waitForHomeGovernance(() => expect(statusReads()).toBe(1));
         home.answer(addressed.serverId, '/v2/account/settings', { body: { version: 3, content: { t: 'plain', v: {
             actionsSettingsV1: { v: 1, actions: { 'machines.agents.signIn.cancel': { enabled: false },
                 'machines.agents.signIn.restart': { enabled: false }, 'machines.agents.signIn.status': { enabled: false } } },
         } } } });
+        const readsBeforeRefused = statusReads();
         await act(async () => { await second.getCurrent().checkAgain(); await second.getCurrent().restart(); await first.getCurrent().cancel(); });
         expect(second.getCurrent()).toMatchObject({ phase: 'waiting', terminalId: 'first-login' });
         expect(boundary.rpc.mock.calls.some(([request]) => request.method === 'daemon.terminal.close')).toBe(false);
-        expect(boundary.rpc.mock.calls.some(([request]) => request.method === 'daemon.agents.signIn.status')).toBe(false);
+        await flushHookEffects();
+        expect(statusReads()).toBe(readsBeforeRefused);
         home.answer(addressed.serverId, '/v2/account/settings', { body: { version: 4, content: { t: 'plain', v: {} } } });
         signedIn = true;
         await act(async () => { await second.getCurrent().checkAgain(); });
         expect(first.getCurrent()).toMatchObject({ phase: 'signedIn', terminalId: 'first-login' });
+        const readsBeforeRestart = statusReads();
         await act(async () => { await second.getCurrent().restart(); });
         expect(first.getCurrent()).toMatchObject({ phase: 'waiting', terminalId: 'second-login' });
+        await waitForHomeGovernance(() => expect(statusReads()).toBe(readsBeforeRestart + 1));
         await act(async () => { await first.getCurrent().cancel(); });
         expect(second.getCurrent()).toMatchObject({ phase: 'idle', terminalId: null });
     });
