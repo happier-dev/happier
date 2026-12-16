@@ -64,13 +64,24 @@ import { buildBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/pr
 import {
   clearActiveAccountSettingsSnapshot,
   setActiveAccountSettingsSnapshot,
+  getActiveAccountSettingsSnapshot,
   getActiveAccountSettingsSnapshotLifetimeToken,
   commitActivePromptLibraryCatalog,
   commitActiveProfileCatalog,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { ReviewCommentCreateRequestV1Schema, ReviewCommentV1Schema } from '@happier-dev/protocol';
+import { REVIEW_COMMENT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ReviewCommentPrincipalHeaderV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
+import {
+  deriveReviewCommentStructuralMutationV1,
+  ReviewCommentCommitMutationRequestV1Schema,
+  ReviewCommentPrepareMutationRequestV1Schema,
+  type ReviewCommentPreparedRecordV1,
+} from '@happier-dev/protocol/reviews/comments/mutation';
+import { ReviewCommentMutationBatchRequestV1Schema } from '@happier-dev/protocol/reviews/comments/transport';
 import { createReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
 import { SessionInputRequestV1Schema, SessionMessageProvenanceV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { renderSessionInputContextBlockV1, renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
@@ -114,8 +125,9 @@ let defaultExecutionRunManagerEngineRegistry: ResolvedCliEngineRegistry;
 let shutdownDefaultExecutionRunManagerPluginRuntime:
   | (() => Promise<void>)
   | null = null;
+const managerFixtureAccountId = 'execution-run-manager-account';
 const defaultVoiceAccountCredentials: StoredCredentials = {
-  token: `header.${Buffer.from(JSON.stringify({ sub: 'execution-run-manager-account' })).toString('base64url')}.signature`,
+  token: `header.${Buffer.from(JSON.stringify({ sub: managerFixtureAccountId })).toString('base64url')}.signature`,
   encryption: null,
 };
 let restoreDefaultVoiceAccountHttp: (() => void) | null = null;
@@ -229,9 +241,41 @@ beforeEach(async () => {
   admitDefaultVoiceAccountFixture();
   // Review completion persists findings through the real service and signed
   // transport. Only Home's HTTP response and the installation key are fixtures.
+  const preparedComments = new Map<string, ReviewCommentPreparedRecordV1['structural']>();
+  let nextId = 0;
   const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
     const path = new URL(String(url)).pathname;
     if (path.startsWith('/v1/account/project-rows/')) return projectAccountRowsReadHttpResponse([], String(url), body);
+    if (path === '/v1/reviews/comments/mutations/prepareBatch') {
+      const batch = ReviewCommentMutationBatchRequestV1Schema.parse(body);
+      const items = batch.items.map(item => {
+        if (!item.principalHeader) throw new Error('Review finding creation requires the admitted principal');
+        const { actor } = ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(Buffer.from(item.principalHeader, 'base64url').toString('utf8')));
+        const request = ReviewCommentPrepareMutationRequestV1Schema.parse(item.input);
+        if (request.mutation.actionId !== REVIEW_COMMENT_CREATE_ACTION_ID_V1) throw new Error('Expected a Review finding create batch');
+        const derived = deriveReviewCommentStructuralMutationV1({ mutation: request.mutation, actor,
+          accountId: 'execution-run-manager-account', current: [], runtime: { now: () => 1, createId: prefix => `${prefix}-${++nextId}` } });
+        const receipt = `review-prepare-${++nextId}`;
+        preparedComments.set(receipt, derived.records[0]!.structural);
+        return { ok: true, value: { v: 1, receipt, request, ...derived, replayed: false } };
+      });
+      return { status: 200, data: { items } };
+    }
+    if (path === '/v1/reviews/comments/mutations/commitBatch') {
+      const batch = ReviewCommentMutationBatchRequestV1Schema.parse(body);
+      const items = batch.items.map(item => {
+        const request = ReviewCommentCommitMutationRequestV1Schema.parse(item.input);
+        const structural = preparedComments.get(request.receipt);
+        const [record] = request.records;
+        if (!structural || request.records.length !== 1 || record?.commentId !== structural.id) {
+          throw new Error('Review finding commit does not match its prepared receipt');
+        }
+        preparedComments.delete(request.receipt);
+        return { ok: true, value: { v: 1, comments: [{ structural,
+          source: { v: 1, layout: 'canonical_v1', envelope: record.sensitiveEnvelope } }], replayed: false, failed: [] } };
+      });
+      return { status: 200, data: { items } };
+    }
     if (path !== '/v1/reviews/comments') throw new Error(`Unexpected manager Account write: ${path}`);
     const { authorIntent, clientMutationId, eventEnvelope, ...input } = ReviewCommentCreateRequestV1Schema.parse(body);
     const comment = ReviewCommentV1Schema.parse({ ...input,
@@ -510,6 +554,23 @@ function createManagerParentHost(sessionId = 'parent_session_1', applied: Execut
     // The parent Agent's applied configuration is a runtime boundary observation.
     // Child resolution, role admission and retained Run policy remain real.
     readAppliedChildSelection: async () => applied,
+  };
+}
+
+function createReviewManagerAccountFixture() {
+  const snapshot = getActiveAccountSettingsSnapshot();
+  if (!snapshot) throw new Error('Review manager fixture must admit its Account settings before opening a Run');
+  let operation: ReturnType<typeof createInvocationSavedSecretOperationContextV1> | undefined;
+  return {
+    runtimeAccountId: managerFixtureAccountId,
+    resolveAccountSettingsSnapshot: Object.assign(async () => snapshot, {
+      readOperationContext: () => operation ??= createInvocationSavedSecretOperationContextV1({
+        credentials: defaultVoiceAccountCredentials,
+        snapshot,
+        serverHttpBaseUrl: configuration.apiServerUrl,
+        isCurrent: async () => true,
+      }),
+    }),
   };
 }
 
@@ -1199,6 +1260,7 @@ describe('ExecutionRunManager (review intent)', () => {
     const sent: Array<{ provider: string; body: unknown; meta?: Record<string, unknown> }> = [];
     let lastPrompt = '';
     const manager = createExecutionRunManager({
+      ...createReviewManagerAccountFixture(),
       parentProvider: TEST_PRIMARY_BACKEND_ID,
       cwd: process.cwd(),
       createRuntime: (_opts: { backendId: string; permissionMode: string }) =>
@@ -1313,6 +1375,7 @@ describe('ExecutionRunManager (review intent)', () => {
 
   it('prefers a per-run bounded timeout over the manager default for bounded review runs', async () => {
     const manager = createExecutionRunManager({
+      ...createReviewManagerAccountFixture(),
       parentProvider: TEST_PRIMARY_BACKEND_ID,
       cwd: process.cwd(),
       createRuntime: () => createDelayedJsonRuntime(JSON.stringify({ findings: [], summary: 'late' }), 30),
@@ -1368,6 +1431,7 @@ describe('ExecutionRunManager (review intent)', () => {
     );
 
     const manager = createExecutionRunManager({
+      ...createReviewManagerAccountFixture(),
       parentProvider: TEST_PRIMARY_BACKEND_ID,
       cwd: process.cwd(),
       createRuntime: () => runtime,
@@ -1421,6 +1485,7 @@ describe('ExecutionRunManager (review intent)', () => {
       onWaitForTurnCompletion: () => turn,
     });
     const manager = createExecutionRunManager({
+      ...createReviewManagerAccountFixture(),
       parentProvider: TEST_PRIMARY_BACKEND_ID,
       cwd: process.cwd(),
       createRuntime: () => runtime,
@@ -1478,6 +1543,7 @@ describe('ExecutionRunManager (review intent)', () => {
     });
 
     const manager = createExecutionRunManager({
+      ...createReviewManagerAccountFixture(),
       parentProvider: TEST_PRIMARY_BACKEND_ID,
       cwd: process.cwd(),
       createRuntime: () => runtime,
@@ -1539,6 +1605,7 @@ describe('ExecutionRunManager (review intent)', () => {
       });
 
     const manager = createExecutionRunManager({
+      ...createReviewManagerAccountFixture(),
       parentProvider: TEST_PRIMARY_BACKEND_ID,
       cwd: process.cwd(),
       createRuntime: () => runtime,
@@ -1572,6 +1639,7 @@ describe('ExecutionRunManager (review intent)', () => {
     const sent: Array<{ provider: string; body: unknown; meta?: Record<string, unknown> }> = [];
     const { createRuntime, prompts, loadSessionCalls, providerSessionId } = createReviewResumeRuntime();
     const manager = createExecutionRunManager({
+      ...createReviewManagerAccountFixture(),
       parentProvider: TEST_PRIMARY_BACKEND_ID,
       cwd: process.cwd(),
       createRuntime,
@@ -1629,7 +1697,9 @@ describe('ExecutionRunManager (review intent)', () => {
         overviewMarkdown: 'Overview.', findings: [{ id: 'f1', title: 'Example', severity: 'low', category: 'style', summary: 'One.' }],
         questions: [], assumptions: [] }) });
     }, { resumeSupported: true, onProvisionRuntime: async () => { registerSessionTranscriptSecret(secret); } });
-    const manager = createExecutionRunManager({ parentProvider: TEST_PRIMARY_BACKEND_ID, cwd: process.cwd(),
+    const manager = createExecutionRunManager({
+      ...createReviewManagerAccountFixture(),
+      parentProvider: TEST_PRIMARY_BACKEND_ID, cwd: process.cwd(),
       createRuntime: () => runtime, sendAcp: async () => {}, getNowMs: () => 1_700_000_000_000 });
     // No hosted Session scope exists in this process, as in the daemon: the Run's own store is the only scope.
     // (A detached Review also persists findings through Review records, which this fixture serves only for a Session.)
@@ -1652,6 +1722,7 @@ describe('ExecutionRunManager (review intent)', () => {
 
   it('refuses review follow-up while running and after cancellation', async () => {
     const manager = createExecutionRunManager({
+      ...createReviewManagerAccountFixture(),
       parentProvider: TEST_PRIMARY_BACKEND_ID,
       cwd: process.cwd(),
       createRuntime: () => createDelayedJsonRuntime(JSON.stringify({ summary: 'Late', findings: [] }), 50_000),
@@ -1681,6 +1752,7 @@ describe('ExecutionRunManager (review intent)', () => {
   it('refuses a retained review handle for a different Agent target', async () => {
     const { createRuntime, loadSessionCalls } = createReviewResumeRuntime();
     const manager = createExecutionRunManager({
+      ...createReviewManagerAccountFixture(),
       parentProvider: TEST_PRIMARY_BACKEND_ID, cwd: process.cwd(),
       createRuntime, sendAcp: async () => {},
     });
@@ -1705,6 +1777,7 @@ describe('ExecutionRunManager (review intent)', () => {
       }) });
       expect((await readRetainedExecutionRunRecord(started.runId))?.state.resumeHandle?.backendTarget).toEqual(wrongTarget);
       recoveredManager = createExecutionRunManager({
+        ...createReviewManagerAccountFixture(),
         parentProvider: TEST_PRIMARY_BACKEND_ID, cwd: process.cwd(),
         createRuntime, sendAcp: async () => {},
       });
@@ -1730,6 +1803,7 @@ describe('ExecutionRunManager (review intent)', () => {
   it('refuses a fresh-child fallback for a non-resumable review', async () => {
     const prompts: string[] = [];
     const manager = createExecutionRunManager({
+      ...createReviewManagerAccountFixture(),
       parentProvider: TEST_PRIMARY_BACKEND_ID,
       cwd: process.cwd(),
       createRuntime: () =>
@@ -1798,6 +1872,7 @@ describe('ExecutionRunManager (review intent)', () => {
   it('refuses a fresh-child fallback when a reviewer has no resume support', async () => {
     const prompts: string[] = [];
     const manager = createExecutionRunManager({
+      ...createReviewManagerAccountFixture(),
       parentProvider: TEST_PRIMARY_BACKEND_ID,
       cwd: process.cwd(),
       createRuntime: () =>
@@ -1869,6 +1944,7 @@ describe('ExecutionRunManager (review intent)', () => {
   it('can stop a running execution run and emit a terminal tool-result', async () => {
     const sent: Array<{ provider: string; body: unknown; meta?: Record<string, unknown> }> = [];
     const manager = createExecutionRunManager({
+      ...createReviewManagerAccountFixture(),
       parentProvider: TEST_PRIMARY_BACKEND_ID,
       cwd: process.cwd(),
       createRuntime: (_opts: { backendId: string; permissionMode: string }) =>
@@ -1948,6 +2024,7 @@ describe('ExecutionRunManager (review intent)', () => {
     });
 
     const manager = createExecutionRunManager({
+      ...createReviewManagerAccountFixture(),
       parentProvider: TEST_PRIMARY_BACKEND_ID,
       cwd: process.cwd(),
       createRuntime: () => runtime,
@@ -2102,6 +2179,7 @@ describe('ExecutionRunManager (streaming sidechain)', () => {
       });
 
     const manager = createExecutionRunManager({
+      ...createReviewManagerAccountFixture(),
       parentProvider: TEST_PRIMARY_BACKEND_ID,
       cwd: process.cwd(),
       createRuntime: () => runtime,
