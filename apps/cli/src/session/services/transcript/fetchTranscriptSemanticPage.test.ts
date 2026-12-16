@@ -10,9 +10,26 @@ vi.mock('@/ui/logger', () => ({
   },
 }));
 
+import { buildTurnChangeSetDiffInput } from '@/agent/tools/diff/buildTurnChangeSetDiffInput';
 import { fetchTranscriptSemanticPage, type FetchTranscriptRawPage } from './fetchTranscriptSemanticPage';
 
 const contentContext = { mode: 'plain', ctx: null } as const;
+
+function createEmptyTurnDiffInput() {
+  return buildTurnChangeSetDiffInput({
+    turnChangeSet: {
+      sessionId: 'session-1',
+      turnId: 'turn-1',
+      seqRange: { startSeqInclusive: 10, endSeqInclusive: 11 },
+      status: 'completed',
+      provider: 'codex',
+      derivedAt: 100,
+      files: [],
+    },
+    source: { protocol: 'acp', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+    rawToolName: 'RepositoryCheckpointDiff',
+  });
+}
 
 describe('fetchTranscriptSemanticPage', () => {
   beforeEach(() => {
@@ -232,22 +249,7 @@ describe('fetchTranscriptSemanticPage', () => {
   });
 
   it('suppresses empty canonical turn diff tool-call/result pairs', async () => {
-    const turnDiffInput = {
-      files: [],
-      _happier: {
-        sessionChangeScope: 'turn',
-        turnId: 'turn-1',
-        sessionId: 'session-1',
-        provider: 'codex',
-        source: 'scm_checkpoint',
-        confidence: 'exact',
-        turnStatus: 'completed',
-        seqRange: {
-          startSeqInclusive: 10,
-          endSeqInclusive: 11,
-        },
-      },
-    };
+    const turnDiffInput = createEmptyTurnDiffInput();
     const fetchPage = vi.fn<FetchTranscriptRawPage>().mockResolvedValueOnce({
       messages: [
         {
@@ -316,23 +318,7 @@ describe('fetchTranscriptSemanticPage', () => {
   });
 
   it('suppresses standalone empty canonical turn diff results when result metadata is present', async () => {
-    const turnDiffResult = {
-      status: 'completed',
-      files: [],
-      _happier: {
-        sessionChangeScope: 'turn',
-        turnId: 'turn-1',
-        sessionId: 'session-1',
-        provider: 'codex',
-        source: 'scm_checkpoint',
-        confidence: 'exact',
-        turnStatus: 'completed',
-        seqRange: {
-          startSeqInclusive: 10,
-          endSeqInclusive: 11,
-        },
-      },
-    };
+    const turnDiffResult = { ...createEmptyTurnDiffInput(), status: 'completed' };
     const fetchPage = vi.fn<FetchTranscriptRawPage>().mockResolvedValueOnce({
       messages: [
         {
