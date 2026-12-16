@@ -269,12 +269,19 @@ export function SessionsLibrary() {
             key: 'folder', title: t('sessionsList.library.folder'), defaultHidden: true, description: t('sessionsList.library.folderShownInTree'),
         }] : anatomy.fields ?? [],
     ), [anatomy, grouped]);
+    const visibleWorkCount = React.useMemo(() => projection.rows.filter(row => row.item.type !== 'header').length,
+        [projection.rows]);
+    const { filterResult: paneFilterResult } = pane;
+    const tabFilterResult = React.useMemo(() => {
+        if (!paneFilterResult || paneFilterResult.matchedCount === visibleWorkCount) return paneFilterResult;
+        return { ...paneFilterResult, matchedCount: visibleWorkCount };
+    }, [paneFilterResult, visibleWorkCount]);
     const spaceDropRef = React.useRef(null);
     const chrome = useSessionListSpaceChrome({
         controller: filters,
         organizationProjectionsByServerId: pane.organizationProjectionsByServerId ?? NO_ORGANIZATION,
         spaceDropRef,
-        filterResult: pane.filterResult,
+        filterResult: tabFilterResult,
         conditionValueCounts: pane.conditionValueCounts,
         onConditionValueCountRequest: pane.onConditionValueCountRequest,
     });
@@ -324,7 +331,6 @@ export function SessionsLibrary() {
         if (!active) return;
         return registerSessionListScopeActionOwner(() => actionController.current);
     }, [active, filters.corpusStorage, filters.retentionScopeKey]);
-    const visibleWorkCount = projection.rows.filter(row => row.item.type !== 'header').length;
     const showEmptyFolders = grouped && !pruneForLibraryFilters && tab !== 'active'
         && (projection.hasFolderRows || projection.groups.some(group => isSessionSectionGroupKey(group.key)));
     const base = useSessionsLibraryCoverage(active);

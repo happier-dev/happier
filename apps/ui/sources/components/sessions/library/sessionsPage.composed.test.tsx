@@ -372,6 +372,8 @@ it('names who started each Session from its own Home, with one People read per H
 it.each([{ session: null, scene: 'first-run' }, { session: 'finished', scene: 'active-empty' }] as const)(
     'shows $scene only after the new Account’s Active query settles', async ({ session, scene }) => {
         const response = createDeferred<void>();
+        const sessions = session === null ? [] : Array.from({ length: 12 }, (_, index) =>
+            record(index === 0 ? session : `${session}-${index}`, false));
         const accountId = 'fresh-' + scene;
         const homes = await serveSessionActionHome({
             homes: [{ key: 'fresh', serverUrl: 'https://sessions-' + scene + '.test', accountId, currentAccount: true }],
@@ -380,7 +382,7 @@ it.each([{ session: null, scene: 'first-run' }, { session: 'finished', scene: 'a
                     return Response.json(features());
                 }
                 if (request.path === '/v2/sessions/query') return response.promise.then(() => Response.json(createSessionListSourceFixture({
-                    sessions: session === null ? [] : [record(session, false)],
+                    sessions,
                     hasNext: false, nextCursor: null, attentionNextCursor: null, attentionHasNext: false,
                 })));
                 if (request.path === WORKFLOW_RUN_STORAGE_HTTP_PATH && request.method === 'POST') {
@@ -416,7 +418,13 @@ it.each([{ session: null, scene: 'first-run' }, { session: 'finished', scene: 'a
                     expect(screen.findHostByTestId('sessions-library:' + scene), screen.getTextContent()).not.toBeNull();
                 });
                 if (session !== null) {
+                    const { CollectionFilterMenu } = await import('@happier-dev/plugin-ui/components');
+                    const filterDoneLabels = () => screen.findAllByType(CollectionFilterMenu)
+                        .filter(menu => menu.props.testID === 'session-list-filter-open')
+                        .map(menu => menu.props.filter.doneLabel);
+                    expect(filterDoneLabels()).toEqual([t('sessionsList.filterShowCount', { count: 0 })]);
                     await screen.pressByTestIdAsync('sessions-library:show-all');
+                    expect(filterDoneLabels()).toEqual([t('sessionsList.filterShowCount', { count: 12 })]);
                     await measureMountedCollections(screen);
                     const row = buildSessionListIndexNodeId({ type: 'session', serverId: homes.homes.fresh!.id, sessionId: session });
                     await expect.poll(() => screen.findHostByTestId('sessions-library-row:' + row)).not.toBeNull();
