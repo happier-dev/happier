@@ -49,6 +49,7 @@ import { hrefForDestinationRef } from '@/components/appShell/destinations/compac
 import { resolveWorkspaceDestinationEntityItem } from '@/components/appShell/workspace/workspaceEntitySource';
 import { useDragSessionWindowBounds } from '@/components/ui/treeDragDrop/registry/useDragSessionWindowBounds';
 import type { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { placeSideChatDraft } from './sideChatDraftPlacement';
 import { SideChatContext, type SideChatTarget } from './SideChatProvider';
 import {
     SideChatDockedContext,
@@ -306,6 +307,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
     const switcherOrigin = React.useRef<{ owner: SideChatPresentation; target: FocusReturnTarget } | null>(null);
     const [switcher, setSwitcher] = React.useState<{ owner: SideChatPresentation; anchor: SwitcherAnchor } | null>(null);
     const [draft, setDraft] = React.useState<ActiveSideChatDraft | null>(null);
+    const uiContext = useOptionalCurrentUiContextReader();
     const draftPresented = React.useRef<typeof draft>(null);
     const activeSwitcher = switcher && switcher.owner === presentation ? switcher : null;
     const activeDraft = draft?.owner === presentation ? draft : null;
@@ -391,19 +393,21 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         if (!isSideChatOverlayPresented(presentation.read(), draftPresented.current !== null)) {
             focusOrigin.current = switcherOrigin.current?.target ?? null;
         }
-        setDraft({ owner: presentation, route: captureSideChatCurrentUiRoute(recordRef), frame: presentation.createFrame() });
+        const params = placeSideChatDraft(lifetime.scope, uiContext?.readCurrentSessionAddress?.() ?? null);
+        setDraft({ owner: presentation, route: captureSideChatCurrentUiRoute(recordRef), seed: { params }, frame: presentation.createFrame() });
         closeSwitcher();
-    }, [closeSwitcher, lifetime, presentation]);
+    }, [closeSwitcher, lifetime, presentation, uiContext]);
     const openDraft = React.useCallback((scope: ServerAccountScope, seed: SeededDraft) => {
         if (!presentation || !lifetime?.isCurrent() || !areServerAccountScopesEqual(scope, lifetime.scope)) return false;
         if (!isSideChatOverlayPresented(presentation.read(), draftPresented.current !== null)) {
             focusOrigin.current = typeof document === 'undefined'
                 ? TextInput.State?.currentlyFocusedInput?.() ?? null : readDocumentFocusReturnTarget(document);
         }
-        setDraft({ owner: presentation, route: captureSideChatCurrentUiRoute(seed.recordRef), seed, frame: presentation.createFrame() });
+        const params = placeSideChatDraft(scope, uiContext?.readCurrentSessionAddress?.() ?? null, seed.params);
+        setDraft({ owner: presentation, route: captureSideChatCurrentUiRoute(seed.recordRef), seed: { ...seed, params }, frame: presentation.createFrame() });
         closeSwitcher();
         return true;
-    }, [closeSwitcher, lifetime, presentation]);
+    }, [closeSwitcher, lifetime, presentation, uiContext]);
     const closeNew = React.useCallback(() => {
         setDraft(null);
         restoreFocusToBestTarget({ current: focusOrigin.current }, launcherControl);
