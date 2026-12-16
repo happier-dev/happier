@@ -287,7 +287,7 @@ export async function acquireCanonicalExternalSessionFollowLease(params: Readonl
     };
 
     const commitProgress = async (
-        current: ExternalSessionFollowSource,
+        current: CanonicalExternalSessionFollowLink,
         observedProgress: ExternalSessionObservedProgress | null,
         nextCursor: string,
     ): Promise<boolean> => {
