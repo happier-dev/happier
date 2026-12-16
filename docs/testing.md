@@ -2339,6 +2339,19 @@ start your own one-shot service with `systemd-run --user`, keep
 worktree, and run the launcher directly or as the shell's final `exec`.
 Before replacing a cancelled run, confirm its ticket or slot cleared on the worker.
 
+An exact-launch wrapper that writes scratch on the controller can check the
+filesystem where it writes before launching. Give the recipe's observed peak
+write budget in bytes. For example, a framed transfer that spools a compressed
+archive with a 700 MB budget uses the following preflight.
+
+```bash
+node scripts/testing/checkExactControllerDisk.mjs 700000000 "${TMPDIR:-/tmp}"
+```
+
+The check adds the 8.6 GB emergency reserve to the stated write budget. Exit 75
+means that filesystem has less space than the launch actually needs. Worker
+admission checks the worker filesystem independently.
+
 On Linux the standalone exact runner can recover once from SSH loss while
 waiting for admission. It spreads reconnects over one minute, keeping the
 original arrival, priority, worker and transferred trees. Recovery needs the
