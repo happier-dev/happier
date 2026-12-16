@@ -283,6 +283,7 @@ export type { AgentSessionNativeToolBridgeConfig } from '../../agentRuntime/proj
 export type { AgentSessionNativeToolDescriptor } from '../../agentRuntime/projections.js';
 export type { AgentSessionInFlightConfigurationOutcome } from '../../agentRuntime/projections.js';
 export type { AgentSessionInput } from '../../agentRuntime/projections.js';
+export { agentSessionMcpStreamableHttp } from '../../agentRuntime/projections.js';
 export type { AgentSessionMcpLaunchConfig } from '../../agentRuntime/projections.js';
 export type { AgentSessionMcpToolPolicy } from '../../agentRuntime/projections.js';
 export type { AgentSessionSkillDelivery } from '../../agentRuntime/projections.js';

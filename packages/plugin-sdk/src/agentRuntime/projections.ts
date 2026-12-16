@@ -1,5 +1,6 @@
 /** @moduleRealm daemon */
 export { canPublishSessionResumeIdentity, readDistinctNativeForkChildSessionId } from './sessionIdentity.js';
+export { agentSessionMcpStreamableHttp } from './session.js';
 export { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 export { compareVersions, isNewerVersion } from '@happier-dev/protocol/updates/versionComparison';
 export { sessionRuntimeScheduledWakesEqual } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';

@@ -1,4 +1,5 @@
 import { createNativeAgentInputRequest, isNativeAgentTurnTerminal, isProviderAttachTerminalHost, matchesNativeAgentInput } from '@happier-dev/agents';
+import { agentSessionMcpStreamableHttp } from '@happier-dev/plugin-sdk/agents/runtime';
 import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { readSessionModelSelectionProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
 import { createSessionHolderAdoptedTurnReader, hasSessionHolderAdoptToken } from '@/subprocess/supervision/sessionHolder';
@@ -1137,6 +1138,7 @@ export function toAgentSessionMcpLaunchConfigs(
         }
         cloned[name] = Object.freeze({
             command: server.command,
+            ...(server[agentSessionMcpStreamableHttp] ? { [agentSessionMcpStreamableHttp]: server[agentSessionMcpStreamableHttp] } : {}),
             ...(server.args === undefined ? {} : { args: Object.freeze([...server.args]) }),
             ...(server.env === undefined ? {} : { env: Object.freeze({ ...server.env }) }),
             ...(toolPolicy?.unlistedTools === 'deny'

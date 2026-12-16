@@ -19,7 +19,11 @@ export type SessionMcpEndpointHandlers = Readonly<{
     handleUpgrade: (request: IncomingMessage, socket: Socket, head: Buffer) => unknown;
 }>;
 
+export type SessionMcpStreamableHttpContext = Extract<SessionMcpLocalContext, { url: string }>;
+
 export type SessionMcpEndpointRegistration = Readonly<{
+    /** Present only while this registration serves authenticated Streamable HTTP over TCP. */
+    readonly streamableHttpContext: SessionMcpStreamableHttpContext | undefined;
     /** This Session's private context: the host endpoint and this Session's own bearer. */
     readonly localContext: SessionMcpLocalContext | undefined;
     /** The Agent-visible context file (the endpoint only, no bearer); shared by the endpoint's Sessions. */
@@ -207,6 +211,9 @@ export async function registerSessionMcpEndpointSession(
         if (endpoint.sessions.size === 0 && endpoints.get(key) !== opening) await closeEndpoint(endpoint);
     };
     return {
+        get streamableHttpContext() {
+            return !session.retired && session.handleRequest && localContext && 'url' in localContext ? localContext : undefined;
+        },
         get localContext() { return session.retired ? undefined : localContext; },
         get contextFilePath() { return session.retired ? undefined : endpoint.transport.contextFilePath; },
         get url() { return session.retired ? undefined : endpoint.transport.url; },

@@ -1,3 +1,4 @@
+import { agentSessionMcpStreamableHttp } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createCodexManagedHooks } from './managedHooks.js';
 import { projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
 import { AGENT_UNSUPPORTED_CONTENT_TEXT } from '@happier-dev/plugin-sdk/sessions/file-stores';
@@ -358,7 +359,7 @@ type CodexAppServerRuntimeParams = CodexAppServerRuntimeTarget & Readonly<{
   initialProviderModel?: NonNullable<AgentSessionOpenRequest['providerBinding']>['model'];
   connectedAccountService?: Readonly<{ pluginId: string; localId: string }>;
   processEnv?: Readonly<Record<string, string | undefined>>;
-  mcpServers?: unknown;
+  mcpServers?: AgentSessionOpenRequest['mcpServers'];
   mcpToolPolicy?: AgentSessionOpenRequest['mcpToolPolicy'];
   functionTools?: AgentSessionOpenRequest['functionTools'];
   promptProfile?: AgentSessionOpenRequest['promptProfile'];
@@ -782,12 +783,11 @@ function buildCodexAppServerTurnFailureIssue(
   };
 }
 
-function normalizeMcpServers(value: unknown): Readonly<Record<string, CodexAppServerMcpServerConfig>> {
-  const record = readRecord(value);
-  if (!record) return {};
+function normalizeMcpServers(
+  servers: AgentSessionOpenRequest['mcpServers'],
+): Readonly<Record<string, CodexAppServerMcpServerConfig>> {
   const output: Record<string, CodexAppServerMcpServerConfig> = {};
-  for (const [name, rawConfig] of Object.entries(record)) {
-    const config = readRecord(rawConfig);
+  for (const [name, config] of Object.entries(servers ?? {})) {
     const command = trimStringValue(config?.command);
     if (!command) continue;
     output[name] = {
@@ -796,6 +796,7 @@ function normalizeMcpServers(value: unknown): Readonly<Record<string, CodexAppSe
         ? config.args.filter((arg): arg is string => typeof arg === 'string')
         : [],
       env: readStringRecord(config?.env),
+      ...(config[agentSessionMcpStreamableHttp] ? { [agentSessionMcpStreamableHttp]: config[agentSessionMcpStreamableHttp] } : {}),
       ...(Array.isArray(config?.enabledTools)
         ? { enabledTools: config.enabledTools.filter((tool): tool is string => typeof tool === 'string') }
         : {}),

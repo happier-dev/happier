@@ -66,7 +66,12 @@ export type AgentLaunchEnvironment = Readonly<{
   unset: readonly string[];
 }>;
 
+/** Private launch data is excluded from MCP configs serialized for other Agent transports. */
+export const agentSessionMcpStreamableHttp = Symbol.for('happier.agentSessionMcpStreamableHttp');
+
 export type AgentSessionMcpLaunchConfig = Readonly<{
+  /** Put this header only in private launch configuration. Never log or persist the credential. */
+  [agentSessionMcpStreamableHttp]?: Readonly<{ url: string; authorization: string }>;
   command: string;
   /** Host-filtered real tool catalog; an empty list exposes no tools. */
   enabledTools?: readonly string[];

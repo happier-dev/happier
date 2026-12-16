@@ -1658,6 +1658,33 @@ describe('native Codex attachment preparation', () => {
     );
   });
 
+  it('sends an offered Streamable HTTP registration through thread RPC only', async () => {
+    const url = 'http://127.0.0.1:8123';
+    const authorization = 'Bearer owned-registration';
+    const mcpServers = {
+      happier: {
+        command: 'fixture-relay',
+        [Symbol.for('happier.agentSessionMcpStreamableHttp')]: { url, authorization },
+      },
+    };
+    const launches: Array<readonly string[]> = [];
+    await withFixture(async ({ openConfiguredSession, requests }) => {
+      await openConfiguredSession();
+      const config = requests.find(request => request.method === 'thread/start')?.params.config;
+      expect(config).toMatchObject({
+        'mcp_servers.happier.url': url,
+        'mcp_servers.happier.http_headers': { Authorization: authorization },
+        'mcp_servers.happier.required': true,
+      });
+      expect(config).not.toHaveProperty(['mcp_servers.happier.command']);
+      expect(launches[0]?.join(' ')).not.toContain(authorization);
+      expect(launches[0]?.join(' ')).not.toContain(url);
+    }, {
+      mcpServers,
+      observer: { recordAppServerRequest() {}, recordLaunch: launch => { launches.push(launch.argv); } },
+    });
+  });
+
   it('binds the host-frozen raw MCP configuration to the native thread, not the app-server launch', async () => {
     const mcpServers = Object.freeze({
       happier: Object.freeze({

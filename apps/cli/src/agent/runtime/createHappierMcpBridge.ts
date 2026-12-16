@@ -3,6 +3,7 @@ import type { HappyMcpSessionClient, HappyMcpServerStartupPhase } from '@/mcp/st
 import { resolveAgentSessionHolderExecutablePath } from '@/subprocess/supervision/sessionHolder'
 import { readSessionTargetPlacement, resolveSessionAgentMcpContextFile } from '@/subprocess/supervision/sessionTargetRelay'
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope'
+import { agentSessionMcpStreamableHttp } from '@happier-dev/plugin-sdk/agents/runtime'
 import type { McpServerConfig } from '@/agent'
 import type { StoredCredentials } from '@/persistence'
 import type { RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider'
@@ -10,6 +11,7 @@ import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/contro
 import { SESSION_MCP_CONTEXT_FILE_ENV, SessionMcpUnavailableError, supportsSessionMcpLocalTransport, type SessionMcpLocalContext, type SessionMcpLocalTransportOptions } from '@/mcp/runtime/sessionMcpLocalTransport'
 import { SESSION_MCP_BEARER_ENV, SESSION_MCP_REGISTRATION_ENV, sessionMcpRegistrationId } from '@/mcp/runtime/sessionMcpLocalContext'
 import type { SessionMcpCustomToolsBridge } from '@/mcp/runtime/sessionMcpToolsBridge'
+import type { SessionMcpStreamableHttpContext } from '@/mcp/runtime/sessionMcpHostEndpoint'
 import type { startHappyServer } from '@/mcp/startHappyServer'
 import type {
   AccountSettings,
@@ -19,13 +21,15 @@ import type {
 } from '@happier-dev/protocol'
 
 /**
- * Every Session MCP registration has a private context (socket or Windows loopback + bearer). Agents
- * launch the native relay mode of the shipped holder, which pipes MCP stdio to the Session's
- * endpoint; this host serves every tool in-process (no per-Session bridge process). The relay
- * reads its context file path and registration bearer; it starts no tools and reads no settings.
+ * Stdio clients launch the shipped holder's native relay to the Session's endpoint.
+ * HTTP-capable clients can use an existing authenticated loopback registration directly.
  */
 export function resolveHappierMcpServerConfig(
-  server: Readonly<{ localContext?: SessionMcpLocalContext; contextFilePath?: string }>,
+  server: Readonly<{
+    localContext?: SessionMcpLocalContext
+    contextFilePath?: string
+    streamableHttpContext?: SessionMcpStreamableHttpContext
+  }>,
   managedHappierBinaryPath?: string,
 ): McpServerConfig {
   if (!server.localContext) throw new SessionMcpUnavailableError()
@@ -42,8 +46,13 @@ export function resolveHappierMcpServerConfig(
     ...(contextFilePath ? { [SESSION_MCP_CONTEXT_FILE_ENV]: contextFilePath } : {}),
     [SESSION_MCP_BEARER_ENV]: server.localContext.bearerToken,
   }
+  const endpoint = placed ? undefined : server.streamableHttpContext
   return { command: resolveAgentSessionHolderExecutablePath(managedHappierBinaryPath), args: ['mcp-relay'],
-    ...(relayEnvironment ? { env: relayEnvironment } : {}) }
+    env: relayEnvironment,
+    ...(endpoint ? { [agentSessionMcpStreamableHttp]: {
+      url: endpoint.url, authorization: `Bearer ${endpoint.bearerToken}`,
+    } } : {}),
+  }
 }
 
 type HappierMcpBridgeOptions = {

@@ -1,5 +1,5 @@
-import { listHappierToolAutoApprovedNamesV1 } from '@happier-dev/plugin-sdk/agents/runtime';
-import type { AgentSessionConfigurationSnapshot, AgentSessionMcpToolPolicy, AgentSessionOpenRequest, AgentSessionSkillDelivery } from '@happier-dev/plugin-sdk/agents/runtime';
+import { agentSessionMcpStreamableHttp, listHappierToolAutoApprovedNamesV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionConfigurationSnapshot, AgentSessionMcpLaunchConfig, AgentSessionMcpToolPolicy, AgentSessionOpenRequest, AgentSessionSkillDelivery } from '@happier-dev/plugin-sdk/agents/runtime';
 import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 
 import {
@@ -10,12 +10,7 @@ import { readCodexAppServerStartupRpcTimeoutMs } from '../client/timeout.js';
 import { readCodexMcpServerKeysFromConfigToml } from '../../../mcp/configServers.js';
 import { resolveCodexTerminalPermissionPolicy } from '../../terminal/permissionPolicy.js';
 
-export type CodexAppServerMcpServerConfig = Readonly<{
-    command: string;
-    args?: readonly string[];
-    env?: Readonly<Record<string, string>>;
-    enabledTools?: readonly string[];
-}>;
+export type CodexAppServerMcpServerConfig = AgentSessionMcpLaunchConfig;
 
 type CodexToolRestrictionConfiguration = Pick<AgentSessionConfigurationSnapshot, 'allowedTools' | 'unlistedTools'>;
 
@@ -225,16 +220,22 @@ export function buildCodexAppServerConfigOverrides(
             });
         }
 
-        mcpConfig[`mcp_servers.${injectedKey}.command`] = config.command;
-        if (Array.isArray(config.args) && config.args.length > 0) {
-            mcpConfig[`mcp_servers.${injectedKey}.args`] = [...config.args];
-        }
-        if (config.env && Object.keys(config.env).length > 0) {
-            const sortedEnv: Record<string, string> = {};
-            for (const [key, value] of Object.entries(config.env).sort(([left], [right]) => left.localeCompare(right))) {
-                sortedEnv[key] = value;
+        const endpoint = config[agentSessionMcpStreamableHttp];
+        if (endpoint) {
+            mcpConfig[`mcp_servers.${injectedKey}.url`] = endpoint.url;
+            mcpConfig[`mcp_servers.${injectedKey}.http_headers`] = { Authorization: endpoint.authorization };
+        } else {
+            mcpConfig[`mcp_servers.${injectedKey}.command`] = config.command;
+            if (Array.isArray(config.args) && config.args.length > 0) {
+                mcpConfig[`mcp_servers.${injectedKey}.args`] = [...config.args];
             }
-            mcpConfig[`mcp_servers.${injectedKey}.env`] = sortedEnv;
+            if (config.env && Object.keys(config.env).length > 0) {
+                const sortedEnv: Record<string, string> = {};
+                for (const [key, value] of Object.entries(config.env).sort(([left], [right]) => left.localeCompare(right))) {
+                    sortedEnv[key] = value;
+                }
+                mcpConfig[`mcp_servers.${injectedKey}.env`] = sortedEnv;
+            }
         }
         mcpConfig[`mcp_servers.${injectedKey}.enabled`] = true;
         if (isFirstPartyHappierMcpBridgeServerName(serverName)) {

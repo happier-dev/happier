@@ -3960,6 +3960,11 @@ unavailable refresh fails closed. A cancelled request ends its own wait, and
 Session shutdown cancels the shared read. Replies without an acknowledged signal
 contract retain per-request freshness. Daemonless runtimes retain their explicit
 registry lease. Effects still require the current contributor occurrence.
+Codex app-server uses direct Streamable HTTP when the existing Session MCP
+registration has an authenticated loopback listener. This includes Windows
+Sessions and direct-placement Runs. Its thread RPC supplies the registration's
+bearer. Unix-socket registrations, placed Agents, and relay-only servers use the
+native holder relay. The same registration owner retires either transport.
 These are 0.3 development-source contracts.
 
 Accepted spawn nonce observation uses the daemon Session startup budget by default. Explicit finite observation durations are not reduced by phase-local caps; detached abandoned-spawn stop/archive observation retains its separate ten-minute default. The CLI nonce observer, daemon nonce endpoint, target RPC handler and shared acknowledgement race re-arm long deadlines in Node-supported timer chunks. Relay forwarding retains Socket.IO's native signed-timer boundary (about 24.8 days), so these local owners do not establish unbounded end-to-end relay observation.

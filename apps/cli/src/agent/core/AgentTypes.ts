@@ -1,10 +1,11 @@
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import type { AgentRuntimeKind } from '@happier-dev/agents';
+import type { AgentSessionMcpLaunchConfig, agentSessionMcpStreamableHttp } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import type { SessionId } from './AgentMessage';
 
 /** MCP server configuration for tools */
-export interface McpServerConfig {
+export interface McpServerConfig extends Pick<AgentSessionMcpLaunchConfig, typeof agentSessionMcpStreamableHttp> {
   command: string;
   args?: string[];
   env?: Record<string, string>;

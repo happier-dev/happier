@@ -1,3 +1,4 @@
+import type { agentSessionMcpStreamableHttp } from './agentRuntime/session.js';
 import type {
   AgentAcpRuntimeDefinition,
   AgentAcpRuntimeOptions,
@@ -545,7 +546,7 @@ type _SessionOpenMustNotExposeASecondPermissionOrMcpOwner = AssertNever<
 >;
 
 type _SessionMcpLaunchConfigMustStayDataOnly = AssertTrue<
-  Equal<keyof AgentSessionMcpLaunchConfig, 'command' | 'args' | 'env' | 'enabledTools'>
+  Equal<keyof AgentSessionMcpLaunchConfig, 'command' | 'args' | 'env' | 'enabledTools' | typeof agentSessionMcpStreamableHttp>
 >;
 
 type _SessionOpenMustCarryOnlyBoundedMcpLaunchConfigs = AssertTrue<

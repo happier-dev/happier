@@ -594,6 +594,7 @@ export async function startHappyServer(
     return {
         url: baseUrl,
         get localContext() { return registration?.localContext; },
+        get streamableHttpContext() { return registration?.streamableHttpContext; },
         ...(registration?.contextFilePath ? { contextFilePath: registration.contextFilePath } : {}),
         toolNames: toolNamesSnapshot,
         readToolNames: async (signal?: AbortSignal) => {
