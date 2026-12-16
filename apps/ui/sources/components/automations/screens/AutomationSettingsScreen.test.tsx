@@ -123,7 +123,7 @@ describe('AutomationSettingsScreen', () => {
             const beforeReads = harness.requestsFor('/v3/automations/settings').length;
             const screen = await renderScreen(<DestinationInstanceHost tabId="run-settings"
                 ref={{ kind: 'workflows', params: {} }} pathname="/workflows/settings"
-                focused visible phone navigation={router}>
+                focused visible phone navigation={{ push: router.push, replace: router.replace, back: router.back, canGoBack: router.canGoBack }}>
                 <AutomationSettingsScreen />
             </DestinationInstanceHost>);
             try {
@@ -160,7 +160,7 @@ describe('AutomationSettingsScreen', () => {
         } });
         const screen = await renderScreen(<DestinationInstanceHost tabId="run-settings"
             ref={{ kind: 'workflows', params: {} }} pathname="/workflows/settings"
-            focused visible phone navigation={router}>
+            focused visible phone navigation={{ push: router.push, replace: router.replace, back: router.back, canGoBack: router.canGoBack }}>
             <AutomationSettingsScreen />
         </DestinationInstanceHost>);
         try {

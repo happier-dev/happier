@@ -2,6 +2,7 @@
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import * as React from 'react';
 import { act } from 'react';
+import type { View as NativeViewInstance, ViewProps } from 'react-native';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { DefaultTheme, ThemeProvider } from 'expo-router/build/react-navigation/native/index';
@@ -70,12 +71,13 @@ vi.mock('expo-router/build/react-navigation/bottom-tabs/index', async () => ({
 vi.mock('react-native', async () => {
     const React = await import('react');
     const native = await (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock();
-    const View = React.forwardRef<React.ComponentRef<typeof native.View>, React.ComponentProps<typeof native.View>>((props, ref) => {
+    const NativeView = native.View as unknown as React.ComponentType<ViewProps & { ref?: React.Ref<NativeViewInstance> }>;
+    const View = React.forwardRef<NativeViewInstance, ViewProps>((props, ref) => {
         React.useLayoutEffect(() => {
             if (!viewport.measure || typeof props.onLayout !== 'function') return;
             props.onLayout(createLayoutChangeEvent({ x: 0, y: 0, width: viewport.width, height: 24 }));
         }, [props.onLayout, viewport.width]);
-        return React.createElement(native.View, { ...props, ref });
+        return React.createElement(NativeView, { ...props, ref });
     });
     const subscribe = (listener: () => void) => {
         viewport.listeners.add(listener);

@@ -9,9 +9,9 @@ import { WizardStepDots } from './WizardStepDots';
 vi.mock('react-native', async () => {
     const rnw = await (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock();
     // RNW deliberately swaps in instant timing under NODE_ENV=test. Exercise its shipped driver.
-    const { default: timing } = await vi.importActual<{ default: typeof rnw.Animated }>('react-native-web/dist/vendor/react-native/Animated/AnimatedImplementation');
-    const { default: View } = await vi.importActual<{ default: typeof rnw.Animated.View }>('react-native-web/dist/vendor/react-native/Animated/components/AnimatedView');
-    return { ...rnw, Animated: { ...rnw.Animated, ...timing, View } };
+    const { default: timing } = await vi.importActual<{ default: object }>('react-native-web/dist/vendor/react-native/Animated/AnimatedImplementation');
+    const { default: View } = await vi.importActual<{ default: unknown }>('react-native-web/dist/vendor/react-native/Animated/components/AnimatedView');
+    return { ...rnw, Animated: { ...(rnw.Animated as object), ...timing, View } };
 });
 vi.mock('react-native-unistyles', async () =>
     (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());

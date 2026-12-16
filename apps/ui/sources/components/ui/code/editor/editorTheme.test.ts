@@ -178,8 +178,8 @@ describe('the Monaco theme resolved by Monaco itself', () => {
         const drawn = [];
         for (const [, language, code, word] of samples) {
             const at = code.indexOf(word);
-            const token = (await tokenizeWithMonaco(code, language)).findLast(({ offset }) => offset <= at)!.type;
-            const read = highlighter.codeToTokensBase(code, { lang: language, theme: readTheme.name! })[0]!.findLast(({ offset }) => offset <= at)!;
+            const token = (await tokenizeWithMonaco(code, language)).filter(({ offset }) => offset <= at).at(-1)!.type;
+            const read = highlighter.codeToTokensBase(code, { lang: language, theme: readTheme.name! })[0]!.filter(({ offset }) => offset <= at).at(-1)!;
             drawn.push({ token, editor: roleOf(monacoTheme, token), read: roleOfColor(read.color!.toLowerCase()) });
         }
         highlighter.dispose();
