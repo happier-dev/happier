@@ -26,6 +26,17 @@ import { projectPluginThemeLibraryEntry } from '@/theme/profiles/themeProfilePre
 import { usePluginThemeList } from '@/theme/profiles/usePluginThemeList';
 import { storeThemeSummary, type StoreThemeItem } from './storeThemes';
 import { storeBuiltInPets, storePetSummary, type StorePetItem } from './storePets';
+import type { StoreListingReference } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
+import {
+    StoreAgentKindListing, StoreArtifactKindListing, StoreBrowserExtensionKindListing, StoreContributedKindListing,
+    StoreContributionListing, StoreMcpKindListing, StorePetKindListing, StorePluginKindListing, StoreSkillKindListing,
+    StoreSoftwareKindListing, StoreStarterKindListing, StoreThemeKindListing, type RegistryListingProps, type StoreKindListingProps,
+} from '../StoreListingController';
+import {
+    openStoreListingPrimaryAction, openStoreMcpPrimaryAction, openStoreSkillPrimaryAction, openStoreAgentPrimaryAction,
+    openStoreStarterPrimaryAction, openStoreContributionPrimaryAction, type StorePrimaryAction,
+} from './useStoreOpenReference';
+
 export type { InstalledAppRow } from './storeApps';
 export type { InstalledAssetRow } from './storeAssetsInstalled';
 export type { InstalledBrowserExtensionRow } from './storeBrowserExtensions';
@@ -178,23 +189,67 @@ function pluginSummary(item: PluginMarketplaceCatalogEntry): StoreItemSummary<Pl
         title: item.title, description: item.description };
 }
 
+type StoreOpenListing = React.ComponentType<StoreKindListingProps>;
+
+function registryListing(Listing: React.ComponentType<RegistryListingProps>): StoreOpenListing {
+    return function RegistryKindListing(props) {
+        return props.reference.type === 'registryItem' ? React.createElement(Listing, { ...props, reference: props.reference })
+            : props.children({ kind: 'unavailable' });
+    };
+}
+
+type StoreKindBinding = Readonly<{
+    summary: (item: never) => StoreItemSummary<unknown>;
+    useList: (input: StoreListInput, demand: StoreDemand) => unknown;
+    openListing: StoreOpenListing;
+    primaryAction: StorePrimaryAction;
+    useInstalled: ((...args: never[]) => unknown) | undefined;
+}>;
+
 /** Closed host UI adapters. Each kind is mounted by a static leaf; never iterate this map to call hooks. */
 export const storeKinds = {
-    app: { ...APP_STORE_KIND, summary: registrySummary, useList: useAppList, useInstalled: useInstalledApps },
-    theme: { summary: storeThemeSummary, useList: useThemeList, useInstalled: useInstalledThemes },
-    pet: { summary: storePetSummary, useList: usePetList, useInstalled: undefined },
+    app: { ...APP_STORE_KIND, summary: registrySummary, useList: useAppList, useInstalled: useInstalledApps,
+        openListing: StoreContributedKindListing, primaryAction: openStoreListingPrimaryAction },
+    theme: { summary: storeThemeSummary, useList: useThemeList, useInstalled: useInstalledThemes,
+        openListing: StoreThemeKindListing, primaryAction: openStoreListingPrimaryAction },
+    pet: { summary: storePetSummary, useList: usePetList, useInstalled: undefined,
+        openListing: StorePetKindListing, primaryAction: openStoreListingPrimaryAction },
     // Software second: what a Machine runs sits beside the Apps it hosts (S40-R02).
-    software: { summary: softwareSummary, useList: useSoftwareList, useInstalled: useInstalledSoftware },
-    designSystem: { summary: registrySummary, useList: useDesignSystemList, useInstalled: undefined },
-    asset: { summary: registrySummary, useList: useAssetList, useInstalled: useInstalledAssets },
-    starter: { summary: registrySummary, useList: useStarterList, useInstalled: undefined },
-    browserExtension: { summary: registrySummary, useList: useBrowserExtensionList, useInstalled: useInstalledBrowserExtensions },
-    mcpServer: { summary: registrySummary, useList: useMcpList, useInstalled: useInstalledMcpServers },
-    skill: { summary: registrySummary, useList: useSkillList, useInstalled: useInstalledSkills },
-    agent: { summary: agentSummary, useList: useAgentList, useInstalled: useInstalledAgents },
-    provider: { summary: providerSummary, useList: useProviderList, useInstalled: useInstalledProviders },
-    plugin: { summary: pluginSummary, useList: usePluginList, useInstalled: useInstalledPlugins },
-} as const;
+    software: { summary: softwareSummary, useList: useSoftwareList, useInstalled: useInstalledSoftware,
+        openListing: StoreSoftwareKindListing, primaryAction: openStoreListingPrimaryAction },
+    designSystem: { summary: registrySummary, useList: useDesignSystemList, useInstalled: undefined,
+        openListing: registryListing(StoreArtifactKindListing), primaryAction: openStoreListingPrimaryAction },
+    asset: { summary: registrySummary, useList: useAssetList, useInstalled: useInstalledAssets,
+        openListing: registryListing(StoreArtifactKindListing), primaryAction: openStoreListingPrimaryAction },
+    starter: { summary: registrySummary, useList: useStarterList, useInstalled: undefined,
+        openListing: registryListing(StoreStarterKindListing), primaryAction: openStoreStarterPrimaryAction },
+    browserExtension: { summary: registrySummary, useList: useBrowserExtensionList, useInstalled: useInstalledBrowserExtensions,
+        openListing: registryListing(StoreBrowserExtensionKindListing), primaryAction: openStoreListingPrimaryAction },
+    mcpServer: { summary: registrySummary, useList: useMcpList, useInstalled: useInstalledMcpServers,
+        openListing: registryListing(StoreMcpKindListing), primaryAction: openStoreMcpPrimaryAction },
+    skill: { summary: registrySummary, useList: useSkillList, useInstalled: useInstalledSkills,
+        openListing: registryListing(StoreSkillKindListing), primaryAction: openStoreSkillPrimaryAction },
+    agent: { summary: agentSummary, useList: useAgentList, useInstalled: useInstalledAgents,
+        openListing: StoreAgentKindListing, primaryAction: openStoreAgentPrimaryAction },
+    provider: { summary: providerSummary, useList: useProviderList, useInstalled: useInstalledProviders,
+        openListing: StoreContributionListing, primaryAction: openStoreContributionPrimaryAction },
+    plugin: { summary: pluginSummary, useList: usePluginList, useInstalled: useInstalledPlugins,
+        openListing: registryListing(StorePluginKindListing), primaryAction: openStoreListingPrimaryAction },
+} as const satisfies Readonly<Record<string, StoreKindBinding>>;
+
+export function getStoreKindBinding(reference: StoreListingReference): StoreKindBinding | undefined {
+    switch (reference.type) {
+        case 'registryItem':
+            return Object.hasOwn(storeKinds, reference.kind) ? storeKinds[reference.kind as StoreKind] : undefined;
+        case 'storeKind':
+            return reference.kind === APP_STORE_KIND.key ? storeKinds.app : undefined;
+        case 'agentContribution': return storeKinds.agent;
+        case 'providerContribution': return storeKinds.provider;
+        case 'builtInPet': return storeKinds.pet;
+        case 'pluginTheme': return storeKinds.theme;
+        case 'software': return storeKinds.software;
+    }
+}
 export type StoreKind = keyof typeof storeKinds;
 /** Adapter declaration order is the shared browse/search order. */
 export const STORE_KIND_ORDER: readonly StoreKind[] = Object.keys(storeKinds) as StoreKind[];

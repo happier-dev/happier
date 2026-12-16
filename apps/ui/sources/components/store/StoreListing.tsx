@@ -45,12 +45,8 @@ import {
   StoreListingController,
   type StoreListingState,
 } from './StoreListingController';
-import { StoreSoftwareRouteListing } from './StoreSoftwarePage';
-import { StoreKindSurface } from './StoreKindSurface';
 import { releaseMcpAddDraftContinuation } from '@/components/settings/mcpServers/add/mcpAddDraftState';
 import { StoreThemeListing } from './StoreThemeListing';
-import { StorePluginThemeListingController } from './StorePluginThemeListingController';
-import { StorePetListingController } from './StorePetListingController';
 import { storeKindWord } from './catalog/storeKindCopy';
 
 type Presentation = 'pane' | 'page';
@@ -323,30 +319,10 @@ export function StoreListingBody(
   const focused = useIsFocused();
   const size: SurfaceStateSize =
     props.presentation === 'pane' ? 'details' : phone ? 'phone' : 'page';
-  if (props.reference.type === 'software') return <ListingTitleFocus>
-    <StoreSoftwareRouteListing reference={props.reference} pushed={phone && props.presentation === 'page'} onClose={props.onClose} />
-  </ListingTitleFocus>;
-  if (props.reference.type === 'builtInPet' || (props.reference.type === 'registryItem' && props.reference.kind === 'pet')) {
-    const reference = props.reference;
-    return <ListingTitleFocus><StorePetListingController size={size} reference={reference.type === 'builtInPet'
-      ? { kind: 'builtIn', petId: reference.petId }
-      : { kind: 'registry', sourceId: reference.sourceId, itemId: reference.itemId, ...(reference.version ? { version: reference.version } : {}) }} />
-    </ListingTitleFocus>;
-  }
-  if (props.reference.type === 'pluginTheme') return <ListingTitleFocus>
-    <StorePluginThemeListingController reference={props.reference.reference}>{view => <StoreThemeListing {...view} />}</StorePluginThemeListingController>
-  </ListingTitleFocus>;
-  if (props.reference.type === 'storeKind' || (props.reference.type === 'registryItem' && props.reference.kind === 'app')) {
-    const reference = props.reference;
-    return <ListingTitleFocus><StoreKindSurface kind={reference.kind} mode="listing" presented={focused}
-      selection={{ sourceId: reference.sourceId, itemId: reference.itemId,
-        ...(reference.version ? { version: reference.version } : {}) }}
-      pushed={phone && props.presentation === 'page'} size={size} onClose={props.onClose} /></ListingTitleFocus>;
-  }
-  const reference = props.reference;
   return (
     <ListingTitleFocus>
-      <StoreListingController reference={reference} onClose={props.onClose} onOpen={props.onOpen} continuationId={props.continuationId}>
+      <StoreListingController reference={props.reference} onClose={props.onClose} onOpen={props.onOpen} continuationId={props.continuationId}
+        size={size} pushed={phone && props.presentation === 'page'} presented={focused}>
         {(state) => (
           <ListingContent
             state={state}

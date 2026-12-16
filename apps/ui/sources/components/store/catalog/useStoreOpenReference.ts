@@ -18,6 +18,7 @@ import { useStoreProjectScope } from '@/components/settings/plugins/model/useSto
 import { useStoreMachineScope, useStoreBrowserProfileScope } from '@/components/settings/plugins/model/useStoreMachineScope';
 import { useStoreDirectoryState } from '@/components/settings/plugins/model/usePluginsOpenItem';
 import { useNavigationFocusReturn } from '@/utils/navigation/useNavigationFocusReturn';
+import { getStoreKindBinding } from './storeKinds';
 
 /** Every category/collection opens the same source-qualified Store list, retaining its existing scopes. */
 export function useOpenStoreCategory() {
@@ -43,68 +44,70 @@ export function resolveStoreContributionRoute(reference: Extract<MarketplaceCata
   return entry ? createAgentSettingsRoute(entry) : null;
 }
 
-/**
- * Opens one curated choice (featured, a job's option, a category row) through its kind's existing Add/listing
- * owner, seeded at the exact native reference: an MCP server or skill at its source/item (and version when the
- * curation pinned one), a registry Agent in the Agent browse, a Provider in its setup, an Agent built into Happier on
- * its own Settings page (nothing to add). A reference kind without
- * such an owner keeps the Store selection, the one place a listing for it is addressed. No title lookup.
- */
-export function useStoreOpenReference(): (
-  reference: MarketplaceCatalogReferenceV1,
-) => void {
+type StorePrimaryActionContext = Readonly<{
+  openStore: ReturnType<typeof useOpenStoreListing>;
+  openMcp: ReturnType<typeof useOpenMcpAddModal>;
+  openSkill: ReturnType<typeof useOpenSkillAddModal>;
+  openAgent: ReturnType<typeof useOpenAgentBrowse>;
+  openNewApp: ReturnType<typeof useOpenNewApp>;
+  navigate: (href: string) => void;
+}>;
+
+export type StorePrimaryAction = (reference: MarketplaceCatalogReferenceV1, context: StorePrimaryActionContext) => void;
+
+export function openStoreListingPrimaryAction(reference: MarketplaceCatalogReferenceV1, context: StorePrimaryActionContext): void {
+  context.openStore(reference);
+}
+
+function selectedRegistryPointer(reference: Extract<MarketplaceCatalogReferenceV1, { type: 'registryItem' }>) {
+  return { sourceId: reference.sourceId, itemId: reference.itemId, ...(reference.version ? { version: reference.version } : {}) };
+}
+
+export function openStoreMcpPrimaryAction(reference: MarketplaceCatalogReferenceV1, context: StorePrimaryActionContext): void {
+  if (reference.type === 'registryItem') {
+    context.openMcp({ modeKey: 'catalog', initialSelection: selectedRegistryPointer(reference) });
+  }
+}
+
+export function openStoreSkillPrimaryAction(reference: MarketplaceCatalogReferenceV1, context: StorePrimaryActionContext): void {
+  if (reference.type === 'registryItem') {
+    context.openSkill({ modeKey: 'browse', initialSelection: selectedRegistryPointer(reference) });
+  }
+}
+
+export function openStoreAgentPrimaryAction(reference: MarketplaceCatalogReferenceV1, context: StorePrimaryActionContext): void {
+  if (reference.type === 'registryItem') {
+    context.openAgent({ initialModeKey: 'browse', initialSelection: selectedRegistryPointer(reference) });
+  } else {
+    openStoreContributionPrimaryAction(reference, context);
+  }
+}
+
+export function openStoreStarterPrimaryAction(reference: MarketplaceCatalogReferenceV1, context: StorePrimaryActionContext): void {
+  if (reference.type === 'registryItem') context.openNewApp({ sourceId: reference.sourceId, itemId: reference.itemId });
+}
+
+export function openStoreContributionPrimaryAction(reference: MarketplaceCatalogReferenceV1, context: StorePrimaryActionContext): void {
+  const href = reference.type === 'agentContribution' || reference.type === 'providerContribution'
+    ? resolveStoreContributionRoute(reference) : null;
+  if (href) context.navigate(href);
+  else context.openStore(reference);
+}
+
+/** Curated choices and directory Add buttons use the same admitted kind's native entry. */
+export function useStoreOpenReference(): (reference: MarketplaceCatalogReferenceV1) => void {
   const router = useRouter();
   const openMcp = useOpenMcpAddModal();
   const openSkill = useOpenSkillAddModal();
   const openAgent = useOpenAgentBrowse();
-  // The one listing opener: beside the page where a pane fits, pushed as its own page on a phone (S40 §4.2).
   const openStore = useOpenStoreListing();
   const openNewApp = useOpenNewApp();
-  return React.useCallback(
-    (reference) => {
-      const go = (href: string, tag: string) => {
-        const result = runGuardedNavigation(() => router.push(href as never));
-        if (result !== true) fireAndForget(result, { tag });
-      };
-      if (reference.type === 'software') {
-        openStore(reference);
-        return;
-      }
-      if (reference.type !== 'registryItem') {
-        const href = resolveStoreContributionRoute(reference);
-        if (href) go(href, 'useStoreOpenReference.contribution');
-        else openStore(reference);
-        return;
-      }
-      const pointer = {
-        sourceId: reference.sourceId,
-        itemId: reference.itemId,
-        ...(reference.version ? { version: reference.version } : {}),
-      };
-      switch (reference.kind) {
-        case 'starter':
-          openNewApp({ sourceId: reference.sourceId, itemId: reference.itemId });
-          return;
-        case 'mcpServer':
-          openMcp({
-            modeKey: 'catalog',
-            initialSelection: {
-              sourceId: reference.sourceId,
-              itemId: reference.itemId,
-              version: reference.version,
-            },
-          });
-          return;
-        case 'skill':
-          openSkill({ modeKey: 'browse', initialSelection: pointer });
-          return;
-        case 'agent':
-          openAgent({ initialModeKey: 'browse', initialSelection: pointer });
-          return;
-        default:
-          openStore(reference);
-      }
-    },
-    [openAgent, openMcp, openSkill, openStore, openNewApp, router],
-  );
+  const navigate = React.useCallback((href: string) => {
+    const result = runGuardedNavigation(() => router.push(href as never));
+    if (result !== true) fireAndForget(result, { tag: 'useStoreOpenReference.contribution' });
+  }, [router]);
+  return React.useCallback(reference => {
+    const primaryAction = getStoreKindBinding(reference)?.primaryAction ?? openStoreListingPrimaryAction;
+    primaryAction(reference, { openMcp, openSkill, openAgent, openStore, openNewApp, navigate });
+  }, [openAgent, openMcp, openSkill, openStore, openNewApp, navigate]);
 }

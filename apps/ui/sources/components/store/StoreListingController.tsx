@@ -27,6 +27,14 @@ import { StoreSkillListing, type StoreSkillListingState } from './StoreSkillList
 import { StoreAgentListing, type StoreAgentListingState } from './StoreAgentListing';
 import { StorePluginListing, type StorePluginListingState } from './StorePluginListing';
 import { resolveStoreContributionRoute } from './catalog/useStoreOpenReference';
+import { getStoreKindBinding } from './catalog/storeKinds';
+import type { StoreListingReference } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
+import type { SurfaceStateSize } from '@/components/ui/surfaces/SurfaceStateCard';
+import { StoreSoftwareRouteListing } from './StoreSoftwarePage';
+import { StoreKindSurface } from './StoreKindSurface';
+import { StorePetListingController } from './StorePetListingController';
+import { StorePluginThemeListingController } from './StorePluginThemeListingController';
+import { StoreThemeListing } from './StoreThemeListing';
 import { StoreStarterListing, type StoreStarterListingState } from './StoreStarterListing';
 import { StorePayloadPreview } from './catalog/StorePayloadPreviewView';
 import { isStoreArtifactPayload, isStoreExactDocumentPayload } from './catalog/storePayloadPreview';
@@ -273,17 +281,22 @@ function StoreArtifactListing({ kind, reference, children }: Readonly<{
     return children({ config, item: read.item, resolving: read.loading, error: read.error, status: read.status, refresh: read.refresh });
 }
 
-/** Validated native ref in; native controller/props out. S40-UI (Apps: STORE-APP-UI) owns detail, pane and page composition. */
-export function StoreListingController(props: Readonly<{
-    reference: Exclude<MarketplaceCatalogReferenceV1, { type: 'software' }>;
+export type StoreKindListingProps = Readonly<{
+    reference: StoreListingReference;
     onClose: () => void;
     onOpen?: (href: Href) => void;
     continuationId?: string;
     children: (state: StoreListingState) => React.ReactNode;
-}>): React.ReactNode {
-    const { reference, children, onClose, onOpen } = props;
+    size: SurfaceStateSize;
+    pushed: boolean;
+    presented: boolean;
+}>;
+type RegistryListingReference = Extract<StoreListingReference, { type: 'registryItem' }>;
+export type RegistryListingProps = StoreKindListingProps & Readonly<{ reference: RegistryListingReference }>;
+
+function useOpenStoreListingRoute({ onClose, onOpen }: Pick<StoreKindListingProps, 'onClose' | 'onOpen'>) {
     const router = useRouter();
-    const openRoute = React.useCallback((href: Href) => {
+    return React.useCallback((href: Href) => {
         if (onOpen) return onOpen(href);
         const result = runGuardedNavigation(() => {
             onClose();
@@ -291,44 +304,114 @@ export function StoreListingController(props: Readonly<{
         });
         if (result !== true) fireAndForget(result, { tag: 'StoreListingController.open' });
     }, [onClose, onOpen, router]);
+}
+
+export function StoreMcpKindListing(props: RegistryListingProps) {
+    const { reference, onClose, continuationId, children } = props;
+    const openRoute = useOpenStoreListingRoute(props);
     const openMcp = React.useCallback<NonNullable<React.ComponentProps<typeof StoreMcpListing>['onAdded']>>((serverId, options) =>
         openRoute(mcpServerRoute(serverId, options) as Href), [openRoute]);
+    return <StoreMcpListing selection={reference} onClose={onClose} onAdded={openMcp} continuationId={continuationId}>
+        {state => children({ kind: 'mcpServer', ...state })}
+    </StoreMcpListing>;
+}
+
+export function StoreSkillKindListing(props: RegistryListingProps) {
+    const { reference, onClose, children } = props;
+    const openRoute = useOpenStoreListingRoute(props);
     const openSkill = React.useCallback((skillId: string) => openRoute(skillHref(skillId) as Href), [openRoute]);
-    if (reference.type !== 'registryItem') {
-        const href = resolveStoreContributionRoute(reference);
-        return children(href ? { kind: 'continuation', href } : { kind: 'unavailable' });
-    }
-    const key = JSON.stringify([reference.kind, reference.sourceId, reference.itemId, reference.version ?? null]);
-    const kind = reference.kind;
-    switch (kind) {
-        case 'theme': return <StoreThemeListingController key={key} listing={reference}>
-            {view => children({ kind: 'theme', view })}</StoreThemeListingController>;
-        case 'designTemplate':
-        case 'designSystem':
-        case 'workflow':
-        case 'asset':
-        case 'botTemplate':
-        case 'prompt':
-        case 'promptBundle':
-        case 'role':
-        case 'launchProfile':
-        case 'board':
-        case 'widget':
-        case 'approvalProfile':
-        case 'projectSetup': return <StoreArtifactListing key={key} kind={kind} reference={reference}>
-            {state => children({ kind, ...state })}</StoreArtifactListing>;
-        case 'starter': return <StoreStarterListing key={key} reference={reference}>
-            {state => children({ kind: 'starter', ...state })}</StoreStarterListing>;
-        case 'browserExtension': return <StoreBrowserExtensionListing key={key} reference={reference}>
-            {state => children({ kind: 'browserExtension', ...state })}</StoreBrowserExtensionListing>;
-        case 'mcpServer': return <StoreMcpListing key={key} selection={reference} onClose={onClose} onAdded={openMcp} continuationId={props.continuationId}>
-            {state => children({ kind: 'mcpServer', ...state })}</StoreMcpListing>;
-        case 'skill': return <StoreSkillListing key={key} selection={reference} onClose={onClose} onAdded={openSkill}>
-            {state => children({ kind: 'skill', ...state })}</StoreSkillListing>;
-        case 'agent': return <StoreAgentListing key={key} selection={reference} onClose={onClose} openRoute={openRoute}>
-            {state => children({ kind: 'agent', ...state })}</StoreAgentListing>;
-        case 'plugin': return <StorePluginListing key={key} reference={reference}>
-            {state => children({ kind: 'plugin', ...state })}</StorePluginListing>;
-        default: return children({ kind: 'unavailable' });
-    }
+    return <StoreSkillListing selection={reference} onClose={onClose} onAdded={openSkill}>
+        {state => children({ kind: 'skill', ...state })}
+    </StoreSkillListing>;
+}
+
+export function StoreAgentKindListing(props: StoreKindListingProps) {
+    const openRoute = useOpenStoreListingRoute(props);
+    if (props.reference.type === 'agentContribution') return <StoreContributionListing {...props} />;
+    if (props.reference.type !== 'registryItem') return props.children({ kind: 'unavailable' });
+    return <StoreAgentListing selection={props.reference} onClose={props.onClose} openRoute={openRoute}>
+        {state => props.children({ kind: 'agent', ...state })}
+    </StoreAgentListing>;
+}
+
+export function StorePluginKindListing({ reference, children }: RegistryListingProps) {
+    return <StorePluginListing reference={reference}>
+        {state => children({ kind: 'plugin', ...state })}
+    </StorePluginListing>;
+}
+
+export function StoreStarterKindListing({ reference, children }: RegistryListingProps) {
+    return <StoreStarterListing reference={reference}>
+        {state => children({ kind: 'starter', ...state })}
+    </StoreStarterListing>;
+}
+
+export function StoreBrowserExtensionKindListing({ reference, children }: RegistryListingProps) {
+    return <StoreBrowserExtensionListing reference={reference}>
+        {state => children({ kind: 'browserExtension', ...state })}
+    </StoreBrowserExtensionListing>;
+}
+
+export function StoreArtifactKindListing({ reference, children }: RegistryListingProps) {
+    const { kind } = reference;
+    if (kind !== 'designSystem' && kind !== 'asset' && kind !== 'designTemplate' && kind !== 'workflow'
+        && !isWave2CommunityArtifactKindV1(kind)) return children({ kind: 'unavailable' });
+    return <StoreArtifactListing kind={kind} reference={reference}>
+        {state => children({ kind, ...state })}
+    </StoreArtifactListing>;
+}
+
+export function StoreThemeKindListing({ reference, children }: StoreKindListingProps) {
+    if (reference.type === 'pluginTheme') return <StorePluginThemeListingController reference={reference.reference}>
+        {view => <StoreThemeListing {...view} />}
+    </StorePluginThemeListingController>;
+    return reference.type === 'registryItem'
+        ? <StoreThemeListingController listing={reference}>{view => children({ kind: 'theme', view })}</StoreThemeListingController>
+        : children({ kind: 'unavailable' });
+}
+
+export function StoreSoftwareKindListing({ reference, pushed, onClose, children }: StoreKindListingProps) {
+    return reference.type === 'software' ? <StoreSoftwareRouteListing reference={reference} pushed={pushed} onClose={onClose} />
+        : children({ kind: 'unavailable' });
+}
+
+export function StorePetKindListing({ reference, size, children }: StoreKindListingProps) {
+    if (reference.type === 'builtInPet') return <StorePetListingController size={size}
+        reference={{ kind: 'builtIn', petId: reference.petId }} />;
+    return reference.type === 'registryItem' ? <StorePetListingController size={size}
+        reference={{ kind: 'registry', sourceId: reference.sourceId, itemId: reference.itemId,
+            ...(reference.version ? { version: reference.version } : {}) }} /> : children({ kind: 'unavailable' });
+}
+
+export function StoreContributedKindListing({ reference, presented, pushed, onClose, size, children }: StoreKindListingProps) {
+    if (reference.type !== 'storeKind' && reference.type !== 'registryItem') return children({ kind: 'unavailable' });
+    return <StoreKindSurface kind={reference.kind} mode="listing" presented={presented}
+        selection={{ sourceId: reference.sourceId, itemId: reference.itemId, ...(reference.version ? { version: reference.version } : {}) }}
+        pushed={pushed} size={size} onClose={onClose} />;
+}
+
+export function StoreContributionListing({ reference, children }: StoreKindListingProps) {
+    const href = reference.type === 'providerContribution' || reference.type === 'agentContribution'
+        ? resolveStoreContributionRoute(reference) : null;
+    return children(href ? { kind: 'continuation', href } : { kind: 'unavailable' });
+}
+
+/** Old artifact links remain readable even when the asset is not a browsable Store family. */
+function StoreUnlistedKindListing(props: StoreKindListingProps) {
+    if (props.reference.type === 'storeKind') return <StoreContributedKindListing {...props} />;
+    if (props.reference.type === 'registryItem') return <StoreArtifactKindListing {...props} reference={props.reference} />;
+    return props.children({ kind: 'unavailable' });
+}
+
+const DIRECT_LISTING_PRESENTATION = { size: 'details', pushed: false, presented: true } as const;
+
+export function StoreListingController(props: Omit<StoreKindListingProps, 'size' | 'pushed' | 'presented'>
+    & Partial<Pick<StoreKindListingProps, 'size' | 'pushed' | 'presented'>>) {
+    const Listing = getStoreKindBinding(props.reference)?.openListing ?? StoreUnlistedKindListing;
+    const { reference } = props;
+    // Keep exact-item controller lifetimes isolated even when changing selection inside the same kind.
+    const key = reference.type === 'registryItem'
+        ? JSON.stringify([reference.kind, reference.sourceId, reference.itemId, reference.version ?? null])
+        : undefined;
+    return <Listing key={key} {...DIRECT_LISTING_PRESENTATION} {...props} />;
 }

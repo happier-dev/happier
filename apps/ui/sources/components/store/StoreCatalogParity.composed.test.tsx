@@ -416,16 +416,26 @@ it('shows every picture of only the selected asset pack version on the shared li
     for (const pack of packs) answer(`/v1/community-index/listings/${itemId}/versions/${pack.summary.version}`,
         { body: { ...pack, fetchedAt: 1 } });
     const reference = { type: 'registryItem', kind: 'asset', sourceId, itemId, version: '2' } as const;
-    const screen = await renderScreen(<StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />);
+    const { storeKinds } = await import('./catalog/storeKinds');
+    // The pinned listing goes through the same kind binding as browsing and Installed.
+    const Listing = storeKinds.asset.openListing;
+    expect(Listing).toBeTypeOf('function');
+    const { CapabilityListingDetail } = await import('@/components/capabilities/add/CapabilityAddModal');
+    const onClose = () => {};
+    const screen = await renderScreen(<Listing reference={reference} size="details" pushed={false}
+        presented onClose={onClose}>
+        {state => state.kind === 'asset' && state.item
+            ? <CapabilityListingDetail config={state.config} item={state.item} onClose={onClose} pushed={false} /> : null}
+    </Listing>);
 
     await waitForHomeGovernance(() => expect(screen.findByTestId('store.asset.gallery')).not.toBeNull());
     const named = (label: string) => screen.findAll(node => node.props.testID === 'store.asset.gallery.picture'
         && node.props.accessibilityLabel === label).length > 0;
     expect(['Wave', 'Hello again', 'New wave'].map(named)).toEqual([true, true, false]);
-    expect(reads).toEqual([
+    await waitForHomeGovernance(() => expect(reads).toEqual([
         '/v1/community-index/listings/hello/versions/2',
         '/v1/community-index/listings/hello/engagement',
-    ]);
+    ]));
 });
 
 it('names a restricted Community listing and its reason instead of a retryable failure', async () => {
