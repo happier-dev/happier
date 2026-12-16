@@ -129,24 +129,40 @@ function selectConnectedServiceKeys(profile: Readonly<{ connectedAccountsV4?: re
   return Array.from(new Set((profile.connectedAccountsV4 ?? []).map((account) => buildQualifiedPluginContributionKey(account.ref.service)))).sort().join('\n');
 }
 
+type GatewayFamilyKey = Readonly<{ purpose: string; service: Parameters<typeof buildQualifiedPluginContributionKey>[0];
+  status?: 'available' | 'unavailable' }>;
+
 /**
- * Which families show as slots and which fold into "Add more" (lab `muse-accounts` C1): a family with an
- * account, or with a saved slot, is a slot; the rest fold. With nothing connected yet every family shows,
- * each with its Connect.
+ * Whether a family serves this gateway: the runtime binds only a saved slot (`resolveManagedPurposeBindingIntentsV1`), and
+ * never an unavailable family, so a connected account with no chosen slot serves nothing. The Providers home reads the
+ * same saved slots. Create and the folding below both read this one fact.
  */
-export function partitionProviderGatewayFamilies<Declaration extends Readonly<{ purpose: string; service: Parameters<typeof buildQualifiedPluginContributionKey>[0] }>>(
+function providerGatewayFamilyServes(declaration: GatewayFamilyKey, slots: Readonly<Record<string, unknown>>): boolean {
+  return declaration.status !== 'unavailable' && (slots[declaration.purpose] ?? null) !== null;
+}
+
+/** Whether any family serves the gateway yet; Create waits on it (R12). */
+export function providerGatewayHasSource(
+  declarations: readonly GatewayFamilyKey[],
+  slots: Readonly<Record<string, unknown>>,
+): boolean {
+  return declarations.some((declaration) => providerGatewayFamilyServes(declaration, slots));
+}
+
+/**
+ * Which families show as slots and which fold into "Add more" (lab `muse-accounts` C1). While no family serves, every
+ * family shows, each with its Connect or account choice. Once one serves, the families with an account or a saved slot
+ * stay (an unusable one with its reason) and the rest fold.
+ */
+export function partitionProviderGatewayFamilies<Declaration extends GatewayFamilyKey>(
   declarations: readonly Declaration[],
   slots: Readonly<Record<string, unknown>>,
   connectedServiceKeys: ReadonlySet<string>,
 ): Readonly<{ shown: readonly Declaration[]; folded: readonly Declaration[] }> {
-  const shown: Declaration[] = [];
-  const folded: Declaration[] = [];
-  for (const declaration of declarations) {
-    const connected = connectedServiceKeys.has(buildQualifiedPluginContributionKey(declaration.service))
-      || (slots[declaration.purpose] ?? null) !== null;
-    (connected ? shown : folded).push(declaration);
-  }
-  return shown.length === 0 ? { shown: folded, folded: [] } : { shown, folded };
+  if (!providerGatewayHasSource(declarations, slots)) return { shown: declarations, folded: [] };
+  const open = (declaration: Declaration) => !connectedServiceKeys.has(buildQualifiedPluginContributionKey(declaration.service))
+    && (slots[declaration.purpose] ?? null) === null;
+  return { shown: declarations.filter((declaration) => !open(declaration)), folded: declarations.filter(open) };
 }
 
 /**

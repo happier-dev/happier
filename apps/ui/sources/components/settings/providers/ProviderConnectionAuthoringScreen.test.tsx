@@ -65,6 +65,23 @@ const navigationPreventRemove = vi.hoisted(() => ({
 const providerHarness = createProviderSettingsHarness();
 installProviderSettingsRpcBoundary(providerHarness);
 const account = createProviderSettingsAccountHarness();
+const CODEX_SERVICE = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+const DEVIN_SERVICE = { pluginId: 'happier.agent.devin', localId: 'devin-account' };
+/** The Account profile's connected accounts and pools, as the profile reader stores them. */
+async function seedConnectedAccounts(services: readonly (typeof CODEX_SERVICE)[], groupIds: readonly string[] = []) {
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const { AccountProfileSchema } = await import('@happier-dev/protocol/account/profile');
+    storage.setState(state => ({ profile: AccountProfileSchema.parse({ ...state.profile,
+        connectedAccountsV4: services.map((service, index) => ({ ref: { service, accountId: `35f1d8ec-633c-4bda-9e0d-7055ac95b8a${index}` },
+            status: 'connected', authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
+            configurationReady: true, configurationRevision: null, displayName: `Account ${index}`, scopes: [] })),
+        connectedAccountGroupsV4: groupIds.map(groupId => ({ v: 1, ref: { service: services[0]!, groupId }, incarnation: `${groupId}:1`,
+            displayName: null, policy: {}, activeConnectedAccountId: '35f1d8ec-633c-4bda-9e0d-7055ac95b8a0', generation: 0,
+            runtimeStateRevision: 0, state: {}, createdAt: 1, updatedAt: 1, members: [] })),
+    }) }));
+}
+
+
 let stored: ReturnType<typeof installProviderConnectionsCatalogHttpBoundary>;
 let foreignServerId = '';
 let machine = createMachineFixture({ id: 'machine-a', kind: 'persistent', activeAt: Date.now(), metadata: {
@@ -497,11 +514,14 @@ describe('ProviderConnectionAuthoringScreen', () => {
     it('P8 gateway placement checklist · saves an offline Runs on choice as Account configuration without starting it', async () => {
         await account.publishMachines(account.serverId, []);
         await account.selectMachine(account.serverId, null);
+        // A real pool from the Account profile is the subscription this gateway draws on.
+        await seedConnectedAccounts([CODEX_SERVICE], ['work-pool']);
         const onCreated = vi.fn();
         const { ProviderConnectionAuthoringScreen } = await import('./ProviderConnectionAuthoringScreen');
         const screen = await renderScreen(<ProviderConnectionAuthoringScreen
             contributionKey="happier.provider.cliproxyapi/cliproxyapi" displayName="Offline hub gateway"
-            managedDeployment={{ kind: 'managedLocal', gatewayPlacement: { kind: 'machine', machineId: 'offline-hub' }, purposeBindingDefaults: {} }}
+            managedDeployment={{ kind: 'managedLocal', gatewayPlacement: { kind: 'machine', machineId: 'offline-hub' },
+                purposeBindingDefaults: { 'openai-upstream': { kind: 'group', service: CODEX_SERVICE, groupId: 'work-pool' } } }}
             onCreated={onCreated} onDiscard={() => {}}
         />);
         await expectGatewayDraftReady(screen);
@@ -515,6 +535,67 @@ describe('ProviderConnectionAuthoringScreen', () => {
         expect(run).not.toHaveBeenCalled();
         expect(probeProviderDraft).not.toHaveBeenCalled();
         expect(routerReplace).not.toHaveBeenCalled();
+    });
+
+    // Each draft serves nothing: the runtime binds only a chosen slot, and never one on a family the gateway can't use.
+    it.each([
+        ['nothing connected', [], {}],
+        ['a connected account with no chosen slot', [CODEX_SERVICE], {}],
+        ['only an unusable family chosen', [DEVIN_SERVICE], { 'devin-upstream': { kind: 'account' as const,
+            account: { service: DEVIN_SERVICE, accountId: '35f1d8ec-633c-4bda-9e0d-7055ac95b8a0' } } }],
+    ] as const)('keeps gateway Create off, saying what it needs, with %s', async (_case, services, slots) => {
+        await account.publishMachines(account.serverId, []);
+        await account.selectMachine(account.serverId, null);
+        await seedConnectedAccounts(services);
+        const { ProviderConnectionAuthoringScreen } = await import('./ProviderConnectionAuthoringScreen');
+        const screen = await renderScreen(<ProviderConnectionAuthoringScreen
+            contributionKey="happier.provider.cliproxyapi/cliproxyapi" displayName="Empty gateway"
+            managedDeployment={{ kind: 'managedLocal', purposeBindingDefaults: slots }}
+            onCreated={() => {}} onDiscard={() => {}}
+        />);
+        await vi.waitFor(() => expect(screen.findByTestId('settings-provider-authoring-connect')?.props.loading).not.toBe(true));
+        // The button keeps its press target so a person can read why it waits; its own props carry the state.
+        const create = screen.findAll((node: { props?: { testID?: unknown; disabledReason?: unknown } }) =>
+            node.props?.testID === 'settings-provider-authoring-connect' && node.props.disabledReason !== undefined)[0];
+        expect(create?.props.disabled).toBe(true);
+        expect(create?.props.disabledReason).toBe('settingsProvidersCollection.gateway.createNeedsAccount');
+        await screen.pressByTestIdAsync('settings-provider-authoring-connect');
+        expect(stored.writes).toBe(0);
+    });
+
+    it('keeps a named gateway draft open, saving nothing, when Save is chosen while leaving before any account is', async () => {
+        await account.publishMachines(account.serverId, []);
+        await account.selectMachine(account.serverId, null);
+        await seedConnectedAccounts([CODEX_SERVICE]);
+        const onCreated = vi.fn();
+        const { ProviderConnectionAuthoringScreen } = await import('./ProviderConnectionAuthoringScreen');
+        const screen = await renderScreen(<ProviderConnectionAuthoringScreen
+            contributionKey="happier.provider.cliproxyapi/cliproxyapi" displayName="Main gateway"
+            managedDeployment={{ kind: 'managedLocal', purposeBindingDefaults: {} }}
+            onCreated={onCreated} onDiscard={() => {}}
+        />);
+        await vi.waitFor(() => expect(screen.findByTestId('settings-provider-authoring-connect')?.props.loading).not.toBe(true));
+        const nameField = () => screen.findAllByType(FieldTextInput)
+            .find(entry => entry.props.accessibilityLabel === 'settingsProviders.authoring.name');
+        await React.act(async () => { nameField()!.props.onChangeText('Work gateway'); });
+        expect(getActiveUnsavedChangesGuard()?.isDirtyRef.current).toBe(true);
+        modalAlert.mockClear();
+        let navigationResult: true | Promise<boolean> = true;
+        await React.act(async () => {
+            navigationResult = runGuardedNavigation(() => { routerPush('/settings/providers/pc_other'); });
+            await flushHookEffects({ cycles: 1, turns: 2 });
+        });
+        const buttons = modalAlert.mock.calls.at(-1)?.[2] as Array<{ text?: string; onPress?: () => void }>;
+        await React.act(async () => {
+            buttons.find(button => button.text === 'common.save')!.onPress?.();
+            await navigationResult;
+            await flushHookEffects({ cycles: 1, turns: 2 });
+        });
+        expect(stored.writes).toBe(0);
+        expect(onCreated).not.toHaveBeenCalled();
+        expect(routerPush).not.toHaveBeenCalled();
+        expect(nameField()?.props.value).toBe('Work gateway');
+        expect(getActiveUnsavedChangesGuard()?.isDirtyRef.current).toBe(true);
     });
 
     it.each(['allowed', 'off'] as const)('honors %s when opening the projected API-key destination from the Provider draft', async (policy) => {

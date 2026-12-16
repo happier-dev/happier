@@ -61,10 +61,12 @@ import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import { ProviderFieldRow } from './authoring/ProviderFieldRow';
+import { providerGatewayHasSource } from './gateway/ProviderGatewaySections';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 
 const EMPTY_ENDPOINT_TEMPLATES = [] as const;
+const NO_GATEWAY_SLOTS: Readonly<Record<string, unknown>> = Object.freeze({});
 
 /** Form values; placement/helper settings become top-level fields of the existing Create Action. */
 export type ProviderManagedGatewayDraft = ProviderGatewayDraftConfiguration;
@@ -287,6 +289,10 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
     const managedFamilies = React.useMemo(() => managed && requestedContributionKey
         ? readProviderGatewayFamilyAvailability(requestedContributionKey, query.declarationContext) ?? []
         : [], [managed, query.declarationContext, requestedContributionKey]);
+    // Create waits until a family serves: the runtime binds only a chosen slot, so a gateway without one serves nothing.
+    const managedHasSource = providerGatewayHasSource(managedFamilies, managedDeployment?.purposeBindingDefaults ?? NO_GATEWAY_SLOTS);
+    // Create and Save in the leave prompt share this one answer.
+    const managedCanCreate = managedReady && managedHasSource;
     const managedPurposes = React.useMemo(() => managed && requestedContributionKey
         ? readProviderGatewayContributionPurposesV1(requestedContributionKey, readAccountProviderDeclarations(query.declarationContext)) ?? []
         : [], [managed, query.declarationContext, requestedContributionKey]);
@@ -571,7 +577,7 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
         let contextWindowTokens: number | undefined;
         let template: ReturnType<typeof buildCustomProviderTemplate> | null = null;
         if (props.contributionKey) {
-            if (managed ? !managedReady : authoringPreview?.status !== 'resolved') return false;
+            if (managed ? !managedCanCreate : authoringPreview?.status !== 'resolved') return false;
             if (previewCredential?.required && !contributionSecretId) {
                 setLocalError('provider_secret_missing');
                 return false;
@@ -668,7 +674,7 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
             if (accountStillCurrent() && !signal.aborted) setLocalError('provider_connection_invalid');
         }
         return false;
-    }, [accountStillCurrent, authoringPreview, connectionId, contribution?.credential, contribution?.name, contributionDisplayName, contributionEndpointOverrides, draft, draftRequiresApiKey, effectiveSecretId, enableAfterSaving, endpointEditPending, machineId, managed, managedChoice, managedDeployment, managedReady, mutation, openSavedConnection, props.contributionKey, props.edit]);
+    }, [accountStillCurrent, authoringPreview, connectionId, contribution?.credential, contribution?.name, contributionDisplayName, contributionEndpointOverrides, draft, draftRequiresApiKey, effectiveSecretId, enableAfterSaving, endpointEditPending, machineId, managed, managedCanCreate, managedChoice, managedDeployment, mutation, openSavedConnection, props.contributionKey, props.edit]);
     const save = React.useCallback((): Promise<boolean> => {
         if (!accountStillCurrent()) return Promise.resolve(false);
         if (saveOperation.current?.promise) return saveOperation.current.promise;
@@ -874,7 +880,9 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
                 gatewayDraft={managedDeployment ? {
                     // The draft is called what its row in the column says, the name it will be saved under.
                     title: contributionDisplayName?.trim() || t('settingsProvidersCollection.gateway.mainGatewayName'),
-                    ready: managedReady,
+                    ready: managedCanCreate,
+                    // While the families load, Create waits without a reason; the reason is for a loaded draft.
+                    ...(managedReady && !managedHasSource ? { blockedReason: t('settingsProvidersCollection.gateway.createNeedsAccount') } : {}),
                     fields: props.renderManagedDeployment?.({ scope: addressedScope, deployment: managedDeployment,
                         declarations: managedPurposes, families: managedFamilies, modelRoles: managedModelRoles, machines: providerTarget.machineRows,
                         disabled: saveInProgress || !managedReady, onChange: next => {

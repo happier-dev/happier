@@ -14775,6 +14775,7 @@ const ja: ProviderCollectionCopy = {
             poolSwitchGatewayOff: ({ gateway }: { gateway: string }) => `${gateway} はオフです。他のエージェントでこのプールを使うにはオンにしてください。`,
             addGateway: 'ゲートウェイを追加',
             mainGatewayName: 'メインゲートウェイ',
+            createNeedsAccount: 'このゲートウェイを作成するには、「モデルの提供元」でアカウントを接続または選択してください。',
             usedByTitle: '使用中',
             usedByDefault: '既定のモデルがこのゲートウェイを経由します',
             usedByNone: 'まだどのエージェントも使っていません',

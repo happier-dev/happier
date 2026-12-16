@@ -14817,6 +14817,7 @@ const pt: ProviderCollectionCopy = {
             poolSwitchGatewayOff: ({ gateway }: { gateway: string }) => `${gateway} está desligado. Ligue-o para usar este pool noutros agentes.`,
             addGateway: 'Adicionar gateway',
             mainGatewayName: 'Gateway principal',
+            createNeedsAccount: 'Ligue ou escolha uma conta em «Modelos de» para criar este gateway.',
             usedByTitle: 'Usado por',
             usedByDefault: 'O modelo padrão dele passa por este gateway',
             usedByNone: 'Nenhum agente o usa ainda',

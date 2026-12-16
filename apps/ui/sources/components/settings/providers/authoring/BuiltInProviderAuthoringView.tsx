@@ -38,7 +38,9 @@ export function BuiltInProviderAuthoringView(props: Readonly<{
     /** The optional Name row, owned by the screen that holds the draft. */
     nameField?: React.ReactNode;
     /** Managed configuration has no external endpoint preview or pasted API key. */
-    gatewayDraft?: Readonly<{ title: string; ready: boolean; fields?: React.ReactNode }>;
+    gatewayDraft?: Readonly<{ title: string; ready: boolean;
+        /** Why Create waits when the gateway has nothing to draw on yet. */
+        blockedReason?: string; fields?: React.ReactNode }>;
     machineId: string | null;
     currentMachineName: string;
     providerName: string | null;
@@ -130,6 +132,7 @@ export function BuiltInProviderAuthoringView(props: Readonly<{
                     title: t(props.gatewayDraft ? 'common.create' : 'settingsProvidersCollection.connect'),
                     loading: (props.savePending && !waitingForApproval) || props.previewLoading,
                     disabled: connectBlocked || waitingForApproval || !destinationReady,
+                    ...(props.gatewayDraft?.blockedReason ? { disabledReason: props.gatewayDraft.blockedReason } : {}),
                     onPress: connect,
                 }}
                 cancelAction={{

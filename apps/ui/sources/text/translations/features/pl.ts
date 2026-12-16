@@ -14855,6 +14855,7 @@ const pl: ProviderCollectionCopy = {
             poolSwitchGatewayOff: ({ gateway }: { gateway: string }) => `${gateway} jest wyłączona. Włącz ją, aby używać tej puli w innych agentach.`,
             addGateway: 'Dodaj bramkę',
             mainGatewayName: 'Główna bramka',
+            createNeedsAccount: 'Połącz lub wybierz konto w sekcji „Modele z”, aby utworzyć tę bramkę.',
             usedByTitle: 'Używana przez',
             usedByDefault: 'Jego domyślny model przechodzi przez tę bramkę',
             usedByNone: 'Żaden agent jeszcze jej nie używa',

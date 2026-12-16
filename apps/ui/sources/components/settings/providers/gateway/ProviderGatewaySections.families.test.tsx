@@ -22,6 +22,7 @@ vi.mock(
 import {
   ProviderGatewaySections,
   partitionProviderGatewayFamilies,
+  providerGatewayHasSource,
   type ProviderGatewaySectionsProps,
 } from './ProviderGatewaySections';
 
@@ -30,6 +31,11 @@ const initialStorageState = storage.getState();
 const CODEX = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
 const MUSE = { pluginId: 'happier.agent.muse', localId: 'muse' };
 const XAI = { pluginId: 'happier.service.xai', localId: 'xai' };
+// The slot a chooser saves for the first seeded Codex account (seedAccounts index 0).
+const CODEX_SLOT = {
+  kind: 'account' as const,
+  account: { service: CODEX, accountId: '35f1d8ec-633c-4bda-9e0d-7055ac95b8a0' },
+};
 const DECLARATIONS = [
   { purpose: 'openai-upstream', service: CODEX, required: false },
   { purpose: 'meta-upstream', service: MUSE, required: false },
@@ -98,9 +104,22 @@ describe('gateway families (lab muse-accounts C1/C2)', () => {
     ]);
     expect(none.folded).toEqual([]);
 
-    const one = partitionProviderGatewayFamilies(
+    // A connected account serves nothing until its slot is chosen (the runtime binds only saved slots): all still show.
+    const connectedOnly = partitionProviderGatewayFamilies(
       DECLARATIONS,
       {},
+      new Set(['happier.agent.codex/openai-codex']),
+    );
+    expect(connectedOnly.shown.map((family) => family.purpose)).toEqual([
+      'openai-upstream',
+      'meta-upstream',
+      'xai-upstream',
+    ]);
+    expect(connectedOnly.folded).toEqual([]);
+
+    const one = partitionProviderGatewayFamilies(
+      DECLARATIONS,
+      { 'openai-upstream': CODEX_SLOT },
       new Set(['happier.agent.codex/openai-codex']),
     );
     expect(one.shown.map((family) => family.purpose)).toEqual([
@@ -126,6 +145,57 @@ describe('gateway families (lab muse-accounts C1/C2)', () => {
     ]);
   });
 
+  it('keeps an unusable connected family with its reason and reveals the usable families while none can serve', () => {
+    const DEVIN = { pluginId: 'happier.agent.devin', localId: 'devin-account' };
+    const declarations = [...DECLARATIONS,
+      { purpose: 'devin-upstream', service: DEVIN, required: false, status: 'unavailable' as const }];
+    const onlyUnusable = partitionProviderGatewayFamilies(
+      declarations,
+      {},
+      new Set(['happier.agent.devin/devin-account']),
+    );
+    expect(onlyUnusable.shown.map((family) => family.purpose).sort()).toEqual([
+      'devin-upstream', 'meta-upstream', 'openai-upstream', 'xai-upstream',
+    ]);
+    expect(onlyUnusable.folded).toEqual([]);
+
+    // Once a usable family's slot is chosen, the others fold again; the unusable connected one keeps its row.
+    const withSource = partitionProviderGatewayFamilies(
+      declarations,
+      { 'openai-upstream': CODEX_SLOT },
+      new Set(['happier.agent.devin/devin-account', 'happier.agent.codex/openai-codex']),
+    );
+    expect(withSource.shown.map((family) => family.purpose)).toEqual(['openai-upstream', 'devin-upstream']);
+    expect(withSource.folded.map((family) => family.purpose)).toEqual(['meta-upstream', 'xai-upstream']);
+  });
+
+  it('counts a family as serving only once its slot is chosen and the gateway can use it', () => {
+    // Connected but unset: the saved gateway would bind nothing, so Create waits.
+    expect(providerGatewayHasSource(DECLARATIONS, {})).toBe(false);
+    expect(providerGatewayHasSource(DECLARATIONS, { 'openai-upstream': CODEX_SLOT })).toBe(true);
+    // A chosen slot on a family the gateway cannot use binds nothing either.
+    const unusable = DECLARATIONS.map((family) => ({ ...family,
+      status: family.purpose === 'openai-upstream' ? 'unavailable' as const : 'available' as const }));
+    expect(providerGatewayHasSource(unusable, { 'openai-upstream': CODEX_SLOT })).toBe(false);
+  });
+
+  it('shows the other families with their Connect beside a connected one the gateway cannot use', async () => {
+    seedAccounts([XAI]);
+    const screen = await render({
+      declarations: DECLARATIONS.map((family) => ({
+        ...family,
+        status: family.purpose === 'xai-upstream' ? 'unavailable' as const : 'available' as const,
+      })),
+      familyFacts: { 'xai-upstream': { unavailableReason: 'Update the gateway to use xAI' } },
+    });
+    expect(screen.findByTestId('provider-gateway-add-more:header')).toBeNull();
+    expect(screen.findByTestId('provider-gateway-slot:openai-upstream:connect')).toBeTruthy();
+    expect(screen.findByTestId('provider-gateway-slot:meta-upstream:connect')).toBeTruthy();
+    const reason = screen.root.findAll((node) =>
+      node.props?.testID === 'provider-gateway-slot:xai-upstream' && typeof node.props?.subtitle === 'string')[0];
+    expect(reason?.props.subtitle).toBe('Update the gateway to use xAI');
+  });
+
   it('lists every family with its Connect when nothing is connected, with no Add more row', async () => {
     seedAccounts([]);
     const screen = await render();
@@ -144,7 +214,7 @@ describe('gateway families (lab muse-accounts C1/C2)', () => {
   it('keeps a closed Add more free: its family rows are not mounted until it opens, then each offers Connect', async () => {
     seedAccounts([CODEX]);
     const onConnectService = vi.fn();
-    const screen = await render({ onConnectService });
+    const screen = await render({ onConnectService, slots: { 'openai-upstream': CODEX_SLOT } });
 
     expect(
       screen.findByTestId('provider-gateway-slot:openai-upstream'),

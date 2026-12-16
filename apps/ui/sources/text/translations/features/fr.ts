@@ -14856,6 +14856,7 @@ const fr: ProviderCollectionCopy = {
             poolSwitchGatewayOff: ({ gateway }: { gateway: string }) => `${gateway} est désactivée. Activez-la pour utiliser ce pool dans d’autres agents.`,
             addGateway: 'Ajouter une passerelle',
             mainGatewayName: 'Passerelle principale',
+            createNeedsAccount: 'Connectez ou choisissez un compte sous « Modèles issus de » pour créer cette passerelle.',
             usedByTitle: 'Utilisée par',
             usedByDefault: 'Son modèle par défaut passe par cette passerelle',
             usedByNone: 'Aucun agent ne l’utilise encore',

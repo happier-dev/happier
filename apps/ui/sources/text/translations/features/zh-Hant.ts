@@ -14735,6 +14735,7 @@ const zhHant: ProviderCollectionCopy = {
             poolSwitchGatewayOff: ({ gateway }: { gateway: string }) => `${gateway} 已關閉。開啟後即可在其他代理中使用此池。`,
             addGateway: '新增閘道',
             mainGatewayName: '主閘道',
+            createNeedsAccount: '在「模型來源」下連接或選擇一個帳戶即可建立此閘道。',
             usedByTitle: '使用者',
             usedByDefault: '預設模型經由此閘道',
             usedByNone: '還沒有代理程式使用它',

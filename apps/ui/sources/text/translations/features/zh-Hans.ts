@@ -14715,6 +14715,7 @@ const zhHans: ProviderCollectionCopy = {
             poolSwitchGatewayOff: ({ gateway }: { gateway: string }) => `${gateway} 已关闭。开启后即可在其他智能体中使用此池。`,
             addGateway: '添加网关',
             mainGatewayName: '主网关',
+            createNeedsAccount: '在“模型来源”下连接或选择一个账户即可创建此网关。',
             usedByTitle: '使用者',
             usedByDefault: '默认模型经由此网关',
             usedByNone: '还没有智能体使用它',

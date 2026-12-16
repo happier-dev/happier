@@ -80,6 +80,7 @@ export const en = {
             poolSwitchGatewayOff: ({ gateway }: { gateway: string }) => `${gateway} is off. Turn it on to use this pool in other agents.`,
             addGateway: 'Add gateway',
             mainGatewayName: 'Main gateway',
+            createNeedsAccount: 'Connect or choose an account under Models from to create this gateway.',
             usedByTitle: 'Used by',
             usedByDefault: 'Its default model goes through this gateway',
             usedByNone: 'No agent uses it yet',

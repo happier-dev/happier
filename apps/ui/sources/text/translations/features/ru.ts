@@ -14865,6 +14865,7 @@ const ru: ProviderCollectionCopy = {
             poolSwitchGatewayOff: ({ gateway }: { gateway: string }) => `${gateway} выключен. Включите его, чтобы использовать этот пул в других агентах.`,
             addGateway: 'Добавить шлюз',
             mainGatewayName: 'Основной шлюз',
+            createNeedsAccount: 'Подключите или выберите аккаунт в разделе «Модели из», чтобы создать этот шлюз.',
             usedByTitle: 'Используют',
             usedByDefault: 'Модель по умолчанию идёт через этот шлюз',
             usedByNone: 'Пока ни один агент его не использует',

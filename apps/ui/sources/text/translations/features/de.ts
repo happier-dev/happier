@@ -14843,6 +14843,7 @@ const de: ProviderCollectionCopy = {
             poolSwitchGatewayOff: ({ gateway }: { gateway: string }) => `${gateway} ist aus. Schalte es ein, um diesen Pool in anderen Agenten zu nutzen.`,
             addGateway: 'Gateway hinzufügen',
             mainGatewayName: 'Haupt-Gateway',
+            createNeedsAccount: 'Verbinde oder wähle unter „Modelle von“ ein Konto, um dieses Gateway zu erstellen.',
             usedByTitle: 'Verwendet von',
             usedByDefault: 'Sein Standardmodell läuft über dieses Gateway',
             usedByNone: 'Noch von keinem Agenten verwendet',
