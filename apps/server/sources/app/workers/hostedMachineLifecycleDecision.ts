@@ -9,9 +9,13 @@ export function decideHostedMachineLifecycle(input: Readonly<{
     presenceTimeoutMs: number;
     retention: RetentionV1;
     activity: ManagedActivityPresenceV1 | null;
+    automationRuns?: readonly Readonly<{ replyHandoffState: string | null }>[];
 }>): Readonly<{ kind: 'retain'; nextAt?: number } | { kind: 'stop' | 'delete'; reason: 'quiet' | 'silent' | 'never_connected' }> {
     const { retention, now } = input;
     if (retention.kind === 'until-delete') return { kind: 'retain' };
+    if (retention.effect === 'stop' && input.automationRuns?.some(run => run.replyHandoffState === 'ready')) {
+        return { kind: 'retain' };
+    }
     if (retention.kind === 'deadline') return now >= retention.at
         ? { kind: retention.effect, reason: 'quiet' }
         : { kind: 'retain', nextAt: retention.at };

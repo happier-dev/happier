@@ -203,7 +203,9 @@ async function readHostedLifecyclePage(homeId: string, after?: string, machineId
                 presetId: true, launch: true, bootstrapCredentialRef: true, retention: true, createdAt: true,
                 enrolledMachineId: true, desired: true, intentRevision: true,
                 enrolledMachine: { select: { active: true, lastActiveAt: true,
-                    managedActivityKind: true, managedActivityIdleSince: true } } },
+                    managedActivityKind: true, managedActivityIdleSince: true,
+                    automationClaimedRuns: { where: { replyHandoffState: 'ready' },
+                        select: { replyHandoffState: true } } } } },
         });
     if (!machineIds) return queryForEnrolled({ not: null });
     if (machineIds.length === 0) return [];
@@ -656,7 +658,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 } else {
                     decision = decideHostedMachineLifecycle({ now, createdAt: row.createdAt.getTime(),
                         active: machine.active, lastActiveAt: machine.lastActiveAt?.getTime() ?? null,
-                        activity, retention, presenceTimeoutMs });
+                        activity, retention, presenceTimeoutMs, automationRuns: machine.automationClaimedRuns });
                     if (lease && decision.kind === 'retain') {
                         if (!isHostedSandboxLeaseUsable(lease, leaseNow)) {
                             const deleteAt = leaseNow + HOSTED_SANDBOX_DELETE_AFTER_MS;

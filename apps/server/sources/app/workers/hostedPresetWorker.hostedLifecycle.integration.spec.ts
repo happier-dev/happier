@@ -229,8 +229,43 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
                 where: { id: managed.enrolledMachineId! },
                 data: { active: true, lastActiveAt: new Date(), managedActivityKind: 'idle', managedActivityIdleSince: idleSince },
             });
-            await db.automationRun.update({ where: { id: run.id }, data: { state: 'succeeded', finishedAt: new Date() } });
+            // A terminal Run can still owe an Always-On reply: guest idle is not stop eligibility.
+            const enrolledMachine = await db.machine.findUniqueOrThrow({ where: { id: managed.enrolledMachineId! }, select: { id: true, installationId: true } });
+            await db.automationRun.update({ where: { id: run.id }, data: {
+                state: 'succeeded', finishedAt: new Date(),
+                causeKind: 'conversation',
+                legacyManualIdempotencyKey: null,
+                triggerId: null,
+                causeTriggerKind: null,
+                causeTriggerRevision: null,
+                causeEventPluginId: null,
+                causeEventLocalId: null,
+                causeScheduledFor: null,
+                causeSourceSelectorId: null,
+                causeOccurredAt: new Date(),
+                occurrenceKey: 'b9-conversation',
+                triggerEvidenceEnvelope: '{"t":"plain","v":{}}',
+                occurrenceEvidenceEqualityTag: null,
+                replyContextEnvelope: '{}',
+                replyHandoffActionPluginId: 'happier.channel.telegram',
+                replyHandoffActionLocalId: 'reply',
+                replyHandoffTargetMachineId: enrolledMachine.id,
+                replyHandoffTargetMachineInstallationId: enrolledMachine.installationId ?? 'inst-1',
+                replyHandoffTargetMaterializationId: 'mat-1',
+                replyHandoffId: 'handoff-b9',
+                claimedByMachineId: managed.enrolledMachineId!,
+                replyHandoffState: 'ready',
+            } });
 
+            worker.wake();
+            await worker.settled();
+            expect(onError).not.toHaveBeenCalled();
+            expect(stopSpy).not.toHaveBeenCalled();
+            expect(await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } }))
+                .toMatchObject({ desired: 'start' });
+
+            // Successful reply handoff settlement restores ordinary idle-stop eligibility.
+            await db.automationRun.update({ where: { id: run.id }, data: { replyHandoffState: 'accepted' } });
             worker.wake();
             await worker.settled();
 

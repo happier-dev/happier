@@ -6,6 +6,28 @@ const startedAt = 1_000_000;
 const retention = { kind: 'unused', afterMs: 5 * minute, effect: 'stop' } as const;
 
 describe('hosted Machine lifecycle decision', () => {
+    it.each([
+        { active: true, lastActiveAt: startedAt + 9 * minute, reason: 'quiet' },
+        { active: false, lastActiveAt: startedAt + minute, reason: 'silent' },
+        { active: false, lastActiveAt: null, reason: 'never_connected' },
+    ] as const)('retains a ready reply on a $reason guest, then allows idle stop after settlement', guest => {
+        const automationRuns: { replyHandoffState: string | null }[] = [
+            { replyHandoffState: 'accepted' }, { replyHandoffState: 'ready' },
+        ];
+        const input = { createdAt: startedAt, now: startedAt + 9 * minute,
+            active: guest.active, lastActiveAt: guest.lastActiveAt,
+            presenceTimeoutMs: minute, retention,
+            activity: { kind: 'idle', since: startedAt } as const, automationRuns };
+
+        expect(decideHostedMachineLifecycle(input).kind).toBe('retain');
+        for (const settledState of ['accepted', 'none', 'suppressed', 'blocked', null]) {
+            automationRuns[1].replyHandoffState = settledState;
+            expect(decideHostedMachineLifecycle(input)).toEqual({ kind: 'stop', reason: guest.reason });
+        }
+        automationRuns.length = 0;
+        expect(decideHostedMachineLifecycle(input)).toEqual({ kind: 'stop', reason: guest.reason });
+    });
+
     it('retains a working guest, then stops only after its confirmed quiet window', () => {
         const base = { createdAt: startedAt,
             active: true, presenceTimeoutMs: minute, retention };
