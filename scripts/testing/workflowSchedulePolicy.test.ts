@@ -29,12 +29,12 @@ test('the nightly dev release starts hours before the heavy nightly suites', () 
     return hour * 60 + minute;
   };
   const release = minuteOfDay('release.yml');
-  for (const file of ['tests.yml', 'nightly-v0-3-journeys.yml', 'extended-db-tests.yml', 'stress-tests.yml', 'nightly-alpha.yml']) {
+  for (const file of ['extended-db-tests.yml', 'stress-tests.yml', 'nightly-alpha.yml']) {
     assert.ok(minuteOfDay(file) - release >= 180, `${file} must leave the release its runners`);
   }
 });
 
-test('the scheduled full UI E2E run has one owner', () => {
+test('extended DB checks do not invoke the full Tests workflow', () => {
   const extended = parse(readFileSync('.github/workflows/extended-db-tests.yml', 'utf8')) as { jobs: Record<string, { uses?: string }> };
   assert.deepEqual(Object.values(extended.jobs).filter((job) => job.uses?.endsWith('/tests.yml')), []);
 });

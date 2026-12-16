@@ -19,13 +19,16 @@ function admitted(job, outputs, eventName, explicit = false) {
     { ci_plan: { outputs } }, { event_name: eventName, ref_name: 'v0.3', base_ref: 'v0.3' });
 }
 
-test('source CI admits the release-only lanes before publication and on the nightly event', () => {
-  assert.ok(workflow.on.schedule?.length, 'the existing Tests workflow must have a nightly trigger');
+test('source CI admits the release-only lanes before publication while keeping manual CI', () => {
+  assert.equal(workflow.on.schedule, undefined);
+  assert.ok('workflow_call' in workflow.on);
+  const dispatch = YAML.parse(readFileSync(new URL('../../.github/workflows/tests-dispatch.yml', import.meta.url), 'utf8'));
+  assert.ok('workflow_dispatch' in dispatch.on);
+  assert.equal(dispatch.jobs.tests.uses, './.github/workflows/tests.yml');
   const planner = workflow.jobs.ci_plan;
   assert.ok(planner, 'source CI needs its canonical planner');
   const selection = planner.steps.find((step) => step.run?.includes('resolve-source-validation-plan.mjs --pre-release-checks'));
   assert.ok(selection, 'source CI must invoke the source-validation owner');
-  assert.equal(selection.env.EVENT_NAME, '${{ github.event_name }}');
   assert.match(selection.env.CHANGED_PATHS_JSON, /steps\.changes\.outputs\.changed_files/);
   for (const [id, output] of [
     ['self-host-schtasks-e2e', 'run_self_host_schtasks'],
@@ -36,7 +39,7 @@ test('source CI admits the release-only lanes before publication and on the nigh
     const job = workflow.jobs[id];
     assert.ok(job, `${id} must execute selected work`);
     assert.ok(dependencies(job).includes('ci_plan'));
-    for (const event of ['push', 'pull_request', 'schedule']) {
+    for (const event of ['push', 'pull_request']) {
       assert.equal(admitted(job, { [output]: 'true' }, event), true, `${event} must run ${id}`);
       assert.equal(admitted(job, { [output]: 'false' }, event), false, `unselected ${id} must skip`);
     }
@@ -50,7 +53,7 @@ test('source CI admits the release-only lanes before publication and on the nigh
 test('packaged CLI CI builds and executes every published target on its native runner', () => {
   const job = workflow.jobs['pre-release-packaged-cli'];
   assert.ok(job, 'the native CLI build matrix must be reachable');
-  const plan = resolvePreReleaseCheckPlan({ eventName: 'schedule', changedPaths: [] });
+  const plan = resolvePreReleaseCheckPlan({ changedPaths: ['yarn.lock'] });
   const matrix = evaluate(job.strategy.matrix, {}, { ci_plan: { outputs: plan } });
   assert.deepEqual(matrix.include.map((entry) => entry.target).sort(),
     CLI_BINARY_TARGETS.map((entry) => `${entry.os}-${entry.arch}`).sort());
@@ -100,13 +103,13 @@ test('every CI verdict rejects a selected pre-release failure or skip and accept
 });
 
 
-test('workflow planner command writes the nightly selection through GitHub outputs', () => {
+test('workflow planner command writes the shared-input selection through GitHub outputs', () => {
   const scratch = mkdtempSync(join(tmpdir(), 'pre-release-plan-output-'));
   const output = join(scratch, 'github-output');
   try {
     const result = spawnSync(process.execPath, ['scripts/pipeline/release/resolve-source-validation-plan.mjs', '--pre-release-checks'], {
       cwd: new URL('../../', import.meta.url), encoding: 'utf8',
-      env: { ...process.env, EVENT_NAME: 'schedule', CHANGED_PATHS_JSON: '[]', DEPLOY_TARGETS: '', GITHUB_OUTPUT: output },
+      env: { ...process.env, CHANGED_PATHS_JSON: '["yarn.lock"]', DEPLOY_TARGETS: '', GITHUB_OUTPUT: output },
     });
     assert.equal(result.status, 0, result.stderr);
     const actual = Object.fromEntries(readFileSync(output, 'utf8').trim().split('\n').map((line) => line.split('=')));
@@ -158,11 +161,11 @@ test('mobile native CI follows the source workspace graph and keeps shared or un
       ])) },
     };
     const inputs = Object.fromEntries(Object.entries(nativePlan.env)
-      .filter(([key]) => !['EVENT_NAME', 'REF_NAME', 'CHANGED_PATHS_JSON'].includes(key))
+      .filter(([key]) => !['REF_NAME', 'CHANGED_PATHS_JSON'].includes(key))
       .map(([key, value]) => [key, String(evaluate(value, {}, {}, {}, steps))]));
     const result = spawnSync(process.execPath, nativePlan.run.split(' ').slice(1), {
       cwd, encoding: 'utf8',
-      env: { ...process.env, EVENT_NAME: 'push', CHANGED_PATHS_JSON: changedPaths, GITHUB_OUTPUT: '', ...inputs },
+      env: { ...process.env, CHANGED_PATHS_JSON: changedPaths, GITHUB_OUTPUT: '', ...inputs },
     });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(JSON.parse(result.stdout).run_mobile_native, expected, path);

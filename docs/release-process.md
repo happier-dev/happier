@@ -991,29 +991,33 @@ For the server, database migrations should be automated as part of the deploymen
 - Do not rely on API and worker startup races as migration ownership. Prisma's database lock serializes contenders, but it cannot preserve the winning migration when an orchestrator terminates that container for missing its startup-health window.
 - Avoid running migrations at image build-time (Dockerfile), since migrations require a live DB connection.
 
-### Weekly non-publishing build validation
+### On-demand CI
 
-`release-build-dry-run.yml` runs every Monday at 04:17 UTC and supports manual
-dispatch from `dev`. It resolves the current `dev` SHA once and uses it for all
-builds. The schedule must also be installed on the repository default branch.
+Use `tests-dispatch.yml` for full CI suites. The 0.3 journey and unit suites
+can be dispatched through `nightly-v0-3-journeys.yml`.
+
+### Manual non-publishing build validation
+
+Dispatch `release-build-dry-run.yml` from `dev`. The workflow resolves the
+current `dev` SHA once and uses it for all builds.
 
 The reusable Docker build workflow runs actual multi-platform
 builds with `--no-push`, without registry authentication or Sentry mutation.
 Relay and dev-box images consume the existing verified dev release artifacts;
 the webapp image builds current source and exercises dependency acquisition.
-Weekly builds do not restore the GHA Docker layer cache. `--dry-run` remains a
+These builds do not restore the GHA Docker layer cache. `--dry-run` remains a
 command preview and is not build validation.
 
 Desktop runs the unsigned candidate builds in `build-tauri.yml` using read-only
 permissions and no secrets. CLI archives and runtime smoke use the same native build
 recipe as source CI, covering Linux x64/arm64, macOS Intel/Apple Silicon and
 Windows x64. Desktop retains its existing hosted runner matrix. The mobile workflow uses
-the self-hosted `xcode-27` label for iOS; this weekly workflow does not reserve
+the self-hosted `xcode-27` label for iOS; this manual workflow does not reserve
 that runner. Build jobs do not deploy or create releases.
 
 EAS Android and iOS are not covered yet. The existing reusable mobile workflow
 requires Expo authentication, uses `release-shared`, and supplies signing/store
 credentials even for `build_only`. A credential-isolated, non-incrementing EAS
-build path is required before adding it to this secret-free weekly workflow.
+build path is required before adding it to this secret-free manual workflow.
 The existing source-CI native compile checks continue to cover unsigned native
 compilation; they are not a substitute for an EAS local build.

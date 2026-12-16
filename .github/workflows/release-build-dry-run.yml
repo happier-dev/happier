@@ -1,7 +1,5 @@
-name: RELEASE — Weekly non-publishing build
+name: RELEASE — Manual non-publishing build
 on:
-  schedule:
-    - cron: 17 4 * * 1
   workflow_dispatch: {}
 permissions:
   contents: read
@@ -10,7 +8,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   source:
-    if: ${{ github.repository == 'happier-dev/happier' && (github.event_name == 'schedule' || github.ref == 'refs/heads/dev') }}
+    if: ${{ github.repository == 'happier-dev/happier' && github.ref == 'refs/heads/dev' }}
     runs-on: ubuntu-24.04
     outputs:
       sha: ${{ steps.source.outputs.sha }}

@@ -4,10 +4,9 @@ import { execFileSync } from 'node:child_process';
 import test from 'node:test';
 import { parse } from 'yaml';
 const workflow = name => parse(readFileSync(new URL(`../../.github/workflows/${name}.yml`, import.meta.url), 'utf8'));
-test('weekly dev builds cannot publish or receive signing secrets', () => {
+test('manual dev builds cannot publish or receive signing secrets', () => {
   const w = workflow('release-build-dry-run');
-  assert.equal(w.on.schedule.length, 1);
-  assert.equal(w.on.schedule[0].cron.split(' ').at(-1), '1');
+  assert.equal(w.on.schedule, undefined);
   assert.ok('workflow_dispatch' in w.on);
   assert.deepEqual(w.permissions, { contents: 'read' });
   assert.equal(w.jobs.docker.uses, './.github/workflows/publish-docker.yml');

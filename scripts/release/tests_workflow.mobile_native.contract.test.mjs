@@ -76,13 +76,13 @@ test('reclaim action preserves selected Xcode aliases and unrelated tools, and p
   }
 });
 
-test('nightly selection and execution use the same source branch', () => {
+test('source CI selection and execution use the exact event SHA', () => {
   for (const id of ['ci_plan', 'self-host-schtasks-e2e', 'pre-release-packaged-cli', 'pre-release-mobile-native']) {
     const checkout = workflow.jobs[id].steps.find(step => step.uses?.startsWith('actions/checkout@'));
     const expression = checkout?.with.ref?.replace(/^\$\{\{\s*|\s*\}\}$/g, '');
     const ref = Function('inputs', 'github', `return (${expression});`)(
-      { checkout_sha: '' }, { event_name: 'schedule', sha: 'default-branch-sha' });
-    assert.equal(ref, 'dev', id);
+      { checkout_sha: '' }, { event_name: 'push', sha: 'checked-source-sha' });
+    assert.equal(ref, 'checked-source-sha', id);
   }
 });
 
@@ -103,7 +103,7 @@ test('selected pre-release native validation compiles Android and iOS without pu
   const steps = job.steps;
   assertReclaimBeforeCompilation(steps);
   const checkout = steps.find(step => step.uses?.startsWith('actions/checkout@'));
-  assert.equal(checkout?.with.ref, "${{ github.event_name == 'schedule' && 'dev' || github.sha }}");
+  assert.equal(checkout?.with.ref, '${{ github.sha }}');
   const commands = steps.map(step => step.run ?? '').join('\n');
   assert.match(commands, /resolveEasBuildProfileEnv/);
   assert.match(commands, /profileId: 'preview'/);

@@ -18,7 +18,6 @@ const packagedCliRunners = {
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   try {
     const output = resolvePreReleaseCheckPlan({
-      eventName: process.env.EVENT_NAME ?? '',
       cliOnlyHotfix: process.env.CLI_ONLY_HOTFIX === 'true',
       changedPaths: JSON.parse(process.env.CHANGED_PATHS_JSON || '[]'),
       workspaceUiChanged: process.env.WORKSPACE_UI_CHANGED === 'true',
@@ -40,10 +39,10 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
 }
 
 /** Source CI owns selection; release callers keep their explicit selectors.
- * @param {{eventName: string; cliOnlyHotfix?: boolean; changedPaths: string[]; workspaceUiChanged?: boolean; sharedOrUnknownInputsChanged?: boolean}} input
+ * @param {{cliOnlyHotfix?: boolean; changedPaths: string[]; workspaceUiChanged?: boolean; sharedOrUnknownInputsChanged?: boolean}} input
  */
 export function resolvePreReleaseCheckPlan({
-  eventName, changedPaths, cliOnlyHotfix = false, workspaceUiChanged = false, sharedOrUnknownInputsChanged = false,
+  changedPaths, cliOnlyHotfix = false, workspaceUiChanged = false, sharedOrUnknownInputsChanged = false,
 }) {
   const packagedCliMatrix = CLI_BINARY_TARGETS
     // The Darwin signing job executes the native ARM64 archive.
@@ -54,7 +53,7 @@ export function resolvePreReleaseCheckPlan({
       if (!runner) throw new Error(`Packaged CLI CI has no runner for ${target}`);
       return { target, runner };
     });
-  const common = eventName === 'schedule' || changedPaths.some((path) =>
+  const common = changedPaths.some((path) =>
     /^(?:package\.json|(?:pnpm-lock|pnpm-workspace)\.yaml|yarn\.lock|\.node-version|\.github\/workflows\/tests\.yml)$/.test(path)
     || /^(?:\.github\/actions\/|scripts\/ci\/|scripts\/workspaces\/)/.test(path)
     || path === 'scripts/pipeline/release/resolve-source-validation-plan.mjs');

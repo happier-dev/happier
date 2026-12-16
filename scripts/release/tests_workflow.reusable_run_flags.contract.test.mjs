@@ -474,7 +474,7 @@ test('ordinary protected pushes cover complete source while hotfixes always prov
   }
 });
 
-test('hotfix production smoke runs only builds whose inputs changed', async (t) => {
+test('production smoke follows product inputs and preserves full builds for shared changes and manual CI', async (t) => {
   const workflow = YAML.parse(await readFile(join(repoRoot, '.github', 'workflows', 'tests.yml'), 'utf8'));
   const { ci_plan: planner, 'build-smoke': job } = workflow.jobs;
   const filters = YAML.parse(planner.steps.find((step) => step.id === 'changes').with.filters);
@@ -516,12 +516,15 @@ test('hotfix production smoke runs only builds whose inputs changed', async (t) 
       ['packages/transfers/src/index.ts', ['ui-web-build'], { native: true }],
       ['yarn.lock', builds],
       ['new-build-tool.js', builds, { native: true }],
-      ['apps/cli/src/index.ts', builds, { normalPush: true }],
-      ['apps/cli/src/index.ts', builds, { pullRequest: true }],
-      ['apps/cli/src/index.ts', builds, { explicit: true }],
+      ['apps/cli/src/index.ts', [], { normalPush: true }],
+      ['apps/cli/src/index.ts', [], { pullRequest: true }],
+      ['apps/cli/package.json', builds, { normalPush: true, metadata: true }],
+      ['apps/cli/src/index.ts', builds, { manual: true }],
+      ['apps/cli/src/index.ts', builds, { manual: true, explicit: true }],
     ]) {
       const inputs = { select_jobs_explicitly: Boolean(options.explicit), run_build_smoke: Boolean(options.explicit) };
-      const event = options.normalPush ? { ...github, ref_name: 'dev' }
+      const event = options.manual ? { ...github, event_name: 'workflow_dispatch', ref_name: 'dev' }
+        : options.normalPush ? { ...github, ref_name: 'dev' }
         : options.pullRequest ? { ...github, event_name: 'pull_request' } : github;
       const outputs = Object.fromEntries(Object.entries(filters).map(([name, globs]) => [
         name, String(globs.some((glob) => matchesGlob(path, glob))),
@@ -529,11 +532,11 @@ test('hotfix production smoke runs only builds whose inputs changed', async (t) 
       for (const [name, matches] of Object.entries(outputs)) {
         outputs[`${name}_files`] = JSON.stringify(matches === 'true' ? [path] : []);
       }
-      const steps = { changes: { outputs }, unmatched: { outputs: {} } };
+      const steps = { changes: { outputs }, unmatched: { outputs: {} }, notes: { outputs: { notes_only: String(Boolean(options.metadata)) } } };
       for (const id of ['unmatched', 'build_smoke', 'pre_release']) {
         const step = planner.steps.find((step) => step.id === id);
         if (!step.if || evaluate(step.if, inputs, {}, event, steps)) {
-          steps[id] = runStep(step, { EVENT_NAME: event.event_name }, inputs, event, steps);
+          steps[id] = runStep(step, {}, inputs, event, steps);
         }
       }
       const needs = { ci_plan: { outputs: Object.fromEntries(Object.entries(planner.outputs)

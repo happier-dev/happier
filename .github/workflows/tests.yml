@@ -10,8 +10,6 @@ on:
       - preview
       - main
       - hotfix/**
-  schedule:
-    - cron: "43 4 * * *"
   workflow_call:
     inputs:
       artifact_namespace:
@@ -268,7 +266,7 @@ jobs:
         if: ${{ !inputs.select_jobs_explicitly }}
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ github.event_name == 'schedule' && 'dev' || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
           filter: blob:none
@@ -475,24 +473,6 @@ jobs:
           CLASSIFIED_PATHS_TYPECHECK: ${{ steps.changes.outputs.typecheck_files }}
         run: node scripts/ci/classify-source-ci-paths.mjs --github-output "$GITHUB_OUTPUT"
 
-      - name: Select production build smoke products
-        id: build_smoke
-        env:
-          ALL_BUILDS: ${{ (inputs.select_jobs_explicitly && inputs.run_build_smoke) || (!inputs.select_jobs_explicitly && (steps.unmatched.outputs.all == 'true' || (github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || ((github.event_name != 'push' || !startsWith(github.ref_name, 'hotfix/')) && steps.changes.outputs.changed == 'true') || steps.changes.outputs.all == 'true' || steps.changes.outputs.build_smoke_shared == 'true')) }}
-          HSTACK: ${{ steps.changes.outputs.stack == 'true' || steps.unmatched.outputs.stack == 'true' || steps.changes.outputs.build_smoke_hstack == 'true' || steps.changes.outputs.build_smoke_binary_tools == 'true' }}
-          UI_WEB: ${{ steps.changes.outputs.ui == 'true' || steps.unmatched.outputs.ui == 'true' || steps.changes.outputs.build_smoke_ui_web == 'true' || steps.changes.outputs.build_smoke_binary_tools == 'true' }}
-          WEBSITE: ${{ steps.changes.outputs.build_smoke_website == 'true' }}
-          DOCS: ${{ steps.changes.outputs.build_smoke_docs == 'true' || steps.unmatched.outputs.docs_keyboard_reference == 'true' }}
-        run: |
-          if [ "$ALL_BUILDS" = true ]; then
-            HSTACK=true UI_WEB=true WEBSITE=true DOCS=true
-          fi
-          run=false
-          if [ "$HSTACK" = true ] || [ "$UI_WEB" = true ] || [ "$WEBSITE" = true ] || [ "$DOCS" = true ]; then
-            run=true
-          fi
-          printf '%s\n' "run=$run" "hstack=$HSTACK" "ui_web=$UI_WEB" "website=$WEBSITE" "docs=$DOCS" >> "$GITHUB_OUTPUT"
-
       - name: Validate notes and version metadata against the exact checked baseline
         id: notes
         if: ${{ !inputs.select_jobs_explicitly && github.event_name == 'push' }}
@@ -507,11 +487,28 @@ jobs:
             node --test scripts/release/release_notes_projection.contract.test.mjs
           fi
 
+      - name: Select production build smoke products
+        id: build_smoke
+        env:
+          ALL_BUILDS: ${{ inputs.select_jobs_explicitly && inputs.run_build_smoke || !inputs.select_jobs_explicitly && (github.event_name == 'workflow_dispatch' || steps.notes.outputs.notes_only == 'true' || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.build_smoke_shared == 'true') }}
+          HSTACK: ${{ steps.changes.outputs.stack == 'true' || steps.unmatched.outputs.stack == 'true' || steps.changes.outputs.build_smoke_hstack == 'true' || steps.changes.outputs.build_smoke_binary_tools == 'true' }}
+          UI_WEB: ${{ steps.changes.outputs.ui == 'true' || steps.unmatched.outputs.ui == 'true' || steps.changes.outputs.build_smoke_ui_web == 'true' || steps.changes.outputs.build_smoke_binary_tools == 'true' }}
+          WEBSITE: ${{ steps.changes.outputs.build_smoke_website == 'true' }}
+          DOCS: ${{ steps.changes.outputs.build_smoke_docs == 'true' || steps.unmatched.outputs.docs_keyboard_reference == 'true' }}
+        run: |
+          if [ "$ALL_BUILDS" = true ]; then
+            HSTACK=true UI_WEB=true WEBSITE=true DOCS=true
+          fi
+          run=false
+          if [ "$HSTACK" = true ] || [ "$UI_WEB" = true ] || [ "$WEBSITE" = true ] || [ "$DOCS" = true ]; then
+            run=true
+          fi
+          printf '%s\n' "run=$run" "hstack=$HSTACK" "ui_web=$UI_WEB" "website=$WEBSITE" "docs=$DOCS" >> "$GITHUB_OUTPUT"
+
       - name: Select release-only checks before publication
         id: pre_release
         if: ${{ !inputs.select_jobs_explicitly }}
         env:
-          EVENT_NAME: ${{ github.event_name }}
           CLI_ONLY_HOTFIX: ${{ github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/') && steps.unmatched.outputs.cli_only == 'true' }}
           CHANGED_PATHS_JSON: ${{ steps.changes.outputs.changed_files || '[]' }}
           WORKSPACE_UI_CHANGED: ${{ steps.unmatched.outputs.ui }}
@@ -720,14 +717,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(inputs.ui_e2e_specs != '' && '[1]' || (!inputs.select_jobs_explicitly && (github.event_name == 'push' || github.event_name == 'pull_request')) && '[1,2,3,4]' || '[1,2,3,4,5,6,7,8,9,10,11,12]') }}
+        shard: ${{ fromJSON(inputs.ui_e2e_specs != '' && '[1]' || (!inputs.select_jobs_explicitly && github.event_name != 'workflow_dispatch') && '[1,2,3,4]' || '[1,2,3,4,5,6,7,8,9,10,11,12]') }}
     runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2204 }}
     timeout-minutes: 120
     env:
       # UI E2E boots Expo web; keep web assets available to avoid CI-only runtime surprises.
       HAPPIER_UI_VENDOR_WEB_ASSETS: "1"
       UI_E2E_SPECS: ${{ inputs.ui_e2e_specs }}
-      UI_E2E_SMOKE: ${{ !inputs.select_jobs_explicitly && (github.event_name == 'push' || github.event_name == 'pull_request') }}
+      UI_E2E_SMOKE: ${{ !inputs.select_jobs_explicitly && github.event_name != 'workflow_dispatch' }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -2288,7 +2285,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ inputs.checkout_sha != '' && inputs.checkout_sha || (github.event_name == 'schedule' && 'dev' || github.sha) }}
+          ref: ${{ inputs.checkout_sha != '' && inputs.checkout_sha || github.sha }}
           fetch-depth: 1
           persist-credentials: false
 
@@ -3210,7 +3207,7 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ github.event_name == 'schedule' && 'dev' || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -3270,7 +3267,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ github.event_name == 'schedule' && 'dev' || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Setup Node
