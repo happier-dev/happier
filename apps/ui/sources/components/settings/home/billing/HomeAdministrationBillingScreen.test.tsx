@@ -200,6 +200,42 @@ describe('HomeAdministrationBillingScreen', () => {
         expect(harness.requestsFor(QUEUE_PATH)).toHaveLength(2);
     });
 
+    it('asks for the issue counts once per queue load and keeps the chips across filter switches', async () => {
+        const home = await addHome({ plans: true });
+        const rui = queueRow('rui', 'Rui Costa', ['provider_recovery']);
+        const gia = queueRow('gia', 'Gia Moretti', ['grace']);
+        const counts = { all: 37, resyncable: 9, byIssue: { provider_recovery: 21, duplicate_subscriptions: 4, past_due: 3,
+            cancelling: 2, vault_lapsed: 1, grace: 5, near_limit: 6, quota_unavailable: 0 } };
+        harness.answer(home, QUEUE_PATH, { select: (input) => {
+            const { issue, includeCounts } = input as { issue?: Reason; includeCounts?: boolean };
+            const items = issue === 'provider_recovery' ? [rui] : issue === 'grace' ? [gia] : issue ? [] : [rui, gia];
+            return { body: { items, nextCursor: null, ...(includeCounts ? { counts } : {}) } };
+        } });
+        harness.answer(home, RESYNC_PATH, { body: { attempted: 0, changed: 0, failed: 0, recoveryNeeded: 0 } });
+        const counted = () => harness.requestsFor(QUEUE_PATH).filter((request) => (request.input as { includeCounts?: boolean }).includeCounts);
+        const screen = await renderBilling(home);
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-billing-row:gia'));
+        expect(screen.getTextContent()).toContain('37');
+
+        for (const [id, row] of [['provider_recovery', 'rui'], ['grace', 'gia'], ['near_limit', null]] as const) {
+            await screen.pressByTestIdAsync(`home-billing-filter:${id}`);
+            await waitForHomeGovernance(() => expect(harness.requestsFor(QUEUE_PATH).at(-1)?.input).toMatchObject({ issue: id }));
+            if (row) await waitForHomeGovernance(() => expect(ids(screen)).toContain(`home-billing-row:${row}`));
+            else await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-billing-empty'));
+            // The chips still show every issue's number, read once with the first page.
+            expect(screen.getTextContent()).toContain('37');
+            expect(screen.getTextContent()).toContain('21');
+        }
+        expect(harness.requestsFor(QUEUE_PATH)).toHaveLength(4);
+        expect(counted()).toHaveLength(1);
+
+        // A reload is a new queue load: it asks again.
+        await screen.pressByTestIdAsync('home-billing-filter:all');
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-billing-row:gia'));
+        await screen.pressByTestIdAsync('home-billing-resync-all');
+        await waitForHomeGovernance(() => expect(counted()).toHaveLength(2));
+    });
+
     it('resyncs one account and reads the queue again', async () => {
         const home = await addHome({ plans: true });
         harness.answer(home, QUEUE_PATH, { body: { items: [queueRow('pia', 'Pia Lund', ['past_due'])], nextCursor: null } });

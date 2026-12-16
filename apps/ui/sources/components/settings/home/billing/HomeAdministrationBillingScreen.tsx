@@ -184,19 +184,32 @@ function BillingQueue(props: BillingQueueProps) {
   const locale = usePreferredLanguage();
   const [filter, setFilter] = React.useState<HomeBillingQueueIssue | 'all'>('all');
   const issue = filter === 'all' ? undefined : filter;
-  const queue = useHomePagedList<HomeBillingQueueRow, HomeBillingQueueCountsV1>({
+  // The counts span every issue whatever the filter, so a queue load asks for them once and the chips keep
+  // them across filter switches. A reload (a resync, a mutation, Try again) asks again.
+  const scopeKey = JSON.stringify([scope.serverId, scope.accountId]);
+  const [counted, setCounted] = React.useState<{ scopeKey: string; counts: HomeBillingQueueCountsV1 } | null>(null);
+  const countsAsked = React.useRef<string | null>(null);
+  const queue = useHomePagedList<HomeBillingQueueRow>({
     key: JSON.stringify([scope.serverId, scope.accountId, filter]),
     lifetime: context.credentialLifetime,
     read: async (cursor) => {
+      const askCounts = cursor === null && countsAsked.current !== scopeKey;
+      if (askCounts) countsAsked.current = scopeKey;
       const outcome = await listHomeBillingQueue({
-        scope, cursor, ...(issue && { issue }), ...(cursor === null && { includeCounts: true }),
+        scope, cursor, ...(issue && { issue }), ...(askCounts && { includeCounts: true }),
       });
-      return outcome.kind === 'failed' ? outcome : {
-        ...outcome,
-        value: { ...outcome.value, pageData: outcome.value.counts },
-      };
+      if (askCounts) {
+        if (outcome.kind !== 'failed' && outcome.value.counts) setCounted({ scopeKey, counts: outcome.value.counts });
+        else countsAsked.current = null;
+      }
+      return outcome;
     },
   });
+  const { reload: reloadList } = queue;
+  const reload = React.useCallback(() => {
+    countsAsked.current = null;
+    reloadList();
+  }, [reloadList]);
   const needsPlanNames = React.useMemo(
     () => queue.rows.some((row) => homeBillingCatalogPlanId(row.planId) !== null),
     [queue.rows],
@@ -218,17 +231,17 @@ function BillingQueue(props: BillingQueueProps) {
   // A failed read keeps the rows it last read, marked with when; nothing acts on them until the Home answers.
   const offline = queue.failure !== null && queue.rows.length > 0;
   const actionsAvailable = context.mutationsAvailable && queue.failure === null;
+  const counts = counted?.scopeKey === scopeKey ? counted.counts : undefined;
   const filterTabs = React.useMemo(() => {
     const count = (value: number | undefined) =>
       value === undefined ? undefined : formatWithCachedNumberFormatter(value, locale);
     return [
-      { id: 'all' as const, label: t('common.all'), count: count(queue.pageData?.all) },
+      { id: 'all' as const, label: t('common.all'), count: count(counts?.all) },
       ...HOME_BILLING_QUEUE_ORDER.map((id) => ({
-        id, label: homeBillingIssueTitle(id), count: count(queue.pageData?.byIssue[id]),
+        id, label: homeBillingIssueTitle(id), count: count(counts?.byIssue[id]),
       })),
     ];
-  }, [queue.pageData, locale]);
-  const { reload } = queue;
+  }, [counts, locale]);
   React.useEffect(() => {
     props.reloadQueue.current = reload;
     return () => { props.reloadQueue.current = null; };
@@ -249,7 +262,7 @@ function BillingQueue(props: BillingQueueProps) {
         next.delete(accountId);
         return next;
       });
-      if (outcome.kind === 'succeeded') return queue.reload();
+      if (outcome.kind === 'succeeded') return reload();
       if (outcome.kind === 'approval_pending')
         return context.requestApproval?.(outcome.artifactId);
       const notice = homeGovernanceFailureNotice(outcome.failure);
@@ -265,7 +278,7 @@ function BillingQueue(props: BillingQueueProps) {
             testID="home-billing-failed"
             failure={queue.failure}
             fallback={t('homeGovernance.billing.queue.failed')}
-            reload={queue.reload}
+            reload={reload}
             serverId={scope.serverId}
           />
         </ItemGroup>
@@ -345,7 +358,7 @@ function BillingQueue(props: BillingQueueProps) {
           )}
           action={{
             label: t('homeGovernance.retry'),
-            onPress: queue.reload,
+            onPress: reload,
             loading: queue.status === 'refreshing',
             testID: 'home-billing-offline-retry',
           }}
@@ -359,7 +372,7 @@ function BillingQueue(props: BillingQueueProps) {
           description={t('homeGovernance.billing.queue.staleBody')}
           action={{
             label: t('homeGovernance.billing.queue.tryAgain'),
-            onPress: queue.reload,
+            onPress: reload,
             loading: queue.status === 'refreshing',
             testID: 'home-billing-stale-retry',
           }}
