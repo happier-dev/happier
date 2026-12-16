@@ -291,6 +291,7 @@ export function useCollectionSpaceHeader<
     /** The tokens take a whole line of their own, only while something is on: a control beside the strip must not narrow them. */
     conditionRow: conditions.tokenRow,
     filterButton: <SettingAnchor setting={collectionSpaceSettingRefs(input.entityKind).filters}>{conditions.filterButton}</SettingAnchor>,
+    searchHeld: conditions.searchHeld,
     overlays,
     reorder: editing.reorder,
     /** Opens the same filter editor from another entry (a phone View sheet's "Filters" row, scene 8). */

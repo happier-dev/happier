@@ -311,8 +311,8 @@ function ReviewsColumnList({ view, add, notices, children }: Readonly<{
     const { searchQuery, setSearchQuery } = view;
     const search = React.useMemo(() => ({
         value: searchQuery, onChangeText: setSearchQuery, placeholder: t('reviewWalkthrough.collection.search'),
-        testID: 'reviews:search', collapsible: true, trailing: header.filterButton,
-    }), [header.filterButton, searchQuery, setSearchQuery]);
+        testID: 'reviews:search', collapsible: true, trailing: header.filterButton, held: header.searchHeld,
+    }), [header.filterButton, header.searchHeld, searchQuery, setSearchQuery]);
     const openFilters = header.openFilters;
     const viewOptions = React.useMemo(() => (
         <CollectionColumnsMenuTrigger testID="reviews:view-menu" iconName="sliders-horizontal" label={t('sessionsList.viewOptions')}>

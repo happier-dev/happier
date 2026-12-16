@@ -1,4 +1,4 @@
-import { createContext, useCallback, useRef, useState, type RefObject } from 'react';
+import { createContext, useCallback, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { Platform } from 'react-native';
 
 /** A mounted, folded search has no visible funnel anchor until the disclosure opens. */
@@ -60,21 +60,30 @@ export function happierSearchBlurLeftContainer(event: unknown, container: unknow
  * collection page's large title, a collapsible collection list): closed until pressed; a query keeps it open. The
  * magnifier again, the field's close or Escape clears the query (`clear`), folds the field away and hands focus back
  * to the magnifier. Without `clear` (a caller that never collapses) the query is left as it is.
+ *
+ * `held`: the field also stands open while its own menu is. A menu closing over a field nothing else keeps open folds
+ * the funnel that focus returned to along with it, so the magnifier takes that focus.
  */
 export function useHappierSearchDisclosure(
   value: string,
   clear: (() => void) | undefined,
+  held = false,
 ): HappierSearchDisclosure {
   const [opened, setOpened] = useState<'search' | 'action' | null>(null);
   const open = opened !== null || value.length > 0;
   const toggleInstance = useRef<HappierSearchDisclosureToggle | null>(null);
-  // A field standing in the title row replaces its magnifier while open: focus goes back once the magnifier returns.
-  const focusOnReturn = useRef(false);
+  // A field standing in the title row replaces its magnifier while open: focus goes back once the magnifier returns,
+  // which a list drawing its head among its rows does a commit later.
+  const focusOnReturn = useRef<'closed' | 'released' | null>(null);
   const toggleRef = useCallback(
     (instance: HappierSearchDisclosureToggle | null) => {
       toggleInstance.current = instance;
-      if (instance === null || !focusOnReturn.current) return;
-      focusOnReturn.current = false;
+      const returning = focusOnReturn.current;
+      if (instance === null || returning === null) return;
+      focusOnReturn.current = null;
+      // A menu that closed may have left focus in what it opened, or where the person pressed: it stays there.
+      if (returning === 'released' && Platform.OS === 'web'
+        && document.activeElement !== null && document.activeElement !== document.body) return;
       instance.focus?.();
     },
     [],
@@ -84,8 +93,20 @@ export function useHappierSearchDisclosure(
     setOpened(null);
     // The field that held focus is gone: hand focus back to the control that opened it.
     if (toggleInstance.current) toggleInstance.current.focus?.();
-    else focusOnReturn.current = true;
+    else focusOnReturn.current = 'closed';
   }, [clear]);
+  const wasHeld = useRef(held);
+  useLayoutEffect(() => {
+    const released = wasHeld.current && !held;
+    wasHeld.current = held;
+    if (held || open) {
+      if (focusOnReturn.current === 'released') focusOnReturn.current = null;
+      return;
+    }
+    if (!released) return;
+    focusOnReturn.current ??= 'released';
+    if (toggleInstance.current !== null) toggleRef(toggleInstance.current);
+  }, [held, open, toggleRef]);
   const toggle = useCallback(() => {
     if (open) close();
     else setOpened('search');

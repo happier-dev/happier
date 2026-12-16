@@ -2091,6 +2091,36 @@ describe('workflow library page anatomy', () => {
         expect(routerPush).not.toHaveBeenCalled();
         windowSize.width = 800;
     });
+    // The shared owner's folded search holds open for its filter (useCollectionConditionHeader.nativeColumn.test.tsx); this is
+    // the column that hands its header's search to the list through a second commit.
+    it('opens the filter from View options in the native tablet column while its search is folded', async () => {
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };
+            if (actionId === 'workflow.trigger.list') return { ok: true, result: { sets: [] } };
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
+            return { ok: false, errorCode: 'unexpected', error: 'unexpected' };
+        });
+        windowSize.width = 1194;
+        const [{ WorkflowsColumn }, { CollectionShellColumnScope }] = await Promise.all([
+            import('@/components/workflows/column/WorkflowsColumn'), import('@/components/ui/lists/collection/CollectionList')]);
+        const screen = await renderScreen(<CollectionShellColumnScope><WorkflowsColumn /></CollectionShellColumnScope>, { wrapper: Wrapper });
+        const filterRows = () => findAllHostTestInstances(screen.root, node => typeof node.props.testID === 'string'
+            && node.props.testID.startsWith('dropdown-option-collection-filter'));
+        await vi.waitFor(() => expect(screen.findHostByTestId('workflows-column:search:toggle')).not.toBeNull());
+        expect(screen.findHostByTestId('workflows-column:search')).toBeNull();
+
+        await screen.pressByTestIdAsync('workflows-column:view-menu');
+        await vi.waitFor(() => expect(screen.findByTestId('workflows-column:view-menu:filter')).not.toBeNull());
+        await screen.pressByTestIdAsync('workflows-column:view-menu:filter');
+        await vi.waitFor(() => expect(filterRows()).not.toHaveLength(0));
+        expect(screen.findHostByTestId('workflows-column:search')).not.toBeNull();
+        expect(screen.findHostByTestId('workflows-column:search')?.props.autoFocus).not.toBe(true);
+
+        await screen.pressByTestIdAsync('workflows-column-space-filter-open');
+        await vi.waitFor(() => expect(filterRows()).toHaveLength(0));
+        expect(screen.findHostByTestId('workflows-column:search')).toBeNull();
+        await screen.unmount();
+    });
     it.each([390, 800, 1440])('reads the saved library once through the Workflows page at width %i', async (width) => {
         execute.mockImplementation(async (actionId: string) => {
             if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };

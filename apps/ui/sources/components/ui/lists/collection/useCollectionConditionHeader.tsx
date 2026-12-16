@@ -228,6 +228,11 @@ export function useCollectionConditionHeader<Filter, Facts>(
     activeCount,
     facetToggles,
     filterButton,
+    /**
+     * A folded column search's `held`: the field ends in `filterButton`, so it stands open while the menu does, and the
+     * menu opened from the title, View options or F has a visible button to hang from.
+     */
+    searchHeld: menuOpen,
     applyEdit,
     openEditor,
     closeEditor,

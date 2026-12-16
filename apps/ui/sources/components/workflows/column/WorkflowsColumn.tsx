@@ -225,8 +225,8 @@ const WorkflowsColumnDefinitionsPanel = React.memo(function WorkflowsColumnDefin
     const search = React.useMemo(() => ({
         value: searchQuery, onChangeText: setSearchQuery,
         placeholder: t('workflows.destination.searchPlaceholder'), testID: 'workflows-column:search',
-        trailing: header.filterButton,
-    }), [header.filterButton, searchQuery, setSearchQuery]);
+        trailing: header.filterButton, held: header.searchHeld,
+    }), [header.filterButton, header.searchHeld, searchQuery, setSearchQuery]);
     const router = useRouter();
     const { theme } = useUnistyles();
     const openFilters = header.openFilters;
@@ -274,8 +274,8 @@ const WorkflowsColumnRunsPanel = React.memo(function WorkflowsColumnRunsPanel(pr
     const search = React.useMemo(() => ({
         value: runSearchQuery, onChangeText: setRunSearchQuery,
         placeholder: t('workflows.destination.display.searchRuns'), testID: 'workflows-column:runs-search',
-        trailing: runHeader.filterButton,
-    }), [runHeader.filterButton, runSearchQuery, setRunSearchQuery]);
+        trailing: runHeader.filterButton, held: runHeader.searchHeld,
+    }), [runHeader.filterButton, runHeader.searchHeld, runSearchQuery, setRunSearchQuery]);
     const viewMenu = React.useMemo(() => (
         <WorkflowRunsViewMenu groupBy={runs.display.groupBy} onGroupBy={runs.display.setGroupBy} trigger="icon" testID="workflows-column:runs-view-menu"
             rows={{ lines: runs.display.lines, onLines: runs.display.setLines,

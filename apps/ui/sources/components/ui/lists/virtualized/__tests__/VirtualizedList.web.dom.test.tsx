@@ -11,7 +11,7 @@ import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentat
 
 import { VirtualizedList } from '../VirtualizedList';
 import { VirtualizedItemList } from '../../VirtualizedItemList';
-import { CollectionList } from '../../collection/CollectionList';
+import { CollectionList, CollectionShellColumnScope } from '../../collection/CollectionList';
 import { DiffFilesListView, type DiffFilesListViewHandle } from '@/components/ui/code/diff/DiffFilesListView';
 import { installClampedWebScrollGeometry, readVirtualizedWebRowTop, VIRTUALIZED_WEB_SCROLLER_SELECTOR } from '@/dev/testkit/legend/webScrollGeometry';
 import { useScmDiffExpandedKeys } from '@/components/workspaces/scm/review/useScmDiffExpandedKeys';
@@ -564,6 +564,44 @@ describe('VirtualizedList web DOM integration', () => {
         await act(async () => root.render(list({ ...first, value: { ...first.value, below: <div data-testid="band" data-row-height="80" /> } })));
         await flushLegendWork();
         expect(container.querySelector('[data-testid="row-0"]')).toBe(rowBefore);
+    });
+
+    // The Sessions column: its head is the list's first item, so a folded head arrives a commit after the column's own.
+    it.each([
+        { closedBy: 'Escape', focusLeftOn: 'the funnel' },
+        { closedBy: 'Done', focusLeftOn: 'nothing' },
+        { closedBy: 'a press elsewhere', focusLeftOn: 'another control' },
+    ] as const)('settles focus once the head returns when $closedBy closes the menu holding its search and leaves focus on $focusLeftOn', async ({ focusLeftOn }) => {
+        const at = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+        const render = async (held: boolean) => {
+            await act(async () => root.render(
+                <CollectionShellColumnScope>
+                    <button data-testid="elsewhere" />
+                    <div id="virtualized-list-host" style={{ display: 'flex', flexDirection: 'column', height: 400 }}>
+                        <CollectionList titleControl={<div data-row-height="36">My work</div>}
+                            search={{ testID: 'search', value: '', onChangeText: () => undefined, placeholder: 'Search', held,
+                                trailing: <button data-testid="funnel" data-row-height="36" /> }}
+                            scrollContent={<VirtualizedList data={[{ id: 'a' }, { id: 'b' }]} estimatedItemSize={56}
+                                keyExtractor={(item) => item.id}
+                                renderItem={({ item }) => <div data-row-height="56" data-testid={`row-${item.id}`} />} />}
+                        />
+                    </div>
+                </CollectionShellColumnScope>,
+            ));
+            await flushLegendWork();
+        };
+        await render(false);
+        expect(container.querySelector(VIRTUALIZED_WEB_SCROLLER_SELECTOR)?.contains(at('search:toggle'))).toBe(true);
+        await render(true);
+        expect(at('search:toggle')).toBeNull();
+        expect(isInsideDisplayNone(at('search')!)).toBe(false);
+
+        // Where the closing menu leaves focus before the column folds (Popover's own focus return).
+        if (focusLeftOn !== 'nothing') at(focusLeftOn === 'the funnel' ? 'funnel' : 'elsewhere')!.focus();
+        await render(false);
+        expect(isInsideDisplayNone(at('search')!)).toBe(true);
+        expect(at('search:toggle')).not.toBeNull();
+        expect(document.activeElement).toBe(at(focusLeftOn === 'another control' ? 'elsewhere' : 'search:toggle'));
     });
 
     it('applies content padding with React Native array order and explicit-side precedence', async () => {

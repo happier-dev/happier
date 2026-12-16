@@ -584,7 +584,7 @@ type ServicesColumnSpace = Readonly<{
 function ServicesColumnListWithSpace({ view, search, ...list }: React.ComponentProps<typeof CollectionList> & { view: ServicesListViewController }) {
   const header = useServicesSpaceHeader(view, 'services-column-space');
   return <CollectionList {...list} titleControl={header.titleControl} strip={<>{header.strip}{header.overlays}</>}
-    conditions={header.conditionRow} search={search ? { ...search, trailing: header.filterButton } : search} />;
+    conditions={header.conditionRow} search={search ? { ...search, trailing: header.filterButton, held: header.searchHeld } : search} />;
 }
 
 /**

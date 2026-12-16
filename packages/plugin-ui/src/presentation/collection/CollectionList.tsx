@@ -869,12 +869,15 @@ function HappierCollectionListImpl(props: HappierCollectionListProps): ReactElem
   const onSearchChange = search?.onChangeText;
   const clearSearch = useCallback(() => onSearchChange?.(''), [onSearchChange]);
   // The one search-behind-a-magnifier rule, shared with every main screen's head.
-  const searchDisclosure = useHappierSearchDisclosure(search?.value ?? '', searchCollapses ? clearSearch : undefined);
-  const searchOpen = !searchCollapses || searchDisclosure.open || search?.held === true;
+  const searchHeld = search?.held === true;
+  const searchDisclosure = useHappierSearchDisclosure(search?.value ?? '', searchCollapses ? clearSearch : undefined, searchHeld);
+  const searchOpen = !searchCollapses || searchDisclosure.open || searchHeld;
   const listRef = useRef<View>(null);
   const revealSearch = searchDisclosure.reveal;
-  const foldedSearch = useMemo(() => ({ listRef, reveal: revealSearch }), [revealSearch]);
-  // Keep the search action registered while the web search is folded. It reveals the anchor before opening.
+  // An owner that holds the field open with its menu needs no reveal: F opens the menu, and closing it folds the field.
+  const holdsSearch = search?.held !== undefined;
+  const foldedSearch = useMemo(() => (holdsSearch ? { listRef } : { listRef, reveal: revealSearch }), [holdsSearch, revealSearch]);
+  // Keep the search action registered while the web search is folded, so F opens it from there.
   const retainSearchAction = Platform.OS === 'web' && searchCollapses && search?.trailing != null;
   // Something stands above the tools (a header, the open field, a band), so they keep its gap rather than leading.
   const toolsLed = showHeader || (search !== null && searchOpen) || props.strip != null || props.stripLines != null;

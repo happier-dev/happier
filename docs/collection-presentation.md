@@ -368,6 +368,17 @@ On the 0.3 development line, a Collection search field stays mounted while the
 input method is composing text, including when the header folds to its search
 button. The query settles when composition ends.
 
+**A column's folded search and its filter.** A column keeps its search behind the
+magnifier, and the funnel that opens the filter menu ends that field. A folded
+field gives the menu nothing to hang from: iOS and Android do not mount it, and
+the web keeps it hidden so F still works. `useCollectionConditionHeader` returns
+`searchHeld` while its menu is open, and the column passes it as the search's
+`held`. Filter from the title, View options or F then opens the field without
+focusing it, and the menu hangs from its funnel. When the menu closes, the field
+folds again and the magnifier takes focus, unless the field holds a query or was
+opened with the magnifier. Conditions do not keep it open; the token line shows
+them.
+
 **Tabbed Collection toolbar.** `CollectionToolbar` puts the tabs, search, separate
 Filter control, View menu and create action on the toolbar. Its own measured width
 drives the existing search disclosure. In a narrow column the magnifier opens a

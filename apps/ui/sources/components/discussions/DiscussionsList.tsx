@@ -718,6 +718,7 @@ function DiscussionsListReady(props: Readonly<{
                     onChangeText: setQuery,
                     placeholder: t('session.collaboration.discussion.home.search'),
                     trailing: spaceHeader.filterButton,
+                    held: spaceHeader.searchHeld,
                 }}
                 // Whose Discussions these are, and who reads them (lab T2-A).
                 subtitle={{
