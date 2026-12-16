@@ -45,7 +45,13 @@ test('materialize reads the exact admitted source from a shallow control checkou
       const output = join(root, 'candidate');
       git(dir, 'clone', '--depth=1', '--branch=dev', pathToFileURL(origin).href, root);
       assert.throws(() => git(root, 'cat-file', '-e', sourceSha));
-      await materialize(root, sourceSha, output, process.env, withGit);
+      // Windows runners put Git Bash's GNU tar first on PATH; it reads `D:\\x.tar` as a remote host.
+      const shadow = join(dir, `shadow-${label.replace(' ', '-')}`);
+      await mkdir(shadow);
+      // Stand-in for the drive-letter rule: refuse an absolute archive path, else run the real tar.
+      const realTar = execFileSync('sh', ['-c', 'command -v tar'], { encoding: 'utf8' }).trim();
+      await writeFile(join(shadow, 'tar'), `#!/bin/sh\nfor a in "$@"; do case "$a" in /*.tar) echo "tar: Cannot connect to D: resolve failed" >&2; exit 128;; esac; done\nexec ${realTar} "$@"\n`, { mode: 0o755 });
+      await materialize(root, sourceSha, output, { ...process.env, PATH: `${shadow}:${process.env.PATH}` }, withGit);
       assert.equal(await readFile(join(output, 'payload'), 'utf8'), 'candidate');
       assert.equal(git(root, 'rev-parse', 'HEAD'), controlSha);
       assert.throws(() => git(root, 'cat-file', '-e', parent), 'the worker only needs the source commit');

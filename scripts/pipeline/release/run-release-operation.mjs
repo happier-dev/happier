@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { appendFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { awaitHostedRun, createGitHubCommand, dispatchAndAwaitRun, HostedRunFailedError } from '../deploy/dispatch-and-await-run.mjs';
 import { createReleaseAppTokenProvider } from '../github/mint-release-app-token.mjs';
@@ -56,7 +56,9 @@ export async function materialize(root, sha, directory, env, withGit) {
   await mkdir(directory, { recursive: false });
   const archive = `${directory}.tar`;
   git(root, 'archive', '--format=tar', `--output=${archive}`, sha);
-  await runReleaseProcess('tar', ['-xf', archive, '-C', directory], { cwd: root, env });
+  // Git Bash's GNU tar (first on Windows runners' PATH) reads `D:\\x.tar` as a remote host,
+  // so name the sibling archive relatively.
+  await runReleaseProcess('tar', ['-xf', `../${basename(archive)}`], { cwd: directory, env });
 }
 
 function executor({ root, operationDir, admitted, env, secrets, artifactDir, readAppKeys }) {
