@@ -11,6 +11,7 @@ import { ForegroundAgentRuntimeAdmissionRequestV1Schema } from '@/daemon/agentRu
 
 import { prepareDaemonConnectedServices } from './prepareDaemonConnectedServices';
 import { createAgentIsolationMemberPreparationBoundary } from '../agentIsolation/agentIsolationEffects.testkit';
+import { invalidateVerifiedAgentIsolationMemberReadiness } from '../agentIsolation/ensureAgentIsolationMember';
 import { createUnixAgentIdentityLaunch } from '../agentIsolation/unixAgentIdentityAdapter';
 import { readAgentLaunchFrame } from '../agentIsolation/agentLaunchFrame';
 import { requireAgentIsolationMaterialNativeIdentity } from '../agentIsolation/agentLaunchMaterials';
@@ -123,7 +124,11 @@ describe('connected-account spawn admission', () => {
           uid: accountId === 'member-a' ? 2401 : 2402, custodianAccountId: 'owner', encryptionMode: 'plain' });
         nativeHomes.set(member.filesystemHome.path, member.filesystemHome);
         for (const recovered of [false, true]) {
-          if (recovered) { member.resetObservations(); member.mutations.length = 0; member.launches.length = 0; }
+          if (recovered) {
+            // Recovery runs in a restarted daemon, which holds no earlier proof that it may run as the member.
+            invalidateVerifiedAgentIsolationMemberReadiness();
+            member.resetObservations(); member.mutations.length = 0; member.launches.length = 0;
+          }
           const sessionId = `session-${accountId}`;
           const prepared = await prepareDaemonConnectedServices({
             options: { directory: root, requesterWorkAttributionV1: birth },
@@ -292,6 +297,7 @@ describe('connected-account spawn admission', () => {
     const cleanups: Array<() => void | Promise<void>> = [];
     try {
       for (const recovered of sourceKind === 'freshAccount' ? [false] : sourceKind === 'ordinarySession' ? [true] : [false, true]) {
+        if (recovered) invalidateVerifiedAgentIsolationMemberReadiness(); // A restarted daemon proves RunAs again.
         member.resetObservations(); member.mutations.length = 0; member.launches.length = 0;
         member.permissionQueries.length = 0;
         const prepared = await prepareDaemonConnectedServices({ options: { directory: admitted.directory,
