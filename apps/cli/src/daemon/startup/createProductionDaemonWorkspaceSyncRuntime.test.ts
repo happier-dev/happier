@@ -4004,7 +4004,7 @@ describe('recovered requester cleanup target phase routing', () => {
       daemonToken: custodianCredentials.token,
       isHomeCurrent: () => true,
       readInstallation: () => ({ installationId: 'source-installation', privateKey: new Uint8Array(64) }),
-      readAgentIsolation: () => ({ enabled: false, status: { kind: 'off' } }),
+      readAgentIsolation: () => ({ enabled: false, status: { kind: 'disabled' } }),
     };
     const preparedEndpoint = {
       machineId: 'machine-b',
@@ -4419,7 +4419,7 @@ describe('recovered requester cleanup target phase routing', () => {
       daemonToken: custodianCredentials.token,
       isHomeCurrent: () => true,
       readInstallation: () => ({ installationId: 'source-installation', privateKey: new Uint8Array(64) }),
-      readAgentIsolation: () => ({ enabled: false, status: { kind: 'off' } }),
+      readAgentIsolation: () => ({ enabled: false, status: { kind: 'disabled' } }),
     };
     const targetPhaseCalls: Array<{
       descriptor: Parameters<NonNullable<Parameters<typeof createProductionDaemonWorkspaceSyncRuntime>[0]['callWorkspaceTargetPhase']>>[0];
@@ -4715,7 +4715,7 @@ describe('recovered requester cleanup target phase routing', () => {
       daemonToken: custodianCredentials.token,
       isHomeCurrent: () => true,
       readInstallation: () => ({ installationId: 'source-installation', privateKey: new Uint8Array(64) }),
-      readAgentIsolation: () => ({ enabled: false, status: { kind: 'off' } }),
+      readAgentIsolation: () => ({ enabled: false, status: { kind: 'disabled' } }),
     };
     const preparedEndpoint = {
       machineId: 'machine-b',
