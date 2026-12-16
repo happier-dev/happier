@@ -117,8 +117,8 @@ export async function completeVoiceSession(input: Readonly<{
         const result = await inHostedVoiceWrite(async (tx) => {
             // All rejection/conflict reads must finish before the first mutation. Returning a
             // rejection after a write would commit that write in an interactive transaction.
-            // Execute sequentially on the single transaction connection and skip the legacy
-            // null-digest fallback whenever the keyed conversation row already exists.
+            // Hosted Bridge has always written a digest. A legacy row linked to this lease
+            // is already available through the lease relation.
             const currentLease = await tx.voiceSessionLease.findUnique({
                 where: { id: lease.id },
                 select: {
@@ -137,7 +137,7 @@ export async function completeVoiceSession(input: Readonly<{
                     createdAt: true,
                     claimedAt: true,
                     endedAt: true,
-                    conversation: { select: completedConversationSelect },
+                    conversation: { select: { ...completedConversationSelect, id: true } },
                 },
             });
             const existingForConversationByKey = await tx.voiceConversation.findUnique({
@@ -169,27 +169,6 @@ export async function completeVoiceSession(input: Readonly<{
                     },
                 });
             }
-            // During the rolling migration, old rows can have a null digest. The exact-value
-            // fallback is read-only compatibility and disappears after the backfill gate.
-            const existingForConversation = existingForConversationByKey ?? await tx.voiceConversation.findFirst({
-                where: {
-                    providerId: providerIdentity.providerId,
-                    providerConversationId: providerIdentity.providerConversationId,
-                    providerConversationKey: null,
-                },
-                select: {
-                    id: true,
-                    accountId: true,
-                    leaseId: true,
-                    providerId: true,
-                    providerConversationId: true,
-                    providerConversationKey: true,
-                    durationSeconds: true,
-                    grantedBy: true,
-                    grantPeriodKey: true,
-                },
-            });
-
             const existingForLease = currentLease?.conversation;
 
             if (
@@ -201,17 +180,17 @@ export async function completeVoiceSession(input: Readonly<{
                 return "not_found" as const;
             }
             if (
-                existingForConversation &&
-                (existingForConversation.accountId !== lease.accountId ||
-                    existingForConversation.leaseId !== lease.id ||
-                    existingForConversation.providerId !== providerIdentity.providerId ||
-                    existingForConversation.providerConversationId !== providerIdentity.providerConversationId ||
-                    (existingForConversation.grantedBy !== null &&
-                        existingForConversation.grantedBy !== currentLease.grantedBy) ||
-                    (existingForConversation.grantPeriodKey !== null &&
-                        existingForConversation.grantPeriodKey !== currentLease.periodKey) ||
-                    (existingForConversation.providerConversationKey !== null &&
-                        existingForConversation.providerConversationKey !== providerIdentity.providerConversationKey))
+                existingForConversationByKey &&
+                (existingForConversationByKey.accountId !== lease.accountId ||
+                    existingForConversationByKey.leaseId !== lease.id ||
+                    existingForConversationByKey.providerId !== providerIdentity.providerId ||
+                    existingForConversationByKey.providerConversationId !== providerIdentity.providerConversationId ||
+                    (existingForConversationByKey.grantedBy !== null &&
+                        existingForConversationByKey.grantedBy !== currentLease.grantedBy) ||
+                    (existingForConversationByKey.grantPeriodKey !== null &&
+                        existingForConversationByKey.grantPeriodKey !== currentLease.periodKey) ||
+                    (existingForConversationByKey.providerConversationKey !== null &&
+                        existingForConversationByKey.providerConversationKey !== providerIdentity.providerConversationKey))
             ) {
                 return "not_found" as const;
             }
@@ -230,6 +209,7 @@ export async function completeVoiceSession(input: Readonly<{
                 return "not_found" as const;
             }
 
+            const existingForConversation = existingForConversationByKey ?? existingForLease ?? null;
             // A concurrent completion can commit after the initial replay read.
             if (hasCanonicalVoiceSettlement(existingForConversation, providerIdentity.providerConversationKey)) {
                 return { kind: "completed" as const, durationSeconds: existingForConversation.durationSeconds };
