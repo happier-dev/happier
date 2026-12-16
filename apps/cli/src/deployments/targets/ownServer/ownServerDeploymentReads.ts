@@ -2,7 +2,7 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import { isDeepStrictEqual } from 'node:util';
 import { resolve } from 'node:path';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol';
-import type { DeploymentEnvironmentDetailV1, DeploymentReceiptHeaderV1 } from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentEnvironmentDetailV1, DeploymentReceiptHeaderV1, DeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/contracts/v1';
 import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentDriftReadInputV1, DeploymentHealthReadInputV1, DeploymentLogsReadInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
@@ -15,6 +15,11 @@ import type { OwnServerDeploymentTargetHostInput } from './ownServerDeploymentTa
 import { withMachineServiceLogTarget } from '@/daemon/local/services/launch/machineServiceTarget';
 import { projectDeploymentFailure as failure } from '@/deployments/deploymentFailure';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { decodeBase64 } from '@/api/encryption';
+import { DEPLOYMENT_DRIFT_READ_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { compareDeploymentReferenceAddressesForHost } from './deploymentReferenceComparison';
+import { observePrivateServiceReferenceAddressesForHost, type PrivateServiceReferenceHostInput } from './privateServiceReference';
+import { hasAppliedServiceReferenceForward } from './serviceReferenceForwardCustody';
 
 type ReadInput = DeploymentHealthReadInputV1 | DeploymentDriftReadInputV1 | DeploymentLogsReadInputV1;
 const isRuntimeLogsInput = (input: ReadInput): input is Extract<DeploymentLogsReadInputV1, { kind: 'runtime' }> =>
@@ -33,6 +38,12 @@ export function createOwnServerDeploymentReads(host: Pick<OwnServerDeploymentTar
             environment: DeploymentEnvironmentDetailV1['environment'];
             targetLinks: ReadonlyArray<DeploymentEnvironmentDetailV1['targetLinks'][number]['targetLink']>;
         }>>;
+        referenceReads?: Readonly<{
+            host: PrivateServiceReferenceHostInput['host'];
+            readEnvironment(request: Parameters<OwnServerDeploymentTargetHostInput['readEnvironment']>[0],
+                admitted?: Readonly<{ environment: DeploymentEnvironmentDetailV1['environment']; link: DeploymentTargetLinkHeaderV1 }>):
+                Promise<PrivateServiceReferenceHostInput['environment']>;
+        }>;
         assertCurrent(context: ActionExecutorContext): Promise<void>;
         ensureServiceObservations?: import('@/plugins/runtime/invocation/services/environmentServiceRecovery').EnsureEnvironmentServices;
     }>): NonNullable<ActionExecutorDeps['deploymentAction']> {
@@ -124,6 +135,45 @@ export function createOwnServerDeploymentReads(host: Pick<OwnServerDeploymentTar
             };
             const placement = { environmentId: input.environmentId, deploymentId: input.deploymentId, targetLinkId: input.targetLinkId,
                 machineId: input.machineId, installationId: input.installationId };
+            if (actionId === DEPLOYMENT_DRIFT_READ_ACTION_ID_V1 && 'projection' in input) {
+                const reads = host.referenceReads;
+                if (!reads || !receipt) return failure('unsupported_action');
+                if (link.activeDeploymentId !== input.deploymentId || !link.members.some(member => member.state === 'active'
+                    && member.machineId === input.machineId && member.installationId === input.installationId)) return failure('target_mismatch');
+                const running = (receipt.content.ownServer?.referenceAddresses ?? []).filter(reference =>
+                    reference.machineId === placement.machineId && reference.installationId === placement.installationId);
+                const signal = context.signal ?? new AbortController().signal;
+                const observations = running.length ? await (async () => {
+                    if (running.some(reference => reference.source.environmentId !== input.environmentId
+                        || reference.route?.kind === 'iroh' || reference.route?.kind === 'local')) {
+                        lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
+                    }
+                    const identity = await resolveOwnServerDeploymentIdentityForHost({ happierHomeDir: configuration.happyHomeDir,
+                        serverId: host.serverId, environmentId: input.environmentId });
+                    const owner = lease?.registry.projectManagedServices;
+                    const consumers = running.some(({ route }) => route?.kind === 'iroh' || route?.kind === 'local')
+                        ? (receipt.content.ownServer?.approvedInputBasis?.services ?? []).flatMap(composeService => {
+                            const handle = owner?.resolveEnvironmentService(identity.homeServerIdentityId, {
+                                kind: 'deployment', machineId: placement.machineId, environmentId: placement.environmentId,
+                                environmentInstanceId: identity.environmentInstanceId, composeService,
+                                serviceId: `${identity.environmentInstanceId}/${composeService}`,
+                            });
+                            return handle?.deploymentId === placement.deploymentId && handle.isCurrent() ? [handle] : [];
+                        }) : [];
+                    const environment = await reads.readEnvironment({ environmentId: input.environmentId, context }, headers);
+                    return observePrivateServiceReferenceAddressesForHost({
+                        environment, context, host: reads.host, actionId, signal, owner, readEnvironment: reads.readEnvironment,
+                        homeServerIdentityId: identity.homeServerIdentityId, installationId: placement.installationId,
+                        privateKey: decodeBase64(installation.privateKey, 'base64url'),
+                    }, running, consumers.length ? admission => consumers.some(handle =>
+                        hasAppliedServiceReferenceForward(handle.retirementSignal, admission)) : undefined);
+                })() : [];
+                assertReadCurrent();
+                return DeploymentActionOutputSchemasV1[actionId].parse({ ok: true, ...placement,
+                    projection: input.projection, revision: environmentHeader.revision,
+                    referenceFacts: compareDeploymentReferenceAddressesForHost(running, observations)
+                        .map(({ name, phase, status }) => ({ name, phase, status })) });
+            }
             if (!('service' in input)) {
                 if (actionId !== 'deployments.logs.read' || !('kind' in input) || input.kind !== 'build' || !receipt) return failure('invalid_parameters');
                 const nativeIdentity = await resolveOwnServerDeploymentIdentityForHost({ happierHomeDir: configuration.happyHomeDir,

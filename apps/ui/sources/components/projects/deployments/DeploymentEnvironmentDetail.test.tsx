@@ -1269,6 +1269,8 @@ function controllerFor<TDetail extends OpenedEnvironmentDetailFixture = MachineB
     observeEnvironmentHealth?: DeploymentReadTransportV1['observeEnvironmentHealth'];
     /** A read that has not answered yet (the serving receipt still loading). */
     readReceipt?: DeploymentReadTransportV1['readReceipt'];
+    /** The Environment as it changes while the page is open (a deploy that finished). */
+    readEnvironment?: DeploymentReadTransportV1['readEnvironment'];
   }>,
 ) {
   const detail = input.detail ?? environmentDetailForHome();
@@ -1298,7 +1300,7 @@ function controllerFor<TDetail extends OpenedEnvironmentDetailFixture = MachineB
         nextCursor: null,
       },
     }); }),
-    readEnvironment: async () => ({ ok: true, value: detail }),
+    readEnvironment: input.readEnvironment ?? (async () => ({ ok: true, value: detail })),
     ...(input.observeEnvironmentHealth ? { observeEnvironmentHealth: input.observeEnvironmentHealth } : {}),
     listHistory: async () => {
       input.onListHistory?.();
@@ -2753,6 +2755,197 @@ describe('Project deployments page', () => {
       expect(requested).toHaveBeenCalledExactlyOnceWith('secret-approval');
       expect(screen.findByTestId('project-deployments.outcome.approval')).not.toBeNull();
       expect(screen.findByTestId(`${notice}.action`)).toBeNull();
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
+  it('says on each variable whose reference moved or could not be checked, and stops after the next deploy (P42-C12)', async () => {
+    const { createDeferred } = await import('@/dev/testkit');
+    const { t } = await import('@/text');
+    const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    const { DEPLOYMENT_DRIFT_READ_ACTION_ID_V1 } = await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
+    const base = environmentDetailForHome();
+    const source = (name: string) => ({ kind: 'reference' as const, environmentId: 'data-environment', export: name, via: 'auto' as const });
+    const names = ['DATABASE_URL', 'CACHE_URL', 'QUEUE_URL', 'SEARCH_URL'] as const;
+    const detail = { ...base, content: { ...base.content, bindings: [
+      ...names.map(name => ({ purpose: 'variable' as const, name, phase: 'runtime' as const,
+        // The running release still points at another service under this name; its fact says nothing about this one.
+        source: source(name === 'SEARCH_URL' ? 'search-v2' : name) })),
+      { purpose: 'variable' as const, name: 'LOG_LEVEL', phase: 'runtime' as const, source: { kind: 'value' as const, value: 'info' } },
+    ] } };
+    const link = detail.targetLinks[0]!.targetLink;
+    const { machineId, installationId } = link.members[0]!;
+    const original = createDeploymentReceiptDetailV1();
+    const receiptFor = (id: string) => createDeploymentReceiptDetailV1({
+      deployment: createOpenedReceiptHeaderV1({ id, targetLinkId: link.id }),
+      content: { ...original.content, ownServer: { approvedInputBasis: {
+        v: 1, environmentId: detail.environment.id, environmentRevision: detail.environment.revision,
+        targetLinkId: link.id, targetLinkRevision: link.revision, sourceIntent: original.content.sourceIntent,
+        manifestFingerprint: 'manifest', configInputDigests: [], physicalProjectName: 'project', toolVersion: '2.40.1',
+        services: ['app'], profiles: [], members: [{ machineId, installationId }], bindings: [], images: [],
+      }, referenceAddresses: names.map(name => (
+        { name, phase: 'runtime' as const, source: source(name), address: 'held-address:5432', machineId, installationId })) } },
+    });
+    const running = receiptFor(link.activeDeploymentId!);
+    const redeployed = receiptFor('deployment-after-redeploy');
+    let current: typeof detail = detail;
+    const { controller } = controllerFor({ detail, receipt: running, history: [running, redeployed],
+      readEnvironment: async () => ({ ok: true, value: current }) });
+    // Deploy needs the Machine online and a checkout of the source on it.
+    const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    await publishMachineInventoryForTest(scope, [createMachineFixture({ id: machineId, activeAt: Date.now() })]);
+    await answerExistingDeploymentCheckout(detail);
+    homes.answer(scope.serverId, `GET /v1/deployments/environments/${detail.environment.id}`, { select: () => ({ body: {
+      ok: true, environment: current.environment, targetLinks: current.targetLinks.map(row => row.targetLink),
+    } }) });
+    const held = createDeferred<void>();
+    let reads = 0;
+    let offline = false;
+    await answerExternalActionAccountForHome(homes, scope.serverId, {
+      machineId, installationId, actionId: DEPLOYMENT_DRIFT_READ_ACTION_ID_V1, tokenEpoch: 0,
+      requesterInvocation: 'required',
+      execute: async input => {
+        const read = ++reads;
+        if (read === 1) await held.promise;
+        if (offline) return { ok: false, error: 'deployment_unavailable' };
+        const deploymentId = current.targetLinks[0]!.targetLink.activeDeploymentId!;
+        const placement = { environmentId: detail.environment.id, deploymentId, targetLinkId: link.id, machineId, installationId };
+        expect(input).toMatchObject({ ...placement, projection: 'referenceFacts' });
+        const status = (changed: string) => deploymentId === redeployed.deployment.id ? 'unchanged' : changed;
+        return { ok: true, ...placement, revision: detail.environment.revision, projection: 'referenceFacts', referenceFacts: [
+          { name: 'DATABASE_URL', phase: 'runtime', status: status('redeploy_required') },
+          { name: 'CACHE_URL', phase: 'runtime', status: status('unknown') },
+          { name: 'QUEUE_URL', phase: 'runtime', status: 'unchanged' },
+          { name: 'SEARCH_URL', phase: 'runtime', status: status('redeploy_required') },
+        ] };
+      },
+    });
+    const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+    const deploy = vi.fn(async () => ({ ok: false as const, error: 'approval_canceled' as const }));
+    const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
+      demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={deploy}
+      review={noReview} onOpenReceipt={() => {}} lifetime={lifetime} />);
+    const word = (name: string) => {
+      const node = screen.findHostByTestId(`project-deployments.environment.variable.${name}.reference`);
+      return node ? String(node.props.children) : null;
+    };
+    const changed = t('projects.deployments.editors.reviewAddressChanged');
+    const unchecked = t('projects.deployments.editors.referenceUnchecked');
+    const changedNotice = 'project-deployments.environment.variables.referenceChanged';
+    const uncheckedNotice = 'project-deployments.environment.variables.referenceUnchecked';
+    const said = () => [...names, 'LOG_LEVEL'].map(word);
+    try {
+      expect(reads).toBe(0);
+      await selectEnvironmentTab(screen, 'variables');
+      await waitForHomeGovernance(() => expect(reads).toBe(1));
+      // While the facts load the page claims nothing, not even that it is looking.
+      expect(said()).toEqual([null, null, null, null, null]);
+      expect([changedNotice, uncheckedNotice].map(id => screen.findByTestId(id))).toEqual([null, null]);
+      await act(async () => { held.resolve(); });
+      await waitForHomeGovernance(() => expect(said()).toEqual([changed, unchecked, null, null, null]));
+      expect(screen.getTextContent()).not.toContain('held-address:5432');
+      // The notice offers the page's own Deploy; what could not be read is never called changed.
+      await screen.pressByTestIdAsync(`${changedNotice}.action`);
+      await waitForHomeGovernance(() => expect(deploy).toHaveBeenCalledOnce());
+
+      // A second opening reads again; a Machine that doesn't answer leaves every reference unchecked.
+      await selectEnvironmentTab(screen, 'history');
+      expect(reads).toBe(1);
+      offline = true;
+      await selectEnvironmentTab(screen, 'variables');
+      await waitForHomeGovernance(() => expect(said()).toEqual([unchecked, unchecked, unchecked, null, null]));
+      expect(reads).toBe(2);
+      expect(screen.findByTestId(changedNotice)).toBeNull();
+      offline = false;
+      await screen.pressByTestIdAsync(`${uncheckedNotice}-action`);
+      await waitForHomeGovernance(() => expect(said()).toEqual([changed, unchecked, null, null, null]));
+      expect(reads).toBe(3);
+
+      // The next deploy holds the new addresses: the same open page reads it once and has nothing left to say.
+      current = { ...detail, targetLinks: detail.targetLinks.map(row => row.targetLink.id === link.id
+        ? { ...row, targetLink: { ...row.targetLink, activeDeploymentId: redeployed.deployment.id } } : row) };
+      await act(async () => { await controller.refreshDemanded(); });
+      await waitForHomeGovernance(() => expect(reads).toBe(4));
+      await waitForHomeGovernance(() => expect(said()).toEqual([null, null, null, null, null]));
+      expect([changedNotice, uncheckedNotice].map(id => screen.findByTestId(id))).toEqual([null, null]);
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
+  it('names a rotated secret and a changed address in one notice', async () => {
+    const { t } = await import('@/text');
+    const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    const { DEPLOYMENT_DRIFT_READ_ACTION_ID_V1 } = await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
+    const base = environmentDetailForHome();
+    const secret = createDeploymentSecretVariableBindingV1({ name: 'TOKEN', phase: 'runtime', resourceId: 'credential', resourceRevision: 2 });
+    const source = { kind: 'reference' as const, environmentId: 'data-environment', export: 'DATABASE_URL', via: 'auto' as const };
+    const detail = { ...base, content: { ...base.content, bindings: [secret,
+      { purpose: 'variable' as const, name: 'DATABASE_URL', phase: 'runtime' as const, source }] },
+      savedSecretRevisions: [{ resourceId: 'credential', revision: 2 }] };
+    const link = detail.targetLinks[0]!.targetLink;
+    const { machineId, installationId } = link.members[0]!;
+    const original = createDeploymentReceiptDetailV1();
+    const running = createDeploymentReceiptDetailV1({
+      deployment: createOpenedReceiptHeaderV1({ id: link.activeDeploymentId!, targetLinkId: link.id }),
+      content: { ...original.content, ownServer: { approvedInputBasis: {
+        v: 1, environmentId: detail.environment.id, environmentRevision: detail.environment.revision,
+        targetLinkId: link.id, targetLinkRevision: link.revision, sourceIntent: original.content.sourceIntent,
+        manifestFingerprint: 'manifest', configInputDigests: [], physicalProjectName: 'project', toolVersion: '2.40.1',
+        services: ['app'], profiles: [], members: [{ machineId, installationId }], images: [],
+        bindings: [{ ...secret, source: { ...secret.source, resourceRevision: 1 } }],
+      }, referenceAddresses: [{ name: 'DATABASE_URL', phase: 'runtime' as const, source, address: 'held-address:5432', machineId, installationId }] } },
+    });
+    const { controller } = controllerFor({ detail, receipt: running });
+    await answerDeploymentSource(detail);
+    // The read reaches the member Machine through the Home, as in the P42-C12 case.
+    const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    await publishMachineInventoryForTest(scope, [createMachineFixture({ id: machineId, activeAt: Date.now() })]);
+    homes.answer(scope.serverId, `GET /v1/deployments/environments/${detail.environment.id}`, { select: () => ({ body: {
+      ok: true, environment: detail.environment, targetLinks: detail.targetLinks.map(row => row.targetLink),
+    } }) });
+    await answerExternalActionAccountForHome(homes, scope.serverId, {
+      machineId, installationId, actionId: DEPLOYMENT_DRIFT_READ_ACTION_ID_V1, tokenEpoch: 0, requesterInvocation: 'required',
+      execute: async () => ({ ok: true, environmentId: detail.environment.id, deploymentId: link.activeDeploymentId, targetLinkId: link.id,
+        machineId, installationId, revision: detail.environment.revision, projection: 'referenceFacts',
+        referenceFacts: [{ name: 'DATABASE_URL', phase: 'runtime', status: 'redeploy_required' }] }),
+    });
+    const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+    const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
+      demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={null}
+      review={noReview} onOpenReceipt={() => {}} lifetime={lifetime} />);
+    try {
+      await selectEnvironmentTab(screen, 'variables');
+      await waitForContent(screen, 'project-deployments.environment.variable.DATABASE_URL.reference');
+      // One deploy settles both, so one notice says both; the row only says which.
+      const notice = screen.findByTestId('project-deployments.environment.variables.rotated');
+      expect(screen.getTextContent()).toContain(t('projects.deployments.editors.rotatedAndAddressTitle'));
+      expect(notice).not.toBeNull();
+      expect(screen.findByTestId('project-deployments.environment.variables.referenceChanged')).toBeNull();
+      expect(String(screen.findHostByTestId('project-deployments.environment.variable.DATABASE_URL.reference')!.props.children))
+        .toBe(t('projects.deployments.editors.reviewAddressChanged'));
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
+  it('reads no reference facts when no variable points at another service', async () => {
+    const detail = environmentDetailForHome();
+    const readReferenceFacts = vi.fn();
+    const { controller } = controllerFor({ detail });
+    await answerDeploymentSource(detail);
+    const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    const { DEPLOYMENT_DRIFT_READ_ACTION_ID_V1 } = await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
+    const { machineId, installationId } = detail.targetLinks[0]!.targetLink.members[0]!;
+    await answerExternalActionAccountForHome(homes, scope.serverId, { machineId, installationId,
+      actionId: DEPLOYMENT_DRIFT_READ_ACTION_ID_V1, tokenEpoch: 0, requesterInvocation: 'required',
+      execute: input => { readReferenceFacts(input); return { ok: false, error: 'deployment_unavailable' }; } });
+    const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+    const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
+      demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={null}
+      review={noReview} onOpenReceipt={() => {}} lifetime={lifetime} />);
+    try {
+      await selectEnvironmentTab(screen, 'variables');
+      await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.environment.variables')).not.toBeNull());
+      await act(async () => {});
+      expect(readReferenceFacts).not.toHaveBeenCalled();
     } finally { await screen.unmount(); controller.retire(); }
   });
 

@@ -2,7 +2,8 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision } from './deploymentIdentifiersV1.js';
 import { DeploymentHealthReadInputV1Schema, DeploymentHealthCurrentInputV1Schema,
-  DeploymentDriftReadInputV1Schema, DeploymentLogsReadInputV1Schema, DeploymentStageLogsReadInputV1Schema } from './deploymentReadsV1.js';
+  DeploymentDriftReadInputV1Schema, DeploymentLogsReadInputV1Schema, DeploymentReferenceFactsReadInputV1Schema,
+  DeploymentStageLogsReadInputV1Schema } from './deploymentReadsV1.js';
 
 import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1,
   DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, isDeploymentReadAdmissionActionIdV1 } from './deploymentActionIdsV1.js';
@@ -61,7 +62,8 @@ export const DeploymentReadAdmissionV1Schema = lazyZodSchema(() => z.union([z.di
     environments: z.array(z.strictObject({ environmentId: id, expectedRevision: revision })) }),
   z.strictObject({ actionId: z.literal('deployments.health.current'), environmentId: id, targetLinkId: id, machineId: id }),
   z.strictObject({ actionId: z.literal('deployments.health.read'), ...references }),
-  z.strictObject({ actionId: z.literal('deployments.drift.read'), ...references, expectedRevision: revision }),
+  z.strictObject({ actionId: z.literal('deployments.drift.read'), ...references, expectedRevision: revision,
+    projection: z.optional(DeploymentReferenceFactsReadInputV1Schema.shape.projection) }),
   z.extend(z.omit(DeploymentStageLogsReadInputV1Schema, { serverId: true, ref: true, tail: true, cursor: true, kind: true }),
     { actionId: z.literal('deployments.logs.read'), kind: z.enum(['build', 'runtime']) }),
   z.extend(z.omit(DeploymentDataSizeInputV1Schema, { serverId: true, previous: true }),
@@ -256,8 +258,10 @@ export function projectDeploymentReadAdmissionV1(actionId: string, input: unknow
     return { actionId, environmentId, targetLinkId, machineId };
   }
   if (actionId === 'deployments.drift.read') {
-    const { environmentId, deploymentId, targetLinkId, machineId, installationId, expectedRevision } = DeploymentDriftReadInputV1Schema.parse(input);
-    return { actionId, environmentId, deploymentId, targetLinkId, machineId, installationId, expectedRevision };
+    const parsed = DeploymentDriftReadInputV1Schema.parse(input);
+    const { environmentId, deploymentId, targetLinkId, machineId, installationId, expectedRevision } = parsed;
+    return { actionId, environmentId, deploymentId, targetLinkId, machineId, installationId, expectedRevision,
+      ...('projection' in parsed ? { projection: parsed.projection } : {}) };
   }
   if (actionId === 'deployments.logs.read') {
     const { environmentId, deploymentId, targetLinkId, machineId, installationId, kind } = DeploymentLogsReadInputV1Schema.parse(input);

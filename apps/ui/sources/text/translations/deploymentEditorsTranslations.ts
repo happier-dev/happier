@@ -50,6 +50,10 @@ type DeploymentEditorsTranslations = Readonly<{
   chooseKey: string;
   secretRotated: string;
   referenceAddressChanged: string;
+  referenceUnchecked: string;
+  referenceChangedTitle: string;
+  referenceChangedBody: string;
+  referenceUncheckedTitle: string;
   /** The same fact inside a deploy's own review, which is already what applies it. */
   reviewAddressChanged: string;
   composeBindingUnused: (params: Readonly<{ count: number }>) => string;
@@ -59,6 +63,8 @@ type DeploymentEditorsTranslations = Readonly<{
   referenceRouteUnknown: string;
   rotatedTitle: string;
   rotatedBody: string;
+  rotatedAndAddressTitle: string;
+  rotatedAndAddressBody: string;
   useNewRevision: string;
   bindingScope: Readonly<{
     title: string;
@@ -523,6 +529,10 @@ export const deploymentEditorsTranslations = {
     referenceTarget: 'Service',
     secretRotated: 'New revision saved · redeploy to apply',
     referenceAddressChanged: 'Address changed · redeploy to apply',
+    referenceUnchecked: 'Couldn’t check this address',
+    referenceChangedTitle: 'An address this app uses has changed',
+    referenceChangedBody: 'The running release still uses the old one. Deploy again to use the new one.',
+    referenceUncheckedTitle: 'Some addresses couldn’t be checked',
     reviewAddressChanged: 'Address changed',
     composeBindingUnused: ({ count }) => count === 1 ? '1 variable isn’t used by the Compose file' : `${count} variables aren’t used by the Compose file`,
     composeVariableUnbound: ({ count }) => count === 1 ? '1 variable has no value' : `${count} variables have no value`,
@@ -531,6 +541,8 @@ export const deploymentEditorsTranslations = {
     referenceRouteUnknown: "Happier network · path unknown",
     rotatedTitle: 'A secret has a new revision',
     rotatedBody: 'The running release still uses the old one. Use the new revision here, then deploy.',
+    rotatedAndAddressTitle: 'A secret and an address changed',
+    rotatedAndAddressBody: 'The running release still uses the old ones. Use the new revision here, then deploy.',
     useNewRevision: 'Use the new revision',
     bindingScope: {
       title: "Deployment secrets need attention",
@@ -663,6 +675,10 @@ export const deploymentEditorsTranslations = {
     referenceTarget: 'Сервис',
     secretRotated: 'Сохранена новая версия · разверните заново',
     referenceAddressChanged: 'Адрес изменился · разверните заново',
+    referenceUnchecked: 'Не удалось проверить адрес',
+    referenceChangedTitle: 'Адрес, который использует приложение, изменился',
+    referenceChangedBody: 'Работающий релиз использует старый. Разверните заново, чтобы использовать новый.',
+    referenceUncheckedTitle: 'Не удалось проверить некоторые адреса',
     reviewAddressChanged: 'Адрес изменился',
     composeBindingUnused: ({ count }) => `Переменные, которые файл Compose не использует: ${count}`,
     composeVariableUnbound: ({ count }) => `Переменные без значения: ${count}`,
@@ -671,6 +687,8 @@ export const deploymentEditorsTranslations = {
     referenceRouteUnknown: "Сеть Happier · путь неизвестен",
     rotatedTitle: 'У секрета новая версия',
     rotatedBody: 'Работающий релиз использует старую. Выберите новую версию, затем разверните.',
+    rotatedAndAddressTitle: 'Изменились секрет и адрес',
+    rotatedAndAddressBody: 'Работающий релиз использует старые. Выберите новую версию, затем разверните.',
     useNewRevision: 'Использовать новую версию',
     bindingScope: {
       title: "Секреты развёртывания требуют внимания",
@@ -802,6 +820,10 @@ export const deploymentEditorsTranslations = {
     referenceTarget: 'Usługa',
     secretRotated: 'Zapisano nową wersję · wdróż ponownie',
     referenceAddressChanged: 'Adres się zmienił · wdróż ponownie',
+    referenceUnchecked: 'Nie udało się sprawdzić adresu',
+    referenceChangedTitle: 'Adres używany przez aplikację się zmienił',
+    referenceChangedBody: 'Działające wydanie używa starego. Wdróż ponownie, aby użyć nowego.',
+    referenceUncheckedTitle: 'Nie udało się sprawdzić niektórych adresów',
     reviewAddressChanged: 'Adres się zmienił',
     composeBindingUnused: ({ count }) => `Zmienne, których plik Compose nie używa: ${count}`,
     composeVariableUnbound: ({ count }) => `Zmienne bez wartości: ${count}`,
@@ -810,6 +832,8 @@ export const deploymentEditorsTranslations = {
     referenceRouteUnknown: "Sieć Happier · trasa nieznana",
     rotatedTitle: 'Sekret ma nową wersję',
     rotatedBody: 'Działające wydanie używa starej. Wybierz nową wersję, potem wdróż.',
+    rotatedAndAddressTitle: 'Zmieniły się sekret i adres',
+    rotatedAndAddressBody: 'Działające wydanie używa starych. Wybierz nową wersję, potem wdróż.',
     useNewRevision: 'Użyj nowej wersji',
     bindingScope: {
       title: "Sekrety wdrożenia wymagają uwagi",
@@ -942,6 +966,10 @@ export const deploymentEditorsTranslations = {
     referenceTarget: 'Servicio',
     secretRotated: 'Nueva revisión guardada · vuelve a desplegar',
     referenceAddressChanged: 'La dirección ha cambiado · vuelve a desplegar',
+    referenceUnchecked: 'No se pudo comprobar esta dirección',
+    referenceChangedTitle: 'Ha cambiado una dirección que usa la app',
+    referenceChangedBody: 'La versión en marcha usa la anterior. Vuelve a desplegar para usar la nueva.',
+    referenceUncheckedTitle: 'No se pudieron comprobar algunas direcciones',
     reviewAddressChanged: 'La dirección ha cambiado',
     composeBindingUnused: ({ count }) => count === 1 ? '1 variable no se usa en el archivo Compose' : `${count} variables no se usan en el archivo Compose`,
     composeVariableUnbound: ({ count }) => count === 1 ? '1 variable no tiene valor' : `${count} variables no tienen valor`,
@@ -950,6 +978,8 @@ export const deploymentEditorsTranslations = {
     referenceRouteUnknown: "Red de Happier · ruta desconocida",
     rotatedTitle: 'Un secreto tiene una revisión nueva',
     rotatedBody: 'La versión en marcha usa la anterior. Usa la revisión nueva aquí y despliega.',
+    rotatedAndAddressTitle: 'Han cambiado un secreto y una dirección',
+    rotatedAndAddressBody: 'La versión en marcha usa los anteriores. Usa la revisión nueva aquí y despliega.',
     useNewRevision: 'Usar la revisión nueva',
     bindingScope: {
       title: "Los secretos del despliegue requieren atención",
@@ -1082,6 +1112,10 @@ export const deploymentEditorsTranslations = {
     referenceTarget: 'Service',
     secretRotated: 'Nouvelle révision enregistrée · redéployez',
     referenceAddressChanged: 'Adresse modifiée · redéployez pour appliquer',
+    referenceUnchecked: 'Impossible de vérifier cette adresse',
+    referenceChangedTitle: 'Une adresse utilisée par l’app a changé',
+    referenceChangedBody: 'La version en cours utilise l’ancienne. Redéployez pour utiliser la nouvelle.',
+    referenceUncheckedTitle: 'Certaines adresses n’ont pas pu être vérifiées',
     reviewAddressChanged: 'Adresse modifiée',
     composeBindingUnused: ({ count }) => count === 1 ? '1 variable n’est pas utilisée par le fichier Compose' : `${count} variables ne sont pas utilisées par le fichier Compose`,
     composeVariableUnbound: ({ count }) => count === 1 ? '1 variable n’a pas de valeur' : `${count} variables n’ont pas de valeur`,
@@ -1090,6 +1124,8 @@ export const deploymentEditorsTranslations = {
     referenceRouteUnknown: "Réseau Happier · chemin inconnu",
     rotatedTitle: 'Un secret a une nouvelle révision',
     rotatedBody: 'La version en cours utilise l’ancienne. Utilisez la nouvelle révision ici, puis déployez.',
+    rotatedAndAddressTitle: 'Un secret et une adresse ont changé',
+    rotatedAndAddressBody: 'La version en cours utilise les anciens. Utilisez la nouvelle révision ici, puis déployez.',
     useNewRevision: 'Utiliser la nouvelle révision',
     bindingScope: {
       title: "Les secrets du déploiement nécessitent votre attention",
@@ -1222,6 +1258,10 @@ export const deploymentEditorsTranslations = {
     referenceTarget: 'Servizio',
     secretRotated: 'Nuova revisione salvata · distribuisci di nuovo',
     referenceAddressChanged: 'Indirizzo cambiato · distribuisci di nuovo',
+    referenceUnchecked: 'Impossibile controllare l’indirizzo',
+    referenceChangedTitle: 'Un indirizzo usato dall’app è cambiato',
+    referenceChangedBody: 'La release in esecuzione usa quello vecchio. Distribuisci di nuovo per usare quello nuovo.',
+    referenceUncheckedTitle: 'Impossibile controllare alcuni indirizzi',
     reviewAddressChanged: 'Indirizzo cambiato',
     composeBindingUnused: ({ count }) => count === 1 ? '1 variabile non è usata dal file Compose' : `${count} variabili non sono usate dal file Compose`,
     composeVariableUnbound: ({ count }) => count === 1 ? '1 variabile non ha un valore' : `${count} variabili non hanno un valore`,
@@ -1230,6 +1270,8 @@ export const deploymentEditorsTranslations = {
     referenceRouteUnknown: "Rete Happier · percorso sconosciuto",
     rotatedTitle: 'Un segreto ha una nuova revisione',
     rotatedBody: 'La release in esecuzione usa quella vecchia. Usa la nuova revisione qui, poi distribuisci.',
+    rotatedAndAddressTitle: 'Sono cambiati un segreto e un indirizzo',
+    rotatedAndAddressBody: 'La release in esecuzione usa quelli vecchi. Usa la nuova revisione qui, poi distribuisci.',
     useNewRevision: 'Usa la nuova revisione',
     bindingScope: {
       title: "I segreti della distribuzione richiedono attenzione",
@@ -1361,6 +1403,10 @@ export const deploymentEditorsTranslations = {
     referenceTarget: 'Serviço',
     secretRotated: 'Nova revisão guardada · implante de novo',
     referenceAddressChanged: 'Endereço alterado · implante de novo',
+    referenceUnchecked: 'Não foi possível verificar o endereço',
+    referenceChangedTitle: 'Um endereço usado pela app mudou',
+    referenceChangedBody: 'A versão em execução usa o antigo. Implante de novo para usar o novo.',
+    referenceUncheckedTitle: 'Não foi possível verificar alguns endereços',
     reviewAddressChanged: 'Endereço alterado',
     composeBindingUnused: ({ count }) => count === 1 ? '1 variável não é usada pelo Compose' : `${count} variáveis não são usadas pelo Compose`,
     composeVariableUnbound: ({ count }) => count === 1 ? '1 variável não tem valor' : `${count} variáveis não têm valor`,
@@ -1369,6 +1415,8 @@ export const deploymentEditorsTranslations = {
     referenceRouteUnknown: "Rede Happier · caminho desconhecido",
     rotatedTitle: 'Um segredo tem uma nova revisão',
     rotatedBody: 'A versão em execução usa a antiga. Use a nova revisão aqui e implante.',
+    rotatedAndAddressTitle: 'Um segredo e um endereço mudaram',
+    rotatedAndAddressBody: 'A versão em execução usa os antigos. Use a nova revisão aqui e implante.',
     useNewRevision: 'Usar a nova revisão',
     bindingScope: {
       title: "Os segredos da implantação precisam de atenção",
@@ -1501,6 +1549,10 @@ export const deploymentEditorsTranslations = {
     referenceTarget: 'Servei',
     secretRotated: 'Nova revisió desada · torna a desplegar',
     referenceAddressChanged: 'Adreça canviada · torna a desplegar',
+    referenceUnchecked: 'No s’ha pogut comprovar l’adreça',
+    referenceChangedTitle: 'Ha canviat una adreça que fa servir l’app',
+    referenceChangedBody: 'La versió en marxa fa servir l’antiga. Torna a desplegar per fer servir la nova.',
+    referenceUncheckedTitle: 'No s’han pogut comprovar algunes adreces',
     reviewAddressChanged: 'Adreça canviada',
     composeBindingUnused: ({ count }) => count === 1 ? '1 variable no s’utilitza al fitxer Compose' : `${count} variables no s’utilitzen al fitxer Compose`,
     composeVariableUnbound: ({ count }) => count === 1 ? '1 variable no té valor' : `${count} variables no tenen valor`,
@@ -1509,6 +1561,8 @@ export const deploymentEditorsTranslations = {
     referenceRouteUnknown: "Xarxa Happier · ruta desconeguda",
     rotatedTitle: 'Un secret té una revisió nova',
     rotatedBody: 'La versió en marxa fa servir l’antiga. Fes servir la revisió nova aquí i desplega.',
+    rotatedAndAddressTitle: 'Han canviat un secret i una adreça',
+    rotatedAndAddressBody: 'La versió en marxa fa servir els antics. Fes servir la revisió nova aquí i desplega.',
     useNewRevision: 'Fes servir la revisió nova',
     bindingScope: {
       title: "Els secrets del desplegament requereixen atenció",
@@ -1640,6 +1694,10 @@ export const deploymentEditorsTranslations = {
     referenceTarget: 'Dienst',
     secretRotated: 'Neue Revision gespeichert · neu deployen',
     referenceAddressChanged: 'Adresse geändert · erneut deployen',
+    referenceUnchecked: 'Adresse konnte nicht geprüft werden',
+    referenceChangedTitle: 'Eine Adresse, die die App nutzt, hat sich geändert',
+    referenceChangedBody: 'Das laufende Release nutzt noch die alte. Deploye erneut, um die neue zu nutzen.',
+    referenceUncheckedTitle: 'Einige Adressen konnten nicht geprüft werden',
     reviewAddressChanged: 'Adresse geändert',
     composeBindingUnused: ({ count }) => count === 1 ? '1 Variable wird in der Compose-Datei nicht genutzt' : `${count} Variablen werden in der Compose-Datei nicht genutzt`,
     composeVariableUnbound: ({ count }) => count === 1 ? '1 Variable hat keinen Wert' : `${count} Variablen haben keinen Wert`,
@@ -1648,6 +1706,8 @@ export const deploymentEditorsTranslations = {
     referenceRouteUnknown: "Happier-Netzwerk · Pfad unbekannt",
     rotatedTitle: 'Ein Secret hat eine neue Revision',
     rotatedBody: 'Das laufende Release nutzt noch die alte. Übernimm hier die neue Revision und deploye dann.',
+    rotatedAndAddressTitle: 'Ein Secret und eine Adresse haben sich geändert',
+    rotatedAndAddressBody: 'Das laufende Release nutzt noch die alten. Übernimm hier die neue Revision und deploye dann.',
     useNewRevision: 'Neue Revision verwenden',
     bindingScope: {
       title: "Die Secrets der Bereitstellung erfordern Aufmerksamkeit",
@@ -1779,6 +1839,10 @@ export const deploymentEditorsTranslations = {
     referenceTarget: '服务',
     secretRotated: '已保存新版本 · 重新部署以生效',
     referenceAddressChanged: '地址已更改 · 重新部署以生效',
+    referenceUnchecked: '无法检查此地址',
+    referenceChangedTitle: '应用使用的某个地址已更改',
+    referenceChangedBody: '运行中的版本仍使用旧地址。重新部署后才会使用新地址。',
+    referenceUncheckedTitle: '无法检查部分地址',
     reviewAddressChanged: '地址已更改',
     composeBindingUnused: ({ count }) => `Compose 文件未使用 ${count} 个变量`,
     composeVariableUnbound: ({ count }) => `${count} 个变量没有值`,
@@ -1787,6 +1851,8 @@ export const deploymentEditorsTranslations = {
     referenceRouteUnknown: "Happier 网络 · 路径未知",
     rotatedTitle: '某个密钥有新版本',
     rotatedBody: '运行中的版本仍使用旧版本。在此使用新版本后再部署。',
+    rotatedAndAddressTitle: '密钥和地址已更改',
+    rotatedAndAddressBody: '运行中的版本仍使用旧的。在此使用新版本后再部署。',
     useNewRevision: '使用新版本',
     bindingScope: {
       title: "部署密钥需要处理",
@@ -1918,6 +1984,10 @@ export const deploymentEditorsTranslations = {
     referenceTarget: '服務',
     secretRotated: '已儲存新版本 · 重新部署以套用',
     referenceAddressChanged: '位址已變更 · 重新部署以套用',
+    referenceUnchecked: '無法檢查此位址',
+    referenceChangedTitle: '應用程式使用的某個位址已變更',
+    referenceChangedBody: '執行中的版本仍使用舊位址。重新部署後才會使用新位址。',
+    referenceUncheckedTitle: '無法檢查部分位址',
     reviewAddressChanged: '位址已變更',
     composeBindingUnused: ({ count }) => `Compose 檔案未使用 ${count} 個變數`,
     composeVariableUnbound: ({ count }) => `${count} 個變數沒有值`,
@@ -1926,6 +1996,8 @@ export const deploymentEditorsTranslations = {
     referenceRouteUnknown: "Happier 網路 · 路徑未知",
     rotatedTitle: '某個密鑰有新版本',
     rotatedBody: '執行中的版本仍使用舊版本。在此使用新版本後再部署。',
+    rotatedAndAddressTitle: '密鑰和位址已變更',
+    rotatedAndAddressBody: '執行中的版本仍使用舊的。在此使用新版本後再部署。',
     useNewRevision: '使用新版本',
     bindingScope: {
       title: "部署金鑰需要處理",
@@ -2057,6 +2129,10 @@ export const deploymentEditorsTranslations = {
     referenceTarget: 'サービス',
     secretRotated: '新しいリビジョンを保存 · 再デプロイで反映',
     referenceAddressChanged: 'アドレスが変更されました · 再デプロイで反映',
+    referenceUnchecked: 'このアドレスを確認できませんでした',
+    referenceChangedTitle: 'アプリが使うアドレスが変更されました',
+    referenceChangedBody: '実行中のリリースは古いアドレスを使っています。新しいアドレスを使うには、もう一度デプロイします。',
+    referenceUncheckedTitle: '一部のアドレスを確認できませんでした',
     reviewAddressChanged: 'アドレスが変更されました',
     composeBindingUnused: ({ count }) => `Compose ファイルで使われていない変数: ${count}`,
     composeVariableUnbound: ({ count }) => `値のない変数: ${count}`,
@@ -2065,6 +2141,8 @@ export const deploymentEditorsTranslations = {
     referenceRouteUnknown: "Happier ネットワーク · 経路不明",
     rotatedTitle: 'シークレットに新しいリビジョンがあります',
     rotatedBody: '実行中のリリースは古いものを使っています。ここで新しいリビジョンを使ってからデプロイします。',
+    rotatedAndAddressTitle: 'シークレットとアドレスが変わりました',
+    rotatedAndAddressBody: '実行中のリリースは古いものを使っています。ここで新しいリビジョンを使ってからデプロイします。',
     useNewRevision: '新しいリビジョンを使う',
     bindingScope: {
       title: "デプロイのシークレットに対応が必要です",

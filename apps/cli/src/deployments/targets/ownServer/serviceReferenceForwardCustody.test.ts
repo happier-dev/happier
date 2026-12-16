@@ -1,7 +1,7 @@
 import { createServer } from 'node:net';
 import { getEventListeners, once } from 'node:events';
 import { expect, it } from 'vitest';
-import { createServiceReferenceForwardCustody, releaseRemovedServiceReferenceForwards } from './serviceReferenceForwardCustody';
+import { createServiceReferenceForwardCustody, hasAppliedServiceReferenceForward, releaseRemovedServiceReferenceForwards } from './serviceReferenceForwardCustody';
 
 it('retains a host-local collector bridge through the same consuming service lifetime', async () => {
     const bridge = createServer();
@@ -52,12 +52,22 @@ it('keeps the acquired listener after launch release until every consuming servi
         await custody.acquire(admission);
         expect(acquisitions).toBe(1);
         custody.retain([one.signal, two.signal], failure => failures.push(failure?.errorCode ?? null));
+        expect(hasAppliedServiceReferenceForward(one.signal, admission)).toBe(true);
+        expect(hasAppliedServiceReferenceForward(one.signal, {
+            ...admission, serviceExport: { ...admission.serviceExport, generation: 'replaced' },
+        })).toBe(false);
         custody.reportFailure(admission, { ok: false, errorCode: 'private_service_destination_unreachable', error: 'private_service_destination_unreachable' });
+        expect(hasAppliedServiceReferenceForward(one.signal, admission)).toBe(false);
         custody.reportFailure({ ...admission, machineId: 'other-source' }, null);
         expect(failures.at(-1)).toBe('private_service_destination_unreachable');
+        custody.reportFailure(admission, null);
+        expect(hasAppliedServiceReferenceForward(one.signal, admission)).toBe(true);
+        expect(acquisitions).toBe(1);
         await custody.release();
         expect(server.listening).toBe(true);
         one.abort();
+        expect(hasAppliedServiceReferenceForward(one.signal, admission)).toBe(false);
+        expect(hasAppliedServiceReferenceForward(two.signal, admission)).toBe(true);
         expect(server.listening).toBe(true);
         const closed = once(server, 'close');
         two.abort();

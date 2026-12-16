@@ -5371,6 +5371,34 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                     source: { kind: 'reference', environmentId: environment.environment.id, export: 'application', via: 'auto' },
                     address: 'http://app:3000',
                 }]);
+                const readReferenceFacts = createDaemonDeploymentActionDeps({ ...host, resolveRequesterIdentity }).deploymentAction;
+                const referenceRead = { projection: 'referenceFacts', serverId: 'home', environmentId: environment.environment.id,
+                    deploymentId: receipt.deployment.id, targetLinkId: receipt.deployment.targetLinkId, machineId: 'machine-a',
+                    installationId: 'installation-a', expectedRevision: environment.environment.revision };
+                const beforeReferenceRead = await docker.readInvocations();
+                const activeLink = environment.targetLinks[0]!.targetLink;
+                const previousActiveDeploymentId = activeLink.activeDeploymentId;
+                const previousExports = environment.content.ownServer!.serviceExports!;
+                activeLink.activeDeploymentId = receipt.deployment.id;
+                try {
+                    for (const [serviceExports, status] of [
+                        [previousExports, 'unchanged'],
+                        [previousExports.map(exported => ({ ...exported, containerPort: 3001 })), 'redeploy_required'],
+                        [[], 'unknown'],
+                    ] as const) {
+                        environment.content.ownServer!.serviceExports = [...serviceExports];
+                        const result = await readReferenceFacts('deployments.drift.read', referenceRead, {});
+                        expect(result, 'errorCode' in result ? String(result.errorCode) : undefined).toMatchObject({
+                            ok: true, projection: 'referenceFacts',
+                            referenceFacts: [{ name: 'RUNNING_SERVICE_URL', phase: 'runtime', status }],
+                        });
+                        expect(JSON.stringify(result)).not.toContain('http://app:');
+                    }
+                } finally {
+                    activeLink.activeDeploymentId = previousActiveDeploymentId;
+                    environment.content.ownServer!.serviceExports = previousExports;
+                }
+                expect((await docker.readInvocations()).slice(beforeReferenceRead.length)).toEqual([]);
                 expect(receipt.content.ownServer?.stageLogs?.[0]?.steps?.map(step => step.ref)).toEqual(['source', 'activate']);
                 const captured = await readOwnServerDeploymentStageLogs({ deploymentRoot: await resolveOwnServerDeploymentRootForHost(root, 'home'),
                     serverId: homeServerIdentityId, machineId: 'machine-a', installationId: 'installation-a' }, receipt);

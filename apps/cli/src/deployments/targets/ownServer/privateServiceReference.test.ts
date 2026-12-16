@@ -1,10 +1,12 @@
 import { expect, it, vi } from 'vitest';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { compareDeploymentReferenceAddressesForHost } from './deploymentReferenceComparison';
 import axios from 'axios';
 import { ApiClient } from '@/api/api';
 import nacl from 'tweetnacl';
 import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { withOwnServerBuildFixture, withOwnServerRemoteReferenceFixture } from './buildReceipt.testkit';
-import { resolvePrivateServiceReferenceForHost, resolvePrivateServiceExportAdmissionForHost, resolvePrivateServiceReferenceMaterialForHost } from './privateServiceReference';
+import { observePrivateServiceReferenceAddressesForHost, resolvePrivateServiceReferenceForHost, resolvePrivateServiceExportAdmissionForHost, resolvePrivateServiceReferenceMaterialForHost } from './privateServiceReference';
 import { DeploymentReferenceAddressV1Schema } from '@happier-dev/protocol/deployments/deploymentReadsV1';
 import { DeploymentReferenceSourceV1Schema, DeploymentServiceExportV1Schema } from '@happier-dev/protocol/deployments/storedAppInputV1';
 
@@ -232,4 +234,39 @@ it('preserves an IPv6 native loopback publication and its persisted local route'
                 phase: 'runtime', name: 'DATABASE_URL', source, address: material.value, route: material.route }).route).toEqual({ kind: 'local' });
         } finally { await lease.release(); }
     }, { buildReference: true, referenceIroh: true, referenceBindAddress: '::1' });
+});
+
+it('reports unknown only for references from an unreadable source Environment', async () => {
+    await withOwnServerBuildFixture(async ({ host, environment, request }) => {
+        environment.content.ownServer!.serviceExports = [{
+            key: 'local-app', service: 'web', scheme: 'http', containerPort: 3001, exposure: 'loopback',
+        }];
+        const placement = { phase: 'runtime', machineId: host.machineId, installationId: 'installation-c' };
+        const applied = [
+            { ...placement, name: 'LOCAL_APP', address: 'http://web:3000',
+                source: { kind: 'reference', environmentId: environment.environment.id, export: 'local-app', via: 'auto' } },
+            { ...placement, name: 'DATABASE_URL', address: 'postgres://database:5432',
+                source: { kind: 'reference', environmentId: 'unreadable-database', export: 'database', via: 'auto' } },
+            { ...placement, name: 'DATABASE_PORT', address: '5432',
+                source: { kind: 'reference', environmentId: 'unreadable-database', export: 'database', via: 'auto', component: 'port' } },
+        ].map(value => DeploymentReferenceAddressV1Schema.parse(value));
+
+        const sourceReads: string[] = [];
+        const observed = await observePrivateServiceReferenceAddressesForHost({
+            host, environment, owner: undefined, context: request.context, actionId: 'deployments.drift.read',
+            signal: new AbortController().signal, homeServerIdentityId: host.serverId, installationId: 'installation-c',
+            privateKey: nacl.sign.keyPair().secretKey,
+            async readEnvironment({ environmentId }) {
+                sourceReads.push(environmentId);
+                throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_access_denied', error: 'deployment_access_denied' });
+            },
+        }, applied);
+
+        expect(compareDeploymentReferenceAddressesForHost(applied, observed)).toEqual([
+            { name: 'LOCAL_APP', phase: 'runtime', status: 'redeploy_required' },
+            { name: 'DATABASE_URL', phase: 'runtime', status: 'unknown' },
+            { name: 'DATABASE_PORT', phase: 'runtime', status: 'unknown' },
+        ]);
+        expect(sourceReads).toEqual(['unreadable-database']);
+    }, { buildReference: true });
 });

@@ -92,8 +92,13 @@ export type DeploymentCurrentEdgeObservationV1 = z.infer<typeof DeploymentCurren
 /** No caller-owned native facts, probes, deadlines or mutation operands. */
 export const DeploymentHealthReadInputV1Schema = lazyZodSchema(() => z.strictObject({ ...input, ...service })
   .check(z.refine(matchesService, serviceIdentityCheck)));
-export const DeploymentDriftReadInputV1Schema = lazyZodSchema(() => z.strictObject({ ...input, ...service, expectedRevision: revision })
-  .check(z.refine(matchesService, serviceIdentityCheck)));
+export const DeploymentReferenceFactsReadInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...input, projection: z.literal('referenceFacts'), expectedRevision: revision,
+}));
+export const DeploymentDriftReadInputV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ ...input, ...service, expectedRevision: revision }).check(z.refine(matchesService, serviceIdentityCheck)),
+  DeploymentReferenceFactsReadInputV1Schema,
+]));
 export const DeploymentStageLogsReadInputV1Schema = lazyZodSchema(() => z.strictObject({ serverId: id, ...logTarget,
   kind: z.literal('build'), ref: z.optional(id), tail: z.optional(z.literal(true)),
   cursor: z.optional(ManagedServiceNativeLogCursorV1Schema) }));
@@ -107,6 +112,7 @@ export const DeploymentLogsReadInputV1Schema = lazyZodSchema(() => z.discriminat
 ]));
 export type DeploymentHealthReadInputV1 = z.infer<typeof DeploymentHealthReadInputV1Schema>;
 export type DeploymentDriftReadInputV1 = z.infer<typeof DeploymentDriftReadInputV1Schema>;
+export type DeploymentReferenceFactsReadInputV1 = z.infer<typeof DeploymentReferenceFactsReadInputV1Schema>;
 export type DeploymentLogsReadInputV1 = z.infer<typeof DeploymentLogsReadInputV1Schema>;
 
 /** L2 supplies current P30 observations and matching receipt evidence, not a second observer. */
@@ -122,11 +128,22 @@ export const DeploymentDriftFieldV1Schema = lazyZodSchema(() => z.enum([
   'environmentRevision', 'activeDeployment', 'targetInstallation', 'serviceIdentity',
   'composeDigest', 'configDigest', 'materializationReceipt', 'ownerLabels',
 ]));
-export const DeploymentDriftReadSuccessV1Schema = lazyZodSchema(() => z.strictObject({
-  ok: z.literal(true), ...target, ...service, ...freshness, revision,
-  status: z.enum(['in_sync', 'drifted', 'unknown']),
-  differingFields: z.array(DeploymentDriftFieldV1Schema), missingFields: z.array(DeploymentDriftFieldV1Schema),
-}).check(z.refine(matchesService, serviceIdentityCheck)));
+const deploymentReferenceFactV1 = lazyZodSchema(() => z.strictObject({
+  name: EnvironmentVariableBindingV1Schema.shape.name, phase: EnvironmentVariableBindingV1Schema.shape.phase,
+  status: z.enum(['unchanged', 'redeploy_required', 'unknown']),
+}));
+export type DeploymentReferenceFactV1 = z.infer<typeof deploymentReferenceFactV1>;
+export const DeploymentDriftReadSuccessV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({
+    ok: z.literal(true), ...target, ...service, ...freshness, revision,
+    status: z.enum(['in_sync', 'drifted', 'unknown']),
+    differingFields: z.array(DeploymentDriftFieldV1Schema), missingFields: z.array(DeploymentDriftFieldV1Schema),
+  }).check(z.refine(matchesService, serviceIdentityCheck)),
+  z.strictObject({
+    ok: z.literal(true), ...target, projection: DeploymentReferenceFactsReadInputV1Schema.shape.projection, revision,
+    referenceFacts: z.array(deploymentReferenceFactV1),
+  }),
+]));
 /** Both front doors reuse the native source-bound cursor/result grammar without another byte budget. */
 export const DeploymentLogsReadSuccessV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ ok: z.literal(true), ...logTarget, kind: z.literal('build'), logs: ManagedServiceNativeLogResultV1Schema }),

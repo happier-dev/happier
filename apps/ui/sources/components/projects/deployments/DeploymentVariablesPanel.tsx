@@ -52,6 +52,7 @@ import {
 import { deploymentControllerActionTarget } from './deploymentActions';
 import type { DeploymentReviewHandle } from './DeploymentEnvironmentDetail';
 import type { useEnvironmentSecretBindingsDraft } from './useEnvironmentSecretBindingsDraft';
+import type { DeploymentReferenceStatus, useDeploymentReferenceFacts } from './useDeploymentReferenceFacts';
 import { useEnvironmentSavedSecretBindings, type EnvironmentSavedSecretBindingResult } from './useEnvironmentSavedSecretBindings';
 import type { EnvironmentBulkSourceLabel } from './useEnvironmentSecretBindingsEditor';
 import { useSavedSecretCatalogEntries } from '@/components/secrets/useSavedSecretCatalog';
@@ -114,6 +115,7 @@ type SecretRevisions = DeploymentEnvironmentReadDetailV1['secretRevisions'];
 /** Per variable (name, phase): the newest saved revision the running release does not have yet. */
 type RotatedSecrets = ReadonlyMap<string, number>;
 const NO_ROTATED: RotatedSecrets = new Map();
+const NO_REFERENCE_STATUSES: readonly DeploymentReferenceStatus[] = Object.freeze([]);
 const rotationKey = (name: string, phase: 'build' | 'runtime') => JSON.stringify([name, phase]);
 const noop = () => {};
 
@@ -163,6 +165,8 @@ export const DeploymentVariablesPanel = React.memo(
       referenceTargets?: readonly VariableReferenceTarget[];
       /** Other Environments of this Project whose shared services a reference may point at (their exact read). */
       referenceEnvironments?: VariableReferenceEnvironments;
+      /** Whether the addresses the running release was deployed with are still current; null before a first answer. */
+      referenceFacts?: ReturnType<typeof useDeploymentReferenceFacts>;
       domainRead?: Pick<React.ComponentProps<typeof DeploymentEnvironmentDomainSelect>, 'controller' | 'demand'>;
     }>,
   ) {
@@ -203,6 +207,12 @@ export const DeploymentVariablesPanel = React.memo(
     const stale = React.useMemo(() => rows.filter(row => row.binding.source.kind === 'secret'
       && (row.phase === 'both' || isEnvironmentVariableBindingPhaseAllowedV1(row.binding, { railpack }))
       && (rowRotation(row, rotated) ?? 0) > row.binding.source.resourceRevision), [railpack, rotated, rows]);
+    const referenceStatuses = props.referenceFacts?.statuses ?? NO_REFERENCE_STATUSES;
+    const referenceRows = React.useMemo(() => new Map(rows.flatMap(row => {
+      const status = rowReferenceStatus(row, referenceStatuses);
+      return status ? [[row.key, status] as const] : [];
+    })), [referenceStatuses, rows]);
+    const referenceShown = React.useMemo(() => new Set(referenceRows.values()), [referenceRows]);
     const [disclosedKey, setDisclosedKey] = React.useState<string | null>(null);
     const disclosedRow = disclosedKey === null ? undefined : rows.find(row => JSON.stringify([props.environmentId, row.key]) === disclosedKey);
     const disclosedRef = disclosedRow?.binding.source.kind === 'secret' ? disclosedRow.binding.source.ref : null;
@@ -250,6 +260,7 @@ export const DeploymentVariablesPanel = React.memo(
       setAdding('saved');
     }, [props.lifetime]);
     const [mode, setMode] = React.useState<PanelMode>(() => editor.bulkInput === null ? 'table' : 'bulk');
+    const rotatedShown = mode === 'table' && !revisionRefused && rotated.size > 0 && rows.some(row => rowRotation(row, rotated) !== null);
     const [addMenuOpen, setAddMenuOpen] = React.useState(false);
     const { detail: providerDetail, declarations: targetDeclarations } = props.providerDatabase ?? {};
     const providerDatabaseChoices = useProviderDatabaseReferenceChoices(providerDetail, targetDeclarations, props.lifetime,
@@ -331,6 +342,8 @@ export const DeploymentVariablesPanel = React.memo(
           environmentName={props.environmentName}
           secretName={secretName}
           rotatedTestID={rowRotation(row, rotated) !== null ? `project-deployments.environment.variable.${row.name}.rotated` : undefined}
+          reference={referenceRows.get(row.key)}
+          referenceTestID={`project-deployments.environment.variable.${row.name}.reference`}
         />
       );
       const providerStatus = (row: VariableRow) => row.provider === undefined ? null : (
@@ -357,6 +370,8 @@ export const DeploymentVariablesPanel = React.memo(
                   {`${phaseLabel(row.phase)} · ${deploymentBindingSourceTitle(row.binding, props.environmentName, secretName)}`}
                   {rowRotation(row, rotated) !== null ? <>{' · '}<RotatedWord
                     testID={`project-deployments.environment.variable.${row.name}.rotated`} /></> : null}
+                  {referenceRows.has(row.key) ? <>{' · '}<ReferenceWord status={referenceRows.get(row.key)!}
+                    testID={`project-deployments.environment.variable.${row.name}.reference`} /></> : null}
                 </Text>
                 {providerStatus(row)}
               </View>
@@ -398,7 +413,8 @@ export const DeploymentVariablesPanel = React.memo(
                 },
               ],
         accessibilityLabel: (row) =>
-          `${row.name}, ${phaseLabel(row.phase)}, ${deploymentBindingSourceTitle(row.binding, props.environmentName, secretName)}`,
+          [row.name, phaseLabel(row.phase), deploymentBindingSourceTitle(row.binding, props.environmentName, secretName),
+            referenceRows.has(row.key) ? referenceStatusLabel(referenceRows.get(row.key)!) : null].filter(Boolean).join(', '),
         testID: (row) => `project-deployments.environment.variable.${row.name}`,
         // Provider comparison needs both values even beside the Environment list.
         ...(providerColumn ? { columnsOverflow: 'scroll' as const } : {}),
@@ -421,6 +437,7 @@ export const DeploymentVariablesPanel = React.memo(
       props.environmentId,
       manageSecret,
       rotated,
+      referenceRows,
       theme.colors.text.secondary,
     ]);
 
@@ -600,12 +617,14 @@ export const DeploymentVariablesPanel = React.memo(
             presentation="list" detail="none" scroll="page" minListWidth={TABLE_MIN_WIDTH_PX}
             minDetailWidth={TABLE_MIN_WIDTH_PX} preferredListRatio={1} />
         </CoreCollectionScope> : null}
-        {mode === 'table' && !revisionRefused && rotated.size > 0 && rows.some(row => rowRotation(row, rotated) !== null) ? (
+        {rotatedShown ? (
           <AttentionBanner
             testID="project-deployments.environment.variables.rotated"
             tone="warning"
-            title={t('projects.deployments.editors.rotatedTitle')}
-            description={t('projects.deployments.editors.rotatedBody')}
+            title={t(referenceShown.has('redeploy_required') ? 'projects.deployments.editors.rotatedAndAddressTitle'
+              : 'projects.deployments.editors.rotatedTitle')}
+            description={t(referenceShown.has('redeploy_required') ? 'projects.deployments.editors.rotatedAndAddressBody'
+              : 'projects.deployments.editors.rotatedBody')}
             action={rebindRotated ? {
               label: t('projects.deployments.editors.useNewRevision'),
               onPress: rebindRotated,
@@ -615,6 +634,21 @@ export const DeploymentVariablesPanel = React.memo(
             } : null}
           />
         ) : null}
+        {/* One deploy settles both, so a rotated secret's notice speaks for the pair and the rows say which is which. */}
+        {mode === 'table' && !rotatedShown && referenceShown.has('redeploy_required') ? (
+          <AttentionBanner
+            testID="project-deployments.environment.variables.referenceChanged"
+            tone="warning"
+            title={t('projects.deployments.editors.referenceChangedTitle')}
+            description={t('projects.deployments.editors.referenceChangedBody')}
+            action={!draft.dirty && props.onDeploy ? { label: t('projects.deployments.deploy'), onPress: props.onDeploy } : null}
+          />
+        ) : null}
+        {mode === 'table' && props.referenceFacts && referenceShown.has('unknown') ? <SurfaceStateCard size="line" kind="unavailable"
+          testID="project-deployments.environment.variables.referenceUnchecked"
+          title={t('projects.deployments.editors.referenceUncheckedTitle')}
+          action={{ label: t('common.retry'), onPress: () => { void props.referenceFacts?.refresh(); },
+            disabled: props.referenceFacts.loading, busy: props.referenceFacts.loading }} /> : null}
         {draft.conflict ? (
           <AttentionBanner
             testID="project-deployments.environment.variables.conflict"
@@ -1635,6 +1669,33 @@ function RotatedWord(props: Readonly<{ testID?: string }>) {
   return <StatusWord testID={props.testID} variant="attention" label={t('projects.deployments.editors.secretRotated')} />;
 }
 
+type ReferenceRowStatus = Exclude<DeploymentReferenceStatus['status'], 'unchanged'>;
+const referenceSourceKey = (source: DeploymentReferenceStatus['source']) =>
+  JSON.stringify([source.environmentId, source.export, source.via, source.component ?? null]);
+
+/** What the running release's reference under this row says; one that now points elsewhere is a different address. */
+function rowReferenceStatus(row: VariableRow, statuses: readonly DeploymentReferenceStatus[]): ReferenceRowStatus | null {
+  const { source } = row.binding;
+  if (source.kind !== 'reference' || statuses.length === 0) return null;
+  const key = referenceSourceKey(source);
+  const own = statuses.filter(status => status.name === row.name && (row.phase === 'both' || status.phase === row.phase)
+    && referenceSourceKey(status.source) === key);
+  return own.some(({ status }) => status === 'redeploy_required') ? 'redeploy_required'
+    : own.some(({ status }) => status === 'unknown') ? 'unknown' : null;
+}
+
+function referenceStatusLabel(status: ReferenceRowStatus): string {
+  // The notice beside the rows says to redeploy; the row only says which address changed.
+  return status === 'redeploy_required' ? t('projects.deployments.editors.reviewAddressChanged')
+    : t('projects.deployments.editors.referenceUnchecked');
+}
+
+/** Amber only for a known change: an address nobody could read is not a problem the person has to fix. */
+function ReferenceWord(props: Readonly<{ status: ReferenceRowStatus; testID: string }>) {
+  return <StatusWord testID={props.testID} variant={props.status === 'redeploy_required' ? 'attention' : 'neutral'}
+    label={referenceStatusLabel(props.status)} />;
+}
+
 /** What the row's value comes from, on one line: a value, a saved secret and its revision, or a reference. */
 function ValueSource(
   props: Readonly<{
@@ -1642,6 +1703,8 @@ function ValueSource(
     environmentName: (id: string) => string | null;
     secretName: (ref: string) => string | null;
     rotatedTestID?: string;
+    reference?: ReferenceRowStatus;
+    referenceTestID: string;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -1652,10 +1715,11 @@ function ValueSource(
   const revision = source.kind === 'secret'
     ? t('projects.deployments.sourceSecretRevision', { revision: source.resourceRevision }) : null;
   return (
-    <Text numberOfLines={1} style={[styles.sourceTitle, value && styles.mono]}>
+    <Text numberOfLines={props.reference ? 2 : 1} style={[styles.sourceTitle, value && styles.mono]}>
       {title}
       {revision ? <Text variant="meta" style={{ color: theme.colors.text.secondary }}>{` · ${revision}`}</Text> : null}
       {props.rotatedTestID ? <>{' · '}<RotatedWord testID={props.rotatedTestID} /></> : null}
+      {props.reference ? <>{' · '}<ReferenceWord status={props.reference} testID={props.referenceTestID} /></> : null}
     </Text>
   );
 }

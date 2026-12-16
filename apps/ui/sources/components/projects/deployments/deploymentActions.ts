@@ -1,5 +1,5 @@
 import { readEnvironmentScheduleAuthoring, selectEnvironmentScheduleAuthoring } from '@/components/workflows/triggers/environmentScheduleAuthoring';
-import { DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_DRIFT_READ_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentTargetCheckResultV1Schema, type DeploymentTargetCheckInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 
 import { WorkflowDefinitionCreateResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -14,7 +14,7 @@ import { type DeploymentDeployIntentInputV1, type DeploymentHostedDeployIntentIn
 import type { DeploymentPromoteIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentPromoteIntentV1';
 import { DEPLOYMENT_DOMAIN_DNS_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { DeploymentDomainDnsInputV1 } from '@happier-dev/protocol/deployments/deploymentDomainDnsV1';
-import { type DeploymentLogsReadInputV1 } from '@happier-dev/protocol/deployments/deploymentReadsV1';
+import type { DeploymentLogsReadInputV1, DeploymentReferenceFactsReadInputV1 } from '@happier-dev/protocol/deployments/deploymentReadsV1';
 import { type DeploymentBackupRestoreInputV1 } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
 import { WorkflowTriggerListResultV1Schema, WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/builtins/examples';
@@ -86,6 +86,7 @@ export type DeploymentUiDomainDnsPreviewInput = Omit<DeploymentDomainPreviewInpu
 export type DeploymentStepConfirmation = NonNullable<NonNullable<Parameters<typeof createFrontDoorActionExecute>[1]>['presentUserActionConfirmation']>;
 export type DeploymentActionOutput<K extends keyof typeof DeploymentActionOutputSchemasV1> =
     z.infer<(typeof DeploymentActionOutputSchemasV1)[K]>;
+export type DeploymentUiReferenceFactsInput = Omit<DeploymentReferenceFactsReadInputV1, 'serverId' | 'projection'>;
 type DeploymentEnvironmentUpdateSuccess = Extract<DeploymentActionOutput<'deployments.environments.update'>, { ok: true }>;
 export type DeploymentUiPreparedConfigurationDefaults =
     NonNullable<DeploymentEnvironmentUpdateSuccess['creationDefaults']>
@@ -152,6 +153,7 @@ export interface DeploymentActions {
     teardown(input: DeploymentUiTeardownInput, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.teardown'>>;
     cancel(input: Omit<DeploymentCancelInputV1, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.cancel'>>;
     readLogs(input: Omit<Extract<DeploymentLogsReadInputV1, { kind: 'build' }>, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.logs.read'>>;
+    readReferenceFacts(input: DeploymentUiReferenceFactsInput, operation?: Pick<UiActionOperation, 'signal'>): Promise<DeploymentActionOutput<typeof DEPLOYMENT_DRIFT_READ_ACTION_ID_V1>>;
     addDomain(input: DeploymentUiDomainAddInput, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.domains.add'>>;
     setMaintenance(input: Readonly<{ environmentId: string; enabled: boolean }>, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.environments.maintenance.set'>>;
     removeDomain(input: DeploymentUiDomainInput, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.domains.remove'>>;
@@ -472,6 +474,13 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
             assertCurrent();
             return DeploymentActionOutputSchemasV1['deployments.logs.read'].parse(await invoke(
                 'deployments.logs.read', { ...input, serverId: lifetime.scope.serverId }, operation));
+        },
+        async readReferenceFacts(input, operation) {
+            assertCurrent();
+            return DeploymentActionOutputSchemasV1[DEPLOYMENT_DRIFT_READ_ACTION_ID_V1].parse(await invoke(
+                DEPLOYMENT_DRIFT_READ_ACTION_ID_V1,
+                { ...input, serverId: lifetime.scope.serverId, projection: 'referenceFacts' }, operation,
+            ));
         },
         /**
          * The admitted Domain Action prepares private content and captures native placement

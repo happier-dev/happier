@@ -4,7 +4,7 @@ import { DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1, DEPLOYMENT_TEAR
   selectDeploymentReviewedChildPlanV1 } from './deploymentPreparationScope.js';
 import type { DeploymentPreparationAdmissionV1 } from '../../deployments/deploymentPreparationAdmissionV1.js';
 import type { DeploymentReviewedChildPlanEntryV1 } from '../externalActionApi.js';
-import type { DeploymentReadAdmissionV1 } from '../../deployments/deploymentReadAdmissionV1.js';
+import { projectDeploymentReadAdmissionV1, type DeploymentReadAdmissionV1 } from '../../deployments/deploymentReadAdmissionV1.js';
 import { DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1 } from '../actionIdsDatabaseV1.js';
 import * as ids from '../../deployments/deploymentActionIdsV1.js';
 import { DEPLOYMENT_MOVE_DEFINITION_CHILD_ROLE_V1 } from '../../scm/repositoryFilesPullRequestActionIds.js';
@@ -33,13 +33,24 @@ const readSetup = (localId: string, databaseReadAccessMode?: 'apply' | 'preview'
     targetLinkId: 'database', databaseTarget: { kind: 'managed_deployment' },
     ...(databaseReadAccessMode ? { databaseReadAccessMode } : {}) } as unknown as DeploymentReadAdmissionV1 });
 const READ_LOGIN = entry(ids.DEPLOYMENT_DATABASE_READ_ACCESS_BINDINGS_CHILD_ROLE_V1, BIND);
+const RECOVERY = entry(ids.DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1, ids.DEPLOYMENT_ROLLBACK_ACTION_ID_V1);
 type RootShape = Readonly<{ deploymentPreparationAdmission?: DeploymentPreparationAdmissionV1; deploymentReadAdmission?: DeploymentReadAdmissionV1 }>;
 const prep = (admission: DeploymentPreparationAdmissionV1): RootShape => ({ deploymentPreparationAdmission: admission });
+const drift = { serverId: 'home', environmentId: 'environment', deploymentId: 'receipt', targetLinkId: 'link',
+  machineId: 'machine', installationId: 'installation', expectedRevision: 7 };
+const driftAdmission = (input: unknown): RootShape => ({
+  deploymentReadAdmission: projectDeploymentReadAdmissionV1(ids.DEPLOYMENT_DRIFT_READ_ACTION_ID_V1, input),
+});
 // Each root kind the owner approved, with the children it was reviewed with.
 const rootKinds: readonly [string, string, RootShape, readonly string[]][] = [
-  ['Deploy', DEPLOY, {}, [entry(REF, ENV_GET, 'read'), entry(REF, ENV_GET, 'read', RPC_METHODS.MACHINES_SERVICE_LIST)]],
+  ['Deploy', DEPLOY, {}, [entry(REF, ENV_GET, 'read'), entry(REF, ENV_GET, 'read', RPC_METHODS.MACHINES_SERVICE_LIST), RECOVERY]],
+  ['Drift reference facts', ids.DEPLOYMENT_DRIFT_READ_ACTION_ID_V1, driftAdmission({ ...drift, projection: 'referenceFacts' }),
+    [entry(REF, ENV_GET, 'read'), entry(REF, ENV_GET, 'read', RPC_METHODS.MACHINES_SERVICE_LIST)]],
+  ['Drift service', ids.DEPLOYMENT_DRIFT_READ_ACTION_ID_V1, driftAdmission({ ...drift,
+    service: { kind: 'deployment', machineId: drift.machineId, environmentId: drift.environmentId,
+      environmentInstanceId: 'instance', composeService: 'app', serviceId: 'instance/app' } }), []],
   ['Rollback', ids.DEPLOYMENT_ROLLBACK_ACTION_ID_V1, {}, [entry(REF, ENV_GET, 'read')]],
-  ['Promote', ids.DEPLOYMENT_PROMOTE_ACTION_ID_V1, {}, [entry(REF, ENV_GET, 'read')]],
+  ['Promote', ids.DEPLOYMENT_PROMOTE_ACTION_ID_V1, {}, [entry(REF, ENV_GET, 'read'), RECOVERY]],
   ['Restore', ids.DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, {}, []],
   ['Duplicate', ids.DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, prep(create({ copyFrom: {} })),
     [entry('backup.bindings', BIND), entry(COPY_LINK, ids.DEPLOYMENT_TARGET_LINK_ACTION_ID_V1),

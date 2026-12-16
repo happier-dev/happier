@@ -3,7 +3,8 @@ import * as React from 'react';
 import { ROLLBACK_RESPONSE_UNAVAILABLE } from '@/sync/ops/actions/actionResult';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isDeploymentRollbackSourceEligibleV1, resolveDeploymentSourceMethodV1 } from '@happier-dev/deployments/contracts/v1';
-import { deploymentTargetLinkRequiresTeardownV1, readOpenedDeploymentHistoryReceiptFactsV1, selectDeploymentTargetRemovalChoicesV1 } from '@happier-dev/deployments';
+import { deploymentTargetLinkRequiresTeardownV1, isDeploymentReadDemandActiveV1, readOpenedDeploymentHistoryReceiptFactsV1, selectDeploymentTargetRemovalChoicesV1 } from '@happier-dev/deployments';
+import { useDeploymentReferenceFacts } from './useDeploymentReferenceFacts';
 import { SubjectTriggersSection } from '@/components/workflows/triggers/SubjectTriggersSection';
 import { useResourceAutomationsSectionDeferred } from '@/components/workflows/triggers/useResourceAutomationsSection';
 import { isSameDeploymentName } from './DeploymentEnvironmentCollection';
@@ -379,7 +380,10 @@ export const DeploymentEnvironmentDetail = React.memo(
     // History's unfiltered page also serves the header. Other tabs read only actual attempts.
     const history = useDeploymentHistory(needsHistory ? props.controller : null, props.environmentId, props.demand,
       tab === 'history' ? undefined : { attemptsOnly: true });
-    const needsReceipt = overview || settings || tab === 'domains' || tab === 'telemetry'
+    // The running release's addresses are read only for Variables that point at another service.
+    const referencesOpen = tab === 'variables' && runtime?.targetKind === 'ownServer' && isDeploymentReadDemandActiveV1(props.demand)
+      && (detail?.content?.bindings.some(binding => binding.purpose === 'variable' && binding.source.kind === 'reference') ?? false);
+    const needsReceipt = overview || settings || tab === 'domains' || tab === 'telemetry' || referencesOpen
       || !!props.readLogs || !!props.disposition || !!props.deploy || runtime?.source.kind === 'plugin'
       || (!!props.promote && detail?.environment.protection === 'nonProduction');
     const receipt = useReceiptRead(needsReceipt ? props.controller : null, props.environmentId, activeId, props.demand);
@@ -557,6 +561,9 @@ export const DeploymentEnvironmentDetail = React.memo(
 
     const activeValue = active.snapshot.value;
     const activeReceipt = activeValue?.content ? activeValue : null;
+    const referenceFacts = useDeploymentReferenceFacts({ active: referencesOpen,
+      environment: detail?.environment, link: runtime, receipt: activeReceipt,
+      lifetime: props.lifetime ?? null, read: previewActions?.readReferenceFacts });
     const attemptContent = failedFirst?.content && failedFirst.deployment.id === failedFirstId ? failedFirst.content : null;
     // Until the next try's receipt answers (a queued one has none yet), the last attempt's services hold their place.
     const lastAttemptContent = React.useRef<Readonly<{ environmentId: string; content: DeploymentContentV1 }> | null>(null);
@@ -1909,6 +1916,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               onDeploy={deployBlocked || !ready ? null : () => { void pressDeploy(); }}
               referenceTargets={referenceTargets}
               referenceEnvironments={props.referenceEnvironments}
+              referenceFacts={referenceFacts}
               domainRead={{ controller: props.controller, demand: props.demand }}
             />
             </React.Suspense>

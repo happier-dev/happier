@@ -72,9 +72,16 @@ const databaseReadSetup = (root: Root) =>
   readDeploymentDatabaseReadAccessSetupV1(root.deploymentReadAdmission)?.allowsBindingWrite === true;
 const targetRetentionRoots = [ids.DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, MACHINE_SERVICE_ADOPT_ACTION_ID,
   ids.DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, ids.DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1] as const;
-const referenceRoots = [[ids.DEPLOYMENT_DEPLOY_ACTION_ID_V1, undefined], [ids.DEPLOYMENT_ROLLBACK_ACTION_ID_V1, undefined],
-  [ids.DEPLOYMENT_PROMOTE_ACTION_ID_V1, undefined], [ids.DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, rolloutCreate],
-  [ids.DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, templateDeploy]] as const;
+const driftReferenceFacts = ({ deploymentReadAdmission: admission }: Root) =>
+  admission?.actionId === ids.DEPLOYMENT_DRIFT_READ_ACTION_ID_V1 && admission.projection === 'referenceFacts';
+const referenceRoots = [
+  [ids.DEPLOYMENT_DEPLOY_ACTION_ID_V1, undefined, true],
+  [ids.DEPLOYMENT_ROLLBACK_ACTION_ID_V1, undefined],
+  [ids.DEPLOYMENT_PROMOTE_ACTION_ID_V1, undefined],
+  [ids.DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, rolloutCreate],
+  [ids.DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, templateDeploy],
+  [ids.DEPLOYMENT_DRIFT_READ_ACTION_ID_V1, driftReferenceFacts, true],
+] as const;
 
 let plan: readonly DeploymentReviewedChildRowV1[] | undefined;
 /**
@@ -121,11 +128,11 @@ export function readDeploymentReviewedChildPlanV1(): readonly DeploymentReviewed
       action: ids.DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, access: 'write' },
     { root: ACTION_INVOKE_ACTION_ID_V1, when: databaseReadSetup, role: ids.DEPLOYMENT_DATABASE_READ_ACCESS_BINDINGS_CHILD_ROLE_V1,
       action: ids.DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, access: 'write' },
-    ...referenceRoots.map(([root, when]) => ({ root, ...(when ? { when } : {}), role: ids.DEPLOYMENT_REFERENCE_READ_CHILD_ROLE_V1,
-      action: ids.DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, access: 'read' as const })),
-    // The reviewed Deploy may also read service inventory for its saved-reference Environment.
-    { root: ids.DEPLOYMENT_DEPLOY_ACTION_ID_V1, role: ids.DEPLOYMENT_REFERENCE_READ_CHILD_ROLE_V1,
-      action: ids.DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, effect: RPC_METHODS.MACHINES_SERVICE_LIST, access: 'read' },
+    ...referenceRoots.flatMap(([root, when, inventory]) => {
+      const read = { root, ...(when ? { when } : {}), role: ids.DEPLOYMENT_REFERENCE_READ_CHILD_ROLE_V1,
+        action: ids.DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, access: 'read' as const };
+      return inventory ? [read, { ...read, effect: RPC_METHODS.MACHINES_SERVICE_LIST }] : [read];
+    }),
     { root: ids.DEPLOYMENT_PREPARE_ACTION_ID_V1, when: prepare, role: ids.DEPLOYMENT_PREPARE_SESSION_CHILD_ROLE_V1,
       action: SESSION_SPAWN_NEW_ACTION_ID_V1, access: 'read' },
     { root: ids.DEPLOYMENT_PREPARE_ACTION_ID_V1, when: prepare, role: ids.DEPLOYMENT_PREPARE_SESSION_CHILD_ROLE_V1,
@@ -187,7 +194,7 @@ export function readDeploymentRolloutRecoveryChildV1(
   return binding.environmentId;
 }
 
-/** The reviewed Deploy may read inventory for its saved-reference Environment. */
+/** A signed inventory read carries the exact reviewed saved-reference Environment. */
 export function readDeploymentReferenceServiceListEnvironmentIdV1(
   root: ReviewedChildRootV1 | undefined,
   effectActionId: string | undefined,

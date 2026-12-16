@@ -1054,6 +1054,7 @@ describe('deployment record Actions retain receiving-daemon preparation', () => 
     it.each([
         ['deployments.health.read', 'health', true],
         ['deployments.drift.read', 'drift', true],
+        ['deployments.drift.read', 'referenceFacts', true],
         ['deployments.logs.read', 'runtime', true],
         ['deployments.logs.read', 'build', true],
         ['deployments.health.read', 'health', false],
@@ -1075,10 +1076,13 @@ describe('deployment record Actions retain receiving-daemon preparation', () => 
         // These are HTTP boundary responses in the canonical schemas; no native observer is replaced internally.
         const input = DeploymentActionInputSchemasV1[actionId].parse({ serverId, ...target,
             ...(kind === 'health' ? { service } : kind === 'drift' ? { service, expectedRevision: 1 }
-                : kind === 'build' ? { kind, cursor } : { kind, service, cursor }) });
+                : kind === 'referenceFacts' ? { projection: kind, expectedRevision: 1 }
+                    : kind === 'build' ? { kind, cursor } : { kind, service, cursor }) });
         const result = DeploymentActionOutputSchemasV1[actionId].parse({ ok: true, ...target,
             ...(kind === 'health' ? { service, observedAtMs: null, freshness: 'unavailable', native: null, health: 'unknown', evidence: [] }
                 : kind === 'drift' ? { service, revision: 1, observedAtMs: null, freshness: 'unavailable', status: 'unknown', differingFields: [], missingFields: [] }
+                    : kind === 'referenceFacts' ? { projection: kind, revision: 1,
+                        referenceFacts: [{ name: 'DATABASE_URL', phase: 'runtime', status: 'unknown' }] }
                     : { kind, ...(kind === 'runtime' ? { service } : {}), logs: { kind: 'unavailable', reason: 'secret_redaction_unavailable' } }) });
         await answerControllerAction(actionId, machineId, (admittedInput, transport) => {
             expect(environmentReads).toBe(1);

@@ -6849,8 +6849,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `targetLinkId` (text, required): Deployment target
 - `machineId` (text, required): Selected Machine
 - `installationId` (text, required): Machine installation
-- `service` (json, required): Stable service identity
+- `service` (json): Stable service identity
 - `expectedRevision` (number, required): Environment revision
+- `projection` (text): Read deployed reference status (referenceFacts)
 
 ## `deployments.environments.analytics.deleteActor`
 

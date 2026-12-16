@@ -1558,6 +1558,17 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         prepareCandidate: (request, observedEnvironment): Promise<DaemonDeploymentCandidateResult> => deps.prepareDeployCandidate(request, observedEnvironment) });
     const nativeReads = createOwnServerDeploymentReads({ ...targetHost, readEnvironmentMetadata,
         readRetentionHeaders: targetHostReaders.readRetentionHeaders,
+        referenceReads: {
+            host: { credentials: host.credentials, machineId: host.machineId, serverId: host.serverId,
+                serverHttpBaseUrl: host.serverHttpBaseUrl, readMachine: (machineId, options) => readOwnMachine(machineId, options?.signal) },
+            async readEnvironment(request, admitted) {
+                const detail = await readDeploymentEnvironmentForHost(request, {
+                    readMetadata: admitted ? async () => ({ ok: true, environment: admitted.environment, targetLinks: [admitted.link] }) : readEnvironmentMetadata,
+                    open, async assertCurrent(context) { context.signal?.throwIfAborted(); },
+                });
+                return { ...detail, targetLinks: detail.targetLinks.map(targetLink => ({ targetLink })) };
+            },
+        },
         async openReceipt(deployment, context) {
             const receipt = await openReceipt(deployment, context);
             return { ...receipt, content: DeploymentOwnServerContentV1Schema.parse(receipt.content) };

@@ -7412,13 +7412,13 @@ export async function verifyExternalActionMachineRpcExecution(
         const deploymentReferenceServiceList = { machineId: placement.machineId, installationId };
         if (parent) return { binding, effectActionId: execution.effectActionId, target: execution.target,
             principal: parent.principal, effectiveAuthority: parent.effectiveAuthority, deploymentReferenceServiceList };
-        let principal = receipt && signer.kind === 'persistent'
-            ? readAdmittedFiniteOperationPrincipal(binding, undefined, receipt) : null;
+        let principal = signer.kind === 'persistent'
+            ? readAdmittedFiniteOperationPrincipal(binding, undefined, receipt ?? undefined) : null;
         if (!principal) {
             const current = await verifyCurrentExternalActionPrincipal(binding);
             principal = current && projectVerifiedExternalActionBoundPrincipal(binding, current);
             if (!principal || !await hasCurrentExecutionMachineAdmission(binding, signer)
-                || !resolveCredentialActionAdmissionV1({ spec: getActionSpec(DEPLOYMENT_DEPLOY_ACTION_ID_V1), authority: principal.authority,
+                || !resolveCredentialActionAdmissionV1({ spec: getActionSpec(binding.actionId), authority: principal.authority,
                     grant: 'grant' in binding ? binding.grant : null }).ok) return null;
         }
         return { binding, effectActionId: execution.effectActionId, target: execution.target, principal,

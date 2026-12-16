@@ -6,8 +6,11 @@ import type { MachineNativeEffectKey } from '@/daemon/local/services/launch/mach
 
 type Admission = Extract<PrivateServiceExportAdmissionForHost, { kind: 'iroh' | 'local' }>;
 type RemovedConsumers = Readonly<{ consumers: ReadonlySet<AbortSignal>; keys: readonly MachineNativeEffectKey[] }>;
-type CloseUnusedForward = (removed?: RemovedConsumers) => Promise<void> | undefined;
-const closesByConsumer = new WeakMap<AbortSignal, Set<CloseUnusedForward>>();
+type RetainedForward = Readonly<{
+    closeIfUnused(removed?: RemovedConsumers): Promise<void> | undefined;
+    hasApplied?(admission: Admission): boolean;
+}>;
+const forwardsByConsumer = new WeakMap<AbortSignal, Set<RetainedForward>>();
 
 async function settleForwardClosures(completions: readonly (Promise<void> | undefined)[]): Promise<void> {
     const failed = (await Promise.allSettled(completions)).find(result => result.status === 'rejected');
@@ -15,34 +18,46 @@ async function settleForwardClosures(completions: readonly (Promise<void> | unde
 }
 
 export function retainServiceReferenceForwardCleanup(consumers: readonly AbortSignal[],
-    keys: readonly MachineNativeEffectKey[], close: () => Promise<void>) {
+    keys: readonly MachineNativeEffectKey[], close: () => Promise<void>, hasApplied?: RetainedForward['hasApplied']) {
     const projects = keys.filter(key => key.kind === 'composeProject');
-    const closeIfUnused: CloseUnusedForward = removed => {
-        const proved = removed && projects.length > 0 && projects.every(project => removed.keys.some(key => key.kind === 'composeProject'
-            && key.dockerEndpoint === project.dockerEndpoint && key.projectName === project.projectName)) ? removed.consumers : undefined;
-        return consumers.every(consumer => consumer.aborted || proved?.has(consumer)) ? close() : undefined;
-    };
-    for (const consumer of consumers) {
-        let closes = closesByConsumer.get(consumer);
-        if (!closes) closesByConsumer.set(consumer, closes = new Set());
-        closes.add(closeIfUnused);
-    }
-    return {
-        closeIfUnused,
-        forget() {
-            for (const consumer of consumers) closesByConsumer.get(consumer)?.delete(closeIfUnused);
+    const retained: RetainedForward = {
+        hasApplied,
+        closeIfUnused(removed) {
+            const proved = removed && projects.length > 0 && projects.every(project => removed.keys.some(key => key.kind === 'composeProject'
+                && key.dockerEndpoint === project.dockerEndpoint && key.projectName === project.projectName)) ? removed.consumers : undefined;
+            return consumers.every(consumer => consumer.aborted || proved?.has(consumer)) ? close() : undefined;
         },
     };
+    for (const consumer of consumers) {
+        let forwards = forwardsByConsumer.get(consumer);
+        if (!forwards) forwardsByConsumer.set(consumer, forwards = new Set());
+        forwards.add(retained);
+    }
+    return {
+        closeIfUnused: retained.closeIfUnused,
+        forget() {
+            for (const consumer of consumers) forwardsByConsumer.get(consumer)?.delete(retained);
+        },
+    };
+}
+
+/** Look up the already held source generation through the exact live consumer. */
+export function hasAppliedServiceReferenceForward(consumer: AbortSignal, admission: Admission): boolean {
+    if (consumer.aborted) return false;
+    for (const forward of forwardsByConsumer.get(consumer) ?? []) {
+        if (forward.hasApplied?.(admission)) return true;
+    }
+    return false;
 }
 
 /** Native teardown has proved these consumers' workloads absent. Other consumers still own their forwards. */
 export async function releaseRemovedServiceReferenceForwards(consumers: ReadonlySet<AbortSignal>,
     keys: readonly MachineNativeEffectKey[]): Promise<void> {
-    const closes = new Set<CloseUnusedForward>();
+    const forwards = new Set<RetainedForward>();
     for (const consumer of consumers) {
-        for (const close of closesByConsumer.get(consumer) ?? []) closes.add(close);
+        for (const forward of forwardsByConsumer.get(consumer) ?? []) forwards.add(forward);
     }
-    await settleForwardClosures([...closes].map(close => close({ consumers, keys })));
+    await settleForwardClosures([...forwards].map(forward => forward.closeIfUnused({ consumers, keys })));
 }
 
 /** Render/start share one local address; the retained service group owns it after activation. */
@@ -113,7 +128,10 @@ export function createServiceReferenceForwardCustody(input: Readonly<{
             reportFailure = report;
             const failure = currentFailure();
             if (failure) reportFailure?.(failure);
-            const cleanup = retainServiceReferenceForwardCleanup(consumers, keys, close);
+            const cleanup = retainServiceReferenceForwardCleanup(consumers, keys, close, admission => {
+                const entry = forwards.get(keyFor(admission));
+                return !signal.aborted && entry !== undefined && entry.failure === undefined;
+            });
             forgetConsumerClosures.add(cleanup.forget);
             const onRetired = () => logCleanupFailure(cleanup.closeIfUnused());
             removeConsumerListeners.add(() => { for (const consumer of consumers) consumer.removeEventListener('abort', onRetired); });

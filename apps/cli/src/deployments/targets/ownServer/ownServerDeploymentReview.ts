@@ -3,22 +3,10 @@ import type { DeploymentMachineReviewV1 } from '@happier-dev/protocol/deployment
 import type { NativeComposeRuntimeReview } from '@/workspaces/projectSetup/nativeComposeReview';
 import { projectDeploymentDowntimeClassV1, projectDeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import type { DeploymentReferenceAddressV1 } from '@happier-dev/protocol/deployments/deploymentReadsV1';
-import { environmentSecretBindingIdentityV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { selectEnvironmentVariableBindingsForPhaseV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { projectNativeComposeBuildSupport } from '@/daemon/local/services/launch/nativeComposeImagePreparation';
 import { resolveOwnServerPreMigrationBackupReview } from './backupDestination';
-
-function referenceAddressesByBinding(addresses: readonly DeploymentReferenceAddressV1[]) {
-    const result = new Map<string, { reference: DeploymentReferenceAddressV1; address: string | null }>();
-    for (const reference of addresses) {
-        const key = JSON.stringify([reference.machineId, reference.installationId,
-            environmentSecretBindingIdentityV1({ purpose: 'variable', phase: reference.phase, name: reference.name }),
-            reference.source.environmentId, reference.source.export, reference.source.via]);
-        const previous = result.get(key);
-        result.set(key, { reference, address: !previous || previous.address === reference.address ? reference.address : null });
-    }
-    return result;
-}
+import { compareDeploymentReferenceAddressesForHost } from './deploymentReferenceComparison';
 
 /** Project admitted facts only. Never forward a stored document, binding source or secret value. */
 export function projectOwnServerDeploymentReview(input: Readonly<{
@@ -51,13 +39,9 @@ export function projectOwnServerDeploymentReview(input: Readonly<{
     const secretBindingNames = [...new Set((railpackBindings ?? inputBasis.bindings).flatMap(binding => binding.purpose === 'variable'
         && binding.source.kind === 'secret' && (binding.phase === 'runtime' || inputBasis.buildServices?.length)
         ? [binding.name] : []))];
-    const runningReferences = referenceAddressesByBinding(servingReceipt?.content.ownServer?.referenceAddresses ?? []);
-    const referenceChanges = [...referenceAddressesByBinding(input.referenceAddresses ?? [])].flatMap(([key, current]) => {
-        const running = runningReferences.get(key);
-        return current.address !== null && running && running.address !== null && current.address !== running.address
-            ? [{ name: current.reference.name, phase: current.reference.phase,
-                ...(current.reference.route ? { route: current.reference.route } : {}) }] : [];
-    });
+    const referenceChanges = compareDeploymentReferenceAddressesForHost(input.referenceAddresses ?? [],
+        servingReceipt?.content.ownServer?.referenceAddresses ?? []).flatMap(({ status, ...fact }) =>
+        status === 'redeploy_required' ? [fact] : []);
     const { composeVariables, ...nativeReview } = input.nativeReview;
     const boundNames = new Set(inputBasis.bindings.flatMap(binding => binding.purpose === 'variable' ? [binding.name] : []));
     // Railpack's generated Compose file hands every bound variable to the app, so there is no authored use to compare.

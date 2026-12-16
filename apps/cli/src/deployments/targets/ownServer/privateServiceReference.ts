@@ -1,12 +1,14 @@
 import { isIPv6 } from 'node:net';
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope, readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import type { ServiceExportMachineForward } from '@/daemon/peer/iroh/serviceExportMachineForward';
 import { MachineServicesListResultV1Schema, type MachineServiceRowV1 } from '@happier-dev/protocol/actions/specs/machine/services';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readSharedPrivateNetworkAddresses } from '@/machines/reachability/sharedPrivateNetworkAddresses';
 import { TcpTunnelServiceExportBindingV1Schema, type TcpTunnelServiceExportBindingV1 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantScopesV1';
 import type { DeploymentServiceExportV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
+import type { DeploymentReferenceAddressV1 } from '@happier-dev/protocol/deployments/deploymentReadsV1';
 import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_REFERENCE_READ_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { ApiClient } from '@/api/api';
@@ -30,12 +32,12 @@ export type PrivateServiceReferenceResolutionMemo = Readonly<{
  * P21's current network observations. A scalar endpoint is never a private fact. */
 export type PrivateServiceReferenceHostInput = Readonly<{
     source: Extract<ResolveInput, { kind: 'reference' }>;
-    environment: Awaited<ReturnType<OwnServerDeploymentTargetHostInput['readEnvironment']>>;
-    readEnvironment?: OwnServerDeploymentTargetHostInput['readEnvironment'];
+    environment: PrivateServiceReferenceEnvironment;
+    readEnvironment?(request: Parameters<OwnServerDeploymentTargetHostInput['readEnvironment']>[0]): Promise<PrivateServiceReferenceEnvironment>;
     host: Pick<OwnServerDeploymentRuntimeHostInput, 'credentials' | 'machineId' | 'serverHttpBaseUrl' | 'serverId' | 'acquireServiceExportForward' | 'ensureServiceObservations' | 'readMachine'>;
     context: Parameters<OwnServerDeploymentTargetHostInput['readEnvironment']>[0]['context'];
     actionId: string; signal: AbortSignal;
-    owner: OwnServerDeploymentRuntimeAcquisition['projectManagedServices'];
+    owner: OwnServerDeploymentRuntimeAcquisition['projectManagedServices'] | undefined;
     homeServerIdentityId: string; installationId: string; privateKey: Uint8Array;
     /** Exact destination selector used by B's local admission adapter. */
     targetMachineId?: string;
@@ -45,12 +47,18 @@ export type PrivateServiceReferenceHostInput = Readonly<{
     memo?: PrivateServiceReferenceResolutionMemo;
 }>;
 
+type Environment = Awaited<ReturnType<OwnServerDeploymentTargetHostInput['readEnvironment']>>;
+type PrivateServiceReferenceEnvironment = Pick<Environment, 'environment' | 'content'> & Readonly<{
+    targetLinks: readonly Pick<Environment['targetLinks'][number], 'targetLink'>[];
+}>;
+
 export type PrivateServiceExportAdmissionForHost =
     | Readonly<{ kind: 'compose'; url: string }>
     | Readonly<{ kind: 'privateNetwork'; url: string; networkIdentity: string }>
     | Readonly<{ kind: 'iroh'; machineId: string; scheme: string; serviceExport: TcpTunnelServiceExportBindingV1 }>
     | Readonly<{ kind: 'local'; machineId: string; scheme: string; containerPort: number;
         serviceExport: Omit<TcpTunnelServiceExportBindingV1, 'destination'> & Readonly<{ destination: Readonly<{ host: string; port: number }> }> }>;
+type AppliedForwardAdmission = Extract<PrivateServiceExportAdmissionForHost, { kind: 'iroh' | 'local' }>;
 
 export type PrivateServiceAppliedExportHostInput = Readonly<{
     kind: 'applied'; exportKey: string; machineId: string; installationId: string;
@@ -85,8 +93,17 @@ export async function resolvePrivateServiceExportAdmissionForHost(input: Private
         return selectIrohExport(input.exports.find(exported => exported.key === input.exportKey), input.row,
             { environmentId: input.row.environmentId ?? '', machineId: input.machineId, installationId: input.installationId }) ?? unavailable();
     }
+    return withPrivateServiceReferenceContext(input, input.source.environmentId,
+        context => readPrivateServiceExportAdmissionForHost({ ...input, context }));
+}
+
+async function withPrivateServiceReferenceContext<T>(
+    input: Pick<PrivateServiceReferenceHostInput, 'context' | 'environment' | 'homeServerIdentityId'>,
+    sourceEnvironmentId: string,
+    execute: (context: PrivateServiceReferenceHostInput['context']) => Promise<T>,
+): Promise<T> {
     const binding = input.context.externalActionExecutionAuthorization?.binding;
-    if (!binding || input.source.environmentId === input.environment.environment.id) return readPrivateServiceExportAdmissionForHost(input);
+    if (!binding || sourceEnvironmentId === input.environment.environment.id) return execute(input.context);
     // The decrypted saved binding selects the operand. The existing private
     // child issuer carries it through metadata, content and Machine codec reads.
     const action = DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1;
@@ -94,12 +111,12 @@ export async function resolvePrivateServiceExportAdmissionForHost(input: Private
     const result = await invokeHostReviewedChildV1({
         parent: { actionId: binding.actionId, input: { serverId: input.homeServerIdentityId, environmentId: input.environment.environment.id } },
         context: input.context,
-        child: { action, role, input: { serverId: input.homeServerIdentityId, environmentId: input.source.environmentId } },
-        admittedReview: { action, role, surface: input.context.surface ?? 'cli' }, environmentId: input.source.environmentId,
-        execute: async (_childInput, context) => readPrivateServiceExportAdmissionForHost({ ...input, context }),
+        child: { action, role, input: { serverId: input.homeServerIdentityId, environmentId: sourceEnvironmentId } },
+        admittedReview: { action, role, surface: input.context.surface ?? 'cli' }, environmentId: sourceEnvironmentId,
+        execute: async (_childInput, context) => ({ data: await execute(context) }),
     });
     if ('ok' in result) throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: result.errorCode, error: result.errorCode }), { cause: result });
-    return result;
+    return result.data;
 }
 
 async function readPrivateServiceExportAdmissionForHost(input: PrivateServiceReferenceHostInput): Promise<PrivateServiceExportAdmissionForHost> {
@@ -165,10 +182,10 @@ async function readPrivateServiceExportAdmissionForHost(input: PrivateServiceRef
         if (member.machineId === host.machineId) {
             await host.ensureServiceObservations?.({ environmentId: source.environmentId, composeService: exported.service });
             const environmentInstanceId = resolveOwnServerDeploymentEnvironmentInstanceIdForHost(input.homeServerIdentityId, source.environmentId);
-            const handle = input.owner.resolveEnvironmentService(input.homeServerIdentityId, { kind: 'deployment', machineId: member.machineId,
+            const handle = input.owner?.resolveEnvironmentService(input.homeServerIdentityId, { kind: 'deployment', machineId: member.machineId,
                 environmentId: source.environmentId, environmentInstanceId, composeService: exported.service,
                 serviceId: `${environmentInstanceId}/${exported.service}` });
-            rows = handle ? [input.owner.machineServiceRows.read(handle)] : [];
+            rows = handle && input.owner ? [input.owner.machineServiceRows.read(handle)] : [];
         } else {
             // Preserve the original requester and signed Action carrier. Never
             // fall back to daemon Account authority for an external invocation.
@@ -245,6 +262,63 @@ export async function resolvePrivateServiceReferenceForHost(input: PrivateServic
     return typeof material === 'string' ? material : material.value;
 }
 
+function projectReferenceAddress(source: PrivateServiceReferenceHostInput['source'], url: string): string {
+    if (!source.component) return url;
+    // Exports carry explicit ports. A neutral URL scheme preserves ports
+    // that HTTP's URL normalization would otherwise omit (such as 80).
+    const address = new URL(url.replace(/^[^:]+:/, 'tcp:'));
+    return source.component === 'host' ? address.hostname : address.port;
+}
+
+/** One source admission per Environment. Observe its existing exports without recovery or forward acquisition. */
+export async function observePrivateServiceReferenceAddressesForHost(
+    input: Omit<PrivateServiceReferenceHostInput, 'source' | 'retainedRoute' | 'memo'>,
+    applied: readonly DeploymentReferenceAddressV1[],
+    hasAppliedForward?: (admission: AppliedForwardAdmission) => boolean,
+): Promise<DeploymentReferenceAddressV1[]> {
+    const referencesByEnvironment = new Map<string, DeploymentReferenceAddressV1[]>();
+    for (const reference of applied) {
+        if (!hasAppliedForward && (reference.route?.kind === 'local' || reference.route?.kind === 'iroh')) continue;
+        const environmentId = reference.source.environmentId;
+        const references = referencesByEnvironment.get(environmentId);
+        if (references) references.push(reference);
+        else referencesByEnvironment.set(environmentId, [reference]);
+    }
+    const observed = await Promise.all([...referencesByEnvironment].map(([environmentId, references]) =>
+        withPrivateServiceReferenceContext(input, environmentId, async context => {
+            const readEnvironment = input.readEnvironment;
+            let sourceEnvironment: Promise<PrivateServiceReferenceEnvironment> | undefined;
+            const memo: PrivateServiceReferenceResolutionMemo = { machines: new WeakMap(), remoteServiceRows: new WeakMap() };
+            const resolved = await Promise.all(references.map(async reference => {
+                const retainedRoute = reference.route?.kind === 'local' || reference.route?.kind === 'iroh' ? reference.route.kind : undefined;
+                try {
+                    input.signal.throwIfAborted();
+                    const admission = await readPrivateServiceExportAdmissionForHost({ ...input, context, memo,
+                        source: reference.source, retainedRoute,
+                        readEnvironment: readEnvironment ? request => sourceEnvironment ??= readEnvironment(request) : undefined });
+                    if (admission.kind === 'compose' || admission.kind === 'privateNetwork') {
+                        return { ...reference, address: projectReferenceAddress(reference.source, admission.url) };
+                    }
+                    return admission.kind === retainedRoute && hasAppliedForward?.(admission) ? reference : null;
+                } catch (error) {
+                    if (normalizeActionExecutorThrownError(error).errorCode === 'reference_unavailable') return null;
+                    throw error;
+                }
+            }));
+            return resolved.flatMap(reference => reference ? [reference] : []);
+        }).catch(error => {
+            // A refusal of a source-specific read cannot invalidate the other sources.
+            // Cancellation and loss of the requester's whole Action authority still end the read.
+            input.signal.throwIfAborted();
+            const failure = normalizeActionExecutorThrownError(error);
+            if (environmentId !== input.environment.environment.id
+                && (failure.errorCode === 'deployment_unavailable' || failure.errorCode === 'deployment_access_denied'
+                    || failure.errorCode === 'deployment_content_unavailable')) return [];
+            throw error;
+        })));
+    return observed.flat();
+}
+
 /** The existing Environment materializer receives the address and its actual route together. */
 export async function resolvePrivateServiceReferenceMaterialForHost(input: PrivateServiceReferenceHostInput & Readonly<{
     acquireForward?: (admission: Extract<PrivateServiceExportAdmissionForHost, { kind: 'iroh' | 'local' }>) =>
@@ -253,13 +327,7 @@ export async function resolvePrivateServiceReferenceMaterialForHost(input: Priva
         Promise<Readonly<{ host: string; port: number; networkId?: string }>>;
 }>): Promise<string | Readonly<{ value: string; route: NonNullable<import('@happier-dev/protocol/deployments/deploymentReadsV1').DeploymentReferenceAddressV1['route']> }>> {
     const admission = await resolvePrivateServiceExportAdmissionForHost(input);
-    const project = (url: string) => {
-        if (!input.source.component) return url;
-        // Exports carry explicit ports. A neutral URL scheme preserves ports
-        // that HTTP's URL normalization would otherwise omit (such as 80).
-        const address = new URL(url.replace(/^[^:]+:/, 'tcp:'));
-        return input.source.component === 'host' ? address.hostname : address.port;
-    };
+    const project = (url: string) => projectReferenceAddress(input.source, url);
     if (admission.kind === 'compose') return project(admission.url);
     if (admission.kind === 'privateNetwork') return { value: project(admission.url),
         route: { kind: 'privateNetwork', networkIdentity: admission.networkIdentity } };
