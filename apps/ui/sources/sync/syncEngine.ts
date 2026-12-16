@@ -80,7 +80,6 @@ import {
     areCredentialsEqual,
     isLegacyAuthCredentials,
     isTokenOnlyAuthCredentials,
-    subscribeHomeCredentialMutations,
     type AuthCredentials,
 } from '@/auth/storage/tokenStorage';
 import { scheduleCreatedAccountPqEnrollment } from '@/auth/flows/scheduleCreatedAccountPqEnrollment';
@@ -8955,8 +8954,8 @@ class Sync {
                 pageOptions: this.getSessionMessagesPageOptions(sessionId, undefined, undefined, signal), signal });
         }
         let credentialsCurrent = true;
-        const unsubscribe = subscribeHomeCredentialMutations(event => {
-            if (areServerProfileIdentifiersEquivalent(event.serverId, serverId)) credentialsCurrent = false;
+        const unsubscribe = subscribeHomeCredentialChange((event, { accountLeft }) => {
+            if (accountLeft && areServerProfileIdentifiersEquivalent(event.serverId, serverId)) credentialsCurrent = false;
         });
         let authority: ServerAccountRequestAuthority | null = null;
         try {

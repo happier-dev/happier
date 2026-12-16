@@ -4,6 +4,7 @@ import {
     type SessionMetadataTuplePatchV1,
 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { replayHomeCredentialMutation } from '@/auth/storage/tokenStorage';
 
 const emitWithAckSpy = vi.hoisted(() => vi.fn());
 const activeRequestSpy = vi.hoisted(() => vi.fn());
@@ -12,17 +13,6 @@ const resolveContextSpy = vi.hoisted(() => vi.fn());
 const createSocketSpy = vi.hoisted(() => vi.fn());
 const createResolvedRequestSpy = vi.hoisted(() => vi.fn());
 const resolvedRequestSpy = vi.hoisted(() => vi.fn());
-const credentialListeners = vi.hoisted(() => new Set<(event: { serverId: string }) => void>());
-
-// Home credential mutation is an environment boundary; transport and ACK
-// cancellation beneath it remain real.
-vi.mock('@/auth/storage/tokenStorage', async (importOriginal) => ({
-    ...await importOriginal<typeof import('@/auth/storage/tokenStorage')>(),
-    subscribeHomeCredentialMutations: (listener: (event: { serverId: string }) => void) => {
-        credentialListeners.add(listener);
-        return () => { credentialListeners.delete(listener); };
-    },
-}));
 
 vi.mock('@/sync/api/session/apiSocket', () => ({
     apiSocket: {
@@ -153,7 +143,6 @@ describe('emitSessionMetadataUpdateWithServerScope', () => {
         createSocketSpy.mockReset();
         createResolvedRequestSpy.mockReset();
         resolvedRequestSpy.mockReset();
-        credentialListeners.clear();
     });
 
     it.each(['tuple', 'inactive_model_intent'] as const)(
@@ -254,16 +243,15 @@ describe('emitSessionMetadataUpdateWithServerScope', () => {
         }).catch((error: unknown) => { failure = error; });
         await vi.advanceTimersByTimeAsync(0);
         expect(issued).toBe(true);
-        credentialListeners.forEach((listener) => listener({ serverId: 'server-a' }));
+        replayHomeCredentialMutation({ serverId: 'server-a', serverUrl: 'https://server-a.example.test', kind: 'credentials_removed' });
         await vi.advanceTimersByTimeAsync(0);
         expect(failure).toBeNull();
         expect(disconnect).not.toHaveBeenCalled();
-        credentialListeners.forEach((listener) => listener({ serverId: 'server-b' }));
+        replayHomeCredentialMutation({ serverId: 'server-b', serverUrl: 'https://server-b.example.test', kind: 'credentials_removed' });
         await vi.advanceTimersByTimeAsync(0);
         expect(failure).toMatchObject({ name: 'AbortError', code: 'SOCKET_RPC_ABORTED' });
         await pending;
         expect(disconnect).toHaveBeenCalledTimes(1);
-        expect(credentialListeners.size).toBe(0);
     });
 
     it('waits for a delayed layout-0 scoped write beyond its connection timeout', async () => {

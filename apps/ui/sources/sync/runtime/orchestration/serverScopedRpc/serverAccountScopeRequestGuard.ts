@@ -1,7 +1,7 @@
-import { subscribeHomeCredentialMutations } from '@/auth/storage/tokenStorage';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 /** An exact Home request keeps its own credentials, independently of the active Home. */
 export async function runWithHomeCredentialRequestSignal<TResult>(
@@ -9,8 +9,8 @@ export async function runWithHomeCredentialRequestSignal<TResult>(
     operation: (signal: AbortSignal) => Promise<TResult>,
 ): Promise<TResult> {
     const controller = new AbortController();
-    const unsubscribe = subscribeHomeCredentialMutations(event => {
-        if (areServerProfileIdentifiersEquivalent(event.serverId, serverId)) controller.abort();
+    const unsubscribe = subscribeHomeCredentialChange((event, { accountLeft }) => {
+        if (accountLeft && areServerProfileIdentifiersEquivalent(event.serverId, serverId)) controller.abort();
     });
     try {
         return await operation(controller.signal);
@@ -25,8 +25,8 @@ export async function runWithHomeCredentialRequestSignal<TResult>(
  *
  * `runWithServerRequestAuthorityForServerAccountScope` proves which Account a
  * request authenticates as; it cannot notice that the Account retired, that the
- * caller's own view moved on, or that the target Home's credentials were replaced
- * while bytes were in flight. Those three facts are one concept, so they have one
+ * caller's own view moved on, or that the target Home lost its captured Account
+ * authority while bytes were in flight. Those three facts are one concept, so they have one
  * owner rather than a copy per transport: a second copy is how one surface starts
  * accepting a response another surface would already have suppressed.
  */
