@@ -63,6 +63,7 @@ import { resolveStackRuntimeLaunchContext } from '../runtime/launch/resolveStack
 import { prepareSourceRuntimeReload, resolveSourceRuntimeReloadArguments } from '../runtime/launch/prepareSourceRuntimeReload.mjs';
 import { beginPendingSourceStart, SOURCE_START_SUPERSEDED_MARKER, supersededError } from '../runtime/shared/pending_source_start.mjs';
 import { isRepoStackIdentityName } from '../utils/stack/repo_stack_identity.mjs';
+import { isCommittedSourceMode } from '../runtime/shared/runtime_mode.mjs';
 import { resolveRuntimeBuildAuthority } from '../runtime/shared/runtime_build_authority.mjs';
 import { restoreSourceSelectionRollback, settleSourceSelectionRollback } from '../runtime/shared/source_selection_rollback.mjs';
 import { isBorrowedExpoConsumer, projectBorrowedExpoWebappEnv, resolveSourceQaUiMode } from '../runtime/shared/borrowed_expo.mjs';
@@ -1131,9 +1132,17 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
             const ownsDevRestart = scriptPath === 'dev.mjs' && isRepoStackIdentityName(stackName)
               && resolveRuntimeBuildAuthority({ rootDir, consumerStackName: stackName, env,
                 createRepoIdentityIfMissing: false }).producerStackName === stackName;
+            const committed = isCommittedSourceMode(env);
             const prepareLocalDev = async (local, kv) => {
-              if (!ownsDevRestart || !Object.values(local).some(Boolean)) return;
+              if (!ownsDevRestart) return;
               const repoDir = getRepoDir(rootDir, env);
+              // Committed mode: a restart serves the followed ref's newest commit. Move the
+              // clean serving worktree before anything builds or syncs; the successor
+              // consumes that revision and does not move it again.
+              const { prepareCommittedStackWorktree } = committed
+                ? await import('../runtime/launch/committed_head_follower.mjs') : {};
+              if (committed) await prepareCommittedStackWorktree({ worktreeDir: repoDir, stackName, advance: true, env });
+              if (!Object.values(local).some(Boolean)) return;
               pendingDevSource = await beginPendingSourceStart({ stackBaseDir: baseDir, env, repoDir });
               const { signal } = pendingDevSource;
               const preparationEnv = { ...env, HAPPIER_STACK_DEV_AUTO_REFRESH_DEPS: '1' };
@@ -1148,6 +1157,9 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
                 const { prepareDevExpoRestartWorkspace } = await import('../utils/dev/expo_dev.mjs');
                 await prepareDevExpoRestartWorkspace({ uiDir: expectedUiDir, stackBaseDir: baseDir, env: preparationEnv, signal });
               }
+              // Dependency and Expo preparation write into the checkout. Refuse a serving
+              // worktree they dirtied now, while the incumbent still serves.
+              if (committed) await prepareCommittedStackWorktree({ worktreeDir: repoDir, env });
               if (local.daemon) {
                 components.daemon = await buildSourceRuntimeBundle({ repoDir, stackBaseDir: baseDir,
                   component: 'daemon', env: preparationEnv, devStartup: true, pending: pendingDevSource });

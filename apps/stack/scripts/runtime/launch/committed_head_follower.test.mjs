@@ -282,6 +282,32 @@ test('repo-dev advances only when origin v0.3 publishes the commit', async t => 
   assert.equal(await readFile(join(worktreeDir, 'file.txt'), 'utf8'), '2\n');
 });
 
+test('a restart moves a clean serving worktree to the newest published commit before anything builds', async t => {
+  const { repoDir, git, commit } = await createRepo(t);
+  const sandbox = await createTempFixture(t, { prefix: 'hstack-repo-dev-restart-' });
+  const worktreeDir = sandbox.path('committed');
+  const tracked = 'refs/remotes/origin/v0.3';
+  const incumbent = await commit();
+  const published = await commit();
+  await git('update-ref', '--create-reflog', tracked, published);
+  const unpublished = await commit();
+  await git('worktree', 'add', '--detach', '-q', worktreeDir, incumbent);
+  t.after(() => git('worktree', 'remove', '--force', worktreeDir).catch(() => {}));
+  const prepare = options => prepareCommittedStackWorktree({ worktreeDir, stackName: 'repo-dev-a1cc5e0671', logger: quiet, ...options });
+
+  assert.equal((await prepare()).loadedRevision, incumbent, 'an ordinary start keeps the selected revision');
+  // No commit arrives here: the restart itself is the request to advance.
+  assert.equal((await prepare({ advance: true })).loadedRevision, published);
+  assert.equal(await readCommittedHead(worktreeDir), published);
+  assert.notEqual(published, unpublished);
+
+  await git('update-ref', tracked, unpublished, published);
+  await writeFile(join(worktreeDir, 'file.txt'), 'worktree edit\n');
+  await assert.rejects(prepare({ advance: true }), { code: 'committed_checkout_refused' });
+  assert.equal(await readCommittedHead(worktreeDir), published);
+  assert.equal(await readFile(join(worktreeDir, 'file.txt'), 'utf8'), 'worktree edit\n');
+});
+
 test('repo-dev refuses to load a worktree edit outside the incoming commit diff', async t => {
   const { repoDir, git, commit } = await createRepo(t);
   const sandbox = await createTempFixture(t, { prefix: 'hstack-repo-dev-dirty-' });

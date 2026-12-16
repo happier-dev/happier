@@ -178,10 +178,18 @@ async function applyCommittedPolicy({ worktreeDir, revision, env, logger, checko
   }
 }
 
-/** Prepare ignored compiler inputs before any service reads the committed worktree. */
-export async function prepareCommittedStackWorktree({ worktreeDir, env = process.env, logger = console }) {
+const followedRef = stackName => isRepoDevStack(stackName) ? 'refs/remotes/origin/v0.3' : 'HEAD';
+
+/** Prepare ignored compiler inputs before any service reads the committed worktree.
+ * `advance` (an explicit restart) first moves the clean worktree to the followed ref's
+ * newest commit, so a revision the previous run refused is retried before anything builds. */
+export async function prepareCommittedStackWorktree({ worktreeDir, stackName = '', advance = false, env = process.env, logger = console }) {
   const { sourceRepoDir } = await resolveCommittedSource(worktreeDir);
   await assertCleanCommittedWorktree(worktreeDir);
+  if (advance) {
+    const head = await readCommittedHead(sourceRepoDir, followedRef(stackName));
+    if (head !== await readCommittedHead(worktreeDir)) await fastForwardWorktree(worktreeDir, head);
+  }
   const loadedRevision = await readCommittedHead(worktreeDir);
   await applyCommittedPolicy({ worktreeDir, revision: loadedRevision, env, logger });
   return { worktreeDir, sourceRepoDir, loadedRevision };
@@ -196,7 +204,7 @@ export async function startCommittedStackFollower({ worktree: { worktreeDir, sou
   reload, isShuttingDown, logger = console }) {
   const boardPath = String(env.HAPPIER_STACK_BOARD ?? '').trim();
   const board = boardPath ? resolve(sourceRepoDir, boardPath) : null;
-  const ref = isRepoDevStack(stackName) ? 'refs/remotes/origin/v0.3' : 'HEAD';
+  const ref = followedRef(stackName);
   const record = state => runtimeStatePath ? recordStackRuntimeUpdate(runtimeStatePath, { committedHead: { phase: state.phase,
     loaded: state.loaded ?? null, head: state.head ?? null, at: new Date().toISOString(),
     refusal: state.error ? { code: state.error.code ?? null } : null } }) : Promise.resolve();

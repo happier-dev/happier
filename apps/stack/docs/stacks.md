@@ -338,7 +338,11 @@ checkout's HEAD reflog. The follower checks out the selected commit in the detac
 worktree, and Git rewrites only the changed files. When the policy inputs change, the follower also
 refreshes the generated module. The live watchers react as to an edit. The
 reload coordinator coalesces: one advance at a time, and commits landing meanwhile
-end in one advance to the newest commit. Keep the worktree clean. Local edits and
+end in one advance to the newest commit. `stack dev <stack> --restart` first moves
+the clean worktree to the followed ref's newest commit, then prepares dependencies,
+Expo, bundles and migrations on it while the incumbent still serves; a preparation
+failure, including a worktree that preparation dirtied, leaves the incumbent serving.
+Keep the worktree clean. Local edits and
 untracked files outside Git's ignore rules refuse startup or advance. A refused
 advance keeps the loaded revision, records `runtime.committedHead.phase = refused`
 in `stack info`, and, with

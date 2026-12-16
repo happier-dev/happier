@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
 import { randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -760,6 +761,78 @@ test('repo-dev restart preserves the serving incumbent when its replacement bund
   }), error => error?.code?.startsWith('source_runtime_producer_'));
   await probe();
   await assert.rejects(readFile(markerPath), { code: 'ENOENT' });
+});
+
+const execFileAsync = promisify(execFile);
+
+// Committed mode serves a clean linked worktree of a source repository whose
+// origin/v0.3 has moved past it. Each commit's UI preflight (the first step that
+// reads the worktree) runs `preflight` with the commit's name.
+async function createCommittedRestartFixture(t, preflight) {
+  const input = await createRestartPreflightFixture(t, 'dev.mjs', 'repo-dev-a1cc5e0671');
+  const sourceDir = input.fixture.path('source');
+  const worktreeDir = input.fixture.path('committed');
+  const preparedOn = input.fixture.path('prepared-on');
+  const git = async (...args) => (await execFileAsync('git', ['-C', sourceDir, ...args])).stdout.trim();
+  await mkdir(join(sourceDir, 'apps/ui/scripts'), { recursive: true });
+  await git('init', '-q', '-b', 'main');
+  await git('config', 'user.email', 'lane@example.invalid');
+  await git('config', 'user.name', 'Lane');
+  await installSourcePreparationInputs(sourceDir, 'server');
+  await writeFile(join(sourceDir, '.gitignore'), 'node_modules/\n');
+  for (const app of ['cli', 'server', 'ui']) {
+    await mkdir(join(sourceDir, 'apps', app), { recursive: true });
+    await writeFile(join(sourceDir, 'apps', app, 'package.json'), '{"private":true}\n');
+  }
+  const commit = async name => {
+    await writeFile(join(sourceDir, 'apps/ui/scripts/ensureWorkspacePackagesBuilt.mjs'), `
+      // ${name}: each commit's preflight differs even when its body ignores the name.
+      export async function ensureUiWorkspacePackagesBuilt({ uiPackageDir }) {
+        ${preflight(name, preparedOn)}
+      }
+    `);
+    await git('add', '-A');
+    await git('commit', '-q', '-m', name);
+    return await git('rev-parse', 'HEAD');
+  };
+  const incumbent = await commit('incumbent');
+  const published = await commit('published');
+  await git('update-ref', 'refs/remotes/origin/v0.3', published);
+  await git('worktree', 'add', '--detach', '-q', worktreeDir, incumbent);
+  await mkdir(join(worktreeDir, 'node_modules'));
+  const { probe } = await runServingRestartIncumbent(t, input);
+  await probe();
+  const restart = (args = []) => stackEnvRunner.runStackScriptWithStackEnv({
+    rootDir: input.rootDir, stackName: input.stackName, scriptPath: 'dev.mjs',
+    args: ['--restart', '--no-dev-targets', '--no-daemon', '--no-browser', ...args],
+    extraEnv: { HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: input.stackName, HAPPIER_STACK_REPO_DIR: worktreeDir,
+      HAPPIER_STACK_RUNTIME_MODE: 'committed', HAPPIER_STACK_SKIP_REFRESH_DEPS: '1', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '1' },
+  });
+  const head = async () => (await execFileAsync('git', ['-C', worktreeDir, 'rev-parse', 'HEAD'])).stdout.trim();
+  return { ...input, worktreeDir, preparedOn, incumbent, published, probe, restart, head };
+}
+
+test('committed repo-dev restart prepares origin\'s newest commit and keeps the incumbent serving when it cannot be prepared', { timeout: 30_000 }, async t => {
+  const fixture = await createCommittedRestartFixture(t, (name, preparedOn) =>
+    `await (await import('node:fs/promises')).writeFile(${JSON.stringify(preparedOn)}, ${JSON.stringify(name)});`);
+  await assert.rejects(fixture.restart(), error => error?.code?.startsWith('source_runtime_producer_'));
+  await fixture.probe();
+  await assert.rejects(readFile(fixture.markerPath), { code: 'ENOENT' });
+  // The restart moved the serving worktree before its first preparation step read it.
+  assert.equal(await readFile(fixture.preparedOn, 'utf8'), 'published');
+  assert.equal(await fixture.head(), fixture.published);
+});
+
+// 2026-12-14 15:20: a dependency postinstall rewrote a tracked file in the serving
+// worktree, the prepared restart retired the incumbent, and the successor then
+// refused the dirty checkout, leaving repo-dev down.
+test('committed repo-dev restart refuses a serving worktree that preparation dirtied before retiring the incumbent', { timeout: 30_000 }, async t => {
+  const fixture = await createCommittedRestartFixture(t, () =>
+    `await (await import('node:fs/promises')).appendFile(uiPackageDir + '/package.json', '\\n');`);
+  // An external server leaves Expo as the only local preparation, which succeeds.
+  await assert.rejects(fixture.restart(['--server-url=http://127.0.0.1:49197']), { code: 'committed_checkout_refused' });
+  await fixture.probe();
+  await assert.rejects(readFile(fixture.markerPath), { code: 'ENOENT' });
 });
 
 test('repo-dev restart serves through producer contention, Expo preparation and migrations before releasing the port', {
