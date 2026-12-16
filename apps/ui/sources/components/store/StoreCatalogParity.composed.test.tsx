@@ -530,24 +530,23 @@ it('sends Like and Follow through the listing source’s typed Community Actions
     const { withPopoverWebGlobals } = await import('@/dev/testkit/harness/popoverHarness');
     const restorePopover = withPopoverWebGlobals();
     try {
-        await waitForHomeGovernance(() => expect(screen.findByTestId('store.asset.header.menu.trigger')).not.toBeNull());
         await waitForHomeGovernance(() => expect(requests).toContainEqual({ path: '/v1/community-index/listings/hello/engagement', body: null }));
-        await screen.pressByTestIdAsync('store.asset.header.menu.trigger');
+        // Lab store:detail: Like sits beside Use and Follow is the byline's sibling button, both visible, not behind ⋯.
         await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.like')).not.toBeNull());
+        expect(screen.findByTestId('store.listing.byline')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('Ana Ruiz');
         await screen.pressByTestIdAsync('store.listing.like');
         await waitForHomeGovernance(() => expect(requests).toContainEqual({ path: '/v1/community-index/listings/hello/like', body: { liked: true } }));
-        await screen.pressByTestIdAsync('store.asset.header.menu.trigger');
-        await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.like')).not.toBeNull());
-        expect(screen.findByTestId('store.listing.like')?.props.accessibilityState?.checked).toBe(true);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.like')?.props['aria-pressed']).toBe(true));
         await screen.pressByTestIdAsync('store.listing.like');
         await waitForHomeGovernance(() => expect(requests).toContainEqual({ path: '/v1/community-index/listings/hello/like', body: { liked: false } }));
-        await screen.pressByTestIdAsync('store.asset.header.menu.trigger');
         await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.follow')).not.toBeNull());
+        const { t: copy } = await import('@/text');
+        expect(screen.findByTestId('store.listing.follow')?.props['aria-pressed']).toBe(false);
         await screen.pressByTestIdAsync('store.listing.follow');
         await waitForHomeGovernance(() => expect(requests).toContainEqual({ path: '/v1/community-index/creators/creator-ana/follow', body: { following: true } }));
-        await screen.pressByTestIdAsync('store.asset.header.menu.trigger');
-        await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.follow')).not.toBeNull());
-        expect(screen.getTextContent()).toContain((await import('@/text')).t('session.follow.unfollow'));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.follow')?.props['aria-pressed']).toBe(true));
+        expect(screen.getTextContent()).toContain(copy('session.follow.following'));
         await screen.pressByTestIdAsync('store.listing.follow');
         await waitForHomeGovernance(() => expect(requests).toContainEqual({ path: '/v1/community-index/creators/creator-ana/follow', body: { following: false } }));
         const { storage } = await import('@/sync/domains/state/storage');
@@ -562,10 +561,113 @@ it('sends Like and Follow through the listing source’s typed Community Actions
                 ? { ...source, url: 'https://another-home.example.test/v1/community-index/catalog.json' }
                 : source),
         } }, snapshot.revision + 1, true));
-        await waitForHomeGovernance(() => expect(screen.findByTestId('store.asset.header.menu.trigger')).toBeNull());
+        await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.like')).toBeNull());
+        expect(screen.findByTestId('store.listing.follow')).toBeNull();
         expect(requests.filter(request => request.path === '/v1/community-index/listings/hello/engagement')).toHaveLength(1);
         expect(requests).toHaveLength(5);
     } finally { restorePopover(); }
+});
+
+function engagementListing(sourceId: string) {
+    return { body: { fetchedAt: 1,
+        summary: { sourceId, kind: 'asset', itemId: 'hello', title: 'Hello', version: '2',
+            publisher: { name: 'Ana Ruiz', accountId: 'creator-ana' }, adoption: { uses: 12, likes: 4, followers: 3 },
+            assetPackMetadata: { itemType: 'sticker', itemCount: 1 } },
+        payload: { kind: 'asset', itemType: 'sticker', version: '2', items: [{ id: 'wave', label: 'Wave', mediaType: 'image/png',
+            contentBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aMBsAAAAASUVORK5CYII=' }] } } };
+}
+
+/** A node whose own text states `copy`. */
+const states = (copy: string) => (node: Readonly<{ children: ReadonlyArray<unknown> }>) =>
+    node.children.some(child => typeof child === 'string' && child.includes(copy));
+
+async function fourLikesCopy() {
+    const { t: copy } = await import('@/text');
+    const fourLikes = copy('capabilities.store.community.listing.likes', { count: 4, shown: '4' });
+    return { fourLikes, occurrences: (text: string) => text.split(fourLikes).length - 1 };
+}
+
+it('keeps the Index’s public Like count in the byline when this viewer’s private engagement read fails', async () => {
+    const { fourLikes, occurrences } = await fourLikesCopy();
+    const { answer, serve, sourceId } = await setup('asset-likes-unread', 'asset');
+    let failedReads = 0;
+    serve(async path => {
+        if (path !== '/v1/community-index/listings/hello/engagement') return null;
+        failedReads += 1;
+        return Response.json({ error: 'unavailable' }, { status: 503 });
+    });
+    answer('/v1/community-index/listings/hello/versions/2', engagementListing(sourceId));
+    const screen = await renderScreen(<StoreListingBody reference={{ type: 'registryItem', kind: 'asset', sourceId,
+        itemId: 'hello', version: '2' }} presentation="pane" onClose={() => {}} />);
+    await waitForHomeGovernance(() => expect(failedReads).toBe(1));
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.byline')).not.toBeNull());
+    await flushHookEffects();
+    expect(screen.findByTestId('store.listing.like')).toBeNull();
+    expect(occurrences(screen.getTextContent())).toBe(1);
+    expect(screen.findByTestId('store.listing.byline')?.findAll(states(fourLikes)).length).toBeGreaterThan(0);
+});
+
+it('names the Like toggle by the Index’s public count, stated once, when the engagement read answers', async () => {
+    const { fourLikes, occurrences } = await fourLikesCopy();
+    const { answer, serve, sourceId } = await setup('asset-likes-read', 'asset');
+    serve(async path => path === '/v1/community-index/listings/hello/engagement'
+        ? Response.json({ liked: true, following: false }) : null);
+    answer('/v1/community-index/listings/hello/versions/2', engagementListing(sourceId));
+    const screen = await renderScreen(<StoreListingBody reference={{ type: 'registryItem', kind: 'asset', sourceId,
+        itemId: 'hello', version: '2' }} presentation="pane" onClose={() => {}} />);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.like')?.props['aria-pressed']).toBe(true));
+    // The public aggregate, not this viewer's arithmetic on it: still 4 though this viewer likes it.
+    expect(occurrences(screen.getTextContent())).toBe(1);
+    const like = screen.findByTestId('store.listing.like');
+    expect(like?.props.accessibilityLabel).toBeUndefined();
+    expect(like?.findAll(states(fourLikes)).length).toBeGreaterThan(0);
+});
+
+it('holds Like and Follow pending on their own buttons while both Index replies are outstanding', async () => {
+    const { answer, serve, sourceId } = await setup('asset-engagement-overlap', 'asset');
+    let resolveLike!: (response: Response) => void;
+    let resolveFollow!: (response: Response) => void;
+    const writes: string[] = [];
+    serve(async path => {
+        if (path === '/v1/community-index/listings/hello/engagement') return Response.json({ liked: false, following: false });
+        if (path === '/v1/community-index/listings/hello/like') {
+            writes.push('like');
+            return new Promise<Response>(resolve => { resolveLike = resolve; });
+        }
+        if (path === '/v1/community-index/creators/creator-ana/follow') {
+            writes.push('follow');
+            return new Promise<Response>(resolve => { resolveFollow = resolve; });
+        }
+        return null;
+    });
+    answer('/v1/community-index/listings/hello/versions/2', engagementListing(sourceId));
+    const screen = await renderScreen(<StoreListingBody reference={{ type: 'registryItem', kind: 'asset', sourceId,
+        itemId: 'hello', version: '2' }} presentation="pane" onClose={() => {}} />);
+    const busy = (testID: string) => Boolean(screen.findByTestId(testID)?.props['aria-busy']);
+    const pressed = (testID: string) => screen.findByTestId(testID)?.props['aria-pressed'];
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.follow')).not.toBeNull());
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.like')).not.toBeNull());
+
+    await act(async () => { screen.pressByTestId('store.listing.like'); });
+    await waitForHomeGovernance(() => expect(writes).toEqual(['like']));
+    await waitForHomeGovernance(() => expect(busy('store.listing.like')).toBe(true));
+    // Follow starts while Like is still waiting; neither takes the other's pending state.
+    await act(async () => { screen.pressByTestId('store.listing.follow'); });
+    await waitForHomeGovernance(() => expect(writes).toEqual(['like', 'follow']));
+    await waitForHomeGovernance(() => expect(busy('store.listing.follow')).toBe(true));
+    expect(busy('store.listing.like')).toBe(true);
+
+    // Like settles on its own while Follow keeps waiting.
+    await act(async () => { resolveLike(Response.json({ recorded: true })); });
+    await waitForHomeGovernance(() => expect(pressed('store.listing.like')).toBe(true));
+    await waitForHomeGovernance(() => expect(busy('store.listing.like')).toBe(false));
+    expect(busy('store.listing.follow')).toBe(true);
+    expect(pressed('store.listing.follow')).toBe(false);
+
+    await act(async () => { resolveFollow(Response.json({ recorded: true })); });
+    await waitForHomeGovernance(() => expect(pressed('store.listing.follow')).toBe(true));
+    await waitForHomeGovernance(() => expect(busy('store.listing.follow')).toBe(false));
+    expect(pressed('store.listing.like')).toBe(true);
 });
 
 it('does not let a retired Account engagement receipt choose the current Account’s listing mutation', async () => {
@@ -614,7 +716,6 @@ it('does not let a retired Account engagement receipt choose the current Account
         await waitForHomeGovernance(() => expect(engagementReads).toBe(2));
         await act(async () => { resolveAlice(Response.json({ liked: true, following: true })); });
         await flushHookEffects();
-        await screen.pressByTestIdAsync('store.asset.header.menu.trigger');
         await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.like')).toBeNull());
         await act(async () => { resolveBob(Response.json({ liked: false, following: false })); });
         await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.like')).not.toBeNull());
@@ -661,7 +762,6 @@ it('does not let an old same-Account Follow acknowledgment alter a revised listi
     try {
         await waitForHomeGovernance(() => expect(screen.findByTestId('store.asset.header.menu.trigger')).not.toBeNull());
         await waitForHomeGovernance(() => expect(engagementReads).toBe(1));
-        await screen.pressByTestIdAsync('store.asset.header.menu.trigger');
         await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.follow')).not.toBeNull());
         await act(async () => { screen.pressByTestId('store.listing.follow'); });
         await waitForHomeGovernance(() => expect(resolveOldFollow).toEqual(expect.any(Function)));
@@ -681,10 +781,8 @@ it('does not let an old same-Account Follow acknowledgment alter a revised listi
         await act(async () => { resolveCurrent(Response.json({ liked: false, following: false })); });
         await act(async () => { resolveOldFollow(Response.json({ recorded: true })); });
         await flushHookEffects();
-        await screen.pressByTestIdAsync('store.asset.header.menu.trigger');
         await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.follow')).not.toBeNull());
-        const { t } = await import('@/text');
-        await waitForHomeGovernance(() => expect(screen.getTextContent()).not.toContain(t('session.follow.unfollow')));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.follow')?.props['aria-pressed']).toBe(false));
         await screen.pressByTestIdAsync('store.listing.follow');
         await waitForHomeGovernance(() => expect(followRequests).toContainEqual({
             path: '/v1/community-index/creators/creator-revised/follow', body: { following: true },
@@ -714,6 +812,8 @@ it('opens a Community Workflow detail on its frozen copy with the byline and fac
         .map(node => node.props.testID);
     expect(order.indexOf('store.workflow.facts')).toBeGreaterThan(order.lastIndexOf('store.payload.preview'));
     expect(text).toContain(t('settingsPlugins.surfaces.listingSource'));
+    // A Workflow copy runs with the person's own connections: Use carries the lab's one caution line.
+    expect(text).toContain(t('capabilities.store.community.listing.useWorkflowCaution'));
 });
 
 it.each([true, false])('R6 Add reaches the existing install Action and preserves permission consent (%s)', async accepted => {

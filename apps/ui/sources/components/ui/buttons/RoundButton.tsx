@@ -304,6 +304,8 @@ export const RoundButton = React.memo((props: {
     controlRef?: HappierPressableProps['controlRef'],
     /** Disclosure state for buttons that reveal inline detail. */
     expanded?: boolean,
+    /** A two-state toggle (Like, Follow): announced as pressed while on. */
+    selected?: boolean,
     /** Bounds the hit area's reach past the pill (a button inside a pressable row keeps to its own gaps). */
     hitReach?: HappierHitReach,
     /**
@@ -426,6 +428,7 @@ export const RoundButton = React.memo((props: {
             ) : undefined}
             controlRef={props.controlRef}
             expanded={props.expanded}
+            selected={props.selected}
             disabled={props.disabled}
             busy={props.loading}
             hitReach={props.hitReach ?? scopedSizing.hitReach}

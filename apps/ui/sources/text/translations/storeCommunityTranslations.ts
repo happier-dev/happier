@@ -144,6 +144,10 @@ export type StoreCommunityTranslation = Readonly<{
     /** What Use does, beside it: a private copy, or a pack in the picker. */
     useCopies: string;
     useAddsPack: string;
+    /** Under Use on a Workflow listing: the one caution line (lab store:detail). */
+    useWorkflowCaution: string;
+    /** The Like toggle beside Use, when the index sent no count to show on it. */
+    like: string;
   }>;
 }>;
 
@@ -302,6 +306,8 @@ const en: StoreCommunityTranslation = {
     exactContent: 'Exact public content',
     useCopies: 'Saves your own copy. The listing doesn’t change.',
     useAddsPack: 'Adds the pack to your emoji and sticker picker.',
+    useWorkflowCaution: 'Saves your own copy. It runs with your own connections and Machines, so read each step first.',
+    like: 'Like',
   },
 };
 
@@ -459,6 +465,8 @@ const ca: StoreCommunityTranslation = {
     exactContent: 'Contingut públic exacte',
     useCopies: 'Desa la teva pròpia còpia. La publicació no canvia.',
     useAddsPack: 'Afegeix el paquet al teu selector d’emojis i adhesius.',
+    useWorkflowCaution: 'Desa la teva pròpia còpia. S’executa amb les teves connexions i Machines, així que llegeix cada pas abans.',
+    like: 'M’agrada',
   },
 };
 
@@ -616,6 +624,8 @@ const de: StoreCommunityTranslation = {
     exactContent: 'Genauer öffentlicher Inhalt',
     useCopies: 'Speichert deine eigene Kopie. Der Eintrag ändert sich nicht.',
     useAddsPack: 'Fügt das Paket deiner Emoji- und Sticker-Auswahl hinzu.',
+    useWorkflowCaution: 'Speichert deine eigene Kopie. Sie läuft mit deinen eigenen Verbindungen und Machines, lies also zuerst jeden Schritt.',
+    like: 'Gefällt mir',
   },
 };
 
@@ -773,6 +783,8 @@ const es: StoreCommunityTranslation = {
     exactContent: 'Contenido público exacto',
     useCopies: 'Guarda tu propia copia. La publicación no cambia.',
     useAddsPack: 'Añade el paquete a tu selector de emojis y stickers.',
+    useWorkflowCaution: 'Guarda tu propia copia. Se ejecuta con tus propias conexiones y Machines, así que lee cada paso antes.',
+    like: 'Me gusta',
   },
 };
 
@@ -930,6 +942,8 @@ const fr: StoreCommunityTranslation = {
     exactContent: 'Contenu public exact',
     useCopies: 'Enregistre votre propre copie. La fiche ne change pas.',
     useAddsPack: 'Ajoute le pack à votre sélecteur d’emojis et d’autocollants.',
+    useWorkflowCaution: 'Enregistre votre propre copie. Elle s’exécute avec vos propres connexions et Machines : lisez d’abord chaque étape.',
+    like: 'J’aime',
   },
 };
 
@@ -1087,6 +1101,8 @@ const it: StoreCommunityTranslation = {
     exactContent: 'Contenuto pubblico esatto',
     useCopies: 'Salva una tua copia. La pagina pubblicata non cambia.',
     useAddsPack: 'Aggiunge il pacchetto al tuo selettore di emoji e adesivi.',
+    useWorkflowCaution: 'Salva una tua copia. Viene eseguita con le tue connessioni e Machines, quindi leggi prima ogni passaggio.',
+    like: 'Mi piace',
   },
 };
 
@@ -1244,6 +1260,8 @@ const ja: StoreCommunityTranslation = {
     exactContent: '公開される内容そのもの',
     useCopies: '自分用のコピーを保存します。掲載内容は変わりません。',
     useAddsPack: '絵文字とステッカーのピッカーにパックを追加します。',
+    useWorkflowCaution: '自分用のコピーを保存します。自分の接続と Machine で実行されるため、各ステップを先に確認してください。',
+    like: 'いいね',
   },
 };
 
@@ -1429,6 +1447,8 @@ const pl: StoreCommunityTranslation = {
     exactContent: 'Dokładna treść publiczna',
     useCopies: 'Zapisuje twoją własną kopię. Opublikowany wpis się nie zmienia.',
     useAddsPack: 'Dodaje pakiet do twojego wyboru emoji i naklejek.',
+    useWorkflowCaution: 'Zapisuje twoją własną kopię. Działa z twoimi połączeniami i Machines, więc najpierw przeczytaj każdy krok.',
+    like: 'Lubię to',
   },
 };
 
@@ -1586,6 +1606,8 @@ const pt: StoreCommunityTranslation = {
     exactContent: 'Conteúdo público exato',
     useCopies: 'Salva a sua própria cópia. A publicação não muda.',
     useAddsPack: 'Adiciona o pacote ao seu seletor de emojis e figurinhas.',
+    useWorkflowCaution: 'Salva sua própria cópia. Ela roda com suas próprias conexões e Machines, então leia cada etapa antes.',
+    like: 'Curtir',
   },
 };
 
@@ -1767,6 +1789,8 @@ const ru: StoreCommunityTranslation = {
     exactContent: 'Точное публичное содержимое',
     useCopies: 'Сохраняет вашу собственную копию. Публикация не меняется.',
     useAddsPack: 'Добавляет набор в вашу панель эмодзи и стикеров.',
+    useWorkflowCaution: 'Сохраняет вашу собственную копию. Она работает с вашими подключениями и Machines, поэтому сначала прочитайте каждый шаг.',
+    like: 'Нравится',
   },
 };
 
@@ -1914,6 +1938,8 @@ const zhHans: StoreCommunityTranslation = {
     exactContent: '确切的公开内容',
     useCopies: '保存一份属于你的副本，原发布内容不变。',
     useAddsPack: '将此包添加到你的表情与贴纸选择器。',
+    useWorkflowCaution: '保存你自己的副本。它会使用你自己的连接和 Machine 运行，请先阅读每个步骤。',
+    like: '赞',
   },
 };
 
@@ -2061,6 +2087,8 @@ const zhHant: StoreCommunityTranslation = {
     exactContent: '確切的公開內容',
     useCopies: '儲存一份屬於你的副本，原發佈內容不變。',
     useAddsPack: '將此套件加入你的表情與貼圖選擇器。',
+    useWorkflowCaution: '儲存你自己的副本。它會使用你自己的連線和 Machine 執行，請先閱讀每個步驟。',
+    like: '讚',
   },
 };
 

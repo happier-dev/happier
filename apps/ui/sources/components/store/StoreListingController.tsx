@@ -1,13 +1,11 @@
 import * as React from 'react';
 import { COMMUNITY_INDEX_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { MarketplaceCatalogReferenceV1 } from '@happier-dev/protocol/marketplace';
 import { CommunityIndexEngagementV1Schema, isWave2CommunityArtifactKindV1, type CommunityIndexEngagementV1,
     type RegistryItemV1, type Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { CapabilityAddDetailAction, type CapabilityListingConfig } from '@/components/capabilities/add/CapabilityAddModal';
 import { CapabilityDetailHeader } from '@/components/capabilities/detail/CapabilityDetailHeader';
-import type { PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { useRegistryItem } from '@/registries/useRegistryItem';
 import { useRegistrySourceDescriptor } from '@/registries/useRegistrySourceRevision';
 import { PluginListingFacts } from '@/components/settings/plugins/listing/PluginListingFacts';
@@ -37,7 +35,7 @@ import { showStoreReportSheet } from './community/showStoreReportSheet';
 import { useCommunityReportTarget } from './community/useCommunityReportScope';
 import { StoreItemMark } from './catalog/StoreItemMark';
 import { storeKindWord } from './catalog/storeKindCopy';
-import { storeCommunityFacts } from './catalog/storeCommunityFacts';
+import { StoreListingByline, StoreListingLikeButton, type StoreListingToggle } from './community/StoreListingByline';
 import { presentBrowserExtensionInstallForm } from './submitBrowserExtensionMutation';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -62,12 +60,6 @@ function isAdoptableStoreArtifact(payload: RegistryItemV1['payload']) {
     return isStoreArtifactPayload(payload) && (payload.kind !== 'workflow' || 'format' in payload);
 }
 
-/** A Community listing's byline and the index's factual adoption counts, as header facts (the cards' own words). */
-function storeListingFacts(summary: RegistryItemV1['summary']): string[] {
-    const { creator, counts } = storeCommunityFacts(summary);
-    return [...creator, ...counts];
-}
-
 /** What the listing states below its content: its version and date, terms, where it comes from and its source. */
 function storeListingFactRows(item: RegistryItemV1, sourceTitle: string | undefined): StoreListingFactRow[] {
     const { summary, payload } = item;
@@ -89,20 +81,26 @@ type StoreListingEngagementMutation =
 
 type StoreListingEngagement = Readonly<{ identity: string; value: CommunityIndexEngagementV1 }>;
 
+type StoreListingEngagementToggles = Readonly<{
+    like: StoreListingToggle | null;
+    follow: StoreListingToggle | null;
+}>;
+
+const NO_ENGAGEMENT: StoreListingEngagementToggles = { like: null, follow: null };
+
 /**
  * Store detail invokes the Index's typed actions only through the Account whose
  * Home actually serves this listing. The checked state comes from that same
  * Home's private read rather than the public Registry representation.
  */
-function useStoreListingEngagementMenu(
+function useStoreListingEngagement(
     scope: ServerAccountScope | null,
     summary: RegistryItemV1['summary'] | null | undefined,
-): readonly PageHeaderMenuAction[] {
+): StoreListingEngagementToggles {
     const { executeForPresentation, executeValue, ready } = useMountedActionExecution(scope);
     const engagementIdentity = React.useMemo(() => scope && summary
         ? JSON.stringify([scope.serverId, scope.accountId, summary.itemId, summary.publisher?.accountId ?? null])
         : null, [scope, summary]);
-    const [busy, setBusy] = React.useState<Readonly<{ kind: 'like' | 'follow'; identity: string }> | null>(null);
     const [engagement, setEngagement] = React.useState<StoreListingEngagement | null>(null);
     const engagementIdentityRef = React.useRef(engagementIdentity);
     engagementIdentityRef.current = engagementIdentity;
@@ -123,15 +121,16 @@ function useStoreListingEngagementMenu(
         );
         return () => { active = false; };
     }, [readEngagement]);
+    // Each press returns its mutation's promise to its own button, whose pressable holds it pending; Like and Follow
+    // never share a pending slot.
     const run = React.useCallback(async (mutation: StoreListingEngagementMutation) => {
         if (!ready || !engagementIdentity) return;
-        const pending = { kind: mutation.kind, identity: engagementIdentity } as const;
-        setBusy(pending);
+        const identity = engagementIdentity;
         try {
             const result = await executeForPresentation(mutation.actionId, mutation.input);
-            if (result && engagementIdentityRef.current === pending.identity) {
+            if (result && engagementIdentityRef.current === identity) {
                 presentActionExecutionResult(result);
-                if (result.ok) setEngagement(current => current?.identity === pending.identity ? {
+                if (result.ok) setEngagement(current => current?.identity === identity ? {
                     ...current,
                     value: mutation.kind === 'like'
                         ? { ...current.value, liked: mutation.input.liked }
@@ -139,30 +138,23 @@ function useStoreListingEngagementMenu(
                 } : current);
             }
         } catch (error) {
-            if (engagementIdentityRef.current === pending.identity) {
+            if (engagementIdentityRef.current === identity) {
                 Modal.alert(t('common.error'), error instanceof Error ? error.message : t('common.unknown'));
             }
-        } finally {
-            setBusy(current => current === pending ? null : current);
         }
     }, [engagementIdentity, executeForPresentation, ready]);
     return React.useMemo(() => {
-        if (!scope || !summary || !engagement || engagement.identity !== engagementIdentity) return [];
-        const value = engagement.value;
-        const menu: PageHeaderMenuAction[] = [{
-            id: 'like', title: getActionSpec(likeId).title, testID: 'store.listing.like',
-            checked: value.liked, disabled: !ready, loading: busy?.identity === engagementIdentity && busy.kind === 'like',
-            onSelect: () => run({ kind: 'like', actionId: likeId, input: { slug: summary.itemId, liked: !value.liked } }),
-        }];
+        if (!scope || !summary || !engagement || engagement.identity !== engagementIdentity) return NO_ENGAGEMENT;
+        const { value } = engagement;
         const creatorAccountId = summary.publisher?.accountId;
-        if (creatorAccountId && creatorAccountId !== scope.accountId) menu.push({
-            id: 'follow', title: value.following ? t('session.follow.unfollow') : getActionSpec(followId).title,
-            testID: 'store.listing.follow',
-            disabled: !ready, loading: busy?.identity === engagementIdentity && busy.kind === 'follow',
-            onSelect: () => run({ kind: 'follow', actionId: followId, input: { accountId: creatorAccountId, following: !value.following } }),
-        });
-        return menu;
-    }, [busy, engagement, engagementIdentity, followId, likeId, ready, run, scope, summary]);
+        return {
+            like: { on: value.liked, disabled: !ready,
+                onPress: () => run({ kind: 'like', actionId: likeId, input: { slug: summary.itemId, liked: !value.liked } }) },
+            follow: creatorAccountId && creatorAccountId !== scope.accountId ? { on: value.following, disabled: !ready,
+                onPress: () => run({ kind: 'follow', actionId: followId, input: { accountId: creatorAccountId, following: !value.following } }),
+            } : null,
+        };
+    }, [engagement, engagementIdentity, followId, likeId, ready, run, scope, summary]);
 }
 
 /** Catalog selection and presentation only; the existing browser Action owns acquisition, review and restart. */
@@ -227,20 +219,20 @@ function StoreArtifactListing({ kind, reference, children }: Readonly<{
     const reportScope = reportTarget?.kind === 'governed' ? reportTarget.scope : null;
     const recipient = useActiveServerAccountScope();
     const sourceTitle = useRegistrySourceDescriptor(reference.sourceId)?.title;
-    const engagementMenu = useStoreListingEngagementMenu(reportScope, read.item?.summary);
+    const engagement = useStoreListingEngagement(reportScope, read.item?.summary);
+    // The Like button beside Use carries the public count only when the footer shows it; otherwise the byline does.
+    const likeInFooter = Boolean(recipient) && engagement.like !== null;
     const config = React.useMemo<CapabilityListingConfig<RegistryItemV1>>(() => ({
         testID: `store.${kind}`,
         catalog: { itemKey: item => item.summary.itemId },
         renderDetail: item => <>
             <CapabilityDetailHeader title={item.summary.title} purpose={item.summary.description}
                 mark={<StoreItemMark facts={{ kind, title: item.summary.title }} size={40} />}
-                facts={{ extra: storeListingFacts(item.summary) }} testID={`store.${kind}.header`}
-                {...(engagementMenu.length > 0 || reportTarget ? { menuItems: [
-                    ...engagementMenu,
-                    ...(reportTarget ? [{ id: 'report', title: t('capabilities.store.community.report.entry'),
-                        icon: 'flag' as const, testID: 'store.listing.report', onSelect: () => showStoreReportSheet({
-                            target: reportTarget, slug: item.summary.itemId, name: item.summary.title }) }] : []),
-                ] } : {})} />
+                facts={{}} testID={`store.${kind}.header`}
+                details={<StoreListingByline summary={item.summary} follow={engagement.follow} showLikes={!likeInFooter} />}
+                {...(reportTarget ? { menuItems: [{ id: 'report', title: t('capabilities.store.community.report.entry'),
+                    icon: 'flag' as const, testID: 'store.listing.report', onSelect: () => showStoreReportSheet({
+                        target: reportTarget, slug: item.summary.itemId, name: item.summary.title }) }] } : {})} />
             {recipient && isAdoptableStoreArtifact(item.payload) ? <CapabilityAddDetailAction /> : null}
             {item.payload.kind === 'asset' || isStoreArtifactPayload(item.payload) || isStoreExactDocumentPayload(item.payload)
                 ? <View style={styles.content}><StorePayloadPreview payload={item.payload} title={item.summary.title}
@@ -249,7 +241,10 @@ function StoreArtifactListing({ kind, reference, children }: Readonly<{
         </>,
         ...(recipient ? { detailFooter: (item: RegistryItemV1) => ({
             provenance: <Text variant="meta" style={styles.consequence}>{t(item.payload.kind === 'asset'
-                ? 'capabilities.store.community.listing.useAddsPack' : 'capabilities.store.community.listing.useCopies')}</Text>,
+                ? 'capabilities.store.community.listing.useAddsPack' : item.payload.kind === 'workflow'
+                    ? 'capabilities.store.community.listing.useWorkflowCaution' : 'capabilities.store.community.listing.useCopies')}</Text>,
+            ...(engagement.like ? { secondary: <StoreListingLikeButton like={engagement.like}
+                likes={item.summary.adoption?.likes ?? null} /> } : {}),
             primary: { label: t('common.use'), onPress: async () => {
                 const { payload } = item;
                 if (!isAdoptableStoreArtifact(payload)) return null;
@@ -271,7 +266,7 @@ function StoreArtifactListing({ kind, reference, children }: Readonly<{
                 return { itemId, then: 'stay' as const };
             } },
         }) } : {}),
-    }), [engagementMenu, kind, recipient, reportScope, reportTarget, sourceTitle]);
+    }), [engagement, kind, likeInFooter, recipient, reportScope, reportTarget, sourceTitle]);
     return children({ config, item: read.item, resolving: read.loading, error: read.error, status: read.status, refresh: read.refresh });
 }
 
