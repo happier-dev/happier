@@ -65,6 +65,7 @@ const NO_ORGANIZATION = Object.freeze({});
 const passThroughPageScroller = (children: React.ReactNode) => children;
 const rowKey = (row: SessionsLibraryRow) => row.key;
 const parentKey = (row: SessionsLibraryRow) => row.parentKey;
+const treeLevel = (row: SessionsLibraryRow) => row.treeLevel;
 const groupKey = (row: SessionsLibraryRow) => row.groupKey;
 const byUpdated = (left: SessionsLibraryRow, right: SessionsLibraryRow) => {
     if (left.item.type === 'header') return right.item.type === 'header' ? 0 : -1;
@@ -186,6 +187,7 @@ export function SessionsLibrary() {
             : row.session ? t(row.session.active ? 'common.active' : 'common.inactive') : null,
         titleSuffix: row => row.session ? <SessionsLibraryLeadStatus session={row.session} occurrenceId={row.key} /> : null,
         testID: row => `sessions-library-row:${row.key}`,
+        treeLevel,
         fields: [
             { key: 'status', title: t('sessionsList.filtersStatus'), minWidth: 96, priority: 5, render: row => row.session
                 ? <SessionsLibraryStatus session={row.session} testID={`sessions-library-status-${row.key}`} /> : null },

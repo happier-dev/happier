@@ -5,7 +5,7 @@ import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixture
 import { buildSessionFolderAssignmentKey } from '@/sync/domains/session/folders/assignmentKeys';
 import { applySessionFolderTreeToSessionListIndex } from '@/sync/domains/session/folders/sessionListFolders';
 import type { SessionFolderListItem } from '@/sync/domains/session/folders/types';
-import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
+import { buildSessionListIndexNodeId, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { buildSessionSectionGroupKey } from '@/sync/domains/session/organization/sections';
 import { projectGroupIdentityKey } from '@/sync/domains/workspaces/projectGroupDisplay';
 
@@ -154,5 +154,36 @@ describe('Sessions library groups', () => {
         // The group label states the missing folder; it never becomes the Session's own Project name.
         const looseItem = items?.find(item => item.type === 'session' && item.sessionId === 'loose');
         expect(looseItem?.type === 'session' ? looseItem.fallbackGroupDisplay : 'missing').toBeUndefined();
+    });
+});
+
+describe('Sessions library tree levels', () => {
+    it('keeps a Section’s own Session on its edge and stands its first folder one step in', () => {
+        const serverId = 'home';
+        const section = { id: 'release', serverId, workspace: null, parentId: null,
+            name: 'Release', createdAt: 1, updatedAt: 1 } satisfies SessionFolderListItem;
+        const hotfixes = { ...section, id: 'hotfixes', parentId: section.id, name: 'Hotfixes' };
+        const cart = { type: 'session', serverId, sessionId: 'cart' } as const;
+        const source: readonly SessionListIndexItem[] = [
+            { type: 'session', serverId, sessionId: 'notes' },
+            cart,
+            { type: 'session', serverId, sessionId: 'cart-check', reportsParentNodeId: buildSessionListIndexNodeId(cart) },
+        ];
+        const folders = applySessionFolderTreeToSessionListIndex({
+            source,
+            folders: { v: 1, folders: [section, hotfixes] },
+            assignmentsBySessionKey: {
+                [buildSessionFolderAssignmentKey(serverId, 'notes')]: section.id,
+                [buildSessionFolderAssignmentKey(serverId, 'cart')]: hotfixes.id,
+            },
+            collapsedGroupKeys: {},
+        });
+        const levels = (grouped: boolean) => Object.fromEntries(projectSessionsLibraryRows(
+            folders.items, () => null, false, NO_HEADERS, folders, grouped,
+        ).rows.map(row => [row.item.type === 'header' ? row.item.title : row.item.type === 'session' ? row.item.sessionId : row.key, row.treeLevel]));
+
+        expect(levels(true)).toMatchObject({ notes: 0, Hotfixes: 1, cart: 2 });
+        // Group by None draws no folders: a Session stands on the edge and its sub-session one step past it.
+        expect(levels(false)).toEqual({ notes: 0, cart: 0, 'cart-check': 1 });
     });
 });

@@ -404,6 +404,12 @@ export type CollectionAnatomy<Item> = Readonly<{
   accessibilityHint?: (item: Item) => string | undefined;
   testID?: (item: Item) => string;
   /**
+   * The tree step a nested row stands at, where its domain's tree places it differently from its depth here: a
+   * Sessions group is a Section, whose own rows keep its edge while its first folder stands one step in. Omitted, a
+   * row stands at its depth (`parentKey`). It moves only the row's indent; its tree facts follow the nesting.
+   */
+  treeLevel?: (item: Item) => number;
+  /**
    * The title column's narrowest readable width at normal text size, for a table whose titles are short codes
    * (a size, a version) so its comparison columns are not dropped for room the titles never use. Omitted, a title
    * keeps the room a sentence needs. A page list's end columns (`listColumn`) also give way before its title
@@ -2330,7 +2336,7 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
     </Pressable>
   );
   const leading: TreeLeading | null = node === undefined || treeStage === null ? null : {
-    width: (node.depth + 1) * TABLE.treeIndent,
+    width: ((anatomy.treeLevel?.(item) ?? node.depth) + 1) * TABLE.treeIndent,
     content: disclosure === null || listDisclosure ? disclosure
       : <View aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">{disclosure}</View>,
   };

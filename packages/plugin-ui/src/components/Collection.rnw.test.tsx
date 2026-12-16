@@ -8029,6 +8029,7 @@ type TreeHarnessProps = Readonly<{
   ungrouped?: boolean;
   /** Both groups are parts of one page section. */
   sectioned?: boolean;
+  anatomy?: CollectionAnatomy<Proc>;
   onOpenChange: (key: string | null) => void;
 }>;
 
@@ -8059,7 +8060,7 @@ function TreeHarness(props: TreeHarnessProps): ReactElement {
   return (
     <Collection
       model={model}
-      anatomy={procAnatomy}
+      anatomy={props.anatomy ?? procAnatomy}
       accessibilityLabel="Processes"
       presentation={props.presentation ?? 'table'}
       {...(props.responsiveBranches === undefined ? {} : { responsiveBranches: props.responsiveBranches })}
@@ -8155,6 +8156,27 @@ function press(element: HTMLElement, key: string) {
 }
 
 describe('Collection nesting', () => {
+  it('indents a row to the tree step its domain gives it, while its tree facts follow the nesting', () => {
+    // A Sessions group is a Section: its own row keeps the edge, its first folder stands one step in.
+    const levels: Readonly<Record<string, number>> = { s1: 1, agent: 2, shell: 2, runner: 3, checker: 2, s2: 0, 's2-agent': 1, orphan: 0 };
+    const view = mountTree({ anatomy: { ...procAnatomy, treeLevel: (proc) => levels[proc.id]! } });
+    view.measure(1440);
+    // The disclosure (one step wide) stands at the end of the row's indent slot.
+    const indent = (id: string) => {
+      let node: HTMLElement | null = view.query(`proc:${id}:branch`)!.parentElement;
+      while (node !== null && node.style.width === '') node = node.parentElement;
+      return Number.parseFloat(node!.style.width);
+    };
+    expect(indent('s1')).toBe(2 * indent('s2'));
+    expect(view.rowElement('s1').getAttribute('aria-level')).toBe('1');
+    act(() => {
+      view.query('proc:s1:branch')!.click();
+    });
+    expect(indent('shell')).toBe(3 * indent('s2'));
+    expect(view.rowElement('shell').getAttribute('aria-level')).toBe('2');
+    view.unmount();
+  });
+
   it('draws children under their open owner in input order, with treegrid facts, and the disclosure never opens the row', () => {
     const view = mountTree({
       groupAction: (key) =>

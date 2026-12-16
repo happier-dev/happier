@@ -2,6 +2,7 @@ import * as React from 'react';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 
 import type { SessionListProjectHeaderViewModelState } from '@/components/sessions/shell/sessionListProjectHeaderViewModels';
+import { resolveSessionListTreeLevel } from '@/components/sessions/shell/sessionListTreeLevel';
 import { buildSessionListIndexNodeId, isSessionListShortcutOccurrence, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { readSessionFolderPath, readSessionListFolderPlacement, type SessionListFolderPlacement, type SessionListFolderTreeProjection } from '@/sync/domains/session/folders/sessionListFolders';
 import { retainKeyedRows, retainIfEqual } from '@/sync/domains/state/structuralSharing';
@@ -16,6 +17,8 @@ export type SessionsLibraryRow = Readonly<{
     item: Extract<SessionListIndexItem, { type: 'session' | 'workflow_run' | 'header' }>;
     session: SessionListRenderableSession | null;
     folder: SessionListFolderPlacement | null;
+    /** The row's tree step in its group (`CollectionAnatomy.treeLevel`). */
+    treeLevel: number;
 }>;
 
 type SessionsLibraryGroup = Readonly<{ key: string; title: string }>;
@@ -48,12 +51,14 @@ export function projectSessionsLibraryRows(
         item: SessionsLibraryRow['item'],
         session: SessionsLibraryRow['session'],
         folder: SessionsLibraryRow['folder'],
+        treeLevel = 0,
     ): SessionsLibraryRow => {
         const last = previous?.rowsByKey.get(key);
         folder = retainIfEqual(last?.folder, folder);
         const row = last?.item === item && last.session === session && last.groupKey === groupKey
             && last.parentKey === parentKey && last.projectTitle === projectTitle && last.folder === folder
-            ? last : { key, parentKey, groupKey, projectTitle, item, session, folder };
+            && last.treeLevel === treeLevel
+            ? last : { key, parentKey, groupKey, projectTitle, item, session, folder, treeLevel };
         rowsByKey.set(key, row);
         return row;
     };
@@ -101,6 +106,8 @@ export function projectSessionsLibraryRows(
         rows.push(rowFor(buildSessionListIndexNodeId(item), item.reportsParentNodeId ?? null,
             groupKey, ownProjectTitle(item) ?? projectTitle, item, session, folder));
     }
+    // A row whose folder heading this view does not draw stands on its Section's edge.
+    const onSectionEdge = new Set<string>();
     if (grouped) {
         for (const [index, row] of rows.entries()) {
             if (row.parentKey) continue;
@@ -112,7 +119,26 @@ export function projectSessionsLibraryRows(
                 rows[index] = rowFor(row.key, parent.key, parent.groupKey, ownProjectTitle(row.item) ?? parent.projectTitle, row.item, row.session, row.folder);
             } else if (effectiveGroup?.kind === 'section' && groups.has(effectiveGroup.key)) {
                 rows[index] = rowFor(row.key, null, effectiveGroup.key, ownProjectTitle(row.item) ?? null, row.item, row.session, row.folder);
+                onSectionEdge.add(row.key);
             }
+        }
+    }
+    // Grouped, the shared tree-level owner places each top row: a Section's own rows on its edge, its first folder one
+    // step in, a Project group's rows one step. A row under a heading or its lead stands one step past it.
+    const levels = new Map<string, number>();
+    const levelOf = (row: SessionsLibraryRow): number => {
+        const known = levels.get(row.key);
+        if (known !== undefined) return known;
+        const parent = row.parentKey === null ? undefined : rowsByKey.get(row.parentKey);
+        const level = parent !== undefined ? levelOf(parent) + 1
+            : !grouped || onSectionEdge.has(row.key) ? 0 : resolveSessionListTreeLevel(row.item);
+        levels.set(row.key, level);
+        return level;
+    };
+    for (const [index, row] of rows.entries()) {
+        const level = levelOf(row);
+        if (level !== row.treeLevel) {
+            rows[index] = rowFor(row.key, row.parentKey, row.groupKey, row.projectTitle, row.item, row.session, row.folder, level);
         }
     }
     if (!activeOnly && !narrowed) return finish(rows);
