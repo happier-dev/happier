@@ -1147,26 +1147,31 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
         ?? resolveServerProfileHomeIdentityId(serverId)),
     } : undefined);
 
+    const isRunningMarker = (marker: (typeof markers)[number]): boolean =>
+      marker.status === 'running' && typeof marker.finishedAtMs !== 'number';
+    const runningPids = [...new Set(markers.filter(isRunningMarker).map((marker) => marker.pid))];
     let processIndex = new Map<number, DaemonExecutionRunProcessInfo>();
-    try {
-      const snapshot = await readProcessCensus({ freshness: 'shared', pids: markers.map(marker => marker.pid),
-        fields: ['memory', 'cpuTimeUs'] });
-      if (snapshot.status === 'ok') {
-        // On-demand reads share the live-view minimum span, even when viewers read close together.
-        const cpu = executionRunCpu.sample(snapshot, MACHINE_VITALS_LIVE_INTERVAL_MS, params.deps?.readMachineEffectiveCores?.());
-        processIndex = new Map(snapshot.rows.map(row => [row.pid, {
-          pid: row.pid,
-          name: row.name,
-          cpu: cpu.get(row.pid),
-          memory: row.memory?.bytes,
-        }]));
+    if (runningPids.length > 0) {
+      try {
+        const snapshot = await readProcessCensus({ freshness: 'shared', pids: runningPids,
+          fields: ['memory', 'cpuTimeUs'] });
+        if (snapshot.status === 'ok') {
+          // On-demand reads share the live-view minimum span, even when viewers read close together.
+          const cpu = executionRunCpu.sample(snapshot, MACHINE_VITALS_LIVE_INTERVAL_MS, params.deps?.readMachineEffectiveCores?.());
+          processIndex = new Map(snapshot.rows.map(row => [row.pid, {
+            pid: row.pid,
+            name: row.name,
+            cpu: cpu.get(row.pid),
+            memory: row.memory?.bytes,
+          }]));
+        }
+      } catch {
+        // Optional process statistics remain best-effort when native facts are unavailable.
       }
-    } catch {
-      // Optional process statistics remain best-effort when native facts are unavailable.
     }
 
     const runs: DaemonExecutionRunEntry[] = markers.map((marker) => {
-      const process = processIndex.get(marker.pid);
+      const process = isRunningMarker(marker) ? processIndex.get(marker.pid) : undefined;
       return process ? { ...marker, process } : marker;
     });
 

@@ -1148,6 +1148,33 @@ export async function listExecutionRunMarkers(scope?: Readonly<{
   return visibleMarkers.map(projectExecutionRunMarkerForPublication);
 }
 
+export async function readExecutionRunMarker(runId: string): Promise<ExecutionRunMarker | null> {
+  const canonicalPath = resolveExecutionRunMarkerPath(runId);
+  const isSafeLegacyBasename = !runId.includes('/') && !runId.includes('\\') && !runId.includes('..');
+  const legacyPath = isSafeLegacyBasename ? join(resolveExecutionRunMarkerDir(), `run-${runId}.json`) : null;
+  const [canonical, legacy] = await Promise.all([
+    readExecutionRunMarkerFile(canonicalPath),
+    legacyPath && legacyPath !== canonicalPath ? readExecutionRunMarkerFile(legacyPath) : Promise.resolve(null),
+  ]);
+  const candidates = [
+    ...(canonical?.runId === runId ? [{ marker: canonical, isCanonical: true }] : []),
+    ...(legacy?.runId === runId ? [{ marker: legacy, isCanonical: false }] : []),
+  ];
+  if (candidates.length === 0) return null;
+  let best = candidates[0]!;
+  for (const candidate of candidates.slice(1)) {
+    if (shouldReplaceRecoveredMarker({
+      current: best.marker,
+      currentIsCanonical: best.isCanonical,
+      next: candidate.marker,
+      nextIsCanonical: candidate.isCanonical,
+    })) {
+      best = candidate;
+    }
+  }
+  return projectExecutionRunMarkerForPublication(best.marker);
+}
+
 export async function gcExecutionRunMarkers(params: Readonly<{
   nowMs: number;
   terminalTtlMs: number;

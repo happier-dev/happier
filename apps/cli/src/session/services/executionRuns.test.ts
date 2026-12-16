@@ -34,6 +34,10 @@ vi.mock('@/session/transport/rpc/sessionRpc', () => ({
 vi.mock('@/daemon/executionRunRegistry', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/daemon/executionRunRegistry')>(),
     listExecutionRunMarkers,
+    readExecutionRunMarker: async (runId: string) => {
+        const markers = await listExecutionRunMarkers();
+        return Array.isArray(markers) ? markers.find((marker) => marker?.runId === runId) ?? null : null;
+    },
 }));
 
 vi.mock('./getSessionHistory', () => ({

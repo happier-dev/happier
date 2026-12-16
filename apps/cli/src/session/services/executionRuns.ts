@@ -9,7 +9,7 @@ import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
 import { configuration } from '@/configuration';
-import { listExecutionRunMarkers, reconcileRetainedExecutionRunRecords } from '@/daemon/executionRunRegistry';
+import { listExecutionRunMarkers, readExecutionRunMarker, reconcileRetainedExecutionRunRecord, reconcileRetainedExecutionRunRecords } from '@/daemon/executionRunRegistry';
 import { projectExecutionRunPublicState } from '@/agent/runtime/bridges/executionRun/publicState';
 import type {
     SessionStoredContentCryptoContext,
@@ -215,9 +215,17 @@ async function listRetainedExecutionRuns(sessionId: string): Promise<readonly Ex
         .map((record) => projectExecutionRunPublicState(record.state));
 }
 
+async function getRetainedExecutionRun(params: Readonly<{ sessionId: string; runId: string }>): Promise<ExecutionRunPublicState | null> {
+    const record = await reconcileRetainedExecutionRunRecord(params.runId, { nowMs: Date.now() });
+    if (!record || record === 'unavailable') return null;
+    if (record.state.sessionId !== params.sessionId || record.state.status === 'running') return null;
+    return projectExecutionRunPublicState(record.state);
+}
+
 async function getMarkerBackedExecutionRun(params: Readonly<{ sessionId: string; runId: string }>): Promise<ExecutionRunPublicState | null> {
-    const runs = await listMarkerBackedExecutionRuns({ sessionId: params.sessionId });
-    return runs.find((run) => run.runId === params.runId) ?? null;
+    const marker = await readExecutionRunMarker(params.runId);
+    if (!marker || marker.happySessionId !== params.sessionId) return null;
+    return toExecutionRunPublicState(marker as ExecutionRunMarkerRecord);
 }
 
 function mergeExecutionRunLists(params: Readonly<{
@@ -321,7 +329,7 @@ async function buildExecutionRunListFallbackRuns(
 async function buildExecutionRunGetFallbackRun(
     params: ExecutionRunRpcContext & Readonly<{ runId: string }>,
 ): Promise<ExecutionRunPublicState | null> {
-    const retained = (await listRetainedExecutionRuns(params.sessionId)).find((run) => run.runId === params.runId);
+    const retained = await getRetainedExecutionRun({ sessionId: params.sessionId, runId: params.runId });
     if (retained) return retained;
     const transcriptRun = await tryGetTranscriptBackedExecutionRun(params);
     if (transcriptRun) {
@@ -337,7 +345,7 @@ async function buildExecutionRunGetFallbackRun(
 async function tryBuildExecutionRunGetFallbackRun(
     params: ExecutionRunRpcContext & Readonly<{ runId: string }>,
 ): Promise<Readonly<{ ok: true; run: ExecutionRunPublicState | null }> | Readonly<{ ok: false }>> {
-    const retained = (await listRetainedExecutionRuns(params.sessionId)).find((run) => run.runId === params.runId);
+    const retained = await getRetainedExecutionRun({ sessionId: params.sessionId, runId: params.runId });
     if (retained) return { ok: true, run: retained };
     let transcriptLookupOk = true;
     try {
