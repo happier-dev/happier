@@ -212,12 +212,11 @@ describe('OptionPickerOverlay', () => {
     expect(screen.findByTestId('model-picker-overlay-notes')).not.toBeNull();
     expect(screen.findByTestId('model-picker-overlay-title-row')).toBeNull();
   });
-  it('carries its title, search, options and status in one scroll owner when it fills a pane', async () => {
+  it('keeps one fixed row, the search with the pane\'s actions, above the list that scrolls when it fills a pane', async () => {
     const { OptionPickerOverlay } = await import('./OptionPickerOverlay');
     const options = Array.from({ length: 12 }, (_, index) => ({
       value: `model-${index}`,
       label: `Model ${index}`,
-      description: `Description ${index}`,
     }));
     const screen = await renderScreen(
       <OptionPickerOverlay
@@ -226,6 +225,7 @@ describe('OptionPickerOverlay', () => {
         notes={['Model discovery note']}
         fillAvailableSpace
         multiColumn
+        headerAccessory={<View testID="pane-action" />}
         options={options}
         selectedValue="model-0"
         emptyText="Empty"
@@ -243,13 +243,50 @@ describe('OptionPickerOverlay', () => {
     const inside = (testID: string) =>
       (scrollOwner?.findAll((node) => node.props?.testID === testID).length ??
         0) > 0;
-    // No band of the pane is fixed: the owner asked for 0.2's whole-pane scroll (11-05).
-    expect(inside('model-picker-overlay-title-row')).toBe(true);
+    // Owner 12-15: the list scrolls and the search row stays, so revealing the chosen model never scrolls it away.
+    expect(screen.findByTestId('model-picker-overlay-search')).toBeTruthy();
+    expect(inside('model-picker-overlay-search')).toBe(false);
+    const searchRow = screen.findByTestId('model-picker-overlay-selection-list:header');
+    expect(searchRow?.findAll((node) => node.props?.testID === 'pane-action').length).toBeGreaterThan(0);
+    // No title takes the pane's space.
+    expect(screen.findAll((node) => node.props?.testID === 'model-picker-overlay-title-row'
+      && node.findAll((child) => child.props?.children === 'Model').length > 0)).toEqual([]);
     expect(inside('model-picker-overlay-summary')).toBe(true);
-    expect(inside('model-picker-overlay-search')).toBe(true);
     expect(inside('model-picker-overlay-option:model-0')).toBe(true);
     expect(inside('model-picker-overlay-custom')).toBe(true);
     expect(inside('model-picker-overlay-notes')).toBe(true);
+  });
+
+  it('keeps the same fixed search row, with the pane\'s actions, for a filling pane of fewer than ten options', async () => {
+    const { OptionPickerOverlay } = await import('./OptionPickerOverlay');
+    const screen = await renderScreen(
+      <OptionPickerOverlay
+        title="Model"
+        showTitle={false}
+        fillAvailableSpace
+        multiColumn
+        headerAccessory={<View testID="pane-action" />}
+        options={[
+          { value: 'default', label: 'Default' },
+          { value: 'fast', label: 'Fast' },
+          { value: 'deep', label: 'Deep' },
+        ]}
+        selectedValue="default"
+        emptyText="Empty"
+        canEnterCustomValue={false}
+        onSelect={() => {}}
+      />,
+    );
+    const scrollOwner = screen.findByTestId('model-picker-overlay-selection-list:bodyScroll');
+    expect(scrollOwner).toBeTruthy();
+    const inside = (testID: string) =>
+      (scrollOwner?.findAll((node) => node.props?.testID === testID).length ?? 0) > 0;
+    // A short catalog still fills the pane: its top row stays put while the cards scroll (owner 12-15).
+    expect(screen.findByTestId('model-picker-overlay-search')).toBeTruthy();
+    expect(inside('model-picker-overlay-search')).toBe(false);
+    expect(inside('pane-action')).toBe(false);
+    const searchRow = screen.findByTestId('model-picker-overlay-selection-list:header');
+    expect(searchRow?.findAll((node) => node.props?.testID === 'pane-action').length).toBeGreaterThan(0);
   });
 
   it('projects controlled multiple selections through the canonical selection list', async () => {
@@ -797,6 +834,57 @@ describe('OptionPickerOverlay', () => {
           screen.findByTestId(`model-picker-overlay-option:${value}`),
         ).toBeTruthy();
       }
+    });
+
+    // Cards of a two-column block share one anatomy, so each keeps two description lines whether its text is
+    // shorter or missing; a single column has nothing to line up with, so its cards keep their own height.
+    function reservedDescriptionHeights(screen: Awaited<ReturnType<typeof renderScreen>>, value: string) {
+      const card = screen.findByTestId(`model-picker-overlay-option:${value}`);
+      return (card?.findAll((node) => typeof node.type === 'string'
+        && typeof flattenTestStyle(node.props?.style)?.minHeight === 'number'
+        && (flattenTestStyle(node.props?.style)?.minHeight as number) > 0
+        && flattenTestStyle(node.props?.style)?.lineHeight !== undefined) ?? [])
+        .map((node) => flattenTestStyle(node.props.style)?.minHeight);
+    }
+
+    async function renderUnevenCards() {
+      const { OptionPickerOverlay } = await import('./OptionPickerOverlay');
+      return renderScreen(
+        <OptionPickerOverlay
+          title="Model"
+          showTitle={false}
+          multiColumn
+          options={[
+            { value: 'default', label: 'Default' },
+            { value: 'opus', label: 'Opus 5.5', description: 'Latest Opus model for long-running agentic coding.' },
+          ]}
+          selectedValue="opus"
+          emptyText="Empty"
+          canEnterCustomValue={false}
+          onSelect={() => {}}
+        />,
+      );
+    }
+
+    it('gives every card of a two-column block the same description height, so the columns line up', async () => {
+      mockEnv.windowWidth = 1440;
+      const screen = await renderUnevenCards();
+      await measureSelectionList(screen, 479);
+      expect(countColumnRows(screen)).toBe(1);
+      const withoutText = reservedDescriptionHeights(screen, 'default');
+      const withText = reservedDescriptionHeights(screen, 'opus');
+      expect(withoutText.length).toBeGreaterThan(0);
+      expect(withoutText[0]).toBe(withText[0]);
+    });
+
+    it('reserves no description lines on cards stacked in one column', async () => {
+      mockEnv.windowWidth = 1280;
+      const screen = await renderUnevenCards();
+      await measureSelectionList(screen, 400);
+      expect(countColumnRows(screen)).toBe(0);
+      expect(screen.findByTestId('model-picker-overlay-option:default')).toBeTruthy();
+      expect(reservedDescriptionHeights(screen, 'default')).toEqual([]);
+      expect(reservedDescriptionHeights(screen, 'opus')).toEqual([]);
     });
 
     /**

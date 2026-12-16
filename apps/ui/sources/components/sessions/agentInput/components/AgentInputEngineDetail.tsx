@@ -250,7 +250,7 @@ export function AgentInputEngineDetail(props: AgentInputEngineDetailProps) {
   const block0 = configBlockNodes[0];
   const block1 = configBlockNodes[1];
   const block2 = configBlockNodes[2];
-  // The model surface's one scroll owner carries everything around it, so the whole pane scrolls as one.
+  // The model surface's one scroll owner carries these with its options, beneath the picker's fixed search row.
   const paneSlots = React.useMemo(() => ({
     leading: routingHint || block0 ? <View style={styles.container}>{routingHint}{block0}</View> : null,
     trailing: block1 || block2 ? <View style={styles.container}>{block1}{block2}</View> : null,

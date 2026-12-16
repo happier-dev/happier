@@ -379,8 +379,10 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
             : new Set(props.selectedValues.map((value) => getValueKey(value))),
         [getValueKey, props.selectedValues],
     );
-    // A filling picker scrolls as one pane: its title, search, options and status all travel together.
-    const wholePaneScrolls = props.fillAvailableSpace === true;
+    // A filling picker's top is one fixed row, its search with the pane's actions at its end, and only the list
+    // beneath scrolls (owner 12-15, narrowing 11-05's whole-pane scroll). It names no title: a scoped source keeps
+    // its title row, which carries Back.
+    const fillsPane = props.fillAvailableSpace === true;
     const paneSlots = React.useContext(OptionPickerPaneSlotsContext);
     const probeFailureMessage = props.probe?.failed
         ? props.probe.refreshErrorMessage ?? t('agentInput.model.unavailable')
@@ -400,6 +402,12 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
     ], [props.options]);
     const sourceSections = props.sections ?? defaultSections;
     const totalOptionCount = sourceSections.reduce((sum, section) => sum + section.options.length, 0);
+    // A filling pane always keeps its fixed search row, whatever the catalog's size, so its actions have one
+    // place that never scrolls or moves. A content-sized list offers search from ten options; below that its rows
+    // are the whole choice. With no options there is no list, so the actions stay in the header.
+    const searchShown = fillsPane || totalOptionCount >= 10;
+    const actionsInSearchRow = fillsPane && totalOptionCount > 0;
+    const showTitleRow = props.showTitle !== false && (!fillsPane || props.titleLeading != null);
 
     const selectedString = (
         props.canEnterCustomValue && props.getCustomValue
@@ -578,14 +586,14 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
     ), [getValueKey, sourceSections]);
     const selectionRootStep = React.useMemo(() => ({
         id: 'options',
-        inputPlaceholder: totalOptionCount >= 10
+        inputPlaceholder: searchShown
             ? (props.searchPlaceholder ?? t('modelPickerOverlay.searchPlaceholder'))
             : undefined,
         // The list only renders with options, so its empty state is a search that matched none: the
         // list's own "No matches", never `emptyText`, which describes an empty catalog (DESIGN-9 N50).
         sections: selectionSections,
         ...(props.footerHints ? { footerHints: props.footerHints } : {}),
-    }), [props.footerHints, props.searchPlaceholder, selectionSections, totalOptionCount]);
+    }), [props.footerHints, props.searchPlaceholder, searchShown, selectionSections]);
 
     // Clear synchronously before the callback: the owner may unmount
     // this picker inside onSelect, before passive effects can refresh.
@@ -649,19 +657,41 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
         if (!pending.visible) return;
         pending.commit(pending.value);
     }, []);
-    // In a filling pane the title, status and search scroll with the options (0.2's engine pane):
-    // no band of the pane is fixed. A content-sized list keeps them pinned above its own scroll.
+    // In a filling pane the search row and its actions stay fixed while status, options and footer scroll beneath
+    // it. A content-sized list keeps its header pinned above its own scroll.
+    const actionsNode = props.headerAccessory || shouldRenderProbeControl ? (
+        <View style={[styles.titleRowActions, multiColumn ? null : styles.listTitleRowActions, actionsInSearchRow ? styles.searchRowActions : null]}>
+            {props.headerAccessory ? <View style={styles.headerAccessory}>{props.headerAccessory}</View> : null}
+            {shouldRenderProbeControl && probe ? (
+                <IconButton
+                    testID={refreshTestID}
+                    iconName="arrow-clockwise"
+                    accessibilityLabel={refreshControlLabel}
+                    tooltip={refreshControlLabel}
+                    // Icon only: no border, no fill. The header already
+                    // carries the surface this control sits on, so a
+                    // second bordered circle only added weight.
+                    variant="plain"
+                    size={HEADER_GLYPH_BOX_PX}
+                    iconSize={HEADER_GLYPH_SIZE_PX}
+                    interactiveTargetGapPx={TITLE_ROW_ACTION_GAP_PX}
+                    // Press, the loader takes the glyph's place, and it settles back.
+                    busy={probe.phase !== 'idle'}
+                    onPress={() => probe.onRefresh?.()}
+                />
+            ) : null}
+        </View>
+    ) : null;
     const headerNode = (
-        props.showTitle !== false
+        showTitleRow
                 || props.summary
                 || props.effectiveLabel
                 || headerNotes.length > 0
                 || probeHintText
-                || props.headerAccessory
-                || shouldRenderProbeControl ? (
+                || (actionsNode !== null && !actionsInSearchRow) ? (
             <View testID="model-picker-overlay-title-row" style={[styles.titleRowContainer, multiColumn ? null : styles.listTextEdge]}>
                 <View style={styles.titleRow}>
-                    {props.showTitle !== false ? (
+                    {showTitleRow ? (
                         <View style={styles.titleLine}>
                             {props.titleLeading}
                             <Text numberOfLines={1} style={styles.title}>{props.title}</Text>
@@ -681,29 +711,7 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
                         </View>
                     ) : null}
                 </View>
-                {props.headerAccessory || shouldRenderProbeControl ? (
-                    <View style={[styles.titleRowActions, multiColumn ? null : styles.listTitleRowActions]}>
-                        {props.headerAccessory ? <View style={styles.headerAccessory}>{props.headerAccessory}</View> : null}
-                        {shouldRenderProbeControl && probe ? (
-                            <IconButton
-                                testID={refreshTestID}
-                                iconName="arrow-clockwise"
-                                accessibilityLabel={refreshControlLabel}
-                                tooltip={refreshControlLabel}
-                                // Icon only: no border, no fill. The header already
-                                // carries the surface this control sits on, so a
-                                // second bordered circle only added weight.
-                                variant="plain"
-                                size={HEADER_GLYPH_BOX_PX}
-                                iconSize={HEADER_GLYPH_SIZE_PX}
-                                interactiveTargetGapPx={TITLE_ROW_ACTION_GAP_PX}
-                                // Press, the loader takes the glyph's place, and it settles back.
-                                busy={probe.phase !== 'idle'}
-                                onPress={() => probe.onRefresh?.()}
-                            />
-                        ) : null}
-                    </View>
-                ) : null}
+                {actionsInSearchRow ? null : actionsNode}
             </View>
             ) : null
     );
@@ -765,7 +773,7 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
     // A grid shows its status line after the options only while it has something to say. In a content-sized
     // grid it sits below the scroll area, so notices can wrap without moving the cards' starting position.
     const hasFooterStatus = (multiColumn && notes.length > 0) || Boolean(props.footerContent) || probeFailureMessage !== null;
-    const noteLines = probeFailureMessage !== null || (wholePaneScrolls && multiColumn && notes.length > 0) ? (
+    const noteLines = probeFailureMessage !== null || (fillsPane && multiColumn && notes.length > 0) ? (
         <HappierBodyEdgeContext.Provider value>
             <View style={[styles.paneLines, multiColumn ? null : styles.listTextEdge]}>
                 {probeFailureMessage !== null ? (
@@ -784,24 +792,24 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
                         action={probe?.onRefresh ? { label: t('common.retry'), onPress: probe.onRefresh } : undefined}
                     />
                 ) : null}
-                {multiColumn && wholePaneScrolls ? notes.map((note, index) => <Text key={`${index}:${note}`} style={styles.noteText}>{note}</Text>) : null}
+                {multiColumn && fillsPane ? notes.map((note, index) => <Text key={`${index}:${note}`} style={styles.noteText}>{note}</Text>) : null}
             </View>
         </HappierBodyEdgeContext.Provider>
     ) : null;
     const notesBody = hasFooterStatus ? (
         <>
             {noteLines}
-            {!wholePaneScrolls && multiColumn ? notes.map((note, index) => <Text key={`${index}:${note}`} style={styles.noteText}>{note}</Text>) : null}
+            {!fillsPane && multiColumn ? notes.map((note, index) => <Text key={`${index}:${note}`} style={styles.noteText}>{note}</Text>) : null}
             {props.footerContent}
         </>
     ) : null;
     const notesNode = notesBody === null ? null : (
         <View
             testID="model-picker-overlay-notes"
-            style={wholePaneScrolls ? styles.notesInPane : styles.notesFooter}
+            style={fillsPane ? styles.notesInPane : styles.notesFooter}
             accessibilityLiveRegion="polite"
         >
-            {wholePaneScrolls ? notesBody : <View style={styles.notesFooterBody}>{notesBody}</View>}
+            {fillsPane ? notesBody : <View style={styles.notesFooterBody}>{notesBody}</View>}
         </View>
     );
     // Empty is a settled verdict: while the catalog loads, the header's loading line is the only status,
@@ -809,10 +817,10 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
     const emptyStateNode = !props.canEnterCustomValue && probeInFlightLabel === null && probeFailureMessage === null ? (
         props.emptyContent ?? <SurfaceStateCard testID="model-picker-overlay-empty" size="line" kind="empty" title={props.emptyText} />
     ) : null;
-    const paneLeading = wholePaneScrolls ? paneSlots?.leading : null;
-    const paneTrailing = wholePaneScrolls ? paneSlots?.trailing : null;
-    const paneHeader = wholePaneScrolls ? <View style={styles.paneHeader}>{paneLeading}{headerNode}</View> : undefined;
-    const paneFooter = wholePaneScrolls ? <View style={styles.paneFooter}>{customNode}{paneTrailing}{notesNode}</View> : undefined;
+    const paneLeading = fillsPane ? paneSlots?.leading : null;
+    const paneTrailing = fillsPane ? paneSlots?.trailing : null;
+    const paneHeader = fillsPane ? <View style={styles.paneHeader}>{paneLeading}{headerNode}</View> : undefined;
+    const paneFooter = fillsPane ? <View style={styles.paneFooter}>{customNode}{paneTrailing}{notesNode}</View> : undefined;
 
     return (
         <OptionPickerSelectedControlsContext.Provider value={controlsContextValue}>
@@ -821,16 +829,18 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
             testID="model-picker-overlay"
             style={[styles.section, props.fillAvailableSpace ? styles.sectionFill : null]}
         >
-            {totalOptionCount > 0 && !wholePaneScrolls ? headerNode : null}
+            {totalOptionCount > 0 && !fillsPane ? headerNode : null}
             {totalOptionCount > 0 ? (
                 <SelectionList
                     themeSurface={props.themeSurface}
                     testID="model-picker-overlay-selection-list"
                     bodyHeader={paneHeader}
-                    bodyFooter={wholePaneScrolls
+                    bodyFooter={fillsPane
                         ? paneFooter
                         : customNode === null ? null : <View style={styles.bodyFooter}>{customNode}</View>}
-                    inputPlacement={wholePaneScrolls ? 'body' : undefined}
+                    // The search keeps its fixed row above the scrolling list; in a filling pane its end holds the
+                    // pane's actions, so opening on the selected model scrolls the list alone.
+                    {...(actionsInSearchRow && actionsNode ? { inputSuffix: actionsNode } : {})}
                     inputTestID="model-picker-overlay-search"
                     rootStep={selectionRootStep}
                     listAccessibilityLabel={props.title}
@@ -880,7 +890,7 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
                     // `multiColumn` off, where nothing else can force the grid.
                     optionsHostInlineControls={props.onSelectOptionControlValue !== undefined}
                 />
-            ) : wholePaneScrolls ? (
+            ) : fillsPane ? (
                 <ScrollView style={styles.sectionFill} keyboardShouldPersistTaps="handled">
                     {paneHeader}
                     {emptyStateNode}
@@ -893,7 +903,7 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
                     {customNode}
                 </>
             )}
-            {wholePaneScrolls ? null : notesNode}
+            {fillsPane ? null : notesNode}
         </View>
         </OptionPickerModifierHeldContext.Provider>
         </OptionPickerSelectedControlsContext.Provider>
@@ -902,7 +912,7 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
 
 const styles = StyleSheet.create((theme) => ({
     section: { gap: theme.space.s6 },
-    /** The pane's own top and bottom inset travel with its content, so nothing stands fixed at either edge. */
+    /** The pane's top and bottom insets travel with the scrolling content beneath the fixed search row. */
     paneHeader: { gap: theme.space.s6, paddingTop: theme.space.s12, paddingBottom: theme.space.s4 },
     paneFooter: { gap: theme.space.s12, paddingTop: theme.space.s12, paddingBottom: theme.space.s16 },
     /** The "Custom…" entry keeps the pane's gap from the last row when it scrolls with them. */
@@ -918,6 +928,7 @@ const styles = StyleSheet.create((theme) => ({
     titleRow: { flex: 1, minWidth: 0, gap: theme.space.s2 },
     titleLine: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4, minHeight: HEADER_GLYPH_BOX_PX },
     titleRowActions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', flexShrink: 0, gap: TITLE_ROW_ACTION_GAP_PX, marginLeft: theme.space.s8 },
+    searchRowActions: { marginLeft: theme.space.s4 },
     listTitleRowActions: { marginRight: -LIST_HEADER_ACTIONS_END_OVERHANG_PX },
     headerAccessory: { flexShrink: 0 },
     /**

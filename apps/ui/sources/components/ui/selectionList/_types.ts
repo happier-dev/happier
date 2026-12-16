@@ -375,13 +375,12 @@ export type SelectionListProps = Readonly<{
      * same input — one query, one ref, one `aria-controls`/`aria-activedescendant`
      * relationship, one scroll owner — beneath the results, for keyboard-seated
      * surfaces where the field must stay directly above the software keyboard.
-     * `'body'` seats it after `bodyHeader`, inside the scroll body, as a bordered
-     * field, for a pane that scrolls as one. `'field'` keeps it above the rows
+     * `'field'` keeps it above the rows
      * as a bordered field on the rows' edge, with `inputAside` beside it (an
      * add field and its Invite). No placement creates a second TextInput or a
      * second query state.
      */
-    inputPlacement?: 'top' | 'bottom' | 'body' | 'field';
+    inputPlacement?: 'top' | 'bottom' | 'field';
     /** With `inputPlacement: 'field'`: the one control beside the field, outside its border. */
     inputAside?: React.ReactNode;
     /**

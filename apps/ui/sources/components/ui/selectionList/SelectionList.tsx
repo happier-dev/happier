@@ -125,7 +125,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingBottom: theme.space.s8,
     },
     fieldSearchField: { flex: 1, minWidth: 0, marginBottom: 0 },
-    /** The search as a bordered field among a pane's scrolling content, rather than a band across its top. */
+    /** The search as a bordered field on the rows' edge (`inputPlacement: 'field'`), rather than a band across its top. */
     bodySearchField: {
         borderWidth: 1,
         borderColor: theme.colors.border.default,
@@ -1591,14 +1591,13 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             },
         } : {};
 
-    const seatInputInBody = props.inputPlacement === 'body';
     const seatInputAsField = props.inputPlacement === 'field';
     // One canonical input node, positioned by `inputPlacement`. Every placement
     // renders the SAME element — same query state, ref, key handler, listbox id
     // and active-descendant wiring — so a keyboard-seated surface cannot drift
     // into a second input or a second query owner.
-    // Docked at the bottom or seated in the body, nothing results-side follows the region: no line.
-    const searchRegionDivided = !seatInputInBody && !seatInputAsField && props.inputPlacement !== 'bottom';
+    // Docked at the bottom, nothing results-side follows the region: no line.
+    const searchRegionDivided = !seatInputAsField && props.inputPlacement !== 'bottom';
     const searchHeaderZone = showSearchHeader ? (
         <View
             testID={selectionListTestId(resolvedTestId, 'headerFrame')}
@@ -1609,8 +1608,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             <SelectionListSearchHeader
                 style={[
                     surface === 'none' ? styles.bareSurface : surfaceBackground,
-                    seatInputInBody ? styles.bodySearchField : seatInputAsField ? [styles.bodySearchField, styles.fieldSearchField]
-                        : styles.searchFieldWithoutDivider,
+                    seatInputAsField ? [styles.bodySearchField, styles.fieldSearchField] : styles.searchFieldWithoutDivider,
                 ]}
                 leadingSearchIcon={!seatInputAsField}
                 testID={selectionListTestId(resolvedTestId, 'header')}
@@ -1700,7 +1698,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             optionPresentation={props.optionPresentation}
             selectionMark={rowSelectionMark}
             a11yPattern={popupA11yPattern}
-            bodyHeader={seatInputInBody ? <>{props.bodyHeader}{searchHeaderZone}</> : props.bodyHeader}
+            bodyHeader={props.bodyHeader}
             bodyFooter={props.bodyFooter}
             onBodySlotLayout={handleBodySlotLayout}
         />
@@ -1817,7 +1815,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
                 transitionKey={statusAnnouncement?.transitionKey ?? 'idle'}
                 statusTestID={selectionListTestId(resolvedTestId, 'status')}
             />
-            {seatInputAtBottom || seatInputInBody ? null : searchHeaderZone}
+            {seatInputAtBottom ? null : searchHeaderZone}
             {detailPaneActive ? (
                 <View style={styles.contentWithDetail}>
                     <View style={styles.contentBesideDetail}>{contentZone}</View>

@@ -219,6 +219,11 @@ export interface ItemProps {
     titleHighlightQuery?: string;
     /** Override the primitive subtitle allowance; 0 permits multiline, page descriptions grow by default. */
     subtitleLines?: number;
+    /**
+     * Keep this many subtitle lines' height whether the text is shorter or absent, so cards in one grid share
+     * their anatomy (a card with no description is as tall as one with two lines). A plain-text subtitle only.
+     */
+    subtitleReservedLines?: number;
     detail?: string;
     /** Let the detail wrap in its trailing column, including on narrow rows. */
     wrapDetail?: boolean;
@@ -977,6 +982,7 @@ function ItemRow(props: ItemProps & Readonly<{
         titleLines,
         titleHighlightQuery,
         subtitleLines,
+        subtitleReservedLines,
         detail,
         wrapDetail = false,
         detailTestID,
@@ -1744,6 +1750,10 @@ function ItemRow(props: ItemProps & Readonly<{
         ? pageRowStyles.subtitle
         : catalogGeometry ? styles.subtitleCatalog
         : isTight ? styles.subtitleTight : isCompact ? styles.subtitleCompact : isCozy ? styles.subtitleCozy : null;
+    // The reserved lines take the subtitle's own line height at this density.
+    const reservedSubtitleStyle = React.useMemo(() => subtitleReservedLines !== undefined && subtitleReservedLines > 0
+        ? { minHeight: (RNStyleSheet.flatten<TextStyle>([styles.subtitle, subtitleSizeStyle])?.lineHeight ?? 0) * subtitleReservedLines }
+        : null, [styles.subtitle, subtitleSizeStyle, subtitleReservedLines]);
     // A composed subtitle's text takes the row's subtitle role and ink (the element path below).
     const composedSubtitleTextStyle = React.useMemo(
         () => [styles.subtitle, subtitleSizeStyle, subtitleInkStyle, styles.subtitleComposedText],
@@ -2229,11 +2239,12 @@ function ItemRow(props: ItemProps & Readonly<{
                     return renderPrimitiveText({
                         value: subtitle,
                         testID: subtitleTestID,
-                        style: [styles.subtitle, subtitleSizeStyle, subtitleInkStyle, subtitleStyle],
+                        style: [styles.subtitle, subtitleSizeStyle, subtitleInkStyle, subtitleStyle, reservedSubtitleStyle],
                         numberOfLines: effectiveLines,
                         ellipsizeMode: subtitleEllipsizeMode,
                     });
-                })() : null)}
+                })() : reservedSubtitleStyle ? <View testID={subtitleTestID === undefined ? undefined : `${subtitleTestID}:reserved`}
+                    style={[styles.subtitle, subtitleSizeStyle, reservedSubtitleStyle]} /> : null)}
                 {subtitleAccessoryNode ? (
                     <View style={{ marginTop: 0 }}>
                         {subtitleAccessoryNode}
@@ -2401,6 +2412,7 @@ function ItemRow(props: ItemProps & Readonly<{
         subtitleSizeStyle,
         subtitleInkStyle,
         subtitleStyle,
+        reservedSubtitleStyle,
         composedSubtitleTextStyle,
         styles.centerContent,
         styles.detail,

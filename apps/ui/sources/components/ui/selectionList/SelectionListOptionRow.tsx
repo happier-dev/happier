@@ -636,8 +636,15 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
   // visible row and its height-measurement mirror.
   // A card's name wraps once rather than cutting: a narrow grid column otherwise left look-alike
   // names ("Nemotron 3.5 Lightning 3…") that no longer said which model they were.
+  // Cards side by side share one anatomy: each keeps its description lines' height even when the text is shorter
+  // or missing, so neighbouring columns' cards line up instead of drifting by a line per card (design F9). A block
+  // of two or more columns places its cells one column wide; a single column (a phone, a narrow pane, a section
+  // spanning the pane) has nothing beside it to line up with, so its cards keep their own height.
+  const cardSubtitleLines = props.option.subtitleLines ?? 2;
+  const cardBesideOthers = props.cellPlacement != null && props.cellPlacement.columnSpan === 1;
   const itemInsetAndTextProps = isCard
-    ? { style: cardStyles.itemInset, titleLines: 2, subtitleLines: props.option.subtitleLines ?? 2 }
+    ? { style: cardStyles.itemInset, titleLines: 2, subtitleLines: cardSubtitleLines,
+      ...(cardBesideOthers && cardSubtitleLines > 0 ? { subtitleReservedLines: cardSubtitleLines } : {}) }
     : {
       ...(props.option.subtitleLines === undefined ? {} : { subtitleLines: props.option.subtitleLines }),
       ...(menuTitleOneLine && (props.option.subtitle || props.option.subtitleContent) ? { titleLines: 1 } : {}),
