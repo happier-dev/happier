@@ -4715,20 +4715,23 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                 lifetime.abort('Project service custody settled');
                 removeSemanticEntry(entry);
             };
-            let restoredEnvironment: Promise<() => Promise<void>> | undefined;
+            let restoredEnvironment: Promise<void> | undefined;
+            let releaseRestoredEnvironment: (() => Promise<void>) | undefined;
             if (restoredProcess && witness.kind === 'workspace') {
                 entry.project.restoreEnvironment = async prepare => {
-                    // The process lifetime owns one preparation, shared by simultaneous Starts.
-                    restoredEnvironment ??= prepare(lifetime.signal).catch(error => {
-                        restoredEnvironment = undefined;
-                        throw error;
-                    });
+                    // Share in-flight work, but let a later Start retry optional contributions
+                    // that previously settled with warnings instead of rejecting.
+                    restoredEnvironment ??= (async () => {
+                        await releaseRestoredEnvironment?.();
+                        releaseRestoredEnvironment = undefined;
+                        releaseRestoredEnvironment = await prepare(lifetime.signal);
+                    })().finally(() => { restoredEnvironment = undefined; });
                     await restoredEnvironment;
                 };
             }
             const wrapped = wrapHandle(
                 process,
-                async () => { const release = await restoredEnvironment; await release?.(); },
+                async () => { await restoredEnvironment; await releaseRestoredEnvironment?.(); },
                 { status: 'stopped' },
                 request.processSpec.startupTimeoutMs,
                 async (rawRequest, requestLifetime, stopSignal) => {

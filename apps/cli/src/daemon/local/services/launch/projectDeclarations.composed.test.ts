@@ -187,15 +187,18 @@ class ObservedSetupPty implements PtyProcess {
 }
 
 describe('accepted Project Service declaration starter', () => {
-    it('restores service-backed database reads when Start adopts a running occurrence after daemon restart', async () => {
+    it.each([false, true])('restores service-backed database reads on repeated Start after adoption (initially unavailable: %s)', async initiallyUnavailable => {
         const h = await fixture(false, undefined, true, undefined, 'home', 'home', undefined, undefined, false, false, true);
         await writeFile(join(h.root, '.happier/project.json'), JSON.stringify({ ...h.manifest,
             environmentVariables: [{ name: 'DATABASE_URL', kind: 'config', required: false }] }));
         await writeFile(join(h.root, '.env'), 'DATABASE_URL=postgresql://app@localhost/adopted_database\n');
         let databases = createWorktreeDatabaseTargets();
+        let contributionAvailable = true;
         h.setServiceLaunchEnvironmentContribution(async input => [{
             contribution: { pluginId: 'happier.database-workbench', localId: 'worktree-databases' },
-            result: await databases.launch.prepare({ ...input, readEnvironment: () => input.readEnvironment(['DATABASE_URL']) }),
+            result: contributionAvailable
+                ? await databases.launch.prepare({ ...input, readEnvironment: () => input.readEnvironment(['DATABASE_URL']) })
+                : { kind: 'unavailable', code: 'service_launch_environment_unavailable' },
         }]);
         const target = { kind: 'worktree' as const, accountId: 'owner', installationId: 'installation', projectKey: 'project',
             workspace: { serverId: 'home', machineId: 'machine', workspaceId: h.workspace.id, rootPath: h.root },
@@ -212,12 +215,20 @@ describe('accepted Project Service declaration starter', () => {
         await expect(read()).resolves.toHaveProperty('access');
         const restarted = await h.restartDaemon(h.owner);
         databases = createWorktreeDatabaseTargets();
+        contributionAvailable = !initiallyUnavailable;
         await expect(read()).rejects.toMatchObject({ code: 'database_service_stopped' });
         expect(await restarted.routes.startTarget!(request, h.ingress, { ...h.context, actionRequestId: 'adopt-after-restart' })).toMatchObject({ status: 'succeeded' });
         expect(restarted.owner.listProjectServices()[0]?.instanceId).toBe(original.instanceId);
-        await expect(read()).resolves.toHaveProperty('access');
-        // A second Start joins the same registration; Stop still withdraws its environment.
+        expect(restarted.owner.listProjectServices()[0]?.snapshot().state).toBe('running');
+        if (initiallyUnavailable) await expect(read()).rejects.toMatchObject({ code: 'database_service_stopped' });
+        else await expect(read()).resolves.toHaveProperty('access');
+        contributionAvailable = true;
+        // Retry must prepare the reader even though adoption succeeded with an optional warning.
         expect(await restarted.routes.startTarget!(request, h.ingress, { ...h.context, actionRequestId: 'join-adopted-service' })).toMatchObject({ status: 'succeeded' });
+        expect(restarted.owner.listProjectServices()[0]?.instanceId).toBe(original.instanceId);
+        await expect(read()).resolves.toHaveProperty('access');
+        // A further Start must not release the reader it just prepared.
+        expect(await restarted.routes.startTarget!(request, h.ingress, { ...h.context, actionRequestId: 'join-restored-service' })).toMatchObject({ status: 'succeeded' });
         await expect(read()).resolves.toHaveProperty('access');
         await restarted.owner.listProjectServices()[0]!.stop();
         await expect(read()).rejects.toMatchObject({ code: 'database_service_stopped' });
