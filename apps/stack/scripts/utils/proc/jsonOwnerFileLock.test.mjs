@@ -412,7 +412,7 @@ test('release wakes queued JSON owners without the catch-up delay, including rel
   }
 });
 
-test('JSON owner heartbeat-only changes do not rescan healthy contention', async t => {
+test('JSON owner heartbeat diagnostics do not rescan healthy contention', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-json-owner-heartbeat-events-' });
   const lockPath = fixture.path('owner.lock');
   const createdAtMs = Date.now();
@@ -435,7 +435,8 @@ test('JSON owner heartbeat-only changes do not rescan healthy contention', async
   try {
     for (let i = 0; i < 8; i++) {
       await delay(50);
-      writeFileSync(lockPath, JSON.stringify({ pid: process.pid, createdAtMs, updatedAtMs: Date.now() }));
+      writeFileSync(lockPath, JSON.stringify({ pid: process.pid, createdAtMs, updatedAtMs: Date.now(),
+        waitingForPid: i % 2 ? process.pid + 1 : undefined }));
     }
     assert.equal(waits, 1, 'healthy contention must not wake for heartbeat writes or the old 250ms poll');
     assert.equal(queueScans, initialQueueScans, 'heartbeat-only events must not rescan tickets or queued PIDs');

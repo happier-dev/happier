@@ -4,15 +4,18 @@ import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
 import * as dependencies from './dependency_refresh.mjs';
 import { createDependencyGeneration, flipDependencyGeneration, moveInPlaceInstallationIntoGeneration, readCurrentDependencyGeneration, retargetGenerationWorkspaceLinks } from './dependency_generations.mjs';
 import { execPnpm } from '../../../../../scripts/workspaces/execPnpmCommand.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { writeRunningStackState } from '../../testkit/core/running_stack_owner.mjs';
+import { spawnTestProcess } from '../../testkit/core/spawn_test_process.mjs';
+import { describeJsonOwnerLockOwner, readJsonOwnerLockSnapshot } from './jsonOwnerFileLock.mjs';
 import { observePidLiveness } from './pids.mjs';
 
 // The package manager is the process boundary: this fake installs like pnpm
@@ -289,43 +292,93 @@ test('a lock-only writer on a generation-managed tree runs beside a long-lived r
   await server;
 });
 
-test('ordinary readers enter the installed generation while publication waits for a checkout build', { timeout: 15_000 }, async t => {
+test('ordinary readers enter and the queued writer sees the checkout build delaying publication', { timeout: 25_000 }, async t => {
   const { env, installDir } = await setup(t);
   await moveInPlaceInstallationIntoGeneration(installDir);
   await writeFile(join(installDir, 'pnpm-lock.yaml'), '# v2\n');
-  let release, entered, waiting;
-  const held = new Promise(resolve => { release = resolve; });
-  const inside = new Promise(resolve => { entered = resolve; });
-  const waitingAtPublication = new Promise(resolve => { waiting = resolve; });
-  const options = { installDir, env, signal: t.signal };
-  const build = dependencies.withDependencyConsumption({ ...options, stableCheckout: true }, async () => {
-    entered();
-    await held;
-    assert.ok(readInstalled(installDir).every(content => content.includes('v1')));
-  });
-  await inside;
-
+  const options = { installDir, env: { ...env, HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS: '0' }, signal: t.signal };
+  const lockPath = dependencies.resolveDependencyRefreshLockPath(installDir, env);
+  const dependencyRefreshModule = JSON.stringify(new URL('./dependency_refresh.mjs', import.meta.url).href);
+  const reader = spawnTestProcess(process.execPath, ['--input-type=module', '-e', `
+    import { once } from 'node:events';
+    import { withDependencyConsumption } from ${dependencyRefreshModule};
+    await withDependencyConsumption({ installDir: process.argv[1], stableCheckout: true }, async () => {
+      process.stdout.write('reading');
+      process.stdin.resume();
+      await once(process.stdin, 'end');
+    });`, installDir], { env, stdio: ['pipe', 'pipe', 'inherit'] });
+  const readerExited = once(reader, 'exit');
+  const waitingAtPublication = Promise.withResolvers();
+  const publishedByWriter = Promise.withResolvers();
+  const finishWriter = Promise.withResolvers();
+  let refresh, followerExited;
   const writeStderr = process.stderr.write;
   const notice = t.mock.method(process.stderr, 'write', function (chunk, ...args) {
-    if (String(chunk).includes('waiting for dependency consumers lock')) waiting();
+    if (String(chunk).includes('waiting for dependency consumers lock')) {
+      waitingAtPublication.resolve(readJsonOwnerLockSnapshot(lockPath).owner.updatedAtMs);
+    }
     return writeStderr.call(this, chunk, ...args);
   });
-  const refresh = dependencies.withDependencyRefresh({ ...options, generationInstall: true,
-    env: { ...env, HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS: '0' } }, async ({ installCwd, publishInstallation }) => {
-    await fakeInstall(installCwd, 'v2');
-    await publishInstallation();
-  });
+  const observer = createFileChangeObserver([dirname(lockPath)]);
+  const readHeartbeat = () => readJsonOwnerLockSnapshot(lockPath).owner?.updatedAtMs;
+  const waitForNextHeartbeat = async previous => {
+    while (readHeartbeat() === previous) {
+      await observer.wait({ snapshot: previous, readSnapshot: readHeartbeat,
+        maxWaitMs: DEFAULT_FILE_CHANGE_CATCH_UP_MS, signal: t.signal });
+    }
+  };
   try {
-    await Promise.race([waitingAtPublication, refresh.then(() => assert.fail('published before the checkout build finished'))]);
+    const [ready] = await Promise.race([
+      once(reader.stdout, 'data', { signal: t.signal }),
+      readerExited.then(() => assert.fail('checkout build exited before it acquired custody')),
+    ]);
+    assert.equal(String(ready), 'reading');
+    refresh = dependencies.withDependencyRefresh({ ...options, generationInstall: true }, async ({ installCwd, publishInstallation }) => {
+      await fakeInstall(installCwd, 'v2');
+      await publishInstallation();
+      publishedByWriter.resolve();
+      await finishWriter.promise;
+    });
+    const beforeDrainHeartbeat = await Promise.race([
+      waitingAtPublication.promise,
+      refresh.then(() => assert.fail('released the writer before the checkout build finished')),
+    ]);
     const published = await dependencies.withDependencyConsumption({ ...options, wait: false }, () => readInstalled(installDir));
     assert.ok(published.every(content => content.includes('v1')), 'ordinary readers use the complete old generation');
     await assert.rejects(dependencies.withDependencyConsumption({ ...options, stableCheckout: true, wait: false },
       () => assert.fail('a second checkout build extended the writer wait')), { code: 'EJSONOWNERFILELOCKBUSY' });
+    await waitForNextHeartbeat(beforeDrainHeartbeat);
+    const follower = spawnTestProcess(process.execPath, ['--input-type=module', '-e', `
+      import { withDependencyRefreshLock } from ${dependencyRefreshModule};
+      await withDependencyRefreshLock({ installDir: process.argv[1] }, () => {});`, installDir],
+    { env: options.env, stdio: ['ignore', 'ignore', 'pipe'] });
+    followerExited = once(follower, 'exit');
+    const [diagnostic] = await Promise.race([
+      once(follower.stderr, 'data', { signal: t.signal }),
+      followerExited.then(() => assert.fail('a second writer acquired before the checkout build finished')),
+    ]);
+    follower.stderr.resume();
+    assert.match(String(diagnostic), /waiting for dependency refresh lock/u);
+    assert.match(String(diagnostic), new RegExp(`\\bpid=${process.pid}\\b`, 'u'));
+    assert.match(String(diagnostic), new RegExp(`\\bwaitingForPid=${reader.pid}\\b`, 'u'));
+    assert.doesNotMatch(describeJsonOwnerLockOwner(readJsonOwnerLockSnapshot(lockPath).owner, Date.now() + 60_000),
+      /waitingForPid=/u, 'an old heartbeat cannot identify the current blocker');
+
+    reader.stdin.end();
+    await Promise.race([publishedByWriter.promise, refresh]);
+    await waitForNextHeartbeat(readHeartbeat());
+    const owner = readJsonOwnerLockSnapshot(lockPath).owner;
+    assert.equal(owner?.pid, process.pid, 'the writer still holds the lock');
+    assert.equal(owner.waitingForPid, undefined, 'the settled reader no longer appears in later heartbeats');
   } finally {
     notice.mock.restore();
-    release();
-    await Promise.all([build, refresh]);
+    observer.close();
+    reader.stdin.end();
+    finishWriter.resolve();
+    await Promise.all([readerExited, refresh, followerExited]);
   }
+  assert.deepEqual(await readerExited, [0, null], 'the checkout reader released its custody');
+  assert.deepEqual(await followerExited, [0, null], 'the queued writer acquired after publication');
   assert.ok(readInstalled(installDir).every(content => content.includes('v2')));
 });
 

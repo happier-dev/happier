@@ -10,7 +10,7 @@ import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../..
 import { pathExists } from '../fs/fs.mjs';
 import { readJsonIfExists, writeJsonAtomic } from '../fs/json.mjs';
 import { coerceHappyMonorepoRootFromPath, getHappyStacksHomeDir } from '../paths/paths.mjs';
-import { isJsonOwnerFileLockActive, readJsonOwnerLockSnapshot, withJsonOwnerFileLock } from './jsonOwnerFileLock.mjs';
+import { getJsonOwnerLockIdentity, isJsonOwnerFileLockActive, readJsonOwnerLockSnapshot, withJsonOwnerFileLock } from './jsonOwnerFileLock.mjs';
 import { collectWorkspacePackageJsonPaths, isYarnWorkspace, readWorkspacePatchPaths } from './workspace_package_manifests.mjs';
 import { prepareDependencyConsumersForRefresh } from './dependency_consumers.mjs';
 import { redactFailureDiagnostic } from './proc.mjs';
@@ -149,6 +149,8 @@ export async function withDependencyRefreshLock({ installDir, env = process.env,
     }
     return required;
   });
+  const ownerIdentity = dependencyWriterIdentity(env);
+  const reportBlockingReader = pid => { ownerIdentity.waitingForPid = pid; };
   return await withJsonOwnerFileLock(async context => {
     const recoveredView = await retireInterruptedDependencyView(installDir);
     // Replacing a finite view holds existing entries aside; it never writes through a lender.
@@ -159,12 +161,13 @@ export async function withDependencyRefreshLock({ installDir, env = process.env,
     // nothing (2026-11-16: ~20 writers drained readers and mutated nothing).
     if (isRequired && !judgedThisTurn && !await isRequired()) return undefined;
     if (admitReaders && !replacesBorrowedView) admitDependencyReaders(lockPath, context.owner);
-    else await waitForDependencyReaders({ lockPath, env, signal, wait });
+    else await waitForDependencyReaders({ lockPath, env, signal, wait, reportBlockingReader });
     const generationPath = `${lockPath}.generation`;
     const initialGeneration = await readJsonIfExists(generationPath);
     const beforeGeneration = initialGeneration?.generation ?? null;
     const unfinishedAtEntry = beforeGeneration !== null && beforeGeneration !== initialGeneration.completedGeneration;
-    const writer = { active: true, context, signal, wait, beforeGeneration, unfinishedAtEntry, installationPublished: false };
+    const writer = { active: true, context, signal, wait, beforeGeneration, unfinishedAtEntry,
+      installationPublished: false, reportBlockingReader };
     let result;
     try {
       result = await dependencyWriters.run(new Map([...(inherited ?? []), [lockPath, writer]]), () => action(context));
@@ -187,7 +190,7 @@ export async function withDependencyRefreshLock({ installDir, env = process.env,
   }, {
     lockPath,
     errorLabel: 'dependency refresh lock',
-    ownerIdentity: dependencyWriterIdentity(env),
+    ownerIdentity,
     timeoutMs: Infinity,
     staleAfterMs: DEPENDENCY_LOCK_STALE_AFTER_MS,
     onWait: createWorkspaceBuildWaitNotifier({ env, label: 'dependency refresh', kind: 'lock' }),
@@ -287,8 +290,7 @@ export async function waitForDependencyRefreshWriter({ installDir, env = process
   const notify = createWorkspaceBuildWaitNotifier({ env, label: 'dependency refresh', kind: 'lock' });
   const readSnapshot = () => {
     if (!isJsonOwnerFileLockActive(lockPath)) return null;
-    const { updatedAtMs: _updatedAtMs, ...owner } = readJsonOwnerLockSnapshot(lockPath).owner ?? {};
-    return JSON.stringify(owner);
+    return JSON.stringify(getJsonOwnerLockIdentity(readJsonOwnerLockSnapshot(lockPath).owner ?? {}));
   };
   try {
     for (;;) {
@@ -661,7 +663,8 @@ export async function markDependencyMutation({ installDir, env = process.env, ou
   // can use the current generation until the installed paths are about to change.
   if (writer?.active) {
     if (isDependencyGenerationManaged(installDir)) {
-      await waitForDependencyReaders({ lockPath, env, signal: writer.signal, wait: writer.wait, stableCheckoutOnly: true });
+      await waitForDependencyReaders({ lockPath, env, signal: writer.signal, wait: writer.wait, stableCheckoutOnly: true,
+        reportBlockingReader: writer.reportBlockingReader });
     }
     closeDependencyReaderAdmission(lockPath);
   }

@@ -6,6 +6,7 @@ import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../..
 import { isPidAlive, observePidLiveness } from './pids.mjs';
 
 export const JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE = 'EJSONOWNERFILELOCKBUSY';
+const MAX_OWNER_HEARTBEAT_INTERVAL_MS = 5_000;
 
 export function parseJsonOwnerLockRaw(raw) {
   try {
@@ -33,14 +34,20 @@ export function readJsonOwnerLockSnapshot(lockPath) {
   return { exists: true, raw, owner: parseJsonOwnerLockRaw(raw) };
 }
 
-function serializeJsonOwnerLock({ createdAtMs, updatedAtMs }, { unit, invocationId } = {}) {
+function serializeJsonOwnerLock({ createdAtMs, updatedAtMs }, { unit, invocationId, waitingForPid } = {}) {
   return JSON.stringify({
     pid: process.pid,
     createdAtMs,
     updatedAtMs,
     unit,
     invocationId,
+    waitingForPid,
   });
+}
+
+// Liveness and the reported blocker do not change who holds exclusion.
+export function getJsonOwnerLockIdentity({ updatedAtMs, waitingForPid, ...identity }) {
+  return identity;
 }
 
 // Publish complete holder records. Linking a completed
@@ -72,7 +79,10 @@ export function describeJsonOwnerLockOwner(owner, nowMs = Date.now()) {
   const { heldMs, heartbeatAgeMs } = readJsonOwnerLockOwnerAges(owner, nowMs);
   const unit = typeof owner.unit === 'string' ? ` unit=${JSON.stringify(owner.unit)}` : '';
   const invocation = /^[a-f0-9]{32}$/u.test(owner.invocationId ?? '') ? ` invocation=${owner.invocationId}` : '';
-  return `pid=${String(owner.pid ?? 'unknown')}${unit}${invocation} heldMs=${heldMs} heartbeatAgeMs=${heartbeatAgeMs}`;
+  const blocker = Number.isSafeInteger(owner.waitingForPid) && owner.waitingForPid > 0
+    && Number.isFinite(owner.updatedAtMs) && heartbeatAgeMs <= MAX_OWNER_HEARTBEAT_INTERVAL_MS
+    ? ` waitingForPid=${owner.waitingForPid}` : '';
+  return `pid=${String(owner.pid ?? 'unknown')}${unit}${invocation}${blocker} heldMs=${heldMs} heartbeatAgeMs=${heartbeatAgeMs}`;
 }
 
 export function describeJsonOwnerLock(lockPath, nowMs) {
@@ -202,7 +212,7 @@ export async function withJsonOwnerFileLock(fn, options = {}) {
   const staleAfterMs = options.staleAfterMs ?? timeoutMs;
   const startedAt = Date.now();
   const errorLabel = options.errorLabel ?? 'JSON owner file lock';
-  const heartbeatIntervalMs = Math.max(500, Math.min(5_000, Math.floor(staleAfterMs / 4)));
+  const heartbeatIntervalMs = Math.max(500, Math.min(MAX_OWNER_HEARTBEAT_INTERVAL_MS, Math.floor(staleAfterMs / 4)));
   let ownLockRaw = null;
   let acquiredAtMs = null;
   let heartbeat = null;
@@ -214,8 +224,7 @@ export async function withJsonOwnerFileLock(fn, options = {}) {
   let observedOwnerIdentity = null;
   const readOwnerIdentity = () => {
     const snapshot = readJsonOwnerLockSnapshot(lockPath);
-    const { updatedAtMs, ...identity } = snapshot.owner ?? {};
-    return JSON.stringify(snapshot.owner ? identity : snapshot.raw);
+    return JSON.stringify(snapshot.owner ? getJsonOwnerLockIdentity(snapshot.owner) : snapshot.raw);
   };
   const observer = createFileChangeObserver([dirname(lockPath), waitersPath], {
     isRelevant(directory, filename) {

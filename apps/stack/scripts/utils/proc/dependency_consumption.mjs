@@ -127,7 +127,7 @@ export async function withDependencyReadLock({ lockPath, installDir, env, signal
 // The writer already excludes new readers of the kind it is draining.
 // Filesystem departures wake this wait; the existing catch-up policy handles
 // a process that died without unlinking its immutable record.
-export async function waitForDependencyReaders({ lockPath, env, signal, wait = true, stableCheckoutOnly = false }) {
+export async function waitForDependencyReaders({ lockPath, env, signal, wait = true, stableCheckoutOnly = false, reportBlockingReader }) {
   const directory = `${lockPath}.readers`;
   mkdirSync(directory, { recursive: true });
   const observer = createFileChangeObserver([directory]);
@@ -153,9 +153,13 @@ export async function waitForDependencyReaders({ lockPath, env, signal, wait = t
       if (active.length === 0) return;
       if (!wait) throw Object.assign(new Error(`Dependency refresh is busy with consumer pid=${active[0].pid}`),
         { code: JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE });
+      reportBlockingReader?.(active[0].pid);
       notify({ lockPath, owner: active[0], waitedMs: Date.now() - startedAt });
       await observer.wait({ snapshot, readSnapshot: () => JSON.stringify(inspect()),
         maxWaitMs: DEFAULT_FILE_CHANGE_CATCH_UP_MS, signal });
     }
-  } finally { observer.close(); }
+  } finally {
+    reportBlockingReader?.(undefined);
+    observer.close();
+  }
 }
