@@ -14,6 +14,9 @@ import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { applyPromptLibraryCatalogSnapshot } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
 import { BUILT_IN_ROLE_IDS_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibrarySchemasV1';
+import { buildPromptLibraryPhysicalKeyV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { useRoleCatalog } from './useRoleCatalog';
 
 installDisconnectedServerSocketBoundary();
@@ -28,10 +31,25 @@ describe('Role override catalog projection', () => {
         onTestFinished(bridge.dispose);
         const initial = storage.getState();
         onTestFinished(() => storage.setState(initial, true));
+        const requests: string[] = [];
+        const roleId = BUILT_IN_ROLE_IDS_V1[0];
+        let revision = 4;
+        let instructionsOverride = 'Row instructions';
+        const roleRow = () => ({ revision, content: { t: 'plain', v: { key: 'role-overrides', value: { v: 1, overrides: {
+            [roleId]: { roleId, instructionsOverride, workspaceWrites: 'deny', secondOpinion: 'encouraged' },
+        } } } } });
+        const rolePath = `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/role-overrides`;
         const connection = await restoreServerAccountForTest({
             serverUrl: 'https://role-override-row.example.test', accountId: 'alice',
             request: async url => {
                 const path = new URL(String(url)).pathname;
+                if (path.startsWith(PROMPT_LIBRARY_ROWS_ROUTE_V1)) {
+                    requests.push(path);
+                    if (path === rolePath) return Response.json({ status: 'present', ...roleRow() });
+                    if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) {
+                        return Response.json({ status: 'listed', rows: [{ key: 'role-overrides', ...roleRow() }] });
+                    }
+                }
                 if (path === '/v1/features') return Response.json({ features: {}, capabilities: { accountStoredContentCompatibility: {
                     v: 1, minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
                     currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
@@ -48,20 +66,22 @@ describe('Role override catalog projection', () => {
         const scope = { serverId: connection.home.id, accountId: 'alice' };
         storage.getState().activateProfileScope(scope);
         storage.setState({ settings: settingsDefaults, settingsScope: scope, settingsVersion: 7 });
-        const roleId = BUILT_IN_ROLE_IDS_V1[0];
-        function publish(instructionsOverride: string, revision: number) {
-            applyPromptLibraryCatalogSnapshot(scope, { catalog: { status: 'ready',
-                rows: [{ record: { key: 'role-overrides', value: { v: 1, overrides: {
-                    [roleId]: { roleId, instructionsOverride, workspaceWrites: 'deny', secondOpinion: 'encouraged' },
-                } } }, revision }], tombstones: [], diagnostics: [] }, rawSettings: {}, sourceSettingsVersion: 7 }, true);
-        }
-        publish('Row instructions', 4);
         const hook = await renderHook(() => useRoleCatalog());
         const entry = () => hook.getCurrent().entries.find(item => item.roleId === roleId);
         await vi.waitFor(() => expect(entry()?.role.instructions).toBe('Row instructions'));
         expect(entry()?.role).toMatchObject({ workspaceWrites: 'deny', secondOpinion: 'encouraged' });
-        await act(async () => { publish('Changed on another client', 5); });
-        expect(entry()?.role.instructions).toBe('Changed on another client');
+        expect(requests).toEqual([rolePath]);
+
+        const unrelatedKey = buildPromptLibraryPhysicalKeyV1('skill-rules');
+        const roleKey = buildPromptLibraryPhysicalKeyV1('role-overrides');
+        revision++;
+        instructionsOverride = 'Changed on another client';
+        await act(async () => {
+            publishHomeAccountChange(scope.serverId, [unrelatedKey], { entityRevisions: { [unrelatedKey]: 12 } });
+            publishHomeAccountChange(scope.serverId, [roleKey], { entityRevisions: { [roleKey]: revision } });
+        });
+        await vi.waitFor(() => expect(entry()?.role.instructions).toBe('Changed on another client'));
+        expect(requests).toEqual([rolePath, rolePath]);
         expect(storage.getState().settingsVersion).toBe(7);
         await act(async () => { applyPromptLibraryCatalogSnapshot(scope, {
             catalog: { status: 'unavailable', reason: 'forbidden' }, rawSettings: {}, sourceSettingsVersion: 7,

@@ -5,7 +5,7 @@ import type { ResolvedRoleV1 } from '@happier-dev/protocol/prompts/roles/rolesV1
 import { roleArtifactSharingAdapterV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactSharingV1';
 
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
-import { getPromptLibraryCatalogValue, subscribePromptLibraryCatalogSnapshots } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
+import { getPromptLibraryCatalogValue, subscribePromptLibraryCatalogRow } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
 import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
 import { subscribeAccountCatalogInvalidation } from '@/sync/engine/settings/accountCatalogInvalidation';
 import { observePromptLibraryCatalog } from '@/sync/engine/settings/promptLibraryCatalogEngine';
@@ -94,13 +94,15 @@ export function invalidateRoleCatalog(scopeKey?: string): void {
  * an open surface: the scoped loader reads on first demand and follows Home changes, keeping the
  * last known list for the active Account while it refreshes.
  */
-const subscribeCatalog = (listener: () => void) => {
-    listeners.add(listener);
-    const unsubscribeOverrides = subscribePromptLibraryCatalogSnapshots(listener);
-    return () => { listeners.delete(listener); unsubscribeOverrides(); };
-};
+function useRoleCatalogSubscription(scope: ServerAccountScope | null, active: boolean): (listener: () => void) => () => void {
+    return React.useCallback((listener: () => void) => {
+        if (!active || !scope) return () => {};
+        listeners.add(listener);
+        const unsubscribeOverrides = subscribePromptLibraryCatalogRow(scope, 'role-overrides', listener);
+        return () => { listeners.delete(listener); unsubscribeOverrides(); };
+    }, [active, scope]);
+}
 const selectEntries = (entries: ReadonlyArray<RoleCatalogEntry>) => entries;
-const subscribeNoCatalog = () => () => {};
 
 function useRoleCatalogSelectionValue<T>(select: (entries: ReadonlyArray<RoleCatalogEntry>) => T, refreshOnMount = true, serverId?: string | null, active = true) {
     const profileScope = useActiveServerAccountScope();
@@ -112,16 +114,17 @@ function useRoleCatalogSelectionValue<T>(select: (entries: ReadonlyArray<RoleCat
         const cell = lastKnownByScope.get(scopeKey);
         return select(cell?.snapshot.items && overrides ? cell.project({ items: cell.snapshot.items, overrides }) : EMPTY_ENTRIES);
     }, [active, scopeKey, scope, select]);
-    const selection = React.useSyncExternalStore(active ? subscribeCatalog : subscribeNoCatalog, read, read);
-    React.useEffect(() => active && scope ? observePromptLibraryCatalog(scope) : undefined, [active, scopeKey]);
+    const subscribeCatalog = useRoleCatalogSubscription(scope, active);
+    const selection = React.useSyncExternalStore(subscribeCatalog, read, read);
+    React.useEffect(() => active && scope ? observePromptLibraryCatalog(scope, 'role-overrides') : undefined, [active, scopeKey]);
     React.useEffect(() => active && scope && refreshOnMount ? loader.observe(targetFor(scope)) : undefined,
         [active, scopeKey, refreshOnMount]);
     const refresh = React.useCallback(() => { if (scope) void loader.refresh(targetFor(scope)); }, [scopeKey]);
-    return { selection, refresh, scopeKey, scope };
+    return { selection, refresh, scopeKey, scope, subscribeCatalog };
 }
 
 function useRoleCatalogSelection<T>(select: (entries: ReadonlyArray<RoleCatalogEntry>) => T, refreshOnMount = true, serverId?: string | null, active = true) {
-    const { selection, refresh, scopeKey, scope } = useRoleCatalogSelectionValue(select, refreshOnMount, serverId, active);
+    const { selection, refresh, scopeKey, scope, subscribeCatalog } = useRoleCatalogSelectionValue(select, refreshOnMount, serverId, active);
     const readStatus = React.useCallback((): RoleCatalogState['status'] => {
         if (!scope) return 'failed';
         const overrideCatalog = getPromptLibraryCatalogValue(scope, 'role-overrides');
@@ -130,7 +133,7 @@ function useRoleCatalogSelection<T>(select: (entries: ReadonlyArray<RoleCatalogE
         const snapshot = lastKnownByScope.get(scopeKey)?.snapshot;
         return snapshot?.items ? 'ready' : snapshot?.failed ? 'failed' : 'loading';
     }, [scopeKey, scope]);
-    const status = React.useSyncExternalStore(active ? subscribeCatalog : subscribeNoCatalog, readStatus, readStatus);
+    const status = React.useSyncExternalStore(subscribeCatalog, readStatus, readStatus);
     return React.useMemo(() => ({
         status,
         selection,
