@@ -568,7 +568,8 @@ async function prepareRequesterSessionBootstrapForAccount(
         };
       }
     }
-    const currentness = admittedSettings && account ? account.accountEncryptionCurrentness : await readAccountCurrentness(launchSignal);
+    const admittedCurrentness = admittedSettings && account ? account.accountEncryptionCurrentness : null;
+    const currentness = admittedCurrentness ?? await readAccountCurrentness(launchSignal);
     if (!currentness || !observation) return null;
     const accountObservation = observation;
     bindRequesterSessionCredentialScope(credentials, { serverId: attribution.serverId,
@@ -576,11 +577,10 @@ async function prepareRequesterSessionBootstrapForAccount(
     let cleanup: () => Promise<void> = async () => undefined;
     // Admission already reads a fresh authority witness. Retain its Settings
     // minimum only until bootstrap; an idle encryption identity has no cursor.
-    const fetchedSettingsWitness = admittedSettings ? null : await fetchAccountEncryptionCurrentness({
+    const initializationSettingsWitness = admittedCurrentness ?? await fetchAccountEncryptionCurrentness({
       credentials, token: credentials.token, serverBaseUrl: input.boundary.serverHttpBaseUrl, signal: currentnessSignal(),
     });
-    const initializationSettingsWitness = fetchedSettingsWitness ?? currentness;
-    const settingsVersionFloor = admittedSettings ? admittedSettings.settingsVersion : fetchedSettingsWitness?.settingsVersion;
+    const settingsVersionFloor = admittedSettings ? admittedSettings.settingsVersion : initializationSettingsWitness.settingsVersion;
     if (!sameRequesterAccountEncryptionCurrentness(initializationSettingsWitness, currentness)) return null;
     const isObservationCurrent = async () => {
       if (!live || currentnessSignal().aborted) return false;
