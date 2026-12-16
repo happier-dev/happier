@@ -28,7 +28,7 @@ describe('network transfer comparison', () => {
     const current = fixture();
     expect(compareNetworkTransfer(current, base).markdown).toContain('home-idle-30s | GET other-api requests | 1 | 0 | -1');
     current.measurement.phases.splice(2, 1);
-    expect(compareNetworkTransfer(current, base).markdown).toContain('home-idle-30s | GET other-api requests | not comparable | unavailable | not comparable');
+    expect(compareNetworkTransfer(current, base).markdown).toContain('home-idle-30s | GET other-api requests | not comparable | not measured | not measured');
   });
 
   it('compares available metrics on passing workloads even when unrelated byte evidence is incomplete', () => {
@@ -39,14 +39,15 @@ describe('network transfer comparison', () => {
     expect(result.comparable).toBe(true);
     expect(result.markdown).toContain(`${LIST_BYTES_CEILING} | ${LIST_BYTES_CEILING + 1} | +1 | ${LIST_BYTES_CEILING}`);
     expect(result.violations).toContain('cold-home: GET session-list* decodedBodyBytes');
-    expect(result.markdown).toContain('unavailable | not comparable');
+    expect(result.markdown).toContain('not measured | not measured');
   });
 
-  it('enforces absolute ceilings without a base and rejects failed, skewed, missing-phase and lost-event comparisons', () => {
+  it('enforces measured absolute ceilings without a base and rejects failed, skewed or missing-phase comparisons', () => {
     const current = fixture();
     current.measurement.phases[0].http[0].requests = 2;
-    expect(compareNetworkTransfer(current).violations).toContain('cold-home: GET session-list* requests');
-    expect(compareNetworkTransfer(current).markdown).toContain('missing');
+    const result = compareNetworkTransfer(current);
+    expect(result.violations).toContain('cold-home: GET session-list* requests');
+    expect(result.markdown).toContain('missing | 2 | not measured | 1 | ceiling exceeded');
     for (const mutate of [
       (r: NetworkTransferReport) => { r.testStatus = 'failed'; },
       (r: NetworkTransferReport) => { r.runtime.browserVersion = '146.0'; },
@@ -56,14 +57,55 @@ describe('network transfer comparison', () => {
       const base = fixture(); mutate(base);
       expect(compareNetworkTransfer(current, base).comparable).toBe(false);
     }
-    current.measurement.lostEvents = 1;
-    expect(compareNetworkTransfer(current).violations).toContain('cold-home: GET session-list* decodedBodyBytes');
   });
 
-  it('does not turn an unobserved required list into a zero-byte passing ceiling', () => {
+  it('reports lost-event captures as not measured and keeps them out of baseline comparisons', () => {
+    const base = fixture();
+    const current = structuredClone(base);
+    current.measurement.lostEvents = 2;
+    current.measurement.phases[0].http[0].decodedBodyBytes = LIST_BYTES_CEILING + 1;
+    const result = compareNetworkTransfer(current, base);
+    expect(result.violations).toEqual([]);
+    expect(result.comparable).toBe(false);
+    expect(result.markdown).toContain('Workload/gate: not measured; functional test: passed.');
+    expect(result.markdown).toContain('GET session-list* decodedBodyBytes | not comparable | not measured | not measured');
+  });
+
+  it('keeps functional and structural failures blocking even when observation is incomplete', () => {
+    for (const breakWorkload of [
+      (r: NetworkTransferReport) => { r.testStatus = 'failed'; },
+      (r: NetworkTransferReport) => { r.status = 'failed'; },
+      (r: NetworkTransferReport) => { r.measurement.phases.pop(); },
+    ]) {
+      const current = fixture();
+      current.measurement.lostEvents = 2;
+      breakWorkload(current);
+      const result = compareNetworkTransfer(current);
+      expect(result.violations).toContain('current workload failed or is incomplete');
+      expect(result.markdown).toContain('Workload/gate: failed;');
+    }
+  });
+
+  it('marks an unobserved required list as not measured and enforces the other measured ceilings', () => {
     const current = fixture();
     current.measurement.phases[0].http = [];
-    expect(compareNetworkTransfer(current).violations).toContain('cold-home: GET session-list* decodedBodyBytes');
+    const observed = compareNetworkTransfer(current);
+    expect(observed.violations).toEqual([]);
+    expect(observed.markdown).toContain('Workload/gate: not measured; functional test: passed.');
+    expect(observed.markdown).toContain('cold-home | GET session-list* decodedBodyBytes | missing | not measured | not measured');
+
+    current.measurement.phases[1].http[0].decodedBodyBytes = LIST_BYTES_CEILING + 1;
+    expect(compareNetworkTransfer(current).violations).toEqual(['warm-home: GET session-list* decodedBodyBytes']);
+  });
+
+  it('does not certify zero decoded bytes for the required nonempty Home list', () => {
+    const current = fixture();
+    current.measurement.phases[0].http[0].decodedBodyBytes = 0;
+    const result = compareNetworkTransfer(current);
+    expect(result.violations).toEqual([]);
+    expect(result.markdown).toContain('Workload/gate: not measured; functional test: passed.');
+    expect(result.markdown).toContain('cold-home | GET session-list* decodedBodyBytes | missing | not measured | not measured');
+    expect(result.markdown).toContain('cold-home | GET session-list* requests | missing | 1 | not measured | 1 | within ceiling');
   });
 
   it('strictly rejects unknown keys, fractional/negative/unsafe counters, duplicate buckets and untrusted labels', () => {

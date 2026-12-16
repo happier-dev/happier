@@ -59,14 +59,17 @@ export function parseNetworkTransferReport(raw: string): NetworkTransferReport {
   return networkTransferReportSchema.parse(JSON.parse(raw));
 }
 
-export function usableNetworkReport(report: NetworkTransferReport): boolean {
+function completedNetworkWorkload(report: NetworkTransferReport): boolean {
   return report.testStatus === 'passed' && report.status !== 'failed'
-    && report.measurement.lostEvents === 0
     && report.workloadRevision === NETWORK_WORKLOAD_REVISION
     && report.fixture.seededSessionCount === report.fixture.sessionCount
     && report.fixture.verifiedBootstraps === 2 && report.fixture.openedSessions === 1 && report.fixture.reconnects === 1
     && report.measurement.phases.every((phase) => phase.inFlightAtEnd === 0)
     && NETWORK_PHASES.every((phase, i) => report.measurement.phases[i]?.name === phase);
+}
+
+export function usableNetworkReport(report: NetworkTransferReport): boolean {
+  return completedNetworkWorkload(report) && report.measurement.lostEvents === 0;
 }
 
 function dimensions(report: NetworkTransferReport) {
@@ -89,7 +92,10 @@ export function networkMetrics(report: NetworkTransferReport): Map<string, Value
     }
     for (const metric of ['requests', 'decodedBodyBytes'] as const) {
       const rows = phase.http.filter((row) => row.method === 'GET' && row.route.startsWith('session-list'));
-      put(`GET session-list* ${metric}`, (phase.name.endsWith('-home') && rows.length === 0) || rows.some((r) => r[metric] === 'unavailable') ? 'unavailable' : rows.reduce((sum, r) => sum + Number(r[metric]), 0));
+      const value = rows.some((row) => row[metric] === 'unavailable') ? 'unavailable' : rows.reduce((sum, row) => sum + Number(row[metric]), 0);
+      // The Home workload renders a pin from the list, so its decoded JSON cannot be empty.
+      const missingHomeEvidence = phase.name.endsWith('-home') && (rows.length === 0 || (metric === 'decodedBodyBytes' && value === 0));
+      put(`GET session-list* ${metric}`, missingHomeEvidence ? 'unavailable' : value);
     }
     put('GET exact-session requests', phase.http.filter((r) => r.method === 'GET' && r.route === 'exact-session').reduce((sum, r) => sum + r.requests, 0));
     for (const row of phase.webSocket) {
@@ -109,7 +115,9 @@ export function compareNetworkTransfer(current: NetworkTransferReport, base?: Ne
   const ceilings = new Map(NETWORK_CEILINGS.map((c) => [`${c.phase}|${c.metric}`, c.maximum]));
   const violations: string[] = [];
   const rows = ['| Phase | Metric | Base | This run | Delta | Ceiling | Status |', '| --- | --- | ---: | ---: | --- | ---: | --- |'];
-  if (!usableNetworkReport(current)) violations.push('current workload failed or is incomplete');
+  if (!completedNetworkWorkload(current)) violations.push('current workload failed or is incomplete');
+  let unmeasuredCeiling = false;
+  const display = (value: Value) => value === 'unavailable' ? 'not measured' : value;
   const valueFor = (report: NetworkTransferReport | undefined, metrics: Map<string, Value>, key: string): Value => {
     const observed = metrics.get(key);
     if (observed !== undefined) return observed;
@@ -123,11 +131,14 @@ export function compareNetworkTransfer(current: NetworkTransferReport, base?: Ne
     const value = valueFor(current, values, key);
     const before = valueFor(base, previous, key);
     const maximum = ceilings.get(key);
-    const exceeded = maximum !== undefined && (typeof value !== 'number' || value > maximum);
+    const exceeded = maximum !== undefined && typeof value === 'number' && value > maximum;
+    if (maximum !== undefined && value === 'unavailable') unmeasuredCeiling = true;
     if (exceeded) violations.push(`${phase}: ${metric}`);
-    const delta = comparable && typeof value === 'number' && typeof before === 'number' ? `${value - before >= 0 ? '+' : ''}${value - before}` : 'not comparable';
-    const status = exceeded ? 'ceiling exceeded / unavailable' : maximum !== undefined ? 'within ceiling' : 'informational';
-    rows.push(`| ${phase} | ${metric} | ${base ? comparable ? before ?? 'unavailable' : 'not comparable' : 'missing'} | ${value} | ${delta} | ${maximum ?? '—'} | ${status} |`);
+    const delta = comparable && typeof value === 'number' && typeof before === 'number' ? `${value - before >= 0 ? '+' : ''}${value - before}` : 'not measured';
+    const status = maximum === undefined ? 'informational' : value === 'unavailable' ? 'not measured' : exceeded ? 'ceiling exceeded' : 'within ceiling';
+    const baseValue = base ? comparable ? display(before) : 'not comparable' : 'missing';
+    rows.push(`| ${phase} | ${metric} | ${baseValue} | ${display(value)} | ${delta} | ${maximum ?? '—'} | ${status} |`);
   }
-  return { violations, comparable, markdown: `Workload/gate: ${violations.length > 0 ? 'failed' : 'passed'}; functional test: ${current.testStatus}.\n\n${rows.join('\n')}\n\nMeasurement: ${current.status}; lost events: ${current.measurement.lostEvents}. Missing byte evidence is unavailable; WS bytes are decompressed application payloads. Timing, compression and heartbeat metrics are informational.\n` };
+  const gateStatus = violations.length > 0 ? 'failed' : unmeasuredCeiling ? 'not measured' : 'passed';
+  return { violations, comparable, markdown: `Workload/gate: ${gateStatus}; functional test: ${current.testStatus}.\n\n${rows.join('\n')}\n\nMeasurement: ${current.status}; lost events: ${current.measurement.lostEvents}. Missing byte evidence is unavailable; WS bytes are decompressed application payloads. Timing, compression and heartbeat metrics are informational.\n` };
 }

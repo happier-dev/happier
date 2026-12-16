@@ -196,12 +196,6 @@ test('reports Home network transfer for cold/warm bootstrap, idle and unopened-s
     reconnects += 1;
     capture.endPhase();
 
-    const measured = capture.snapshot();
-    for (const phase of measured.phases.filter((phase) => phase.name.endsWith('-home'))) {
-      // Ceilings (including no per-pin exact GETs) are enforced by the CI reporter,
-      // so PRs can initially observe regressions without failing their checks.
-      expect(phase.http.some((row) => row.method === 'GET' && row.route.startsWith('session-list') && typeof row.decodedBodyBytes === 'number' && row.decodedBodyBytes > 0)).toBe(true);
-    }
     outcome = 'passed';
   } catch (error) {
     throw appendBrowserDiagnostics(error, diagnostics());

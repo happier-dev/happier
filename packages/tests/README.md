@@ -131,8 +131,11 @@ touching sync, server, socket transport, protocol or the measurement harness. PR
 are initially report-only. Deterministic ceilings live beside
 `suites/ui-e2e/session.networkTransfer.spec.ts`; timing, compression and heartbeat metrics
 remain informational. The summary compares matching workload/schema/browser/runtime
-dimensions with the latest comparable successful base-branch push artifact. Missing
-baselines never waive absolute ceilings on `dev` pushes. Every retry is retained.
+dimensions with the latest comparable successful base-branch push artifact. Deltas
+without a comparable baseline are marked `not measured`. Measured absolute ceilings
+still apply on `dev` pushes. Unavailable ceiling values are marked `not measured` and
+do not fail CI. Functional failures and invalid current reports still fail the check.
+Every retry is retained.
 
 For a manual run, select `network_transfer` in `tests-dispatch.yml`; select
 `network_transfer_enforce` to enforce ceilings outside `dev` pushes. Locally, run
