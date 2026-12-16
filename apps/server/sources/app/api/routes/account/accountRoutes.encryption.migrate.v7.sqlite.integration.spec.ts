@@ -11,11 +11,8 @@ import {
     it,
     vi,
 } from "vitest";
-import {
-    serializerCompiler,
-    validatorCompiler,
-    ZodTypeProvider,
-} from "fastify-type-provider-zod";
+import type { ZodTypeProvider } from "fastify-type-provider-zod";
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import {
     signAccountContentKeyBindingV1,
     attachAccountEncryptionMigrateProofSignatureV1,
@@ -34,7 +31,6 @@ import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
     encodePlainArtifactStoredContent,
     openSessionDataKeyBundleV0,
-    sealEncryptedDataKeyEnvelopeV1,
     sealSessionDataKeyBundleV0,
     StoredContentPublicShareCreateResponseV1Schema,
 } from "@happier-dev/protocol";
@@ -184,8 +180,9 @@ function createTestApp() {
         logger: false,
         bodyLimit: 1024 * 1024 * 100,
     });
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    // The production request and response admission (api.ts). The library
+    // serializer encodes responses, which one-way content transforms refuse.
+    enableSchemaValidation(app);
     const typed = app.withTypeProvider<ZodTypeProvider>() as any;
     typed.decorate("authenticate", async (request: any, reply: any) => {
         const userId = request.headers["x-test-user-id"];
@@ -427,7 +424,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
             tempDirPrefix: "happier-account-encryption-migrate-v7-",
             initEncrypt: true,
             initFiles: true,
-            env: { HAPPIER_SQLITE_CONNECTION_LIMIT: "2" },
+            env: { HAPPIER_SQLITE_CONNECTION_LIMIT: "2", HAPPIER_PUBLIC_SERVER_URL: 'https://migration.example.test' },
         });
     }, 120_000);
 
@@ -456,30 +453,58 @@ describe("account encryption migration .7 SQLite matrix", () => {
         await harness.close();
     });
 
-    async function createRecipient(encryptionMode: 'plain' | 'e2ee', marker: number, settingsVersion = 0) {
+    // A retained-key Plain Account turns E2EE on only for its current signed PQ
+    // recipient, proven with ML-DSA: the app enrolls it first
+    // (convertAccountEncryptionMode, prepare_pq_enrollment) and the route has
+    // refused classical-only requests since the PQ writer switch was removed.
+    type RetainedAccountKeys = { recoverySecret: Uint8Array; randomBytes: (length: number) => Uint8Array;
+        signing: ReturnType<typeof deriveEd25519KeyPair>; id?: string; enrollment?: AccountPqEnrollmentV1 };
+
+    function createRetainedAccountKeys(): RetainedAccountKeys {
+        // A fresh secret per Account: an identity never collides with an Account an earlier case left behind.
+        const recoverySecret = globalThis.crypto.getRandomValues(new Uint8Array(32));
+        return { recoverySecret, randomBytes: length => globalThis.crypto.getRandomValues(new Uint8Array(length)),
+            signing: deriveEd25519KeyPair(recoverySecret) };
+    }
+
+    async function enrollRetainedAccount(row: Readonly<{ id: string }>, keys: RetainedAccountKeys) {
         const homeId = await getOrCreateServerIdentityId();
-        const recoverySecret = new Uint8Array(32).fill(marker);
-        const randomBytes = (length: number) => new Uint8Array(length).fill(marker + 1);
-        const signing = deriveEd25519KeyPair(recoverySecret);
-        const binding = createSignedContentKeyBinding(signing.secretKey);
-        const identity = { publicKey: privacyKit.encodeHex(signing.publicKey),
-            contentPublicKey: privacyKit.decodeBase64(binding.contentPublicKey),
-            contentPublicKeySig: privacyKit.decodeBase64(binding.contentPublicKeySig) };
-        const { id, seq } = await db.account.create({ data: { encryptionMode, settingsVersion, ...identity }, select: { id: true, seq: true } });
-        const enrollment = await createFirstAccountPqEnrollmentFromRecoverySecretV1({ accountId: id, homeId, recoverySecret, randomBytes });
-        await db.account.update({ where: { id }, data: {
+        const enrollment = await createFirstAccountPqEnrollmentFromRecoverySecretV1({ accountId: row.id, homeId,
+            recoverySecret: keys.recoverySecret, randomBytes: keys.randomBytes });
+        keys.id = row.id;
+        keys.enrollment = enrollment;
+        return db.account.update({ where: { id: row.id }, data: {
             pqSigningPublicKey: privacyKit.decodeBase64(enrollment.binding.mlDsa65Pk, 'base64url'),
             xWingContentPublicKey: privacyKit.decodeBase64(enrollment.binding.xWingDraft11Pk, 'base64url'),
             pqEnrollmentIncumbentSignature: privacyKit.decodeBase64(enrollment.incumbentSignature, 'base64url'),
             pqEnrollmentPossessionSignature: privacyKit.decodeBase64(enrollment.possessionSignature, 'base64url'),
             pqEnrollmentPredecessorInstallations: enrollment.binding.predecessorInstallations,
         } });
-        return { id, seq, signing, binding, identity, enrollment, recoverySecret, randomBytes };
+    }
+
+    async function createRecipient(encryptionMode: 'plain' | 'e2ee', marker: number, settingsVersion = 0) {
+        const keys = { ...createRetainedAccountKeys(), randomBytes: (length: number) => new Uint8Array(length).fill(marker + 1) };
+        const { recoverySecret, randomBytes, signing } = keys;
+        const binding = createSignedContentKeyBinding(signing.secretKey);
+        const identity = { publicKey: privacyKit.encodeHex(signing.publicKey),
+            contentPublicKey: privacyKit.decodeBase64(binding.contentPublicKey),
+            contentPublicKeySig: privacyKit.decodeBase64(binding.contentPublicKeySig) };
+        const { id, seq } = await db.account.create({ data: { encryptionMode, settingsVersion, ...identity }, select: { id: true, seq: true } });
+        await enrollRetainedAccount({ id }, keys);
+        return { id, seq, signing, binding, identity, enrollment: keys.enrollment!, recoverySecret, randomBytes };
+    }
+
+    async function signRetainedPlainToE2eeRequest(
+        owner: RetainedAccountKeys,
+        params: Readonly<{ request: AccountEncryptionMigrateUnsignedRequest }>,
+    ): Promise<AccountEncryptionMigrateRequest> {
+        if (!owner.id || !owner.enrollment) throw new Error('Enroll the retained Account first');
+        return signRecipientConversion({ ...params.request, targetAccountRecipient: owner.enrollment }, { ...owner, id: owner.id });
     }
 
     async function signRecipientConversion(
         request: AccountEncryptionMigrateUnsignedRequest,
-        owner: Awaited<ReturnType<typeof createRecipient>>,
+        owner: Readonly<{ id: string; signing: RetainedAccountKeys['signing']; recoverySecret: Uint8Array; randomBytes: (length: number) => Uint8Array }>,
     ): Promise<AccountEncryptionMigrateRequest> {
         const continuation = createAccountEncryptionMigrationContinuationV1(createAccountEncryptionMigrateRequestBindingDigestV1({
             request, accountId: owner.id, sourceMode: 'plain',
@@ -839,13 +864,14 @@ describe("account encryption migration .7 SQLite matrix", () => {
             HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
             HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST: "server_sealed",
         });
-        const signing = tweetnacl.sign.keyPair();
+        const retained = createRetainedAccountKeys();
+        const { signing } = retained;
         const binding = createSignedContentKeyBinding(signing.secretKey);
-        const account = await db.account.create({ data: {
+        const account = await enrollRetainedAccount(await db.account.create({ data: {
             publicKey: privacyKit.encodeHex(new Uint8Array(signing.publicKey)),
             contentPublicKey: Buffer.from(binding.contentPublicKey, "base64"),
             contentPublicKeySig: Buffer.from(binding.contentPublicKeySig, "base64"), encryptionMode: "plain",
-        } });
+        } }), retained);
         const artifactId = randomUUID();
         const privateBlobs = [Uint8Array.of(0, 255, 12), Uint8Array.of(255, 0, 128)].map(bytes => ({ blobId: randomUUID(), bytes }));
         const binaryBody = (index: number) => ({ blobId: privateBlobs[index]!.blobId, mime: 'application/octet-stream',
@@ -870,12 +896,12 @@ describe("account encryption migration .7 SQLite matrix", () => {
         }
         // The server's E2EE boundary is deliberately opaque. Client codec
         // round-trip tests separately prove these replacement bodies are opened.
-        const encryptedKey = privacyKit.encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
-            purpose: 'artifact',
-            suite: 'legacy',
-            dataKey: new Uint8Array(32).fill(27), recipientPublicKey: privacyKit.decodeBase64(binding.contentPublicKey),
-            randomBytes: length => new Uint8Array(length).fill(29),
-        })));
+        // Plain -> E2EE admits the Account's current PQ recipient, so the owner key is sealed OTHER to it.
+        if (!retained.enrollment) throw new Error('Enroll the retained Account first');
+        const encryptedKey = (await sealAccountRecipientDataKey({
+            purpose: 'artifact', dataKey: new Uint8Array(32).fill(27), randomBytes: retained.randomBytes,
+            recipient: { kind: 'other', recipient: projectVerifiedOtherResourceRecipientV1(retained.enrollment.binding) },
+        })).encryptedDataKey;
         const encryptedHeader = privacyKit.encodeBase64(new Uint8Array([2, 11, 12]));
         const encryptedBody = privacyKit.encodeBase64(new Uint8Array([2, 21, 22]));
         const encryptedRevision = privacyKit.encodeBase64(new Uint8Array([2, 31, 32]));
@@ -912,8 +938,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
                             body: toMode === "plain" ? plainRevision : encryptedRevision }],
                     }] },
                 };
-                const payload = toMode === "e2ee" ? signPlainToE2eeRequest({ accountId: account.id,
-                    signingSecretKey: signing.secretKey, request: { ...unsigned, keyProof: {
+                const payload = toMode === "e2ee" ? await signRetainedPlainToE2eeRequest(retained, { request: { ...unsigned, keyProof: {
                         v: 1, publicKey: privacyKit.encodeBase64(new Uint8Array(signing.publicKey)), ...binding,
                     } } }) : unsigned;
                 const options = { method: "POST" as const, url: "/v1/account/encryption/migrate",
@@ -996,12 +1021,13 @@ describe("account encryption migration .7 SQLite matrix", () => {
 
     it.each(["plain", "e2ee"] as const)("converts current Project Trust atomically without history and replays exact row acknowledgements (%s source)", async (fromMode) => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional", HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1", HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_SETTINGS_AT_REST: "none" });
-        const signing = tweetnacl.sign.keyPair();
+        const retained = createRetainedAccountKeys();
+        const { signing } = retained;
         const binding = createSignedContentKeyBinding(signing.secretKey);
-        const account = await db.account.create({ data: {
+        const account = await enrollRetainedAccount(await db.account.create({ data: {
             publicKey: privacyKit.encodeHex(new Uint8Array(signing.publicKey)), contentPublicKey: Buffer.from(binding.contentPublicKey, "base64"),
             contentPublicKeySig: Buffer.from(binding.contentPublicKeySig, "base64"), encryptionMode: fromMode, settings: null,
-        } });
+        } }), retained);
         const project = { serverId: "home", projectId: randomUUID() };
         const key = `@happier/account/project-trust/v1/home/${project.projectId}`;
         const value = { project, reviewedEffectDigest: "reviewed-effect", approvedAtMs: 1 };
@@ -1032,17 +1058,17 @@ describe("account encryption migration .7 SQLite matrix", () => {
             todos: { action: "assert_empty" as const }, artifacts: { action: "assert_empty" as const }, sessions: { action: "assert_empty" as const }, ...EMPTY_AMENDMENT9_DIRECTIVES,
             projectTrust: { items: [{ project, expectedRevision: 3, content }, workflowItem] },
         };
-        const buildRequest = (candidate: typeof base | Omit<typeof base, "projectTrust">) => toMode === "e2ee" ? signPlainToE2eeRequest({ accountId: account.id, signingSecretKey: signing.secretKey,
+        const buildRequest = async (candidate: typeof base | Omit<typeof base, "projectTrust">) => toMode === "e2ee" ? signRetainedPlainToE2eeRequest(retained, {
             request: { ...candidate, keyProof: { v: 1, publicKey: privacyKit.encodeBase64(new Uint8Array(signing.publicKey)), ...binding } },
         }) : candidate;
         const app = createTestApp();
         try {
-            const options = { method: "POST" as const, url: "/v1/account/encryption/migrate", headers: { "x-test-user-id": account.id, ...currentCompatibilityHeaders() }, payload: buildRequest(base) };
+            const options = { method: "POST" as const, url: "/v1/account/encryption/migrate", headers: { "x-test-user-id": account.id, ...currentCompatibilityHeaders() }, payload: await buildRequest(base) };
             const { projectTrust: _trust, ...missing } = base;
             for (const candidate of [missing, { ...base, projectTrust: { items: [{ project, expectedRevision: 3, content }] } },
                 { ...base, projectTrust: { items: [{ project, expectedRevision: 2, content }, workflowItem] } },
                 { ...base, projectTrust: { items: [{ project, expectedRevision: 3, content: source }, workflowItem] } }]) {
-                expect((await app.inject({ ...options, payload: buildRequest(candidate) })).statusCode).toBe(400);
+                expect((await app.inject({ ...options, payload: await buildRequest(candidate) })).statusCode).toBe(400);
                 expect((await db.account.findUniqueOrThrow({ where: { id: account.id } })).encryptionMode).toBe(fromMode);
                 expect((await db.userKVStore.findUniqueOrThrow({ where: { accountId_key: { accountId: account.id, key } } })).version).toBe(3);
                 expect((await db.userKVStore.findUniqueOrThrow({ where: { accountId_key: { accountId: account.id, key: workflowKey } } })).version).toBe(7);
@@ -1150,11 +1176,12 @@ describe("account encryption migration .7 SQLite matrix", () => {
 
     it.each(['plain', 'e2ee'] as const)('converts populated Provider catalog atomically and refuses omitted, stale or mixed coverage (%s source)', async fromMode => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1', HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_SETTINGS_AT_REST: 'none' });
-        const signing = tweetnacl.sign.keyPair();
+        const retained = createRetainedAccountKeys();
+        const { signing } = retained;
         const binding = createSignedContentKeyBinding(signing.secretKey);
-        const account = await db.account.create({ data: { publicKey: privacyKit.encodeHex(new Uint8Array(signing.publicKey)),
+        const account = await enrollRetainedAccount(await db.account.create({ data: { publicKey: privacyKit.encodeHex(new Uint8Array(signing.publicKey)),
             contentPublicKey: privacyKit.decodeBase64(binding.contentPublicKey), contentPublicKeySig: privacyKit.decodeBase64(binding.contentPublicKeySig),
-            encryptionMode: fromMode, settings: null } });
+            encryptionMode: fromMode, settings: null } }), retained);
         const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
             connections: [{ v: 1, id: 'pc_a', source: { kind: 'contribution', contributionKey: 'plugin/provider' },
                 role: 'default', displayName: 'Provider', displayNameMode: 'automatic', revision: 2, createdAt: 1, updatedAt: 2 }],
@@ -1178,8 +1205,8 @@ describe("account encryption migration .7 SQLite matrix", () => {
             todos: { action: 'assert_empty' as const }, artifacts: { action: 'assert_empty' as const }, sessions: { action: 'assert_empty' as const }, ...EMPTY_AMENDMENT9_DIRECTIVES,
             providerConnections: { expectedRevision: 7, content: seal(toMode) },
         };
-        const buildRequest = (candidate: typeof base | Omit<typeof base, 'providerConnections'>) => toMode === 'e2ee'
-            ? signPlainToE2eeRequest({ accountId: account.id, signingSecretKey: signing.secretKey,
+        const buildRequest = async (candidate: typeof base | Omit<typeof base, 'providerConnections'>) => toMode === 'e2ee'
+            ? signRetainedPlainToE2eeRequest(retained, {
                 request: { ...candidate, keyProof: { v: 1, publicKey: privacyKit.encodeBase64(new Uint8Array(signing.publicKey)), ...binding } } }) : candidate;
         const app = createTestApp();
         const options = { method: 'POST' as const, url: '/v1/account/encryption/migrate', headers: { 'x-test-user-id': account.id, ...currentCompatibilityHeaders() } };
@@ -1187,15 +1214,15 @@ describe("account encryption migration .7 SQLite matrix", () => {
         try {
             const { providerConnections: _provider, ...missing } = base;
             for (const candidate of [missing, { ...base, providerConnections: { ...base.providerConnections, expectedRevision: 6 } }]) {
-                const response = await app.inject({ ...options, payload: buildRequest(candidate) });
+                const response = await app.inject({ ...options, payload: await buildRequest(candidate) });
                 expect(response.statusCode, response.body).toBe(400);
                 expect(await db.account.findUniqueOrThrow({ where: { id: account.id } })).toEqual(account);
                 expect(await db.userKVStore.findMany({ where: { accountId: account.id } })).toEqual(before);
             }
             // Wrong target mode is strict ingress; it never reaches the transaction.
-            const mixed = { ...buildRequest(base), providerConnections: { ...base.providerConnections, content: seal(fromMode) } };
+            const mixed = { ...await buildRequest(base), providerConnections: { ...base.providerConnections, content: seal(fromMode) } };
             expect((await app.inject({ ...options, payload: mixed })).statusCode).toBe(400);
-            const payload = buildRequest(base);
+            const payload = await buildRequest(base);
             if (fromMode === 'plain') {
                 for (const rawCatalog of [{ ...catalog, futureCredential: { secretRef: 'unclassified-secret' } }]) {
                     const rawContent = { t: 'plain', v: rawCatalog };
@@ -1227,11 +1254,12 @@ describe("account encryption migration .7 SQLite matrix", () => {
 
     it.each(['plain', 'e2ee'] as const)('retains harmless Provider stored metadata through signed mode conversion (%s source)', async fromMode => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1', HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_SETTINGS_AT_REST: 'none' });
-        const signing = tweetnacl.sign.keyPair();
+        const retained = createRetainedAccountKeys();
+        const { signing } = retained;
         const binding = createSignedContentKeyBinding(signing.secretKey);
-        const account = await db.account.create({ data: { publicKey: privacyKit.encodeHex(new Uint8Array(signing.publicKey)),
+        const account = await enrollRetainedAccount(await db.account.create({ data: { publicKey: privacyKit.encodeHex(new Uint8Array(signing.publicKey)),
             contentPublicKey: privacyKit.decodeBase64(binding.contentPublicKey), contentPublicKeySig: privacyKit.decodeBase64(binding.contentPublicKeySig),
-            encryptionMode: fromMode, settings: null } });
+            encryptionMode: fromMode, settings: null } }), retained);
         const rawCatalog = { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, retainedDisplayNote: 'complete retained metadata',
             connections: [{ v: 1, id: 'pc_retained', source: { kind: 'contribution', contributionKey: 'plugin/provider' },
                 role: 'default', displayName: 'Provider', displayNameMode: 'automatic', revision: 2, createdAt: 1, updatedAt: 2,
@@ -1248,7 +1276,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
             connectedServices: { action: 'assert_empty' as const }, automations: { action: 'assert_empty' as const }, machines: { action: 'assert_empty' as const },
             todos: { action: 'assert_empty' as const }, artifacts: { action: 'assert_empty' as const }, sessions: { action: 'assert_empty' as const }, ...EMPTY_AMENDMENT9_DIRECTIVES,
             providerConnections: { expectedRevision: 7, content: seal(toMode) } };
-        const payload = toMode === 'e2ee' ? signPlainToE2eeRequest({ accountId: account.id, signingSecretKey: signing.secretKey,
+        const payload = toMode === 'e2ee' ? await signRetainedPlainToE2eeRequest(retained, {
             request: { ...candidate, keyProof: { v: 1, publicKey: privacyKit.encodeBase64(new Uint8Array(signing.publicKey)), ...binding } } }) : candidate;
         const app = createTestApp();
         const options = { method: 'POST' as const, url: '/v1/account/encryption/migrate', headers: { 'x-test-user-id': account.id, ...currentCompatibilityHeaders() }, payload };
@@ -1292,11 +1320,12 @@ describe("account encryption migration .7 SQLite matrix", () => {
         { fromMode: 'e2ee', receiverKind: 'session' },
     ] as const)('converts private Follow rules atomically with complete census and exact replay ($fromMode source, $receiverKind receiver)', async ({ fromMode, receiverKind }) => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1', HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_SETTINGS_AT_REST: 'none' });
-        const signing = tweetnacl.sign.keyPair();
+        const retained = createRetainedAccountKeys();
+        const { signing } = retained;
         const binding = createSignedContentKeyBinding(signing.secretKey);
-        const account = await db.account.create({ data: { publicKey: privacyKit.encodeHex(new Uint8Array(signing.publicKey)),
+        const account = await enrollRetainedAccount(await db.account.create({ data: { publicKey: privacyKit.encodeHex(new Uint8Array(signing.publicKey)),
             contentPublicKey: privacyKit.decodeBase64(binding.contentPublicKey), contentPublicKeySig: privacyKit.decodeBase64(binding.contentPublicKeySig),
-            encryptionMode: fromMode, settings: null } });
+            encryptionMode: fromMode, settings: null } }), retained);
         const toMode = fromMode === 'plain' ? 'e2ee' as const : 'plain' as const;
         const definition = SessionFollowRuleDefinitionV1Schema.parse({ v: 1, enabled: true, policy: { preset: 'important' },
             filter: { show: ['sessions', 'runs'], startedBy: ['you'], scope: 'all_accessible', attention: 'any', homeServerIds: ['home'], audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, source: 'all' } });
@@ -1318,9 +1347,9 @@ describe("account encryption migration .7 SQLite matrix", () => {
             expectedContentKeyFingerprint: fingerprints.contentKeyFingerprint, expectedSettingsVersion: 0, settingsContent: null,
             connectedServices: { action: 'assert_empty' as const }, automations: { action: 'assert_empty' as const }, machines: { action: 'assert_empty' as const },
             todos: { action: 'assert_empty' as const }, artifacts: { action: 'assert_empty' as const }, sessions: { action: 'assert_empty' as const }, ...EMPTY_AMENDMENT9_DIRECTIVES };
-        const buildRequest = (sessionFollowRules?: { items: { ruleId: string; receiver: typeof receiver; expectedVersion: number; content: ReturnType<typeof content> }[] }) => {
+        const buildRequest = async (sessionFollowRules?: { items: { ruleId: string; receiver: typeof receiver; expectedVersion: number; content: ReturnType<typeof content> }[] }) => {
             const request = { ...base, ...(sessionFollowRules ? { sessionFollowRules } : {}) };
-            return toMode === 'e2ee' ? signPlainToE2eeRequest({ accountId: account.id, signingSecretKey: signing.secretKey,
+            return toMode === 'e2ee' ? signRetainedPlainToE2eeRequest(retained, {
                 request: { ...request, keyProof: { v: 1, publicKey: privacyKit.encodeBase64(new Uint8Array(signing.publicKey)), ...binding } } }) : request;
         };
         const app = createTestApp();
@@ -1332,12 +1361,12 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 expect(await updateAccountEncryptionMode({ accountId: account.id, mode: 'plain' })).toEqual({ status: 'migration_required' });
             }
             for (const directive of [undefined, { items: [] }, { items: [{ ruleId: 'rule-a', receiver, expectedVersion: 3, content: content(toMode) }] }]) {
-                const refused = await app.inject({ ...options, payload: buildRequest(directive) });
+                const refused = await app.inject({ ...options, payload: await buildRequest(directive) });
                 expect(refused.statusCode, refused.body).toBe(400);
                 expect(await db.account.findUniqueOrThrow({ where: { id: account.id } })).toEqual(account);
                 expect(await db.userKVStore.findMany({ where: { accountId: account.id } })).toEqual(before);
             }
-            const payload = buildRequest({ items: [{ ruleId: 'rule-a', receiver, expectedVersion: 4, content: content(toMode) }] });
+            const payload = await buildRequest({ items: [{ ruleId: 'rule-a', receiver, expectedVersion: 4, content: content(toMode) }] });
             const trigger = `follow_before_mode_${randomUUID().replaceAll('-', '')}`;
             await db.$executeRawUnsafe(`CREATE TRIGGER "${trigger}" BEFORE UPDATE OF "encryptionMode" ON "Account"
                 FOR EACH ROW WHEN OLD."id" = ${sqliteString(account.id)} AND NEW."encryptionMode" = ${sqliteString(toMode)}
@@ -1394,11 +1423,12 @@ describe("account encryption migration .7 SQLite matrix", () => {
 
     it.each(['plain', 'e2ee'] as const)('converts all five D9 catalogs in one transaction with exact replay and retained tombstones (%s source)', async fromMode => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1', HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_SETTINGS_AT_REST: 'none' });
-        const signing = tweetnacl.sign.keyPair();
+        const retained = createRetainedAccountKeys();
+        const { signing } = retained;
         const binding = createSignedContentKeyBinding(signing.secretKey);
-        const account = await db.account.create({ data: { publicKey: privacyKit.encodeHex(new Uint8Array(signing.publicKey)),
+        const account = await enrollRetainedAccount(await db.account.create({ data: { publicKey: privacyKit.encodeHex(new Uint8Array(signing.publicKey)),
             contentPublicKey: privacyKit.decodeBase64(binding.contentPublicKey), contentPublicKeySig: privacyKit.decodeBase64(binding.contentPublicKeySig),
-            encryptionMode: fromMode, settings: null } });
+            encryptionMode: fromMode, settings: null } }), retained);
         const service = { pluginId: 'happier.connected-account.example', localId: 'cloud' };
         const consumer = { pluginId: 'happier.agent.example', localId: 'coding' };
         const catalogs = [
@@ -1435,8 +1465,8 @@ describe("account encryption migration .7 SQLite matrix", () => {
             connectedServices: { action: 'assert_empty' as const }, automations: { action: 'assert_empty' as const }, machines: { action: 'assert_empty' as const },
             todos: { action: 'assert_empty' as const }, artifacts: { action: 'assert_empty' as const }, sessions: { action: 'assert_empty' as const }, ...EMPTY_AMENDMENT9_DIRECTIVES };
         const directives = Object.fromEntries(catalogs.map(catalog => [catalog.field, { expectedRevision: 7, content: seal(catalog, toMode) }]));
-        const buildRequest = (candidate: typeof base) => toMode === 'e2ee'
-            ? signPlainToE2eeRequest({ accountId: account.id, signingSecretKey: signing.secretKey,
+        const buildRequest = async (candidate: typeof base) => toMode === 'e2ee'
+            ? signRetainedPlainToE2eeRequest(retained, {
                 request: { ...candidate, keyProof: { v: 1, publicKey: privacyKit.encodeBase64(new Uint8Array(signing.publicKey)), ...binding } } }) : candidate;
         const app = createTestApp();
         const options = { method: 'POST' as const, url: '/v1/account/encryption/migrate', headers: { 'x-test-user-id': account.id, ...currentCompatibilityHeaders() } };
@@ -1446,7 +1476,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 const omitted = { ...directives }; delete omitted[catalog.field];
                 for (const changed of [omitted, { ...directives, [catalog.field]: { expectedRevision: 6, content: seal(catalog, toMode) } },
                     { ...directives, [catalog.field]: { expectedRevision: 7, content: null } }]) {
-                    const response = await app.inject({ ...options, payload: buildRequest({ ...base, ...changed }) });
+                    const response = await app.inject({ ...options, payload: await buildRequest({ ...base, ...changed }) });
                     expect(response.statusCode, `${catalog.field}: ${response.body}`).toBe(400);
                     expect(await db.account.findUniqueOrThrow({ where: { id: account.id } })).toEqual(account);
                     expect(await db.userKVStore.findMany({ where: { accountId: account.id } })).toEqual(before);
@@ -1454,14 +1484,14 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 // The canonical signer rejects mode-invalid inputs itself. Alter a
                 // valid signed request to exercise HTTP admission, not signer setup.
                 const wrongModeResponse = await app.inject({ ...options, payload: {
-                    ...buildRequest({ ...base, ...directives }),
+                    ...await buildRequest({ ...base, ...directives }),
                     [catalog.field]: { expectedRevision: 7, content: seal(catalog, fromMode) },
                 } });
                 expect(wrongModeResponse.statusCode, `${catalog.field}: ${wrongModeResponse.body}`).toBe(400);
                 expect(await db.account.findUniqueOrThrow({ where: { id: account.id } })).toEqual(account);
                 expect(await db.userKVStore.findMany({ where: { accountId: account.id } })).toEqual(before);
             }
-            const payload = buildRequest({ ...base, ...directives });
+            const payload = await buildRequest({ ...base, ...directives });
             const response = await app.inject({ ...options, payload });
             expect(response.statusCode, response.body).toBe(200);
             for (const catalog of catalogs) {
@@ -1481,7 +1511,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
             const deletedBase = { ...base, toMode: fromMode, expectedAccountVersion: current.seq,
                 expectedSettingsVersion: current.settingsVersion,
                 ...Object.fromEntries(catalogs.map(catalog => [catalog.field, { expectedRevision: 11, content: null }])) };
-            const deletedPayload = fromMode === 'e2ee' ? signPlainToE2eeRequest({ accountId: account.id, signingSecretKey: signing.secretKey,
+            const deletedPayload = fromMode === 'e2ee' ? await signRetainedPlainToE2eeRequest(retained, {
                 request: { ...deletedBase, keyProof: { v: 1, publicKey: privacyKit.encodeBase64(new Uint8Array(signing.publicKey)), ...binding } } }) : deletedBase;
             const deletedBefore = await db.userKVStore.findMany({ where: { accountId: account.id } });
             const deletedResponse = await app.inject({ ...options, payload: deletedPayload });
@@ -1496,11 +1526,12 @@ describe("account encryption migration .7 SQLite matrix", () => {
 
     it.each(['plain', 'e2ee'] as const)('converts all D10 singleton catalogs atomically with exact replay and retained tombstones (%s source)', async fromMode => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1' });
-        const signing = tweetnacl.sign.keyPair();
+        const retained = createRetainedAccountKeys();
+        const { signing } = retained;
         const binding = createSignedContentKeyBinding(signing.secretKey);
-        const account = await db.account.create({ data: { publicKey: privacyKit.encodeHex(new Uint8Array(signing.publicKey)),
+        const account = await enrollRetainedAccount(await db.account.create({ data: { publicKey: privacyKit.encodeHex(new Uint8Array(signing.publicKey)),
             contentPublicKey: privacyKit.decodeBase64(binding.contentPublicKey), contentPublicKeySig: privacyKit.decodeBase64(binding.contentPublicKeySig),
-            encryptionMode: fromMode, settings: null } });
+            encryptionMode: fromMode, settings: null } }), retained);
         const catalogs = [
             { field: 'remoteHosts', key: '@happier/account/remote-hosts/v1/catalog', kind: 'account_remote_host_catalog', value: { v: 1,
                 hosts: [{ id: 'retained-host', name: 'Build box', ssh: { target: 'builder@localhost', authMode: 'agent' },
@@ -1528,8 +1559,8 @@ describe("account encryption migration .7 SQLite matrix", () => {
             connectedServices: { action: 'assert_empty' as const }, automations: { action: 'assert_empty' as const }, machines: { action: 'assert_empty' as const },
             todos: { action: 'assert_empty' as const }, artifacts: { action: 'assert_empty' as const }, sessions: { action: 'assert_empty' as const }, ...EMPTY_AMENDMENT9_DIRECTIVES };
         const directives = Object.fromEntries(catalogs.map(catalog => [catalog.field, { expectedRevision: 7, content: seal(catalog, toMode) }]));
-        const buildRequest = (candidate: typeof base) => toMode === 'e2ee'
-            ? signPlainToE2eeRequest({ accountId: account.id, signingSecretKey: signing.secretKey,
+        const buildRequest = async (candidate: typeof base) => toMode === 'e2ee'
+            ? signRetainedPlainToE2eeRequest(retained, {
                 request: { ...candidate, keyProof: { v: 1, publicKey: privacyKit.encodeBase64(new Uint8Array(signing.publicKey)), ...binding } } }) : candidate;
         const app = createTestApp();
         const options = { method: 'POST' as const, url: '/v1/account/encryption/migrate', headers: { 'x-test-user-id': account.id, ...currentCompatibilityHeaders() } };
@@ -1539,21 +1570,21 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 const omitted = { ...directives }; delete omitted[catalog.field];
                 for (const changed of [omitted, { ...directives, [catalog.field]: { expectedRevision: 6, content: seal(catalog, toMode) } },
                     { ...directives, [catalog.field]: { expectedRevision: 7, content: null } }]) {
-                    const response = await app.inject({ ...options, payload: buildRequest({ ...base, ...changed }) });
+                    const response = await app.inject({ ...options, payload: await buildRequest({ ...base, ...changed }) });
                     expect(response.statusCode, response.body).toBe(400);
                     expect(await db.account.findUniqueOrThrow({ where: { id: account.id } })).toEqual(account);
                     expect(await db.userKVStore.findMany({ where: { accountId: account.id } })).toEqual(before);
                 }
                 // Sign a valid target first, then tamper with its envelope to reach HTTP admission.
                 const wrongModeResponse = await app.inject({ ...options, payload: {
-                    ...buildRequest({ ...base, ...directives }),
+                    ...await buildRequest({ ...base, ...directives }),
                     [catalog.field]: { expectedRevision: 7, content: seal(catalog, fromMode) },
                 } });
                 expect(wrongModeResponse.statusCode, wrongModeResponse.body).toBe(400);
                 expect(await db.account.findUniqueOrThrow({ where: { id: account.id } })).toEqual(account);
                 expect(await db.userKVStore.findMany({ where: { accountId: account.id } })).toEqual(before);
             }
-            const payload = buildRequest({ ...base, ...directives });
+            const payload = await buildRequest({ ...base, ...directives });
             if (fromMode === 'plain') {
                 for (const catalog of catalogs) {
                     const collection = 'hosts' in catalog.value ? 'hosts' : 'channels' in catalog.value ? 'channels' : 'entries';
@@ -1594,20 +1625,21 @@ describe("account encryption migration .7 SQLite matrix", () => {
             expect(await db.account.findUniqueOrThrow({ where: { id: account.id } })).toEqual(committedAccount);
             expect(await db.accountChange.findMany({ where: { accountId: account.id }, orderBy: { cursor: 'asc' } })).toEqual(committedChanges);
             // A retained deletion has no content to reseal and keeps its exact revision.
-            const deletedSigning = tweetnacl.sign.keyPair();
+            const deletedRetained = createRetainedAccountKeys();
+            const { signing: deletedSigning } = deletedRetained;
             const deletedBinding = createSignedContentKeyBinding(deletedSigning.secretKey);
-            const tombstoneAccount = await db.account.create({ data: { publicKey: privacyKit.encodeHex(new Uint8Array(deletedSigning.publicKey)),
+            const tombstoneAccount = await enrollRetainedAccount(await db.account.create({ data: { publicKey: privacyKit.encodeHex(new Uint8Array(deletedSigning.publicKey)),
                 contentPublicKey: privacyKit.decodeBase64(deletedBinding.contentPublicKey), contentPublicKeySig: privacyKit.decodeBase64(deletedBinding.contentPublicKeySig),
-                encryptionMode: fromMode, settings: null } });
+                encryptionMode: fromMode, settings: null } }), deletedRetained);
             const tombstoneFingerprints = deriveAccountEncryptionMigrationKeyFingerprints(tombstoneAccount);
             for (const catalog of catalogs) await db.userKVStore.create({ data: { accountId: tombstoneAccount.id, key: catalog.key, version: 11, value: null } });
             const deletedCandidate = { ...base, expectedAccountVersion: tombstoneAccount.seq,
                 expectedSigningKeyFingerprint: tombstoneFingerprints.signingKeyFingerprint, expectedContentKeyFingerprint: tombstoneFingerprints.contentKeyFingerprint,
                 ...Object.fromEntries(catalogs.map(catalog => [catalog.field, { expectedRevision: 11, content: null }])) };
-            const buildDeletedPayload = (candidate: typeof base) => toMode === 'e2ee'
-                ? signPlainToE2eeRequest({ accountId: tombstoneAccount.id, signingSecretKey: deletedSigning.secretKey,
+            const buildDeletedPayload = async (candidate: typeof base) => toMode === 'e2ee'
+                ? signRetainedPlainToE2eeRequest(deletedRetained, {
                     request: { ...candidate, keyProof: { v: 1, publicKey: privacyKit.encodeBase64(new Uint8Array(deletedSigning.publicKey)), ...deletedBinding } } }) : candidate;
-            const deletedPayload = buildDeletedPayload(deletedCandidate);
+            const deletedPayload = await buildDeletedPayload(deletedCandidate);
             const deletedBefore = await db.userKVStore.findMany({ where: { accountId: tombstoneAccount.id } });
             const deletedOptions = { ...options, headers: { ...options.headers, 'x-test-user-id': tombstoneAccount.id } };
             for (const catalog of catalogs) {
@@ -1616,7 +1648,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 for (const candidate of [omitted,
                     { ...deletedCandidate, [catalog.field]: { expectedRevision: 10, content: null } },
                     { ...deletedCandidate, [catalog.field]: { expectedRevision: 11, content: seal(catalog, toMode) } }]) {
-                    const rejected = await app.inject({ ...deletedOptions, payload: buildDeletedPayload(candidate) });
+                    const rejected = await app.inject({ ...deletedOptions, payload: await buildDeletedPayload(candidate) });
                     expect(rejected.statusCode, rejected.body).toBe(400);
                     expect(await db.account.findUniqueOrThrow({ where: { id: tombstoneAccount.id } })).toEqual(tombstoneAccount);
                     expect(await db.userKVStore.findMany({ where: { accountId: tombstoneAccount.id } })).toEqual(deletedBefore);
@@ -1641,13 +1673,14 @@ describe("account encryption migration .7 SQLite matrix", () => {
 
     it.each(["e2ee", "plain"] as const)("converts all 257 Profile rows atomically and preserves the reference guard (%s source)", async (fromMode) => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional", HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1", HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_SETTINGS_AT_REST: "none" });
-        const signing = tweetnacl.sign.keyPair();
+        const retained = createRetainedAccountKeys();
+        const { signing } = retained;
         const binding = createSignedContentKeyBinding(signing.secretKey);
-        const account = await db.account.create({ data: {
+        const account = await enrollRetainedAccount(await db.account.create({ data: {
             publicKey: privacyKit.encodeHex(new Uint8Array(signing.publicKey)),
             contentPublicKey: privacyKit.decodeBase64(binding.contentPublicKey),
             contentPublicKeySig: privacyKit.decodeBase64(binding.contentPublicKeySig), encryptionMode: fromMode, settings: null,
-        } });
+        } }), retained);
         const toMode = fromMode === 'plain' ? 'e2ee' as const : 'plain' as const;
         const records: ProfileRecordV1[] = Array.from({ length: 257 }, (_, index) => ({
             v: 1, id: `profile-${index}`, definition: { kind: 'artifact', artifactId: `artifact-${index}` },
@@ -1679,7 +1712,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
             profileRows: { items: records.map(record => ({ id: record.id, expectedRevision: 3, content: seal(record, toMode) })), expectedReferenceGuardRevision: 7,
                 transferControl: { expectedRevision: 5, content: sealControl(toMode) } },
         };
-        const buildRequest = (candidate: typeof base | Omit<typeof base, 'profileRows'>) => toMode === 'e2ee' ? signPlainToE2eeRequest({ accountId: account.id, signingSecretKey: signing.secretKey,
+        const buildRequest = async (candidate: typeof base | Omit<typeof base, 'profileRows'>) => toMode === 'e2ee' ? signRetainedPlainToE2eeRequest(retained, {
             request: { ...candidate, keyProof: { v: 1, publicKey: privacyKit.encodeBase64(new Uint8Array(signing.publicKey)), ...binding } },
         }) : candidate;
         const app = createTestApp();
@@ -1696,13 +1729,13 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 { ...base, profileRows: { ...base.profileRows, transferControl: { expectedRevision: 5, content: sealControl(fromMode) } } },
             ];
             for (const [index, candidate] of invalidCandidates.entries()) {
-                const rejected = await app.inject({ ...options, payload: buildRequest(candidate) });
+                const rejected = await app.inject({ ...options, payload: await buildRequest(candidate) });
                 expect(rejected.statusCode, rejected.body).toBe(400);
                 expect(rejected.json()).toEqual(index < 5 ? { error: 'invalid-params', reason: 'migration_inventory_changed' } : { error: 'invalid-params' });
                 expect(await db.account.findUniqueOrThrow({ where: { id: account.id } })).toEqual(account);
                 expect(await db.userKVStore.findMany({ where: { accountId: account.id }, orderBy: { key: 'asc' } })).toEqual(before);
             }
-            const request = { ...options, payload: buildRequest(base) };
+            const request = { ...options, payload: await buildRequest(base) };
             const response = await app.inject(request);
             expect(response.statusCode, response.body).toBe(200);
             expect(response.json()).toMatchObject({ mode: toMode, profileRows: { referenceGuardRevision: 7 } });
@@ -1739,15 +1772,16 @@ describe("account encryption migration .7 SQLite matrix", () => {
             HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
             HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_SETTINGS_AT_REST: "none",
         });
-        const signing = tweetnacl.sign.keyPair();
+        const retained = createRetainedAccountKeys();
+        const { signing } = retained;
         const binding = createSignedContentKeyBinding(signing.secretKey);
-        const account = await db.account.create({ data: {
+        const account = await enrollRetainedAccount(await db.account.create({ data: {
             publicKey: privacyKit.encodeHex(new Uint8Array(signing.publicKey)),
             contentPublicKey: Buffer.from(binding.contentPublicKey, "base64"),
             contentPublicKeySig: Buffer.from(binding.contentPublicKeySig, "base64"),
             encryptionMode: fromMode,
             settings: null,
-        } });
+        } }), retained);
         const key = "lastUsedProfile";
         const physicalKey = `@happier/account/authoring-memory/v1/${key}`;
         const source = fromMode === "plain"
@@ -1778,13 +1812,12 @@ describe("account encryption migration .7 SQLite matrix", () => {
             ...EMPTY_AMENDMENT9_DIRECTIVES,
             authoringMemory: { items: [{ key, expectedRevision: 3, content }] },
         };
-        const buildRequest = (candidate: typeof base | Omit<typeof base, "authoringMemory">) => toMode === "e2ee" ? signPlainToE2eeRequest({
-            accountId: account.id, signingSecretKey: signing.secretKey,
+        const buildRequest = async (candidate: typeof base | Omit<typeof base, "authoringMemory">) => toMode === "e2ee" ? signRetainedPlainToE2eeRequest(retained, {
             request: { ...candidate, keyProof: {
                 v: 1, publicKey: privacyKit.encodeBase64(new Uint8Array(signing.publicKey)), ...binding,
             } },
         }) : candidate;
-        const request = buildRequest(base);
+        const request = await buildRequest(base);
         const app = createTestApp();
         try {
             const options = {
@@ -1796,14 +1829,14 @@ describe("account encryption migration .7 SQLite matrix", () => {
             for (const invalid of [missingInventory, { ...base, authoringMemory: { items: [] } }, {
                 ...base, authoringMemory: { items: [{ key, expectedRevision: 2, content }] },
             }]) {
-                const rejected = await app.inject({ ...options, payload: buildRequest(invalid) });
+                const rejected = await app.inject({ ...options, payload: await buildRequest(invalid) });
                 expect(rejected.statusCode).toBe(400);
                 expect((await db.account.findUniqueOrThrow({ where: { id: account.id } })).encryptionMode).toBe(fromMode);
                 expect((await db.userKVStore.findUniqueOrThrow({ where: {
                     accountId_key: { accountId: account.id, key: physicalKey },
                 } })).version).toBe(3);
             }
-            const wrongMode = await app.inject({ ...options, payload: buildRequest({
+            const wrongMode = await app.inject({ ...options, payload: await buildRequest({
                 ...base, authoringMemory: { items: [{ key, expectedRevision: 3, content: source }] },
             }) });
             expect(wrongMode.statusCode).toBe(400);
@@ -1847,14 +1880,15 @@ describe("account encryption migration .7 SQLite matrix", () => {
             HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
             HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_SETTINGS_AT_REST: 'none',
         });
-        const signing = tweetnacl.sign.keyPair();
+        const retained = createRetainedAccountKeys();
+        const { signing } = retained;
         const binding = createSignedContentKeyBinding(signing.secretKey);
-        const account = await db.account.create({ data: {
+        const account = await enrollRetainedAccount(await db.account.create({ data: {
             publicKey: privacyKit.encodeHex(new Uint8Array(signing.publicKey)),
             contentPublicKey: privacyKit.decodeBase64(binding.contentPublicKey),
             contentPublicKeySig: privacyKit.decodeBase64(binding.contentPublicKeySig),
             encryptionMode: fromMode, settings: null,
-        } });
+        } }), retained);
         const rowId = buildWorkspaceExecutionConfigRowIdV1({ serverId: 'home-a', refId: 'checkout-a' });
         const key = buildWorkspaceExecutionConfigPhysicalKeyV1(rowId);
         const deletedKey = buildWorkspaceExecutionConfigPhysicalKeyV1(buildWorkspaceExecutionConfigRowIdV1({ serverId: 'home-a', refId: 'checkout-deleted' }));
@@ -1891,18 +1925,17 @@ describe("account encryption migration .7 SQLite matrix", () => {
             ...EMPTY_AMENDMENT9_DIRECTIVES,
             workspaceExecutionConfig: { items: [{ rowId, expectedRevision: 7, content }] },
         };
-        const buildRequest = (candidate: typeof base | Omit<typeof base, 'workspaceExecutionConfig'>) => toMode === 'e2ee' ? signPlainToE2eeRequest({
-            accountId: account.id, signingSecretKey: signing.secretKey,
+        const buildRequest = async (candidate: typeof base | Omit<typeof base, 'workspaceExecutionConfig'>) => toMode === 'e2ee' ? signRetainedPlainToE2eeRequest(retained, {
             request: { ...candidate, keyProof: { v: 1, publicKey: privacyKit.encodeBase64(new Uint8Array(signing.publicKey)), ...binding } },
         }) : candidate;
         const app = createTestApp();
         try {
-            const options = { method: 'POST' as const, url: '/v1/account/encryption/migrate', headers: { 'x-test-user-id': account.id, ...currentCompatibilityHeaders() }, payload: buildRequest(base) };
+            const options = { method: 'POST' as const, url: '/v1/account/encryption/migrate', headers: { 'x-test-user-id': account.id, ...currentCompatibilityHeaders() }, payload: await buildRequest(base) };
             const { workspaceExecutionConfig: _config, ...missingInventory } = base;
             for (const invalid of [missingInventory, { ...base, workspaceExecutionConfig: { items: [] } }, {
                 ...base, workspaceExecutionConfig: { items: [{ rowId, expectedRevision: 6, content }] },
             }, { ...base, workspaceExecutionConfig: { items: [{ rowId, expectedRevision: 7, content: source }] } }]) {
-                expect((await app.inject({ ...options, payload: buildRequest(invalid) })).statusCode).toBe(400);
+                expect((await app.inject({ ...options, payload: await buildRequest(invalid) })).statusCode).toBe(400);
                 expect((await db.account.findUniqueOrThrow({ where: { id: account.id } })).encryptionMode).toBe(fromMode);
                 expect((await db.userKVStore.findUniqueOrThrow({ where: { accountId_key: { accountId: account.id, key } } })).version).toBe(7);
             }
@@ -1922,11 +1955,12 @@ describe("account encryption migration .7 SQLite matrix", () => {
     it('converts every private Project row family and preserves tombstones across Plain to E2EE to Plain', async () => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
             HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1', HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_SETTINGS_AT_REST: 'none' });
-        const signing = tweetnacl.sign.keyPair();
+        const retained = createRetainedAccountKeys();
+        const { signing } = retained;
         const binding = createSignedContentKeyBinding(signing.secretKey);
-        const account = await db.account.create({ data: { encryptionMode: 'plain', settings: null,
+        const account = await enrollRetainedAccount(await db.account.create({ data: { encryptionMode: 'plain', settings: null,
             publicKey: privacyKit.encodeHex(new Uint8Array(signing.publicKey)),
-            contentPublicKey: Buffer.from(binding.contentPublicKey, 'base64'), contentPublicKeySig: Buffer.from(binding.contentPublicKeySig, 'base64') } });
+            contentPublicKey: Buffer.from(binding.contentPublicKey, 'base64'), contentPublicKeySig: Buffer.from(binding.contentPublicKeySig, 'base64') } }), retained);
         const payloads: ProjectAccountRowPayloadV1[] = [
             { key: { kind: 'workspace-ref', serverId: 'home', id: 'ref' }, value: { id: 'ref', serverId: 'home', machineId: 'machine', rootPath: '/repo', createdAtMs: 1 } },
             { key: { kind: 'workspace-ref', serverId: 'home', id: 'ref-target' }, value: { id: 'ref-target', serverId: 'home', machineId: 'machine-target', rootPath: '/repo-target', createdAtMs: 2 } },
@@ -1967,15 +2001,15 @@ describe("account encryption migration .7 SQLite matrix", () => {
                     connectedServices: { action: 'assert_empty' as const }, automations: { action: 'assert_empty' as const },
                     machines: { action: 'assert_empty' as const }, todos: { action: 'assert_empty' as const }, artifacts: { action: 'assert_empty' as const },
                     sessions: { action: 'assert_empty' as const }, ...EMPTY_AMENDMENT9_DIRECTIVES, authoringMemory: { items: [recencyItem] } };
-                const build = (projectRows?: { items: typeof items }) => {
+                const build = async (projectRows?: { items: typeof items }) => {
                     const candidate = { ...base, ...(projectRows ? { projectRows } : {}) };
-                    return toMode === 'e2ee' ? signPlainToE2eeRequest({ accountId: account.id, signingSecretKey: signing.secretKey,
+                    return toMode === 'e2ee' ? signRetainedPlainToE2eeRequest(retained, {
                         request: { ...candidate, keyProof: { v: 1, publicKey: privacyKit.encodeBase64(new Uint8Array(signing.publicKey)), ...binding } } }) : candidate;
                 };
                 const options = { method: 'POST' as const, url: '/v1/account/encryption/migrate', headers: { 'x-test-user-id': account.id, ...currentCompatibilityHeaders() } };
                 const before = await db.userKVStore.findMany({ where: { accountId: account.id }, orderBy: { key: 'asc' } });
                 for (const incomplete of [undefined, { items: items.slice(1) }, { items: items.map(item => ({ ...item, expectedRevision: 1 })) }]) {
-                    expect((await app.inject({ ...options, payload: build(incomplete) })).statusCode).toBe(400);
+                    expect((await app.inject({ ...options, payload: await build(incomplete) })).statusCode).toBe(400);
                     expect(await db.userKVStore.findMany({ where: { accountId: account.id }, orderBy: { key: 'asc' } })).toEqual(before);
                     expect(await db.account.findUniqueOrThrow({ where: { id: account.id } })).toEqual(current);
                 }
@@ -1983,18 +2017,18 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 const firstBefore = before.find(row => row.key === firstPhysicalKey)!;
                 await db.userKVStore.update({ where: { accountId_key: { accountId: account.id, key: firstPhysicalKey } },
                     data: { value: new TextEncoder().encode(JSON.stringify(items[0]!.content)) } });
-                const mixed = await app.inject({ ...options, payload: build({ items }) });
+                const mixed = await app.inject({ ...options, payload: await build({ items }) });
                 expect(mixed.statusCode).toBe(400);
                 expect(await db.account.findUniqueOrThrow({ where: { id: account.id } })).toEqual(current);
                 expect((await db.userKVStore.findUniqueOrThrow({ where: { accountId_key: { accountId: account.id, key: firstPhysicalKey } } })).version).toBe(firstBefore.version);
                 await db.userKVStore.update({ where: { accountId_key: { accountId: account.id, key: firstPhysicalKey } }, data: { value: firstBefore.value } });
-                const response = await app.inject({ ...options, payload: build({ items }) });
+                const response = await app.inject({ ...options, payload: await build({ items }) });
                 expect(response.statusCode, response.body).toBe(200);
                 expect(response.json()).toMatchObject({ mode: toMode });
                 expect(response.json().projectRows.rows).toHaveLength(items.length);
                 expect(response.json().projectRows.rows).toEqual(expect.arrayContaining(items.map(item => ({ key: item.key, revision: item.expectedRevision + 1, content: item.content }))));
                 expect(response.json()).toMatchObject({ authoringMemory: { rows: [{ key: recencyKey, revision: recencyItem.expectedRevision + 1, content: recencyItem.content }] } });
-                const replay = await app.inject({ ...options, payload: build({ items }) });
+                const replay = await app.inject({ ...options, payload: await build({ items }) });
                 expect(replay.json()).toEqual(response.json());
                 expect(await db.userKVStore.findUniqueOrThrow({ where: { accountId_key: { accountId: account.id, key: tombstoneKey } } })).toMatchObject({ version: 9, value: null });
                 expect(await db.userKVStore.findUniqueOrThrow({ where: { accountId_key: { accountId: account.id, key: recencyTombstoneKey } } })).toMatchObject({ version: 12, value: null });
@@ -2426,10 +2460,8 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 },
             }),
         ]);
-        const contentBinding =
-            createSignedContentKeyBinding(signing.secretKey);
         const fingerprints =
-            deriveAccountEncryptionMigrationKeyFingerprints(account);
+            deriveAccountEncryptionMigrationKeyFingerprints(account.identity);
         const unsignedRequest = {
             toMode: "e2ee",
             expectedAccountVersion: account.seq,
