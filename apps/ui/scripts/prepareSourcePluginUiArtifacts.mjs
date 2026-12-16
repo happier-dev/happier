@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rename, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -88,6 +88,19 @@ export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plug
   for (const root of new Set([...retainedRoots.values(), ...producerRoots.values(), ...Object.values(artifactOutputDirs),
     ...plugins.map(({ directory }) => join(repoRoot, 'packages/plugins', directory, 'dist/happier-plugin-ui'))])) {
     retainedRecords.set(root, await readJsonIfExists(join(root, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD)));
+  }
+  // A fresh revision has no local dist. Borrow a graph hint from the same
+  // cache that supplies the bytes. The input owner checks membership and
+  // content before reuse, and only the exact fingerprint selects artifacts.
+  if (inputCacheDir) {
+    for (const { directory } of plugins) {
+      const localRoot = join(repoRoot, 'packages/plugins', directory, 'dist/happier-plugin-ui');
+      if (retainedRecords.get(localRoot)?.sourceInputs) continue;
+      const cache = join(inputCacheDir, directory);
+      const entries = await readdir(cache).catch(error => error.code === 'ENOENT' ? [] : Promise.reject(error));
+      if (entries.length) retainedRecords.set(localRoot,
+        await readJsonIfExists(join(cache, entries[0], WORKSPACE_PACKAGE_BUILD_INPUT_RECORD)));
+    }
   }
   const retainedCompilerInputs = [...retainedRecords.values()].find(record => record?.compilerInputs)?.compilerInputs;
   const { compilerInputs, identity: compilerIdentity } = await readSourcePluginUiCompilerIdentity({ retainedCompilerInputs });

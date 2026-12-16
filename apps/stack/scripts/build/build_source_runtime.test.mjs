@@ -1504,6 +1504,53 @@ async function createSourcePluginUiFixture(t, directories) {
   return { fixture, repoRoot, plugins, entry };
 }
 
+// Keep the compiler identity local while letting Node load its cyclic ESM
+// dependencies. Bundling them leaves the fixture waiting on its own import.
+async function loadFixturePluginUiCompiler(fixture) {
+  await import('../../../../packages/cli-common/registerSourceRuntime.mjs');
+  const compilerRoot = fixture.path('compiler');
+  const compilerPath = join(compilerRoot, 'apps/ui/scripts/prepareSourcePluginUiArtifacts.mjs');
+  const sourceRepo = fileURLToPath(new URL('../../../../', import.meta.url));
+  await mkdir(dirname(compilerPath), { recursive: true });
+  await symlink(join(sourceRepo, 'node_modules'), join(compilerRoot, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+  const compilerSource = new URL('../../../ui/scripts/prepareSourcePluginUiArtifacts.mjs', import.meta.url);
+  await writeFile(compilerPath, relocateSourceOwnerImports(await readFile(compilerSource, 'utf8'), compilerSource));
+  return await import(pathToFileURL(compilerPath));
+}
+
+test('a fresh revision reuses the cached Plugin UI dependency graph until a consumed source changes', async t => {
+  const { fixture, repoRoot, plugins, entry } = await createSourcePluginUiFixture(t, ['alpha']);
+  const { prepareSourcePluginUiArtifacts } = await loadFixturePluginUiCompiler(fixture);
+  const value = join(dirname(entry('alpha')), 'value.ts');
+  await writeFile(entry('alpha'), 'import { value } from "fixture-value"; export function renderSurface() { return value; }');
+  await writeFile(value, 'export const value = "first";');
+  let resolutions = 0;
+  const prepare = async name => {
+    resolutions = 0;
+    const started = performance.now();
+    const result = await prepareSourcePluginUiArtifacts({ repoRoot, plugins, inputCacheDir: fixture.path('cache'),
+      outputDir: fixture.path(name), resolveSourceImport(specifier) {
+        if (specifier === 'fixture-value') {
+          resolutions++;
+          return value;
+        }
+      } });
+    console.error(`[reload-cost] scenario=${name} elapsedMs=${Math.round(performance.now() - started)} resolutions=${resolutions}`);
+    assert.deepEqual(result.pluginFailures, []);
+    const root = result.artifactRoots.alpha;
+    const graph = JSON.parse(await readFile(join(root, 'ui-artifacts.json'), 'utf8'));
+    return await readFile(join(root, graph.entries[0].entry), 'utf8');
+  };
+  const original = await prepare('first-revision');
+  assert.match(original, /first/);
+  assert.ok(resolutions > 0);
+  assert.equal(await prepare('fresh-revision'), original);
+  assert.equal(resolutions, 0, 'unchanged cold clones should not ask esbuild to rediscover consumed imports');
+  await writeFile(value, 'export const value = "second";');
+  assert.match(await prepare('changed-revision'), /second/);
+  assert.ok(resolutions > 0);
+});
+
 test('source UI repair watcher observes the preparation launcher and source loader inputs', async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-ui-repair-inputs-' });
   const owners = ['apps/stack/scripts/build/build_source_web_ui.mjs', 'packages/cli-common/registerSourceRuntime.mjs'];
@@ -1739,20 +1786,8 @@ test('source plugin UI preparation reuses unchanged plugins and rebuilds only ch
   const { resolveBundledPluginUiArtifactsInputPaths } = await import('../../../ui/scripts/generateBundledPluginUiArtifacts.mjs');
   const { fixture, repoRoot, plugins, entry } = await createSourcePluginUiFixture(t, ['alpha', 'beta']);
   // This test changes plugin inputs while holding compiler inputs constant.
-  // Bundle the real compiler into the fixture: unrelated shared-checkout tool
-  // edits must not turn a zero-work case into a legitimate compiler rebuild.
   const compilerRoot = fixture.path('compiler');
-  const compilerPath = join(compilerRoot, 'apps/ui/scripts/prepareSourcePluginUiArtifacts.mjs');
-  const sourceRepo = fileURLToPath(new URL('../../../../', import.meta.url));
-  await mkdir(dirname(compilerPath), { recursive: true });
-  await symlink(join(sourceRepo, 'node_modules'), join(compilerRoot, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
-  await createRequire(import.meta.url)('esbuild').build({
-    entryPoints: [join(sourceRepo, 'apps/ui/scripts/prepareSourcePluginUiArtifacts.mjs')],
-    outfile: compilerPath, bundle: true, platform: 'node', format: 'esm', packages: 'external',
-    conditions: ['happier-source'], logLevel: 'silent',
-    banner: { js: "import { createRequire as fixtureCreateRequire } from 'node:module'; const require = fixtureCreateRequire(import.meta.url);" },
-  });
-  const { prepareSourcePluginUiArtifacts } = await import(pathToFileURL(compilerPath));
+  const { prepareSourcePluginUiArtifacts } = await loadFixturePluginUiCompiler(fixture);
   // Observe filesystem boundaries without mutating the compiler checkout's
   // admitted dependencies or replacing any internal identity/compiler logic.
   const markerPath = join(compilerRoot, 'node_modules/.happier-stack-dependencies-ready');
@@ -1761,7 +1796,7 @@ test('source plugin UI preparation reuses unchanged plugins and rebuilds only ch
     stacksNeedingRestart: [] };
   const originalReadFile = fs.promises.readFile;
   const originalExists = fs.existsSync;
-  const originalWriteFile = fs.promises.writeFile;
+  const originalRename = fs.promises.rename;
   const originalReaddirSync = fs.readdirSync;
   const manifestWrites = [];
   let sharedInputEnumerations = 0;
@@ -1772,14 +1807,14 @@ test('source plugin UI preparation reuses unchanged plugins and rebuilds only ch
   t.mock.method(fs, 'existsSync', path => String(path) === markerPath || originalExists(path));
   t.mock.method(fs.promises, 'readFile', (path, ...args) => String(path) === markerPath
     ? Promise.resolve(JSON.stringify(dependencyMarker)) : originalReadFile(path, ...args));
-  t.mock.method(fs.promises, 'writeFile', (path, ...args) => {
+  t.mock.method(fs.promises, 'rename', (from, path) => {
     const match = String(path).startsWith(fixture.path('preparation-')) && String(path).match(/[\\/](alpha|beta)\.json$/u);
     if (match) {
       manifestWrites.push(path);
       compiled.push(match[1]);
       duringCompile?.();
     }
-    return originalWriteFile(path, ...args);
+    return originalRename(from, path);
   });
   syncBuiltinESMExports();
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
@@ -1905,10 +1940,10 @@ test('source plugin UI preparation reuses unchanged plugins and rebuilds only ch
 
 test('source plugin UI preparation retains empty compiler graphs across disposable preparation roots', async t => {
   await import('../../../../packages/cli-common/registerSourceRuntime.mjs');
-  const { prepareSourcePluginUiArtifacts } = await import('../../../ui/scripts/prepareSourcePluginUiArtifacts.mjs');
   const { readBundledPluginUiArtifactsRetainedInventory, reapBundledPluginUiArtifactStore,
     resolveBundledPluginUiArtifactsInputPaths } = await import('../../../ui/scripts/generateBundledPluginUiArtifacts.mjs');
   const { fixture, repoRoot, plugins } = await createSourcePluginUiFixture(t, ['empty']);
+  const { prepareSourcePluginUiArtifacts } = await loadFixturePluginUiCompiler(fixture);
   plugins[0].manifest.contributes = {};
   await writeFile(join(repoRoot, 'packages/plugins/empty/package.json'), JSON.stringify({
     name: '@happier-dev/plugins-empty', version: '0.0.0', exports: {},
@@ -1916,10 +1951,10 @@ test('source plugin UI preparation retains empty compiler graphs across disposab
   const outputPath = fixture.path('consumer/inventory.js');
   const artifactStoreDir = fixture.path('consumer/artifacts');
   const writes = [];
-  const write = fs.promises.writeFile;
-  t.mock.method(fs.promises, 'writeFile', (path, ...args) => {
+  const rename = fs.promises.rename;
+  t.mock.method(fs.promises, 'rename', (from, path) => {
     if (String(path).endsWith(`${sep}empty.json`)) writes.push(path);
-    return write(path, ...args);
+    return rename(from, path);
   });
   syncBuiltinESMExports();
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
@@ -1962,7 +1997,11 @@ test('source plugin UI preparation retains empty compiler graphs across disposab
   assert.equal(writes.length, 0, 'an unused plugin source must not recompile its empty UI graph');
   plugins[0].manifest.displayName = 'Updated empty plugin';
   await prepare();
-  assert.equal(writes.length, 1, 'a changed admitted manifest must compile its empty graph once');
+  assert.equal(writes.length, 0, 'a display name does not change compiled artifacts');
+  const { WORKSPACE_PACKAGE_BUILD_INPUT_RECORD } = await import('../../../../packages/cli-common/packageBuildOutputTargets.mjs');
+  const updatedRoot = readBundledPluginUiArtifactsRetainedInventory(outputPath).roots.get('happier.empty');
+  const record = JSON.parse(await readFile(join(updatedRoot, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD), 'utf8'));
+  assert.equal(record.manifest.displayName, plugins[0].manifest.displayName, 'reuse must publish the new declaration');
 });
 
 for (const startup of [false, true]) test(startup
