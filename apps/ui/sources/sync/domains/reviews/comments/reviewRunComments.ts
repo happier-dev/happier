@@ -8,6 +8,8 @@ import { createActionExecuteFailureError, parseActionExecuteFailure, type Action
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 
 import { randomUUID } from '@/platform/randomUUID';
+import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
+import { isAuthoritativeScopedSnapshotRefusalKind } from '@/sync/domains/scope/scopedSnapshotFacts';
 import { areServerAccountScopesEqual, serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
@@ -52,6 +54,8 @@ export type ReviewRunCommentsSnapshot = Readonly<{
     status: 'idle' | 'loading' | 'loaded' | 'failed';
     comments: readonly ReviewCommentV1[];
     cursor: string | null;
+    /** The admitted read's settled refusal, beside any still-visible rows. */
+    failure?: ActionExecuteFailure | undefined;
     loadingMore: boolean;
     loadMoreFailed: boolean;
     /** Decisions sent but not yet confirmed, by comment id; shown the moment they are made. */
@@ -61,6 +65,7 @@ export type ReviewRunCommentsSnapshot = Readonly<{
 type Entry = {
     target: ReviewRunCommentsTarget;
     snapshot: ReviewRunCommentsSnapshot;
+    visibilityWithdrawn: boolean;
     inFlight: Promise<void> | null;
     controller: AbortController | null;
     listeners: Set<() => void>;
@@ -114,7 +119,7 @@ function entryFor(target: ReviewRunCommentsTarget): Entry {
     const key = keyOf(target);
     let entry = entries.get(key);
     if (!entry) {
-        entry = { target, snapshot: EMPTY_REVIEW_RUN_COMMENTS_SNAPSHOT, inFlight: null, controller: null, listeners: new Set() };
+        entry = { target, snapshot: EMPTY_REVIEW_RUN_COMMENTS_SNAPSHOT, visibilityWithdrawn: false, inFlight: null, controller: null, listeners: new Set() };
         entries.set(key, entry);
     }
     return entry;
@@ -144,12 +149,14 @@ function publish(entry: Entry, next: ReviewRunCommentsSnapshot): void {
     }
     if (next.pending !== previous.pending && sameStrictJsonValue(next.pending, previous.pending)) next = { ...next, pending: previous.pending };
     if (next.status === previous.status && next.comments === previous.comments && next.pending === previous.pending
+        && next.failure === previous.failure
         && next.cursor === previous.cursor && next.loadingMore === previous.loadingMore && next.loadMoreFailed === previous.loadMoreFailed) return;
     entry.snapshot = next;
     for (const listener of entry.listeners) listener();
 }
 
 function upsert(entry: Entry, comment: ReviewCommentV1): void {
+    if (entry.visibilityWithdrawn) return;
     const current = entry.snapshot.comments;
     const index = current.findIndex((item) => item.id === comment.id);
     if (index >= 0 && current[index] === comment) return;
@@ -165,7 +172,7 @@ export function recordReviewCommentReads(comments: readonly ReviewCommentV1[], s
 
     // Comment IDs are Home-local. Stage the whole batch against current rows before publishing any window.
     const windows = [...entries.values()]
-        .filter(entry => areServerAccountScopesEqual(entry.target.scope, scope) && entry.snapshot.status !== 'idle')
+        .filter(entry => !entry.visibilityWithdrawn && areServerAccountScopesEqual(entry.target.scope, scope) && entry.snapshot.status !== 'idle')
         .map(entry => ({
             entry,
             byId: new Map(entry.snapshot.comments.map(item => [item.id, item])),
@@ -204,7 +211,7 @@ function setPending(entry: Entry, commentIds: readonly string[], decision: Revie
     for (const id of commentIds) writeChains.get(commentWriteKey(entry.target.scope, id))!.pending = decision ?? undefined;
     const selected = new Set(commentIds);
     for (const held of entries.values()) {
-        if (!areServerAccountScopesEqual(held.target.scope, entry.target.scope)) continue;
+        if (held.visibilityWithdrawn || !areServerAccountScopesEqual(held.target.scope, entry.target.scope)) continue;
         const ids = held === entry ? commentIds : held.snapshot.comments.filter(comment => selected.has(comment.id)).map(comment => comment.id);
         if (ids.length === 0) continue;
         const pending = { ...held.snapshot.pending };
@@ -220,10 +227,27 @@ export function readReviewRunComments(target: ReviewRunCommentsTarget): ReviewRu
     return entries.get(keyOf(target))?.snapshot ?? EMPTY_REVIEW_RUN_COMMENTS_SNAPSHOT;
 }
 
-/** A pushed read failed; retain the last good rows for the person's explicit refresh. */
-export function markReviewRunCommentsFailed(target: ReviewRunCommentsTarget): void {
-    const entry = entryFor(target);
-    publish(entry, { ...entry.snapshot, status: 'failed' });
+function settleReadFailure(entry: Entry, failure: ActionExecuteFailure | null, read: 'window' | 'continuation' | 'comment'): void {
+    // A missing single comment says nothing about the rest of the window.
+    const singleCommentMissing = read === 'comment' && failure?.errorCode === 'review_comment_not_found';
+    if (failure && !singleCommentMissing) {
+        const { kind } = homeDomainFailureFromActionFailure(failure, read === 'comment' ? 'reviews.comments.get' : 'reviews.comments.list');
+        entry.visibilityWithdrawn ||= isAuthoritativeScopedSnapshotRefusalKind(kind);
+    }
+    const retainedFailure = failure ?? entry.snapshot.failure;
+    if (entry.visibilityWithdrawn) {
+        publish(entry, { ...entry.snapshot, status: 'failed', comments: [], pending: {}, cursor: null,
+            loadingMore: false, loadMoreFailed: false, failure: retainedFailure });
+        return;
+    }
+    publish(entry, { ...entry.snapshot, status: read === 'continuation' ? entry.snapshot.status : 'failed',
+        loadingMore: false, loadMoreFailed: read === 'continuation', failure: retainedFailure });
+}
+
+/** A pushed comment read failed; the window owns its retained rows and refusal. */
+export function markReviewRunCommentsFailed(target: ReviewRunCommentsTarget, cause?: unknown): void {
+    const entry = entries.get(keyOf(target));
+    if (entry) settleReadFailure(entry, parseActionExecuteFailure(cause), 'comment');
 }
 
 export function subscribeReviewRunComments(target: ReviewRunCommentsTarget, listener: () => void): () => void {
@@ -275,6 +299,7 @@ function loadReviewRunCommentsPage(params: LoadParams, cursor?: string): Promise
     if (entry.snapshot.status === 'idle' || entry.snapshot.status === 'failed') publish(entry, { ...entry.snapshot, status: 'loading' });
     if (cursor) publish(entry, { ...entry.snapshot, loadingMore: true, loadMoreFailed: false });
     const run = (async () => {
+        let read: 'window' | 'continuation' | 'comment' = cursor ? 'continuation' : 'window';
         try {
             const page = await execute('reviews.comments.list', {
                 ...queryOf(params),
@@ -287,12 +312,13 @@ function loadReviewRunCommentsPage(params: LoadParams, cursor?: string): Promise
             // Native run lists are selected by canonical appearances, including reused earlier-round comments.
             // Only legacy unbound runs need their historical per-reference adapter.
             const heldIds = new Set(comments.map(comment => comment.id));
-            const references = await Promise.all([...new Set(params.reviewId ? [] : params.commentIds)]
-                .filter(commentId => !heldIds.has(commentId)).map(async commentId => {
-                    const result = await execute('reviews.comments.get', { commentId, includeHistory: true }, { signal: controller.signal }) as ReviewCommentGetResponseV1;
-                    if (result.comment.sessionId !== params.sessionId) throw new Error('review_comment_reference_scope_mismatch');
-                    return result.comment;
-                }));
+            const missingReferences = [...new Set(params.reviewId ? [] : params.commentIds)].filter(commentId => !heldIds.has(commentId));
+            if (missingReferences.length > 0) read = 'comment';
+            const references = await Promise.all(missingReferences.map(async commentId => {
+                const result = await execute('reviews.comments.get', { commentId, includeHistory: true }, { signal: controller.signal }) as ReviewCommentGetResponseV1;
+                if (result.comment.sessionId !== params.sessionId) throw new Error('review_comment_reference_scope_mismatch');
+                return result.comment;
+            }));
             if (controller.signal.aborted) return;
             comments.push(...references);
             const latest = new Map(comments.map((comment) => [comment.id, comment]));
@@ -303,16 +329,16 @@ function loadReviewRunCommentsPage(params: LoadParams, cursor?: string): Promise
                     latest.set(confirmed.id, confirmed);
                 }
             }
-            publish(entry, { ...entry.snapshot, status: 'loaded', comments: [...latest.values()],
+            entry.visibilityWithdrawn = false;
+            publish(entry, { ...entry.snapshot, status: 'loaded', comments: [...latest.values()], failure: undefined,
                 cursor: page.cursor ?? null, loadingMore: false, loadMoreFailed: false });
             // A canonical reference can be held by several reviewer runs. A confirmed read is
             // just as authoritative as a write response; no loaded copy may keep an older revision.
             recordReviewCommentReads(entry.snapshot.comments, params.scope);
         } catch (cause) {
             if (controller.signal.aborted) return;
-            publish(entry, { ...entry.snapshot, status: cursor ? entry.snapshot.status : 'failed',
-                loadingMore: false, loadMoreFailed: Boolean(cursor) });
             const failure = parseActionExecuteFailure(cause);
+            settleReadFailure(entry, failure, read);
             if (failure) throw createActionExecuteFailureError(failure);
             throw new Error('review_run_comments_unavailable', { cause });
         } finally {

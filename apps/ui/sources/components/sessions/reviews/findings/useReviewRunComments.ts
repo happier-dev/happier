@@ -80,7 +80,7 @@ function useReviewCommentTargets(params: Readonly<{
         const releases = targets.map(target => observeReviewCommentChanges({ ...target, execute,
             readComments: () => readReviewRunComments(target).comments,
             reload: () => loadReviewRunComments({ ...target, execute }),
-            onReadFailed: () => markReviewRunCommentsFailed(target),
+            onReadFailed: error => markReviewRunCommentsFailed(target, error),
         }));
         return () => { for (const release of releases) release(); };
     }, [enabled, execute, targets]);

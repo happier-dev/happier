@@ -32,6 +32,7 @@ export function observeReviewCommentChanges(params: Readonly<{
     readComments: () => readonly ReviewCommentV1[];
     execute?: ReviewCommentUiActionExecutor;
     reload: () => Promise<void>;
+    /** The list owner already settles failures from reload; this reports targeted reads. */
     onReadFailed?: (error: unknown) => void;
 }>): () => void {
     return subscribeHomeAccountChange(event => {
@@ -48,7 +49,7 @@ export function observeReviewCommentChanges(params: Readonly<{
             // Once a wave exceeds one list page, the canonical page read is cheaper than
             // opening each record separately. Decide before issuing any targeted reads.
             if (changes.length > REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1) {
-                void params.reload().catch(error => params.onReadFailed?.(error));
+                void params.reload().catch(() => undefined);
                 return;
             }
             for (const change of changes) {
@@ -62,7 +63,7 @@ export function observeReviewCommentChanges(params: Readonly<{
         }
         // Legacy/coarse repair has no comment ids; re-read only the demanded Review slice.
         if (!event.entityIds) {
-            void params.reload().catch(error => params.onReadFailed?.(error));
+            void params.reload().catch(() => undefined);
             return;
         }
         const reviewIdSet = new Set<string>();
@@ -73,6 +74,6 @@ export function observeReviewCommentChanges(params: Readonly<{
                 if (revId) reviewIdSet.add(revId);
             }
         }
-        if (event.entityIds.some(id => reviewIdSet.has(id))) void params.reload().catch(error => params.onReadFailed?.(error));
+        if (event.entityIds.some(id => reviewIdSet.has(id))) void params.reload().catch(() => undefined);
     }, { serverIds: [params.scope.serverId], artifactKinds: [REVIEW_ARTIFACT_KIND_V1], includeCatchUpPending: 'recovery' });
 }

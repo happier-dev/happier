@@ -46,6 +46,7 @@ import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/
 import { sync } from '@/sync/sync';
 import { buildReviewCommentFixture, storePlainReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
 import { resetReviewRunCommentsForTests } from '@/sync/domains/reviews/comments/reviewRunComments';
+import { readReviewDetail } from '@/sync/api/reviews/detail';
 
 const reference = { hostRead: 'usage.query' as const, input: { queries: [{}] } };
 const quotaReference = { hostRead: 'connectedServices.quota.get' as const, input: { source: { bindingKind: 'account' as const,
@@ -183,6 +184,72 @@ describe('mounted native and hosted host reads', () => {
             expect(home!.requests.filter(request => request.path.split('?')[0] === '/v1/reviews/comments')).toHaveLength(1);
             expect(result).toMatchObject({ code: 'review_comment_invalid_filter' });
         } finally { native.dispose(); }
+    });
+
+    it.each([
+        { reason: 'transient Home failure', status: 503, errorCode: 'database_transaction_timeout', visible: true, withdrawnAtHeader: false },
+        { reason: 'withdrawn comment visibility', status: 404, errorCode: 'review_comment_not_found', visible: false, withdrawnAtHeader: false },
+        { reason: 'withdrawn Artifact visibility', status: 404, errorCode: 'artifact_not_found', visible: false, withdrawnAtHeader: true },
+    ])('settles a mounted Review finding refresh after $reason and recovers with new rows', async ({
+        status, errorCode, visible, withdrawnAtHeader,
+    }) => {
+        const reviewId = 'refresh-findings';
+        const resource = { hostRead: 'reviews.comments.list', input: { reviewId } } satisfies PluginUiHostReadReferenceV1;
+        const finding = (id: string, fingerprint: string) => buildReviewCommentFixture({ id, reviewId,
+            findingIdentity: fingerprint.repeat(64), reviewTriageStatus: 'accept',
+            finding: { id, title: id, severity: 'high', category: 'correctness', summary: 'A persisted finding.' } });
+        const artifact = createPlainArtifactHttpFixture({ id: reviewId, title: 'Review', isDecrypted: true,
+            rawHeader: { kind: 'review.v1', v: 1, reviewId, title: 'Review' },
+            body: JSON.stringify({ v: 1, rounds: [] }), headerVersion: 1, bodyVersion: 1, seq: 1,
+            createdAt: 1, updatedAt: 1 }, 'account-a');
+        let current = finding('first-finding', 'a');
+        let refused = false;
+        const { controller, native, lifetime } = await mount(request => {
+            if (request.url.pathname === '/v1/artifacts/read') return createArtifactReadBatchHttpResponse(request.body,
+                id => refused && withdrawnAtHeader
+                    ? { ok: false, artifactId: id, error: 'artifact_not_found', status: 404, retryable: false }
+                    : { ok: true, artifactId: id, artifact, recipientCensus: null });
+            if (request.url.pathname === '/v1/reviews/get' && refused && !visible) {
+                // readRoutes returns the same 404 for an absent Review and a withdrawn grant.
+                return Response.json({ error: 'review_not_found' }, { status: 404 });
+            }
+            if (request.url.pathname === '/v1/reviews/comments') {
+                if (refused && withdrawnAtHeader) throw new Error('Comments read followed a refused Artifact header');
+                return refused ? Response.json({ error: errorCode, message: errorCode }, { status })
+                    : Response.json({ items: [storePlainReviewCommentFixture(current)], cursor: 'next-page' });
+            }
+            return undefined;
+        });
+        const refresh = () => controller.resourceStore!.getEntry(resource).refresh();
+        const read = async () => JSON.parse(new TextDecoder().decode((await native.api.readResource(resource)).bytes));
+        let release: Awaited<ReturnType<typeof native.api.watchResource>> | undefined;
+        try {
+            release = await native.api.watchResource(resource, () => {});
+            const opened = await read();
+            expect(opened).toMatchObject({ status: 'loaded', rows: [{ rowId: 'first-finding' }], cursor: expect.any(String) });
+            refused = true;
+            // Refresh first settles the actual read. The mounted Resource then projects its owner.
+            const refusal = await refresh().catch(error => error);
+            await expect.poll(read).toMatchObject({
+                status: 'failed',
+                failure: { ok: false, errorCode },
+                rows: visible ? [{ rowId: 'first-finding' }] : [],
+                cursor: visible ? opened.cursor : null,
+            });
+            expect(refusal).toMatchObject({ errorCode });
+            if (!visible) {
+                expect(await read()).toMatchObject({ comments: [], pending: {}, unavailableFindings: [] });
+                const detail = await readReviewDetail(lifetime.scope, reviewId, new AbortController().signal);
+                expect(detail).toMatchObject({ kind: 'failed',
+                    failure: { kind: 'forbidden', code: 'review_not_found', httpStatus: 404 } });
+            }
+
+            current = finding('recovered-finding', 'b');
+            refused = false;
+            await refresh();
+            await expect.poll(read).toMatchObject({ status: 'loaded', rows: [{ rowId: 'recovered-finding' }] });
+            expect(await read()).not.toHaveProperty('failure');
+        } finally { release?.dispose(); native.dispose(); }
     });
 
     it('opens the admitted Review finding window and pushes the same persisted decision and history without draining pages', async () => {

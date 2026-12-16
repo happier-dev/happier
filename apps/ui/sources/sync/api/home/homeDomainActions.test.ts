@@ -4,7 +4,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { NO_HOME_CAPABILITIES_V1 } from '@happier-dev/protocol/home/governance';
-import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readReviewJsonResponse } from '@/sync/api/reviews/readReviewJsonResponse';
 import { projectApprovalRequestForPublicRead } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { ApprovalRequestV2Schema, StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { projectApprovalExecutionFailureV2, readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
@@ -80,6 +81,27 @@ it.each(['team_not_found', 'invitation_not_found', 'group_not_found', 'home_acco
         });
     },
 );
+
+it.each([
+    { status: 404, code: 'review_comment_not_found', kind: 'forbidden', retryable: false },
+    { status: 503, code: 'database_transaction_timeout', kind: 'unknown', retryable: true },
+])('decodes Review comment HTTP $status with the Home response evidence', async ({ status, code, kind, retryable }) => {
+    const outcome = await readReviewJsonResponse(jsonResponse({ error: code }, status), 'review_comment_request_failed')
+        .then(() => { throw new Error('Expected the Review comment read to fail'); }, error => {
+            const failure = parseActionExecuteFailure(error);
+            if (!failure) throw error;
+            return homeDomainFailureFromActionFailure(failure, 'reviews.comments.list');
+        });
+    expect(outcome).toMatchObject({ kind, code, httpStatus: status, retryable });
+});
+
+it('round trips a typed Artifact not-found HTTP refusal without domain recovery details', () => {
+    const failure = homeDomainActionFailureFromDomainFailure('artifact.get', {
+        kind: 'forbidden', code: 'artifact_not_found', httpStatus: 404, retryable: false,
+    });
+    expect(homeDomainFailureFromActionFailure(failure, 'artifact.get'))
+        .toMatchObject({ kind: 'forbidden', code: 'artifact_not_found', httpStatus: 404, retryable: false });
+});
 
 it('keeps a disabled Team route unsupported after the Action envelope is decoded', () => {
     expect(homeDomainFailureFromActionFailure({ errorCode: 'teams_unavailable' }).kind).toBe('unsupported');

@@ -1,4 +1,6 @@
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ArtifactAccessErrorCodeV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ReviewCommentActionIdV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { bindHomeDomainActionHttpRequestV1, bindPublicProfilePreparedHttpRequestV1, homeDomainActionOutputSchemaV1, readHomeDomainActionErrorV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -205,6 +207,12 @@ export function homeDomainFailureFromActionFailure(
             code: parsedDetails.code,
             details: parsedDetails.details,
         });
+    }
+    // The Review comments adapter and Artifact header reader carry their HTTP
+    // answers even when there is no corresponding Home-domain details schema.
+    if (hasHttpDetails && httpStatus !== undefined &&
+        (ReviewCommentActionIdV1Schema.safeParse(actionId).success || ArtifactAccessErrorCodeV1Schema.safeParse(code).success)) {
+        return withDetails({ kind: homeDomainFailureKindForHttpStatus(httpStatus, code), retryable: false, code: code || null });
     }
     // An Action refused before the Home was asked — an unknown id, a disabled
     // surface, a policy denial. None of them is a Home outcome. Retain its

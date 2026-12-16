@@ -5,6 +5,7 @@ import { pick } from 'zod/mini';
 import type { CoordinationMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { TokenStorage, areCredentialsEqual, isTokenOnlyAuthCredentials, withAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
 import { computeCanonicalDomainSeparatedDigest, computeCanonicalDomainSeparatedKeyedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
@@ -925,7 +926,10 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
         }>> => {
             // The Review owner's persisted mode can differ from the answering Account's.
             const artifact = await readArtifactHeader(reviewId, { signal: operationSignal });
-            if (!artifact?.isDecrypted) throw artifactContentUnavailable();
+            if (!artifact) throw createActionExecuteFailureError({
+                ok: false, errorCode: 'artifact_not_found', error: 'Artifact not found', details: { httpStatus: 404 },
+            });
+            if (!artifact.isDecrypted) throw artifactContentUnavailable();
             const mode = artifact.storageMode;
             const dataKey = artifactDataKeys.get(reviewId)?.dataKey;
             if (!mode || (mode === 'e2ee' && !dataKey)) throw artifactContentUnavailable();

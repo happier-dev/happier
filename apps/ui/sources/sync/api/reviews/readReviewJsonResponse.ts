@@ -7,11 +7,14 @@ export async function readReviewJsonResponse(response: Response, fallbackCode: s
     const record = typeof payload === 'object' && payload !== null ? payload as Record<string, unknown> : {};
     const code = typeof record.errorCode === 'string' ? record.errorCode
         : typeof record.error === 'string' ? record.error : fallbackCode;
+    const details = record.details;
+    const httpDetails = details == null || (typeof details === 'object' && !Array.isArray(details))
+        ? { ...details, httpStatus: response.status } : details;
     throw Object.assign(createActionExecuteFailureError({
         ok: false,
         errorCode: code,
         error: typeof record.message === 'string' ? record.message : typeof record.error === 'string' ? record.error : code,
-        details: record.details,
+        details: httpDetails,
         ...(typeof record.requestId === 'string' ? { requestId: record.requestId } : {}),
         ...(typeof record.effectAttempted === 'boolean' ? { effectAttempted: record.effectAttempted } : {}),
         ...(record.failureCause === undefined ? {} : { failureCause: readActionFailureCauseV1(record.failureCause) }),
