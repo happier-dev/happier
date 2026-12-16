@@ -659,13 +659,19 @@ export const readLazy = () => import('./lazy');
             default: './dist/index.js',
           },
         },
+        imports: {
+          '#fixture-worker': { 'happier-source': './src/worker.ts', default: './dist/worker.js' },
+        },
       }),
     );
+    await writeFixtureFile(join(pluginRoot, 'src/worker.ts'),
+      'export const worker = "physical plugin worker";');
     await writeFixtureFile(
       join(pluginRoot, 'src/index.ts'),
       `export {identity} from "../../../shared/src/index.ts";
 export { PLUGIN_MANIFEST as manifest } from './manifest.ts';
 import { createFixture } from './agent/runner.ts';
+export const loadWorker = () => import('./worker.js');
 export function activate(api) { api.agents.register('custom-acp', createFixture, {
   sessionRunnerFactory: { module: './agent/runner', export: 'createFixture', runtimeApiVersion: 1 },
 }); }`,
@@ -759,6 +765,7 @@ await prepareSourcePluginUiArtifacts(JSON.parse(input));`);
       import legacy from 'legacy-cjs';
       const plugin = await import('${pluginName}');
       if (plugin.identity !== identity) throw new Error('split lazy plugin instance');
+      if ((await plugin.loadWorker()).worker !== 'physical plugin worker') throw new Error('private worker unavailable');
       if(legacy.charCodeAt(0)!==27) throw new Error('legacy CJS parsing changed');
       const names=process.versions.bun
         ? ['./session.mjs','./run.mjs','./mcp.mjs','./voice.mjs','../node_modules/${pluginName}/.happier-plugin-build/daemon/index.js']
@@ -780,7 +787,7 @@ await prepareSourcePluginUiArtifacts(JSON.parse(input));`);
         compileBinary: async ({ outfile }: { outfile: string }) =>
           writeFixtureFile(outfile, 'native compiler boundary'),
       } : {}),
-    });
+    }).catch(error => expect.fail(String(error)));
     const distEntrypoint = join(payloadDir, 'package-dist/index.mjs');
     expect(cliDistBuildManifest.readCliDistBuildManifest(distEntrypoint)).toMatchObject({ ok: true });
     const payloadPlugin = join(payloadDir, 'node_modules', pluginName);

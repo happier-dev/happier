@@ -692,6 +692,7 @@ export async function prepareCliBinaryArtifactCodePayload({
       cliPrefix: '',
       mainOutput: 'package-dist/index',
       publicPrefix: 'package-dist',
+      privatePluginEntryForwarderDir: CLI_NATIVE_CHUNK_DIR,
       pluginPrefix: (name) => `node_modules/${name}`,
     });
     const mergedExternals = [

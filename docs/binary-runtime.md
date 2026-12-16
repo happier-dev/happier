@@ -2855,8 +2855,10 @@ manager.
 The retained source daemon and native guest emit private plugin worker entries
 inside the owning plugin package. When a shared chunk imports one of those
 modules, the common source build projects a relative ESM forwarder to the
-physical entry. Database Workbench uses that entry's module URL to resolve
-and start its SQLite Worker.
+physical entry. The native CLI puts these forwarders in `package-dist/chunks`,
+where the CLI dist manifest follows them to their declared plugin package.
+Database Workbench uses the physical entry's module URL to resolve and start
+its SQLite Worker.
 
 ### Package names Bun substitutes (0.3 development)
 

@@ -70,6 +70,7 @@ export function readCliSourceEntries(options: Readonly<{
   cliPrefix?: string;
   mainOutput?: string;
   publicPrefix?: string;
+  privatePluginEntryForwarderDir?: string;
   pluginPrefix?: (name: string) => string;
 }>): Promise<{ entries: Record<string, string>; pluginMetadata: CliSourcePluginMetadata[]; privatePluginEntryResolver: Plugin }>;
 export function createCliSourceProjectionResolver(options: Readonly<{ projectionRoot: string }>): Plugin;
