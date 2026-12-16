@@ -166,7 +166,10 @@ async function renderScreen(
                 }
             }
             const sessionResponse = sessionHttp.handle(input, init);
-            if (method === 'PATCH' && url.pathname === `/v2/sessions/${session.id}` && sessionResponse?.ok) {
+            // Count the person's own write (`owner`). A legacy-layout Session also gets one background
+            // `owner_migration` repair when it first opens, which is not a second Clear status write.
+            if (method === 'PATCH' && url.pathname === `/v2/sessions/${session.id}` && sessionResponse?.ok
+                && SessionMetadataTuplePatchV1Schema.parse(JSON.parse(String(init?.body))).mode === 'owner') {
                 metadataPatchRequests.push({ url: url.href, token: new Headers(init?.headers).get('authorization') });
             }
             return sessionResponse ?? Response.json({}, { status: 404 });
