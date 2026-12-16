@@ -119,3 +119,161 @@ function lazyActionSpecValue<T extends object>(target: T, create: () => T): T {
     },
   });
 }
+
+let cachedActionSpecsNodeModule: unknown;
+
+/** Register the already-evaluated `actionSpecs` module so synchronous lazy readers reuse it without a duplicate load. */
+export function registerLoadedActionSpecsModule(mod: unknown): void {
+  if (cachedActionSpecsNodeModule === undefined) {
+    cachedActionSpecsNodeModule = mod;
+  }
+}
+
+/**
+ * Synchronously load the sibling `actionSpecs` module on Node without eagerly
+ * importing it at cold module load.
+ *
+ * - Built `dist/`: loads `./actionSpecs.js` directly via `createRequire`.
+ * - Exact source trees (no `dist/`, e.g. Vitest or source-run Node): installs a
+ *   brief, `packages/protocol/src/`-scoped `registerHooks` resolver +
+ *   default `stripTypeScriptTypes` (with `typescript.transpileModule` fallback
+ *   for non-erasable syntax such as parameter properties) for the duration of
+ *   `req("./actionSpecs.ts")`
+ *   and deregisters it in `finally`.
+ * - Non-Node runtimes (browser / Metro): returns `undefined` so the caller uses
+ *   its bundler-static literal `require`.
+ */
+export function loadActionSpecsModuleFromNodeSync<T>(): T | undefined {
+  if (cachedActionSpecsNodeModule !== undefined) return cachedActionSpecsNodeModule as T;
+  if (typeof process === "undefined" || typeof process.getBuiltinModule !== "function") {
+    return undefined;
+  }
+  const nodeModule = process.getBuiltinModule("node:module") as Readonly<{
+    createRequire: (url: string | URL) => (id: string) => unknown;
+    registerHooks?: (hooks: Readonly<{
+      resolve?: (
+        specifier: string,
+        context: Readonly<{ parentURL?: string }>,
+        nextResolve: (specifier: string, context: Readonly<{ parentURL?: string }>) => unknown,
+      ) => unknown;
+      load?: (
+        url: string,
+        context: Readonly<Record<string, unknown>>,
+        nextLoad: (url: string, context: Readonly<Record<string, unknown>>) => unknown,
+      ) => unknown;
+    }>) => Readonly<{ deregister: () => void }>;
+    stripTypeScriptTypes?: (code: string) => string;
+  }> | undefined;
+  if (!nodeModule) return undefined;
+
+  const moduleUrl = typeof import.meta !== "undefined" ? import.meta.url : undefined;
+  if (!moduleUrl) return undefined;
+
+  const req = nodeModule.createRequire(moduleUrl);
+  try {
+    cachedActionSpecsNodeModule = req("./actionSpecs.js");
+    return cachedActionSpecsNodeModule as T;
+  } catch {
+    // Source-mode runtimes without built dist resolve from sibling TypeScript source below.
+  }
+
+  if (
+    moduleUrl.endsWith(".ts")
+    && typeof nodeModule.registerHooks === "function"
+    && typeof nodeModule.stripTypeScriptTypes === "function"
+  ) {
+    const nodeFs = process.getBuiltinModule("node:fs") as Readonly<{
+      existsSync: (path: string) => boolean;
+      readFileSync: (path: string, encoding: "utf8") => string;
+    }> | undefined;
+    const nodePath = process.getBuiltinModule("node:path") as Readonly<{
+      dirname: (path: string) => string;
+      resolve: (...paths: string[]) => string;
+    }> | undefined;
+    const nodeUrl = process.getBuiltinModule("node:url") as Readonly<{
+      fileURLToPath: (url: string) => string;
+      pathToFileURL: (path: string) => URL;
+    }> | undefined;
+
+    if (nodeFs && nodePath && nodeUrl) {
+      const protocolSrcDir = nodePath.resolve(nodePath.dirname(nodeUrl.fileURLToPath(moduleUrl)), "..");
+      const protocolSrcPrefix = nodeUrl.pathToFileURL(protocolSrcDir).href + "/";
+      const strip = nodeModule.stripTypeScriptTypes;
+      let tsTranspiler: Readonly<{
+        ModuleKind: Readonly<{ ESNext: number }>;
+        ScriptTarget: Readonly<{ ES2022: number }>;
+        transpileModule: (
+          input: string,
+          transpileOptions: Readonly<{
+            fileName?: string;
+            compilerOptions?: Readonly<{ module?: number; target?: number }>;
+          }>,
+        ) => Readonly<{ outputText: string }>;
+      }> | undefined;
+      const hook = nodeModule.registerHooks({
+        resolve(specifier, context, nextResolve) {
+          if (
+            context.parentURL
+            && context.parentURL.startsWith(protocolSrcPrefix)
+            && specifier.startsWith(".")
+            && specifier.endsWith(".js")
+          ) {
+            const parentDir = nodePath.dirname(nodeUrl.fileURLToPath(context.parentURL));
+            const jsPath = nodePath.resolve(parentDir, specifier);
+            if (!nodeFs.existsSync(jsPath)) {
+              const tsPath = nodePath.resolve(parentDir, specifier.slice(0, -3) + ".ts");
+              if (nodeFs.existsSync(tsPath)) {
+                return { url: nodeUrl.pathToFileURL(tsPath).href, shortCircuit: true };
+              }
+            }
+          }
+          return nextResolve(specifier, context);
+        },
+        load(url, context, nextLoad) {
+          if (url.startsWith(protocolSrcPrefix) && url.endsWith(".ts")) {
+            const filePath = nodeUrl.fileURLToPath(url);
+            const source = nodeFs.readFileSync(filePath, "utf8");
+            try {
+              return {
+                format: "module",
+                source: strip(source),
+                shortCircuit: true,
+              };
+            } catch {
+              if (!tsTranspiler) {
+                tsTranspiler = req("typescript") as typeof tsTranspiler;
+              }
+              return {
+                format: "module",
+                source: tsTranspiler!.transpileModule(source, {
+                  fileName: filePath,
+                  compilerOptions: {
+                    module: tsTranspiler!.ModuleKind.ESNext,
+                    target: tsTranspiler!.ScriptTarget.ES2022,
+                  },
+                }).outputText,
+                shortCircuit: true,
+              };
+            }
+          }
+          return nextLoad(url, context);
+        },
+      });
+      try {
+        cachedActionSpecsNodeModule = req("./actionSpecs.ts");
+        return cachedActionSpecsNodeModule as T;
+      } catch {
+        // Fall through to dist or bundler lookup below if source-mode load fails.
+      } finally {
+        hook.deregister();
+      }
+    }
+  }
+
+  try {
+    cachedActionSpecsNodeModule = req("../../dist/actions/actionSpecs.js");
+    return cachedActionSpecsNodeModule as T;
+  } catch {
+    return undefined;
+  }
+}

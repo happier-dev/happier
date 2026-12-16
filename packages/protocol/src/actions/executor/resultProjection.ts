@@ -3,6 +3,7 @@ import { readRecord, hasOwn, isRecord } from '../../inputs/inputRecords.js';
 import { ActionOperationAcceptedResultSchema, readActionAutomationNoticesV1, withActionAutomationNoticesV1,
   projectActionExecuteFailure } from '../actionExecutionResult.js';
 import { readCachedActionSpec } from '../actionSpecNormalization.js';
+import { loadActionSpecsModuleFromNodeSync } from '../lazyActionSpecValue.js';
 import type { ActionSpec } from '../specs/definition.js';
 import { OpenProjectResultV1Schema } from '../../projects/openProjectV1.js';
 import type { ActionExecuteResult } from './types.js';
@@ -27,29 +28,14 @@ let cachedActionSpecsModule: ActionSpecsSyncModule | undefined;
 
 function loadActionSpecsModuleSync(): ActionSpecsSyncModule {
   if (cachedActionSpecsModule) return cachedActionSpecsModule;
-  const nodeModule = typeof process !== 'undefined' && typeof process.getBuiltinModule === 'function'
-    ? process.getBuiltinModule('node:module') as Readonly<{
-      createRequire: (url: string | URL) => (id: string) => ActionSpecsSyncModule;
-    }> | undefined
-    : undefined;
-  if (nodeModule) {
-    const req = nodeModule.createRequire(import.meta.url);
-    try {
-      cachedActionSpecsModule = req('../actionSpecs.js');
-      return cachedActionSpecsModule;
-    } catch {
-      // Source-mode test runners (Vitest/tsx) resolve .ts via runtime require or built dist.
-    }
-    if (typeof require === 'function') {
-      try {
-        const dynamicRequire = require;
-        cachedActionSpecsModule = dynamicRequire('../actionSpecs.js') as ActionSpecsSyncModule;
-        return cachedActionSpecsModule;
-      } catch {
-        // Fall through to built dist lookup.
-      }
-    }
-    cachedActionSpecsModule = req('../../../dist/actions/actionSpecs.js');
+  const fromNode = loadActionSpecsModuleFromNodeSync<ActionSpecsSyncModule>();
+  if (fromNode) {
+    cachedActionSpecsModule = fromNode;
+    return cachedActionSpecsModule;
+  }
+  if (typeof require === 'function') {
+    const dynamicRequire = require;
+    cachedActionSpecsModule = dynamicRequire('../actionSpecs.js') as ActionSpecsSyncModule;
     return cachedActionSpecsModule;
   }
   throw new Error('ActionSpec catalog was not loaded before synchronous result settlement');

@@ -1,4 +1,5 @@
 import { VOICE_SPAWN_NAMED_MODEL_GUIDANCE } from '../actions/actionInputVoiceGuidance.js';
+import { loadActionSpecsModuleFromNodeSync } from '../actions/lazyActionSpecValue.js';
 import { z } from '../zodRuntimePolicy.js';
 import type { ActionSpec } from '../actions/specs/definition.js';
 
@@ -10,28 +11,9 @@ let cachedVoiceActionSpecsModule: VoiceActionSpecsSyncModule | undefined;
 
 function loadVoiceActionSpecsSync(): VoiceActionSpecsSyncModule {
   if (cachedVoiceActionSpecsModule) return cachedVoiceActionSpecsModule;
-  const nodeModule = typeof process !== 'undefined' && typeof process.getBuiltinModule === 'function'
-    ? process.getBuiltinModule('node:module') as Readonly<{
-      createRequire: (url: string | URL) => (id: string) => VoiceActionSpecsSyncModule;
-    }> | undefined
-    : undefined;
-  if (nodeModule) {
-    const req = nodeModule.createRequire(import.meta.url);
-    try {
-      cachedVoiceActionSpecsModule = req('../actions/actionSpecs.js');
-      return cachedVoiceActionSpecsModule;
-    } catch {
-      // Source-mode test runners (Vitest/tsx) resolve .ts via runtime require or built dist.
-    }
-    if (typeof require === 'function') {
-      try {
-        cachedVoiceActionSpecsModule = require('../actions/actionSpecs.js') as VoiceActionSpecsSyncModule;
-        return cachedVoiceActionSpecsModule;
-      } catch {
-        // Fall through to built dist lookup.
-      }
-    }
-    cachedVoiceActionSpecsModule = req('../../dist/actions/actionSpecs.js');
+  const fromNode = loadActionSpecsModuleFromNodeSync<VoiceActionSpecsSyncModule>();
+  if (fromNode) {
+    cachedVoiceActionSpecsModule = fromNode;
     return cachedVoiceActionSpecsModule;
   }
   if (typeof require === 'function') {
