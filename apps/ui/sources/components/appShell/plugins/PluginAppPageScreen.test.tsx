@@ -62,6 +62,7 @@ const {
     reactNativeSurfaceInstanceRefs,
     routerPushes,
     routerReplacements,
+    routerBack,
     routerLocation,
     stackOptions,
 } = vi.hoisted(() => ({
@@ -69,6 +70,7 @@ const {
     reactNativeSurfaceInstanceRefs: [] as unknown[],
     routerPushes: [] as unknown[],
     routerReplacements: [] as unknown[],
+    routerBack: vi.fn(),
     stackOptions: [] as StackScreenOptions[],
     // The host route the screen is currently mounted at. Real, because the
     // duplicate-entry guard compares the generated route against it.
@@ -315,6 +317,7 @@ vi.mock('expo-router', async () => {
         router: {
             push: (value: unknown) => { routerPushes.push(value); },
             replace: (value: unknown) => { routerReplacements.push(value); },
+            back: routerBack,
         },
         stackOptionsCapture: {
             record: (options: StackScreenOptionsInput) => {
@@ -636,7 +639,7 @@ async function createPageRenderer(input: Readonly<{
     const { AppShellPluginUiProjectionValueProvider } = await import('./AppShellPluginUiProjection');
     const wrap = input.wrap ?? ((children: React.ReactNode) => <>{children}</>);
     // The page stands in the app's pane host (its details pane), which the app root provides.
-    return (model: PluginUiProjectionModel) => (
+    return (model: PluginUiProjectionModel, subPath = input.subPath) => (
         <AppPaneProvider>
         <AppShellPluginUiProjectionValueProvider
             value={{
@@ -660,7 +663,7 @@ async function createPageRenderer(input: Readonly<{
                     </ReviewPagePluginContent> : <PluginAppPageScreen
                         pluginId={input.pluginId ?? NOTES_PLUGIN_ID}
                         localId={input.localId ?? 'notes'}
-                        subPath={input.subPath === undefined ? '' : input.subPath}
+                        subPath={subPath === undefined ? '' : subPath}
                         {...(input.view === undefined ? {} : { view: input.view })}
                     />,
                 )}
@@ -687,6 +690,33 @@ async function renderAndroidPage(input: Parameters<typeof createPageRenderer>[0]
     await primePageArtifact(NOTES_PLUGIN_ID);
     await primePageArtifact(JOURNAL_PLUGIN_ID);
     return renderPage(input);
+}
+
+async function renderBackHistoryPage(input: Readonly<{
+    platform: 'android' | 'web';
+    wrap?: (children: React.ReactNode) => React.ReactElement;
+}>) {
+    const { act } = await import('react-test-renderer');
+    nativeBack.platformOS = input.platform;
+    if (input.platform === 'android') {
+        await restorePageAccount();
+        await primePageArtifact(NOTES_PLUGIN_ID);
+        await primePageArtifact(JOURNAL_PLUGIN_ID);
+    }
+    const render = await createPageRenderer(input.wrap ? { wrap: input.wrap } : {});
+    const model = composeAppProjection(daemonProjection());
+    const screen = await renderScreen(render(model, 'entries'));
+    return {
+        async openDetail() {
+            await act(async () => {
+                await readRenderContext().hostApi.replacePageLocation('entries/7', { backLocation: 'entries' });
+            });
+            await screen.update(render(model, 'entries/7'));
+        },
+        async committedBack() {
+            await screen.update(render(model, 'entries'));
+        },
+    };
 }
 
 type PageHostProps = Readonly<{
@@ -847,6 +877,7 @@ beforeEach(async () => {
     reactNativeSurfaceInstanceRefs.length = 0;
     routerPushes.length = 0;
     routerReplacements.length = 0;
+    routerBack.mockClear();
     nativeBack.reset();
     routeRemoval.reset();
     stackOptions.length = 0;
@@ -2120,82 +2151,37 @@ describe('plugin app page host route (EU-5b)', () => {
     });
 
     it('lets a page consume the device Back once with its declared step and yield on the next press', async () => {
-        const { act } = await import('react-test-renderer');
-        await renderAndroidPage({ subPath: 'entries' });
-
-        const hostApi = readRenderContext().hostApi;
-        // The page opened a detail: its location now names the detail, and the
-        // step Back should undo is the list it came from.
-        await act(async () => {
-            await hostApi.replacePageLocation('entries/7', { backLocation: 'entries' });
-        });
-        expect(routerReplacements).toEqual([`${NOTES_PAGE_PATH}/entries/7`]);
+        const journey = await renderBackHistoryPage({ platform: 'android' });
+        await journey.openDetail();
+        expect(routerPushes).toEqual([`${NOTES_PAGE_PATH}/entries/7`]);
 
         // First press: the page's own step, not a page exit.
         expect(nativeBack.press()).toBe(true);
-        expect(routerReplacements).toEqual([
-            `${NOTES_PAGE_PATH}/entries/7`,
-            `${NOTES_PAGE_PATH}/entries`,
-        ]);
+        expect(routerBack).toHaveBeenCalledOnce();
 
         // Second press: the page is out of steps and yields, so ordinary host
         // navigation leaves the page. A participant that stayed armed here
         // would trap the user on a page they cannot Back out of.
+        await journey.committedBack();
         expect(nativeBack.press()).toBe(false);
-        expect(routerReplacements).toHaveLength(2);
+        expect(routerBack).toHaveBeenCalledOnce();
     });
 
-    it('spends the page step when the route is removed, then lets the removal through', async () => {
-        // A browser Back button, an iOS header Back and an iOS edge-swipe are
-        // not three mechanisms: each removes the route. Before this the page
-        // participated in Android's hardware Back alone, so on every other
-        // client the first Back left the page entirely while the detail the
-        // user was looking at was still open behind it.
+    it('leaves route removal to history after pushing the detail', async () => {
         const { act } = await import('react-test-renderer');
         const { NavigationContext, useNavigation } = await import('expo-router/build/react-navigation/native/index');
-        const NavigationProvider = ({ children }: React.PropsWithChildren) => (
-            <NavigationContext.Provider value={useNavigation()}>
-                {children}
-            </NavigationContext.Provider>
-        );
-        nativeBack.platformOS = 'web';
-        await renderPage({
-            subPath: 'entries',
-            wrap: (children) => (
-                <NavigationProvider>
-                    {children}
-                </NavigationProvider>
-            ),
+        function NavigationProvider({ children }: React.PropsWithChildren): React.ReactElement {
+            return <NavigationContext.Provider value={useNavigation()}>{children}</NavigationContext.Provider>;
+        }
+        const journey = await renderBackHistoryPage({
+            platform: 'web',
+            wrap: children => <NavigationProvider>{children}</NavigationProvider>,
         });
-
-        // With no step declared the page leaves on the first removal. The
-        // participant is mounted, so it is the REDISPATCH that has to be
-        // exercised here: a page that intercepted and then swallowed a removal
-        // it had no step for would trap the user on a page they cannot leave.
-        await act(async () => { routeRemoval.remove({ type: 'POP', id: 'no-step' }); });
-        expect(routeRemoval.dispatched).toEqual([{ type: 'POP', id: 'no-step' }]);
-        expect(routerReplacements).toEqual([]);
-        routeRemoval.dispatched.length = 0;
-
-        const hostApi = readRenderContext().hostApi;
-        await act(async () => {
-            await hostApi.replacePageLocation('entries/7', { backLocation: 'entries' });
-        });
-        expect(routerReplacements).toEqual([`${NOTES_PAGE_PATH}/entries/7`]);
-
-        // First removal: the page's own step, and the user stays.
-        await act(async () => { routeRemoval.remove({ type: 'POP' }); });
-        expect(routerReplacements).toEqual([
-            `${NOTES_PAGE_PATH}/entries/7`,
-            `${NOTES_PAGE_PATH}/entries`,
-        ]);
-        expect(routeRemoval.dispatched).toEqual([]);
-
-        // Second removal: out of steps. The exact action React Navigation was
-        // going to perform is redispatched rather than swallowed.
+        await journey.openDetail();
+        expect(routerPushes).toEqual([`${NOTES_PAGE_PATH}/entries/7`]);
         await act(async () => { routeRemoval.remove({ type: 'POP' }); });
         expect(routeRemoval.dispatched).toEqual([{ type: 'POP' }]);
-        expect(routerReplacements).toHaveLength(2);
+        expect(routerReplacements).toEqual([]);
     });
 
     it('consumes Escape with the page step on desktop and yields when it has none', async () => {
@@ -2204,28 +2190,22 @@ describe('plugin app page host route (EU-5b)', () => {
         // popovers and modals, which only the app's Escape layer stack can do.
         const { act } = await import('react-test-renderer');
         const { dispatchEscapeToLayerStack } = await import('@/keyboard/escape');
-        nativeBack.platformOS = 'web';
-        await renderPage({ subPath: 'entries' });
+        const journey = await renderBackHistoryPage({ platform: 'web' });
 
         // Nothing declared: the page must not eat a press it cannot act on, or
         // every surface below it stops seeing Escape while a plugin page is up.
         expect(dispatchEscapeToLayerStack({ key: 'Escape' })).toBe(false);
 
-        const hostApi = readRenderContext().hostApi;
-        await act(async () => {
-            await hostApi.replacePageLocation('entries/7', { backLocation: 'entries' });
-        });
+        await journey.openDetail();
 
         await act(async () => { expect(dispatchEscapeToLayerStack({ key: 'Escape' })).toBe(true); });
-        expect(routerReplacements).toEqual([
-            `${NOTES_PAGE_PATH}/entries/7`,
-            `${NOTES_PAGE_PATH}/entries`,
-        ]);
+        expect(routerBack).toHaveBeenCalledOnce();
 
         // The step was single-shot, so the next press belongs to whatever is
         // under the page again.
+        await journey.committedBack();
         expect(dispatchEscapeToLayerStack({ key: 'Escape' })).toBe(false);
-        expect(routerReplacements).toHaveLength(2);
+        expect(routerBack).toHaveBeenCalledOnce();
     });
 
     it('gives an overlay first refusal and keeps one stable page registration', async () => {
@@ -2252,23 +2232,20 @@ describe('plugin app page host route (EU-5b)', () => {
         });
         expect(nativeBack.press()).toBe(true);
         expect(overlayCloses).toHaveLength(1);
-        expect(routerReplacements).toHaveLength(1);
+        expect(routerPushes).toHaveLength(1);
+        expect(routerBack).not.toHaveBeenCalled();
 
         // With the overlay closed, the same press reaches the page's step.
         overlay.remove();
         expect(nativeBack.press()).toBe(true);
-        expect(routerReplacements).toEqual([
-            `${NOTES_PAGE_PATH}/entries/7`,
-            `${NOTES_PAGE_PATH}/entries`,
-        ]);
+        expect(routerBack).toHaveBeenCalledOnce();
     });
 
     it('participates through the one native Back layer owner when a pane encloses the page', async () => {
-        const { act } = await import('react-test-renderer');
         const { NativeBackLayerBoundary } = await import('@/components/ui/overlays/NativeBackLayerBoundary');
         const paneCloses: number[] = [];
-        await renderAndroidPage({
-            subPath: 'entries',
+        const journey = await renderBackHistoryPage({
+            platform: 'android',
             wrap: (children) => (
                 <NativeBackLayerBoundary active onRequestClose={() => { paneCloses.push(1); }}>
                     {children}
@@ -2282,22 +2259,17 @@ describe('plugin app page host route (EU-5b)', () => {
         // participating in it.
         expect(nativeBack.registeredCount()).toBe(1);
 
-        await act(async () => {
-            await readRenderContext().hostApi.replacePageLocation('entries/7', { backLocation: 'entries' });
-        });
+        await journey.openDetail();
         expect(nativeBack.registeredCount()).toBe(1);
 
         // The page's own step wins over closing the pane the page lives in.
         expect(nativeBack.press()).toBe(true);
-        expect(routerReplacements).toEqual([
-            `${NOTES_PAGE_PATH}/entries/7`,
-            `${NOTES_PAGE_PATH}/entries`,
-        ]);
+        expect(routerBack).toHaveBeenCalledOnce();
         expect(paneCloses).toHaveLength(0);
 
-        // Out of page steps, Back belongs to the enclosing pane again.
+        await journey.committedBack();
         expect(nativeBack.press()).toBe(true);
-        expect(routerReplacements).toHaveLength(2);
+        expect(routerBack).toHaveBeenCalledOnce();
         expect(paneCloses).toHaveLength(1);
     });
 
@@ -2321,7 +2293,7 @@ describe('plugin app page host route (EU-5b)', () => {
         // inside it may consume the device Back aimed at the visible layer.
         expect(nativeBack.registeredCount()).toBe(0);
         expect(nativeBack.press()).toBe(false);
-        expect(routerReplacements).toEqual([`${NOTES_PAGE_PATH}/entries/7`]);
+        expect(routerPushes).toEqual([`${NOTES_PAGE_PATH}/entries/7`]);
     });
 
     it('retires the page Back participant when the page unmounts', async () => {
@@ -2337,7 +2309,8 @@ describe('plugin app page host route (EU-5b)', () => {
         // Nothing of this page may answer for a Back it no longer owns.
         expect(nativeBack.registeredCount()).toBe(0);
         expect(nativeBack.press()).toBe(false);
-        expect(routerReplacements).toHaveLength(1);
+        expect(routerPushes).toHaveLength(1);
+        expect(routerBack).not.toHaveBeenCalled();
     });
 
     it('updates the mounted render context when the page is reopened with new input', async () => {
