@@ -44,6 +44,7 @@ import { resolveExecutionRunInputAuthority } from '@/agent/executionRuns/policy/
 import { projectExecutionRunInputTurn } from '../runOccurrenceWitness';
 import { redactExecutionRunResultValue } from '@/agent/executionRuns/profiles/shared/redactExecutionRunResultValue';
 import { describeInvalidProfileResult } from '@/agent/executionRuns/profiles/shared/invalidResultOutput';
+import { logger } from '@/ui/logger';
 
 function buildObservedTurnResult(
   contract: ExecutionRunResultContractV1 | undefined,
@@ -284,13 +285,35 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       return { ok: true };
     }
 
-    // cancel_and_send
+    const activeEpoch = ctrl2.turnEpoch;
+    const completion = ctrl2.directTurnCompletion;
+    if (completion?.epoch !== activeEpoch || ctrl2.turnCancelEpoch === activeEpoch) {
+      return { ok: false, errorCode: 'execution_run_busy', error: 'Run is busy' };
+    }
     ctrl2.turnCancelReason = 'steer';
-    ctrl2.turnCancelEpoch = ctrl2.turnEpoch;
+    ctrl2.turnCancelEpoch = activeEpoch;
     try {
       await ctrl2.backend.cancel(ctrl2.runtimeId);
-    } catch {
-      // best effort
+      await completion.settled;
+    } catch (cause) {
+      const error = projectExecutionRunError(cause, failureContext);
+      return { ok: false, errorCode: error.code, error: error.message,
+        ...(error.failureCause ? { failureCause: error.failureCause } : {}) };
+    } finally {
+      if (ctrl2.turnCancelEpoch === activeEpoch && ctrl2.turnCancelReason === 'steer') {
+        ctrl2.turnCancelEpoch = null;
+        ctrl2.turnCancelReason = null;
+      }
+    }
+    const currentRun = args.runs.get(args.runId);
+    if (ctrl2.cancelled || args.controllers.get(args.runId) !== ctrl2 || currentRun?.status !== 'running') {
+      const error = currentRun?.error;
+      return error ? { ok: false, errorCode: error.code, error: error.message,
+        ...(error.failureCause ? { failureCause: error.failureCause } : {}) }
+        : { ok: false, errorCode: 'execution_run_not_allowed', error: 'Not running' };
+    }
+    if (ctrl2.turnEpoch !== activeEpoch || ctrl2.turnInFlight) {
+      return { ok: false, errorCode: 'execution_run_busy', error: 'Run is busy' };
     }
   }
 
@@ -667,6 +690,20 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       ...(error.failureCause ? { failureCause: error.failureCause } : {}) };
   };
 
+  const observeTurnCompletion = () => {
+    const settled = runCompletionLoop();
+    const completion = { epoch: thisEpoch, settled };
+    if (ctrl2.backend.waitForTurnCompletion) ctrl2.directTurnCompletion = completion;
+    // Send acknowledges admission. A later replacement can join the same completion.
+    void settled.catch((cause) => {
+      logger.warn('[Execution RUN] Direct turn completion failed', {
+        runId: args.runId, errorCode: projectExecutionRunError(cause, failureContext).code,
+      });
+    }).finally(() => {
+      if (ctrl2.directTurnCompletion === completion) ctrl2.directTurnCompletion = undefined;
+    });
+  };
+
   const reportUnknownSend = async (cause: unknown) => {
     await args.writeActivityMarker(args.runId, args.getNowMs(), { force: true }).catch(() => {});
     if (ctrl2.turnEpoch === thisEpoch) {
@@ -675,7 +712,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     }
     // Only an actual completion observer may release ambiguous provider custody. A
     // backend without one stays busy until its existing terminal/liveness/stop path settles it.
-    if (ctrl2.backend.waitForTurnCompletion) void runCompletionLoop();
+    if (ctrl2.backend.waitForTurnCompletion) observeTurnCompletion();
     const { failureCause } = projectExecutionRunError(cause, failureContext);
     return {
       ok: false as const,
@@ -707,7 +744,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     throwIfExecutionRunControllerFailed(ctrl2);
     // Attach completion handlers before any other awaited work to avoid unhandled rejections when
     // backends signal cancellation/completion on a near-zero timer.
-    void runCompletionLoop();
+    observeTurnCompletion();
     // Best-effort: record explicit user activity immediately so machine-level dashboards can
     // surface active long-lived runs even if model output streams are throttled.
     await args.writeActivityMarker(args.runId, args.getNowMs(), { force: true }).catch(() => {});

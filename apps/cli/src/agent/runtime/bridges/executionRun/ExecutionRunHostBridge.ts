@@ -3648,7 +3648,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         } as const;
         onAbort = () => {
           const index = ctrl.admittedLiveInterventions.indexOf(queuedMessage);
-          if (index >= 0) ctrl.admittedLiveInterventions.splice(index, 1);
+          if (index < 0) return;
+          ctrl.admittedLiveInterventions.splice(index, 1);
           finish({
             ok: false,
             errorCode: 'cancelled',

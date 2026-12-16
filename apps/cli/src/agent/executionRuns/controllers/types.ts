@@ -121,6 +121,8 @@ export type ExecutionRunBackendController = {
   releaseSessionInputAttachment?: () => Promise<void>;
   failureSignal?: ExecutionRunControllerFailureSignal;
   pendingHostBarrier?: Promise<void>;
+  /** The existing completion of an admitted direct turn, joined by replacement delivery. */
+  directTurnCompletion?: Readonly<{ epoch: number; settled: Promise<void> }>;
   /** Exact retained completion queued by the runtime listener, private to this controller. */
   hostCompletionPublication?: Readonly<{ turnId: string; publication: Promise<void> }>;
   /** Host publication on the current barrier has not settled yet. */

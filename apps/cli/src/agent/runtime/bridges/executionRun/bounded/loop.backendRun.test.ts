@@ -10,21 +10,9 @@ import {
 } from '@/agent/runtime/bridges/executionRun/testkit';
 
 import { executeBoundedBackendRun } from '@/agent/runtime/bridges/executionRun/bounded/loop';
+import { createExecutionRunCodedError } from '@/agent/runtime/bridges/executionRun/errors';
 import { registerTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { buildNativeReviewOutputSchema } from '@/agent/reviews/normalize/nativeReviewOutputSchema';
-
-const mockedLogger = vi.hoisted(() => ({
-  debug: vi.fn(),
-}));
-
-vi.mock('@/lib', () => ({
-  logger: mockedLogger,
-}));
-
-vi.mock('@/ui/logger', async (importOriginal) => {
-  const original = await importOriginal<any>();
-  return { ...original, logger: mockedLogger };
-});
 
 const TEST_PRIMARY_BACKEND_ID = `${'primary'}.${'backend'}` as never;
 const TEST_RECOVERY_BACKEND_ID = `${'recovery'}.${'backend'}` as never;
@@ -47,68 +35,6 @@ function createPromptRuntime(
     },
   });
   return runtime;
-}
-
-function createRuntimeWithStuckFirstCompletion(): Readonly<{
-  runtime: ExecutionRunHostRuntime;
-  getSendPromptCount: () => number;
-}> {
-  let sendPromptCount = 0;
-  let donePromise: Promise<void> = Promise.resolve();
-
-  const runtime = createPromptRuntime(
-    async () => {
-      sendPromptCount += 1;
-      if (sendPromptCount === 1) {
-        donePromise = new Promise<void>(() => {});
-        return;
-      }
-      donePromise = new Promise<void>((resolve) => {
-        setTimeout(resolve, 10);
-      });
-    },
-    {
-      onCancel: async () => {},
-      onWaitForTurnCompletion: async () => {
-        await donePromise;
-      },
-    },
-  );
-
-  return { runtime, getSendPromptCount: () => sendPromptCount };
-}
-
-function createRuntimeWithSlowCancel(args: Readonly<{ cancelDelayMs: number }>): Readonly<{
-  runtime: ExecutionRunHostRuntime;
-  getSendPromptCount: () => number;
-}> {
-  let sendPromptCount = 0;
-  let donePromise: Promise<void> = Promise.resolve();
-
-  const runtime = createPromptRuntime(
-    async () => {
-      sendPromptCount += 1;
-      if (sendPromptCount === 1) {
-        donePromise = new Promise<void>(() => {});
-        return;
-      }
-      donePromise = new Promise<void>((resolve) => {
-        setTimeout(resolve, 10);
-      });
-    },
-    {
-      onCancel: async () => {
-        await new Promise<void>((resolve) => {
-          setTimeout(resolve, args.cancelDelayMs);
-        });
-      },
-      onWaitForTurnCompletion: async () => {
-        await donePromise;
-      },
-    },
-  );
-
-  return { runtime, getSendPromptCount: () => sendPromptCount };
 }
 
 function createRuntimeWithBlockingSendPromptNoWaiter(): Readonly<{
@@ -152,85 +78,105 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T
 }
 
 describe('executeBoundedBackendRun', () => {
-  it('acks external cancel+send even if the canceled turn never completes', async () => {
-    mockedLogger.debug.mockClear();
-    const runId = 'run_test_1';
-    const callId = 'subagent_run_test_1';
-    const sidechainId = 'subagent_run_test_1';
+  it.each(['terminal then admission', 'cancel refused', 'runtime ended'] as const)(
+    'settles a bounded replacement from its provider outcome (%s)',
+    async (scenario) => {
+      const runId = 'run_replacement';
+      const runtimeId = 'child_replacement';
+      const cancelAcknowledged = Promise.withResolvers<void>();
+      const firstTerminal = Promise.withResolvers<void>();
+      const replacementStarted = Promise.withResolvers<void>();
+      const replacementAdmission = Promise.withResolvers<void>();
+      const externalReply = Promise.withResolvers<void>();
+      const terminal = Promise.withResolvers<void>();
+      const failure = createExecutionRunCodedError(
+        scenario === 'cancel refused' ? 'provider_request_rejected' : 'provider_runtime_ended',
+        scenario === 'cancel refused' ? 'Provider refused the cancel request' : 'Provider runtime exited',
+      );
+      const prompts: string[] = [];
+      const runtime = createPromptRuntime(async (_runtime, _runtimeId, prompt) => {
+        prompts.push(prompt);
+        if (prompts.length > 1) {
+          replacementStarted.resolve();
+          await replacementAdmission.promise;
+        }
+      }, {
+        async onCancel() {
+          cancelAcknowledged.resolve();
+          if (scenario === 'cancel refused') throw failure;
+        },
+        onWaitForTurnCompletion: async () => {
+          if (prompts.length === 1) await firstTerminal.promise;
+        },
+      });
+      const controller: ExecutionRunBackendController = {
+        kind: 'backend', controllerOccurrenceId: 'bounded-replacement', backend: runtime,
+        backendSupportsResume: false, runtimeId,
+        buffer: '', sidechainStreamBuffer: '', sidechainStreamKey: '', streamWriter: null,
+        cancelled: false, turnCount: 0, turnEpoch: 0, turnInFlight: false,
+        turnCancelReason: null, turnCancelEpoch: null, admittedLiveInterventions: [{
+          message: 'external replacement', delivery: 'interrupt',
+          resolve: externalReply.resolve, reject: externalReply.reject,
+        }],
+        admittedLiveInterventionsSignal: null, lastMarkerWriteAtMs: 0,
+        terminalPromise: terminal.promise, resolveTerminal: terminal.resolve,
+      };
+      const finishRun = vi.fn<FinishExecutionRun>().mockResolvedValue(undefined);
+      const run = executeBoundedBackendRun({
+        runId, callId: 'call', sidechainId: 'sidechain', startedAtMs: 0,
+        params: {
+          sessionId: 'parent-session', intent: 'memory_hints',
+          backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+          instructions: 'start', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+          runClass: 'bounded', ioMode: 'request_response',
+        },
+        controllers: new Map([[runId, controller]]),
+        sendAcp: async () => {}, parentProvider: TEST_PRIMARY_BACKEND_ID, getNowMs: () => 1,
+        boundedTimeoutMs: null, finishRun,
+      });
+      let receiptSettled = false;
+      const reply = externalReply.promise.then(
+        () => { receiptSettled = true; return { ok: true }; },
+        (error: unknown) => { receiptSettled = true; return { ok: false, error }; },
+      );
 
-    const { runtime, getSendPromptCount } = createRuntimeWithStuckFirstCompletion();
-
-    let resolveTerminal!: () => void;
-    const terminalPromise = new Promise<void>((resolve) => {
-      resolveTerminal = resolve;
-    });
-
-    const ctrl: ExecutionRunBackendController = {
-      kind: 'backend',
-      controllerOccurrenceId: 'bounded-controller-1',
-      backend: runtime,
-      backendSupportsResume: false,
-      runtimeId: 'child_session_1',
-      buffer: '',
-      sidechainStreamBuffer: '',
-      sidechainStreamKey: '',
-      streamWriter: null,
-      cancelled: false,
-      turnCount: 0,
-      turnEpoch: 0,
-      turnInFlight: false,
-      turnCancelReason: null,
-      turnCancelEpoch: null,
-      admittedLiveInterventions: [],
-      admittedLiveInterventionsSignal: null,
-      lastMarkerWriteAtMs: 0,
-      terminalPromise,
-      resolveTerminal,
-    };
-
-    const controllers = new Map([[runId, ctrl]]);
-
-    let externalAckResolve!: () => void;
-    let externalAckReject!: (e: Error) => void;
-    const externalAck = new Promise<void>((resolve, reject) => {
-      externalAckResolve = resolve;
-      externalAckReject = reject;
-    });
-
-    ctrl.admittedLiveInterventions.push({
-      message: 'external message',
-      delivery: 'interrupt',
-      resolve: externalAckResolve,
-      reject: externalAckReject,
-    });
-
-    const runPromise = executeBoundedBackendRun({
-      runId,
-      callId,
-      sidechainId,
-      startedAtMs: 0,
-      params: {
-        sessionId: 'parent_session_1',
-        intent: 'memory_hints',
-        backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
-        instructions: 'start',
-        permissionMode: 'read_only',
-        retentionPolicy: 'ephemeral',
-        runClass: 'bounded',
-        ioMode: 'request_response',
-      },
-      controllers,
-      sendAcp: async () => {},
-      parentProvider: TEST_PRIMARY_BACKEND_ID,
-      getNowMs: () => 1,
-      boundedTimeoutMs: null,
-      finishRun: async () => {},
-    });
-
-    await withTimeout(externalAck, 250);
-    expect(getSendPromptCount()).toBe(2);
-    await withTimeout(runPromise, 1_000);
-  });
+      try {
+        await cancelAcknowledged.promise;
+        if (scenario === 'cancel refused') {
+          expect(await reply).toEqual({ ok: false, error: failure });
+          expect(controller.turnInFlight).toBe(true);
+          expect(finishRun).not.toHaveBeenCalled();
+          firstTerminal.resolve();
+        } else {
+          await new Promise<void>(resolve => setImmediate(resolve));
+          expect(prompts).toHaveLength(1);
+          expect(receiptSettled).toBe(false);
+          if (scenario === 'runtime ended') {
+            firstTerminal.reject(failure);
+            expect(await reply).toEqual({ ok: false, error: failure });
+          } else {
+            firstTerminal.resolve();
+            await replacementStarted.promise;
+            expect(receiptSettled).toBe(false);
+            expect(prompts[1]).toContain('external replacement');
+            replacementAdmission.resolve();
+            expect(await reply).toEqual({ ok: true });
+          }
+        }
+        await run;
+        expect(prompts).toHaveLength(scenario === 'terminal then admission' ? 2 : 1);
+        if (scenario === 'runtime ended') {
+          expect(finishRun).toHaveBeenCalledWith(runId, expect.objectContaining({
+            status: 'failed', error: expect.objectContaining({ code: 'provider_runtime_ended' }),
+          }), expect.anything());
+        }
+      } finally {
+        firstTerminal.resolve();
+        replacementAdmission.resolve();
+        await run;
+      }
+    },
+  );
 
   it('rejects a bounded external send before a provider effect when generation admission fails', async () => {
     const runId = 'run_generation_fence';
@@ -273,88 +219,7 @@ describe('executeBoundedBackendRun', () => {
     await withTimeout(runPromise, 1_000);
   });
 
-  it('acks external cancel+send promptly even when cancel is slow', async () => {
-    mockedLogger.debug.mockClear();
-    const runId = 'run_test_slow_cancel_1';
-    const callId = 'subagent_run_test_slow_cancel_1';
-    const sidechainId = callId;
-
-    const { runtime, getSendPromptCount } = createRuntimeWithSlowCancel({ cancelDelayMs: 200 });
-
-    let resolveTerminal!: () => void;
-    const terminalPromise = new Promise<void>((resolve) => {
-      resolveTerminal = resolve;
-    });
-
-    const ctrl: ExecutionRunBackendController = {
-      kind: 'backend',
-      controllerOccurrenceId: 'bounded-controller-3',
-      backend: runtime,
-      backendSupportsResume: false,
-      runtimeId: 'child_session_1',
-      buffer: '',
-      sidechainStreamBuffer: '',
-      sidechainStreamKey: '',
-      streamWriter: null,
-      cancelled: false,
-      turnCount: 0,
-      turnEpoch: 0,
-      turnInFlight: false,
-      turnCancelReason: null,
-      turnCancelEpoch: null,
-      admittedLiveInterventions: [],
-      admittedLiveInterventionsSignal: null,
-      lastMarkerWriteAtMs: 0,
-      terminalPromise,
-      resolveTerminal,
-    };
-
-    const controllers = new Map([[runId, ctrl]]);
-
-    let externalAckResolve!: () => void;
-    let externalAckReject!: (e: Error) => void;
-    const externalAck = new Promise<void>((resolve, reject) => {
-      externalAckResolve = resolve;
-      externalAckReject = reject;
-    });
-
-    ctrl.admittedLiveInterventions.push({
-      message: 'external message',
-      delivery: 'interrupt',
-      resolve: externalAckResolve,
-      reject: externalAckReject,
-    });
-
-    const runPromise = executeBoundedBackendRun({
-      runId,
-      callId,
-      sidechainId,
-      startedAtMs: 0,
-      params: {
-        sessionId: 'parent_session_1',
-        intent: 'memory_hints',
-        backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
-        instructions: 'start',
-        permissionMode: 'read_only',
-        retentionPolicy: 'ephemeral',
-        runClass: 'bounded',
-        ioMode: 'request_response',
-      },
-      controllers,
-      sendAcp: async () => {},
-      parentProvider: TEST_PRIMARY_BACKEND_ID,
-      getNowMs: () => 1,
-      boundedTimeoutMs: null,
-      finishRun: async () => {},
-    });
-
-    await withTimeout(externalAck, 100);
-    await withTimeout(runPromise, 2_000);
-    expect(getSendPromptCount()).toBe(2);
-  });
-
   it('processes external cancel+send while sendPrompt is still in-flight (without waitForResponseComplete)', async () => {
-    mockedLogger.debug.mockClear();
     const runId = 'run_test_blocking_send_1';
     const callId = 'subagent_run_test_blocking_send_1';
     const sidechainId = callId;
@@ -431,224 +296,6 @@ describe('executeBoundedBackendRun', () => {
     await withTimeout(externalAck, 250);
     await withTimeout(runPromise, 2_000);
     expect(getSendPromptCount()).toBe(2);
-  });
-
-  it('acks external cancel+send before a slow replacement sendPrompt resolves', async () => {
-    mockedLogger.debug.mockClear();
-    const runId = 'run_test_slow_replacement_send_1';
-    const callId = 'subagent_run_test_slow_replacement_send_1';
-    const sidechainId = callId;
-    const runtimeId = 'child_session_slow_replacement_send_1';
-
-    let sendPromptCount = 0;
-    let unblockFirstPrompt: (() => void) | null = null;
-    let donePromise: Promise<void> = Promise.resolve();
-
-    const runtime = createPromptRuntime(
-      async () => {
-        sendPromptCount += 1;
-        if (sendPromptCount === 1) {
-          await new Promise<void>((resolve) => {
-            unblockFirstPrompt = resolve;
-          });
-          return;
-        }
-        donePromise = new Promise<void>((resolve) => {
-          setTimeout(resolve, 200);
-        });
-        await donePromise;
-      },
-      {
-        runtimeId,
-        onCancel: async () => {
-          unblockFirstPrompt?.();
-          unblockFirstPrompt = null;
-        },
-        onWaitForTurnCompletion: async () => {
-          await donePromise;
-        },
-      },
-    );
-
-    let resolveTerminal!: () => void;
-    const terminalPromise = new Promise<void>((resolve) => {
-      resolveTerminal = resolve;
-    });
-
-    const ctrl: ExecutionRunBackendController = {
-      kind: 'backend',
-      controllerOccurrenceId: 'bounded-controller-5',
-      backend: runtime,
-      backendSupportsResume: false,
-      runtimeId,
-      buffer: '',
-      sidechainStreamBuffer: '',
-      sidechainStreamKey: '',
-      streamWriter: null,
-      cancelled: false,
-      turnCount: 0,
-      turnEpoch: 0,
-      turnInFlight: false,
-      turnCancelReason: null,
-      turnCancelEpoch: null,
-      admittedLiveInterventions: [],
-      admittedLiveInterventionsSignal: null,
-      lastMarkerWriteAtMs: 0,
-      terminalPromise,
-      resolveTerminal,
-    };
-
-    const controllers = new Map([[runId, ctrl]]);
-
-    let externalAckResolve!: () => void;
-    let externalAckReject!: (e: Error) => void;
-    const externalAck = new Promise<void>((resolve, reject) => {
-      externalAckResolve = resolve;
-      externalAckReject = reject;
-    });
-
-    ctrl.admittedLiveInterventions.push({
-      message: 'external message',
-      delivery: 'interrupt',
-      resolve: externalAckResolve,
-      reject: externalAckReject,
-    });
-
-    const runPromise = executeBoundedBackendRun({
-      runId,
-      callId,
-      sidechainId,
-      startedAtMs: 0,
-      params: {
-        sessionId: 'parent_session_1',
-        intent: 'memory_hints',
-        backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
-        instructions: 'start',
-        permissionMode: 'read_only',
-        retentionPolicy: 'ephemeral',
-        runClass: 'bounded',
-        ioMode: 'request_response',
-      },
-      controllers,
-      sendAcp: async () => {},
-      parentProvider: TEST_PRIMARY_BACKEND_ID,
-      getNowMs: () => 1,
-      boundedTimeoutMs: null,
-      finishRun: async () => {},
-    });
-
-    await withTimeout(externalAck, 50);
-    expect(sendPromptCount).toBe(2);
-    await withTimeout(runPromise, 1_000);
-  });
-
-  it('logs unexpected canceled turn completion errors (without surfacing them as unhandled rejections)', async () => {
-    mockedLogger.debug.mockClear();
-
-    const runtimeId = 'child_session_1';
-    let sendPromptCount = 0;
-    const turnCompletions: Array<Promise<Error | null>> = [];
-
-    const runtime = createPromptRuntime(
-      () => {
-        sendPromptCount += 1;
-        if (sendPromptCount === 1) {
-          turnCompletions.push(new Promise((resolve) => {
-            setTimeout(() => {
-              resolve(new Error('unexpected failure'));
-            }, 25);
-          }));
-          return;
-        }
-        turnCompletions.push(new Promise((resolve) => {
-          setTimeout(() => resolve(null), 10);
-        }));
-      },
-      {
-        onCancel: async () => {},
-        onWaitForTurnCompletion: async () => {
-          const completion = turnCompletions.shift() ?? Promise.resolve(null);
-          const error = await completion;
-          if (error) throw error;
-        },
-      },
-    );
-
-    let resolveTerminal!: () => void;
-    const terminalPromise = new Promise<void>((resolve) => {
-      resolveTerminal = resolve;
-    });
-
-    const ctrl: ExecutionRunBackendController = {
-      kind: 'backend',
-      controllerOccurrenceId: 'bounded-controller-6',
-      backend: runtime,
-      backendSupportsResume: false,
-      runtimeId,
-      buffer: '',
-      sidechainStreamBuffer: '',
-      sidechainStreamKey: '',
-      streamWriter: null,
-      cancelled: false,
-      turnCount: 0,
-      turnEpoch: 0,
-      turnInFlight: false,
-      turnCancelReason: null,
-      turnCancelEpoch: null,
-      admittedLiveInterventions: [],
-      admittedLiveInterventionsSignal: null,
-      lastMarkerWriteAtMs: 0,
-      terminalPromise,
-      resolveTerminal,
-    };
-
-    const controllers = new Map([['run_test_2', ctrl]]);
-
-    let externalAckResolve!: () => void;
-    let externalAckReject!: (e: Error) => void;
-    const externalAck = new Promise<void>((resolve, reject) => {
-      externalAckResolve = resolve;
-      externalAckReject = reject;
-    });
-
-    ctrl.admittedLiveInterventions.push({
-      message: 'external message',
-      delivery: 'interrupt',
-      resolve: externalAckResolve,
-      reject: externalAckReject,
-    });
-
-    const runPromise = executeBoundedBackendRun({
-      runId: 'run_test_2',
-      callId: 'subagent_run_test_2',
-      sidechainId: 'subagent_run_test_2',
-      startedAtMs: 0,
-      params: {
-        sessionId: 'parent_session_1',
-        intent: 'memory_hints',
-        backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
-        instructions: 'start',
-        permissionMode: 'read_only',
-        retentionPolicy: 'ephemeral',
-        runClass: 'bounded',
-        ioMode: 'request_response',
-      },
-      controllers,
-      sendAcp: async () => {},
-      parentProvider: TEST_PRIMARY_BACKEND_ID,
-      getNowMs: () => 1,
-      boundedTimeoutMs: null,
-      finishRun: async () => {},
-    });
-
-    await withTimeout(externalAck, 250);
-    await withTimeout(runPromise, 1_000);
-
-    await new Promise<void>((resolve) => setTimeout(resolve, 50));
-    expect(mockedLogger.debug).toHaveBeenCalledWith(
-      '[ExecutionRuns] canceled turn completion rejected (ignored)',
-      expect.any(Error),
-    );
   });
 
   it.each(['repair succeeds', 'account notice repeats'] as const)('settles delegate output after a single JSON-only retry (%s)', async (mode) => {

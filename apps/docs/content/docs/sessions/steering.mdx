@@ -48,16 +48,15 @@ This is the default for execution runs.
 Behavior:
 
 - if the backend supports steering, Happier steers the active turn,
-- otherwise Happier aborts the current turn and immediately sends a new turn,
-- the run stays alive either way.
+- otherwise Happier interrupts the current turn and follows the **Interrupt** behavior below.
 
 ### Interrupt
 
-Behavior:
-
-- Happier always aborts the current turn,
-- then immediately sends your message as a new turn,
-- the run continues from there instead of being fully stopped.
+In 0.3 development builds, Happier asks the Agent to cancel the current turn and
+waits for that turn to finish before sending your message as a new turn. Happier
+refuses the replacement if cancellation fails or the Run has already ended.
+If it cannot identify the current turn's completion, it reports that the Run
+is busy.
 
 ## Important distinction: interrupting a turn is not stopping a run
 

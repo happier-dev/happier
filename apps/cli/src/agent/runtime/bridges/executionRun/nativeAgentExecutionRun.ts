@@ -19,6 +19,7 @@ import type {
     AgentExecutionRunRuntime,
     AgentExecutionRunRuntimeFactory,
     AgentExecutionRunRuntimeContextV1,
+    AgentExecutionRunStopResult,
     AgentExecutionRunHostServicesV1,
     AgentSessionExecutionRunRuntimeFactoryV1,
     AgentLaunchEnvironment,
@@ -36,7 +37,7 @@ import type { WorkStateService } from '@happier-dev/plugin-sdk/sessions/work-sta
 import { randomUUID } from 'node:crypto';
 import { callSessionMcpTool } from '@/cli/commands/toolsSessionMcp';
 import { sessionActionTransportUnavailable } from '@/mcp/runtime/sessionMcpLocalContext';
-import { createExecutionRunProviderRefusal } from './errors';
+import { createExecutionRunProviderRefusal, ExecutionRunTurnCancelledError } from './errors';
 import { createExecutionRunHostBackendFromSessionRuntime } from './sessionAdapter';
 import { buildExecutionRunConfiguration } from './runtime/openInputs';
 import { resolveExecutionRunRuntimeBackendId } from './backendTargets';
@@ -1247,7 +1248,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 const error = normalizedEvent.diagnostic
                     ? createExecutionRunDiagnosticError(normalizedEvent.diagnostic, normalizedEvent.emittedAtMs, params.lease.agentId)
                     : undefined;
-                rejectTerminal(Object.assign(new Error('Native Agent turn cancelled', { cause: error }), { name: 'AbortError' }));
+                rejectTerminal(new ExecutionRunTurnCancelledError(error));
             } else if (normalizedEvent.kind === 'run-complete' && !params.sessionTurnRecoveryOwned && params.options.connectedServiceRuntimeTurnCompleted) {
                 void params.options.connectedServiceRuntimeTurnCompleted().then(resolveTerminal, resolveTerminal);
             } else resolveTerminal();
@@ -1543,7 +1544,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     }
 
     async function cancelNative(opened: NativeRun, inputIds?: readonly string[]): Promise<boolean> {
-        let result: Awaited<ReturnType<AgentExecutionRunRuntime['stop']>> | null;
+        let result: (AgentExecutionRunStopResult & Readonly<{ diagnostic?: AgentRuntimeDiagnosticDataV1 }>) | null;
         try {
             result = opened.kind === 'finite'
                 ? await opened.runtime.stop({ signal })
@@ -1554,6 +1555,11 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             throw sanitizeThrownError(error, sanitizeProviderDiagnosticText, { runId });
         }
         if (result?.status === 'unavailable' || result?.status === 'unsupported') {
+            if ('diagnostic' in result && result.diagnostic) {
+                throw createExecutionRunDiagnosticError(sanitizeNativeProviderDiagnostic(
+                    result.diagnostic, sanitizeProviderDiagnosticText,
+                ), Date.now(), params.lease.agentId);
+            }
             throw new Error(`Native Agent execution run stop is ${result.status}`);
         }
         return result !== null;

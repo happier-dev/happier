@@ -263,6 +263,52 @@ describe('ExecutionRunHostBridge detached task scope', () => {
     }
   });
 
+  it('returns the native result when a bounded interrupt is aborted after leaving the queue', async () => {
+    const delivered: string[] = [];
+    const opened = Promise.withResolvers<void>();
+    const cancelRequested = Promise.withResolvers<void>();
+    const firstTerminal = Promise.withResolvers<void>();
+    const provider = createProviderHarness({
+      async deliverInput(_runtimeId, input) {
+        delivered.push(input.text);
+        if (delivered.length === 1) opened.resolve();
+        else provider.emit({ type: 'model-output', fullText: 'Finished the updated task.' });
+        return { status: 'admitted' };
+      },
+      cancel() { cancelRequested.resolve(); },
+      async waitForTurnCompletion() {
+        if (delivered.length === 1) await firstTerminal.promise;
+      },
+    });
+    runtimeFactoryMock.createExecutionRunBridgeRuntime.mockReturnValue(provider.runtime);
+    const manager = new ExecutionRunHostBridge({ parentProvider: TEST_BACKEND_ID, cwd: directory, sendAcp: async () => {} });
+    try {
+      const { runId } = await manager.start({ sessionId: null, intent: 'agent', modelSelection: null,
+        backendTarget: { kind: 'builtInAgent', agentId: TEST_BACKEND_ID }, instructions: 'Open the bounded task.',
+        permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' });
+      await opened.promise;
+      const active = new AbortController();
+      const replacement = manager.send(runId, { message: 'Admit this replacement.', delivery: 'interrupt', signal: active.signal });
+      await cancelRequested.promise;
+      const queued = new AbortController();
+      const second = manager.send(runId, { message: 'Discard this queued update.', delivery: 'interrupt', signal: queued.signal });
+      queued.abort();
+      await expect(second).resolves.toMatchObject({ ok: false, errorCode: 'cancelled' });
+      active.abort();
+      expect(delivered).toHaveLength(1);
+      firstTerminal.resolve();
+      const result = await replacement;
+      await manager.waitForTerminal(runId);
+      expect(delivered).toHaveLength(2);
+      expect(delivered[1]).toContain('Admit this replacement.');
+      expect(delivered[1]).not.toContain('Discard this queued update.');
+      expect(result).toMatchObject({ ok: true });
+    } finally {
+      firstTerminal.resolve();
+      await manager.dispose();
+    }
+  });
+
   it('admits a detached plan at the profile owner and retains its structured result without Session facts', async () => {
     const runtime = createTestExecutionRunHostRuntime({
       onSendPrompt: async () => runtime.emitMessage({ type: 'model-output',

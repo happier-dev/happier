@@ -288,14 +288,15 @@ export function createRetainedExecutionRunInputDelivery(
 
         // Preparation can await disk. Do not send through a cancelled or
         // replaced occurrence, then ask the provider authority once at effect.
-        if (controller.cancelled || controller.runtimeId !== runtimeId) {
-            return {
+        const readOccurrenceRefusal = (): ExecutionRunRuntimeDeliveryOutcome | null =>
+            controller.cancelled || controller.runtimeId !== runtimeId ? {
                 status: 'rejected_before_effect',
                 reason: 'provider_unavailable_before_acceptance',
                 diagnostic: { code: 'execution_run_not_provisioned', severity: 'error' },
                 retryable: true,
-            };
-        }
+            } : null;
+        const occurrenceRefusal = readOccurrenceRefusal();
+        if (occurrenceRefusal) return occurrenceRefusal;
         const refusal = await readProviderEffectRefusal();
         if (refusal) return refusal;
 
@@ -319,6 +320,29 @@ export function createRetainedExecutionRunInputDelivery(
                 ? { structuredInput: normalizeStrictJsonValue(resolved.structuredInput) }
                 : {}),
         };
+        if (providerAction === 'interrupt_and_send') {
+            try {
+                await controller.backend.cancel(runtimeId);
+                // The native acknowledgement precedes the incumbent turn's terminal event.
+                await controller.backend.waitForTurnCompletion?.();
+                await controller.pendingHostBarrier;
+            } catch (cause) {
+                const error = projectExecutionRunError(cause, { runId });
+                return {
+                    status: 'rejected_before_effect',
+                    reason: 'provider_rejected_before_acceptance',
+                    diagnostic: {
+                        code: error.code,
+                        message: error.message,
+                        severity: 'error',
+                        ...(error.failureCause ? { details: { failureCause: error.failureCause } } : {}),
+                    },
+                    retryable: false,
+                };
+            }
+            const interruptedOccurrenceRefusal = readOccurrenceRefusal();
+            if (interruptedOccurrenceRefusal) return interruptedOccurrenceRefusal;
+        }
         try {
             options.beforeNativeInputDispatch?.(localId);
             const meta = {
@@ -334,7 +358,6 @@ export function createRetainedExecutionRunInputDelivery(
             if (wantsSteer && steer) {
                 outcome = await steer(runtimeId, runtimeInput, meta);
             } else {
-                if (providerAction === 'interrupt_and_send') await controller.backend.cancel(runtimeId);
                 outcome = await controller.backend.deliverInput(runtimeId, runtimeInput, meta);
             }
             if (contextInputLocalId === localId && (

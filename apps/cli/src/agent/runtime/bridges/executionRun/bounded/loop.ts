@@ -15,19 +15,20 @@ import {
   throwIfExecutionRunControllerFailed,
 } from '@/agent/executionRuns/controllers/failureSignal';
 import type { FinishExecutionRun } from '../executionRunFinishRun';
-import { isAbortLikeError, normalizeExecutionRunSendDelivery, resolveInFlightDeliveryAction } from '../turnDelivery';
+import { normalizeExecutionRunSendDelivery, resolveInFlightDeliveryAction } from '../turnDelivery';
 import { resolveExecutionRunRuntimeBackendId } from '../backendTargets';
 import {
   createExecutionRunCodedError,
   createExecutionRunDiagnosticError,
   createExecutionRunTimeoutError,
+  ExecutionRunTurnCancelledError,
   isExecutionRunTimeoutError,
   projectExecutionRunError,
   type ExecutionRunTimeoutError,
 } from '../errors';
 import { logger } from '@/ui/logger';
 import { projectSideQuestionTranscriptMeta, type ExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
-import { settleExecutionRunController } from '../settleExecutionRunController';
+import { isExecutionRunControllerCurrent, settleExecutionRunController } from '../settleExecutionRunController';
 import type { ExecutionRunTurnResultV1, JsonValue } from '@happier-dev/protocol';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { AgentSessionInput } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -187,10 +188,6 @@ export async function executeBoundedBackendRun(args: Readonly<{
     async function runTurnWithLiveInterventions(input: AgentSessionInput): Promise<void> {
       backendCtrl.turnCancelReason = null;
       backendCtrl.turnCancelEpoch = null;
-      const readTurnCancellation = () => ({
-        reason: backendCtrl.turnCancelReason,
-        epoch: backendCtrl.turnCancelEpoch,
-      });
       const sendPromptPromise = sendTurnPrompt(
         input,
         params.causalPermissionAuthority,
@@ -201,7 +198,6 @@ export async function executeBoundedBackendRun(args: Readonly<{
             }
           : undefined,
       );
-      let activeEpoch = backendCtrl.turnEpoch;
       let completionPromise: Promise<void> = waitForTurnComplete(sendPromptPromise);
 
       while (true) {
@@ -212,20 +208,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
         ]);
 
         if (raced.t === 'complete') break;
-        if (raced.t === 'error') {
-          const e = raced.e;
-          const cancellation = readTurnCancellation();
-          if (
-            cancellation.reason === 'steer'
-            && cancellation.epoch === activeEpoch
-            && isAbortLikeError(e)
-          ) {
-            backendCtrl.turnCancelReason = null;
-            backendCtrl.turnCancelEpoch = null;
-            continue;
-          }
-          throw e;
-        }
+        if (raced.t === 'error') throw raced.e;
 
         // external message
         const next = backendCtrl.admittedLiveInterventions.shift() ?? null;
@@ -282,7 +265,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
             // rejected the steer before effect. Keep this turn exclusive until
             // its existing completion/terminal owner settles it.
             backendCtrl.turnCancelReason = 'outcome_unknown';
-            backendCtrl.turnCancelEpoch = activeEpoch;
+            backendCtrl.turnCancelEpoch = backendCtrl.turnEpoch;
             next.reject(createExecutionRunCodedError(
               'execution_run_send_outcome_unknown',
               'The steer may have been accepted before its response failed',
@@ -293,42 +276,46 @@ export async function executeBoundedBackendRun(args: Readonly<{
           continue;
         }
 
-        // cancel_and_send
-        backendCtrl.turnCancelReason = 'steer';
-        backendCtrl.turnCancelEpoch = activeEpoch;
-        await backendCtrl.streamWriter?.flushAll({ reason: 'abort', interruptedReason: 'steer' });
+        try {
+          try {
+            await backendCtrl.backend.cancel(backendCtrl.runtimeId!);
+          } catch (error) {
+            next.reject(error instanceof Error ? error : new Error('Execution run cancel failed'));
+            continue;
+          }
 
-        void completionPromise.catch((error) => {
-          if (isAbortLikeError(error)) return;
-          logger.debug('[ExecutionRuns] canceled turn completion rejected (ignored)', error);
-        });
+          // A cancel acknowledgement leaves this exact turn in custody until its terminal event.
+          await completionPromise.catch((error: unknown) => {
+            if (!(error instanceof ExecutionRunTurnCancelledError)) throw error;
+            throwIfExecutionRunControllerFailed(backendCtrl);
+          });
+          await backendCtrl.streamWriter?.flushAll({ reason: 'abort', interruptedReason: 'steer' });
+          if (!isExecutionRunControllerCurrent({ runId, controller: backendCtrl, controllers: args.controllers })) {
+            next.reject(createExecutionRunCodedError('execution_run_not_allowed', 'Execution run is no longer running'));
+            return;
+          }
 
-        const updateText = String(next.message ?? '').trim();
-        if (updateText) {
-          effectiveInstructions = effectiveInstructions
-            ? `${effectiveInstructions}\n\nUser update:\n${updateText}`
-            : `User update:\n${updateText}`;
+          const updateText = next.message.trim();
+          if (updateText) {
+            effectiveInstructions = effectiveInstructions
+              ? `${effectiveInstructions}\n\nUser update:\n${updateText}`
+              : `User update:\n${updateText}`;
+          }
+          const updatedPrompt = profile.buildPrompt({ ...start, instructions: effectiveInstructions });
+          const structuredInput = next.structuredInput ?? params.structuredInput;
+          const updatedSendPromise = sendTurnPrompt({
+            text: updatedPrompt,
+            ...(structuredInput ? { structuredInput: normalizeStrictJsonValue(structuredInput) } : {}),
+          }, next.causalPermissionAuthority, undefined, next.effectiveCallerPermissionMode);
+          await updatedSendPromise;
+          completionPromise = waitForTurnComplete(updatedSendPromise);
+          next.resolve();
+        } catch (error) {
+          next.reject(error instanceof Error ? error : new Error('Execution run replacement failed'));
+          throw error;
+        } finally {
+          retireLiveIntervention();
         }
-        const updatedPrompt = profile.buildPrompt({ ...start, instructions: effectiveInstructions });
-        const structuredInput = next.structuredInput ?? params.structuredInput;
-        // ACK as soon as the bounded runtime adopts the replacement turn. Waiting for the backend
-        // send promise to settle can incorrectly surface "Run is busy" even though the follow-up
-        // prompt has already been accepted into the run state machine.
-        next.resolve();
-        retireLiveIntervention();
-        await backendCtrl.backend.cancel(backendCtrl.runtimeId!);
-        if (backendCtrl.cancelled) return;
-        const updatedSendPromise = sendTurnPrompt({
-          text: updatedPrompt,
-          ...(structuredInput ? { structuredInput: normalizeStrictJsonValue(structuredInput) } : {}),
-        }, next.causalPermissionAuthority, undefined, next.effectiveCallerPermissionMode);
-        void updatedSendPromise.catch((error) => {
-          logger.debug('[ExecutionRuns] replacement turn send rejected after external ACK', error);
-        });
-        activeEpoch = backendCtrl.turnEpoch;
-        backendCtrl.turnCancelReason = null;
-        backendCtrl.turnCancelEpoch = null;
-        completionPromise = waitForTurnComplete(updatedSendPromise);
       }
 
       backendCtrl.turnInFlight = false;

@@ -1612,6 +1612,7 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
         let activeTurnId: string | null = null;
         let releaseCancellation!: () => void;
         const cancellation = new Promise<void>((resolve) => { releaseCancellation = resolve; });
+        const cancelRequested = Promise.withResolvers<void>();
         let firstAdmitted!: () => void;
         const admitted = new Promise<void>((resolve) => { firstAdmitted = resolve; });
         const deliveries: string[] = [];
@@ -1619,7 +1620,7 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
             for (const listener of listeners) listener({ ...event, sequence: ++sequence,
                 sessionId: 'session-parent', emittedAtMs: sequence } as AgentSessionRuntimeEvent);
         };
-        // The external Agent boundary holds cancellation open until the test releases it.
+        // The native Agent acknowledges cancellation, then publishes the terminal separately.
         const runtime: AgentRuntime = { sessions: { async open() { return {
             async send(request) {
                 if (activeTurnId) throw new Error('Provider turn is still active');
@@ -1635,9 +1636,11 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
                 return { status: 'admitted' };
             },
             async cancel({ turnId }) {
-                await cancellation;
-                activeTurnId = null;
-                publish({ kind: 'turn-cancelled', turnId, cause: 'user' });
+                void cancellation.then(() => {
+                    activeTurnId = null;
+                    publish({ kind: 'turn-cancelled', turnId, cause: 'user' });
+                });
+                cancelRequested.resolve();
                 return { status: 'requested', turnId };
             },
             watch(listener) { listeners.add(listener); return { dispose() { listeners.delete(listener); } }; },
@@ -1676,15 +1679,21 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
                 admitted,
                 run.then(() => { throw new Error('Bounded run ended before native input admission'); }),
             ]);
-            await new Promise<void>((resolve, reject) => {
+            const replacement = new Promise<void>((resolve, reject) => {
                 ctrl.admittedLiveInterventions.push({ message: 'replacement', delivery: 'interrupt', resolve, reject });
                 ctrl.admittedLiveInterventionsSignal?.resolve();
                 ctrl.admittedLiveInterventionsSignal = null;
             });
-            // Let the current dispatch drain while the provider still owns cancellation.
-            await new Promise<void>((resolve) => setTimeout(resolve, 0));
+            const settled = vi.fn();
+            void replacement.then(settled, settled);
+            await Promise.race([
+                cancelRequested.promise,
+                run.then(() => { throw new Error('Bounded Run ended before native cancellation'); }),
+            ]);
             expect(deliveries).toHaveLength(1);
+            expect(settled).not.toHaveBeenCalled();
             releaseCancellation();
+            await replacement;
             await run;
             expect(deliveries).toHaveLength(2);
         } finally {

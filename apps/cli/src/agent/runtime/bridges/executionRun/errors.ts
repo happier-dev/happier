@@ -59,6 +59,14 @@ export function readExecutionRunRejectedStartDiagnostic(diagnostic: unknown): Ex
   return new ExecutionRunRejectedStartError(classification);
 }
 
+/** The native conversation reported cancellation of the observed turn. */
+export class ExecutionRunTurnCancelledError extends Error {
+  constructor(cause: Error | undefined) {
+    super('Native Agent turn cancelled', { cause });
+    this.name = 'AbortError';
+  }
+}
+
 export type ExecutionRunTimeoutError = Error & Readonly<{
   executionRunErrorCode: string;
   livenessProbe?: unknown;

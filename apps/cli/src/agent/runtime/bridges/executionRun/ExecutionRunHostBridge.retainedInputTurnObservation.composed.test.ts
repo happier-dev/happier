@@ -22,6 +22,8 @@ import type { ExecutionRunBackendController } from '@/agent/executionRuns/contro
 import type { ExecutionRunAdmittedPendingInputV1 } from '@/api/session/client/transport/sessionClientInteractionApi';
 import type { ExecutionRunState } from './executionRunTypes';
 import { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
+import { createExecutionRunDiagnosticError } from './errors';
+import { createRetainedExecutionRunInputDelivery } from './pending/retainedExecutionRunInputDelivery';
 import { createExactTurnUsageAccumulator } from '@/usage/exactTurnUsage';
 import { ScmComparisonSchema, readActionCompletionRunObservationV1, ExecutionRunGetResponseSchema } from '@happier-dev/protocol';
 import { startExecutionRun } from './startExecutionRun';
@@ -1033,6 +1035,71 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
             expect(boundary.inputs.map(input => input.delivery.kind)).toEqual(['newTurn']);
         } finally { await fixture.attachment.release(); await backend.dispose(); }
     });
+
+    it.each(['Stop while waiting', 'native cancel refusal', 'native wait refusal'] as const)(
+        'settles a retained replacement before native dispatch on %s',
+        async (scenario) => {
+            const waiting = Promise.withResolvers<void>();
+            const incumbentTerminal = Promise.withResolvers<void>();
+            const send = vi.fn();
+            const failureCause = {
+                phase: 'agent.turn_cancel',
+                errorClass: 'Error',
+                errorCode: 'not_authenticated',
+                httpStatus: 401,
+                requestId: 'native-interrupt-request',
+            };
+            const refusal = createExecutionRunDiagnosticError({
+                code: 'provider_request_rejected', severity: 'error', details: { failureCause },
+            }, 1);
+            const backend = createTestExecutionRunHostRuntime({
+                onSendPrompt: send,
+                async onCancel() {
+                    if (scenario === 'native cancel refusal') throw refusal;
+                },
+                async onWaitForTurnCompletion() {
+                    waiting.resolve();
+                    if (scenario === 'native wait refusal') throw refusal;
+                    await incumbentTerminal.promise;
+                },
+            });
+            const { attachment, internals } = composeRetainedRun(
+                undefined, undefined, false, 'sidechain-1', backend,
+            );
+            const controller = internals.controllers.get('run-1')!;
+            const { delivery, dispose } = createRetainedExecutionRunInputDelivery({
+                runId: 'run-1', controller, authorizeProviderEffect: async () => ({ ok: true }),
+            });
+            try {
+                const replacement = delivery.deliver({
+                    role: 'user', localId: 'replacement', authorAccountId: 'account-1',
+                    content: { type: 'text', text: 'Replace the incumbent turn' },
+                    inputAdmissionReceipt: null, pendingProviderAction: 'interrupt_and_send',
+                });
+                if (scenario === 'Stop while waiting') {
+                    await waiting.promise;
+                    controller.cancelled = true;
+                    incumbentTerminal.resolve();
+                    expect(await replacement).toMatchObject({
+                        status: 'rejected_before_effect',
+                        diagnostic: { code: 'execution_run_not_provisioned' },
+                    });
+                } else {
+                    expect(await replacement).toMatchObject({
+                        status: 'rejected_before_effect',
+                        reason: 'provider_rejected_before_acceptance',
+                        diagnostic: { code: 'provider_request_rejected', details: { failureCause } },
+                        retryable: false,
+                    });
+                }
+                expect(send).not.toHaveBeenCalled();
+            } finally {
+                incumbentTerminal.resolve();
+                dispose();
+                await attachment.release();
+            }
+        },
+    );
 
     it('preserves the typed terminal cause of a Pending refusal without native prose', async () => {
         const marker = 'PRIVATE_NATIVE_PENDING_INPUT_BODY';
