@@ -20,6 +20,7 @@ export function createSessionListSpaceChromeFixture(overrides: Partial<SessionLi
         filterMenu: null,
         strip: null,
         filterTokens: null,
+        conditionWords: [],
         overlays: React.createElement(React.Fragment),
         openSaveAs: vi.fn(),
         openEdit: vi.fn(),
