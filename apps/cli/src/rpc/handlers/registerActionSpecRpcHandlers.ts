@@ -367,6 +367,10 @@ export function registerActionSpecRpcHandlers<TActionId extends ActionId = Actio
                 && !await (await import('@/daemon/lifecycle/requesterWorkAttribution')).canUseCustodianAccountForMachineRequest(context)
                 && !(typedActionId !== 'session.spawn_new' && context.callerInputAuthorization?.requesterAccountExecutor
                     && await context.callerInputAuthorization.requesterAccountProjection?.isCurrent())
+                // A protected runner keeps its signed requester's verified root instead of
+                // that Account's credentials. The Run start reconciles it with the admission.
+                && !(typedActionId === 'execution.run.start' && (await import('@/daemon/agentIsolation/verifiedExternalActionRequester'))
+                    .readRetainedVerifiedExternalActionRequester(context.callerInputAuthorization))
                 // The admitted requester's own custody (e.g. a claimed Workflow Run)
                 // never borrows the custodian Account for any of these starts.
                 && !await (await import('@/daemon/sessionEncryption/requesterSessionCredentials'))

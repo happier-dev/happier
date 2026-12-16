@@ -1,4 +1,9 @@
 import { expect, it, vi } from 'vitest';
+import nacl from 'tweetnacl';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol';
+import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { createSessionRpcAuthorization } from '@/api/session/client/sessionRpcAuthorization';
 import { CHECKLIST_IDS } from '@/capabilities/checklistIds';
 import { executionRunsCapability } from '@/capabilities/registry/toolExecutionRuns';
 import { createCapabilitiesService } from '@/capabilities/service';
@@ -29,7 +34,7 @@ import { createContextFixture, managedServiceHandle } from '../../../../../../..
 import { createExecutionRunProviderRefusal } from './errors';
 import { createNativeAgentSessionExecutionRunHostRuntime } from './nativeAgentExecutionRun';
 import { createNativeSessionBoundary, createVoiceSessionContextLease } from './testkit/nativeSessionContext';
-import { withAdmittedSessionRun, type AdmittedSessionRunFixture } from './testkit/admittedSessionRun.composed';
+import { runRequesterAttributionCase, withAdmittedSessionRun, type AdmittedSessionRunFixture } from './testkit/admittedSessionRun.composed';
 
 const parentResume = { nativeResumeIdentityV1: { v: 1 as const, vendorResumeId: 'parent-conversation' } };
 const replay = { kind: 'side_question.v1', strategy: 'recent_messages', maxSeedChars: 4000, transcriptAccess: false } as const;
@@ -141,6 +146,95 @@ it('retains the authenticated local root when a child Run cannot reconstruct req
         await retire();
       }
     } });
+});
+
+it('carries a protected encrypted requester from signed Start into the native child Run', { timeout: 75_000 }, async () => {
+  await runRequesterAttributionCase('protected child', false, { directOwner: true, parentRuntime: true, run: async fixture => {
+    const { sessionId } = fixture.session;
+    const requester = fixture.requesterWorkAttributionV1;
+    const installed = { ...requester, accountId: 'installed-account' };
+    const { installationId, publicKey } = await readOrCreateInstallationIdentity();
+    const home = 'srv_admitted_home';
+    const method = SESSION_RPC_METHODS.EXECUTION_RUN_START;
+    const start = { sessionId, intent: 'delegate', instructions: 'Answer the task.', permissionMode: 'read_only',
+      retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+      backendTarget: { kind: 'agent', identity: fixture.agentIdentity }, modelSelection: null, connectedServices: null };
+    const sealStart = (requestId: string, params: Readonly<Record<string, unknown>>) => sealExternalActionRequesterAccountContextV1({
+      authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: requestId, binding: {
+        accountId: requester.accountId, custodianAccountId: installed.accountId, admittedMachineRole: 'use',
+        authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'e2ee',
+        serverIdentityId: home, machineId: installed.machineId, installationId, actionId: EXECUTION_RUN_START_ACTION_ID_V1,
+        requestId, requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'session', sessionId },
+      } }), credentials: {
+        token: fixture.credentials.token, encryption: { publicKey: Buffer.alloc(32, 7).toString('base64'),
+          machineKey: Buffer.alloc(32, 8).toString('base64') },
+      }, purpose: { kind: 'machine_rpc', method, params },
+      installationPublicKey: Buffer.from(publicKey, 'base64url'), randomBytes: nacl.randomBytes });
+    const rpc = new RpcHandlerManager({ scopePrefix: sessionId, scopeKind: 'session', localMachineId: installed.machineId,
+      encryptionMode: 'plain', protectedSessionRequester: { accountId: requester.accountId, homeServerIdentityId: home },
+      authorizeRequest: createSessionRpcAuthorization({ sessionId, localMachineId: installed.machineId,
+        serverUrl: fixture.serverHttpBaseUrl, isClosed: () => false, readHomeServerIdentityId: () => home }),
+      prepareRequesterAccountContext: async () => { throw new Error('The protected runner cannot read the requester’s Account credentials'); } });
+    const bridge = fixture.bridge!;
+    // Observe the actual Run owner while distinguishing transport from fixture preparation failures.
+    const startBridge = bridge.start.bind(bridge);
+    let startFailure: unknown;
+    vi.spyOn(bridge, 'start').mockImplementation(async (...args) => {
+      try { return await startBridge(...args); }
+      catch (error) {
+        startFailure = error instanceof Error ? { code: 'code' in error ? error.code : undefined,
+          frames: error.stack?.split('\n').filter(line => /^ +at /.test(line)).slice(0, 7) } : null;
+        throw error;
+      }
+    });
+    // The Session access writer is a Home boundary; a refused requester must never reach it.
+    const grantAttachedRunTeamVisibility = vi.fn(async () => ({ ok: true as const }));
+    const context = { sessionId, cwd: fixture.directory, runtimeAccountId: requester.accountId,
+      serverId: installed.serverId, serverUrl: fixture.serverHttpBaseUrl, machineId: installed.machineId,
+      readHomeServerIdentityId: () => fixture.session.getServerIdentityId(), grantAttachedRunTeamVisibility,
+      readRequesterWorkAttributionV1: async () => null, readPromptCredentials: async () => fixture.credentials };
+    const executor = createExecutionRunRpcActionExecutor({ manager: bridge, context,
+      policy: resolveExecutionRunPolicy({}), isExecutionRunsEnabled: () => true });
+    registerExecutionRunActionRpcHandlers(rpc, { defaultSessionId: sessionId, ...context, executor });
+    const native = createNativeSessionBoundary();
+    fixture.nativeOpen.mockImplementation(native.open);
+    const signedStart = (requestId: string, rpcRequestId: string, actorAccountId: string,
+      params: Readonly<Record<string, unknown>> = start) => rpc.handleRequest({
+      method: `${sessionId}:${method}`,
+      authorization: resolveSocketRpcSameAccountSessionAuthorizationV1(method, sessionId, { admittedAgentStart: true })!,
+      callerAuthority: 'present_user', callerInputAuthorization: sealStart(requestId, params), params,
+      traceId: requestId, requestId: rpcRequestId,
+      machineAdmission: { actorAccountId, custodianAccountId: installed.accountId,
+        machineId: installed.machineId, installationId, role: 'use', encryptionMode: 'e2ee' },
+    }, undefined, 'authenticated_home_socket');
+    const started = await signedStart('signed-child-run', 'rpc_11111111-1111-4111-8111-111111111111', requester.accountId);
+    expect(started, JSON.stringify({ started, startFailure, daemon: fixture.daemonObservations })).toMatchObject({ runId: expect.any(String) });
+    const { runId } = ExecutionRunStartResponseSchema.parse(started);
+    try {
+      expect(bridge.get(runId)).toMatchObject({
+        nativeRequester: { kind: 'isolated', separationRequired: true,
+          requester: { serverId: home, accountId: requester.accountId, machineId: installed.machineId, installationId } },
+      });
+      await Promise.race([native.waitForInputs(1), bridge.waitForTerminal(runId)]);
+      expect(native.opens).toHaveLength(1);
+    } finally {
+      await bridge.stop(runId);
+    }
+    // Home admitted another person than the signed requester: refused before the
+    // consented Team visibility grant and before a Run exists.
+    const { modelSelection: _modelSelection, ...teamStart } = start;
+    const teamModel = { kind: 'team_credential_provider_model' as const, resourceId: 'team-resource', teamId: 'team-1',
+      expectedResourceRevision: 1, agentTargetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: fixture.agentIdentity }), modelId: 'team-model',
+      deliveryMode: 'brokered' as const };
+    await expect(signedStart('signed-other-person', 'rpc_22222222-2222-4222-8222-222222222222', 'other-person', {
+      ...teamStart, modelId: teamModel.modelId, teamCredentialModel: teamModel,
+      teamCredentialSessionBindingConsent: { v: 1, sessionId, teamId: teamModel.teamId, resourceId: teamModel.resourceId,
+        expectedResourceRevision: teamModel.expectedResourceRevision },
+    })).resolves.toMatchObject({ ok: false, errorCode: 'requester_authority_unavailable',
+      details: { executionRunStart: { runCreation: 'noRunCreated' } } });
+    expect(grantAttachedRunTeamVisibility).not.toHaveBeenCalled();
+    expect(bridge.start).toHaveBeenCalledTimes(1);
+  } });
 });
 
 it('issues one OpenCode server fork through the native Run adapter without preparing Replay', async () => {
