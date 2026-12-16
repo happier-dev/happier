@@ -5,6 +5,7 @@ import { mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promis
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import { normalizeParsedReviewContent } from '@/agent/reviews/normalize/normalizeStrictJsonReviewOutput';
 import { configuration } from '@/configuration';
 import { createScmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSummary/results/resultStore';
 import { applyScmReviewedMarkIntent } from '@happier-dev/protocol/scm/reviewedMarks';
@@ -189,6 +190,57 @@ describe('captured SCM comparison storage', () => {
     expect(git('show', `${pending.comparison.endpoints.after}:${fixture.trackedPath}`)).toBe('pending contents');
     await expect(readCapturedScmComparison({ cwd: fixture.rootPath, comparisonId: included.comparison.id,
       source: { kind: 'workingTree', area: 'pending' } })).rejects.toMatchObject({ code: 'DIFF_UNAVAILABLE' });
+  }));
+
+  it('attributes Review findings through captured working-tree layers with matching endpoints', async () => runWithScmAccountScope('capture-comparison-test', async () => {
+    const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-review-attribution-' });
+    directories.push(fixture.rootPath);
+    const cwd = fixture.rootPath;
+    const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+    const put = (path: string, value: string) => writeFile(join(cwd, path), value);
+    const baseline = 'existing issue\nold value\nunchanged\n';
+    const tracked = ['included.txt', 'pending.txt', 'mixed.txt', 'renamed.txt'];
+    await Promise.all(tracked.map(path => put(path, baseline)));
+    git('add', ...tracked);
+    git('commit', '-m', 'Attribution fixture baseline');
+    await put('included.txt', baseline.replace('old value', 'new staged value'));
+    await put('mixed.txt', baseline.replace('old value', 'intermediate staged value'));
+    git('add', 'included.txt', 'mixed.txt');
+    git('mv', 'renamed.txt', 'staged-name.txt');
+    await put('pending.txt', baseline.replace('old value', 'new pending value'));
+    await put('mixed.txt', baseline.replace('old value', 'new mixed value'));
+    await put('renamed.txt', 'replacement at the old name\n');
+    await put('new.txt', 'new untracked issue\n');
+
+    const finding = (id: string, filePath: string, startLine: number) => ({
+      id, title: 'Fixture issue', severity: 'high', category: 'correctness', summary: 'Check the fixture.', filePath, startLine,
+    });
+    const scenarios = [
+      { area: 'both', pairs: [
+        [finding('old', 'included.txt', 1), 'pre_existing'],
+        [finding('staged', 'included.txt', 2), 'in_selected_changes'],
+        [finding('pending', 'pending.txt', 2), 'in_selected_changes'],
+        [finding('new', 'new.txt', 1), 'in_selected_changes'],
+        [finding('mixed', 'mixed.txt', 2), 'unknown'],
+        [finding('cross-layer-rename', 'renamed.txt', 1), 'unknown'],
+      ] },
+      { area: 'included', pairs: [[finding('staged', 'mixed.txt', 2), 'in_selected_changes']] },
+      { area: 'pending', pairs: [[finding('pending', 'mixed.txt', 2), 'in_selected_changes'],
+        [finding('new-from-index', 'renamed.txt', 1), 'in_selected_changes']] },
+    ] as const;
+    const observed = [];
+    for (const { area, pairs } of scenarios) {
+      const { comparison } = await captureScmComparison({ cwd, source: { kind: 'workingTree', area } });
+      expect(comparison.inventory.state).toBe('complete');
+      expect(comparison.inventory.files.filter(file => file.path === 'staged-name.txt').map(file => file.previousPath))
+        .toEqual(area === 'pending' ? [] : ['renamed.txt']);
+      const content = normalizeParsedReviewContent({ generatedAtMs: 42, intentInput: { comparisonId: comparison.id, comparison },
+        value: { summary: 'Reviewed fixture.', reviewOutcome: 'complete', findings: pairs.map(([candidate]) => candidate) } });
+      observed.push({ area, findings: content?.findings.map(item => [item.id, item.scopeAttribution]) });
+    }
+    expect(observed).toEqual(scenarios.map(({ area, pairs }) => ({ area,
+      findings: pairs.map(([candidate, expected]) => [candidate.id, expected]),
+    })));
   }));
 
   it('captures exact immutable endpoints and their net diff without substituting a merge base or HEAD', async () => runWithScmAccountScope('capture-comparison-test', async () => {
