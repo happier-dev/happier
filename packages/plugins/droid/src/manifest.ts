@@ -117,6 +117,7 @@ export const DROID_PLUGIN = definePlugin({
     connectedAccountLaunch: DROID_CONNECTED_ACCOUNT_LAUNCH,
     sessionRunnerFactory: { module: './agent/runtime/factory', export: 'createDroidAgentRuntime', runtimeApiVersion: 1, externalSessionsExport: 'droidExternalSessionsContribution' },
     preflightSessionControls: {
+      cloudModels: { kind: 'unpublished' },
       async prepareLaunchEnvironment({ environment, connectedAccounts, signal, modelId }) {
         const prepared = await prepareDroidConnectedAccount({ launchEnvironment: { values: environment, unset: [] } },
           { services: { connectedAccounts }, signal }, modelId);

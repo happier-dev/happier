@@ -25,7 +25,8 @@ describe('Factory Droid plugin manifest', () => {
 
   it('projects capabilities from the agent definition through the canonical owner', () => {
     const [agent] = PLUGIN_MANIFEST.contributes.agents;
-    const { skills, providerStateSharing, ...coreCapabilities } = agent.capabilities;
+    const { skills, providerStateSharing, cloudModels, ...coreCapabilities } = agent.capabilities;
+    expect(cloudModels).toBe(true);
     // The manifest must equal the canonical projection of its own definition:
     // hand-copied capability blocks (and a session-primary `executionRuns`
     // restatement) drift from the definition and fail manifest ingest.

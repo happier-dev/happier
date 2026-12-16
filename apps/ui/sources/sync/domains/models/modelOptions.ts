@@ -1,6 +1,6 @@
 import type { ModelMode } from '../permissions/permissionTypes';
 import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
-import type { AgentModelsProbeObservation } from '@happier-dev/protocol/capabilities';
+import { CLOUD_MODEL_CATALOG_NOT_PUBLISHED, type AgentModelsProbeObservation } from '@happier-dev/protocol/capabilities';
 import { getConnectedAccountModelObservationConfidence, isProviderSourceModelCatalogConfidenceUsable } from '@happier-dev/protocol/rpc/providers';
 import { t } from '@/text';
 import { isBundledAgentId } from '@/agents/catalog/catalog';
@@ -31,6 +31,7 @@ export type ModelOption = Readonly<{
 
 export type PreflightModelList = Readonly<{
     source?: AgentModelsProbeObservation['source'];
+    failureCause?: AgentModelsProbeObservation['failureCause'];
     availableModels: ReadonlyArray<Readonly<{
         id: string;
         name: string;
@@ -326,6 +327,9 @@ export function getModelOptionsForAgentTypeOrPreflight(params: {
     currentTargetKey?: string | null;
 }): readonly ModelOption[] {
     const current = isPreflightListCurrentForTarget(params);
+    if (current && params.preflight?.failureCause?.code === CLOUD_MODEL_CATALOG_NOT_PUBLISHED) {
+        return [{ value: 'default', label: t('common.default'), description: '' }];
+    }
     if (params.connectedAccountSelected && (!current
         || !isProviderSourceModelCatalogConfidenceUsable(getConnectedAccountModelObservationConfidence(params.preflight?.source)))) {
         return [];

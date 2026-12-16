@@ -8,6 +8,7 @@ export function parsePreflightModelListFromProbeModelsResult(raw: unknown): Pref
     const modelsRaw = rec.availableModels;
     const supportsFreeformRaw = rec.supportsFreeform;
     const source = AgentModelsProbeObservationSchema.shape.source.safeParse(rec.source);
+    const failureCause = AgentModelsProbeObservationSchema.shape.failureCause.safeParse(rec.failureCause);
     if (!Array.isArray(modelsRaw)) return null;
 
     const parsed: PreflightModelList = {
@@ -35,6 +36,7 @@ export function parsePreflightModelListFromProbeModelsResult(raw: unknown): Pref
             }),
         supportsFreeform: Boolean(supportsFreeformRaw),
         ...(source.success && source.data !== undefined ? { source: source.data } : {}),
+        ...(failureCause.success && failureCause.data ? { failureCause: failureCause.data } : {}),
         ...(source.success && source.data === 'unavailable' ? { unavailable: true } : {}),
     };
 

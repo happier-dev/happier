@@ -720,8 +720,9 @@ export type AgentPreflightSessionControlsModelsV1 = Readonly<{
  * enforcement, dispatch, and result projection.
  */
 export type AgentPreflightSessionControlsContributionV1 = Readonly<{
-  /** Credential-only Cloud inventory. The host resolves the runtime identity and opens the requester's declared HTTP purpose. */
-  cloudModels?: Readonly<{
+  /** A public catalog availability fact, or a read through the requester's declared HTTP purpose. */
+  cloudModels?: Readonly<{ kind: 'unpublished' }> | Readonly<{
+    kind?: never;
     purpose: QualifiedConnectedAccountPurposeV1;
     read(input: Readonly<{ http: Pick<HttpService, 'request'>; signal: AbortSignal }>): Promise<AgentModelsProbeObservation['availableModels']>;
   }>;

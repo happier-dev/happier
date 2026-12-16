@@ -616,4 +616,36 @@ describe('capability preflight with a cold Agent plugin', () => {
     const current = await resolveAgentProbeVariant({ ...input, runtimeCacheKey: 'occurrence-current' });
     expect(current).not.toBe(previous);
   });
+
+  it('reports the shipped Factory Cloud catalog as unpublished before and after selecting a Connected Account', async () => {
+    const { DROID_PLUGIN } = await import('@happier-dev/plugins-droid/manifest');
+    const { createAdmittedPluginRuntimeFixture } = await import('@/plugins/testkit/admittedRuntime');
+    const { buildQualifiedPluginContributionKey } = await import('@happier-dev/protocol/plugins/contribution-identity');
+    const { invokeCliProbeOrInstallMethod } = await import('./capabilities');
+    const runtime = await createAdmittedPluginRuntimeFixture({
+      happyHomeDir: home, controller: pluginReloadController,
+      runtimeOptions: { pluginIds: [DROID_PLUGIN.manifest.id] },
+    });
+    try {
+      const agent = runtime.registry.contributes.agents.find(entry => entry.identity?.pluginId === DROID_PLUGIN.manifest.id);
+      if (!agent?.identity) throw new Error('The admitted plugin registry has no Factory Droid Agent');
+      const runtimeDescriptorV1 = { v: 1, agentId: buildQualifiedPluginContributionKey(agent.identity), agent: { source: 'cloud' } };
+      const connectedServices = { v: 2, bindingsByServiceId: {
+        'happier.agent.droid/factory-cloud': { source: 'connected', selection: 'profile', profileId: 'fixture-factory' },
+      } };
+      const expectedObservation = {
+        source: 'static', availableModels: [], supportsFreeform: true, refreshError: false, runtimeDescriptorV1Accepted: true,
+        failureCause: { phase: 'client_start', code: 'cloud_model_catalog_not_published', failureReason: 'unknown', retryable: false },
+      };
+      for (const binding of [undefined, connectedServices]) {
+        const response = await invokeCliProbeOrInstallMethod(agent.id, 'probeModels', {
+          cwd: home, runtimeDescriptorV1, ...(binding ? { connectedServices: binding } : {}),
+        });
+        expect(response?.ok, response?.ok === false ? response.error.code : 'Expected a Cloud model observation').toBe(true);
+        if (response?.ok) expect(AgentModelsProbeObservationSchema.parse(response.result)).toMatchObject(expectedObservation);
+      }
+    } finally {
+      await runtime.dispose();
+    }
+  });
 });

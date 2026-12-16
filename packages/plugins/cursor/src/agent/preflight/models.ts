@@ -39,7 +39,7 @@ const prepareCatalogs: NonNullable<AgentPreflightSessionControlsCommandV1['prepa
 export const CURSOR_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
   cloudModels: Object.freeze({
     purpose: CURSOR_CLOUD_SESSION_PURPOSE,
-    async read({ http, signal }: Parameters<NonNullable<AgentPreflightSessionControlsContributionV1['cloudModels']>['read']>[0]) {
+    async read({ http, signal }: Parameters<Extract<AgentPreflightSessionControlsContributionV1['cloudModels'], { purpose: unknown }>['read']>[0]) {
       return [...(await readCursorCloudModels(createCursorCloudHttp(http), signal)).values()];
     },
   }),

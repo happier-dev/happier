@@ -460,6 +460,18 @@ organization and exact Devin Session ID. The linked Viewer uses forward
 message cursors from that same source, where Devin remains the history owner.
 [Devin REST v3 OpenAPI](https://docs.devin.ai/v3-openapi.json)
 
+### Factory Cloud models (0.3 development)
+
+Factory publishes model discovery through the Droid daemon. For a hosted
+Factory target, the Agent's Cloud preflight declares that the Cloud API has
+no published model catalog. The picker offers Factory's default and manual
+model entry. The plugin declaration supplies both choices before account
+materialization.
+
+Factory accepts an explicit model ID when Execute opens an Environment or
+Computer Session. Execute on a retained Session reuses its selected model.
+[Factory Droid Execute API](https://docs.factory.com/droid-exec/execute-api)
+
 ### Vercel AI Gateway (0.3 development)
 
 The development Provider plugin in `packages/plugins/vercel-ai-gateway` declares

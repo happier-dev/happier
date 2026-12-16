@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { act } from 'react-test-renderer';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { AgentConfigOptionsProbeObservationSchema, AgentModelsProbeObservationSchema } from '@happier-dev/protocol/capabilities';
 import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
@@ -67,15 +68,22 @@ function ControlsDetail({ hosted = false }: { hosted?: boolean }) {
 const { getResolvedBackendCatalogEntries } = await import('@/agents/backendCatalog/getResolvedBackendCatalogEntries');
 const { buildQualifiedPluginContributionKey } = await import('@happier-dev/protocol/plugins/contribution-identity');
 const cursor = getResolvedBackendCatalogEntries({ enabledAgentIds: ['cursor'] }).find(entry => entry.agentId.includes('cursor'))!;
-function SelectableCloudDetail() {
+function SelectableCloudDetail({ entry = cursor, onSelection }: {
+    entry?: ResolvedBackendCatalogEntry;
+    onSelection?: (selection: SessionAgentPickerSelection) => void;
+}) {
     const [chosen, setChosen] = React.useState<SessionAgentPickerSelection>(
         { modelId: 'default', modelSelection: null, sessionModeId: null, configOverrides: {} });
-    const interaction = buildNewSessionAgentPickerOptionInteractions({ entry: cursor, disabled: false,
+    const interaction = buildNewSessionAgentPickerOptionInteractions({ entry, disabled: false,
         preferredPlacement: 'cloud', selectedMachineId: machineId, capabilityServerId: serverId, selectedPath: '/repo',
-        runtimeDescriptorV1: { v: 1, agentId: buildQualifiedPluginContributionKey(cursor.agentCatalogEntry.identity!), agent: { source: 'cloud' } },
+        runtimeDescriptorV1: { v: 1, agentId: buildQualifiedPluginContributionKey(entry.agentCatalogEntry.identity!), agent: { source: 'cloud' } },
         connectedServices: null, getEngineSelectionForTargetKey: () => chosen, selectBackendTarget: ignore,
-        selectEngineSelection: (entry, selection) => setChosen({ ...selection,
-            modelSelection: resolveSessionAgentPickerSelectionFields({ agentTarget: entry.backendTargetKey, selection, updatedAt: 1 }).modelSelection }) });
+        selectEngineSelection: (entry, selection) => {
+            const next = { ...selection,
+                modelSelection: resolveSessionAgentPickerSelectionFields({ agentTarget: entry.backendTargetKey, selection, updatedAt: 1 }).modelSelection };
+            setChosen(next);
+            onSelection?.(next);
+        } });
     return interaction.renderDetailContent?.({ onRequestClose: ignore }) ?? null;
 }
 function ProjectionDetail({ open }: { open: boolean }) {
@@ -111,6 +119,16 @@ async function restoreAccount(hosted = false) {
         ...(hosted ? { currentAccount: true, serverIdentityId: 'srv_model_picker_fixture', machines: [] } : {}),
         waivedActions: ['providers.models.refresh', 'agents.models.list', 'agents.config_options.list'],
     })).serverId;
+}
+
+async function renderHostedPicker(detail: React.ReactElement) {
+    const [{ InjectedAuthProvider }, { TokenStorage }, { getServerProfileById }] = await Promise.all([
+        import('@/auth/context/AuthContext'), import('@/auth/storage/tokenStorage'), import('@/sync/domains/server/serverProfiles'),
+    ]);
+    const home = getServerProfileById(serverId);
+    const credentials = home && await TokenStorage.getCredentialsForServerUrl(home.serverUrl);
+    if (!credentials) throw new Error('Hosted model picker fixture requires the restored Account');
+    return renderScreen(<InjectedAuthProvider credentials={credentials}>{detail}</InjectedAuthProvider>);
 }
 
 it('probes an installed Agent under its operational identity and renders the native result', async () => {
@@ -182,7 +200,7 @@ it('keeps the hosted model list after choosing one of its models', async () => {
             probeObservation: AgentModelsProbeObservationSchema.parse({ agentId: cursor.agentId, source: 'dynamic',
                 availableModels: hostedModels, supportsFreeform: false, runtimeDescriptorV1Accepted: true }) }),
     });
-    const screen = await renderScreen(<SelectableCloudDetail />);
+    const screen = await renderHostedPicker(<SelectableCloudDetail />);
     await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Hosted Luna High'));
     const luna = sessionModelSelectionKey({ agentTargetKey: cursor.backendTargetKey, providerConnectionId: null, modelId: 'hosted-luna-high' });
     await screen.pressByTestIdAsync(`model-picker-overlay-option:${luna}`);
@@ -191,6 +209,44 @@ it('keeps the hosted model list after choosing one of its models', async () => {
     expect(screen.getTextContent()).toContain('Hosted Composer');
     expect(screen.getTextContent()).not.toContain('Unavailable');
 });
+
+it('offers the Factory Cloud default and commits a manual ID when the vendor publishes no catalog', async () => {
+    await restoreAccount(true);
+    const droid = getResolvedBackendCatalogEntries({ enabledAgentIds: ['droid'] }).find(entry => entry.catalogAgentId === 'droid')!;
+    const agentId = buildQualifiedPluginContributionKey(droid.agentCatalogEntry.identity!);
+    await answerExternalActionAccountForHome(account.home, serverId, {
+        actionId: 'agents.models.list', machineId, tokenEpoch: 0, requesterInvocation: 'required',
+        custodian: { accountId: 'installed-custodian', displayName: 'Shared Machine' }, sharedMachineRole: 'use',
+        execute(input, context) {
+            expect(parseToken(context.requesterAccountContext.token)).toBe('account-a');
+            expect(input).toMatchObject({ probe: { runtimeDescriptorV1: { agentId, agent: { source: 'cloud' } } } });
+            return { items: [], source: 'static', supportsFreeform: true,
+                probeObservation: AgentModelsProbeObservationSchema.parse({ agentId, source: 'static',
+                    availableModels: [], supportsFreeform: true, refreshError: false, runtimeDescriptorV1Accepted: true,
+                    failureCause: { phase: 'client_start', code: 'cloud_model_catalog_not_published', failureReason: 'unknown', retryable: false } }) };
+        },
+    });
+    const onSelection = vi.fn<(selection: SessionAgentPickerSelection) => void>();
+    const screen = await renderHostedPicker(<SelectableCloudDetail entry={droid} onSelection={onSelection} />);
+    const keyFor = (modelId: string) => sessionModelSelectionKey({
+        agentTargetKey: droid.backendTargetKey, providerConnectionId: null, modelId,
+    });
+    await waitForHomeGovernance(() => {
+        expect(screen.findByTestId(`model-picker-overlay-option:${keyFor('default')}`)).toBeTruthy();
+        expect(screen.findByTestId('model-picker-overlay-custom')).toBeTruthy();
+    });
+    await screen.pressByTestIdAsync('model-picker-overlay-custom');
+    const customId = 'glm-5.3-flash';
+    act(() => screen.changeTextByTestId('model-picker-overlay-custom-input', customId));
+    const submit = screen.findByTestId('model-picker-overlay-custom-input')?.props.onSubmitEditing;
+    if (typeof submit !== 'function') throw new Error('Factory Cloud custom model entry does not submit');
+    act(() => { (submit as () => void)(); });
+    await waitForHomeGovernance(() => expect(onSelection).toHaveBeenLastCalledWith(expect.objectContaining({
+        modelId: customId, modelSelection: expect.objectContaining({ ref: expect.objectContaining({ modelId: customId }) }),
+    })));
+    expect(nativeRequests()).toEqual([]);
+});
+
 
 it('opening detail reuses the screen projection without repeating its Provider request; Account sources are one separate read', async () => {
     await restoreAccount();

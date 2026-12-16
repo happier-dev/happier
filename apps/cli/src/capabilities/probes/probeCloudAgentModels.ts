@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { AgentModelsProbeObservationSchema } from '@happier-dev/protocol/capabilities';
+import { AgentModelsProbeObservationSchema, CLOUD_MODEL_CATALOG_NOT_PUBLISHED } from '@happier-dev/protocol/capabilities';
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { prepareRequesterOperationMaterial, reportRequesterMaterialCleanupFailure } from '@/daemon/connectedServices/purposeBindings/requesterOperationMaterial';
@@ -23,6 +23,22 @@ export async function probeCloudAgentModels(input: Readonly<{
     const signal = context.signal;
     if (!probe || !agentRegistrySnapshot || !agentRuntimeCacheKey || !createAgentInvocationServices || !isAgentRegistryCurrent || !signal) {
         throw new PluginError({ code: 'cloud_model_catalog_unavailable', message: 'The selected Agent has no available Cloud model catalog.' });
+    }
+    if (probe.kind === 'unpublished') {
+        signal.throwIfAborted();
+        return AgentModelsProbeObservationSchema.parse({
+            agentId,
+            source: 'static',
+            availableModels: [],
+            supportsFreeform: true,
+            refreshError: false,
+            failureCause: {
+                phase: 'client_start',
+                code: CLOUD_MODEL_CATALOG_NOT_PUBLISHED,
+                failureReason: 'unknown',
+                retryable: false,
+            },
+        });
     }
     const declarations = resolveAgentSpawnPurposeDeclarations({ agentId, contributions: agentRegistrySnapshot,
         catalogEntry: dependencies.agentCatalogEntry });

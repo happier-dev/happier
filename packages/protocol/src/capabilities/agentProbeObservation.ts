@@ -29,6 +29,8 @@ const AgentProbeObservationFields = {
   source: z.optional(z.enum(['dynamic', 'static', 'unavailable'])),
 };
 
+export const CLOUD_MODEL_CATALOG_NOT_PUBLISHED = 'cloud_model_catalog_not_published';
+
 export const AgentModelsProbeObservationSchema = lazyZodSchema(() => z.strictObject({
   ...AgentProbeObservationFields,
   availableModels: z.readonly(z.array(AgentProbeModelSchema)),
