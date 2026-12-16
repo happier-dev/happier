@@ -14,7 +14,13 @@ import {
   validateReviewCommentPublicationResultAgainstPlanV1,
 } from '@happier-dev/plugin-sdk/reviews';
 import {
-  hasExplicitMergeMessage, MERGE_MESSAGE_STRIPPING_UNAVAILABLE, settleAtMostOnceProviderWrite, stripAgentCoAuthorTrailers,
+  hasExplicitMergeMessage,
+  isTriageReviewPublicationHeadAnchorCoveredV1,
+  MERGE_MESSAGE_STRIPPING_UNAVAILABLE,
+  readTriageReviewPublicationHeadAnchorV1,
+  settleAtMostOnceProviderWrite,
+  stripAgentCoAuthorTrailers,
+  type TriageReviewPublicationHeadAnchorV1,
 } from '@happier-dev/triage-sources/runtime';
 import { GITHUB_RESPONSE_FAILURE_CODE } from '../../observations/githubResponseFailure.js';
 import { decodeGithubJsonResponse, type GithubApiResponseV1 } from '../../observations/githubApiClient.js';
@@ -45,6 +51,7 @@ import {
 import type { GithubTriageEntryLocalRefV1 } from '../types.js';
 import { readGithubRepositoryIdFromCollisionScope } from '../identity.js';
 import { readGithubPullRequestStatusForAdmittedEntry } from '../detailOperations.js';
+import { readGithubPublicationHeadLineEvidence } from '../detail/reads.js';
 import {
   classifyGithubPullRequestMergeRequirementsV1,
   githubMergeRequirementAcknowledgementMatchesV1,
@@ -315,7 +322,7 @@ function githubReviewComment(
   });
 }
 
-function supportsGithubReviewEntry(
+function supportsGithubReviewEntryOnExactComparison(
   entry: ReviewCommentPublicationEntryV1,
   plan: ReviewCommentPublicationPlanV1,
   routesToVerdictSummary = false,
@@ -337,6 +344,42 @@ function supportsGithubReviewEntry(
     && diff.headSha === plan.headRevision
     && (diff.startSha === undefined || diff.startSha === plan.baseRevision)
     && (entry.snapshot.commitSha === undefined || entry.snapshot.commitSha === plan.headRevision);
+}
+
+async function proveGithubPublicationAnchors(
+  input: Readonly<{
+    localRef: GithubTriageEntryLocalRefV1;
+    route: GithubRepositoryRouteV1;
+    publicationPlan: ReviewCommentPublicationPlanV1;
+  }>,
+  dispatch: readonly Readonly<{ entry: ReviewCommentPublicationEntryV1; routesToVerdictSummary: boolean }>[],
+  dependencies: GithubMutationDependenciesV1,
+): Promise<Readonly<{ supported: boolean; failure?: TriageSourceFailureV1 }>> {
+  const { baseRevision, headRevision } = input.publicationPlan;
+  const needsEvidence: TriageReviewPublicationHeadAnchorV1[] = [];
+  for (const { entry, routesToVerdictSummary } of dispatch) {
+    if (supportsGithubReviewEntryOnExactComparison(entry, input.publicationPlan, routesToVerdictSummary)) continue;
+    if (routesToVerdictSummary) return { supported: false };
+    const anchor = readTriageReviewPublicationHeadAnchorV1(entry, headRevision);
+    if (anchor === null) return { supported: false };
+    needsEvidence.push(anchor);
+  }
+  if (needsEvidence.length === 0) return { supported: true };
+  const repositoryId = readGithubRepositoryIdFromCollisionScope(input.localRef.collisionScope);
+  if (repositoryId === null || baseRevision === null || headRevision === null) return { supported: false };
+  const evidence = await readGithubPublicationHeadLineEvidence({
+    route: input.route,
+    repositoryId,
+    entryNumber: input.localRef.entryId,
+    baseOid: baseRevision,
+    headOid: headRevision,
+    paths: new Set(needsEvidence.map(anchor => anchor.path)),
+  }, dependencies);
+  if (!evidence.ok) return { supported: false, failure: toTriageFailure(evidence.failure) };
+  return {
+    supported: needsEvidence.every(anchor =>
+      isTriageReviewPublicationHeadAnchorCoveredV1(anchor, evidence.value.get(anchor.path) ?? [])),
+  };
 }
 
 /**
@@ -466,10 +509,11 @@ export async function publishGithubPullRequestReview(
   }
   // Prior-round entries already have a provider thread. Only fresh dispatch
   // needs a line address valid on the captured head of this Review.
-  const unsupportedDispatch = input.publicationPlan.entries.some((entry, index) =>
+  const anchorProof = await proveGithubPublicationAnchors(input, input.publicationPlan.entries.flatMap((entry, index) =>
     claim.instructions.entries[index] === 'dispatch'
-    && !supportsGithubReviewEntry(entry, input.publicationPlan, verdictSummaryEntryIndexes.has(index)));
-  if (unsupportedDispatch) {
+      ? [{ entry, routesToVerdictSummary: verdictSummaryEntryIndexes.has(index) }]
+      : []), dependencies);
+  if (!anchorProof.supported) {
     const publication = validateReviewCommentPublicationResultAgainstPlanV1(input.publicationPlan, claim, {
       publicationPlanId: claim.publicationPlanId,
       entries: claim.entries.map((entry, index) => ({
@@ -485,7 +529,8 @@ export async function publishGithubPullRequestReview(
           ? claim.priorResult.verdict.outcome : { kind: 'skippedPriorFailure' },
       },
     });
-    const failure = await recordGithubPublicationSettlement(input.settlePublicationDispatch, claim, publication);
+    const settlementFailure = await recordGithubPublicationSettlement(input.settlePublicationDispatch, claim, publication);
+    const failure = anchorProof.failure ?? settlementFailure;
     return { kind: 'rejected', reason: 'unsupported_anchor', observation: current.observation,
       ...(failure !== undefined ? { failure } : {}) };
   }
@@ -779,7 +824,8 @@ export async function publishGithubPullRequestComment(
   const marker = formatReviewCommentPublicationMarkerV1('entry', correlation.publicationCorrelationId);
   let projected: Readonly<Record<string, unknown>> | null = null;
   if (input.mode === 'create' && claim.instructions.entries[0] === 'dispatch') {
-    projected = supportsGithubReviewEntry(entry, input.publicationPlan)
+    const anchorProof = await proveGithubPublicationAnchors(input, [{ entry, routesToVerdictSummary: false }], dependencies);
+    projected = anchorProof.supported
       ? githubReviewComment(entry, correlation.publicationCorrelationId) ?? null
       : null;
     if (projected === null) {
@@ -788,7 +834,8 @@ export async function publishGithubPullRequestComment(
         entries: [{ ...correlation, outcome: { kind: 'failed', code: 'unsupported_anchor' } }],
         verdict: { kind: 'notRequested' },
       });
-      const failure = await recordGithubPublicationSettlement(input.settlePublicationDispatch, claim, publication);
+      const settlementFailure = await recordGithubPublicationSettlement(input.settlePublicationDispatch, claim, publication);
+      const failure = anchorProof.failure ?? settlementFailure;
       return Object.freeze({
         kind: 'rejected' as const,
         reason: 'unsupported_anchor' as const,

@@ -26,6 +26,7 @@ import {
   GITHUB_FIXTURE_OWNER,
   GITHUB_FIXTURE_REPOSITORY,
   GITHUB_FIXTURE_REPOSITORY_ID,
+  githubChangedFile,
   GITHUB_ISSUE_RESPONSE,
   GITHUB_PULL_REQUEST_RESPONSE,
   GITHUB_REPOSITORY_RESPONSE,
@@ -1094,6 +1095,8 @@ function transportFor(input: Readonly<{
   reviewPublicationReads?: readonly unknown[][];
   reviewCommentPublicationReads?: readonly unknown[][];
   threadPublicationReads?: readonly unknown[][];
+  changedFiles?: readonly unknown[];
+  comparison?: Readonly<{ path: string; body: unknown }>;
   claimDisposition?: 'dispatch' | 'reconcile';
   claimError?: Error;
   settlementError?: Error;
@@ -1284,6 +1287,13 @@ function transportFor(input: Readonly<{
         const body = collections[Math.min(reviewerRead, collections.length - 1)];
         reviewerRead += 1;
         return json(body);
+      }
+      if (request.method === 'GET' && path === input.comparison?.path) {
+        expect(new URL(request.url).searchParams.get('page')).toBe('1');
+        return json(input.comparison.body);
+      }
+      if (request.method === 'GET' && path === `${PULL_REQUEST_PATH}/files` && input.changedFiles !== undefined) {
+        return json(input.changedFiles);
       }
       if (request.method === 'GET' && path === REVIEWS_PATH) {
         const pages = input.reviewPublicationReads ?? [[]];
@@ -2423,6 +2433,148 @@ describe('GitHub pull-request review publication', () => {
     expect(writes(stub)).toHaveLength(1);
     expect(stub.requests.filter((request) => request.method === 'GET'
       && new URL(request.url).pathname === REVIEWS_PATH)).toHaveLength(1);
+  });
+
+  describe('publishing a new-commits round on the current pull request', () => {
+    // These are the three different endpoints in the signed B2 replay. The API
+    // boundary has the full PR hunk, while the proposal was captured on A..B.
+    const main = '1b937e7618c94556813b01eb18e0674a99711cd0';
+    const previousHead = '0f138f0dad3dbdfa65fda025da791cc1321577d9';
+    const reviewedHead = 'cd2dfe79d85df28ecfedd55a9d4db8f8400ddeff';
+    const path = 'rev_f_qa_totals.py';
+    const comparePath = `/repos/${GITHUB_FIXTURE_OWNER}/${GITHUB_FIXTURE_REPOSITORY}/compare/${main}...${reviewedHead}`;
+    const patch = [
+      '@@ -1,3 +1,9 @@', ' def total(rows):', '+    if not rows:', '+        return 0',
+      '+    values = list(rows)', '+    if any(value < 0 for value in values):', '+        raise ValueError()',
+      '     subtotal = sum(rows)', '     return subtotal', '+# Preserve the empty result',
+    ].join('\n');
+
+    function roundPublication(
+      line: number,
+      side: 'before' | 'after',
+      options: Readonly<{ movedHead?: string; compareWithoutLine9?: true }> = {},
+    ) {
+      const { movedHead, compareWithoutLine9 } = options;
+      const comparisonPatch = compareWithoutLine9
+        ? patch.split('\n').slice(0, -1).join('\n').replace('+1,9', '+1,8')
+        : patch;
+      const entry = {
+        ...publicationEntry,
+        anchor: { kind: 'line', filePath: path, line, side },
+        snapshot: {
+          ...publicationEntry.snapshot,
+          selectedLines: [line === 9 ? '# Preserve the empty result' : 'return subtotal'],
+          diffContext: { side, baseSha: previousHead, headSha: reviewedHead },
+        },
+      };
+      const pr = { ...pullRequestBody({ baseSha: main, headSha: reviewedHead }), changed_files: 1 };
+      const stub = transportFor({
+        reads: movedHead === undefined ? [pr] : [pr, {
+          ...pullRequestBody({ baseSha: main, headSha: movedHead }), changed_files: 1,
+        }],
+        changedFiles: [{ ...githubChangedFile({ filename: path, additions: 6, deletions: 0 }), patch }],
+        comparison: {
+          path: comparePath,
+          body: {
+            base_commit: { sha: main },
+            merge_base_commit: { sha: main },
+            files: [{
+              ...githubChangedFile({ filename: path, additions: compareWithoutLine9 ? 5 : 6, deletions: 0 }),
+              patch: comparisonPatch,
+            }],
+          },
+        },
+        reviewPublicationReads: [[{
+          ...reviewRecord(`Reviewed\n\n<!-- happier-review-verdict:v1:${VERDICT_CORRELATION_ID} -->`),
+          commit_id: reviewedHead,
+        }]],
+        reviewCommentPublicationReads: [[commentRecord(
+          `Explain why this is safe.\n\n<!-- happier-review-comment:v1:${COMMENT_CORRELATION_ID} -->`,
+        )]],
+      });
+      const fields = { baseRevision: main, headRevision: reviewedHead, entries: [entry] };
+      return { stub, fields };
+    }
+
+    it('publishes the new-round finding on RIGHT line 9 of the current pull request', async () => {
+      const { stub, fields } = roundPublication(9, 'after');
+      const result = await publishGithubPullRequestReviewAction(
+        publicationInput({ publicationPlan: publicationPlan(fields) }), stub.context,
+      );
+      expect(result.kind === 'rejected' ? result.reason : result.kind).toBe('settled');
+      expect(GithubPullRequestReviewPublicationResultV1Schema.parse(result)).toMatchObject({
+        kind: 'settled', publication: { entries: [{
+          happierCommentId: REVIEW_COMMENT_ID, outcome: { kind: 'published', externalRef: '992' },
+        }] },
+      });
+      const [write] = writes(stub);
+      expect(writes(stub)).toHaveLength(1);
+      expect(stub.requests.filter(request => new URL(request.url).pathname === comparePath)).toHaveLength(1);
+      expect(stub.requests.filter(request => new URL(request.url).pathname === `${PULL_REQUEST_PATH}/files`)).toHaveLength(0);
+      expect(new URL(write!.url).pathname).toBe(REVIEWS_PATH);
+      expect(readRecordedJsonBody(write!)).toMatchObject({
+        commit_id: reviewedHead, comments: [{ path, line: 9, side: 'RIGHT' }],
+      });
+    });
+
+    it('publishes a standalone new-round comment on the same RIGHT line', async () => {
+      const { stub, fields } = roundPublication(9, 'after');
+      const result = await createGithubPullRequestReviewCommentAction(standaloneInput(fields), stub.context);
+      expect(result.kind === 'rejected' ? result.reason : result.kind).toBe('settled');
+      expect(GithubPullRequestReviewCommentCreateResultV1Schema.parse(result)).toMatchObject({
+        kind: 'settled', publication: { entries: [{
+          happierCommentId: REVIEW_COMMENT_ID, outcome: { kind: 'published', externalRef: '992' },
+        }] },
+      });
+      const [write] = writes(stub);
+      expect(writes(stub)).toHaveLength(1);
+      expect(stub.requests.filter(request => new URL(request.url).pathname === comparePath)).toHaveLength(1);
+      expect(stub.requests.filter(request => new URL(request.url).pathname === `${PULL_REQUEST_PATH}/files`)).toHaveLength(0);
+      expect(new URL(write!.url).pathname).toBe(`${PULL_REQUEST_PATH}/comments`);
+      expect(readRecordedJsonBody(write!)).toMatchObject({ commit_id: reviewedHead, path, line: 9, side: 'RIGHT' });
+    });
+
+    it.each([[10, 'after'], [3, 'before']] as const)(
+      'keeps line %s (%s) unsupported when the new-round coordinate has no current head-side proof',
+      async (line, side) => {
+        const { stub, fields } = roundPublication(line, side);
+        const result = await publishGithubPullRequestReviewAction(
+          publicationInput({ publicationPlan: publicationPlan(fields) }), stub.context,
+        );
+        expect(GithubPullRequestReviewPublicationResultV1Schema.parse(result))
+          .toMatchObject({ kind: 'rejected', reason: 'unsupported_anchor' });
+        expect(writes(stub)).toHaveLength(0);
+      },
+    );
+
+    it.each(['review', 'comment'] as const)(
+      'does not publish a %s from an intervening comparison even when the pull request metadata agrees',
+      async (kind) => {
+        // The mutable /files response spans RIGHT:9 but this SHA-bound
+        // comparison ends at line 8. Both metadata reads report main...B.
+        const { stub, fields } = roundPublication(9, 'after', { compareWithoutLine9: true });
+        const result = kind === 'review'
+          ? await publishGithubPullRequestReviewAction(
+            publicationInput({ publicationPlan: publicationPlan(fields) }), stub.context,
+          )
+          : await createGithubPullRequestReviewCommentAction(standaloneInput(fields), stub.context);
+        expect(result.kind === 'rejected' ? result.reason : result.kind).toBe('unsupported_anchor');
+        expect(writes(stub)).toHaveLength(0);
+        const reads = stub.requests.filter(request => request.method === 'GET').map(request => new URL(request.url).pathname);
+        expect(reads.filter(read => read === comparePath)).toHaveLength(1);
+        expect(reads).not.toContain(`${PULL_REQUEST_PATH}/files`);
+      },
+    );
+
+    it('refuses to publish if the provider head changes while it reads line evidence', async () => {
+      const { stub, fields } = roundPublication(9, 'after', { movedHead: ADVANCED_HEAD });
+      const result = await publishGithubPullRequestReviewAction(
+        publicationInput({ publicationPlan: publicationPlan(fields) }), stub.context,
+      );
+      expect(GithubPullRequestReviewPublicationResultV1Schema.parse(result))
+        .toMatchObject({ kind: 'rejected', reason: 'unsupported_anchor' });
+      expect(writes(stub)).toHaveLength(0);
+    });
   });
 
   it('settles an unsupported fresh anchor as failed without guessing positions or writing', async () => {

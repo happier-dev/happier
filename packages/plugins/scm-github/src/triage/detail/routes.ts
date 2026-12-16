@@ -136,14 +136,14 @@ export function buildGithubPullRequestUrl(input: Readonly<{
   return buildGithubApiUrl(['repos', input.route.owner, input.route.name, 'pulls', input.entryNumber]);
 }
 
-/** Pinned comparison metadata only; the PR files route remains the inventory owner. */
+/** SHA-bound comparison metadata and first-page file evidence. */
 export function buildGithubComparisonUrl(input: Readonly<{
   route: GithubRepositoryRouteV1; baseOid: string; headOid: string;
 }>): string {
   if (!/^[a-f0-9]{40}$/u.test(input.baseOid) || !/^[a-f0-9]{40}$/u.test(input.headOid)) {
     throw new Error('github_comparison_revision_invalid');
   }
-  // Only merge_base_commit is consumed; one commit row is sufficient metadata geometry.
+  // GitHub returns the comparison files on page one regardless of commit page size.
   return pagedUrl(['repos', input.route.owner, input.route.name, 'compare', `${input.baseOid}...${input.headOid}`], { perPage: 1, page: 1 });
 }
 

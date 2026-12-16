@@ -1,3 +1,5 @@
+import type { TriageReviewPublicationHeadLineSpanV1 } from '@happier-dev/triage-sources/runtime';
+
 import {
   decodeGithubJsonResponse,
   type GithubApiClientV1,
@@ -16,6 +18,7 @@ import type { GithubTriageFailureV1 } from '../types.js';
 
 import {
   GITHUB_DETAIL_BOUNDS_V1,
+  projectGithubChangedFileHeadLineSpans,
   projectGithubChangedFileRows,
   projectGithubTimelineRows,
   type GithubPageProjectionV1,
@@ -283,11 +286,11 @@ export async function readGithubPullRequestComparisonEndpoints(
   return succeeded(Object.freeze({ baseOid, headOid, totalFileCount, title: view.title, ...(view.htmlUrl ? { url: view.htmlUrl } : {}) }));
 }
 
-/** GitHub PR patches start at the merge base, not the base branch's current tip. */
-export async function readGithubPullRequestComparisonBeforeOid(
+/** The immutable comparison route owns the merge base and its first-page file evidence. */
+async function readGithubPullRequestComparison(
   input: Readonly<{ route: GithubRepositoryRouteV1; baseOid: string; headOid: string }>,
   dependencies: GithubDetailReadDependenciesV1,
-): Promise<GithubDetailReadResultV1<string>> {
+): Promise<GithubDetailReadResultV1<Readonly<{ beforeOid: string; files: unknown }>>> {
   let response: GithubApiResponseV1;
   try { response = await dependencies.client.request({ url: buildGithubComparisonUrl(input) }); }
   catch (error) { return failed(classifyGithubTransportFailure(error)); }
@@ -302,7 +305,42 @@ export async function readGithubPullRequestComparisonBeforeOid(
     || typeof mergeBase !== 'object' || mergeBase === null || Array.isArray(mergeBase)) return failed(RESPONSE_SHAPE_INVALID);
   const beforeOid = (mergeBase as Readonly<Record<string, unknown>>)['sha'];
   if (typeof beforeOid !== 'string' || !/^[a-f0-9]{40}$/u.test(beforeOid)) return failed(RESPONSE_SHAPE_INVALID);
-  return succeeded(beforeOid);
+  return succeeded({ beforeOid, files: body['files'] });
+}
+
+/** GitHub PR patches start at the merge base, not the base branch's current tip. */
+export async function readGithubPullRequestComparisonBeforeOid(
+  input: Readonly<{ route: GithubRepositoryRouteV1; baseOid: string; headOid: string }>,
+  dependencies: GithubDetailReadDependenciesV1,
+): Promise<GithubDetailReadResultV1<string>> {
+  const comparison = await readGithubPullRequestComparison(input, dependencies);
+  return comparison.ok ? succeeded(comparison.value.beforeOid) : comparison;
+}
+
+/** One SHA-bound comparison read, followed by a check that this is still the target PR. */
+export async function readGithubPublicationHeadLineEvidence(
+  input: Readonly<{
+    route: GithubRepositoryRouteV1;
+    repositoryId: string;
+    entryNumber: string;
+    baseOid: string;
+    headOid: string;
+    paths: ReadonlySet<string>;
+  }>,
+  dependencies: GithubDetailReadDependenciesV1,
+): Promise<GithubDetailReadResultV1<ReadonlyMap<string, readonly TriageReviewPublicationHeadLineSpanV1[]>>> {
+  const comparison = await readGithubPullRequestComparison(input, dependencies);
+  if (!comparison.ok) return comparison;
+  const byPath = projectGithubChangedFileHeadLineSpans(comparison.value.files, input.paths);
+  if (byPath.size !== input.paths.size || [...byPath.values()].some(spans => spans.length === 0)) {
+    return succeeded(byPath);
+  }
+
+  const current = await readGithubPullRequestComparisonEndpoints(input, dependencies);
+  if (!current.ok) return current;
+  return succeeded(current.value.baseOid === input.baseOid && current.value.headOid === input.headOid
+    ? byPath
+    : new Map());
 }
 
 /* -------------------------------------------------------------------- reviews */

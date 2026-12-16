@@ -7,6 +7,7 @@ import {
   projectTriageDisplayTextV1,
   type TriageBoundedTextV1,
 } from '@happier-dev/triage-protocol/v1';
+import type { TriageReviewPublicationHeadLineSpanV1 } from '@happier-dev/triage-sources/runtime';
 
 import type { GithubCheckObservationV1, GithubCheckActionsTargetV1 } from '../checks.js';
 import type { GithubPatchEvidenceV1 } from './contracts.js';
@@ -590,8 +591,38 @@ export function projectGithubChangedFileRows(
   });
 }
 
+/** Keeps validated head spans only for the exact requested provider filenames. */
+export function projectGithubChangedFileHeadLineSpans(
+  raw: unknown,
+  paths: ReadonlySet<string>,
+): ReadonlyMap<string, readonly TriageReviewPublicationHeadLineSpanV1[]> {
+  const byPath = new Map<string, readonly TriageReviewPublicationHeadLineSpanV1[]>();
+  if (!Array.isArray(raw)) return byPath;
+
+  for (const entry of raw) {
+    if (!isRecord(entry) || typeof entry['filename'] !== 'string' || !paths.has(entry['filename'])) continue;
+    const path = entry['filename'];
+    if (byPath.has(path) || readString(entry['status']) === null) {
+      byPath.set(path, []);
+      continue;
+    }
+    const headSpans: TriageReviewPublicationHeadLineSpanV1[] = [];
+    const evidence = projectPatchEvidence(
+      entry['patch'], readCount(entry['additions']), readCount(entry['deletions']), headSpans,
+    );
+    byPath.set(path, evidence.state === 'available' ? headSpans : []);
+  }
+
+  return byPath;
+}
+
 /** Counts provider patch coverage without rewriting its bytes or guessing binary status. */
-function projectPatchEvidence(patch: unknown, additions: number | null, deletions: number | null): GithubPatchEvidenceV1 {
+function projectPatchEvidence(
+  patch: unknown,
+  additions: number | null,
+  deletions: number | null,
+  headSpans?: TriageReviewPublicationHeadLineSpanV1[],
+): GithubPatchEvidenceV1 {
   if (typeof patch !== 'string') return Object.freeze({ state: 'unavailable', reason: 'provider_patch_missing' });
   let added = 0;
   let removed = 0;
@@ -602,11 +633,16 @@ function projectPatchEvidence(patch: unknown, additions: number | null, deletion
   const lines = patch.split('\n');
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index]!;
-    const header = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/u.exec(line);
+    const header = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/u.exec(line);
     if (header) {
       valid = valid && beforeRemaining === 0 && afterRemaining === 0;
       beforeRemaining = header[1] === undefined ? 1 : Number(header[1]);
-      afterRemaining = header[2] === undefined ? 1 : Number(header[2]);
+      afterRemaining = header[3] === undefined ? 1 : Number(header[3]);
+      if (headSpans !== undefined && afterRemaining > 0) {
+        const startLine = Number(header[2]);
+        valid = valid && startLine > 0 && Number.isSafeInteger(startLine + afterRemaining);
+        headSpans.push({ startLine, lineCount: afterRemaining });
+      }
       hasHunk = true;
     } else if (line.startsWith('+') && hasHunk) { added += 1; afterRemaining -= 1; }
     else if (line.startsWith('-') && hasHunk) { removed += 1; beforeRemaining -= 1; }
