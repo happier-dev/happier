@@ -125,13 +125,9 @@ export const SessionListIdentity = React.memo(function SessionListIdentity(props
         );
     }
 
-    // A column row's mark is one 14 px glyph (owner, 2026-12-10): a badge cut out of it would be a few pixels of
-    // noise that also overhangs the icon column, so a mark that small draws the Project's favicon alone. Without a
-    // favicon its fallback is the Folder glyph, which reads as a Folder row in the same tree (2026-12-15):
-    // there the Agent mark below stands in. Larger marks keep both, and a person's plain `project` keeps the folder.
-    const badgeFits = props.agentLogoSize > HAPPIER_COLLECTION_LIST_METRICS.rowGlyph;
-    const agentStandsIn = props.display === 'projectWithAgent' && !badgeFits && !props.projectFavicon;
-    if ((props.display === 'project' || props.display === 'projectWithAgent') && !agentStandsIn) {
+    // A Session uses its Agent mark until the Project has a favicon. Only the badge depends on mark size.
+    if ((props.display === 'project' || props.display === 'projectWithAgent') && props.projectFavicon) {
+        const badgeFits = props.agentLogoSize > HAPPIER_COLLECTION_LIST_METRICS.rowGlyph;
         const badge = props.display === 'projectWithAgent' && badgeFits ? (
             <SessionAgentCatalogIdentityIcon
                 agentId={agentId ?? ''}
@@ -143,7 +139,7 @@ export const SessionListIdentity = React.memo(function SessionListIdentity(props
             />
         ) : null;
         return withCoordinatorMark(
-            <SessionListProjectMark favicon={props.projectFavicon ?? null} size={props.agentLogoSize} badge={badge} testID={props.testID} />,
+            <SessionListProjectMark favicon={props.projectFavicon} size={props.agentLogoSize} badge={badge} testID={props.testID} />,
             props.agentLogoSize, 'topRight',
         );
     }

@@ -12,6 +12,7 @@ import { SessionAgentCatalogIdentityIcon } from '../presentation/SessionAgentCat
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { buildSessionListCacheEntryFromRenderable, buildSessionListRenderableFromCacheEntry } from '@/sync/domains/state/warmCacheAdapters';
 import { SessionListCacheEntryV1Schema } from '@/sync/domains/state/warmCachePersistence';
+import { resolveSessionListRowIdentityMetrics, shouldUseReadablePhoneMinimalSessionRow } from './resolveSessionListDensityViewState';
 
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -194,13 +195,6 @@ describe('SessionListIdentity', () => {
         expect(badge.size).toBeLessThan(16);
         await both.unmount();
 
-        // No favicon: the folder fallback keeps the slot and the badge, never a blank glyph.
-        const fallback = await render('projectWithAgent', null);
-        expect(fallback.tree.root.findAllByProps({ testID: 'identity-project-favicon' })).toHaveLength(0);
-        expect(fallback.tree.root.findAllByProps({ testID: 'identity-project-fallback' }).length).toBeGreaterThan(0);
-        expect(fallback.findAllByType(SessionAgentCatalogIdentityIcon)).toHaveLength(1);
-        await fallback.unmount();
-
         // A column row's 14 px mark is one glyph (owner 2026-12-10): no badge cut out of it, the Project alone.
         const column = await renderScreen(
             <SessionListIdentity session={session} display="projectWithAgent" projectFavicon={favicon}
@@ -232,21 +226,38 @@ describe('SessionListIdentity', () => {
         expect(await standIn(true)).toBe('currentColor');
         expect(await standIn(false)).not.toBe('currentColor');
 
-        // A person who chose to see only the Project keeps its folder at that size.
-        const smallProject = await renderScreen(
-            <SessionListIdentity session={session} display="project" projectFavicon={null}
-                serverId="server-a" color="currentColor" avatarSize={28} agentLogoSize={HAPPIER_COLLECTION_LIST_METRICS.rowGlyph}
-                connected={true} testID="identity" />,
-        );
-        expect(smallProject.tree.root.findAllByProps({ testID: 'identity-project-fallback' }).length).toBeGreaterThan(0);
-        expect(smallProject.findAllByType(SessionAgentCatalogIdentityIcon)).toHaveLength(0);
-        await smallProject.unmount();
-
         // Project alone: the favicon leads and the Agent stays in accessible detail only.
         const project = await render('project', favicon);
         expect(project.tree.root.findAllByProps({ testID: 'identity-project-favicon' }).length).toBeGreaterThan(0);
         expect(project.findAllByType(SessionAgentCatalogIdentityIcon)).toHaveLength(0);
         await project.unmount();
+    });
+
+    it.each([
+        { width: 390, display: 'projectWithAgent' },
+        { width: 390, display: 'project' },
+        { width: 1440, display: 'projectWithAgent' },
+        { width: 1440, display: 'project' },
+    ] as const)('uses the leading Agent mark without a Project favicon at $width px in $display', async ({ width, display }) => {
+        const { SessionListIdentity } = await import('./SessionListIdentity');
+        const session = createSessionFixture({ metadata: { path: '/repo', host: 'test', flavor: 'codex' } });
+        const { slotSize, agentLogoSize } = resolveSessionListRowIdentityMetrics({
+            density: 'minimal',
+            readableNativePhoneMinimal: shouldUseReadablePhoneMinimalSessionRow({ platform: 'web', isTablet: false, windowWidth: width }),
+        });
+        const screen = await renderScreen(
+            <SessionListIdentity session={session} display={display} projectFavicon={null}
+                serverId="server-a" color="currentColor" avatarSize={slotSize} agentLogoSize={agentLogoSize}
+                connected testID="identity" />,
+        );
+        try {
+            expect(screen.findAllByType(SessionAgentCatalogIdentityIcon).map(node => node.props)).toEqual([
+                expect.objectContaining({ agentId: 'codex', size: agentLogoSize, testID: 'identity' }),
+            ]);
+            expect(screen.findByTestId('identity-project-fallback')).toBeNull();
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('gives a Bot its Living Bot face where the list shows avatars, keeping ordinary Sessions on the avatar', async () => {

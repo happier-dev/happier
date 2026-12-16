@@ -207,13 +207,22 @@ describe('W72 Pass #11 — Mobile Skia/Reanimated/MaskedView/Animated/Chrome cos
 
     // 3. SessionListProjectMark
     stats.maskedViewProps = [];
+    const favicon = { status: 'found' as const, uri: 'data:image/png;base64,AAAA', relativePath: 'favicon.png' };
     const badge1 = React.createElement('View', { testID: 'b1' });
     const badge2 = React.createElement('View', { testID: 'b2' });
-    const markScreen = await renderScreen(<SessionListProjectMark favicon={null} size={28} badge={badge1} />);
-    const markMaskBefore = stats.maskedViewProps[0]?.maskElement;
-    await markScreen.update(<SessionListProjectMark favicon={null} size={28} badge={badge2} />);
-    const markMaskAfter = stats.maskedViewProps.at(-1)?.maskElement;
-    expect(Object.is(markMaskBefore, markMaskAfter)).toBe(true);
+    const markScreen = await renderScreen(
+      <SessionListProjectMark favicon={favicon} size={28} badge={badge1} testID="project-mark" />,
+    );
+    expect(markScreen.findByTestId('project-mark-project-favicon')?.props.source).toEqual({ uri: favicon.uri });
+    const markMaskBefore = stats.maskedViewProps.at(-1)?.maskElement;
+    const markRenderCount = stats.maskedViewProps.length;
+    expect(React.isValidElement(markMaskBefore)).toBe(true);
+    await markScreen.update(
+      <SessionListProjectMark favicon={favicon} size={28} badge={badge2} testID="project-mark" />,
+    );
+    expect(markScreen.findByTestId('b2')).not.toBeNull();
+    expect(stats.maskedViewProps.length).toBeGreaterThan(markRenderCount);
+    expect(stats.maskedViewProps.at(-1)?.maskElement).toBe(markMaskBefore);
     await markScreen.unmount();
   });
 

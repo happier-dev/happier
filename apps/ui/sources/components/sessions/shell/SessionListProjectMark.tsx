@@ -3,9 +3,7 @@ import { Platform, View } from 'react-native';
 import { HappierCollectionSpaceIcon } from '@happier-dev/plugin-ui/presentation';
 import MaskedView from '@react-native-masked-view/masked-view';
 import Svg, { Path } from 'react-native-svg';
-import { useUnistyles } from 'react-native-unistyles';
 
-import { Icon } from '@/components/ui/icons/Icon';
 import type { WorkspaceFavicon } from '@/sync/ops/workspaceFavicon';
 
 /**
@@ -21,24 +19,21 @@ export function resolveSessionListProjectMarkBadgeGeometry(size: number, badgeSc
 }
 
 /**
- * The Project-led leading mark (P5 `clctx:marks`): the Project's favicon, or the folder fallback when
- * there is none, with the Agent as a small badge cut out of its corner (a mask, never a tile).
+ * The Project's favicon, with an optional Agent badge cut out of its corner.
  */
 export function SessionListProjectMark(
   props: Readonly<{
-    favicon: WorkspaceFavicon | null;
+    favicon: WorkspaceFavicon;
     size: number;
     badge: React.ReactNode | null;
     testID?: string;
   }>,
 ) {
-  const { theme } = useUnistyles();
   const { size } = props;
   const mark = <HappierCollectionSpaceIcon
     size={size}
     testID={props.testID}
-    mark={{ kind: 'project', favicon: props.favicon,
-      fallback: <Icon name="folder" size={size} color={theme.colors.text.tertiary} /> }}
+    mark={{ kind: 'project', favicon: props.favicon, fallback: null }}
   />;
   return <SessionListMarkBadge size={size} badge={props.badge}>{mark}</SessionListMarkBadge>;
 }
