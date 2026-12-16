@@ -81,10 +81,10 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
     if (runningContent) return refused('running_work', { artifactId: runningContent.contentArtifactId });
     const authored = await tx.deploymentEnvironment.findMany({ where: { createdByAccountId: accountId },
         select: { projectSourceId: true } });
-    const ownedSources = await readAccountOwnedProjectSourceIdsInTx(tx, accountId);
+    const ownedSourceIds = new Set((await readAccountOwnedProjectSourceIdsInTx(tx, accountId)).map(row => row.id));
     const authoredSourceIds = new Set(authored.map(row => row.projectSourceId));
     const authoredDefaultsSourceIds = new Set<string>();
-    const graphSourceIds = new Set([...ownedSources.map(row => row.id), ...authoredSourceIds]);
+    const graphSourceIds = new Set([...ownedSourceIds, ...authoredSourceIds]);
     for (const reference of references) {
         if (reference.expectedStoredKind === PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_STORED_KIND_V1) {
             authoredDefaultsSourceIds.add(reference.projectSourceId);
@@ -139,7 +139,7 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
         const parsed = sourceFromRow(source);
         const authoredEnvironment = authoredSourceIds.has(source.id);
         const authoredDefaults = authoredDefaultsSourceIds.has(source.id);
-        const scope = authoredEnvironment || authoredDefaults || ownedSources.some(owned => owned.id === source.id)
+        const scope = authoredEnvironment || authoredDefaults || ownedSourceIds.has(source.id)
             ? { projectSourceId: source.id } : {};
         if (!parsed.success) return refused('graph_dependencies', scope);
         const owner = sourceOwner(parsed.data);
@@ -179,7 +179,7 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
         const ownsEnvironment = (id: string) => environments.some(row => row.id === id && row.createdByAccountId === accountId);
         const ownsTarget = targetLinkId && links.some(link => link.id === targetLinkId && link.createdByAccountId === accountId);
         return refused(reason, {
-            ...(projectSourceId && ownedSources.some(source => source.id === projectSourceId) ? { projectSourceId } : {}),
+            ...(projectSourceId && ownedSourceIds.has(projectSourceId) ? { projectSourceId } : {}),
             ...(environmentId && ownsEnvironment(environmentId) ? { environmentId } : {}),
             ...(ownsTarget ? { targetLinkId, ...(targetKind ? { targetKind } : {}) } : {}),
             ...(deploymentId && receipts.some(row => row.id === deploymentId && ownsEnvironment(row.environmentId)) ? { deploymentId } : {}),
@@ -299,6 +299,6 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
     await publishAutomationAssignmentResidencyChangesInTx(tx, retiringEnvironmentControllerIds.map(machineId =>
         ({ machineId, excludingAccountId: accountId })));
     await forIds([...authoredDefaultsSourceIds], ids => tx.projectDeploymentDefaults.deleteMany({ where: { projectSourceId: { in: ids } } }));
-    await forIds(ownedSources.map(row => row.id), ids => tx.projectSource.deleteMany({ where: { id: { in: ids } } }));
+    await forIds([...ownedSourceIds], ids => tx.projectSource.deleteMany({ where: { id: { in: ids } } }));
     return admitted;
 }
