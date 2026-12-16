@@ -36,7 +36,7 @@ import { providerModelConnectionTitle } from './providerModelConnectionTitle';
 
 type ProviderModelManagerRow = Readonly<{
     ref: Pick<DaemonProviderModelProjectionRowV1['ref'], 'modelId'>;
-    descriptor: Pick<DaemonProviderModelProjectionRowV1['descriptor'], 'id' | 'name' | 'description' | 'contextWindowTokens' | 'capabilities' | 'modelOptions'>;
+    descriptor: Pick<DaemonProviderModelProjectionRowV1['descriptor'], 'id' | 'name' | 'description' | 'contextWindowTokens' | 'capabilities' | 'modelOptions' | 'apiCapabilities'>;
     sources: DaemonProviderModelProjectionRowV1['sources'];
     compatibility?: DaemonProviderModelProjectionRowV1['compatibility'];
     endpointHealth?: DaemonProviderModelProjectionRowV1['endpointHealth'];
@@ -495,6 +495,7 @@ export function buildProviderModelManagerSections(input: Readonly<{
                 name: row.descriptor.name,
                 description: row.descriptor.description,
                 reasoningEffortLevels: reasoningEffortLevelsLabel(row.descriptor),
+                reportedMessagesUpdates: input.scope.kind === 'connection' ? row.descriptor.apiCapabilities?.anthropic : undefined,
                 // A connection's own list already names it; only the agent-wide list needs it per row,
                 // and a list grouped by source says it once, in the source's header.
                 contextLabel: input.scope.kind === 'agent' && !grouping ? providerModelConnectionTitle(group) : undefined,

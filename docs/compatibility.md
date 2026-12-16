@@ -14712,6 +14712,14 @@ on intermediate 0.3 states, this direct cut has no dual read, migration or
 backfill for the earlier development shapes. Re-select an affected development
 model source if its old selection no longer resolves.
 
+Unreleased 0.3 Provider model descriptors can carry DeepSeek's optional response
+limit (`maxOutputTokens`) and Anthropic Messages update capabilities
+(`apiCapabilities`). These are catalog observations. Existing rows omit them.
+Match Protocol, SDK, CLI and UI for published catalog rows and retained Session
+bindings because earlier strict development readers reject the added fields.
+The inspected 0.2 frontier `fa460d79ed6` has no Provider model descriptor,
+Provider connection or Provider SDK contract on these paths.
+
 Unreleased 0.3 plugin Session input sources and durable `pluginSession`
 provenance accept optional `displayNameSnapshot`, a descriptive source label
 using the existing NFC/128-code-point display snapshot contract. Actor names

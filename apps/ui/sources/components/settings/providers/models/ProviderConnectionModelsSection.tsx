@@ -198,8 +198,12 @@ function OutputAllowanceEditor(props: Readonly<{
     const model = models.generationModel;
     if (!model) return null;
     const name = model.descriptor?.name ?? model.name ?? model.id;
-    const usedByEditor = Boolean(model.descriptor?.inlineCompletion || model.descriptor?.nextEdit);
-    const retained = models.retainedOutputAllowance;
+    const { retainedOutputAllowance: retained, reportedReplyAllowance: reported, usesEditorOutputAllowance } = models;
+    const allowanceDetail = retained !== null
+        ? t('settingsProviders.models.outputAllowanceSaved', { tokens: formatWithCachedNumberFormatter(retained) })
+        : reported !== undefined
+            ? t('settingsProviders.models.outputAllowanceReported', { tokens: formatWithCachedNumberFormatter(reported) })
+            : usesEditorOutputAllowance ? t('settingsProviders.models.outputAllowanceUnsetForEditor') : undefined;
     return (
         <InlineAddExpander
             triggerTestID="provider-model-generation"
@@ -229,9 +233,7 @@ function OutputAllowanceEditor(props: Readonly<{
             <FieldItem
                 label={t('settingsProviders.models.outputAllowance')}
                 labelNativeID="provider-model-output-allowance-label"
-                supportingText={retained !== null
-                    ? t('settingsProviders.models.outputAllowanceSaved', { tokens: formatWithCachedNumberFormatter(retained) })
-                    : usedByEditor ? t('settingsProviders.models.outputAllowanceUnsetForEditor') : undefined}
+                supportingText={allowanceDetail}
             >
                 <FieldTextInput
                     ref={props.fieldRef}

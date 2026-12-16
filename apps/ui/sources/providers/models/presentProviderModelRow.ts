@@ -6,6 +6,7 @@ import type {
 
 import { t, type TranslationKeyNoParams } from '@/text';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
+import { endpointProtocolLabel } from '@/providers/connection/endpointProtocolLabel';
 
 export type ProviderModelRowPrimaryStatusKind =
     | 'authorization'
@@ -80,6 +81,7 @@ export function presentProviderModelRow(input: Readonly<{
     description?: string;
     /** The reasoning-effort tiers the model declares, already named ("Low, High"). */
     reasoningEffortLevels?: string;
+    reportedMessagesUpdates?: NonNullable<DaemonProviderModelProjectionRowV1['descriptor']['apiCapabilities']>['anthropic'];
     contextLabel?: string;
     authorization?: ProviderModelProjectionAuthorization;
     compatibility?: ProviderModelProjectionCompatibility;
@@ -152,6 +154,13 @@ export function presentProviderModelRow(input: Readonly<{
         pushDetail(input.contextLabel);
         if (!input.compactPicker && label !== input.modelId) pushDetail(input.modelId);
         pushDetail(input.description);
+        if (input.reportedMessagesUpdates) {
+            pushDetail(t('settingsProviders.models.reportedMessagesUpdates', {
+                protocol: endpointProtocolLabel('anthropic'),
+                systemInHistory: input.reportedMessagesUpdates.systemPromptUpdate === 'in-history',
+                toolAddition: input.reportedMessagesUpdates.toolUpdate === 'addition-only',
+            }));
+        }
         if (input.reasoningEffortLevels) {
             pushDetail(t('settingsProviders.models.reasoningEffortSummary', { levels: input.reasoningEffortLevels }));
         }

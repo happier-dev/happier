@@ -49,6 +49,16 @@ function contextWindowTokens(value: unknown, key: string, invalid: 'omit' | 'rej
   return undefined;
 }
 
+function maxOutputTokens(value: unknown, key: string): number | undefined {
+  const parsed = ProviderModelSourceDescriptorV1Schema.shape.maxOutputTokens.safeParse(optionalData(value, key));
+  return parsed.success ? parsed.data : undefined;
+}
+
+function readApiCapabilities(value: unknown) {
+  const parsed = ProviderModelSourceDescriptorV1Schema.shape.apiCapabilities.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+}
+
 function listCapability(value: unknown, marker: string): 'supported' | 'unsupported' | undefined {
   if (!Array.isArray(value) || value.length === 0
     || !value.every((item: unknown) => typeof item === 'string' && item.trim() !== '')) return undefined;
@@ -56,4 +66,4 @@ function listCapability(value: unknown, marker: string): 'supported' | 'unsuppor
 }
 
 /** Read decoded Provider catalog fields without reading inherited or accessor properties. */
-export const providerCatalogFields = { requiredData, array, optionalData, optionalString, requiredString, contextWindowTokens, listCapability } as const;
+export const providerCatalogFields = { requiredData, array, optionalData, optionalString, requiredString, contextWindowTokens, maxOutputTokens, readApiCapabilities, listCapability } as const;

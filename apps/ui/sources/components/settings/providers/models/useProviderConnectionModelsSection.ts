@@ -164,6 +164,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
                 // The tiers a model declares: the manager names them from the shared descriptor.
                 ...(model.descriptor?.capabilities ? { capabilities: model.descriptor.capabilities } : {}),
                 ...(model.descriptor?.modelOptions ? { modelOptions: model.descriptor.modelOptions } : {}),
+                ...(model.descriptor?.apiCapabilities ? { apiCapabilities: model.descriptor.apiCapabilities } : {}),
             },
             sources: {
                 manual: model.source === 'manual',
@@ -404,6 +405,9 @@ export function useProviderConnectionModelsSection(input: Readonly<{
     // connection's own explicit setting (never a default), read from the Account catalog.
     const generationModel = generationModelId === null ? null
         : catalog.models.find((model) => model.id === generationModelId) ?? null;
+    const generationDescriptor = generationModel?.descriptor;
+    const usesEditorOutputAllowance = Boolean(generationDescriptor?.inlineCompletion || generationDescriptor?.nextEdit);
+    const reportedReplyAllowance = usesEditorOutputAllowance ? undefined : generationDescriptor?.maxOutputTokens;
     const retainedOutputAllowance = generationSettings.value;
     const outputAllowanceValue = outputAllowanceText ?? (retainedOutputAllowance === null ? '' : String(retainedOutputAllowance));
     const outputAllowanceDirty = generationModel !== null && outputAllowanceValue.trim() !== (retainedOutputAllowance === null ? '' : String(retainedOutputAllowance));
@@ -432,15 +436,15 @@ export function useProviderConnectionModelsSection(input: Readonly<{
             setEditorError(t('settingsProviders.models.outputAllowanceInvalid'));
             return false;
         }
-        // A model whose declared limits cannot honour the number would stay out of the picker after saving.
-        const descriptor = generationModel.descriptor;
-        if (descriptor && (descriptor.inlineCompletion || descriptor.nextEdit)
-            && !isFileEditorAiSuggestionModel(projectProviderModelGenerationSettings(descriptor, { maxTokens: allowance }))) {
+        const exceedsReplyAllowance = reportedReplyAllowance !== undefined && allowance > reportedReplyAllowance;
+        const editorCannotUseAllowance = usesEditorOutputAllowance && generationDescriptor !== undefined
+            && !isFileEditorAiSuggestionModel(projectProviderModelGenerationSettings(generationDescriptor, { maxTokens: allowance }));
+        if (exceedsReplyAllowance || editorCannotUseAllowance) {
             setEditorError(t('settingsProviders.models.outputAllowanceTooLarge'));
             return false;
         }
         return writeGenerationSettings(allowance);
-    }, [generationModel, outputAllowanceValue, writeGenerationSettings]);
+    }, [generationDescriptor, generationModel, outputAllowanceValue, reportedReplyAllowance, usesEditorOutputAllowance, writeGenerationSettings]);
     const clearOutputAllowance = React.useCallback(async (): Promise<boolean> => {
         if (!generationModel || retainedOutputAllowance === null) return false;
         return writeGenerationSettings(null);
@@ -545,6 +549,8 @@ export function useProviderConnectionModelsSection(input: Readonly<{
         generationModel,
         outputAllowanceValue,
         retainedOutputAllowance,
+        reportedReplyAllowance,
+        usesEditorOutputAllowance,
         outputAllowanceDirty,
         savingManualModels,
         manualModelsRef,

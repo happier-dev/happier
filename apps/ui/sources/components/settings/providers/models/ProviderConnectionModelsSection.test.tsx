@@ -2,6 +2,10 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createProviderErrorV1} from '@happier-dev/protocol/providers/errors';
+import { mergeProviderCatalogV1 } from '@happier-dev/protocol/providers';
+import { projectProviderModelGenerationSettings } from '@happier-dev/protocol/models/descriptor';
+import { DEEPSEEK_PROVIDER_CONTRIBUTION } from '../../../../../../../packages/plugins/deepseek/src/provider/contribution';
+import { parseDeepSeekModels } from '../../../../../../../packages/plugins/deepseek/src/provider/models';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { serializeModelVisibilityRefV1 } from '@happier-dev/protocol/providers/selection/v1';
 import { ProviderConnectionV1Schema } from '@happier-dev/protocol/providers/connections/v1';
@@ -10,6 +14,7 @@ import { buildProviderReasoningModelOptions } from '@happier-dev/protocol/provid
 import { buildCustomProviderTemplate, createCustomProviderDraft } from '@/providers/authoring/state';
 import {
     RPC_METHODS,
+    DaemonProviderModelRowV1Schema,
     type DaemonProviderModelRowV1,
 } from '@happier-dev/protocol/rpc';
 
@@ -655,8 +660,8 @@ describe('ProviderConnectionModelsSection', () => {
                 inlineCompletion: { operationId: 'fim', tokenAccounting: 'utf8-bytes', promptOverheadTokens: 0, maxOutputTokens: 4096 },
             },
         } as const satisfies DaemonProviderModelRowV1;
-        async function renderWithEditorModel() {
-            state.models = [editorModel];
+        async function renderWithEditorModel(...models: DaemonProviderModelRowV1[]) {
+            state.models = models.length > 0 ? models : [editorModel];
             // The Machine reports the connection revision the Account owner last acknowledged.
             providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_MODELS, async () => {
                 modelsRequestCount += 1;
@@ -664,11 +669,11 @@ describe('ProviderConnectionModelsSection', () => {
                     models: state.models, manualModelPolicy: state.manualModelPolicy, modelLoadAction: 'available' });
             });
             const screen = await renderScreen(<ModelsSectionHost connectionId="pc_a" />);
-            await act(async () => { await vi.waitFor(() => expect(renderedModelRowCount(screen)).toBe(1)); });
+            await act(async () => { await vi.waitFor(() => expect(renderedModelRowCount(screen)).toBe(state.models.length)); });
             return screen;
         }
-        function openAllowanceEditor(screen: RenderedScreen) {
-            return act(async () => { screen.findByType(ProviderModelManager).props.onEditGenerationSettings?.('pc_a', 'qwen-base'); });
+        function openAllowanceEditor(screen: RenderedScreen, modelId = 'qwen-base') {
+            return act(async () => { screen.findByType(ProviderModelManager).props.onEditGenerationSettings?.('pc_a', modelId); });
         }
         async function typeAllowance(screen: RenderedScreen, text: string) {
             await act(async () => { screen.findByType(FieldTextInput).props.onChangeText?.(text); });
@@ -701,6 +706,95 @@ describe('ProviderConnectionModelsSection', () => {
 
             await openAllowanceEditor(screen);
             expect(screen.findByType(FieldTextInput).props.value).toBe('');
+            expect(screen.findByTestId('provider-model-generation-clear')).toBeNull();
+        });
+
+        it('shows a reported DeepSeek reply ceiling without treating it as an editor allowance', async () => {
+            const catalog = DEEPSEEK_PROVIDER_CONTRIBUTION.catalog;
+            if (catalog?.source !== 'static+probe') throw new Error('Expected the DeepSeek model catalog');
+            const modelIds = ['deepseek-flash', 'deepseek-v4-pro'];
+            const observation = parseDeepSeekModels({ object: 'list', data: [
+                { id: 'deepseek-flash', object: 'model', max_output_tokens: 393216,
+                    api_capabilities: { anthropic_messages: { system_prompt_update: 'in-history', tool_update: 'addition-only' } } },
+                { id: 'deepseek-v4-pro', object: 'model', max_output_tokens: 393216 },
+            ] });
+            const { rows } = mergeProviderCatalogV1({
+                staticModels: catalog.staticModels.filter(model => modelIds.includes(model.id)),
+                manualModels: [],
+                probeState: { snapshot: { models: [...observation.models], observedAt: 20, stale: false }, staleProbeModels: [] },
+            });
+            const screen = await renderWithEditorModel(...rows.map(({ descriptor, sources }) => DaemonProviderModelRowV1Schema.parse({
+                id: descriptor.id,
+                descriptor: projectProviderModelGenerationSettings(descriptor, undefined),
+                source: sources.static ? 'static' : 'probe',
+                stale: false,
+                loadState: 'unknown',
+                visibility: 'visible',
+            })));
+            expect.soft(screen.getTextContent()).toContain(
+                'settingsProviders.models.reportedMessagesUpdates(protocol=settingsProviders.authoring.protocol.anthropic.title,systemInHistory=true,toolAddition=true)',
+            );
+
+            await openAllowanceEditor(screen, 'deepseek-flash');
+            expect.soft(screen.getTextContent()).toContain('393,216');
+            expect(screen.findByType(FieldTextInput).props.value).toBe('');
+            await act(async () => { screen.findByType(InlineAddExpander).props.onCancel?.(); });
+
+            await openAllowanceEditor(screen, 'deepseek-v4-pro');
+            expect(screen.getTextContent()).not.toContain('393,216');
+            expect(screen.findByType(FieldTextInput).props.value).toBe('');
+            await typeAllowance(screen, '4097');
+            await act(async () => { await screen.findByType(InlineAddExpander).props.onSave?.(); });
+            expect(sectionState(screen).editorError).toEqual(expect.any(String));
+            expect(stored.writes).toBe(0);
+        });
+
+        it('refuses an ordinary allowance above the reported reply ceiling and saves the ceiling itself', async () => {
+            const { models } = parseDeepSeekModels({ object: 'list', data: [
+                { id: 'deepseek-flash', object: 'model', max_output_tokens: 393216 },
+            ] });
+            const { rows } = mergeProviderCatalogV1({
+                staticModels: [{ id: 'deepseek-flash', name: 'DeepSeek V4.1 Flash' }], manualModels: [],
+                probeState: { snapshot: { models: [...models], observedAt: 20, stale: false }, staleProbeModels: [] },
+            });
+            const { descriptor } = rows[0]!;
+            const screen = await renderWithEditorModel(DaemonProviderModelRowV1Schema.parse({
+                id: descriptor.id, descriptor, source: 'static', stale: false, loadState: 'unknown', visibility: 'visible',
+            }));
+            await openAllowanceEditor(screen, 'deepseek-flash');
+
+            await typeAllowance(screen, '393217');
+            await act(async () => { await screen.findByType(InlineAddExpander).props.onSave?.(); });
+            expect(sectionState(screen).editorError).toBe('settingsProviders.models.outputAllowanceTooLarge');
+            expect(stored.writes).toBe(0);
+
+            await typeAllowance(screen, '393216');
+            await act(async () => { await screen.findByType(InlineAddExpander).props.onSave?.(); });
+            expect(stored.catalog.connections[0].modelSettings?.['deepseek-flash']?.maxTokens).toBe(393216);
+        });
+
+        it('leaves the ordinary reply allowance blank when the model inventory omits a ceiling', async () => {
+            const catalog = DEEPSEEK_PROVIDER_CONTRIBUTION.catalog;
+            if (catalog?.source !== 'static+probe') throw new Error('Expected the DeepSeek model catalog');
+            const { models } = parseDeepSeekModels({ object: 'list', data: [{ id: 'deepseek-flash', object: 'model' }] });
+            const { rows } = mergeProviderCatalogV1({
+                staticModels: catalog.staticModels.filter(model => model.id === 'deepseek-flash'),
+                manualModels: [],
+                probeState: { snapshot: { models: [...models], observedAt: 20, stale: false }, staleProbeModels: [] },
+            });
+            const { descriptor } = rows[0]!;
+            const screen = await renderWithEditorModel(DaemonProviderModelRowV1Schema.parse({
+                id: descriptor.id,
+                descriptor: projectProviderModelGenerationSettings(descriptor, undefined),
+                source: 'static',
+                stale: false,
+                loadState: 'unknown',
+                visibility: 'visible',
+            }));
+            expect(screen.getTextContent()).not.toContain('settingsProviders.models.reportedMessagesUpdates');
+            await openAllowanceEditor(screen, 'deepseek-flash');
+            expect(screen.findByType(FieldTextInput).props.value).toBe('');
+            expect(screen.getTextContent()).not.toContain('settingsProviders.models.outputAllowanceReported');
             expect(screen.findByTestId('provider-model-generation-clear')).toBeNull();
         });
 
@@ -781,7 +875,7 @@ describe('ProviderConnectionModelsSection', () => {
         });
         await openManualEditor(screen);
         await act(async () => {
-            screen.findByTestId('provider-manual-model-ids')!.props.onChangeText?.('valid-model\nbad model\nvalid-model');
+            screen.findByTestId('provider-manual-model-ids')!.props.onChangeText?.('valid-model\nbad\u0000 model\nvalid-model');
         });
         await act(async () => {
             await screen.findByType(InlineAddExpander).props.onSave?.();
@@ -798,6 +892,7 @@ describe('ProviderConnectionModelsSection', () => {
         expect(screen.findByType(InlineAddExpander).props.isOpen).toBe(true);
         expect(screen.findByTestId('provider-manual-model-ids')!.props.value).toBe('bad model');
         expect(screen.findByTestId('provider-manual-model-ids.error')).toBeTruthy();
+        expect(sectionState(screen).editorError).toContain('settingsProviders.models.invalidModelIds');
         expect(refresh).toHaveBeenCalledOnce();
     });
 
@@ -1022,7 +1117,7 @@ describe('ProviderConnectionModelsSection', () => {
 
         await openManualEditor(screen);
         await act(async () => {
-            screen.findByTestId('provider-manual-model-ids')!.props.onChangeText?.('bad model');
+            screen.findByTestId('provider-manual-model-ids')!.props.onChangeText?.('bad\u0000 model');
             await flushHookEffects({ cycles: 1, turns: 2 });
         });
         await act(async () => {
@@ -1032,6 +1127,8 @@ describe('ProviderConnectionModelsSection', () => {
         // Account A authored both an unsaved buffer and inline validation state.
         expect(screen.findByTestId('provider-manual-model-ids')!.props.value).toBe('bad model');
         expect(screen.findByTestId('provider-manual-model-ids.error')).toBeTruthy();
+        expect(sectionState(screen).editorError).toContain('settingsProviders.models.invalidModelIds');
+        expect(catalogMutations()).toEqual([]);
         expect(sectionState(screen).manualDraft.dirtyRef.current).toBe(true);
 
         await act(async () => { accountA.retire(); });

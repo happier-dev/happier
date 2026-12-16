@@ -107,6 +107,12 @@ In unreleased 0.3 development source, a connection's detail view includes a **Us
 - **OpenRouter** reports spending for **This key**. Account credits require a separate management key stored in Saved Secrets. Your inference key works without that management key.
 - **DeepSeek** discovers models and their advertised context windows and effort levels through its [model catalog](https://api-docs.deepseek.com/api/list-models/). The catalog also recognizes the legacy `deepseek-v4-flash-vision-exp` identifier as an alias of `deepseek-flash`. In 0.3 development builds, Codex can use DeepSeek's [Responses API](https://api-docs.deepseek.com/api/create-response/) through the same saved Provider key. DeepSeek reports each balance in the currency returned by its [balance API](https://api-docs.deepseek.com/api/get-user-balance/) (CNY or USD) without currency conversion, preserving negative balances and unknown caps.
 
+In 0.3 development builds, open a DeepSeek connection's **Models** page. When
+DeepSeek reports a regular reply ceiling, the **Output allowance** editor can
+show it while the allowance is unset and rejects a value above it. Inline
+completion uses its own limit. Model rows show the system-instruction and tool
+changes the catalog reports for Anthropic Messages. [DeepSeek Models API](https://api-docs.deepseek.com/api/list-models/)
+
 Opening a connection's Usage section requests a reading from the selected machine (with no background polling). Check the displayed observation date and use **Refresh** for a new reading; ordinary refresh failures retain dated figures while changing credentials clears them. These account-level balances are separate from Session usage estimates.
 
 Reported per-request charges in 0.3 development are available only for OpenRouter Chat Completions traffic through the external Team credential broker, recording OpenRouter's [`usage.cost`](https://openrouter.ai/docs/cookbook/administration/usage-accounting) as reported USD cost without double-counting estimates.

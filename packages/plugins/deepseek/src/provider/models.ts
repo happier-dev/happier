@@ -15,10 +15,21 @@ export const parseDeepSeekModels: ProviderCatalogParser = (body) => {
     models: models.map((model, index) => {
       const row = rows[index];
       const contextWindow = providerCatalogFields.contextWindowTokens(row, 'context_window', 'reject');
+      const maxOutputTokens = providerCatalogFields.maxOutputTokens(row, 'max_output_tokens');
+      const api = providerCatalogFields.optionalData(row, 'api_capabilities');
+      const anthropic = providerCatalogFields.optionalData(api, 'anthropic_messages');
+      const apiCapabilities = anthropic === undefined ? undefined : providerCatalogFields.readApiCapabilities({
+        anthropic: {
+          systemPromptUpdate: providerCatalogFields.optionalData(anthropic, 'system_prompt_update'),
+          toolUpdate: providerCatalogFields.optionalData(anthropic, 'tool_update'),
+        },
+      });
       const imageInput = providerCatalogFields.listCapability(providerCatalogFields.optionalData(row, 'input_modalities'), 'image');
       const facts = {
         ...model,
         ...(contextWindow === undefined ? {} : { contextWindowTokens: contextWindow }),
+        ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
+        ...(apiCapabilities === undefined ? {} : { apiCapabilities }),
         ...(imageInput === undefined ? {} : { capabilities: { ...model.capabilities, imageInput } }),
       };
       const effort = providerCatalogFields.optionalData(row, 'effort');

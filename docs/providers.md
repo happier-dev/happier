@@ -720,8 +720,11 @@ its ordinary key for `/v1/credits`, producing remaining USD credits and lifetime
 spend from that one response. Unknown caps stay null and reported negative
 balances are preserved; neither becomes a fabricated percentage or zero.
 
-DeepSeek discovers its current model IDs, context windows, and advertised effort
-levels from its [Models API](https://api-docs.deepseek.com/api/list-models/).
+DeepSeek discovers its current model IDs, context windows, output limits, and
+advertised effort levels. The catalog descriptor retains the reported
+`maxOutputTokens` for a response and `apiCapabilities.anthropic` for updates to
+Messages system prompts and tools. The output limit is independent of the
+context window and the inline completion budget. [DeepSeek Models API](https://api-docs.deepseek.com/api/list-models/)
 The legacy Flash IDs `deepseek-v4-flash` and `deepseek-v4-flash-vision-exp` and
 the legacy chat IDs resolve to the current Flash catalog entry. The static
 catalog uses the vendor's exact 1,048,576-token context window for Flash and Pro.
@@ -806,6 +809,12 @@ The normal flow is:
 3. Bind an API key through Saved Secrets when the provider requires one.
 4. Test the connection on the machine that will run the session.
 5. Select one of the provider's models from the grouped model picker for a compatible Agent.
+
+The DeepSeek connection's **Models** rows show reported Anthropic Messages
+update capabilities. **Output allowance** may show the reported regular reply
+ceiling if the model has no inline-completion or next-edit allowance. The editor
+uses the corresponding vendor ceiling to check the entered value. Clear still
+removes the saved allowance.
 
 Provider setup is intentionally separate from session launch. Once configured, users choose a model rather than repeatedly choosing or re-entering a provider.
 

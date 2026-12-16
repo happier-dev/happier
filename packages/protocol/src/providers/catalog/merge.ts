@@ -255,10 +255,14 @@ export function mergeProviderCatalogV1(input: Readonly<{
     }
     const upstreamRef = probe?.upstreamRef ?? descriptor.upstreamRef ?? staticById.get(id)?.upstreamRef;
     const contextWindowTokens = descriptor.contextWindowTokens ?? probe?.contextWindowTokens ?? manual?.contextWindowTokens;
+    const maxOutputTokens = probe?.maxOutputTokens ?? descriptor.maxOutputTokens;
+    const apiCapabilities = probe?.apiCapabilities ?? descriptor.apiCapabilities;
     const imageInput = probe?.capabilities?.imageInput;
     rows.push({
       descriptor: { ...descriptor, ...(upstreamRef ? { upstreamRef } : {}),
         ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }),
+        ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
+        ...(apiCapabilities === undefined ? {} : { apiCapabilities }),
         ...(imageInput === undefined ? {} : { capabilities: { ...descriptor.capabilities, imageInput } }),
         name: manual?.name ?? resolveModelDisplayName(descriptor, modelNameCatalog) },
       sources: { manual: Boolean(manual), static: staticById.has(id), probe: probe !== undefined },

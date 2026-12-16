@@ -93,6 +93,13 @@ export const ProviderModelUpstreamRefV1Schema = z.strictObject({
   vendorModelId: NonBlankOpaqueIdentifierSchema,
 });
 
+const ProviderModelApiCapabilitiesV1Schema = z.strictObject({
+  anthropic: z.optional(z.strictObject({
+    systemPromptUpdate: z.enum(['leading-only', 'in-history']),
+    toolUpdate: z.enum(['leading-only', 'addition-only']),
+  })),
+});
+
 export type ProviderModelDescriptorV1 = Readonly<{
   id: string;
   name: string;
@@ -104,6 +111,9 @@ export type ProviderModelDescriptorV1 = Readonly<{
   aliases?: readonly string[];
   description?: string;
   contextWindowTokens?: number;
+  /** Reported by the source for one response, independently of the context window. */
+  maxOutputTokens?: number;
+  apiCapabilities?: Readonly<z.infer<typeof ProviderModelApiCapabilitiesV1Schema>>;
   inlineCompletion?: ProviderModelInlineCompletionV1;
   nextEdit?: ProviderModelNextEditV1;
   extendedContextModelId?: string;
@@ -127,6 +137,8 @@ export const ProviderModelSourceDescriptorV1Schema = z.strictObject({
   aliases: z.optional(z.array(ProviderModelIdSchema)),
   description: z.optional(z.string()),
   contextWindowTokens: z.optional(z.number().check(z.int(), z.positive(), z.maximum(100_000_000))),
+  maxOutputTokens: z.optional(z.number().check(z.int(), z.positive())),
+  apiCapabilities: z.optional(ProviderModelApiCapabilitiesV1Schema),
   inlineCompletion: z.optional(ProviderModelInlineCompletionV1Schema),
   nextEdit: z.optional(ProviderModelNextEditV1Schema),
   extendedContextModelId: z.optional(ProviderModelIdSchema),
