@@ -18,7 +18,7 @@ import { readAuthorizedServerBaseVersion } from './publishing/authorized-server-
 import { releaseNodeVersion, RELEASE_PRODUCT_MANIFESTS } from './release-graph.mjs';
 import { inspectImmutableReleaseCandidate, resolveImmutableCandidateIdentity } from './lib/immutable-release-candidate.mjs';
 import { formatPublicReleaseChannel, getPublicReleaseRingEntry, normalizePublicReleaseChannel, resolveEmbeddedPolicyForChannel, resolveUiWebBuildEnvForChannel } from './lib/public-release-rings.mjs';
-import { UI_WEB_SOURCEMAPS_ARCHIVE, UI_WEB_SOURCEMAPS_DIR } from './lib/ui-web-bundle.mjs';
+import { UI_WEB_SOURCEMAPS_ARCHIVE, UI_WEB_SOURCEMAPS_DIR } from './lib/ui-web-sourcemaps.mjs';
 
 function rollingProductsForVerification(node, out, admitted) {
   return [...new Set([...Object.keys(admitted.resumeRollingComplete ?? {})

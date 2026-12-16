@@ -11,10 +11,9 @@ import {
   writeChecksumsFile,
 } from './binary-release.mjs';
 import { precompressUiWebAssets } from './precompress-ui-web-assets.mjs';
+import { UI_WEB_SOURCEMAPS_ARCHIVE, UI_WEB_SOURCEMAPS_DIR } from './ui-web-sourcemaps.mjs';
 
 export const UI_WEB_PRODUCT = 'happier-ui-web';
-export const UI_WEB_SOURCEMAPS_DIR = 'sentry';
-export const UI_WEB_SOURCEMAPS_ARCHIVE = 'ui-web-sourcemaps.tar.gz';
 export const UI_WEB_TARGET = Object.freeze({ os: 'web', arch: 'any' });
 
 async function stageWebDist(sourceDir, publicDir, sourceMapsDir) {
