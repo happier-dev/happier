@@ -84,7 +84,7 @@ async function roundTrip(kind: Wave2CommunityArtifactKindV1, document: Readonly<
     disposals.push(() => recipientAccount.dispose());
     const source = { sourceId: HAPPIER_COMMUNITY_SOURCE_ID, itemId: publishInput.slug, version: publishInput.version };
     const copyId = await adoptStoreWave2Artifact(kind, source, recipientAccount.accountLifetime);
-    const reopen = async () => {
+    const reopen = async (latestVersion = '2') => {
         const copy = await recipientAccount.readArtifact(copyId, { fresh: true });
         if (!copy || typeof copy.body !== 'string') throw new Error('The copied Artifact did not reopen');
         const storeCopy = copy.rawHeader?.storeCopy;
@@ -98,10 +98,10 @@ async function roundTrip(kind: Wave2CommunityArtifactKindV1, document: Readonly<
         if (!currentContentHash) throw new Error('The kind owner did not reopen the copied content');
         return { copy, lineage, status: evaluateStoreCopyUpdateV1({ lineage,
             currentContentHash,
-            upstream: { kind: 'available', latestVersion: '2' } }) };
+            upstream: { kind: 'available', latestVersion } }) };
     };
     const execute = scopedHomeActionExecutor(recipientScope);
-    return { copyId, source, scope: recipientScope, reopen, execute };
+    return { copyId, source, scope: recipientScope, reopen, execute, publishedHeader: publication?.payload.header };
 }
 
 it('keeps a remapped Board pristine after publishing, using and reopening it in another Account', async () => {
@@ -139,4 +139,29 @@ it('keeps Prompt lineage after editing the copied Prompt through its Action and 
     const edited = await round.reopen();
     expect(edited.lineage).toEqual(pristine.lineage);
     expect(edited.status).toMatchObject({ state: 'needs_choice', locallyModified: true });
+});
+
+it('keeps a copied Prompt lineage after its real favorite Action and fresh reopen', async () => {
+    const round = await roundTrip('prompt', { header: { kind: 'prompt_doc.v2', v: 1, title: 'Release review' },
+        body: JSON.stringify({ v: 1, markdown: 'Review the release.', createdAtMs: 1, updatedAtMs: 1 }) });
+    const pristine = await round.reopen();
+    expect(pristine.status).toMatchObject({ state: 'update_available', locallyModified: false });
+    expect(await round.execute.confirmed('prompt_doc.favorite.set', { artifactId: round.copyId, favorite: true },
+        { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
+    const reopened = await round.reopen();
+    expect(reopened.copy.rawHeader).toMatchObject({ favorite: true });
+    expect(reopened.copy.body).toBe(pristine.copy.body);
+    expect(reopened.lineage).toEqual(pristine.lineage);
+    expect(reopened.status).toMatchObject({ state: 'update_available', locallyModified: false, latestVersion: '2' });
+    expect((await round.reopen(round.source.version)).status).toMatchObject({ state: 'up_to_date', locallyModified: false });
+});
+
+it('omits personal Prompt organization and favorite metadata from the actual published pack', async () => {
+    const round = await roundTrip('prompt', { header: { kind: 'prompt_doc.v2', v: 1, title: 'Release review',
+        favorite: true, tags: ['private-release'], folderId: 'private-folder' },
+        body: JSON.stringify({ v: 1, markdown: 'Review the release.', createdAtMs: 1, updatedAtMs: 1 }) });
+    expect(round.publishedHeader).toMatchObject({ kind: 'prompt_doc.v2', title: 'Release review' });
+    expect(round.publishedHeader).not.toHaveProperty('favorite');
+    expect(round.publishedHeader).not.toHaveProperty('tags');
+    expect(round.publishedHeader).not.toHaveProperty('folderId');
 });

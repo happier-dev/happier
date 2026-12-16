@@ -578,10 +578,9 @@ export async function setPromptDocFavorite(params: Readonly<{
   if (!header.success || !body) {
     throw new Error('prompt_doc_invalid_body');
   }
-  // The full-revision CAS preserves content and timestamps while current writes
-  // normalize admitted fields rather than retaining unrecognized extensions.
+  // The full-revision CAS preserves saved content, timestamps and private provenance.
   await params.store.update({ artifactId: artifact.id, expectedRevision: artifact.revision,
-    header: { ...header.data, favorite: params.request.favorite }, body: JSON.stringify(body),
+    header: { ...artifact.header, ...header.data, favorite: params.request.favorite }, body: JSON.stringify(body),
     ...(params.signal ? { signal: params.signal } : {}) });
   throwIfAborted(params.signal);
   return { ok: true, artifactId: artifact.id };

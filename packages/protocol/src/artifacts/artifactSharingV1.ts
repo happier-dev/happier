@@ -356,7 +356,7 @@ export function freezeWave2StoreArtifactContentV1(kind: Wave2CommunityArtifactKi
         return bot?.state === 'released' ? document(projectBotTemplateArtifactHeaderV1(bot), bot) : null;
       }
       case 'prompt': {
-        const { folderId: _folder, ...header } = PromptDocArtifactHeaderV1Schema.parse(input.header);
+        const { folderId: _folder, tags: _tags, favorite: _favorite, ...header } = PromptDocArtifactHeaderV1Schema.parse(input.header);
         return document(header, PromptDocBodyV1Schema.parse(raw));
       }
       case 'promptBundle': {
