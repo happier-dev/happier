@@ -781,7 +781,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
     ['an agent carried over the owner’s receipt', ownerDraft, { ...ownerCall, sessionActionOrigin: {
       v: 1 as const, sourceTurnId: 'origin-turn', requestId: 'origin-request', callerPermissionMode: 'read-only' as const,
       caller: { kind: 'session' as const, sessionId: 'sess_1', starterDepth: 0, turnDepth: 0 } } }],
-  ])('refuses the draft link from %s', async (_caller, launchOrigin, context, attached = {}) => {
+  ])('refuses the draft link from %s', async (_caller, launchOrigin, context, attached) => {
     const start = vi.fn<ExecutionRunHostBridgeContract['start']>(async () => unusedBridgeMethod());
     const { sessionId, ...request } = draftStart(launchOrigin);
     await expect(createAgentExecutionRunStartExecutor(start, attached).execute('execution.run.ensure_or_start',
