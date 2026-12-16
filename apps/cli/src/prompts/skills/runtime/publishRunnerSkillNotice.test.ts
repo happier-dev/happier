@@ -47,7 +47,21 @@ describe('runner skill failure notice', () => {
       expect(events.map(readSessionCapabilityNoticeV1), `${writer} empty carrier`).toEqual([]);
     }
   });
-  it('preserves the failed item filesystem diagnostic at the visible Session boundary', async () => {
+  it('names each unavailable cause with its own snake_case code, never the internal kebab reason', async () => {
+    // `scope-retired` is the runner's own currentness refusal; `encryption-material-unavailable` is a forwarded catalog reason.
+    const details: unknown[] = [];
+    for (const unavailableReason of ['scope-retired', 'encryption-material-unavailable'] as const) {
+      const events: unknown[] = [];
+      const session = { enqueueSessionEventCommitted: async (event: unknown) => {
+        events.push(event); return { persisted: true as const, delivered: false as const };
+      } };
+      await publishRunnerSkillNotice(session, { plan: { plan: 'session_dir', items: [], nativeDisables: [], diagnostics: [] },
+        indexItems: [], unavailable: true, unavailableReason });
+      details.push(readSessionCapabilityNoticeV1(events[0])?.items[0]?.detail);
+    }
+    expect(details).toEqual(['scope_retired', 'encryption_material_unavailable']);
+  });
+  it('keeps the failed item filesystem diagnostic off the wire, as the shared unknown code', async () => {
     const events: unknown[] = [];
     // Committed Session event delivery is the external persistence/transport boundary.
     const session = { enqueueSessionEventCommitted: async (event: unknown) => {
@@ -59,7 +73,7 @@ describe('runner skill failure notice', () => {
     } satisfies RunnerSkillsResult;
     await publishRunnerSkillNotice(session, result);
     expect(readSessionCapabilityNoticeV1(events[0])).toEqual({ v: 1, items: [{ kind: 'skill', name: 'review',
-      itemId: 'failed-skill', code: 'skills_unavailable', detail: 'EACCES' }] });
+      itemId: 'failed-skill', code: 'skills_unavailable', detail: 'skill_preparation_failed' }] });
     await publishRunnerSkillNotice(session, { ...result, plan: { ...result.plan, items: [
       ...result.plan.items, { skillId: 'launch-skill', name: 'launch', digest: 'sha256:launch', state: 'delivered', reason: 'rule_on' },
     ] } }, false);

@@ -78,4 +78,16 @@ describe('describeCapabilityNotice reasons', () => {
     expect(presentation?.lines[1]).toContain(' · ');
     expect(presentation?.lines[2]).not.toContain(' · ');
   });
+
+  it('shows the Skills sentence alone for the codes the runner now sends, never the code', () => {
+    // The CLI skill notice details for a retired scope, a forwarded catalog reason and an executor's own words.
+    const details = ['scope_retired', 'encryption_material_unavailable', 'skill_preparation_failed'];
+    const presentation = describeCapabilityNotice(notice(details.map(detail => (
+      { kind: 'skill', name: 'Skills', code: 'skills_unavailable', detail }))));
+    expect(presentation?.lines).toHaveLength(3);
+    for (const line of presentation?.lines ?? []) {
+      expect(line).toContain('Skills');
+      expect(line).not.toContain(' · ');
+    }
+  });
 });

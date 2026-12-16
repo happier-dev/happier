@@ -32,6 +32,7 @@ import { projectPromptBundleActionEntriesV1 } from '@happier-dev/protocol/prompt
 import { prepareSessionStackSkillMigration } from '@/agent/runtime/startupMetadataUpdate';
 import { resolveSessionStackSkillSelectionForMigration } from '@/agent/runtime/mergeSessionMetadataForStartup';
 import { traceSkillPreparationPhase } from './traceSkillPreparationPhase';
+import type { RunnerSkillsUnavailableReason } from './skillNoticeDetail';
 
 export type ResolveRunnerSkillsInput = Readonly<{
   ownerKey: string; agentId: string; machineId: string; directory: string;
@@ -52,7 +53,7 @@ export type RunnerSkillsResult = Readonly<{
     catalog?: Readonly<{ revision: number | 'absent'; authority: 'active' | 'inactive' }> }>;
   delivery?: AgentSessionSkillDelivery; plan: SessionSkillPlanV1;
   indexItems: readonly SkillLibraryItemV1[]; unavailable?: true;
-  unavailableReason?: string;
+  unavailableReason?: RunnerSkillsUnavailableReason;
   failureDetails?: readonly Readonly<{ skillId: string; detail: string }>[];
 }>;
 export type RunnerSkillsTransports = Readonly<{
@@ -106,7 +107,7 @@ async function resolveRunnerSkillsForHome(input: ResolveRunnerSkillsInput, trans
       throw new Error('skill_rules_changed');
     }
   };
-  let unavailableReason = 'project_context_unavailable';
+  let unavailableReason: RunnerSkillsUnavailableReason = 'project_context_unavailable';
   let reach: RunnerSkillsResult['reach'];
   try {
     await current();

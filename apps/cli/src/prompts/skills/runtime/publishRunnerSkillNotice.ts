@@ -3,6 +3,7 @@ import type { AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/run
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { logger } from '@/ui/logger';
 import type { RunnerSkillsResult } from './resolveRunnerSkills';
+import { resolveSkillNoticeDetail, SKILL_NOTICE_UNKNOWN_DETAIL } from './skillNoticeDetail';
 
 /** Skills failures stay visible without refusing an otherwise usable Session. */
 export async function publishRunnerSkillNotice(
@@ -23,7 +24,7 @@ export async function publishRunnerSkillNotice(
         : result.failureDetails?.find(failure => failure.skillId === item.skillId)?.detail ?? item.reason }));
   if (nativeDisablesRefused) items.push({ kind: 'skill', name: 'Skills', code: 'skills_unavailable', detail: 'launch_path_unsupported' });
   if (items.length === 0) items.push({ kind: 'skill', name: 'Skills', code: 'skills_unavailable',
-    detail: result.unavailableReason ?? result.plan.diagnostics[0]?.kind ?? 'skill_preparation_failed' });
+    detail: result.unavailableReason ?? result.plan.diagnostics[0]?.kind ?? SKILL_NOTICE_UNKNOWN_DETAIL });
   await commitSkillNotice(session, { v: 1, items });
 }
 
@@ -44,7 +45,13 @@ async function commitSkillNotice(
   input: SessionCapabilityNoticeV1,
 ): Promise<void> {
   try {
-    const notice = SessionCapabilityNoticeV1Schema.parse(input);
+    const notice = SessionCapabilityNoticeV1Schema.parse({ ...input, items: input.items.map(item => {
+      if (item.detail === undefined) return item;
+      const { detail, unknown } = resolveSkillNoticeDetail(item.detail);
+      // An executor's own words (an errno, a code) stay in the runner log; the wire carries the shared unknown code.
+      if (unknown !== undefined) logger.infoFile('[skills] Skill notice cause', { name: item.name, itemId: item.itemId, cause: unknown });
+      return { ...item, detail };
+    }) });
     // The existing stable-identity journal owns Home delivery after admission.
     const admission = await session.enqueueSessionEventCommitted({ type: 'message',
       message: notice.items.map(item => `${item.name} couldn't load · ${item.detail ?? item.code}`).join('\n'),
