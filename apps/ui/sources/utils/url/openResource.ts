@@ -1,3 +1,4 @@
+import type { PluginUiHostOpenResourceIntentV1 } from '@happier-dev/protocol/plugins/contributions/ui/resourceLinks';
 import * as React from 'react';
 import type { PluginUiResourceIntentV1, PluginUiOpenResourceIntentV1 } from '@happier-dev/protocol/plugins/ui';
 import { qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -21,6 +22,7 @@ import { selectChatLinkEngineOverride } from '@/sync/domains/browser/adapters/se
 import { BrowserWorkspaceOpenResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import { buildCredentialsSecretRoute } from '@/components/settings/connectedServices/collection/connectedServicesCollectionRoutes';
 import { artifactResourceRoute, automationResourceRoute } from './resourceRoute';
+import { WorkspaceFileOpenInputSchema } from '@happier-dev/protocol/actions/workspaceActionFamily';
 
 const execute = createFrontDoorActionExecute();
 let chatLinkSequence = 0;
@@ -60,6 +62,21 @@ export function hasInAppResourceHandler(projection: PluginUiProjectionModel | nu
 }
 
 export type OpenResourceOutcome = Readonly<{ status: 'inApp' | 'external' | 'unavailable' }>;
+
+/** Resolve the requested checkout in the admitted requester's Account census. */
+export function resolveWorkspaceFileResource(resource: Extract<PluginUiHostOpenResourceIntentV1, { kind: 'workspace_file' }>, scope: ServerAccountScope | undefined) {
+  if (!scope) return null;
+  const rows = readCurrentProjectAccountRows(storage.getState());
+  if (!rows || !areServerAccountScopesEqual(rows.scope, scope)) return null;
+  const checkout = resolveWorkspaceRefById(rows.workspaceRefs, resource.workspaceId, scope.serverId);
+  if (checkout.kind !== 'resolved' || checkout.ref.machineId !== resource.machineId) return null;
+  const { id, rootPath, serverId, machineId } = checkout.ref;
+  const file = WorkspaceFileOpenInputSchema.safeParse({
+    target: { kind: 'project', workspaceRefId: id, serverId, machineId, rootPath },
+    path: resource.path, view: 'view', ...(resource.viewer ? { viewer: resource.viewer } : {}),
+  });
+  return file.success ? file.data : null;
+}
 
 async function openResourceUrl(url: string, kind: PluginUiResourceIntentV1['kind'] | undefined, context?: OpenResourceContext): Promise<OpenResourceOutcome> {
   const external = async (): Promise<OpenResourceOutcome> => {

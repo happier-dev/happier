@@ -694,7 +694,7 @@ export type PluginUiTestkitHostHandlers = Readonly<{
         input: PluginUiTestkitRespondToSessionPermissionInput,
     ) => SessionPermissionResponseV1 | Promise<SessionPermissionResponseV1>;
     openSurface?: (input: PluginUiTestkitOpenSurfaceInput) => void | Promise<void>;
-    openResource?: (input: Readonly<{ resource: import('../protocol/resourceIntent.js').PluginUiOpenResourceIntentV1;
+    openResource?: (input: Readonly<{ resource: Parameters<import('../ui/hostApi.js').PluginUiHostApi['openResource']>[0];
         anchor?: import('../protocol/resourceIntent.js').PluginUiOpenResourceAnchorV1; signal: AbortSignal }>) => void | Promise<void>;
     replacePageLocation?: (
         input: PluginUiTestkitReplacePageLocationInput,

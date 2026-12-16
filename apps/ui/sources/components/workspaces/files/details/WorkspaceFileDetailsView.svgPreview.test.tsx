@@ -2,7 +2,7 @@
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFailed, vi } from 'vitest';
 import { flushHookEffects, installBrowserClipboardBoundary, standardCleanup } from '@/dev/testkit';
 import { createSessionFilesViewFixture, fileViewSnapshot, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 import { createSessionFileNativeTransferBoundary } from '@/components/sessions/files/sessionFileNativeTransferTestkit';
@@ -18,6 +18,7 @@ import { HARD_OPENABLE_CONTENT_MAX_BYTES_V1, OpenableContentStatResultV1Schema }
 import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
 import { normalizePluginUiProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import type { DetailsSurfaceRenderInputV1 } from '@/components/appShell/panes/details/surfaces/types';
+import { readWorkspaceFileLinkView } from '@/utils/url/sessionFileDeepLink';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
@@ -65,7 +66,7 @@ const { ImageWell } = await import('@/components/ui/media/ImageWell');
 const { Modal, ModalProvider } = await import('@/modal');
 const { PluginDetailsDestinationLaunchScope, createPluginDetailsDestinationSurfaceRenderer } = await import('@/components/appShell/panes/details/surfaces/pluginDetailsDestination');
 
-function installedViewerProjection(platform: 'web' | 'ios' = 'web') {
+function installedViewerProjection(platform: 'web' | 'ios' = 'web', relativePathPattern?: string) {
     const installedPackagesById: Record<string, unknown> = {};
     const entriesById: Record<string, unknown> = {};
     for (let index = 1; index <= 11; index += 1) {
@@ -85,7 +86,7 @@ function installedViewerProjection(platform: 'web' | 'ios' = 'web') {
         const viewerId = `openableContentViewer:${pluginId}:text`;
         entriesById[viewerId] = { id: viewerId, pluginId, occurrenceId, executionOrigin,
             contributionKind: 'openableContentViewer', descriptorId: 'text', identity: { pluginId, localId: 'text' },
-            viewer: { contentClasses: ['text'], mimeTypes: ['text/plain'] }, destination: { pluginId, localId: 'text-viewer' } };
+            viewer: { contentClasses: ['text'], ...(relativePathPattern ? { relativePathPattern } : { mimeTypes: ['text/plain'] }) }, destination: { pluginId, localId: 'text-viewer' } };
         const placementId = `surfacePlacement:${pluginId}:text-viewer`;
         entriesById[placementId] = { id: placementId, pluginId, occurrenceId, executionOrigin,
             contributionKind: 'surfacePlacement', descriptorId: 'text-viewer', binding, target: binding.target,
@@ -100,12 +101,12 @@ function installedViewerProjection(platform: 'web' | 'ios' = 'web') {
         installedPackagesById, actionsById: {}, familiesById: { pluginUi: { family: 'pluginUi', entriesById } } }), platform);
 }
 
-function InstalledViewerFileHost(props: Readonly<{ projection: PluginUiProjectionModel; platform: 'web' | 'ios'; formFactor: 'phone' | 'tablet' }>) {
+function InstalledViewerFileHost(props: Readonly<{ projection: PluginUiProjectionModel; platform: 'web' | 'ios'; formFactor: 'phone' | 'tablet'; initialView?: import('@/utils/url/sessionFileDeepLink').WorkspaceFileLinkView; launchTab?: import('@/components/appShell/panes/details/workspace/detailsWorkspaceTypes').DetailsTab }>) {
     const pane = useAppPaneScope('project:installed-viewers');
     React.useEffect(() => {
-        pane.openDetailsTab({ key: 'file:notes.txt', kind: 'workspace-file',
+        pane.openDetailsTab(props.launchTab ?? { key: 'file:notes.txt', kind: 'workspace-file',
             title: 'notes.txt', resource: { filePath: 'notes.txt' } }, { intent: 'pinned' });
-    }, [pane.openDetailsTab]);
+    }, [pane.openDetailsTab, props.launchTab]);
     const tab = pane.scopeState?.details.tabs.find(candidate => candidate.key === pane.scopeState?.details.activeTabKey);
     if (!tab) return null;
     const scope = { ...fixture.scope, kind: 'project' as const, workspaceRefId: 'project:installed-viewers' };
@@ -117,7 +118,7 @@ function InstalledViewerFileHost(props: Readonly<{ projection: PluginUiProjectio
             projectionPhase: 'current', projectionInteractionEnabled: true } });
     return <PluginDetailsDestinationLaunchScope>{renderer.canRender(details) ? renderer.render(details) : (
         <WorkspaceFileDetailsView targetKind="project" workspaceRefId={scope.workspaceRefId}
-            scopeId="project:installed-viewers" scope={fixture.scope} filePath="notes.txt" sessionIdForAugmentation={null}
+            scopeId="project:installed-viewers" scope={fixture.scope} filePath="notes.txt" sessionIdForAugmentation={null} initialView={props.launchTab ? readWorkspaceFileLinkView(tab.resource) : props.initialView}
             openableContentViewer={{ targetKind: 'project', projection: props.projection, platform: props.platform,
                 scopedLaunchFacts: { ...fixture.scope, interactionEnabled: true }, details }} />
     )}</PluginDetailsDestinationLaunchScope>;
@@ -178,6 +179,51 @@ beforeEach(async () => {
 afterEach(async () => { standardCleanup(); await fixture?.dispose(); portalBoundary?.restore(); vi.unstubAllGlobals(); });
 
 describe('SVG File page preview dispatch', () => {
+    it('opens explicitly requested raw source in View through the file launch without mounting its path viewer', async () => {
+        let phase = 'raw file launch parsing';
+        onTestFailed(() => console.error('Raw file launch failed during:', phase));
+        const { WORKSPACE_ACTION_INPUT_SCHEMAS } = await import('@happier-dev/protocol/actions/workspaceActionFamily');
+        const { buildWorkspaceFileLink, readWorkspaceFileLinkView } = await import('@/utils/url/sessionFileDeepLink');
+        const { createSessionPaneDetailsTab } = await import('@/components/sessions/panes/url/sessionPaneUrlState');
+        const { readProjectFileRouteTarget } = await import('@/components/projects/detail/projectRouteState');
+        const source = 'Raw checkout source\n';
+        viewerStatBytes = new TextEncoder().encode(source);
+        transfer.setPayload(viewerStatBytes, 'notes.txt');
+        const { file } = WORKSPACE_ACTION_INPUT_SCHEMAS['workspace.tabs.open'].parse({ file: {
+            target: { kind: 'project', workspaceRefId: 'project:installed-viewers', serverId: fixture.scope.serverId,
+                machineId: fixture.scope.machineId, rootPath: fixture.scope.rootPath },
+            path: 'notes.txt', view: 'view', viewer: 'text' } });
+        if (!file) throw new Error('Expected file input');
+        const params = Object.fromEntries(new URL(buildWorkspaceFileLink(file), 'https://happier.test').searchParams);
+        const launch = readProjectFileRouteTarget(params);
+        if (!launch) throw new Error('Expected file launch');
+        const tab = createSessionPaneDetailsTab(launch);
+        if (!tab) throw new Error('Expected file tab');
+        const projection = installedViewerProjection('web', 'notes.txt');
+        applyProjectAccountRowsFixture(fixture.storage, { workspaceRefs: [{ ...fixture.scope,
+            id: 'project:installed-viewers', label: null, createdAtMs: 1, lastOpenedAtMs: null }] });
+        const defaultTab = { ...tab, resource: { ...tab.resource, fileViewer: undefined } };
+        phase = 'default contributed viewer mounting';
+        const screen = await fixture.render(<ModalProvider><InstalledViewerFileHost projection={projection}
+            platform="web" formFactor="tablet" launchTab={defaultTab} /></ModalProvider>);
+        await flushHookEffects();
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('External viewer 01 mounted'));
+        phase = 'raw View admission over the mounted file';
+        await screen.update(fixture.wrap(<ModalProvider><InstalledViewerFileHost projection={projection}
+            platform="web" formFactor="tablet" launchTab={tab} /></ModalProvider>));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Raw checkout source'));
+        expect(screen.getTextContent()).not.toContain('External viewer 01 mounted');
+        expect(screen.findByTestId('file-edit-save')).toBeNull();
+        phase = 'person selects Default through the Files viewer control';
+        await screen.pressByTestIdAsync('plugin-details-viewer-choice:builtin');
+        await vi.waitFor(() => expect(screen.findHostByTestId('plugin-details-viewer-choice:builtin')?.props.accessibilityState)
+            .toMatchObject({ selected: true }));
+        expect(screen.findByTestId('plugin-details-viewer-choice:text')).toBeNull();
+        expect(screen.getTextContent()).toContain('Raw checkout source');
+        phase = 'person selects the contributed viewer through the Files viewer control';
+        await screen.pressByTestIdAsync('plugin-details-viewer-choice:openableContentViewer:com.external.viewer-01:text');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('External viewer 01 mounted'));
+    });
     it('selects, clears and refuses stale viewer preferences through the real Account Action CAS', async () => {
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const { WorkspaceFileViewerPreferencesV1Schema } = await import('@happier-dev/protocol/account/settings/workspaceFileViewerPreferencesV1');

@@ -951,7 +951,7 @@ export interface PluginUiHostApi {
      * `options.anchor` on wide layouts when the host can place it; without one it opens centred, and a phone always
      * uses a bottom sheet.
      */
-    openResource(resource: import('../protocol/resourceIntent.js').PluginUiOpenResourceIntentV1, options?: PluginOpenResourceOptions): Promise<void>;
+    openResource(resource: import('@happier-dev/protocol/plugins/contributions/ui/resourceLinks').PluginUiHostOpenResourceIntentV1, options?: PluginOpenResourceOptions): Promise<void>;
 }
 
 export type PluginOpenResourceOptions = PluginCancellationOptions & Readonly<{

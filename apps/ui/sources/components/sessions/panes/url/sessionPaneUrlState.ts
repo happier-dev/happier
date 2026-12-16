@@ -60,7 +60,7 @@ export type SessionPaneUrlDetailsTarget =
 export const SESSION_PANE_URL_PARAM_KEYS = [
     'right', 'bottom', 'details', 'path', 'sha', 'terminalInstanceId', 'discussionId', 'machineId', 'boardItemId',
     'comparison', 'area', 'comparisonId', 'scmResultId', 'scmResultCwd', 'turnId', 'checkpointReceiptId', 'evidence', 'head', 'base', 'baseOid', 'headOid', 'commit', 'parent', 'view', 'explain', 'pullRequest', 'evidenceSessionId',
-    'fileView', 'blame', 'fileOpenAs', 'rootPath', 'galleryScope',
+    'fileView', 'fileViewer', 'blame', 'fileOpenAs', 'rootPath', 'galleryScope',
     ...FILE_TARGET_ANCHOR_PARAM_KEYS,
 ] as const;
 export type SessionPaneUrlParamKey = (typeof SESSION_PANE_URL_PARAM_KEYS)[number];
@@ -250,6 +250,7 @@ export function serializeSessionPaneUrlState(state: SessionPaneUrlState): Record
         if (state.details.rootPath) out.rootPath = state.details.rootPath;
         if (state.details.anchor) Object.assign(out, serializeFileTargetAnchor(state.details.anchor, state.details.anchorSource));
         if (state.details.view) out.fileView = state.details.view;
+        if (state.details.viewer) out.fileViewer = state.details.viewer;
         if (state.details.blame !== undefined) out.blame = state.details.blame ? '1' : '0';
         if (state.details.openAs) out.fileOpenAs = state.details.openAs;
         if (state.details.changes) Object.assign(out, serializeScmReviewTarget({ comparison: state.details.changes }));
@@ -321,7 +322,7 @@ function readActiveDetailsUrlTarget(
         const fileView = readWorkspaceFileView(tabState?.[activeTab.key]);
         const storedScope = fileView.changesScope;
         const changes = storedScope ? resolveFileChangesScope({ storedScope, initialChanges }).selector : initialChanges;
-        const { view: openingView, ...linkView } = readWorkspaceFileLinkView(resource);
+        const { view: openingView, viewer: openingViewer, ...linkView } = readWorkspaceFileLinkView(resource);
         // A launch hint cannot keep replaying after a real page control changes the view.
         // Preview has no opener-mode arm; omit the hint and retain it in tab memory.
         const view = fileView.mode === 'diff' ? 'changes' : fileView.mode === 'file' ? 'view'
@@ -329,6 +330,7 @@ function readActiveDetailsUrlTarget(
         return { kind: 'file', path, ...(parsed ? { anchor: parsed.anchor } : {}),
             ...(parsed?.source === 'diff' ? { anchorSource: parsed.source } : {}), ...(changes ? { changes } : {}),
             ...linkView, ...(view ? { view } : {}),
+            ...((fileView.viewer ?? openingViewer) === 'text' ? { viewer: 'text' as const } : {}),
             ...(fileView.blame === undefined ? {} : { blame: fileView.blame }),
         };
     }
@@ -427,6 +429,7 @@ export function createSessionPaneDetailsTab(
                 const file = createWorkspaceFileDetailsTab(path, target.anchor, target.anchorSource, {
                     ...(target.rootPath ? { rootPath: target.rootPath } : {}),
                     ...(target.view ? { view: target.view } : {}),
+                    ...(target.viewer ? { viewer: target.viewer } : {}),
                     ...(target.blame === undefined ? {} : { blame: target.blame }),
                     ...(target.openAs ? { openAs: target.openAs } : {}),
                 });

@@ -42,6 +42,7 @@ import { resolveTerminalDetailsInstanceId } from '@/components/terminal/terminal
 import { closeTerminalDetailsTabs, moveTerminalMemberToDetails, moveTerminalWorkspaceToPage, moveTerminalWorkspaceToPane } from './terminalPaneDocking';
 import { SESSION_BOARD_DESTINATION } from '@/components/sessions/board/sessionBoardDestination';
 import { fileChangesScopeOfComparison } from '@/components/workspaces/files/file/changes/fileChangesScope';
+import { readWorkspaceFileLinkView } from '@/utils/url/sessionFileDeepLink';
 import { buildWorkspaceFileViewPatch } from '@/components/workspaces/files/details/workspaceFileDetails/workspaceFileView';
 import {
     areSelectedPaneDestinationsEqual,
@@ -652,12 +653,14 @@ export function appPaneReduce(state: AppPaneState, action: AppPaneAction): AppPa
                 const resource = action.tab.kind === 'file' && action.tab.resource && typeof action.tab.resource === 'object'
                     ? action.tab.resource as Readonly<{ changes?: unknown }> : null;
                 const changesScope = fileChangesScopeOfComparison(resource?.changes);
-                if (changesScope) {
+                const viewer = readWorkspaceFileLinkView(resource).viewer;
+                if (changesScope || viewer) {
                     // An explicit opener is a new selection, including when this file already has retained view state.
                     const current = getOwnPaneTabStateEntry(opened.tabState, action.tab.key);
                     const record = current && typeof current === 'object' && !Array.isArray(current) ? current : {};
                     opened = applySetDetailsTabState(opened, action.tab.key, { ...record,
-                        ...buildWorkspaceFileViewPatch(current, { changesScope }) });
+                        ...buildWorkspaceFileViewPatch(current, { ...(changesScope ? { changesScope } : {}),
+                            ...(viewer ? { viewer, mode: 'file' } : {}) }) });
                 }
                 const origin = action.origin === 'main' || action.origin === 'side' ? action.origin : null;
                 const details = !origin || opened.openedFrom === origin ? opened : { ...opened, openedFrom: origin };

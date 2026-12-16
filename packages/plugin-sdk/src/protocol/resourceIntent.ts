@@ -4,7 +4,7 @@ import { PluginUiResourceIntentV1Schema as canonicalSchema, PluginUiOpenResource
 import type { ProtocolComposableSchema } from './protocolFacade.js';
 
 export type PluginUiResourceIntentV1 = CanonicalPluginUiResourceIntentV1;
-/** The host's exact resource intent grammar, embeddable in feature protocols. */
+/** Stored resource intents shared by feature protocols; live host requests also admit exact checkout files. */
 export const PluginUiResourceIntentV1Schema: ProtocolComposableSchema<PluginUiResourceIntentV1> = canonicalSchema;
 export type PluginUiOpenResourceIntentV1 = CanonicalPluginUiOpenResourceIntentV1;
 export const PluginUiOpenResourceIntentV1Schema: ProtocolComposableSchema<PluginUiOpenResourceIntentV1> = canonicalOpenSchema;

@@ -4,7 +4,7 @@ import * as React from 'react';
 import { WorkspaceKeyboardShortcuts } from './useWorkspaceKeyboardShortcuts';
 import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFailed, vi } from 'vitest';
 import { WorkspaceClosedTabsListOutputSchema } from '@happier-dev/protocol/actions/workspaceActionFamily';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
@@ -108,6 +108,7 @@ const production = await (async () => {
     }
 })();
 const { paneUiState } = await import('@/sync/domains/state/filePaneUiState');
+const { createPluginSurfaceActionHostApi } = await import('@/components/plugins/surfaces/pluginSurfaceActionDispatch');
 afterEach(async () => {
     route.platform = 'web'; route.pathname = '/session/named/info'; route.params = { id: 'named' };
     standardCleanup();
@@ -117,6 +118,144 @@ afterEach(async () => {
 });
 
 describe('workspace tabs production composition', () => {
+    it('admits Studio raw files through mounted Action policy and opens only the approved Project pane', async () => {
+        route.pathname = '/search'; route.params = {};
+        window.history.replaceState(null, '', '/search');
+        restoreBrowserLocks = installBrowserStorageLockBoundary();
+        installDisconnectedServerSocketBoundary();
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'requester', encryptionMode: 'plain' });
+        const trace = (phase: string) => console.info('RAW_HOST_PHASE=' + phase + ' AT=' + Date.now());
+        let pendingPhase = 'serve requester Home';
+        onTestFailed(() => console.error('RAW_HOST_UNSETTLED=' + pendingPhase));
+        const phase = (next: string) => { pendingPhase = next; trace(next); };
+        phase('serve requester Home');
+        const homes = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://studio-raw-policy.test',
+            serverIdentityId: 'srv_studio_raw', accountId: 'requester', currentAccount: true }],
+            route: request => request.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`
+                ? Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs: [
+                    { id: 'raw-work', serverId: 'srv_studio_raw', machineId: 'studio', rootPath: '/repo', createdAtMs: 1 },
+                ] }))
+                : artifacts.handle(request.path, { method: request.method,
+                    ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) }) ?? undefined });
+        disposeHome = homes.dispose;
+        phase('restore active connection');
+        disconnectHome = await homes.restoreActiveConnection();
+        phase('import storage and policy owners');
+        const [{ storage }, { normalizeActionsSettingsV1 }, { captureActiveServerAccountScopeLifetime }] = await Promise.all([
+            import('@/sync/domains/state/storage'), import('@happier-dev/protocol/actions/actionSettings'),
+            import('@/sync/domains/scope/activeServerAccountScope'),
+        ]);
+        const initial = storage.getState();
+        const scope = initial.profileScope!;
+        storage.setState({ isDataReady: true });
+        phase('hydrate Project Account rows');
+        await vi.waitFor(() => expect(storage.getState().projectAccountRows).toMatchObject({ status: 'ready',
+            workspaceRefs: [expect.objectContaining({ id: 'raw-work', serverId: scope.serverId })] }));
+        const [{ WorkspaceProvider }, , , , , , { AppPaneProvider }, , catalogModule, { createFrontDoorActionExecute }] = production;
+        const catalog = catalogModule.resolveCompactAppDestinations({ pages: [], builtins: {
+            externalSessions: false, inbox: true, workflows: false, friends: false, search: true } });
+        // This fixture enters Search: its enabled overlay owns workspace Action admission
+        // while the first Project destination has not been opened yet.
+        expect(catalogModule.resolveCurrentAppDestination(catalog, route.pathname)).toMatchObject({ activation: 'overlay' });
+        let navigation!: WorkspaceNavigationContextValue;
+        phase('mount real workspace and AppPane providers');
+        const screen = await renderScreen(<AppPaneProvider><WorkspaceProvider enabled catalog={catalog}>
+            {owner => { navigation = owner; return null; }}
+        </WorkspaceProvider></AppPaneProvider>);
+        phase('capture mounted requester lifetime');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the mounted requester Account');
+        const execute = createFrontDoorActionExecute();
+        const requestAndFlush = async <T,>(phase: string, request: () => Promise<T>): Promise<T> => {
+            trace(phase);
+            const result = await request();
+            await act(async () => {});
+            return result;
+        };
+        const surface: import('@happier-dev/protocol/plugins/ui').PluginUiSurfaceContextV1 = {
+            pluginId: 'com.happier.design', contributionId: 'studio', surfaceId: 'raw-policy',
+            placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [] };
+        const host = createPluginSurfaceActionHostApi({ surfaceContext: surface, accountLifetime: lifetime,
+            actionAccountLifetime: lifetime, callerBinding: { pluginId: surface.pluginId,
+                contributionLocalId: surface.contributionId, occurrenceId: 'studio-occurrence',
+                sourceCustody: { kind: 'development', registeredRootId: 'studio-root' } },
+            hostAction: { execute, context: { serverId: scope.serverId } } });
+        const resource = { kind: 'workspace_file', workspaceId: 'raw-work', machineId: 'studio',
+            path: '.happier/designs/card/work.json', viewer: 'text' } as const;
+        const open = (requestId: string) => host.handleRequest({ version: 1, requestId, surface,
+            method: 'openResource', payload: resource });
+        const setPolicy = async (version: number, policy: Readonly<{ enabled?: boolean; approvalRequiredSurfaces?: readonly ['plugin'] }>) => {
+            const settings = { ...storage.getState().settings, actionsSettingsV1: normalizeActionsSettingsV1({ v: 1,
+                actions: { 'workspace.tabs.open': policy } }) };
+            homes.replaceAccountSettings('home', { settings, version });
+            await act(async () => { storage.getState().applySettingsForScope(scope, settings, version); });
+        };
+        try {
+            phase('import mounted workspace transport');
+            const { invokeWorkspaceAction, captureMountedWorkspaceAction } = await import('./workspaceActionRuntime');
+            phase('verify mounted Search Action owner');
+            const mounted = captureMountedWorkspaceAction();
+            console.info('RAW_HOST_OWNER=' + JSON.stringify({ mounted: mounted !== null,
+                active: navigation.active, tabSyncStatus: navigation.tabSyncStatus,
+                isDataReady: storage.getState().isDataReady, profileScope: storage.getState().profileScope,
+                browserPath: window.location.pathname, targets: Object.values(navigation.state.tabs).map(tab => tab.target) }));
+            expect(mounted).not.toBeNull();
+            const readiness = await invokeWorkspaceAction({ actionId: 'workspace.tabs.list', input: {} });
+            console.info('RAW_HOST_LIST=' + JSON.stringify(readiness));
+            expect(readiness).toMatchObject({ ok: true });
+            phase('known-good host control admission');
+            let control!: Awaited<ReturnType<typeof open>>;
+            control = await requestAndFlush('known-good explicit file', () => host.handleRequest({ version: 1, requestId: 'raw-control-open', surface,
+                method: 'executeAction', payload: { action: 'workspace.tabs.open', input: { file: {
+                    target: { kind: 'project', workspaceRefId: resource.workspaceId, serverId: scope.serverId,
+                        machineId: resource.machineId, rootPath: '/repo' }, path: resource.path, view: 'view', viewer: 'text',
+                } } } }));
+            expect(control).toMatchObject({ ok: true });
+            const controlTab = navigation.state.tabs[navigation.state.groups[navigation.state.focusedGroupId].activeTabId];
+            expect(controlTab.target).toMatchObject({ kind: 'project', params: { workspaceRefId: resource.workspaceId,
+                serverId: scope.serverId, initialFile: resource.path, fileViewer: 'text', fileView: 'view' } });
+            let closed!: Awaited<ReturnType<typeof open>>;
+            closed = await requestAndFlush('close known-good file', () => host.handleRequest({ version: 1, requestId: 'raw-control-close', surface,
+                method: 'executeAction', payload: { action: 'workspace.tabs.close', input: { tabId: controlTab.id } } }));
+            expect(closed).toMatchObject({ ok: true });
+            const before = navigation.state;
+            const cancelled = new AbortController();
+            cancelled.abort();
+            expect(await host.handleRequest({ version: 1, requestId: 'raw-cancelled', surface,
+                method: 'openResource', payload: resource }, { signal: cancelled.signal })).toMatchObject({ code: 'unavailable' });
+            expect(navigation.state).toBe(before);
+            expect(await execute('workspace.tabs.open', { resource }, { surface: 'ui', authority: 'present_user',
+                actionCaller: { kind: 'host' }, serverId: scope.serverId, expectedAccountId: 'another-person' }))
+                .toMatchObject({ ok: false });
+            expect(navigation.state).toBe(before);
+            await setPolicy(2, { enabled: false });
+            let disabled!: Awaited<ReturnType<typeof open>>;
+            disabled = await requestAndFlush('disabled raw file', () => open('raw-disabled'));
+            expect(disabled).toMatchObject({ code: 'action_disabled' });
+            expect(navigation.state).toBe(before);
+            await setPolicy(3, { approvalRequiredSurfaces: ['plugin'] });
+            for (const decision of ['reject', 'approve'] as const) {
+                let requested!: Awaited<ReturnType<typeof open>>;
+                requested = await requestAndFlush(`request raw ${decision}`, () => open(`raw-${decision}`));
+                expect(requested).toMatchObject({ kind: 'approval_request_created', actionId: 'workspace.tabs.open' });
+                expect(navigation.state).toBe(before);
+                if (!requested || typeof requested !== 'object' || Array.isArray(requested) || !('artifactId' in requested)) {
+                    throw new Error('Expected the real Action approval Artifact');
+                }
+                const artifactId = requested.artifactId;
+                let decided: Awaited<ReturnType<typeof execute>> | undefined;
+                decided = await requestAndFlush(`decide raw ${decision}`, () => execute('approval.request.decide', { artifactId, decision }, {
+                    surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                    serverId: scope.serverId, expectedAccountId: scope.accountId,
+                }));
+                expect(decided!).toMatchObject({ ok: true, result: { status: decision === 'reject' ? 'rejected' : 'executed' } });
+                if (decision === 'reject') expect(navigation.state).toBe(before);
+            }
+            const tab = navigation.state.tabs[navigation.state.groups[navigation.state.focusedGroupId].activeTabId];
+            expect(tab.target).toMatchObject({ kind: 'project', params: { workspaceRefId: 'raw-work',
+                serverId: scope.serverId, initialFile: resource.path, fileViewer: 'text', fileView: 'view' } });
+        } finally { host.dispose?.(); await screen.unmount(); storage.setState(initial, true); }
+    });
     it.each([
         { homes: 'the one Home that lists it', peer: false },
         { homes: 'no Home while two list it', peer: true },

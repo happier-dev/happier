@@ -1,5 +1,6 @@
 import type { AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { AppPaneContext, useOptionalAppPaneContext } from '@/components/appShell/panes/AppPaneContext';
+import { readWorkspaceFileView } from '@/components/workspaces/files/details/workspaceFileDetails/workspaceFileView';
 import { buildDetailsWorkspaceStateView } from '@/components/appShell/panes/details/workspace/detailsWorkspaceSelectors';
 import { getOwnDetailsWorkspaceRecordEntry } from '@/components/appShell/panes/details/workspace/detailsWorkspaceTypes';
 import * as React from 'react';
@@ -26,7 +27,8 @@ export function useProjectInitialResource(pane: Pick<AppPaneScopeApi, 'scopeId' 
     const resourcePresence = useOptionalAppPaneContext(value => {
         const details = value.state.scopes[pane.scopeId]?.details;
         return { isOpen: details?.isOpen === true,
-            hasResource: Boolean(tab && details && getOwnDetailsWorkspaceRecordEntry(details.tabsByKey, tab.key)) };
+            hasResource: Boolean(tab && details && getOwnDetailsWorkspaceRecordEntry(details.tabsByKey, tab.key)),
+            viewer: tab?.kind === 'file' ? readWorkspaceFileView(details?.tabState[tab.key]).viewer : undefined };
     });
     const canAdmit = workspaceRef !== null;
     const companion = React.useMemo(() => readProjectRouteCompanion({ right: params.right, rightDestination: params.rightDestination }),
@@ -55,10 +57,11 @@ export function useProjectInitialResource(pane: Pick<AppPaneScopeApi, 'scopeId' 
         }
         if (lastAdmitted.current === admissionKey) {
             const details = paneContext?.getSnapshot().state.scopes[pane.scopeId]?.details;
-            // A closed resource must no longer address this destination. Otherwise an explicit
-            // open of the same URL is indistinguishable from the route we already admitted.
-            if (details && (!resourcePresence?.isOpen || !resourcePresence.hasResource)) {
-                const selected = readProjectSelectedRouteResource(buildDetailsWorkspaceStateView(details)) ?? null;
+            const selected = details ? readProjectSelectedRouteResource(buildDetailsWorkspaceStateView(details)) ?? null : null;
+            // Project closed resources and deliberate viewer choices back into the address.
+            // Otherwise a repeated explicit URL cannot be distinguished from its old launch hint.
+            const viewerChanged = fileTarget && selected?.kind === 'file' && selected.viewer !== fileTarget.viewer;
+            if (details && (!resourcePresence?.isOpen || !resourcePresence.hasResource || viewerChanged)) {
                 // This tab is already selected. Projecting it must not replay opening side effects
                 // such as promoting its preview or resetting the reading anchor.
                 lastAdmitted.current = resourceAdmissionKey(pane.scopeId, selected);
@@ -70,6 +73,6 @@ export function useProjectInitialResource(pane: Pick<AppPaneScopeApi, 'scopeId' 
         pane.openDetailsTab(tab, { intent: fileTarget?.openAs ?? 'pinned' });
         // Retain the qualified resource in the destination URL across phone/Workspace projection.
         // Admission is idempotent while that resource remains in this mounted destination.
-    }, [admissionKey, canAdmit, pane.openDetailsTab, pane.scopeId, paneContext, resourcePresence?.isOpen, resourcePresence?.hasResource, routerRef]);
+    }, [admissionKey, canAdmit, pane.openDetailsTab, pane.scopeId, paneContext, resourcePresence?.isOpen, resourcePresence?.hasResource, resourcePresence?.viewer, routerRef]);
     return admissionKey !== null && lastAdmitted.current !== admissionKey;
 }

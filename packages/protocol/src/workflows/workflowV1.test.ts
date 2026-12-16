@@ -4,6 +4,8 @@ import Ajv from 'ajv';
 
 import {
   WorkflowDefinitionSchema,
+  WorkflowWaitLeafV1Schema,
+  WorkflowWaitMetadataV1Schema,
   WorkflowBlockSchema,
   WorkflowInsertBlockV1Schema,
   WorkflowIngressSchema,
@@ -1665,4 +1667,22 @@ describe('workflow validation result contract', () => {
       expect(result.issues.some((entry) => entry.path.startsWith('/defaults/runtimeDescriptorV1'))).toBe(true);
     });
   });
+});
+
+
+it('keeps Workflow Wait links within supported stored resource intents', () => {
+  const links = [
+    { label: 'Review', intent: { kind: 'artifact', artifactId: 'review-work' } },
+    { label: 'Preview', intent: { kind: 'external_url', url: 'https://preview.example.test/' } },
+    { label: 'Pull request', intent: { kind: 'pullRequest', url: 'https://forge.example.test/repo/pull/1' } },
+    { label: 'Changes', intent: { kind: 'workspace_source_control', workspaceId: 'checkout', machineId: 'desk' } },
+  ];
+  const wait = { kind: 'wait', id: 'review', document: { text: 'Review', references: [], attachments: [] }, links };
+  expect(WorkflowWaitLeafV1Schema.parse(wait)).toMatchObject(wait);
+  expect(WorkflowWaitMetadataV1Schema.parse({ links })).toEqual({ links });
+  console.info('RAW_WAIT_EXISTING_CONTROLS=4 authored+metadata');
+  const unsupportedLinks = [{ label: 'Source', intent: { kind: 'workspace_file',
+    workspaceId: 'checkout', machineId: 'desk', path: '.happier/designs/pricing/work.json', viewer: 'text' } }];
+  expect(WorkflowWaitLeafV1Schema.safeParse({ ...wait, links: unsupportedLinks }).success).toBe(false);
+  expect(WorkflowWaitMetadataV1Schema.safeParse({ links: unsupportedLinks }).success).toBe(false);
 });

@@ -145,6 +145,11 @@ export function createPluginSurfaceLocalHostHandlers(
                 });
                 return null;
             }
+            if (resource.kind === 'workspace_file') {
+                if (!input.executeAction) return unavailable('plugin_surface_resource_open_unavailable');
+                return input.executeAction({ ...request, method: 'executeAction',
+                    payload: { action: 'workspace.tabs.open', input: { resource } } }, options);
+            }
             let failure: PluginUiJsonValueV1 = unavailable('plugin_surface_resource_open_unavailable');
             const opened = await requestOpenResource(resource, {
                 ...input.resourceContext,

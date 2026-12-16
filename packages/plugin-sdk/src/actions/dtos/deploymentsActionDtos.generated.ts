@@ -2114,8 +2114,8 @@ export type DeploymentsActionResultById = {
                 manifestFingerprint: string;
             } | {
                 kind: 'repository';
-                sourceRevision: number;
                 projectSourceId: string;
+                sourceRevision: number;
                 sha: string;
                 builtSha?: string | undefined;
             } | ActionDtoShape_52a42d7f0b23d69f;

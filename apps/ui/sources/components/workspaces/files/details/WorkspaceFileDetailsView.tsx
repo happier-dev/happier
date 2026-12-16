@@ -798,9 +798,10 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     const changedPaths = React.useMemo(() => scmSnapshot ? selectScmChangedPaths(scmSnapshot) : undefined, [scmSnapshot]);
     const snapshotSignature = React.useMemo(() => scmSnapshot ? buildScmFileDiffSnapshotSignature(scmSnapshot, fileEntry) : null, [scmSnapshot, fileEntry]);
 
-    const initialViewKey = JSON.stringify([filePath, props.initialView?.view, props.initialView?.blame, props.deepLinkAnchor]);
+    const initialViewKey = JSON.stringify([filePath, props.initialView?.view, props.initialView?.viewer, props.initialView?.blame, props.deepLinkAnchor]);
     const launchViewPending = React.useRef(true);
     const appliedInitialView = React.useRef({ key: initialViewKey, view: false, blame: false });
+    const builtinViewer = fileView.viewer ?? props.initialView?.viewer;
     // A restored editor first flushes through the mounted Action owner; other launches choose their first body here.
     const launchView = launchViewPending.current && persistedDraft?.isEditingFile !== true ? props.initialView?.view : undefined;
     const launchModes = launchView ? resolveFilePageHeaderModel({
@@ -881,7 +882,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     const onPathViewerUnavailable = React.useCallback(() => setUnavailablePathViewer(filePath), [filePath]);
     const requestedView = props.initialView?.view;
     const canOpenPathViewer = scope !== null && !evidenceOnly && unavailablePathViewer !== filePath
-        && !persistedDraft?.isEditingFile && fileView.startEditing !== true
+        && builtinViewer !== 'text' && !persistedDraft?.isEditingFile && fileView.startEditing !== true
         && requestedView !== 'changes' && requestedView !== 'edit' && fileView.mode !== 'diff' && fileView.mode !== 'edit';
     const pathMatches = React.useMemo(() => canOpenPathViewer && viewerCandidates.length > 0
         ? resolveWorkspaceFilePathViewerMatches(viewerCandidates, {
@@ -898,14 +899,14 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         isBinaryContent: fileEntry?.stats.isBinary,
         fileHasIncludedDelta: fileEntry?.hasIncludedDelta,
         previewSlice: fileView.previewSlice,
-        readAsText: fileView.viewer === 'text',
+        readAsText: builtinViewer === 'text',
         maxImagePreviewBytes: typeof filesImagePreviewMaxBytes === 'number' ? filesImagePreviewMaxBytes : null,
         // The shared data owner also acquires current after-text for Changes' document holder.
         // Editing a changed file reads the diff for its gutter marks (P4-R9).
         includeDiff: (displayMode === 'diff' && (scmSnapshot == null || fileEntry != null)) || (diffWhileEditing && fileEntry != null),
         includeFile: displayMode !== 'diff',
         snapshotSignature,
-        isActive: isActive && !evidenceOnly && (fileView.viewer !== undefined || pathMatches.length === 0),
+        isActive: isActive && !evidenceOnly && (builtinViewer !== undefined || pathMatches.length === 0),
         refreshFingerprint: `${lineSelectionFingerprint ?? 'none'}:${scmSnapshot?.fetchedAt ?? 'none'}`,
     });
     const recentActivation = React.useRef<string | null>(null);
@@ -1938,7 +1939,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                         scope={scope}
                         filePath={filePath}
                         host={props.openableContentViewer}
-                        builtinViewer={fileView.viewer}
+                        builtinViewer={builtinViewer}
                         isBinaryContent={fileContent?.isBinary ?? fileEntry?.stats.isBinary}
                         candidates={viewerCandidates}
                         pathMatches={pathMatches}

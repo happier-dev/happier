@@ -11,7 +11,7 @@ import { buildWorkspaceFileLink } from '@/utils/url/sessionFileDeepLink';
 import { parseSessionPaneUrlState } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { readProjectFileRouteTarget } from '@/components/projects/detail/projectRouteState';
 import { readDestinationSessionAddress } from '../destinations/compactAppDestinationCatalog';
-import { requestOpenResourceOutcome, type OpenResourceContext } from '@/utils/url/openResource';
+import { requestOpenResourceOutcome, resolveWorkspaceFileResource, type OpenResourceContext } from '@/utils/url/openResource';
 import type { getDesktopAppWindowTabPresentations, getDesktopAppWindowWorkspaceLayouts } from '@/desktop/window/appWindowRuntime';
 
 type WorkspaceActionOwner = Readonly<Pick<WorkspaceTabAddress, 'serverId' | 'accountId' | 'layoutId'>>;
@@ -280,6 +280,13 @@ export function createWorkspaceActionAdapter(input: Readonly<{
 }>) {
     const presentedParsed = (request: ParsedWorkspaceRequest, context?: AdmittedClientActionContext): Promise<WorkspaceActionOutcome> | null => {
         const windows = input.appWindows;
+        if (request.actionId === 'workspace.tabs.open' && request.data.resource?.kind === 'workspace_file') {
+            const scope = context?.serverId && context.runtimeAccountId
+                ? { serverId: context.serverId, accountId: context.runtimeAccountId } : undefined;
+            const file = resolveWorkspaceFileResource(request.data.resource, scope);
+            return Promise.resolve(file ? execute(request.actionId, { ...request.data, resource: undefined, file }, context)
+                : workspaceActionFailure('workspace_destination_unavailable'));
+        }
         if (request.actionId === 'workspace.tabs.open' && request.data.resource) {
             return requestOpenResourceOutcome(request.data.resource, input.readResourceContext?.()).then(outcome =>
                 outcome.status === 'inApp' ? { ok: true as const }

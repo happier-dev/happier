@@ -23,6 +23,33 @@ vi.mock('@/sync/api/session/sessionDataKeyEnvelopesApi', () => {
 });
 
 describe('workspace Action intent adapter', () => {
+    it('opens a structured raw file for the admitted requester and refuses a different Account', async () => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { createProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+        const before = storage.getState();
+        const scope = { serverId: 'home-a', accountId: 'requester' };
+        storage.setState({ profileScope: scope, projectAccountRows: createProjectAccountRowsFixture(scope, { workspaceRefs: [
+            { id: 'checkout', serverId: scope.serverId, machineId: 'machine', rootPath: '/repo', createdAtMs: 1 },
+        ] }) });
+        let state = createWorkspaceState({ id: 'home', target: { kind: 'inbox', params: {} }, pinned: false, preview: false });
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: true, workflows: false, friends: false } });
+        const navigation = createWorkspaceNavigationAdapter({ getState: () => state, getCatalog: () => catalog,
+            dispatch: action => { state = reduceWorkspaceState(state, action); }, transport: { commit: () => {} },
+            createId: () => 'raw', onChange: () => {} });
+        const execute = createWorkspaceActionAdapter({ getState: () => state, navigation, readCanvas: () => null,
+            createId: () => 'raw', owner: { ...scope, accountId: 'installed-custodian', layoutId: 'main' } });
+        const resource = { kind: 'workspace_file', workspaceId: 'checkout', machineId: 'machine', path: 'work.json', viewer: 'text' };
+        try {
+            expect(await execute('workspace.tabs.open', { resource }, { surface: 'ui', authority: 'present_user',
+                serverId: scope.serverId, runtimeAccountId: 'other' })).toMatchObject({ ok: false });
+            expect(state.tabs.raw).toBeUndefined();
+            expect(await execute('workspace.tabs.open', { resource }, { surface: 'ui', authority: 'present_user',
+                serverId: scope.serverId, runtimeAccountId: scope.accountId })).toEqual({ ok: true });
+            expect(state.tabs.raw.target).toMatchObject({ kind: 'project', params: {
+                workspaceRefId: 'checkout', serverId: scope.serverId, initialFile: 'work.json', fileViewer: 'text', fileView: 'view',
+            } });
+        } finally { storage.setState(before, true); }
+    });
     it('lists a window-presented source tab through the public workspace output schema', () => {
         let state = createWorkspaceState({ id: 'placed', target: { kind: 'session', params: { id: 'session-a', serverId: 'home-a' } }, pinned: true, preview: false });
         state = reduceWorkspaceState(state, { type: 'setPresentation', tabId: 'placed', presentation: { windowId: 'window-a' } });
@@ -104,10 +131,14 @@ describe('workspace Action intent adapter', () => {
         const current = state.tabs[state.groups[state.focusedGroupId].activeTabId];
         expect(current.target.kind).toBe('session');
         expect(parseSessionPaneUrlState(current.target.params)?.details).toEqual({ kind: 'file', path: 'src/a.ts', anchor, view: 'changes', blame: true, openAs: 'preview' });
-        expect(execute('workspace.tabs.open', { file: { target: { kind: 'project', workspaceRefId: 'workspace-a', serverId: 'home-a', machineId: 'machine-a', rootPath: '/repo' }, path: 'src/a.ts', anchor, view: 'view' }, mode: 'preview' })).toEqual({ ok: true });
+        expect(execute('workspace.tabs.open', { file: { target: { kind: 'project', workspaceRefId: 'workspace-a', serverId: 'home-a', machineId: 'machine-a', rootPath: '/repo' }, path: 'src/a.ts', anchor, view: 'view', viewer: 'text' }, mode: 'preview' })).toEqual({ ok: true });
         const project = state.tabs[state.groups[state.focusedGroupId].activeTabId];
         expect(project.target.kind).toBe('project');
-        expect(project.target.params).toMatchObject({ workspaceRefId: 'workspace-a', initialFile: 'src/a.ts', fileView: 'view', anchor: 'range', startLine: '3', endLine: '8' });
+        expect(project.target.params).toMatchObject({ workspaceRefId: 'workspace-a', initialFile: 'src/a.ts', fileView: 'view', fileViewer: 'text', anchor: 'range', startLine: '3', endLine: '8' });
+        expect(execute('workspace.tabs.open', { file: { target: { kind: 'session', sessionId: 'session-a', serverId: 'home-a' },
+            path: 'src/a.ts', view: 'view', viewer: 'text' }, mode: 'preview' })).toEqual({ ok: true });
+        const rawSession = state.tabs[state.groups[state.focusedGroupId].activeTabId];
+        expect(parseSessionPaneUrlState(rawSession.target.params)?.details).toMatchObject({ viewer: 'text', view: 'view' });
         // An ordinary file open replaces this already-kept tab in place.
         expect(project.preview).toBe(false);
     });

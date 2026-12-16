@@ -2,7 +2,7 @@ import { AutomationEventAdmitResultV1Schema, AutomationEventSourcesListResultV1S
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 import { ActionApprovalRequestCreatedResultSchema, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isPluginError } from '@happier-dev/protocol/plugins/errors';
-import type { PluginActionInputById, PluginActionResultById } from './actions/index.js';
+import type { PluginActionInputById, PluginActionResultById } from './actions/actionTypeMap.generated.js';
 import type { AutomationSubjectContextV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import type { JsonValue, PluginContributionRef } from './identity.js';
 import type { PluginInvocationContext } from './invocation.js';

@@ -30,7 +30,7 @@ function firstString(value: unknown): string | null {
     return null;
 }
 
-export type WorkspaceFileLinkView = Readonly<Pick<WorkspaceFileOpenInput, 'view' | 'blame' | 'rootPath'> & { openAs?: 'preview' | 'pinned' }>;
+export type WorkspaceFileLinkView = Readonly<Pick<WorkspaceFileOpenInput, 'view' | 'viewer' | 'blame' | 'rootPath'> & { openAs?: 'preview' | 'pinned' }>;
 
 export type CapturedFileReviewContext = Readonly<{ reviewId: string; roundOrdinal: number }>;
 
@@ -63,12 +63,14 @@ export function readWorkspaceFileLinkView(params: unknown): WorkspaceFileLinkVie
     if (!params || typeof params !== 'object' || Array.isArray(params)) return {};
     const record = params as ExpoLocalSearchParams;
     const mode = WorkspaceFileOpenInputSchema.shape.view.safeParse(firstString(record.fileView) ?? undefined);
+    const viewer = WorkspaceFileOpenInputSchema.shape.viewer.safeParse(firstString(record.fileViewer) ?? undefined);
     const blame = typeof record.blame === 'boolean' ? record.blame : firstString(record.blame);
     const openAs = firstString(record.fileOpenAs);
     const rootPath = WorkspaceFileOpenInputSchema.shape.rootPath.safeParse(firstString(record.rootPath) ?? undefined);
     return {
         ...(rootPath.success && rootPath.data ? { rootPath: rootPath.data } : {}),
         ...(mode.success && mode.data ? { view: mode.data } : {}),
+        ...(viewer.success && viewer.data ? { viewer: viewer.data } : {}),
         ...(typeof blame === 'boolean' ? { blame } : blame === '1' || blame === '0' ? { blame: blame === '1' } : {}),
         ...(openAs === 'preview' || openAs === 'pinned' ? { openAs } : {}),
     };
@@ -105,6 +107,7 @@ export function buildWorkspaceFileLink(input: WorkspaceFileOpenInput): string {
         ...(input.rootPath ? { rootPath: input.rootPath } : {}),
         ...(input.changesScope ? serializeScmReviewTarget({ comparison: fileChangesComparisonOfScope(input.changesScope) }) : {}),
         ...(input.view ? { fileView: input.view } : {}),
+        ...(input.viewer ? { fileViewer: input.viewer } : {}),
         ...(input.blame === undefined ? {} : { blame: input.blame ? '1' : '0' }),
     };
     const source = input.anchorSource ?? (input.anchor?.kind === 'diffLine' ? 'diff' : 'file');

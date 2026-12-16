@@ -2023,18 +2023,6 @@ export type ActionDtoShape_07d63b81d0f80854 = [
 export type ActionDtoShape_07d6464ca076145e = [
     undefined | ActionDtoShape_c8f5923339bf382b
 ][0];
-export type ActionDtoShape_07d6cb423416b863 = [
-    {
-        target: ActionDtoShape_1e4241bc00a9e9c8;
-        path: string;
-        rootPath?: string | undefined;
-        anchor?: ActionDtoShape_d27c0251e0226d16;
-        anchorSource?: 'diff' | 'file' | undefined;
-        view?: 'changes' | 'edit' | 'view' | undefined;
-        blame?: boolean | undefined;
-        changesScope?: ActionDtoShape_76f11dabbfbb8298;
-    }
-][0];
 export type ActionDtoShape_07d74f475a93d26e = [
     undefined | ActionDtoShape_4e44b3c9d5db9e8e[]
 ][0];
@@ -3214,6 +3202,19 @@ export type ActionDtoShape_0c55f879b29d6886 = [
         temporaryThrottle?: ActionDtoShape_a25ed3effc2b8e8e;
         failureCause?: ActionDtoShape_5ab6d11f243a3d52;
         agentProcessExitAfterSwitch?: ActionDtoShape_b6af98e6956fdd81;
+    }
+][0];
+export type ActionDtoShape_0c577478f94fa507 = [
+    {
+        target: ActionDtoShape_1e4241bc00a9e9c8;
+        path: string;
+        rootPath?: string | undefined;
+        anchor?: ActionDtoShape_d27c0251e0226d16;
+        anchorSource?: 'diff' | 'file' | undefined;
+        view?: 'changes' | 'edit' | 'view' | undefined;
+        viewer?: 'text' | undefined;
+        blame?: boolean | undefined;
+        changesScope?: ActionDtoShape_76f11dabbfbb8298;
     }
 ][0];
 export type ActionDtoShape_0c5af103e06c9f0f = [

@@ -298,6 +298,25 @@ describe('appPaneReduce', () => {
         expect(getDetailsView(state, scopeId).tabState[tab.key]).toEqual(getDetailsView(openedState, scopeId).tabState[tab.key]);
     });
 
+    it('reapplies raw View to an existing file without replacing its editor or reading state', () => {
+        const scopeId = 'project:raw-file';
+        const tab = createFileTab('work.json');
+        const draft = { text: 'unsaved' };
+        let state = appPaneReduce(createAppPaneState({ maxScopesInMemory: 3 }), { type: 'openDetailsTab', scopeId, tab, openAs: 'pinned' });
+        state = appPaneReduce(state, { type: 'setDetailsTabState', scopeId, tabKey: tab.key,
+            nextState: { draft, view: { viewer: 'default', mode: 'diff', findQuery: 'needle', scrollLine: 8 } } });
+        const raw = { ...tab, resource: { ...tab.resource, fileViewer: 'text', fileView: 'view' } };
+        state = appPaneReduce(state, { type: 'openDetailsTab', scopeId, tab: raw, openAs: 'pinned' });
+        expect(getDetailsView(state, scopeId).tabs).toHaveLength(1);
+        expect(getDetailsView(state, scopeId).tabs[0].resource).toMatchObject({ fileViewer: 'text' });
+        expect(getDetailsView(state, scopeId).tabState[tab.key]).toEqual({ draft,
+            view: { viewer: 'text', mode: 'file', findQuery: 'needle', scrollLine: 8 } });
+        state = appPaneReduce(state, { type: 'setDetailsTabState', scopeId, tabKey: tab.key,
+            nextState: { draft, view: { viewer: 'default', mode: 'file' } } });
+        state = appPaneReduce(state, { type: 'openDetailsTab', scopeId, tab: raw, openAs: 'pinned' });
+        expect(getDetailsView(state, scopeId).tabState[tab.key]).toMatchObject({ draft, view: { viewer: 'text', mode: 'file' } });
+    });
+
     it('hands the sidebar Board to its Details tab without closing a different sidebar destination', () => {
         const scopeId = 'session:board-handoff';
         for (const tabId of ['board', 'git']) {

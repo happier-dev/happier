@@ -52,9 +52,9 @@ export function readProjectRouteCompanion(params: Readonly<Record<string, string
     return parsed.success ? parsed.data ?? null : null;
 }
 
-export function readProjectSelectedRouteResource(details: Pick<PaneDetailsStateView, 'isOpen' | 'tabs' | 'activeTabKey'> | null | undefined) {
+export function readProjectSelectedRouteResource(details: (Pick<PaneDetailsStateView, 'isOpen' | 'tabs' | 'activeTabKey'> & Partial<Pick<PaneDetailsStateView, 'tabState'>>) | null | undefined) {
     if (!details?.isOpen) return undefined;
-    const resource = parseSessionPaneUrlState(buildActiveDetailsRouteParams(details.tabs, details.activeTabKey))?.details;
+    const resource = parseSessionPaneUrlState(buildActiveDetailsRouteParams(details.tabs, details.activeTabKey, details.tabState))?.details;
     return resource?.kind === 'file' || resource?.kind === 'commit' ? resource : undefined;
 }
 
@@ -242,7 +242,7 @@ export function normalizeProjectDetailsSourceSurface(value: unknown): ProjectDet
 export function serializeProjectInitialResource(resource: ProjectFileRouteTarget | Readonly<{ kind: 'commit'; sha: string }> | null,
     previousFile?: ProjectFileRouteTarget | null): Record<string, string | undefined> {
     const params: Record<string, string | undefined> = { initialFile: undefined, initialCommit: undefined,
-        fileView: undefined, blame: undefined, fileOpenAs: undefined };
+        fileView: undefined, fileViewer: undefined, blame: undefined, fileOpenAs: undefined };
     for (const key of FILE_TARGET_ANCHOR_PARAM_KEYS) params[key] = undefined;
     // A standalone comparisonId is Project context. Only a parsed file comparison owns
     // these selector fields; let its canonical serializer name what must be withdrawn.

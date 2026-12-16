@@ -8,7 +8,7 @@ import { actionInputServerId } from './specs/definition.js';
 import { FindOptionsSchema } from './findActionSpecs.js';
 import { WorkspaceAnchorV1Schema } from '../workspace/anchors/v1.js';
 import { FileChangesScopeSchema } from '../scm/fileChangesScope.js';
-import { PluginUiResourceIntentV1Schema } from '../plugins/contributions/ui/resourceLinks.js';
+import { PluginUiResourceIntentV1Schema, PluginUiWorkspaceFileResourceIntentV1Schema } from '../plugins/contributions/ui/resourceLinks.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 export type WorkspaceActionId = typeof WORKSPACE_ACTION_IDS[number];
 
@@ -53,6 +53,8 @@ export const WorkspaceFileOpenInputSchema = lazyZodSchema(() => z.strictObject({
   anchor: z.optional(WorkspaceAnchorV1Schema),
   anchorSource: z.optional(z.enum(['file', 'diff'])),
   view: z.optional(z.enum(['view', 'changes', 'edit'])),
+  /** Explicit raw-source intent bypasses contributed viewers without entering Edit. */
+  viewer: z.optional(z.literal('text')),
   blame: z.optional(z.boolean()),
   changesScope: z.optional(FileChangesScopeSchema),
 }));
@@ -88,7 +90,7 @@ export const WORKSPACE_ACTION_INPUT_SCHEMAS = {
   'workspace.tabs.list': z.strictObject({}),
   'workspace.tabs.open': z.strictObject({ href: z.optional(id), tabId: z.optional(id), groupId: z.optional(id),
     file: z.optional(WorkspaceFileOpenInputSchema),
-    resource: z.optional(asProtocolZod(PluginUiResourceIntentV1Schema)),
+    resource: z.optional(z.union([asProtocolZod(PluginUiResourceIntentV1Schema), asProtocolZod(PluginUiWorkspaceFileResourceIntentV1Schema)])),
     present: z.optional(z.boolean()),
     find: z.optional(WorkspaceFindSeedSchema),
     beforeTabId: z.optional(z.nullable(id)), reuseExisting: z.optional(z.boolean()),

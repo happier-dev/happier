@@ -16,6 +16,15 @@ export const PluginUiResourceIntentV1Schema = defineProtocolObject({
 }, { policy: 'closed' });
 export type PluginUiResourceIntentV1 = ReturnType<typeof PluginUiResourceIntentV1Schema.parse>;
 
+/** Exact checkout file intent shared by host navigation and workspace Action admission. */
+export const PluginUiWorkspaceFileResourceIntentV1Schema = defineProtocolObject({
+    kind: defineProtocolLiteral('workspace_file'),
+    workspaceId: defineProtocolString({ minLength: 1 }),
+    machineId: defineProtocolString({ minLength: 1 }),
+    path: defineProtocolString({ minLength: 1 }),
+    viewer: defineProtocolLiteral('text').optional(),
+  }, { policy: 'closed' });
+
 /** Host navigation extends provider URL intents without widening provider lookup inputs. */
 export const PluginUiOpenResourceIntentV1Schema = defineProtocolUnion([
   PluginUiResourceIntentV1Schema,
@@ -48,6 +57,12 @@ export const PluginUiOpenResourceIntentV1Schema = defineProtocolUnion([
   }, { policy: 'closed' }),
 ]);
 export type PluginUiOpenResourceIntentV1 = ReturnType<typeof PluginUiOpenResourceIntentV1Schema.parse>;
+/** Live host requests may open an exact checkout file; stored Workflow links retain their existing grammar. */
+const hostOpenResourceIntentSchema = defineProtocolUnion([
+  PluginUiOpenResourceIntentV1Schema, PluginUiWorkspaceFileResourceIntentV1Schema,
+]);
+export type PluginUiHostOpenResourceIntentV1 = ReturnType<typeof hostOpenResourceIntentSchema.parse>;
+
 
 /**
  * The control that opened a presentation, in the guest's own viewport: a hosted frame's host maps it through the
@@ -65,10 +80,10 @@ export type PluginUiOpenResourceAnchorV1 = z.infer<typeof PluginUiOpenResourceAn
 
 /** One openResource request as it crosses the frame: the intent's own fields, plus an optional `anchor` beside them. */
 export function parsePluginUiOpenResourceRequestV1(payload: unknown):
-  { resource: PluginUiOpenResourceIntentV1; anchor?: PluginUiOpenResourceAnchorV1 } | null {
+  { resource: PluginUiHostOpenResourceIntentV1; anchor?: PluginUiOpenResourceAnchorV1 } | null {
   if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) return null;
   const { anchor, ...intent } = payload as Record<string, unknown>;
-  const resource = PluginUiOpenResourceIntentV1Schema.safeParse(intent);
+  const resource = hostOpenResourceIntentSchema.safeParse(intent);
   if (!resource.success) return null;
   if (anchor === undefined) return { resource: resource.data };
   const parsedAnchor = PluginUiOpenResourceAnchorV1Schema.safeParse(anchor);

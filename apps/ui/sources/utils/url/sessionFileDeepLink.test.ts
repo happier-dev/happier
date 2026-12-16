@@ -1,9 +1,22 @@
 import { describe, expect, it } from 'vitest';
 
 import { readCapturedFileReviewContext, buildCapturedWorkspaceFileLink, buildSessionFileDeepLink, buildWorkspaceFileLink, readWorkspaceFileLinkView, parseSearchFileTarget, parseSessionFileDeepLinkAnchor } from './sessionFileDeepLink';
-import { parseSessionPaneUrlState } from '@/components/sessions/panes/url/sessionPaneUrlState';
+import { buildActiveDetailsRouteParams, createSessionPaneDetailsTab, parseSessionPaneUrlState, serializeSessionPaneUrlState } from '@/components/sessions/panes/url/sessionPaneUrlState';
 
 describe('sessionFileDeepLink', () => {
+    it('retains explicit raw View intent through a Session URL, pane resource and copied URL', () => {
+        const href = buildWorkspaceFileLink({ target: { kind: 'session', sessionId: 's1', serverId: 'home-a' },
+            path: '.happier/designs/card/work.json', rootPath: '/repo', view: 'view', viewer: 'text' });
+        const params = Object.fromEntries(new URL(href, 'https://happier.test').searchParams);
+        const state = parseSessionPaneUrlState(params);
+        expect(state?.details).toMatchObject({ kind: 'file', rootPath: '/repo', viewer: 'text', view: 'view' });
+        if (!state?.details) throw new Error('Expected file destination');
+        const tab = createSessionPaneDetailsTab(state.details);
+        expect(readWorkspaceFileLinkView(tab?.resource)).toMatchObject({ viewer: 'text', view: 'view' });
+        expect(readWorkspaceFileLinkView(serializeSessionPaneUrlState(state))).toMatchObject({ viewer: 'text', view: 'view' });
+        if (!tab) throw new Error('Expected file tab');
+        expect(buildActiveDetailsRouteParams([tab], tab.key, { [tab.key]: { view: { viewer: 'default', mode: 'file' } } })).not.toHaveProperty('fileViewer');
+    });
     it('reloads a captured file without inventing a Session or Project and preserves its exact selector', () => {
         const comparison = { kind: 'workingTree' as const, comparisonId: 'captured-original', savedResult: { cwd: '/unprojected', resultId: 'result-original' } };
         const href = buildCapturedWorkspaceFileLink({ scope: { serverId: 'home', machineId: 'machine', rootPath: '/unprojected' }, path: 'src/a.ts', comparison, review: { reviewId: 'opened-review', roundOrdinal: 3 } });

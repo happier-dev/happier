@@ -9,6 +9,7 @@ import { useProjectInitialResource } from './useProjectInitialResource';
 import { buildProjectRouteHref, readProjectFileRouteTarget } from './projectRouteState';
 import { useFullscreenDetailsRouteController } from '@/components/workspaceCockpit/useFullscreenDetailsRouteController';
 import { useProjectRouteActions } from './useProjectRouteActions';
+import { buildWorkspaceFileViewPatch } from '@/components/workspaces/files/details/workspaceFileDetails/workspaceFileView';
 import { createWorkspaceFileDetailsTab } from '@/components/appShell/panes/details/fileDetailsTab';
 import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
@@ -35,6 +36,8 @@ function ProjectResourceProbe(_props: Readonly<{
     scopeId: string;
     tabs: NonNullable<AppPaneScopeApi['scopeState']>['details']['tabs'];
     detailsIsOpen: boolean;
+    tabState: NonNullable<AppPaneScopeApi['scopeState']>['details']['tabState'];
+    selectDefaultViewer: () => void;
     hide: () => void;
     right: NonNullable<AppPaneScopeApi['scopeState']>['right'] | undefined;
     initialFile: string | undefined;
@@ -60,6 +63,11 @@ function Body(props: Readonly<{ onDismiss?: () => void; workspaceRef?: Workspace
     const params = useDestinationParams<{ initialFile?: string }>();
     return React.createElement(ProjectResourceProbe, { scopeId: pane.scopeId, tabs: pane.scopeState?.details.tabs ?? [],
         detailsIsOpen: pane.scopeState?.details.isOpen ?? false, hide: pane.closeDetails,
+        tabState: pane.scopeState?.details.tabState ?? {},
+        selectDefaultViewer: () => {
+            const key = pane.scopeState?.details.activeTabKey;
+            if (key) pane.patchDetailsTabState(key, buildWorkspaceFileViewPatch(pane.scopeState?.details.tabState[key], { viewer: 'default', mode: 'file' }));
+        },
         right: pane.scopeState?.right,
         initialFile: params.initialFile, close: (path = 'src/index.ts') => pane.closeDetailsTab(`file:${path}`),
         selectFile: () => pane.openDetailsTab(createWorkspaceFileDetailsTab('src/current.ts'), { intent: 'pinned' }),
@@ -71,10 +79,11 @@ function Body(props: Readonly<{ onDismiss?: () => void; workspaceRef?: Workspace
         selectPage: () => actions.navigateToSegment({ segment: 'changes' }) });
 }
 
-function ReopenHarness() {
+function ReopenHarness(props: Readonly<{ raw?: boolean }> = {}) {
     const [state, setState] = React.useState(() => createWorkspaceState({ id: 'a', pinned: false, preview: false,
         target: { kind: 'project', params: { workspaceRefId: 'project-a', serverId: 'home-a', pageId: 'code',
             initialFile: 'docs/retry-guide.pdf', activeRootPath: '/repo', fileOpenAs: 'preview',
+            ...(props.raw ? { fileViewer: 'text', fileView: 'view' } : {}),
             layoutId: 'layout-a', comparisonId: 'comparison-a', right: 'files', codeKind: 'folder', codePath: 'docs' } } }));
     const current = React.useRef(state);
     current.current = state;
@@ -96,7 +105,7 @@ function ReopenHarness() {
         <Body />
         {React.createElement('ReopenResource', { params: state.tabs.a.target.params,
             open: (anchor?: FileTargetAnchor) => execute('workspace.tabs.open', { file: { target: { kind: 'project', workspaceRefId: 'project-a',
-                serverId: 'home-a', machineId: 'machine-a', rootPath: '/repo' }, path: 'docs/retry-guide.pdf', ...(anchor ? { anchor } : {}) }, mode: 'preview' }) })}
+                serverId: 'home-a', machineId: 'machine-a', rootPath: '/repo' }, path: 'docs/retry-guide.pdf', ...(props.raw ? { viewer: 'text', view: 'view' } : {}), ...(anchor ? { anchor } : {}) }, mode: 'preview' }) })}
     </DestinationInstanceHost></AppPaneProvider>;
 }
 
@@ -260,6 +269,23 @@ describe('project initial resource admission', () => {
         </DestinationInstanceHost></AppPaneProvider>);
         expect(dismissals).toBe(0);
     });
+    it('reapplies raw View after Default when the same file Action focuses the retained Project', async () => {
+        const screen = await renderScreen(<ReopenHarness raw />);
+        const probe = () => screen.root.findByType(ProjectResourceProbe).props;
+        const opener = () => screen.root.findByType('ReopenResource').props;
+        // Normalize the initial address through the actual Action/router before repeating it.
+        await act(async () => { expect(await opener().open()).toEqual({ ok: true }); });
+        const rawParams = opener().params;
+        expect(probe().tabState['file:docs/retry-guide.pdf'].view.viewer).toBe('text');
+        await act(async () => { probe().selectDefaultViewer(); });
+        expect(probe().tabState['file:docs/retry-guide.pdf'].view.viewer).toBe('default');
+        expect(opener().params).not.toHaveProperty('fileViewer');
+        await act(async () => { expect(await opener().open()).toEqual({ ok: true }); });
+        expect(opener().params).toEqual(rawParams);
+        expect(probe().tabs).toHaveLength(1);
+        expect(probe().tabState['file:docs/retry-guide.pdf'].view.viewer).toBe('text');
+    });
+
     it.each(['remove tab', 'hide pane'] as const)('retires a closed resource address (%s) and reopens the same PDF through the real file Action and navigation owner', async close => {
         const screen = await renderScreen(<ReopenHarness />);
         expect(screen.root.findByType(ProjectResourceProbe).props.initialFile).toBe('docs/retry-guide.pdf');
