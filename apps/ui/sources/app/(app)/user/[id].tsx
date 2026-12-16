@@ -21,6 +21,7 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 import { trackFriendsConnect } from '@/track';
 import { useAllSessions } from '@/sync/domains/state/storage';
+import { useProfile } from '@/sync/store/hooks';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { HappyError } from '@/utils/errors/errors';
 import { getAuthProvider } from '@/auth/providers/registry';
@@ -43,6 +44,7 @@ export default function UserProfileScreen() {
     const navigateToSession = useNavigateToSession();
     const { theme } = useUnistyles();
     const sessions = useAllSessions();
+    const viewerAccountId = useProfile(profile => profile?.id ?? null, ['id']);
     const isSessionVisible = useSessionRecordingVisibility();
     // This route is explicitly an active-Home social surface, so the runtime-
     // scoped decision is the exact one; a Session-qualified target is not known here.
@@ -156,6 +158,8 @@ export default function UserProfileScreen() {
         onPress: () => void;
         loading: boolean;
     }> = (() => {
+        // The Home reports no relationship for the viewer's own id, and refuses friending yourself.
+        if (viewerAccountId !== null && userProfile.id === viewerAccountId) return [];
         switch (userProfile.status) {
             case 'friend':
                 return [];

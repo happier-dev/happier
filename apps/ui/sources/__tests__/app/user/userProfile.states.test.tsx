@@ -123,4 +123,36 @@ describe('UserProfileScreen states', () => {
             profileState.auth.credentials = credentials;
         }
     });
+
+    it('offers friendship to another person but no friendship action on the viewer\'s own profile', async () => {
+        const profile = storage.getState().profile;
+        const resolveAs = async (screen: Awaited<ReturnType<typeof renderScreen>>, status: string) => {
+            await flushHookEffects({ cycles: 2, turns: 1 });
+            await React.act(async () => {
+                profileState.resolveProfile?.({ id: 'user-1', firstName: 'Ada', lastName: null, username: 'ada', bio: null,
+                    avatar: null, status, publicKey: null });
+                await flushHookEffects({ cycles: 2, turns: 1 });
+            });
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('@ada'));
+        };
+        const friendshipActions = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen
+            .findAll(node => typeof node.props.testID === 'string' && node.props.testID.startsWith('user-profile.friendship.'))
+            .map(node => node.props.testID as string);
+        try {
+            // Someone else with no relationship yet: the one forward action is offered.
+            storage.setState({ profile: { ...profile, id: 'viewer' } });
+            const other = await renderScreen(React.createElement(UserProfileScreen));
+            await resolveAs(other, 'none');
+            expect(friendshipActions(other)).toContain('user-profile.friendship.request');
+            await other.unmount();
+
+            // The Home reports `none` for the viewer's own id too; the page must not offer friendship to yourself.
+            storage.setState({ profile: { ...profile, id: 'user-1' } });
+            const own = await renderScreen(React.createElement(UserProfileScreen));
+            await resolveAs(own, 'none');
+            expect(friendshipActions(own)).toEqual([]);
+        } finally {
+            storage.setState({ profile });
+        }
+    });
 });
