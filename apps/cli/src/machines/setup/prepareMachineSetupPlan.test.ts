@@ -208,7 +208,7 @@ describe('Machine setup current-copy plan entry', () => {
     const sourceFacts = { 'account:preset': { firstPresence: { [key]: 'absent' as const } } };
     const exclusions = [{ ref, reason: 'not_selected' as const }];
     await fixture.client.updateMachineMetadata(metadata => ({ ...metadata,
-      setup: { version: 1, revision: 2, sources, exclusions, sourceFacts },
+      setup: { version: 1 as const, revision: 2, sources, exclusions, sourceFacts },
     }));
     const target = { homeId: 'srv_home', machineId: fixture.machine.id };
     const opaqueSources = projectManagedOpaqueSetupSourcesV1(sources);
