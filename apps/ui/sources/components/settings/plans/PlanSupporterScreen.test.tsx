@@ -737,6 +737,9 @@ describe('PlanSupporterScreen', () => {
         expect(shown).toContain('sessions on this server');
         expect(shown).not.toMatch(/Happier Cloud|\bFree\b/);
         expect(screen.root.findAllByProps({ testID: 'plan-history-stats' }).length).toBeGreaterThan(0);
+        // Export and Local history continue that section under its one title, never a second "Your history".
+        expect(shown.split(' | ')).not.toContain('Your history');
+        expect(screen.root.findAllByProps({ testID: 'plan-export-everything' }).length).toBeGreaterThan(0);
     });
 
     it('leaves the history card out on a self-hosted server that keeps everything, and keeps export under Your history', async () => {
@@ -749,6 +752,7 @@ describe('PlanSupporterScreen', () => {
         expect(screen.root.findAll((node) => node.props.testID === 'plan-history-stats')).toHaveLength(0);
         expect(screen.root.findAllByProps({ testID: 'plan-export-everything' }).length).toBeGreaterThan(0);
         expect(texts(screen.root as never)).not.toContain('Your history on this server');
+        expect(texts(screen.root as never).split(' | ')).toContain('Your history');
     });
 
     it('marks the Supporter Pack included for a supporter on Cloud, and links the leaving batch on Storage to Keep or let go', async () => {

@@ -69,12 +69,15 @@ export function PlanHistorySection() {
     return visibility.plans ? <PlanHistoryBody /> : <YourHistoryGroup totalSessions={null} />;
 }
 
-/** The way out, on every server: export everything, and the agent logs kept on your machines. */
-function YourHistoryGroup(props: Readonly<{ totalSessions: number | null }>) {
+/**
+ * The way out, on every server: export everything, and the agent logs kept on your machines. Under the history card it
+ * continues that section, so the page never shows "Your history" beside "Your history on this server".
+ */
+function YourHistoryGroup(props: Readonly<{ totalSessions: number | null; continuesHistory?: boolean }>) {
     const { theme } = useUnistyles();
     const router = useRouter();
     return (
-        <ItemGroup title={t('planSurface.yourHistoryTitle')}>
+        <ItemGroup testID="plan-your-history" {...(props.continuesHistory ? { header: 'none' as const } : { title: t('planSurface.yourHistoryTitle') })}>
             <Item
                 testID="plan-export-everything"
                 title={t('planSurface.exportEverything')}
@@ -173,7 +176,7 @@ export function PlanHistoryBody() {
         </ItemGroup>
         </LeavingSessionsProvider>
         ) : null}
-        <YourHistoryGroup totalSessions={summary?.sessions ?? null} />
+        <YourHistoryGroup totalSessions={summary?.sessions ?? null} continuesHistory={showHistory} />
         </>
     );
 }

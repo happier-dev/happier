@@ -327,7 +327,8 @@ export function PluginInstallOnMachinesSheet(
     .map((target) => target.serverIdentityId)).size > 1;
   const needsApproval = phase === 'review' && !running && summary.open > 0;
   const reviewNote = needsApproval ? t('settingsPlugins.multiInstall.footerNote') : null;
-  const subtitle = needsApproval ? t('settingsPlugins.multiInstall.reviewDescription') : null;
+  // "Confirm once to install it on all of them" holds only while this footer can confirm something.
+  const subtitle = needsApproval && summary.approvable > 0 ? t('settingsPlugins.multiInstall.reviewDescription') : null;
   const footer = React.useMemo(() => {
     if (phase === 'choose') {
       return (
