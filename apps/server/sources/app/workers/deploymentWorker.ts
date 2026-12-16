@@ -2,8 +2,9 @@ import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions
 import {
     DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1, PrivateBrokerEffectResultV1Schema, isPrivateBrokerEffectPendingV1,
 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
+import { DeploymentTimestampV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { claimHostedDeploymentInTx, isHostedDeploymentExecutionActiveInTx, recoverStaleHostedDeploymentInTx, settleHostedDeploymentInTx,
-    acknowledgeHostedProviderInTx, claimHostedProviderObservationInTx, readHostedProviderPendingPage, type HostedDeploymentExecution } from '@/app/deployments/deploymentService';
+    acknowledgeHostedProviderInTx, claimHostedProviderObservationInTx, deferHostedProviderObservationInTx, readHostedProviderPendingPage, type HostedDeploymentExecution } from '@/app/deployments/deploymentService';
 import { deploymentWriteIsolationLevel } from '@/app/deployments/deploymentEnvironmentService';
 import { submitPrivateBrokerOperation, submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 
@@ -240,7 +241,16 @@ export function startDeploymentWorker(options: Readonly<{
                     } else {
                         const code = observed.errorCode ?? observed.error;
                         if (code === 'broker_operation_outcome_uncertain' || code === 'provider_request_failed') {
-                            nextDeadline = Math.min(nextDeadline, next);
+                            const details = observed.details;
+                            const reset = observed.failureCause?.httpStatus === 429 && details && typeof details === 'object' && 'resetAtMs' in details
+                                ? DeploymentTimestampV1Schema.safeParse(details.resetAtMs) : undefined;
+                            const due = reset?.success ? Math.max(next, reset.data) : next;
+                            if (due > next) {
+                                await inTx(tx => deferHostedProviderObservationInTx(tx, claimed.execution, next, due), {
+                                    ...queryScope, isolationLevel: deploymentWriteIsolationLevel(),
+                                });
+                            }
+                            nextDeadline = Math.min(nextDeadline, due);
                             continue;
                         }
                         await settleHostedDeployment(claimed.execution, { error: code,

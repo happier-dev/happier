@@ -994,6 +994,23 @@ export async function claimHostedProviderObservationInTx(tx: Tx, input: Readonly
         proof: receipt.brokerEffect, providerDeploymentId: pendingAtProvider.providerDeploymentId };
 }
 
+/** Extend the current observation's existing deadline only while its claim still owns that deadline. */
+export async function deferHostedProviderObservationInTx(tx: Tx, execution: HostedDeploymentExecution,
+    claimedDueAtMs: number, nextObservationAtMs: number,
+) {
+    await lockDeploymentEnvironmentInTx(tx, execution.environmentId);
+    const row = await readDeploymentTransitionRowInTx(tx, execution);
+    if (!hostedExecutions.has(execution) || !row || row.state !== 'running' || row.cancelRequestedAt
+        || row.revision !== execution.revision || row.requestedByAccountId !== execution.requesterAccountId
+        || row.actionOperationId !== execution.actionOperationId) return;
+    const receipt = readHostedDeploymentReceipt(row.acceptedHostedOperation);
+    const pending = receipt?.pendingAtProvider;
+    if (!pending || pending.nextObservationAtMs !== claimedDueAtMs) return;
+    await tx.deployment.update({ where: { id: row.id }, data: {
+        acceptedHostedOperation: { ...receipt, pendingAtProvider: { ...pending, nextObservationAtMs } },
+    }, select: { id: true } });
+}
+
 type HostedDeploymentSettlementState = 'succeeded' | 'failed' | 'cancelled' | 'running_unverified' | 'outcome_unknown';
 
 export async function settleHostedDeploymentInTx(tx: Tx, execution: HostedDeploymentExecution, outcome: HostedDeploymentOutcome,

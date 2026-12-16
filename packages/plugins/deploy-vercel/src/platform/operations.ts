@@ -6,6 +6,7 @@ import type {
   DeploymentTargetRepositoryAccessV1,
   DeploymentTargetRoleFailureV1, DeploymentTargetRoleResultV1,
 } from '@happier-dev/plugin-sdk';
+import { parseProviderResetAt } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { HttpMethod, HttpResponse, HttpService } from '@happier-dev/plugin-sdk/http';
 import { projectVercelDeploymentAddresses } from './addresses.js';
 import type { VercelEnvironment, VercelSelection } from './selection.js';
@@ -151,6 +152,14 @@ async function send(context: VercelPlatformContext, url: string, operation: Verc
   // A received response remains evidence even if cancellation arrives with it.
   const value = response.status < 200 || response.status >= 300 ? body(response) : null;
   const nativeError = record(value) && record(value.error) ? value.error : undefined;
+  if (intent === 'read' && phase === 'observe' && response.status === 429) {
+    const limit = nativeError && record(nativeError.limit) ? nativeError.limit : undefined;
+    const { resetAtMs } = parseProviderResetAt({ headers: response.headers, nowMs: context.now(),
+      body: { resetAtMs: limit?.resetMs }, timestampEvidence: [limit?.reset] });
+    throw new PluginError({ code: 'provider_request_failed', retryable: true,
+      details: { phase, ...(resetAtMs === null ? {} : { resetAtMs }) },
+      failureCause: { phase: 'deployment.provider.observe', errorClass: 'Error', errorCode: 'rate_limited', httpStatus: 429 } });
+  }
   // A server error after dispatch can describe the response failure even when the effect committed.
   const uncertainWrite = intent === 'write' && response.status >= 500;
   if (uncertainWrite || nativeError) {
@@ -181,8 +190,8 @@ export async function sendVercelDeploymentMutation(context: VercelPlatformContex
   }
 }
 
-export function requestVercelDeployment(providerIdentity: ProjectCoordinates, id: string, context: VercelPlatformContext) {
-  return send(context, endpoint(`/v13/deployments/${encodeURIComponent(id)}`, providerIdentity.providerAccountId), ['read', 'GET']);
+export function requestVercelDeployment(providerIdentity: ProjectCoordinates, id: string, context: VercelPlatformContext, phase?: 'observe') {
+  return send(context, endpoint(`/v13/deployments/${encodeURIComponent(id)}`, providerIdentity.providerAccountId), ['read', 'GET'], undefined, phase);
 }
 function rejected(response: HttpResponse, phase: Phase): DeploymentTargetRoleFailureV1 | null {
   if (response.status >= 200 && response.status < 300) return null;
@@ -363,7 +372,7 @@ export async function observeVercelDeployment(input: ObservationInput, context: 
   context.signal.throwIfAborted();
   if (!input.providerDeploymentId) return failure('outcome_unknown', 'observe');
   try {
-    return observation(await requestVercelDeployment(input.providerIdentity, input.providerDeploymentId, context),
+    return observation(await requestVercelDeployment(input.providerIdentity, input.providerDeploymentId, context, 'observe'),
       context, 'observe', { id: input.providerDeploymentId, project: input.providerIdentity.providerResourceId,
         environment: input.providerIdentity.providerEnvironment, ...options });
   } catch (error) {

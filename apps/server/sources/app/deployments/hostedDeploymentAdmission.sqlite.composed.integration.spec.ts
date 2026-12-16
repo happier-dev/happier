@@ -450,6 +450,9 @@ describe('hosted deployment admission', () => {
             let nativeRollbacks = 0;
             let rollbackSourceReady = false;
             const statusReads: string[] = [];
+            let rateLimitResetAtMs: number | undefined;
+            let servedRateLimit = false;
+            let resumedStatusReadAtMs = 0;
             const failedObserveResponses: number[] = [];
             let failNextCustodyRead = false;
             let interruptNextProviderBody = false;
@@ -477,6 +480,13 @@ describe('hosted deployment admission', () => {
                 if (targetUrl.pathname.startsWith('/v13/deployments/')) {
                     const id = targetUrl.pathname.split('/').at(-1)!;
                     statusReads.push(id);
+                    if (id === 'dpl_exact_2' && !servedRateLimit) {
+                        servedRateLimit = true;
+                        rateLimitResetAtMs = (Math.ceil(Date.now() / 1000) + 3) * 1000;
+                        return Response.json({ error: { code: 'rate_limited' } }, { status: 429,
+                            headers: { 'x-ratelimit-reset': String(rateLimitResetAtMs / 1000) } });
+                    }
+                    if (id === 'dpl_exact_2') resumedStatusReadAtMs = Date.now();
                     if (interruptNextProviderBody) {
                         interruptNextProviderBody = false;
                         return new Response(new ReadableStream({
@@ -652,6 +662,14 @@ describe('hosted deployment admission', () => {
                         expect(statusReads).toEqual([]);
                         nativeStatus.set('dpl_exact_2', 'READY');
                         worker = startDeploymentWorker();
+                        await vi.waitFor(async () => {
+                            expect(rateLimitResetAtMs).toBeDefined();
+                            expect(await readReceipt(secondId)).toMatchObject({ state: 'running', revision: pending.revision,
+                                acceptedHostedOperation: { pendingAtProvider: { nextObservationAtMs: rateLimitResetAtMs } } });
+                        }, { timeout: 2500 });
+                        expect(statusReads).toEqual(['dpl_exact_2']);
+                        await worker.stop();
+                        worker = startDeploymentWorker();
                         const peer = startDeploymentWorker();
                         try {
                             await vi.waitFor(async () => expect(await readReceipt(secondId)).toMatchObject({
@@ -663,7 +681,8 @@ describe('hosted deployment admission', () => {
                         }
                         expect(await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: targetLinkId } }))
                             .toMatchObject({ activeDeploymentId: secondId, revision: secondProof.request.expectedTargetLinkRevision + 1 });
-                        expect(statusReads).toEqual(['dpl_exact_2']);
+                        expect(statusReads).toEqual(['dpl_exact_2', 'dpl_exact_2']);
+                        expect(resumedStatusReadAtMs).toBeGreaterThanOrEqual(rateLimitResetAtMs!);
                         expect((await privateSubmit(secondProof)).json()).toMatchObject({ ok: true,
                             result: { state: 'queued', providerDeploymentId: 'dpl_exact_2' } });
                         expect(nativeDeploys).toBe(2);
@@ -702,7 +721,7 @@ describe('hosted deployment admission', () => {
                             .toMatchObject({ state: 'failed' }), { timeout: 5000 });
                         expect(await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: targetLinkId } }))
                             .toMatchObject({ activeDeploymentId: rollbackProof.request.operationId });
-                        expect(statusReads).toEqual(['dpl_exact_2', 'dpl_exact_3']);
+                        expect(statusReads).toEqual(['dpl_exact_2', 'dpl_exact_2', 'dpl_exact_3']);
 
                         mutationResponseLost = true;
                         const lostProof = await signEffect({ ...deployProof.request, operationId: randomUUID(),
@@ -726,7 +745,7 @@ describe('hosted deployment admission', () => {
                             .toMatchObject({ deploymentId: lostProof.request.operationId, state: 'outcome_unknown' });
                         expect((await privateSubmit(lostProof)).json()).toMatchObject({ ok: false, errorCode: 'broker_operation_outcome_uncertain' });
                         expect(nativeDeploys).toBe(4);
-                        expect(statusReads).toEqual(['dpl_exact_2', 'dpl_exact_3']);
+                        expect(statusReads).toEqual(['dpl_exact_2', 'dpl_exact_2', 'dpl_exact_3']);
 
                         mutationResponseLost = false;
                         const retriedProof = await signEffect({ ...deployProof.request, operationId: randomUUID(),
@@ -742,7 +761,7 @@ describe('hosted deployment admission', () => {
                             const receipt = await readReceipt(retriedProof.request.operationId);
                             expect({ state: receipt.state, failedObserveResponses, statusReads, nativeDeploys }).toEqual({
                                 state: 'succeeded', failedObserveResponses: [503, 503],
-                                statusReads: ['dpl_exact_2', 'dpl_exact_3', 'dpl_exact_5', 'dpl_exact_5'], nativeDeploys: 5,
+                                statusReads: ['dpl_exact_2', 'dpl_exact_2', 'dpl_exact_3', 'dpl_exact_5', 'dpl_exact_5'], nativeDeploys: 5,
                             });
                         }, { timeout: 15000 });
                         failNextCustodyRead = false;

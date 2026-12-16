@@ -96,5 +96,7 @@ function projectBrokerResult(input: PrivateBrokerEffectRequestV1, output: unknow
 function projectBrokerError(error: unknown) {
     if (!isPluginError(error)) return failure('broker_operation_outcome_uncertain');
     const code = error.code === 'outcome_unknown' ? 'broker_operation_outcome_uncertain' : error.code;
-    return { ...failure(code), failureCause: projectActionFailureCauseV1(error, 'deployment.vercel.broker') };
+    const failureCause = projectActionFailureCauseV1(error, 'deployment.vercel.broker');
+    return { ...failure(code), failureCause,
+        ...(failureCause.httpStatus === 429 ? { details: error.data.details } : {}) };
 }
