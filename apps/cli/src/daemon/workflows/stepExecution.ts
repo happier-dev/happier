@@ -1,7 +1,7 @@
 import type { SessionInputAttention } from '@/session/services/sessionInputAttention';
 import type { StoredCredentials } from '@/persistence';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
-import { isActionOutcomeUnknownErrorCodeV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { sanitizeSessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
@@ -28,6 +28,7 @@ import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/r
 import { decodeExecutionRunResultObservation } from '@happier-dev/protocol/execution/runs/resultContract';
 import { resolveWorkflowStepResultContractV1, type WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 import { isWorkflowJsonObject } from './workflowValues';
+import { withWorkflowActionFailureRequestId } from './actionApproval';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import type { MentionRefV1, PortableComposerAttachmentV1, ExecutionRunResultContractV1, SessionInputAdmissionResultV1, SessionInputSourceAuthorityV1, SessionInputWorkflowV2 } from '@happier-dev/protocol';
 
@@ -122,7 +123,10 @@ export type WorkflowDetachedExecutionRunObservation =
 export type WorkflowPendingExecutionRunStopObservation = Readonly<{
   kind: 'unresolved';
   code: string;
+  failureCause?: ActionFailureCauseV1;
 }>;
+
+type WorkflowRunSettlementRefusal = Pick<ActionExecuteFailure, 'ok' | 'errorCode' | 'requestId' | 'failureCause'>;
 
 /**
  * A successful host stop retires host custody, but does not prove that the
@@ -130,12 +134,13 @@ export type WorkflowPendingExecutionRunStopObservation = Readonly<{
  * consume this same classification and project it into their own result union.
  */
 function classifyWorkflowPendingExecutionRunStop(
-  stopped: Readonly<{ ok: true }> | Readonly<{ ok: false; errorCode: string }>,
+  refusal: WorkflowRunSettlementRefusal | undefined,
 ): WorkflowPendingExecutionRunStopObservation {
-  return {
-    kind: 'unresolved',
-    code: stopped.ok ? 'workflow_outcome_unresolved' : stopped.errorCode,
-  };
+  const failureCause = refusal?.requestId
+    ? withWorkflowActionFailureRequestId(refusal.failureCause, refusal.requestId)
+    : refusal?.failureCause;
+  return { kind: 'unresolved', code: refusal?.errorCode ?? 'workflow_outcome_unresolved',
+    ...(failureCause ? { failureCause } : {}) };
 }
 
 export type WorkflowPendingExecutionRunStopSettlement =
@@ -145,34 +150,38 @@ export type WorkflowPendingExecutionRunStopSettlement =
 /**
  * Stops one owned pending input through the canonical `execution.run.stop`
  * owner, then reads the exact input once more through the canonical Run
- * projection. Only a definitive fact observed there — the committed result,
- * a failed turn, or the host-cancelled turn — becomes the step outcome. Stop
- * acceptance alone never does, so a still-active or unobservable input stays
- * unresolved stop custody for recovery. Live execution and recovery share
- * this one settlement so a cancelled step never loses a result the host had
- * already committed.
+ * projection. The exact input receipt, including a failed Send with unknown
+ * delivery, determines the outcome. A still-active or unobservable input
+ * keeps Stop custody unresolved, with the original Action refusal when present.
  */
 export async function stopWorkflowPendingExecutionRunInput(params: Readonly<{
   runId: string;
   localInputId: string;
-  stop: () => Promise<Parameters<typeof classifyWorkflowPendingExecutionRunStop>[0]>;
-  get: Parameters<typeof observeWorkflowDetachedExecutionRunInput>[0]['get'];
+  stop: () => Promise<Readonly<{ ok: true }> | WorkflowRunSettlementRefusal>;
+  get: (request: Readonly<{ runId: string; includeStructured: false }>)
+    => Promise<Readonly<{ ok: true; result: unknown }> | WorkflowRunSettlementRefusal>;
   observe?: typeof observeWorkflowDetachedExecutionRunInput;
 }>): Promise<WorkflowPendingExecutionRunStopSettlement> {
   const stopped = await params.stop();
+  let refusal = stopped.ok ? undefined : stopped;
   let observed: WorkflowDetachedExecutionRunObservation;
   try {
     observed = await (params.observe ?? observeWorkflowDetachedExecutionRunInput)({
       runId: params.runId,
       localInputId: params.localInputId,
-      get: params.get,
+      get: async request => {
+        const response = await params.get(request);
+        if (response.ok) return response.result;
+        refusal ??= response;
+        return null;
+      },
     });
   } catch {
-    return classifyWorkflowPendingExecutionRunStop(stopped);
+    return classifyWorkflowPendingExecutionRunStop(refusal);
   }
   if (observed.kind === 'pending' || (observed.kind === 'outcome_uncertain'
       && !isActionOutcomeUnknownErrorCodeV1(observed.code))) {
-    return classifyWorkflowPendingExecutionRunStop(stopped);
+    return classifyWorkflowPendingExecutionRunStop(refusal);
   }
   return observed;
 }

@@ -58,7 +58,7 @@ type RecoveredInvocationPublisher = (input: Readonly<{
 }>) => Promise<void>;
 
 export type WorkflowInvocationRecoveryObservation = (
-  | Readonly<{ kind: 'unresolved'; code?: string; waitForCompletion?: () => Promise<void>;
+  | Readonly<{ kind: 'unresolved'; code?: string; failureCause?: ActionFailureCauseV1; waitForCompletion?: () => Promise<void>;
     setupConsentOutput?: Readonly<{ operation: ActionOperationSnapshotV1 }> }>
   | Readonly<{ kind: 'completed'; result: JsonValue; usage?: WorkflowUsageV1 }>
   | Readonly<{ kind: 'skipped'; code?: string; usage?: WorkflowUsageV1 }>

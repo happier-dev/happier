@@ -367,17 +367,14 @@ async function settleOwnedRunInputAfterAbort(params: Readonly<{
       { sessionId: params.sessionId, runId: params.runId },
       settlementContext,
     ),
-    get: async (request) => {
-      const result = await params.deps.actionExecutor.execute(
-        'execution.run.get',
-        { sessionId: params.sessionId, ...request },
-        settlementContext,
-      );
-      return result.ok ? result.result : null;
-    },
+    get: async request => await params.deps.actionExecutor.execute(
+      'execution.run.get',
+      { sessionId: params.sessionId, ...request },
+      settlementContext,
+    ),
   });
   return settled.kind === 'unresolved'
-    ? { kind: 'outcome_uncertain', code: settled.code }
+    ? { ...settled, kind: 'outcome_uncertain' }
     : projectObservation(settled);
 }
 

@@ -1722,6 +1722,9 @@ describe('workflow detached Execution Run step executor', () => {
   });
 
   it('settles cancellation through the canonical stop owner and reports uncertainty when stop custody is unknown', async () => {
+    const requestId = 'stop-invocation';
+    const failureCause = { phase: 'execution.run.stop', errorClass: 'Error',
+      errorCode: 'execution_run_target_unavailable', httpStatus: 503 } as const;
     const controller = new AbortController();
     const actionExecutor = {
       execute: vi.fn(async (actionId: string, value: unknown, context?: RpcActionExecutorContext) => {
@@ -1733,7 +1736,7 @@ describe('workflow detached Execution Run step executor', () => {
         if (actionId === 'execution.run.stop') {
           expect(input).toEqual({ sessionId: null, runId: 'run-existing' });
           expect(context?.signal).toBeUndefined();
-          return { ok: false as const, errorCode: 'execution_run_failed', error: 'custody unknown' };
+          return { ok: false as const, errorCode: 'execution_run_failed', error: 'custody unknown', requestId, failureCause };
         }
         throw new Error(`unexpected action ${actionId}`);
       }),
@@ -1755,17 +1758,23 @@ describe('workflow detached Execution Run step executor', () => {
     });
 
     await expect(execute(params as never)).resolves.toEqual({
-      kind: 'outcome_uncertain', code: 'execution_run_failed',
+      kind: 'outcome_uncertain', code: 'execution_run_failed', failureCause: { ...failureCause, requestId },
     });
     expect(actionExecutor.execute.mock.calls.map(([actionId]) => actionId))
       .toEqual(['execution.run.get', 'execution.run.stop', 'execution.run.get']);
   });
 
-  it('does not treat successful host stop acceptance as provider-terminal cancellation', async () => {
+  it.each(['pending', 'refused'] as const)('leaves successful Stop unresolved when the exact Get is %s', async (read) => {
+    const requestId = 'read-after-stop';
+    const failureCause = { phase: 'execution.run.get', errorClass: 'Error',
+      errorCode: 'execution_run_target_unavailable', httpStatus: 503 } as const;
     const controller = new AbortController();
     const actionExecutor = {
       execute: vi.fn(async (actionId: string, _input: unknown, context?: RpcActionExecutorContext) => {
         if (actionId === 'execution.run.get') {
+          if (controller.signal.aborted && read === 'refused') {
+            return { ok: false as const, errorCode: 'execution_run_target_unavailable', error: 'read refused', requestId, failureCause };
+          }
           controller.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
           // The host projection still reports the exact input active after
           // stop acceptance: no definitive fact, so custody stays unresolved.
@@ -1794,7 +1803,9 @@ describe('workflow detached Execution Run step executor', () => {
         },
       },
     }) as never)).resolves.toEqual({
-      kind: 'outcome_uncertain', code: 'workflow_outcome_unresolved',
+      kind: 'outcome_uncertain',
+      ...(read === 'pending' ? { code: 'workflow_outcome_unresolved' }
+        : { code: 'execution_run_target_unavailable', failureCause: { ...failureCause, requestId } }),
     });
     expect(actionExecutor.execute.mock.calls.map(([actionId]) => actionId))
       .toEqual(['execution.run.get', 'execution.run.stop', 'execution.run.get']);

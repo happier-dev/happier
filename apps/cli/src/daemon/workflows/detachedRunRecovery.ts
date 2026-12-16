@@ -1,3 +1,4 @@
+import { parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ExecutionRunGetResponseSchema, ExecutionRunStopResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
@@ -9,7 +10,7 @@ type RunActionExecutor = Readonly<{
     actionId: 'execution.run.get' | 'execution.run.stop',
     request: Readonly<{ sessionId: null; runId: string; includeStructured?: false }>,
     context: Readonly<{ surface: 'agent'; authority: 'account_automation'; executionRunTargetMachineId: string; signal?: AbortSignal }>,
-  ) => Promise<Readonly<{ ok: true; result: unknown }> | Readonly<{ ok: false; errorCode: string }>>;
+  ) => Promise<Readonly<{ ok: true; result: unknown }> | Pick<ActionExecuteFailure, 'ok' | 'errorCode' | 'requestId' | 'failureCause'>>;
 }>;
 
 /** Observe and retire exact detached-input custody through its existing Run owner. */
@@ -36,8 +37,11 @@ export async function observeWorkflowDetachedRunRecovery(params: Readonly<{
     // port as Action completion rather than attempting a fresh Home admission.
     const result = actionId === 'execution.run.get'
       ? await params.nativeActionRuns.get(request.runId, context.signal)
-      : ExecutionRunStopResponseSchema.parse(await params.nativeActionRuns.stop(request.runId, context.signal));
-    return { ok: true, result };
+      : await params.nativeActionRuns.stop(request.runId, context.signal);
+    return parseActionExecuteFailure(result) ?? {
+      ok: true,
+      result: actionId === 'execution.run.stop' ? ExecutionRunStopResponseSchema.parse(result) : result,
+    };
   };
   let actionFailure: string | null = null;
   let retainedRun: ReturnType<typeof ExecutionRunGetResponseSchema.parse>['run'] | undefined;
@@ -109,7 +113,7 @@ export async function observeWorkflowDetachedRunRecovery(params: Readonly<{
         const parsed = ExecutionRunGetResponseSchema.safeParse(result.result);
         retainedRun = parsed.success && parsed.data.run.runId === execution.runId ? parsed.data.run : undefined;
       }
-      return result.ok ? result.result : null;
+      return result;
     },
     observe: observeRun,
   });

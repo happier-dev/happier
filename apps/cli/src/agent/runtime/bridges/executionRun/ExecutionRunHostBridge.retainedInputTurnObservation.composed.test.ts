@@ -571,7 +571,8 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         }
     });
 
-    it('preserves the original OpenCode Send cause in Workflow History when managed exit wins Stop', async () => {
+    it.each(['managed exit', 'refused read'] as const)(
+      'preserves the typed receipt from %s during retained Workflow Stop settlement', async (outcome) => {
         const requester = { accountId: 'original-requester', serverId: 'test-home', machineId: 'machine-1', installationId: 'installation-1' };
         const { accountId, machineId } = requester;
         const runId = 'retained-open-code-stop';
@@ -616,6 +617,24 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
                 throw new Error(`Send settled before OpenCode accepted the HTTP input: ${JSON.stringify(result)}`);
             })]);
             const actions = createActionExecutor(rpc);
+            if (outcome === 'refused read') {
+                const requestId = 'host-read-after-stop';
+                const failureCause = { phase: 'execution.run.get', errorClass: 'Error',
+                    errorCode: 'execution_run_target_unavailable', httpStatus: 503 } as const;
+                let stopped = false;
+                const recovered = await observeWorkflowDetachedRunRecovery({ machineId, actionExecutor: actions, nativeActionRuns: {
+                    stop: async () => {
+                        stopped = true;
+                        return { ok: true };
+                    },
+                    get: async () => stopped ? { ok: false, errorCode: 'execution_run_target_unavailable',
+                        error: 'Run observation refused', requestId, failureCause } : await read(),
+                } }, { execution: invocation.progress.execution, terminalParent: true, cancellationRequested: true });
+                expect(recovered).toEqual({ kind: 'unresolved', code: 'execution_run_target_unavailable',
+                    failureCause: { ...failureCause, requestId } });
+                expect(provider.submissions).toEqual([[{ type: 'text', text: 'Send from Workflow' }]]);
+                return;
+            }
             const stop = vi.fn(async () => {
                 // The native process exits after recovery reads the pending input and before Stop reaches the Run.
                 await provider.exitProcess();
