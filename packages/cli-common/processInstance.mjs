@@ -27,21 +27,40 @@ export function parseLinuxProcStartTime(statText) {
   return readLinuxProcStartTicks(parseLinuxProcFields(statText));
 }
 
+// `pid_t` is a signed 32-bit integer; Node refuses larger values with ERR_INVALID_ARG_TYPE rather
+// than an OS errno, so a value outside that range cannot name a process and is gone, not unknown.
+const MAX_PROCESS_ID = 2_147_483_647;
+
+function canNameAProcess(value) {
+  return Number.isInteger(value) && value > 0 && value <= MAX_PROCESS_ID;
+}
+
+function observeSignalAddress(address, killImpl) {
+  try {
+    killImpl(address, 0);
+    return { status: 'alive', reason: 'signal_probe' };
+  } catch (error) {
+    if (error?.code === 'ESRCH') return { status: 'dead', reason: 'not_found' };
+    // POSIX EPERM is evidence of a process we cannot signal. Other failures remain inconclusive.
+    if (error?.code === 'EPERM') return { status: 'alive', reason: 'permission_denied_but_present' };
+    // Any other failure is no evidence of absence.
+    return { status: 'inconclusive', reason: error?.code ?? 'liveness_probe_failed', error };
+  }
+}
+
+/**
+ * The one answer to "is this pid still there?" for TS and plain-JS callers
+ * (`@happier-dev/cli-common/process` maps it to its tri-state contract).
+ */
 export function observeProcessLivenessSync(pid, {
   killImpl = process.kill,
   platform = process.platform,
   readFileSyncImpl = readFileSync,
 } = {}) {
   const n = Number(pid);
-  if (!Number.isFinite(n) || n <= 0) return { status: 'dead', reason: 'invalid_pid' };
-  let reason = 'signal_probe';
-  try {
-    killImpl(n, 0);
-  } catch (error) {
-    if (error?.code === 'ESRCH') return { status: 'dead', reason: 'not_found' };
-    if (error?.code === 'EPERM') reason = 'permission_denied_but_present';
-    else return { status: 'inconclusive', reason: error?.code ?? 'liveness_probe_failed', error };
-  }
+  if (!canNameAProcess(n)) return { status: 'dead', reason: 'invalid_pid' };
+  const observed = observeSignalAddress(n, killImpl);
+  if (observed.status !== 'alive') return observed;
   if (platform === 'linux') {
     try {
       const stat = readFileSyncImpl(`/proc/${n}/stat`, 'utf8');
@@ -52,7 +71,16 @@ export function observeProcessLivenessSync(pid, {
       }
     } catch {}
   }
-  return { status: 'alive', reason };
+  return observed;
+}
+
+/**
+ * Process-group presence through the same errno rules. A positive group id is required and
+ * translated to the negative kill(2) address; 0 and 1 would address our own group / every process.
+ */
+export function observeProcessGroupLivenessSync(processGroupId, { killImpl = process.kill } = {}) {
+  if (!canNameAProcess(processGroupId) || processGroupId <= 1) return { status: 'dead', reason: 'invalid_pid' };
+  return observeSignalAddress(-processGroupId, killImpl);
 }
 
 function linuxProcStartTimeMs(ticks) {

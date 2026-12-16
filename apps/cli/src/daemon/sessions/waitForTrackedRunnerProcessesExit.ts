@@ -1,3 +1,4 @@
+import { isPidProvablyAbsent } from '@happier-dev/cli-common/process';
 import { readProcessRunState, type ProcessRunState } from '@/daemon/processRunState';
 import { logger } from '@/ui/logger';
 import type { TrackedSession } from '../types';
@@ -37,8 +38,13 @@ type PhysicalExitWaitParams = Readonly<{
   onExitObserved?: (pid: number, exit: Readonly<{ reason: 'process-missing'; code: null; signal: null }>) => void | Promise<void>;
 }>;
 
+async function readAdoptedRunnerState(pid: number): Promise<ProcessRunState> {
+  if (process.platform === 'linux') return isPidProvablyAbsent(pid) ? 'dead' : 'servable';
+  return readProcessRunState(pid);
+}
+
 export async function waitForTrackedRunnerProcessesExit(params: PhysicalExitWaitParams): Promise<boolean> {
-  const readRunState = params.readRunState ?? readProcessRunState;
+  const readRunState = params.readRunState ?? readAdoptedRunnerState;
   const runnersByPid = new Map(params.runners.map(runner => [runner.pid, runner]));
   const remaining = new Set(
     params.runners

@@ -27,6 +27,11 @@ export function observeProcessLivenessSync(
   boundary?: ProcessLivenessBoundary,
 ): ProcessLivenessObservation;
 
+export function observeProcessGroupLivenessSync(
+  processGroupId: unknown,
+  boundary?: Pick<ProcessLivenessBoundary, 'killImpl'>,
+): ProcessLivenessObservation;
+
 export function parseLinuxProcStartTime(statText: unknown): string | null;
 export function parseLinuxProcStartTimeMs(statText: unknown): number | null;
 export function parseLinuxProcStat(statText: unknown): Readonly<{

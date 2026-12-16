@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
+import { readFile } from 'node:fs/promises';
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -14,12 +15,23 @@ import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegis
 import { readProcessIdentityByPid } from '@/daemon/processIdentity';
 import { listSessionMarkers, writeSessionMarker } from '@/daemon/sessionRegistry';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { waitForTrackedRunnerProcessesExit } from '@/daemon/sessions/waitForTrackedRunnerProcessesExit';
 import { persistAcceptedSpawnMarker } from '@/daemon/spawn/persistAcceptedSpawnMarker';
 import { readDaemonState, writeDaemonState } from '@/persistence';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 
 import { requestSessionStop } from './requestSessionStop';
+
+// The launcher blocks in a real pipe read so its exited child remains in procfs until Stop returns.
+const HOLD_UNREAPED_RUNNER = `
+    const { spawn } = require('node:child_process');
+    const { readSync, writeSync } = require('node:fs');
+    const runner = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    writeSync(1, String(runner.pid));
+    readSync(0, Buffer.alloc(1));
+    if (runner.exitCode === null && runner.signalCode === null) runner.kill();
+`;
 
 describe('local Session Stop with a persisted runner marker', () => {
     let homeDirectory: string;
@@ -46,19 +58,30 @@ describe('local Session Stop with a persisted runner marker', () => {
         expect(log).toHaveBeenCalledWith(expect.stringContaining('No daemon running'));
     });
 
-    it.each(['missing daemon', 'crashed daemon', 'recycled PID', 'lost daemon response', 'terminal-launched runner'] as const)(
+    const stopModes = ['missing daemon', 'crashed daemon', 'recycled PID', 'lost daemon response', 'terminal-launched runner',
+        ...(process.platform === 'linux' ? ['unreaped runner'] as const : [])] as const;
+    it.each(stopModes)(
         'handles a plain runner with a %s', async mode => {
             const sessionId = '40190274-058d-4c95-9348-5bd4a8f09f21';
-            const child = spawn(process.execPath, ['-e', "process.send('ready'); setInterval(() => {}, 1000)"], {
-                stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-            });
+            const unreapedRunner = mode === 'unreaped runner';
+            const child = unreapedRunner
+                ? spawn(process.execPath, ['-e', HOLD_UNREAPED_RUNNER], { stdio: ['pipe', 'pipe', 'ignore'] })
+                : spawn(process.execPath, ['-e', "process.send('ready'); setInterval(() => {}, 1000)"], {
+                    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+                });
             const exited = once(child, 'exit');
             let daemon: ChildProcess | undefined;
             let daemonExited: ReturnType<typeof once> | undefined;
             try {
-                await once(child, 'message');
-                const pid = child.pid;
-                if (pid === undefined) throw new Error('Runner PID unavailable');
+                let pid: number | undefined;
+                if (unreapedRunner) {
+                    const [report] = await once(child.stdout!, 'data');
+                    pid = Number(report.toString());
+                } else {
+                    await once(child, 'message');
+                    pid = child.pid;
+                }
+                if (!pid) throw new Error('Runner PID unavailable');
                 const processStartTimeMs = (await readProcessIdentityByPid(pid))?.processStartTimeMs;
                 if (processStartTimeMs === undefined) throw new Error('Runner process generation unavailable');
                 const trackingKey = legacyPidSessionTrackingKey(pid);
@@ -84,6 +107,14 @@ describe('local Session Stop with a persisted runner marker', () => {
                     }),
                 })]);
                 expect(await readDaemonState()).toBeNull();
+                if (unreapedRunner) {
+                    expect(process.kill(pid, 'SIGTERM')).toBe(true);
+                    await expect.poll(async () => (await readFile(`/proc/${pid}/stat`, 'utf8')).split(') ').at(-1)?.[0])
+                        .toBe('Z');
+                    expect(process.kill(pid, 0)).toBe(true);
+                    await expect(waitForTrackedRunnerProcessesExit({ runners: [{ pid }], timeoutMs: 0, pollIntervalMs: 0 }))
+                        .resolves.toBe(true);
+                }
                 if (mode === 'crashed daemon' || mode === 'lost daemon response') {
                     // This control endpoint exits only after receiving the complete Stop request.
                     daemon = spawn(process.execPath, ['-e', `
@@ -135,9 +166,14 @@ describe('local Session Stop with a persisted runner marker', () => {
                             signingKeyFingerprint: null, contentKeyFingerprint: null } };
                     }
                     expect(String(url)).toMatch(new RegExp(`/v[12]/sessions/${sessionId}$`));
+                    // After retirement the fixture relay's inactive update follows the runner exit event.
+                    // The unreaped runner's launcher stays alive until Stop returns.
+                    if (!unreapedRunner && ownerMetadata.t === 'plain' && ownerMetadata.v.runtime?.lifecycleState === 'stopped') {
+                        await exited;
+                    }
                     return { status: 200, data: V2SessionByIdResponseSchema.parse({ session: {
                         id: sessionId, machineId, seq: 0, createdAt: 1, updatedAt: 1, activeAt: 1,
-                        active: child.exitCode === null && child.signalCode === null,
+                        active: !unreapedRunner && child.exitCode === null && child.signalCode === null,
                         encryptionMode: 'plain', metadata, metadataVersion, ownerMetadata,
                         metadataLayoutVersion: initial.metadataLayoutVersion,
                         agentState: null, agentStateVersion, dataEncryptionKey: null, share: null,
@@ -167,8 +203,14 @@ describe('local Session Stop with a persisted runner marker', () => {
                         throw markRpcRequestDisposition(new Error('Fixture Machine is disconnected'), 'notSent');
                     },
                 });
-                if (mode === 'missing daemon' || mode === 'crashed daemon') {
-                    expect(outcome).toMatchObject({ ok: true, sessionId, stopped: true });
+                if (mode === 'missing daemon' || mode === 'crashed daemon' || unreapedRunner) {
+                    expect(outcome, JSON.stringify(outcome.ok ? outcome.stopOutcome : outcome)).toMatchObject({
+                        ok: true, sessionId, stopped: true,
+                    });
+                    if (unreapedRunner) {
+                        expect(process.kill(pid, 0)).toBe(true);
+                        child.stdin!.end();
+                    }
                     await exited;
                     expect(await listSessionMarkers()).toEqual([]);
                 } else {
@@ -186,7 +228,8 @@ describe('local Session Stop with a persisted runner marker', () => {
                 }
             } finally {
                 if (daemon?.exitCode === null && daemon.signalCode === null) daemon.kill('SIGKILL');
-                if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+                if (unreapedRunner) child.stdin!.end();
+                else if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
                 await daemonExited;
                 await exited;
             }

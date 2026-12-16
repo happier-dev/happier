@@ -5,7 +5,6 @@ import { readdir, readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 // OS retirement also runs before dependencies can be installed or published.
 import { readProcessInstanceFingerprintSync } from '../../../../../packages/cli-common/processInstance.mjs';
-import { isPidProvablyAbsent } from '../../../../../packages/cli-common/src/process/processLiveness.ts';
 import { uptime } from 'node:os';
 
 // Retirement concerns the recorded instance, not whoever currently holds its
@@ -14,9 +13,7 @@ export function isRecordedStackProcessRetired(pid, {
   processInstanceFingerprint = null,
   recordedStartedAt = null,
   platform = process.platform,
-  // Preserve Stack's existing Linux-zombie retirement proof as well as ESRCH.
-  isPidProvablyAbsentImpl = candidate => isPidProvablyAbsent(candidate)
-    || observePidLiveness(candidate).status === 'dead',
+  isPidProvablyAbsentImpl = candidate => observePidLiveness(candidate).status === 'dead',
   readProcessInstanceFingerprintSyncImpl = readProcessInstanceFingerprintSync,
 } = {}) {
   if (isPidProvablyAbsentImpl(Number(pid))) return true;

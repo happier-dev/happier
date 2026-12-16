@@ -25,10 +25,10 @@ function throwing(code: string | undefined): (pid: number, signal: 0) => void {
 
 describe('probeProcessLiveness', () => {
   it('reports a signalable process as alive', () => {
-    expect(probeProcessLiveness(4_321, () => {})).toBe<ProcessLiveness>('alive');
+    expect(probeProcessLiveness(process.pid)).toBe<ProcessLiveness>('alive');
   });
 
-  it('reports ESRCH as absent — the only proof of absence', () => {
+  it('reports ESRCH as absent', () => {
     expect(probeProcessLiveness(4_321, throwing('ESRCH'))).toBe<ProcessLiveness>('absent');
   });
 
@@ -36,7 +36,7 @@ describe('probeProcessLiveness', () => {
     // EPERM is POSIX; libuv maps the Windows `OpenProcess` denial to EACCES. Five of the six
     // predecessors handled at most one of these, and three handled neither.
     for (const code of ['EPERM', 'EACCES']) {
-      expect(probeProcessLiveness(4_321, throwing(code))).toBe<ProcessLiveness>('access_denied');
+      expect(probeProcessLiveness(process.pid, throwing(code))).toBe<ProcessLiveness>('access_denied');
     }
   });
 
@@ -111,7 +111,7 @@ describe('isPidPresent / isPidProvablyAbsent', () => {
   });
 
   it('agree on a live process', () => {
-    expect(isPidPresent(4_321, () => {})).toBe(true);
-    expect(isPidProvablyAbsent(4_321, () => {})).toBe(false);
+    expect(isPidPresent(process.pid)).toBe(true);
+    expect(isPidProvablyAbsent(process.pid)).toBe(false);
   });
 });

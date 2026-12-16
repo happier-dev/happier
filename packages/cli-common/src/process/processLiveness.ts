@@ -1,3 +1,5 @@
+import { observeProcessGroupLivenessSync, observeProcessLivenessSync, type ProcessLivenessObservation } from '../../processInstance.mjs';
+
 /**
  * Canonical answer to "is this pid still there?".
  *
@@ -31,51 +33,19 @@
 export type ProcessLiveness =
   /** Signalable: the process exists and we may signal it. */
   | 'alive'
-  /** ESRCH, or a pid that cannot name a process. Proven gone. */
+  /** ESRCH, a PID that cannot name a process, or an observed Linux zombie. Proven gone. */
   | 'absent'
   /** EPERM/EACCES, or an errno we cannot interpret: it exists, or we could not find out. */
   | 'access_denied';
 
 export type ProcessSignalProbe = (pid: number, signal: 0) => void;
 
-function defaultProbe(pid: number, signal: 0): void {
-  process.kill(pid, signal);
-}
-
-/**
- * `pid_t` is a signed 32-bit integer, and Node refuses anything outside that range with
- * `ERR_INVALID_ARG_TYPE` rather than an OS errno (measured: `process.kill(2 ** 31, 0)` throws it,
- * `process.kill(2 ** 31 - 1, 0)` reaches the OS and returns ESRCH). A value that cannot name a
- * process is `absent`, not `access_denied` — a stale state file holding `Number.MAX_SAFE_INTEGER`
- * describes a daemon that is gone, and the four predecessor rules disagreed about it: the
- * bare-catch and EPERM-only rules said dead, the not-ESRCH rule said alive.
+/* The shared observation keeps Stack's distinction between POSIX EPERM and inconclusive
+ * probes. Both project to access_denied unless the OS supplied affirmative proof of death.
  */
-const MAX_PROCESS_ID = 2_147_483_647;
-
-function canNameAProcess(pid: number): boolean {
-  return Number.isInteger(pid) && pid > 0 && pid <= MAX_PROCESS_ID;
-}
-
-function canNameAProcessGroup(processGroupId: number): boolean {
-  // `kill(-1, signal)` addresses every signalable process, not process group 1.
-  return canNameAProcess(processGroupId) && processGroupId > 1;
-}
-
-function probeValidatedProcessAddress(
-  address: number,
-  probe: ProcessSignalProbe,
-): ProcessLiveness {
-  try {
-    probe(address, 0);
-    return 'alive';
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException | null)?.code;
-    if (code === 'ESRCH') return 'absent';
-    // EPERM (POSIX) and EACCES (libuv's mapping of the Windows access denial) both mean the
-    // target is there. Any other errno means the probe itself failed, which is equally not
-    // evidence of absence — so it resolves the same way and never as `absent`.
-    return 'access_denied';
-  }
+function toProcessLiveness(observation: ProcessLivenessObservation): ProcessLiveness {
+  if (observation.status === 'dead') return 'absent';
+  return observation.status === 'alive' && observation.reason === 'signal_probe' ? 'alive' : 'access_denied';
 }
 
 /**
@@ -87,26 +57,24 @@ function probeValidatedProcessAddress(
  */
 export function probeProcessLiveness(
   pid: number,
-  probe: ProcessSignalProbe = defaultProbe,
+  probe?: ProcessSignalProbe,
 ): ProcessLiveness {
-  if (!canNameAProcess(pid)) return 'absent';
-  return probeValidatedProcessAddress(pid, probe);
+  return toProcessLiveness(observeProcessLivenessSync(pid, { killImpl: probe }));
 }
 
 /**
  * Tri-state POSIX process-group presence using the same fail-closed errno policy as pid probes.
  *
- * A positive `processGroupId` is deliberately required and translated here to the negative
- * `kill(2)` address. This keeps callers from accidentally passing `0`, which addresses their own
- * process group, and prevents process supervisors from disagreeing about whether EPERM means an
- * owned group disappeared.
+ * A positive `processGroupId` is deliberately required and translated to the negative `kill(2)`
+ * address. This keeps callers from accidentally passing `0`, which addresses their own process
+ * group, and prevents process supervisors from disagreeing about whether EPERM means an owned
+ * group disappeared.
  */
 export function probeProcessGroupLiveness(
   processGroupId: number,
-  probe: ProcessSignalProbe = defaultProbe,
+  probe?: ProcessSignalProbe,
 ): ProcessLiveness {
-  if (!canNameAProcessGroup(processGroupId)) return 'absent';
-  return probeValidatedProcessAddress(-processGroupId, probe);
+  return toProcessLiveness(observeProcessGroupLivenessSync(processGroupId, { killImpl: probe }));
 }
 
 /**

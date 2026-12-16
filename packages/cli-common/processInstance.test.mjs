@@ -37,6 +37,18 @@ test('OS liveness distinguishes departed Linux tasks without treating stopped or
     { status: 'alive', reason: 'signal_probe' });
 });
 
+test('Stack liveness keeps EACCES inconclusive and rejects unaddressable pids before probing', () => {
+  const denied = Object.assign(new Error('denied'), { code: 'EACCES' });
+  assert.deepEqual(observeProcessLivenessSync(42, {
+    platform: 'win32', killImpl: () => { throw denied; },
+  }), { status: 'inconclusive', reason: 'EACCES', error: denied });
+  for (const pid of [2 ** 31, Number.MAX_SAFE_INTEGER, 1.5]) {
+    assert.deepEqual(observeProcessLivenessSync(pid, {
+      platform: 'darwin', killImpl: () => assert.fail('an invalid PID reached the signal probe'),
+    }), { status: 'dead', reason: 'invalid_pid' });
+  }
+});
+
 test('process identity uses the start witness across command drift and fences pid reuse', () => {
   const recorded = { pid: 42, processStartTimeMs: 190, processCommandHash: 'a'.repeat(64) };
   assert.equal(processIdentityMatches(recorded, {
