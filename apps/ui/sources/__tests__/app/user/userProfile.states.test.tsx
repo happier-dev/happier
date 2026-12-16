@@ -14,6 +14,7 @@ const profileState = vi.hoisted(() => ({
     resolveProfile: null as null | ((profile: unknown) => void),
     // A real auth context keeps one credentials object for the session.
     auth: { credentials: { token: 'token' } },
+    router: null as null | { spies: { push: { mock: { calls: unknown[][] } } } },
 }));
 
 vi.mock('react-native', async () => {
@@ -34,7 +35,9 @@ vi.mock('@/modal', async () => {
 });
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-    return createExpoRouterMock({ params: { id: 'user-1' } }).module;
+    const router = createExpoRouterMock({ params: { id: 'user-1' } });
+    profileState.router = router;
+    return router.module;
 });
 vi.mock('@/auth/context/AuthContext', () => ({
     useAuth: () => profileState.auth,
@@ -151,6 +154,47 @@ describe('UserProfileScreen states', () => {
             const own = await renderScreen(React.createElement(UserProfileScreen));
             await resolveAs(own, 'none');
             expect(friendshipActions(own)).toEqual([]);
+        } finally {
+            storage.setState({ profile });
+        }
+    });
+
+    it('leads the viewer to edit their own profile and says whose page it is only when nothing follows the header', async () => {
+        const profile = storage.getState().profile;
+        const open = async (badges: ReadonlyArray<{ id: string; label: string; url: string }>) => {
+            const screen = await renderScreen(React.createElement(UserProfileScreen));
+            await flushHookEffects({ cycles: 2, turns: 1 });
+            await React.act(async () => {
+                profileState.resolveProfile?.({ id: 'user-1', firstName: 'Ada', lastName: null, username: 'ada', bio: null,
+                    avatar: null, status: 'none', badges, publicKey: null });
+                await flushHookEffects({ cycles: 2, turns: 1 });
+            });
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('@ada'));
+            return screen;
+        };
+        try {
+            // Another person: their page keeps its friendship action and has no own-profile parts.
+            storage.setState({ profile: { ...profile, id: 'viewer' } });
+            const other = await open([]);
+            expect(other.findHostByTestId('user-profile.edit-profile')).toBeNull();
+            expect(other.findHostByTestId('user-profile.own-profile')).toBeNull();
+            await other.unmount();
+
+            // Your own profile with nothing below the header: it says whose page this is, and its action edits it.
+            storage.setState({ profile: { ...profile, id: 'user-1' } });
+            const own = await open([]);
+            expect(own.findHostByTestId('user-profile.own-profile')).not.toBeNull();
+            expect(own.getTextContent()).toContain('detailPages.person.ownProfileTitle');
+            const pushes = profileState.router!.spies.push.mock.calls.length;
+            await own.pressByTestIdAsync('user-profile.edit-profile');
+            expect(profileState.router!.spies.push.mock.calls.slice(pushes)).toEqual([['/settings/account']]);
+            await own.unmount();
+
+            // With linked accounts listed under the header, the page is not empty: no card, the action stays.
+            const linked = await open([{ id: 'github', label: 'ada', url: 'https://github.com/ada' }]);
+            expect(linked.getTextContent()).toContain('detailPages.person.linkedAccountsTitle');
+            expect(linked.findHostByTestId('user-profile.own-profile')).toBeNull();
+            expect(linked.findHostByTestId('user-profile.edit-profile')).not.toBeNull();
         } finally {
             storage.setState({ profile });
         }

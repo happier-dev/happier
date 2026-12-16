@@ -6079,6 +6079,8 @@ const detailPageTranslations = { ru: {
             sharedSessionsDescription: 'Сессии, которыми этот друг делится с вами, только просмотр.',
             linkedAccountsTitle: 'Связанные аккаунты',
             linkedAccountsDescription: 'Где ещё этот человек входит в систему. Откроется в браузере.',
+            ownProfileTitle: 'Это ваш профиль',
+            ownProfileBody: 'Любой на этом Home, кто откроет ваш профиль, видит то, что показывает эта страница.',
         },
         friendsManage: {
             description: 'Люди, с которыми вы работаете в Happier, и запросы между вами.',

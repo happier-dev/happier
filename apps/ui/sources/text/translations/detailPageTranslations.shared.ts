@@ -66,6 +66,8 @@ export type DetailPageTranslations = Readonly<{
         sharedSessionsDescription: string;
         linkedAccountsTitle: string;
         linkedAccountsDescription: string;
+        ownProfileTitle: string;
+        ownProfileBody: string;
     }>;
     friendsManage: Readonly<{
         description: string;
@@ -155,6 +157,8 @@ export const detailPageTranslationsEnglish = { en: {
             sharedSessionsDescription: 'Sessions this friend shares with you, view only.',
             linkedAccountsTitle: 'Linked accounts',
             linkedAccountsDescription: 'Where else they sign in. Opens in your browser.',
+            ownProfileTitle: 'This is your profile',
+            ownProfileBody: 'Anyone on this Home who opens your profile sees what this page shows.',
         },
         friendsManage: {
             description: 'People you work with on Happier, and requests between you.',

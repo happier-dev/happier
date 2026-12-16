@@ -6083,6 +6083,8 @@ const detailPageTranslations = { fr: {
             sharedSessionsDescription: 'Sessions que cet ami partage avec toi, en lecture seule.',
             linkedAccountsTitle: 'Comptes associés',
             linkedAccountsDescription: 'Où cette personne se connecte aussi. S’ouvre dans ton navigateur.',
+            ownProfileTitle: 'Voici ton profil',
+            ownProfileBody: 'Toute personne de ce Home qui ouvre ton profil voit ce que montre cette page.',
         },
         friendsManage: {
             description: 'Les personnes avec qui tu travailles sur Happier, et tes demandes mutuelles.',

@@ -6040,6 +6040,8 @@ const detailPageTranslations = { pt: {
             sharedSessionsDescription: 'Sessões que este amigo partilha consigo, só de leitura.',
             linkedAccountsTitle: 'Contas associadas',
             linkedAccountsDescription: 'Onde mais inicia sessão. Abre no navegador.',
+            ownProfileTitle: 'Este é o seu perfil',
+            ownProfileBody: 'Qualquer pessoa neste Home que abra o seu perfil vê o que esta página mostra.',
         },
         friendsManage: {
             description: 'As pessoas com quem trabalha no Happier e os pedidos entre vocês.',

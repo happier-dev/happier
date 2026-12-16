@@ -6004,6 +6004,8 @@ const detailPageTranslations = { ja: {
             sharedSessionsDescription: 'このフレンドが共有しているセッション（閲覧のみ）。',
             linkedAccountsTitle: 'リンクされたアカウント',
             linkedAccountsDescription: '他のサインイン先です。ブラウザで開きます。',
+            ownProfileTitle: 'あなたのプロフィールです',
+            ownProfileBody: 'この Home であなたのプロフィールを開いた人には、このページの内容が表示されます。',
         },
         friendsManage: {
             description: 'Happier で一緒に作業する人と、お互いのリクエストです。',

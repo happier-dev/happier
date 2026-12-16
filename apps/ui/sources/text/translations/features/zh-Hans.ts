@@ -5944,6 +5944,8 @@ const detailPageTranslations = { 'zh-Hans': {
             sharedSessionsDescription: '此好友与你共享的会话，仅可查看。',
             linkedAccountsTitle: '关联账户',
             linkedAccountsDescription: '对方在其他地方的登录方式。将在浏览器中打开。',
+            ownProfileTitle: '这是你的个人资料',
+            ownProfileBody: '此 Home 上打开你个人资料的任何人，都能看到此页面显示的内容。',
         },
         friendsManage: {
             description: '你在 Happier 上合作的人，以及你们之间的请求。',

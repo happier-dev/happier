@@ -146,20 +146,25 @@ export default function UserProfileScreen() {
         );
     }
 
+    const isOwnProfile = viewerAccountId !== null && userProfile.id === viewerAccountId;
     const displayName = formatAccountDisplayName(userProfile) ?? t('accountDisplay.unnamed');
     const avatarUrl = userProfile.avatar?.url;
 
     // What the viewer can do about this friendship. The one forward action is primary; declining or
     // withdrawing is quiet, and removing an existing friend closes the page as a destructive action.
-    const friendActions: ReadonlyArray<{
+    const headerActions: ReadonlyArray<{
         key: string;
+        testID?: string;
         title: string;
         display: 'default' | 'secondary';
         onPress: () => void;
         loading: boolean;
     }> = (() => {
-        // The Home reports no relationship for the viewer's own id, and refuses friending yourself.
-        if (viewerAccountId !== null && userProfile.id === viewerAccountId) return [];
+        // The Home reports no relationship for the viewer's own id, and refuses friending yourself:
+        // your own page offers editing what others see instead.
+        if (isOwnProfile) return [
+            { key: 'edit-profile', testID: 'user-profile.edit-profile', title: t('settingsAccount.editProfile'), display: 'secondary' as const, onPress: () => router.push('/settings/account'), loading: false },
+        ];
         switch (userProfile.status) {
             case 'friend':
                 return [];
@@ -211,12 +216,12 @@ export default function UserProfileScreen() {
                         thumbhash={userProfile.avatar?.thumbhash}
                     />
                 )}
-                actions={friendActions.length > 0 ? (
+                actions={headerActions.length > 0 ? (
                     <View style={styles.headerActions}>
-                        {friendActions.map((action) => (
+                        {headerActions.map((action) => (
                             <RoundButton
                                 key={action.key}
-                                testID={`user-profile.friendship.${action.key}`}
+                                testID={action.testID ?? `user-profile.friendship.${action.key}`}
                                 size="normal"
                                 display={action.display}
                                 title={action.title}
@@ -289,6 +294,18 @@ export default function UserProfileScreen() {
                             />
                         );
                     })}
+                </ItemGroup>
+            ) : null}
+
+            {isOwnProfile && !userProfile.badges?.length ? (
+                // Nothing of a friend's page applies to yourself; without linked accounts nothing follows the header.
+                <ItemGroup surface="none">
+                    <SurfaceStateCard
+                        testID="user-profile.own-profile"
+                        kind="empty"
+                        title={t('detailPages.person.ownProfileTitle')}
+                        body={t('detailPages.person.ownProfileBody')}
+                    />
                 </ItemGroup>
             ) : null}
 

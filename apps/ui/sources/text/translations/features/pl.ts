@@ -6069,6 +6069,8 @@ const detailPageTranslations = { pl: {
             sharedSessionsDescription: 'Sesje, które ten znajomy ci udostępnia, tylko do podglądu.',
             linkedAccountsTitle: 'Połączone konta',
             linkedAccountsDescription: 'Gdzie jeszcze się loguje. Otwiera się w przeglądarce.',
+            ownProfileTitle: 'To jest twój profil',
+            ownProfileBody: 'Każdy na tym Home, kto otworzy twój profil, widzi to, co pokazuje ta strona.',
         },
         friendsManage: {
             description: 'Osoby, z którymi pracujesz w Happier, i zaproszenia między wami.',

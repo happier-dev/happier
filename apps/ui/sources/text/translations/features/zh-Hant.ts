@@ -5965,6 +5965,8 @@ const detailPageTranslations = { 'zh-Hant': {
             sharedSessionsDescription: '此好友與你分享的工作階段，僅可檢視。',
             linkedAccountsTitle: '連結的帳號',
             linkedAccountsDescription: '對方在其他地方的登入方式。將在瀏覽器中開啟。',
+            ownProfileTitle: '這是你的個人檔案',
+            ownProfileBody: '此 Home 上開啟你個人檔案的任何人，都能看到此頁面顯示的內容。',
         },
         friendsManage: {
             description: '你在 Happier 上合作的人，以及你們之間的請求。',
