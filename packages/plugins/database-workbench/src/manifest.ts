@@ -126,7 +126,7 @@ const runtime = createDatabaseRuntime({
     resolveSavedStatement: resolveSavedDatabaseQueryStatementForRequester,
 });
 
-function isDeploymentTarget(target: DatabaseTargetV1): boolean {
+function isDeploymentTarget(target: DatabaseTargetV1) {
     return target.kind === 'managed_deployment' || target.kind === 'deployment_service';
 }
 
