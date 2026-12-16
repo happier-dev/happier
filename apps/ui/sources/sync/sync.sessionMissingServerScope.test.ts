@@ -3595,13 +3595,20 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         const ownerToken = buildTokenWithSub('owner-account');
         getCredentialsForServerUrlMock.mockResolvedValue({ token: ownerToken, secret: legacyAccountSecret(11) });
         createEncryptionFromAuthCredentialsMock.mockImplementation(createUnusedScopedEncryption);
-        runtimeFetchMock.mockImplementation(async (input) =>
-            String(input).endsWith('/v1/features')
-                ? currentPendingInputFeaturesResponse(recipient ? 3 : 1)
-                : Response.json({
+        const ownerFeaturesUrl = 'https://owner.example/v1/features/authenticated';
+        const ownerPendingUrl = `https://owner.example${pendingPath}`;
+        runtimeFetchMock.mockImplementation(async (input, init) => {
+            if (String(input) === ownerFeaturesUrl) {
+                return currentPendingInputFeaturesResponse(recipient ? 3 : 1);
+            }
+            if (String(input) === ownerPendingUrl && init?.method === 'POST') {
+                return Response.json({
                     pending: { localId: 'owner-local-id', ...(recipient ? { recipient } : {}) },
                     requestedAction: { v: 1, kind: 'send_now' },
-                }));
+                });
+            }
+            return new Response(null, { status: 404 });
+        });
 
         const { sync } = await import('./sync');
         (sync as any).encryption = testEncryption;
@@ -3630,7 +3637,8 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
                 method: 'POST',
             }),
         );
-        const ownerPendingCall = findRuntimeFetchCall(`https://owner.example${pendingPath}`);
+        expectHeaderValue(findRuntimeFetchCall(ownerFeaturesUrl)?.[1]?.headers, 'Authorization', `Bearer ${ownerToken}`);
+        const ownerPendingCall = findRuntimeFetchCall(ownerPendingUrl);
         expectHeaderValue(ownerPendingCall?.[1]?.headers, 'Authorization', `Bearer ${ownerToken}`);
         expectHeaderValue(ownerPendingCall?.[1]?.headers, 'Content-Type', 'application/json');
         expect(JSON.parse(String(ownerPendingCall?.[1]?.body))).toMatchObject({
@@ -3652,7 +3660,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             // submitting, so the owner Home answers the exact-Session route too.
             runtimeFetchMock.mockImplementation(async (input, _init?: RequestInit) => {
                 const url = new URL(String(input));
-                if (url.pathname.endsWith('/v1/features')) return currentPendingInputFeaturesResponse(3);
+                if (url.href === ownerFeaturesUrl) return currentPendingInputFeaturesResponse(3);
                 if (url.pathname === `/v2/sessions/${sessionId}`) {
                     return Response.json({ session: {
                         id: sessionId,
