@@ -22,6 +22,7 @@ import { createMachineVitalsSampler } from '@/daemon/vitals/createMachineVitalsS
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import { registerDaemonProcessesRpcHandlers } from '@/rpc/handlers/daemonProcesses';
+import type { DaemonLocalServiceLauncherStartRequestV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
@@ -464,7 +465,7 @@ describe('process Actions through the canonical ownership and tree owners', () =
 
     it('honors explicit Ask before starting a retained service for a Session agent, then starts the same target once', async () => {
         const request = { machineId: 'machine', targetId: 'managed:svc', expectedEffectDigest: 'a'.repeat(43) };
-        const starts: (typeof request)[] = [];
+        const starts: DaemonLocalServiceLauncherStartRequestV1[] = [];
         const adapters = createProcessActionOwnerAdapters({
             // The native service host is the effect boundary of this composition.
             startService: async saved => {
