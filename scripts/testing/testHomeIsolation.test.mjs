@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createVitest } from 'vitest/node';
 import { createTestTempDirectory } from './process/temporaryDirectories.mjs';
@@ -87,6 +87,33 @@ test('executable isolation keeps only the disposable bin and Windows system dire
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);
 });
+
+for (const [command, args] of [['go', ['env', '-json', 'GOVERSION']], ['setfacl', ['--version']]]) {
+  test(`executable isolation keeps ${command} available to native CLI tests`, { skip: process.platform === 'win32' }, () => {
+    const tools = createTestTempDirectory('happier-native-cli-tools-');
+    try {
+      writeFileSync(join(tools.root, command), '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
+      const env = { ...process.env, PATH: [tools.root, process.env.PATH].join(delimiter) };
+      const host = spawnSync(command, args, { env, encoding: 'utf8' });
+      assert.equal(host.status, 0, host.stderr);
+      assert.equal(host.stdout, args.join('\n') + '\n');
+
+      const worker = spawnSync(process.execPath, ['--input-type=module', '-e', `
+        import { spawnSync } from 'node:child_process';
+        import { installTestHomeEnvironment } from './scripts/testing/testHomeEnvironment.mjs';
+        const home = installTestHomeEnvironment({ isolateExecutables: true });
+        try {
+          const [command, ...args] = process.argv.slice(1);
+          const tool = spawnSync(command, args, { encoding: 'utf8' });
+          process.stdout.write(JSON.stringify({ status: tool.status, error: tool.error?.code, stdout: tool.stdout }));
+        } finally { home.cleanup(); }
+      `, '--', command, ...args], { cwd: repoRoot, env, encoding: 'utf8' });
+      assert.ifError(worker.error);
+      assert.equal(worker.status, 0, worker.stderr);
+      assert.deepEqual(JSON.parse(worker.stdout), { status: 0, stdout: host.stdout });
+    } finally { tools.cleanup(); }
+  });
+}
 
 test('package harnesses isolate even a configuration import before worker setup', async () => {
   const sentinel = createTestTempDirectory('happier-home-sentinel-');
