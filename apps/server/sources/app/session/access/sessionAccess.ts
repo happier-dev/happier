@@ -174,6 +174,11 @@ export function buildSessionAccessProjectionSelect(accountId: string, context: S
 }
 export type SessionAccessProjectionRow = Prisma.SessionGetPayload<{ select: ReturnType<typeof buildSessionAccessProjectionSelect> }>;
 
+type SessionAccessPlacement = Readonly<{ archivedAt: Date | null; runtimeMachineTarget: unknown }>;
+type SessionAccessAdmissionRow = SessionAccessProjectionRow & Partial<SessionAccessPlacement>;
+type SessionAccessRouting = 'owner' | 'placement';
+export type AdmittedSessionRoutingFacts = Readonly<{ id: string; accountId: string; placement?: SessionAccessPlacement }>;
+
 /** The access projection a Session delivery decides from, with the layout its payload projects to. */
 export function buildSessionDeliveryAccessSelect(accountIds: readonly string[], context: SessionAccessProjectionContext = {}) {
     return { ...buildSessionAccessProjectionSelectForAccounts(accountIds, context), metadataLayoutVersion: true } as const;
@@ -227,13 +232,16 @@ export type PostgresSessionAccessRawRow = Readonly<{
     latestTurnId: string | null;
     updatedAt: Date | string;
     accountStatus: SessionAccessProjectionRow['account']['status'];
+    archivedAt?: Date | string | null;
+    runtimeMachineTarget?: unknown;
     grants: readonly PostgresSessionAccessGrantJson[] | string | null;
 }>;
 
-export const POSTGRES_SESSION_ACCESS_PROJECTION_SQL = `SELECT
+function buildPostgresSessionAccessProjectionSql(includePlacement: boolean): string {
+    return `SELECT
     s."id",
     s."primaryTeamId",
-    s."accountId",
+    s."accountId",${includePlacement ? '\n    s."archivedAt", s."runtimeMachineTarget",' : ''}
     s."seq",
     s."currentStorageState",
     s."acceptedThroughServerSeq",
@@ -357,6 +365,11 @@ LEFT JOIN LATERAL (
     ) grant_rows
 ) grant_agg ON TRUE
 WHERE s."id" = ANY($1::text[])`;
+}
+
+export const POSTGRES_SESSION_ACCESS_PROJECTION_SQL = buildPostgresSessionAccessProjectionSql(false);
+const POSTGRES_SESSION_ACCESS_WITH_PLACEMENT_SQL = buildPostgresSessionAccessProjectionSql(true);
+
 
 function getPostgresSessionAccessRawReader(reader: unknown): Pick<Tx, "$queryRawUnsafe"> | null {
     return resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) === "postgres"
@@ -413,7 +426,7 @@ function parseRawGrants(raw: PostgresSessionAccessRawRow["grants"]): SessionAcce
 
 export function parsePostgresSessionAccessRawRow(
     row: PostgresSessionAccessRawRow,
-): SessionDeliveryAccessRow & SessionAccessTranscriptProjectionRow {
+): SessionDeliveryAccessRow & SessionAccessTranscriptProjectionRow & Partial<SessionAccessPlacement> {
     return {
         id: row.id,
         primaryTeamId: row.primaryTeamId,
@@ -433,6 +446,9 @@ export function parsePostgresSessionAccessRawRow(
         updatedAt: row.updatedAt instanceof Date ? row.updatedAt : new Date(row.updatedAt),
         account: { status: row.accountStatus },
         grants: parseRawGrants(row.grants),
+        ...(row.archivedAt !== undefined ? {
+            archivedAt: parseNullableDate(row.archivedAt), runtimeMachineTarget: row.runtimeMachineTarget,
+        } : {}),
     };
 }
 
@@ -440,10 +456,11 @@ async function readSessionAccessProjectionRowsPostgresInTx(
     reader: Pick<Tx, "$queryRawUnsafe">,
     sessionIds: readonly string[],
     accountIds: readonly string[],
-): Promise<(SessionDeliveryAccessRow & SessionAccessTranscriptProjectionRow)[]> {
+    includePlacement = false,
+): Promise<(SessionDeliveryAccessRow & SessionAccessTranscriptProjectionRow & Partial<SessionAccessPlacement>)[]> {
     if (sessionIds.length === 0 || accountIds.length === 0) return [];
     const rows = await reader.$queryRawUnsafe<PostgresSessionAccessRawRow[]>(
-        POSTGRES_SESSION_ACCESS_PROJECTION_SQL,
+        includePlacement ? POSTGRES_SESSION_ACCESS_WITH_PLACEMENT_SQL : POSTGRES_SESSION_ACCESS_PROJECTION_SQL,
         [...sessionIds],
         [...accountIds],
         isSessionCollaborationEnabled(),
@@ -461,18 +478,25 @@ export async function readSessionAccessProjectionRowInTx(
     reader: SessionAccessProjectionReader,
     sessionId: string,
     accountId: string,
-): Promise<SessionAccessProjectionRow | null> {
+    includePlacement = false,
+): Promise<SessionAccessAdmissionRow | null> {
     const pgReader = getPostgresSessionAccessRawReader(reader);
     if (pgReader) {
-        const rows = await readSessionAccessProjectionRowsPostgresInTx(pgReader, [sessionId], [accountId]);
+        const rows = await readSessionAccessProjectionRowsPostgresInTx(pgReader, [sessionId], [accountId], includePlacement);
         return rows[0] ?? null;
     }
+    return readSessionAccessPrismaProjectionRowInTx(reader, sessionId, accountId, includePlacement);
+}
+
+async function readSessionAccessPrismaProjectionRowInTx(reader: SessionAccessProjectionReader,
+    sessionId: string, accountId: string, includePlacement: boolean,
+): Promise<SessionAccessAdmissionRow | null> {
     return reader.session.findUnique({
         where: { id: sessionId },
-        select: withSessionContentSelect(buildSessionAccessProjectionSelect(
-            accountId,
-            await readSessionAccessProjectionContextInTx(reader, [accountId]),
-        )),
+        select: withSessionContentSelect({
+            ...buildSessionAccessProjectionSelect(accountId, await readSessionAccessProjectionContextInTx(reader, [accountId])),
+            ...(includePlacement ? { archivedAt: true, runtimeMachineTarget: true } as const : {}),
+        }),
     }).then(decodeSessionStoredContent);
 }
 
@@ -720,12 +744,22 @@ function sessionGrantTeams(row: SessionAccessProjectionRow) {
 }
 
 export type SessionAccessOperationDecision =
-    | Readonly<{ status: "allowed"; access: EffectiveSessionAccess }>
+    | Readonly<{ status: "allowed"; access: EffectiveSessionAccess; routingSession?: AdmittedSessionRoutingFacts }>
     | Readonly<{ status: "authentication_required"; signInTeamId: string }>
     | Readonly<{ status: "authentication_unavailable" }>
     | Readonly<{ status: "team_seat_required" }>
     | Readonly<{ status: "forbidden" }>
     | Readonly<{ status: "unavailable" }>;
+
+function allowedSessionOperation(access: EffectiveSessionAccess, row: SessionAccessAdmissionRow, routing?: SessionAccessRouting):
+    Extract<SessionAccessOperationDecision, { status: 'allowed' }> {
+    if (!routing) return { status: 'allowed', access };
+    const placement = routing === 'placement' && row.archivedAt !== undefined
+        ? { archivedAt: row.archivedAt, runtimeMachineTarget: row.runtimeMachineTarget } : undefined;
+    return { status: 'allowed', access, routingSession: {
+        id: row.id, accountId: row.accountId, ...(placement ? { placement } : {}),
+    } };
+}
 
 function projectExactSessionRuntimeAccess(
     row: SessionAccessProjectionRow,
@@ -783,7 +817,9 @@ export type SessionAccessOperationInput = Readonly<{
          * The canonical access projection the caller already loaded for this
          * exact Session, so a released reader still pays for one row read.
          */
-        row?: SessionAccessProjectionRow | null;
+        row?: SessionAccessAdmissionRow | null;
+        /** Internal facts carried to Session-owner RPC routing after admission. */
+        routing?: SessionAccessRouting;
     }>;
 export type SessionAccessCapabilityRequest = Pick<SessionAccessOperationInput, 'capability' | 'accessMode'>;
 type SessionAccessActor = Omit<SessionAccessOperationInput, 'capability' | 'accessMode'>;
@@ -819,7 +855,7 @@ export async function resolveSessionAccessForOperation(reader: Tx, input: Sessio
             if (input.capability !== undefined && !access.capabilities[input.capability]) {
                 return { status: "unavailable" };
             }
-            return { status: "allowed", access };
+            return allowedSessionOperation(access, row, input.routing);
         }
     }
     const { capability, accessMode, ...actor } = input;
@@ -839,7 +875,7 @@ export async function resolveSessionAccessCapabilityDecisions(reader: Tx, actor:
 }
 
 async function resolveSessionAccessCapabilityDecisionsFromRow(reader: Tx, actor: SessionAccessActor,
-    requests: readonly SessionAccessCapabilityRequest[], suppliedRow: SessionAccessProjectionRow | null | undefined,
+    requests: readonly SessionAccessCapabilityRequest[], suppliedRow: SessionAccessAdmissionRow | null | undefined,
     teamQualifications?: SessionTeamQualifications,
 ): Promise<readonly SessionAccessOperationDecision[]> {
     const unavailable = (): readonly SessionAccessOperationDecision[] => requests.map(() => ({ status: 'unavailable' }));
@@ -848,7 +884,7 @@ async function resolveSessionAccessCapabilityDecisionsFromRow(reader: Tx, actor:
     if (tokenGrant && exactTokenAction && !evaluateApiTokenGrantV1({ grant: tokenGrant, actionId: exactTokenAction.actionId,
         target: { kind: 'session', sessionId: actor.sessionId }, targetMachineId: exactTokenAction.targetMachineId }).ok) return unavailable();
     const row = suppliedRow === undefined
-        ? await readSessionAccessProjectionRowInTx(reader, actor.sessionId, actor.accountId)
+        ? await readSessionAccessProjectionRowInTx(reader, actor.sessionId, actor.accountId, actor.routing === 'placement')
         : suppliedRow;
     if (!row || row.id !== actor.sessionId) return unavailable();
     const runtimePrincipal = actor.authentication.sessionRuntimePrincipal;
@@ -933,12 +969,13 @@ async function resolveSessionAccessCapabilityDecisionsFromRow(reader: Tx, actor:
         if (request.capability !== undefined && !(exactTokenAction ? resolved : projected).capabilities[request.capability]) {
             return missingCapability(request, resolved, projected);
         }
+        const allowed = () => allowedSessionOperation(projected, row, actor.routing);
         if (request.capability === 'readTranscript' && destinationSessionId && destinationSessionId !== actor.sessionId) {
             disclosure ??= mayInjectSessionContextInTx(reader, { configuringAccountId: actor.accountId, sourceSessionId: actor.sessionId,
                 destinationSessionId, authentication: actor.authentication }).then(result => result.ok);
-            return disclosure.then(ok => (ok ? { status: 'allowed', access: projected } : { status: 'unavailable' }));
+            return disclosure.then(ok => (ok ? allowed() : { status: 'unavailable' }));
         }
-        return { status: 'allowed', access: projected };
+        return allowed();
     };
     const decisions: SessionAccessOperationDecision[] = [];
     for (const request of requests) {
@@ -988,13 +1025,9 @@ export async function readCurrentSessionAccessForOperation(
     return await inReadSnapshot(async reader => {
         // Keep the initial membership read before the grant join so an in-flight
         // snapshot captures a coherent pre-revocation view when SessionShare is locked.
-        const row = await reader.session.findUnique({
-            where: { id: input.sessionId },
-            select: withSessionContentSelect(buildSessionAccessProjectionSelect(
-                input.accountId,
-                await readSessionAccessProjectionContextInTx(reader, [input.accountId]),
-            )),
-        }).then(decodeSessionStoredContent);
+        const row = await readSessionAccessPrismaProjectionRowInTx(
+            reader, input.sessionId, input.accountId, input.routing === 'placement',
+        );
         return resolveSessionAccessForOperation(reader, { ...input, row });
     });
 }

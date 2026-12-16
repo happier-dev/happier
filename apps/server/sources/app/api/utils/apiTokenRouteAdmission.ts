@@ -14,7 +14,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { VerifiedApiTokenPrincipal, VerifiedAuthToken } from "@/app/auth/auth";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
-import { readCurrentSessionAccessForOperation, type EffectiveSessionAccess, type SessionCapability } from "@/app/session/access/sessionAccess";
+import { readCurrentSessionAccessForOperation, type AdmittedSessionRoutingFacts, type EffectiveSessionAccess, type SessionCapability } from "@/app/session/access/sessionAccess";
 import { readExternalActionPendingResetStartPurpose } from '@/app/auth/externalActionPendingResetStartPurpose';
 import { isExternalActionApprovalReplyPurpose } from '@/app/auth/externalActionApprovalReplyPurpose';
 import type { ExternalActionApprovalDecisionAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -187,7 +187,8 @@ export async function admitApiTokenSessionOperation(input: Readonly<{
     capability?: SessionCapability;
     authentication?: SessionAccessAuthentication;
     targetMachineId?: string | null;
-}>): Promise<Readonly<{ ok: true; access: EffectiveSessionAccess }>
+    routing?: Parameters<typeof readCurrentSessionAccessForOperation>[0]['routing'];
+}>): Promise<Readonly<{ ok: true; access: EffectiveSessionAccess; routingSession?: AdmittedSessionRoutingFacts }>
     | Readonly<{ ok: false; error: "credential_scope_denied" | "present_user_required" }>> {
     const grant = input.principal.grant;
     const authentication = {
@@ -199,6 +200,7 @@ export async function admitApiTokenSessionOperation(input: Readonly<{
     } satisfies SessionAccessAuthentication;
     const decision = await readCurrentSessionAccessForOperation({
         accountId: input.principal.accountId, sessionId: input.sessionId, authentication,
+        routing: input.routing,
         apiTokenAction: { actionId: input.actionId, targetMachineId: input.targetMachineId },
         ...(input.capability ? { capability: input.capability } : {}),
     });
@@ -207,7 +209,8 @@ export async function admitApiTokenSessionOperation(input: Readonly<{
         && !canCredentialDecideV1({ authority: authentication.authority, grant })) {
         return { ok: false, error: "present_user_required" };
     }
-    return { ok: true, access: decision.access };
+    return { ok: true, access: decision.access,
+        ...(decision.routingSession ? { routingSession: decision.routingSession } : {}) };
 }
 
 type OptionalPublicAuthCandidate = Readonly<{

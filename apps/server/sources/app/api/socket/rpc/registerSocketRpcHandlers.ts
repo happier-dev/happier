@@ -1793,10 +1793,13 @@ export function registerSocketRpcHandlers(params: Readonly<{
             // Only the routing header selects the Session-owned encrypted carrier.
             const methodSessionAuthorization = isTransferMethod && !transferRouting ? null : resolveSocketRpcSessionAuthorization(method);
             const rawSessionAuthorization = (data as { authorization?: unknown } | undefined)?.authorization;
-            const scopedMachineId = methodSessionAuthorization?.machineScope === true
+            // The Session selector already discriminates these dual-scope methods.
+            // Legacy headerless calls still resolve the exact Machine identity.
+            const explicitAttachedRun = methodSessionAuthorization?.machineScope === true
+                && methodSessionAuthorization.method.startsWith('execution.run.')
+                && (parsedInboundAuthorization?.kind === 'session.write' || parsedInboundAuthorization?.kind === 'session.action');
+            const scopedMachineId = !explicitAttachedRun && methodSessionAuthorization?.machineScope === true
                 && readSocketClientType(params.socket) !== 'session-scoped' ? readMachineIdPrefix(method) : null;
-            // A declared dual-scope method selects Machine scope only from an exact
-            // persisted identity. Session scope never falls back after refusal.
             const detachedMachine = scopedMachineId
                 ? await readMachineAdmissionFactsInTx(db, { actorAccountId, machineId: scopedMachineId }) : null;
             // Checkout deletion remains Session-owned on the Machine carrier.
@@ -2061,10 +2064,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 }
                 if (sessionAuthorization.routeToSessionOwnerDaemon) {
                     const startsAgentWork = sessionAuthorization.startsAgentWork === true;
-                    const session = await db.session.findUnique({
-                        where: { id: sessionId },
-                        select: { accountId: true, archivedAt: startsAgentWork, runtimeMachineTarget: startsAgentWork },
-                    });
+                    const session = decision.routingSession;
                     if (!session) {
                         callback?.(buildForbiddenRpcResponse());
                         return;
@@ -2080,8 +2080,8 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     if (startsAgentWork) {
                         // Retaining a publisher lets its admitted turn finish; a new provider
                         // operation is a new admission under the Session owner's Machine grant.
-                        const target = await readCurrentCommittedSessionInputMachineTargetForSessionInTx(
-                            db, { ...session, id: sessionId }, { admittedWork: true });
+                        const target = session.placement && await readCurrentCommittedSessionInputMachineTargetForSessionInTx(
+                            db, { id: session.id, accountId: session.accountId, ...session.placement }, { admittedWork: true });
                         if (!target) {
                             callback?.(buildForbiddenRpcResponse());
                             return;
@@ -2661,6 +2661,12 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 ? finiteWake.isCurrent : undefined;
             const targetGuard = composeRpcForwardTargetGuards([
                 targetSpecificGuard,
+                // Session and Machine registrations can share a room key when their ids match.
+                // Keep the receiver of an explicitly attached Run on its registered Session scope.
+                explicitAttachedRun ? {
+                    filterTargets: async targets => targets.filter(target => readSocketClientType(target) === 'session-scoped'),
+                    runOperation: async ({ operation }) => ({ status: 'current' as const, value: await operation() }),
+                } : null,
                 protectedRawSession?.targetGuard ?? null,
                 sessionActionSourceGuard,
                 machineAdmissionGuard,

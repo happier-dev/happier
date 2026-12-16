@@ -33,6 +33,8 @@ export async function admitSessionRpc(input: Readonly<{
     presence?: Parameters<typeof resolveCurrentSessionMachineFromServer>[0]['presence'];
 }>): Promise<SessionRpcAdmissionDecision> {
     const { rule, sessionId, viewerPrincipal } = input;
+    const routing = rule.routeToSessionOwnerDaemon
+        ? (rule.startsAgentWork ? 'placement' : 'owner') : undefined;
     if (isSignedSideQuestionSessionRpc(rule.method)) {
         const proof = input.verifiedExternalAction;
         const binding = proof?.binding;
@@ -76,7 +78,7 @@ export async function admitSessionRpc(input: Readonly<{
             actionId: rule.actionId,
             ...(resolvedTokenTargetMachineId !== undefined ? { targetMachineId: resolvedTokenTargetMachineId } : {}),
             ...(rule.authority === 'sessionOwner' ? {} : { capability: rule.authority }),
-            authentication: input.tokenAuthentication,
+            authentication: input.tokenAuthentication, routing,
         });
         if (!tokenAdmission.ok) return { status: 'unavailable' };
     }
@@ -102,7 +104,8 @@ export async function admitSessionRpc(input: Readonly<{
             const denied = await readMachineDriveRefusal();
             if (denied) return { status: 'unavailable', machineReachDenied: denied.details };
         }
-        const decision: SessionAccessOperationDecision = { status: 'allowed', access: tokenAdmission.access };
+        const { ok: _ok, ...admission } = tokenAdmission;
+        const decision: SessionAccessOperationDecision = { status: 'allowed', ...admission };
         return rule.authority === 'sessionOwner' && decision.access.level !== 'owner'
             ? { status: 'unavailable' }
             : decision;
@@ -113,14 +116,14 @@ export async function admitSessionRpc(input: Readonly<{
             resolveSessionAccessForOperation(db, {
                 accountId: input.actorAccountId,
                 sessionId,
-                authentication: input.authentication,
+                authentication: input.authentication, routing,
                 ...(rule.authority === 'sessionOwner' ? {} : { capability: rule.authority }),
             }),
         ])
         : [null, await resolveSessionAccessForOperation(db, {
             accountId: input.actorAccountId,
             sessionId,
-            authentication: input.authentication,
+            authentication: input.authentication, routing,
             ...(rule.authority === 'sessionOwner' ? {} : { capability: rule.authority }),
         })];
     if (denied) return { status: 'unavailable', machineReachDenied: denied.details };

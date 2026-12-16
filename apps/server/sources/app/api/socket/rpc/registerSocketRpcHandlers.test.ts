@@ -4071,6 +4071,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         const targetEmitWithAck = vi.fn().mockResolvedValue({ ok: true });
         const target = {
             id: "target-socket",
+            data: { clientType: 'session-scoped' },
             timeout: vi.fn(() => ({ emitWithAck: targetEmitWithAck })),
         };
         const startMethod = `sess_1:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`;
@@ -4093,12 +4094,19 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         }, startCallback);
         expect(startCallback).toHaveBeenCalledWith(expect.objectContaining({ errorCode: RPC_ERROR_CODES.FORBIDDEN }));
         expect(inMock).not.toHaveBeenCalledWith(`rpc:session-owner:${startMethod}`);
+        machineFindFirstMock.mockClear();
+        sessionFindUniqueMock.mockClear();
+        const readRequest = { method: readMethod, params: { runId: 'attached-run' },
+            authorization: { kind: 'session.write', sessionId: 'sess_1' } };
         const readCallback = vi.fn();
-        await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, { method: readMethod, params: { runId: 'attached-run' } }, readCallback);
+        await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, readRequest, readCallback);
         expect(readCallback).toHaveBeenCalledWith({ ok: true, result: { ok: true } });
         expect(targetEmitWithAck).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REQUEST, expect.objectContaining({
             method: readMethod, authorization: { kind: 'session.write', sessionId: 'sess_1' },
         }));
+
+        expect({ machine: machineFindFirstMock.mock.calls.length, session: sessionFindUniqueMock.mock.calls.length })
+            .toEqual({ machine: 0, session: 1 });
 
         for (const method of [
             SESSION_RPC_METHODS.EXECUTION_RUN_STOP,
@@ -4134,8 +4142,39 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         }));
         sessionShareFindUniqueMock.mockResolvedValue(null);
         const revokedRead = vi.fn();
-        await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, { method: readMethod, params: { runId: 'attached-run' } }, revokedRead);
+        await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, readRequest, revokedRead);
         expect(revokedRead).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
+    });
+
+    it('never sends an explicitly attached Run read to a Machine with the same id', async () => {
+        await retainSessionMachineFixture();
+        const method = `sess_1:${SESSION_RPC_METHODS.EXECUTION_RUN_GET}`;
+        const machineEmit = vi.fn().mockResolvedValue({ ok: true, machine: true });
+        const sessionEmit = vi.fn().mockResolvedValue({ ok: true, session: true });
+        machineFindFirstMock.mockResolvedValue({ revokedAt: null, replacedByMachineId: null,
+            accountId: 'session-owner', installationId: 'machine-installation' });
+        const { io } = createIo({ targetsByRoom: { [`rpc:session-owner:${method}`]: [
+            { id: 'a-machine', data: { clientType: 'machine-scoped', machineId: 'sess_1' },
+                timeout: () => ({ emitWithAck: machineEmit }) },
+            { id: 'b-session', data: { clientType: 'session-scoped' },
+                timeout: () => ({ emitWithAck: sessionEmit }) },
+        ] } });
+        const socket = createFakeSocket({ id: 'collaborator' });
+        registerSocketRpcHandlers({ userId: 'user-1', socket: socket as never, io });
+
+        const read = { method, params: { runId: 'attached-run' } };
+        const mismatched = vi.fn();
+        await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, {
+            ...read, authorization: { kind: 'session.write', sessionId: 'different-session' },
+        }, mismatched);
+        expect(mismatched).toHaveBeenCalledWith(expect.objectContaining({ errorCode: RPC_ERROR_CODES.FORBIDDEN }));
+        expect(sessionEmit).not.toHaveBeenCalled();
+        const admitted = vi.fn();
+        await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, {
+            ...read, authorization: { kind: 'session.write', sessionId: 'sess_1' },
+        }, admitted);
+        expect(admitted).toHaveBeenCalledWith({ ok: true, result: { ok: true, session: true } });
+        expect(machineEmit).not.toHaveBeenCalled();
     });
 
     it("does not forward calls to replaced machine-scoped targets discovered from the RPC room", async () => {
