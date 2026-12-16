@@ -209,8 +209,9 @@ export function HappierStateLine(props: Readonly<{
           // sentence's edge once the sentence takes the row.
           <View style={{ flexShrink: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: metrics.gapPx }}>
             <View style={{ flexShrink: 1, minWidth: 0 }}>{props.children}</View>
-            {/* One text line tall, so the run stays on the sentence's first line and the glyph stays centred on it. */}
-            <View style={{ flexShrink: 0, height: props.textLineHeightPx ?? metrics.text.lineHeight, justifyContent: 'center' }}>{props.action}</View>
+            {/* At least one text line tall, so the run stays on the sentence's first line and the glyph stays centred on
+                it; a floor, not a height, so a large system text size grows the recovery instead of clipping it. */}
+            <View style={{ flexShrink: 0, minHeight: props.textLineHeightPx ?? metrics.text.lineHeight, justifyContent: 'center' }}>{props.action}</View>
           </View>
         ) : <View style={{ flexShrink: 1, minWidth: 0 }}>{props.children}</View>}
       </View>
@@ -221,7 +222,7 @@ export function HappierStateLine(props: Readonly<{
       {actionsEnd ? <View style={{ flexShrink: 0, alignSelf: 'center' }}>{props.action}</View> : null}
       {props.action && !actionsAfter && !actionsEnd ? <View style={actionsBelow ? { flexBasis: '100%', paddingLeft: sentenceEdgePx } : {
         flexShrink: 0, marginLeft: sentenceEdgePx, alignSelf: 'flex-start',
-        height: props.textLineHeightPx ?? metrics.text.lineHeight, justifyContent: 'center',
+        minHeight: props.textLineHeightPx ?? metrics.text.lineHeight, justifyContent: 'center',
       }}>{props.action}</View> : null}
       {props.below ? <View style={{ flexBasis: '100%', paddingLeft: sentenceEdgePx }}>{props.below}</View> : null}
     </View>
