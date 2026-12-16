@@ -80,7 +80,7 @@ import { readDeploymentTargetLinkArtifactV1, readDeploymentReceiptArtifactV1,
     DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
     DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
 } from '@happier-dev/deployment-protocol';
-import { readDeploymentReceiptActionFactsV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1, type DeploymentContentV1, type DeploymentMachineResultV1, type DeploymentReceiptHeaderV1, type DeploymentSourceIntentV1, DeploymentContentV1Schema, DeploymentEnvironmentContentV1Schema, DeploymentDataTeardownContentV1Schema, DeploymentOwnServerContentV1Schema, DeploymentPlatformContentV1Schema, DeploymentProviderTeardownContentV1Schema, OwnServerDeploymentInputBasisV1Schema, getDeploymentTargetLinkCustodyLineageV1, getDeploymentTargetLinkLineageV1 } from '@happier-dev/deployments/contracts/v1';
+import { hasNativeDeploymentCommitStartedV1, readDeploymentReceiptActionFactsV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1, type DeploymentContentV1, type DeploymentMachineResultV1, type DeploymentReceiptHeaderV1, type DeploymentSourceIntentV1, DeploymentContentV1Schema, DeploymentEnvironmentContentV1Schema, DeploymentDataTeardownContentV1Schema, DeploymentOwnServerContentV1Schema, DeploymentPlatformContentV1Schema, DeploymentProviderTeardownContentV1Schema, OwnServerDeploymentInputBasisV1Schema, getDeploymentTargetLinkCustodyLineageV1, getDeploymentTargetLinkLineageV1 } from '@happier-dev/deployments/contracts/v1';
 import { readDeploymentEnvironmentArtifactV1, createDeploymentReceiptArtifactHeaderV1, resolveStatelessDeploymentMoveSourceV1 } from '@happier-dev/deployments';
 import { admitDeploymentSourceIntent } from './deploymentSourceAdmission';
 import { findExistingNativeComposeTargetLinkV1, isCurrentManagedDataLinkV1, isManagedPostgresqlDataLinkV1,
@@ -92,6 +92,7 @@ import { createDeploymentMemberVersionProjectionV1, deploymentDomainProbeVantage
 import { normalizeStrictJsonValue, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
+import { readRpcRequestDisposition } from '@happier-dev/sync-client/rpc/rpcDisposition';
 import type { HostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { buildDeploymentChildMachineReadProof, callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { createExternalActionAuthorizedRequestHeaders, createExternalActionMachineRpcExecution,
@@ -132,7 +133,7 @@ import { isDeploymentPromoteActionIdV1, isDeploymentMembershipActionIdV1,
     DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
     DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1,
     DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1,
-    DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, isDeploymentRolloutActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+    DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, isDeploymentRolloutActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { admitStoredComposeDefinition, readStoredComposeMoveStorageFailure } from '@/workspaces/projectSetup/nativeComposeSource';
 import { createPrepareDeploymentBindingsForHost } from './secrets/prepareDeploymentBindingsForHost';
@@ -545,16 +546,22 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             return { ...receipt, content: DeploymentOwnServerContentV1Schema.parse(receipt.content) };
         },
     };
-    const sendChild = async (job: DeploymentChildRpcV1, context: ActionExecutorContext): Promise<unknown> => {
+    const sendChild = async (job: DeploymentChildRpcV1, context: ActionExecutorContext, effectSignal = context.signal): Promise<unknown> => {
         await assertCurrent(context);
         const authorization = context.externalActionExecutionAuthorization;
         const requester = readRequesterAccountActionTransportContext(authorization);
         const identity = readInstallationIdentityIfExistsSync();
         const originalActionEnvelope = context.originalActionEnvelope;
         const target = context.externalActionTarget;
-        if (!requester && authorization && identity && originalActionEnvelope && target
+        const isNativeDeployEffect = job.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1
+            && (job.kind === 'build' || job.kind === 'member' && job.phase === 'activate');
+        const isRetainedCiChild = !requester && authorization
             && readRetainedVerifiedExternalActionRequester(authorization)?.openedCiDeploymentRoot !== undefined
-            && (job.kind === 'build' || job.kind === 'member' || job.kind === 'retention')
+            && (job.kind === 'build' || job.kind === 'member' || job.kind === 'retention');
+        // Keep a co-located native effect inside the admitted receipt's operation.
+        // Machine socket loss can detach observers without dropping its result.
+        if (authorization && identity && originalActionEnvelope && target
+            && (isNativeDeployEffect && context.operationAcceptance?.actionId === job.actionId || isRetainedCiChild)
             && job.actionOperationId === context.operationAcceptance?.operationId
             && job.machineId === host.machineId && job.machineId === authorization.binding.machineId
             && job.installationId === identity.installationId && job.installationId === authorization.binding.installationId) {
@@ -580,8 +587,9 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 machineId: job.machineId, headers: signed, signal: context.signal });
             if (!installed.ok) return refuse(machineUnavailable(installed.details));
             if (installed.machine.installationId !== job.installationId) return refuseDeploymentAuthorization('installed_target_not_current');
-            context.signal?.throwIfAborted();
-            return deploymentChild(job, retainLocalDeploymentChildContext({ ...context, externalActionExecutionAuthorization: authorization }, job, proof));
+            effectSignal?.throwIfAborted();
+            return deploymentChild(job, retainLocalDeploymentChildContext({ ...context, signal: effectSignal,
+                externalActionExecutionAuthorization: authorization }, job, proof));
         }
         if (!authorization || !requester || !identity || !originalActionEnvelope) {
             logger.warn('[Deployment] child dispatch refused', {
@@ -598,7 +606,59 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             requireCurrentMachine: true, requiredMachineKind: 'persistent', timeoutMs: null, waitForResultOnCancel: true,
             externalAction: { context, effectActionId: job.actionId, installationId: identity.installationId, privateKey: identity.privateKey },
             ...(context.authority === 'account_automation' ? { authorityCeiling: 'account_automation' as const } : {}),
-            ...(context.signal ? { signal: context.signal } : {}) });
+            ...(effectSignal ? { signal: effectSignal } : {}) });
+    };
+
+    // The existing Home stop marker withdraws only the child effect. The admitted
+    // Deploy context remains live to read that child's result and sign settlement.
+    const sendNativeDeployChild = async (job: Extract<DeploymentChildRpcV1, { kind: 'build' | 'member' }>,
+        context: ActionExecutorContext) => {
+        if (job.actionId !== DEPLOYMENT_DEPLOY_ACTION_ID_V1 || (job.kind === 'member' && job.phase !== 'activate')) {
+            return readChildResult(await sendChild(job, context));
+        }
+        const stop = new AbortController();
+        const signal = context.signal ? AbortSignal.any([context.signal, stop.signal]) : stop.signal;
+        const { environmentId } = job.input;
+        const cancelled = () => createActionExecuteFailureError(failure('cancelled'));
+        const refresh = async () => {
+            const receipt = (await readReceiptMetadata(environmentId, job.deploymentId, { ...context, signal })).deployment;
+            if (receipt.cancelRequestedAtMs === undefined) return;
+            const opened = await openDeploymentReceiptForHost(receipt, { ...context, signal }, { open, assertCurrent });
+            // Home can record Stop while the controller is offline. A signed
+            // commit step that won the receipt CAS remains committed.
+            if (!hasNativeDeploymentCommitStartedV1(opened.content)) stop.abort(cancelled());
+        };
+        let observed = Promise.resolve();
+        let dirty = false;
+        let reading = false;
+        const invalidate = () => {
+            dirty = true;
+            if (reading || signal.aborted) return;
+            reading = true;
+            observed = (async () => {
+                while (dirty && !signal.aborted) {
+                    dirty = false;
+                    await refresh().catch(() => undefined);
+                }
+            })().finally(() => { reading = false; });
+        };
+        // CI direct children retain their signed Home admission without a requester socket.
+        // They still consume the stop marker before dispatch and under the commit CAS.
+        const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
+        const unsubscribe = requester?.subscribeEnvironmentAccess(event => {
+            if (event.kind === 'reset' || event.kind === 'changes' && event.environmentIds.includes(environmentId)) invalidate();
+        });
+        try {
+            await refresh();
+            if (stop.signal.aborted) return failure('cancelled');
+            return readChildResult(await sendChild(job, context, signal));
+        } catch (error) {
+            if (readRpcRequestDisposition(error) === 'outcomeUnknown') return failure('outcome_unknown', error);
+            return stop.signal.aborted ? failure('cancelled') : failure(errorCode(error), error);
+        } finally {
+            await settleDeploymentCleanup('native_deployment_stop_observation', async () => { unsubscribe?.(); }, 'deployment.cancel');
+            await observed;
+        }
     };
     const nativeSnapshot = createDaemonDeploymentNativeSnapshot(host, {
         headers,
@@ -769,10 +829,12 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         },
         async dispatchBuild(request, receiptHeader) {
             const builder = receiptHeader.acceptedExecution!.builder!;
-            return readChildResult(await sendChild(DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'build', actionId: request.actionId,
+            const job = DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'build', actionId: request.actionId,
                 input: request.input, machineId: builder.machineId, installationId: builder.installationId,
                 deploymentId: request.receipt.deploymentId,
-                actionOperationId: request.context.operationAcceptance?.operationId }), request.context));
+                actionOperationId: request.context.operationAcceptance?.operationId });
+            if (job.kind !== 'build') return failure('invalid_parameters');
+            return sendNativeDeployChild(job, request.context);
         },
         async *readBuildHistory(request) {
             const lineage = await historyLineage(request);
@@ -808,11 +870,12 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         },
         async dispatchMember(member) {
             const { request } = member;
-            const result = await sendChild(DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'member', actionId: request.actionId,
+            const job = DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'member', actionId: request.actionId,
                 input: request.input, machineId: member.machineId, installationId: member.installationId,
                 phase: member.phase, selectedDeploymentId: member.selectedDeploymentId, deploymentId: request.receipt.deploymentId,
-                actionOperationId: request.context.operationAcceptance?.operationId }), request.context);
-            return readChildResult(result);
+                actionOperationId: request.context.operationAcceptance?.operationId });
+            if (job.kind !== 'member') return failure('invalid_parameters');
+            return sendNativeDeployChild(job, request.context);
         },
         async dispatchRetention(member) {
             const { request } = member;
@@ -902,7 +965,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     environmentId: request.environmentId, deploymentId: request.deploymentId,
                     expectedRevision: request.expectedRevision, actionOperationId: receipt.actionOperationId,
                     machineId: host.machineId, installationId: identity.installationId,
-                    kind: settled ? 'settle' : 'stage', state: request.state,
+                    kind: settled && !request.lateNativeEvidence ? 'settle' : 'stage', state: request.state,
                     ...(request.telemetryMachineId !== undefined ? { telemetryMachineId: request.telemetryMachineId,
                         telemetryTokenHash: request.telemetryTokenHash } : {}),
                     ...contentReference, ...(prepared ? { contentUpdate: prepared.mutation } : {}),
@@ -2298,10 +2361,25 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 const input = DeploymentActionInputSchemasV1[request.actionId].safeParse(request.input);
                 if (!input.success) return failure('invalid_parameters');
                 const { environmentId, deploymentId } = input.data;
-                return contributedTarget.prepareCancellation({ input: input.data, context: request.context,
-                    readReceiptHeader: async () => (await readReceiptMetadata(environmentId, deploymentId, request.context)).deployment,
-                    openReceipt: header => openDeploymentReceiptForHost(header, request.context, { open, assertCurrent }),
-                    stop: context => storageDeps.requestStop(input.data, context) });
+                const { context } = request;
+                if (input.data.serverId !== host.serverId) return failure('server_scope_mismatch');
+                const openReceipt = (header: DeploymentReceiptHeaderV1) => openDeploymentReceiptForHost(header, context, { open, assertCurrent });
+                try {
+                    const { deployment } = await readReceiptMetadata(environmentId, deploymentId, context);
+                    // Home assigns build custody only to a native receipt.
+                    if (deployment.operation !== 'deploy' || !deployment.acceptedExecution?.builder) {
+                        return await contributedTarget.prepareCancellation({ input: input.data, context,
+                            readReceiptHeader: async () => deployment, openReceipt, stop: context => storageDeps.requestStop(input.data, context) });
+                    }
+                    if (deployment.state === 'queued' || deployment.state === 'cancelled' || deployment.startedAtMs === undefined) return null;
+                    const receipt = await openReceipt(deployment);
+                    // The native owner signs this existing step before its first irreversible
+                    // effect. Home compares the same revision before accepting the stop.
+                    if (hasNativeDeploymentCommitStartedV1(receipt.content)) {
+                        return failure('deployment_cancel_too_late');
+                    }
+                    return null;
+                } catch (error) { return failure(errorCode(error), error); }
             }
             if (request.actionId === 'deployments.receipts.observe') {
                 const input = DeploymentActionInputSchemasV1['deployments.receipts.observe'].safeParse(request.input);
@@ -2466,8 +2544,9 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     }
                     if (isActionExecuteFailure(result)) return result;
                     const detail = DeploymentReceiptGetResultV1Schema.parse(result);
-                    if (!detail.ok || projection === undefined && (detail.deployment.state === 'queued'
-                        || detail.deployment.state === 'succeeded' || detail.deployment.state === 'running_unverified')) return detail;
+                    if (!detail.ok || projection === undefined && detail.deployment.cancelRequestedAtMs === undefined
+                        && (detail.deployment.state === 'queued' || detail.deployment.state === 'succeeded'
+                            || detail.deployment.state === 'running_unverified')) return detail;
                     if (projection === 'previewHead') {
                         return await readDeploymentPreviewHeadForHost(detail, context, {
                             readEnvironment: environmentId => readDeploymentEnvironmentForHost({ environmentId, context },

@@ -82,6 +82,9 @@ const recoveries = {
     cloudflare_build_token_missing: recovery('Create a Workers Builds token in Cloudflare, then try again.', 'connectedAccounts', 'Check Cloudflare connection'),
     cloudflare_build_token_choice_required: recovery('Choose a build token in More settings.', 'settings', 'Open settings'),
     cloudflare_build_token_choice_unavailable: recovery('Choose an available build token in More settings.', 'settings', 'Open settings'),
+    docker_buildx_not_installed: recovery(
+        'Docker Buildx is missing on this Machine. Install the Docker Buildx plugin there, then deploy again.',
+        'machines', 'Review Docker on the Machine'),
     deployment_docker_socket_access_denied: dockerSocketAccessRecovery(),
     deployment_docker_daemon_unavailable: recovery('Docker did not answer on the executing Machine. Start Docker or review the Machine’s Docker connection before trying again.', 'machines', 'Review Docker on the Machine'),
     deployment_bind_address_unavailable: recovery('Docker could not bind a published port to its configured address. Check that the address exists on the serving Machine or correct the host address in Compose.', 'source', 'Review published address'),
@@ -124,6 +127,7 @@ const recoveries = {
     private_scope_unenforceable: recovery('The selected route cannot keep this address private. Choose a route that supports private access.', 'domains', 'Choose private route'),
     deployment_preview_not_enrolled: recovery('This Environment has no active Preview enrollment. Open its Preview settings to complete enrollment.',
         'settings', 'Review Previews'),
+    deployment_cancel_too_late: recovery('This deploy can no longer be stopped. Check its receipt for the outcome.', 'history', 'Open deployment history'),
     deployment_conflict: recovery('The Environment changed since this review. Open a fresh review to include the latest changes.', 'review', 'Review latest changes'),
     deployment_link_incomplete: recovery('Open the runtime target chooser and use Finish linking to connect the existing provider project.', 'settings', 'Open Environment settings'),
     deployment_access_denied: recovery('You do not have permission to change this Environment. Ask its owner for deployment access.', 'permissions', 'View permissions'),
@@ -303,6 +307,7 @@ const legacyGenericRemedy = 'Inspect the reported deployment phase and current t
 const fallback = recovery('Happier could not complete this change. Check deployment history and the running app before trying again.', 'history', 'Review deployment');
 // This owner's earlier wordings, saved into receipts; they read as the current remedy for their code.
 const supersededRemedies: ReadonlySet<string> = new Set([legacyGenericRemedy,
+    'install_docker_buildx_plugin_on_machine',
     'A service keeps data on its server, so this Environment cannot run on several servers. Keep one server, or ask an agent to move the data service into a separate Environment and connect this app to it before adding servers.',
     'A machine operation failed. Open the deployment logs to find the failed step before trying again.',
     fallback.remedy,
@@ -520,7 +525,8 @@ export function projectDeploymentFailureRecoveryV1<T extends Record<string, unkn
     const authoredRemedy = typeof facts.remedy === 'string' && !supersededRemedies.has(facts.remedy) ? facts.remedy
         : typeof failure?.remedy === 'string' ? failure.remedy
             : typeof sourceAdmission?.remedy === 'string' ? sourceAdmission.remedy : undefined;
-    const supersededRemedy = recovery === nativeConflictRecovery && authoredRemedy === recoveries.deployment_conflict.remedy
+    const supersededRemedy = typeof authoredRemedy === 'string' && supersededRemedies.has(authoredRemedy)
+        || recovery === nativeConflictRecovery && authoredRemedy === recoveries.deployment_conflict.remedy
         || recovery === recoveries.native_build_failed && authoredRemedy === recoveries.invalid_request.remedy
         || authoredRemedy === recoveries.deployment_source_unavailable.remedy
             && recovery !== recoveries.deployment_source_unavailable && recovery !== fallback

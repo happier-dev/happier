@@ -277,7 +277,7 @@ describe('storage-only cancellation through the sole receipt transition route', 
         }, { authentication: 'real' });
     });
 
-    it('releases the effect slot without a controller reply or any rewrite of protected member evidence', async () => {
+    it.each(['queued', 'running'] as const)('handles Cancel after the native controller disconnects while %s', async initialState => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
         const keys = nacl.sign.keyPair();
@@ -348,29 +348,41 @@ describe('storage-only cancellation through the sole receipt transition route', 
                         requestBodyDigest: computeDeploymentTransitionRequestDigestV1(body) } }, privateKey: keys.secretKey });
                 return app.inject({ method: 'POST', url: path, headers, payload: { ...body, proof } });
             };
-            const running = await transition({ serverId, environmentId: environment.id, deploymentId: queued.id,
+            const start = () => transition({ serverId, environmentId: environment.id, deploymentId: queued.id,
                 expectedRevision: queued.revision, actionOperationId: queued.actionOperationId,
                 machineId, installationId, kind: 'stage', state: 'running' });
-            expect(running.statusCode, running.body).toBe(200);
+            if (initialState === 'running') {
+                // The installed rollout starts work through this signed Home transition.
+                const running = await start();
+                expect(running.statusCode, running.body).toBe(200);
+            }
+            // Home's actual presence owner releases the controller's work slot.
+            await recordMachineDisconnect({ accountId: owner.id, machineId }, async () => true, async () => {});
             const receipt = await db.deployment.findUniqueOrThrow({ where: { id: queued.id } });
+            expect(receipt).toMatchObject({ state: 'outcome_unknown', settledAt: expect.any(Date), cancelRequestedAt: null });
             expect(readDeploymentAcceptedExecution(receipt)).toEqual({ v: 1,
                 controller: { machineId, installationId }, builder: { machineId, installationId } });
-            // The receipt has genuine captured custody before its controller disappears.
-            await db.machine.update({ where: { id: machineId }, data: { active: false } });
             const beforeArtifact = await db.artifact.findUniqueOrThrow({ where: { id: receiptRef.contentArtifactId } });
             const beforeMembers = await db.deploymentTargetLinkMachine.findMany({ where: { targetLinkId: link.id } });
             const body = { serverId, environmentId: environment.id, deploymentId: receipt.id,
-                expectedReceiptRevision: receipt.revision, kind: 'cancel' };
+                // The person can press from the card Home published before the disconnect.
+                expectedReceiptRevision: receipt.revision - 1, kind: 'cancel' };
             const denied = await app.inject({ method: 'POST', url: path,
                 headers: { authorization: `Bearer ${outsiderToken}` }, payload: body });
             expect(denied.statusCode).toBe(404);
             const cancelled = await app.inject({ method: 'POST', url: path, headers, payload: body });
             expect(cancelled.statusCode, cancelled.body).toBe(200);
-            expect(cancelled.json()).toMatchObject({ ok: true, deploymentId: receipt.id, state: 'outcome_unknown',
-                deploymentRevision: receipt.revision + 1 });
+            expect(cancelled.json()).toMatchObject({ ok: true, deploymentId: receipt.id,
+                deploymentRevision: receipt.revision + 1, ...(initialState === 'queued' ? { state: 'cancelled' }
+                    : { state: 'outcome_unknown', cancellation: 'pending_controller' }) });
             const after = await db.deployment.findUniqueOrThrow({ where: { id: receipt.id } });
             expect(after.cancelRequestedAt).toBeInstanceOf(Date);
-            expect(after.settledAt).toBeNull();
+            if (initialState === 'queued') {
+                expect(after).toMatchObject({ settledAt: expect.any(Date), startedAt: null });
+                expect((await start()).statusCode).toBe(409);
+            } else {
+                expect(after).toMatchObject({ settledAt: null, startedAt: expect.any(Date) });
+            }
             expect(await db.artifact.findUniqueOrThrow({ where: { id: receiptRef.contentArtifactId } })).toEqual(beforeArtifact);
             expect(await db.deploymentTargetLinkMachine.findMany({ where: { targetLinkId: link.id } })).toEqual(beforeMembers);
             expect((await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: link.id } })).activeDeploymentId).toBe(uniform.id);
@@ -397,11 +409,13 @@ describe('storage-only cancellation through the sole receipt transition route', 
                 expectedTargetLinkRevision: link.revision };
             expect((await transition(native)).statusCode).toBe(409);
             expect((await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: link.id } })).activeDeploymentId).toBe(uniform.id);
-            const { expectedTargetLinkRevision: _expectedTargetLinkRevision, ...stoppedBody } = native;
-            const stopped = await transition({ ...stoppedBody, state: 'cancelled' });
-            expect(stopped.statusCode, stopped.body).toBe(200);
-            expect((await app.inject({ method: 'POST', url: path, headers,
-                payload: { ...body, expectedReceiptRevision: 99 } })).json()).toEqual(stopped.json());
+            if (initialState === 'running') {
+                const { expectedTargetLinkRevision: _expectedTargetLinkRevision, ...stoppedBody } = native;
+                const stopped = await transition({ ...stoppedBody, state: 'cancelled' });
+                expect(stopped.statusCode, stopped.body).toBe(200);
+                expect((await app.inject({ method: 'POST', url: path, headers,
+                    payload: { ...body, expectedReceiptRevision: 99 } })).json()).toEqual(stopped.json());
+            }
         }, { authentication: 'real' });
     });
 });

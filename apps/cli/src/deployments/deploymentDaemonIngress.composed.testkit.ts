@@ -91,6 +91,8 @@ export type S0DeploymentDaemonIngress = Readonly<{
     readIsolation(): ReturnType<typeof readAgentIsolationSnapshot> | null;
     isolationNative: ReturnType<typeof createAgentIsolationEffectsBoundary> | null;
     publishDaemonState: ReturnType<typeof createMachineDaemonStatePublication> | null;
+    disconnectMachineTransport(): Promise<void>;
+    reconnectMachineTransport(): Promise<void>;
     close(): Promise<void>;
 }>;
 
@@ -170,6 +172,8 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
             purpose: request.purpose ?? { kind: 'external_action' },
             machineId: home.machineId, serverId: home.serverId, serverHttpBaseUrl: home.baseUrl,
             ownCredentials: credentials, resolveCurrentMachineExecutionOriginContext,
+            // Installed requester custody follows the daemon across Machine socket reconnects.
+            isRetainedCustodyCurrent: async () => !daemonLifetime.signal.aborted,
             resolveRequesterSessionBootstrap: input.resolveRequesterSessionBootstrap,
             createExecutor: admitted => {
                 resolveTarget = createDaemonExternalActionTargetResolver({
@@ -433,7 +437,7 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         methods.push('machines.agentIsolation.preview', 'machines.agentIsolation.set', 'machines.setup.adminAccess.inspect', 'machines.setup.adminAccess.set');
     }
     methods.push(...await input.configureRpc?.(rpc, { isolationNative, readIsolation, captureMetadataPort }) ?? []);
-    machineSocket.on('disconnect', () => rpc.onSocketDisconnect());
+    machineSocket.on('disconnect', reason => rpc.onSocketDisconnect(reason));
     machineSocket.on(SOCKET_RPC_EVENTS.REQUEST, (request: SocketRpcRequestPayload, acknowledge: (response: unknown) => void) => {
         receivedMethods.push(request.method);
         void (async () => {
@@ -491,6 +495,29 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
                 invoke: (method: string, request: unknown, options?: Readonly<{ signal?: AbortSignal }>) => rpc.invokeLocal(method, request, options) },
             readReceivedMethods: (): readonly string[] => [...receivedMethods],
             observeRecordedApprovalExecution: executor.observeRecordedApprovalExecution,
-            readIsolation, isolationNative, close };
+            readIsolation, isolationNative,
+            async disconnectMachineTransport() {
+                // The socket is the external Machine transport. The installed
+                // execution owner and its child process remain in this runtime.
+                await new Promise<void>(resolve => {
+                    machineSocket.once('disconnect', () => resolve());
+                    machineSocket.io.engine.close();
+                });
+                await expect.poll(async () => runWithServerHttpBaseUrl(home.baseUrl,
+                    async () => (await readPublishedMachineRow(home.machineId, credentials))?.active), { timeout: 15_000 }).toBe(false);
+            },
+            async reconnectMachineTransport() {
+                await new Promise<void>((resolve, reject) => {
+                    machineSocket.once('connect', resolve);
+                    machineSocket.once('connect_error', reject);
+                    machineSocket.connect();
+                });
+                rpc.onSocketConnect(machineSocket);
+                const readiness = await rpc.waitForRegisteredHandlers(methods, { timeoutMs: 10_000 });
+                expect(readiness).toMatchObject({ status: 'ready' });
+                publishPresence();
+                await expect.poll(async () => runWithServerHttpBaseUrl(home.baseUrl,
+                    async () => (await readPublishedMachineRow(home.machineId, credentials))?.active), { timeout: 15_000 }).toBe(true);
+            }, close };
     } catch (error) { await close(); throw error; }
 }

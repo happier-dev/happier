@@ -48,7 +48,7 @@ export function canAdmitHostedDeployment(owner: ProjectSourceOwnerV1, actorAccou
         && authentication.authenticationAuthority === 'present_user';
 }
 /** Private diagnostics use one safe projector and sink without widening the public refusal. */
-export function deploymentFailure<TError extends Extract<DeploymentActionFailure['error'], 'deployment_invalid' | 'deployment_unavailable' | 'deployment_access_denied' | 'deployment_conflict' | 'deployment_content_unavailable' | 'deployment_teardown_required' | 'machine_unavailable' | 'unsupported_action' | 'client_required'>>(
+export function deploymentFailure<TError extends Extract<DeploymentActionFailure['error'], 'deployment_invalid' | 'deployment_unavailable' | 'deployment_access_denied' | 'deployment_conflict' | 'deployment_cancel_too_late' | 'deployment_content_unavailable' | 'deployment_teardown_required' | 'machine_unavailable' | 'unsupported_action' | 'client_required'>>(
     error: TError, diagnostic?: ActionFailureDiagnosticInput,
 ): Readonly<{ ok: false; error: TError }> {
     const failure = { ok: false as const, error };

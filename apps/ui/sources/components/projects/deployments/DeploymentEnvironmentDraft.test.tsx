@@ -1861,7 +1861,7 @@ describe('Environment draft Machine Home', () => {
     check: (screen: PlatformRefusalScreen) => Promise<void>,
     refusal: { code: string; details?: unknown; effectAttempted?: boolean } = { code: 'provider_request_failed' },
     continuation?: 'approve' | 'decline' | 'occupied' | 'existing' | 'unlinked' | 'otherPlace' | 'unlinkedOtherPlace' | 'unlinkedUnknownPlace' | 'provisioned'
-      | 'useExisting' | 'providerNotice' | 'checkoutProviderNotice') {
+      | 'useExisting' | 'providerNotice' | 'checkoutProviderNotice', deploySettlement: 'failed' | 'cancelled' = 'failed') {
     const checkout = continuation === 'approve' || continuation === 'decline' || continuation === 'occupied' ? continuation : undefined;
     const holdDeploy = checkout === 'approve';
     const deploymentResult = createDeferred<void>();
@@ -2074,7 +2074,10 @@ describe('Environment draft Machine Home', () => {
         failure: result => readRecord(result).checkoutRequired === true ? {
           errorCode: 'deployment_source_checkout_required', error: 'deployment_source_checkout_required',
           details: projectDeploymentSourceCheckoutRequiredV1(openInput), effectAttempted: false,
-        } : readRecord(result).buildFailed === true ? {
+        } : readRecord(result).deploySettlement === 'cancelled' ? {
+          // The CLI Action returns this code after its daemon writes the cancelled receipt.
+          errorCode: 'cancelled', error: 'cancelled',
+        } : readRecord(result).deploySettlement === 'failed' ? {
           errorCode: 'provider_request_failed', error: 'provider_request_failed', effectAttempted: true,
           details: { serverId, environmentId: 'created-environment', targetLinkId: 'railway-link', deploymentId: pendingReceipt.id,
             failure: { code: 'provider_request_failed', phase: 'build' } },
@@ -2085,7 +2088,7 @@ describe('Environment draft Machine Home', () => {
           if (checkout && attempts.length === 1) return { checkoutRequired: true };
           if (holdDeploy) {
             await deploymentResult.promise;
-            return { buildFailed: true };
+            return { deploySettlement };
           }
           return { ok: true, environmentId: 'created-environment', revision: 2,
             deploymentId: 'receipt', deploymentRevision: 1, state: 'succeeded' };
@@ -2350,10 +2353,11 @@ describe('Environment draft Machine Home', () => {
           await publishReceipt();
           await settle(() => expect(frame().handoff?.phase).toBe('deploying'));
           expect(frame().step).toBe('deploying');
-          pendingReceipt = { ...pendingReceipt, state: 'failed', revision: pendingReceipt.revision + 1 };
           await act(async () => deploymentResult.resolve());
+          // Home publishes the daemon's signed settlement after the Action result takes the sheet's handoff path.
+          pendingReceipt = { ...pendingReceipt, state: deploySettlement, revision: pendingReceipt.revision + 1 };
           await publishReceipt();
-          await settle(() => expect(frame().handoff?.phase).toBe('failed'));
+          await settle(() => expect(frame().handoff?.phase).toBe(deploySettlement));
         }
         if (checkout !== 'decline') {
           await settle(() => expect(frame().step).toBe('deploying'));
@@ -2451,6 +2455,11 @@ describe('Environment draft Machine Home', () => {
   it.each(['approve', 'decline', 'occupied'] as const)('handles the %s checkout inline after creating the platform service', async checkout => {
     await refusePlatformCreateAfterSave('draft-platform-checkout-' + checkout,
       { phase: 'unused', errorClass: 'Error', errorCode: null, httpStatus: 0 }, async () => {}, undefined, checkout);
+  });
+
+  it('keeps the Deploy handoff when the controller returns cancelled and Home publishes its cancelled receipt', async () => {
+    await refusePlatformCreateAfterSave('draft-platform-cancelled',
+      { phase: 'unused', errorClass: 'Error', errorCode: null, httpStatus: 0 }, async () => {}, undefined, 'approve', 'cancelled');
   });
 
   it.each(['existing', 'unlinked'] as const)('offers to open the %s Production Environment on a repeated wizard run', async repeat => {

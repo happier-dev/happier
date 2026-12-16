@@ -37,7 +37,7 @@ import {
     DeploymentEnvironmentCreateResultV1Schema, DeploymentEnvironmentGetResultV1Schema,
     DeploymentTemplateInstantiateResultV1Schema, ProjectDeploymentDefaultsOutputV1Schema,
     DeploymentTargetLinkResultV1Schema, DeploymentReceiptResultV1Schema, DeploymentReceiptGetResultV1Schema,
-    DeploymentDomainMutationResultV1Schema,
+    DeploymentDomainMutationResultV1Schema, DeploymentReceiptListResultV1Schema,
     captureDeploymentBindingSavedSecretRevisionsV1,
     encodeBase64,
     type ActionExecutorDeps,
@@ -902,7 +902,7 @@ describe.skipIf(process.platform !== 'linux')('personal Compose deployment conti
             } });
     });
     afterAll(async () => { if (home) await home.close(); });
-    it.each(['stored', 'repository', 'folder-git', 'folder-plain', 'railpack'] as const)('prepares a native deployment through MCP from %s without caller Machine custody or managed enrollment', async sourceKind => {
+    it.each(['stored', 'stored-no-health', 'repository', 'folder-git', 'folder-plain', 'stored-pulling', 'railpack', 'railpack-offline', 'railpack-committing', 'railpack-offline-committing'] as const)('prepares a native deployment through MCP from %s without caller Machine custody or managed enrollment', async sourceKind => {
         const cleanup: Array<() => Promise<void>> = [];
         try {
             vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
@@ -928,7 +928,8 @@ describe.skipIf(process.platform !== 'linux')('personal Compose deployment conti
             const directory = join(home.baseDir, `mcp-native-boundary-${sourceKind}`);
             const docker = await createOwnServerDockerBoundary(directory);
             vi.stubEnv('PATH', `${directory}${delimiter}${process.env.PATH ?? ''}`);
-            const isRailpack = sourceKind === 'railpack';
+            const isRailpack = sourceKind === 'railpack' || sourceKind === 'railpack-offline'
+                || sourceKind === 'railpack-committing' || sourceKind === 'railpack-offline-committing';
             const image = isRailpack ? await docker.registerBuildResult('web', 'A') : await docker.registerImage('web', 'A');
             const document = JSON.stringify({ services: { web: { image: image.registryReference } } });
             const plannerCalls = join(directory, 'railpack-invocations.jsonl');
@@ -962,7 +963,7 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
 `;
             const git = (...args: string[]) => execFileSync('git', args, { cwd: repositoryPath, encoding: 'utf8' }).trim();
             let sha: string | undefined;
-            if (sourceKind !== 'stored') {
+            if (isRepository || isFolder) {
                 await mkdir(repositoryPath);
                 if (isRailpack) {
                     await writeFile(join(repositoryPath, 'index.html'), 'Happier bare repository\n');
@@ -1270,6 +1271,133 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                 expect(outside).toMatchObject({ ok: false, errorCode: 'needs_repository' });
                 expect((await readEnvironment()).environment.revision).toBe(withBind.environment.revision);
             }
+
+            const requestCancel = async (input: unknown) =>
+                settlePublicApproval(invokeRaw, await invokeRaw('deployments.cancel', input));
+            const recordOfflineCancel = async (environmentId: string, deploymentId: string, expectedReceiptRevision: number) => {
+                // The person-facing client uses the authenticated Home transition
+                // when the controller is absent before delivery.
+                const path = `/v1/deployments/environments/${environmentId}/deployments/${deploymentId}/transitions`;
+                const response = await fetch(`${home.baseUrl}${path}`, {
+                    method: 'POST',
+                    headers: { Authorization: `Bearer ${home.token}`, 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ kind: 'cancel', serverId: home.serverId, environmentId, deploymentId, expectedReceiptRevision }),
+                });
+                const result = getActionSpec('deployments.cancel').outputSchema.parse(await response.json());
+                expect(response.status).toBe(200);
+                return result;
+            };
+            const readOfflineReceipt = (environmentId: string, deploymentId: string) => vi.waitFor(async () => {
+                const path = `/v1/deployments/environments/${environmentId}/deployments/${deploymentId}`;
+                const response = await fetch(`${home.baseUrl}${path}?serverId=${encodeURIComponent(home.serverId)}`, {
+                    headers: { Authorization: `Bearer ${home.token}` },
+                });
+                expect(response.status).toBe(200);
+                const result = DeploymentReceiptGetResultV1Schema.parse(await response.json());
+                if (!result.ok) throw new Error(result.error);
+                expect(result.deployment.state).toBe('outcome_unknown');
+                return result.deployment;
+            }, { timeout: 10_000 });
+            const deployBeforeHold = (reviewed: typeof approval) => {
+                let settled = false;
+                const deploying = settlePublicApproval(invokeRaw, { ok: true, result: reviewed });
+                void deploying.then(() => { settled = true; }, () => { settled = true; });
+                return {
+                    deploying,
+                    isSettled: () => settled,
+                    async reportEarlySettlement(error: unknown): Promise<never> {
+                        if (!settled) throw error;
+                        const outcome = await deploying;
+                        if (!outcome.ok) throw new Error(`Deploy settled before the Docker hold: ${outcome.errorCode} (${outcome.failureCause?.phase ?? 'unknown phase'})`, { cause: error });
+                        const result = DeploymentReceiptResultV1Schema.safeParse(outcome.result);
+                        const status = result.success ? result.data.ok ? 'success' : result.data.error : 'unexpected result';
+                        throw new Error(`Deploy settled before the Docker hold: ${status}`, { cause: error });
+                    },
+                };
+            };
+            const stopDuring = async (reviewed: typeof approval, command: readonly [string, string],
+                hold: (value: boolean) => Promise<void>) => {
+                await hold(true);
+                const { deploying, isSettled, reportEarlySettlement } = deployBeforeHold(reviewed);
+                try {
+                    const builds = async () => (await docker.readInvocations())
+                        .filter(call => call.args[0] === command[0] && call.args[1] === command[1]);
+                    await vi.waitFor(async () => expect(await builds()).toHaveLength(1), { timeout: 15_000 })
+                        .catch(reportEarlySettlement);
+                    const pid = await vi.waitFor(async () => {
+                        const held = await docker.readHeldDeployCommandPid();
+                        if (!held) throw new Error('Expected the Docker command process to be held');
+                        return held;
+                    }, { timeout: 15_000 });
+                    expect(() => process.kill(pid, 0)).not.toThrow();
+                    // Home's admission transaction creates the receipt. The
+                    // daemon rollout advances it to running before Buildx.
+                    const address = { serverId: home.serverId, environmentId: environment.environmentId };
+                    const list = async () => DeploymentReceiptListResultV1Schema.parse(await invoke('deployments.receipts.list', address));
+                    const running = await list();
+                    if (!running.ok || running.items.length !== 1) throw new Error('Expected the Home-owned build receipt');
+                    const [first] = running.items;
+                    expect(first.state).toBe('running');
+                    const cancel = (expectedReceiptRevision: number) => requestCancel({
+                        ...address, deploymentId: first.id, expectedReceiptRevision,
+                    });
+                    if (sourceKind === 'railpack-offline') {
+                        await daemon.disconnectMachineTransport();
+                        try {
+                            const offlineReceipt = await readOfflineReceipt(address.environmentId, first.id);
+                            for (let attempt = 0; attempt < 2; attempt++) {
+                                expect(await recordOfflineCancel(address.environmentId, first.id, offlineReceipt.revision)).toMatchObject({
+                                    ok: true, deploymentId: first.id, cancellation: 'pending_controller' });
+                            }
+                            expect(await readOfflineReceipt(address.environmentId, first.id)).toMatchObject({
+                                id: first.id, cancelRequestedAtMs: expect.any(Number),
+                            });
+                        } finally {
+                            await daemon.reconnectMachineTransport();
+                        }
+                    } else {
+                        expect(await cancel(first.revision)).toMatchObject({ ok: true,
+                            result: { ok: true, deploymentId: first.id } });
+                        expect(await cancel(first.revision)).toMatchObject({ ok: true,
+                            result: { ok: true, deploymentId: first.id } });
+                    }
+                    // Reconnect recovers the Home receipt even though the original
+                    // Deploy reply belonged to the socket that was disconnected.
+                    if (sourceKind !== 'railpack-offline') {
+                        await vi.waitFor(() => expect(isSettled()).toBe(true), { timeout: 10_000 });
+                        expect(await deploying).toMatchObject({ ok: false, errorCode: 'cancelled' });
+                    }
+                    const reloaded = await vi.waitFor(async () => {
+                        const page = await list();
+                        if (!page.ok) throw new Error(page.error);
+                        expect(page.items).toMatchObject([{ id: first.id, state: 'cancelled' }]);
+                        return page;
+                    }, { timeout: 10_000 });
+                    expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
+                    expect((await docker.readInvocations()).some(call => call.args.includes('compose') && call.args.includes('up'))).toBe(false);
+                    const detail = DeploymentReceiptGetResultV1Schema.parse(await invoke('deployments.receipts.get', {
+                        ...address, deploymentId: first.id,
+                    }));
+                    if (!detail.ok) throw new Error(detail.error);
+                    const stored = await nativeDeploymentArtifacts(home).read(detail.deployment.contentArtifactId);
+                    if (!stored || typeof stored.body !== 'string') throw new Error('Expected the signed native receipt artifact');
+                    expect(DeploymentContentV1Schema.parse(JSON.parse(stored.body)).failure).toMatchObject({
+                        code: 'cancelled', phase: 'build',
+                    });
+                    expect(await cancel(reloaded.items[0].revision)).toMatchObject({ ok: true,
+                        result: { ok: true, deploymentId: first.id, state: 'cancelled' } });
+                    expect(await list()).toMatchObject({
+                        ok: true, items: [{ id: first.id, state: 'cancelled', revision: reloaded.items[0].revision }],
+                    });
+                    return first.id;
+                } finally {
+                    await hold(false);
+                    await deploying.catch(() => undefined);
+                }
+            };
+            if (sourceKind === 'stored-pulling') {
+                await stopDuring(approval, ['image', 'pull'], held => docker.holdPullReply(held ? image.registryReference : undefined));
+            }
             if (isRailpack) {
                 const readReview = (artifactId: string) => invoke('approval.request.get', { artifactId });
                 expect(await readReview(approval.artifactId)).toMatchObject({ request: { preview: { deploymentReview: {
@@ -1293,15 +1421,79 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                         bindingPhases: [{ name: 'BUILD_PUBLIC', phase: 'build' }, { name: 'BUILD_PUBLIC', phase: 'runtime' }] },
                 } } } });
                 expect(JSON.stringify(read)).not.toContain(publicValue);
-                const settled = await settlePublicApproval(invokeRaw, { ok: true, result: current });
-                if (!settled.ok) throw new Error(`Railpack deploy refused: ${settled.errorCode} (${settled.failureCause?.phase ?? 'unknown phase'})`);
-                const result = DeploymentReceiptResultV1Schema.parse(settled.result);
-                expect(result).toMatchObject({ ok: true, state: 'succeeded' });
-                if (!result.ok) throw new Error(result.error);
-                const receipt = DeploymentReceiptGetResultV1Schema.parse(await invoke('deployments.receipts.get', {
-                    serverId: home.serverId, environmentId: environment.environmentId, deploymentId: result.deploymentId,
-                }));
-                if (!receipt.ok) throw new Error(receipt.error);
+                let approved = current;
+                let cancelledDeploymentId: string | undefined;
+                if (sourceKind === 'railpack' || sourceKind === 'railpack-offline') {
+                    cancelledDeploymentId = await stopDuring(current, ['buildx', 'build'], docker.holdBuildReply);
+                    approved = await requestDeploymentReview();
+                }
+                const requireSucceeded = (settled: ActionExecuteResult) => {
+                    if (!settled.ok) throw new Error(`Railpack deploy refused: ${settled.errorCode} (${settled.failureCause?.phase ?? 'unknown phase'})`);
+                    const result = DeploymentReceiptResultV1Schema.parse(settled.result);
+                    expect(result).toMatchObject({ ok: true, state: 'succeeded' });
+                    if (!result.ok) throw new Error(result.error);
+                    if (!('deploymentId' in result)) throw new Error('Expected the settled native deployment');
+                    return result.deploymentId;
+                };
+                const deploymentId = sourceKind.endsWith('-committing') ? await (async () => {
+                    await docker.holdActivationReply(true);
+                    const { deploying: retrying, reportEarlySettlement } = deployBeforeHold(approved);
+                    try {
+                        // This is Docker's post-effect hold. The Compose process
+                        // has started the service but has not returned its reply.
+                        await docker.waitForActivationReplyHeld().catch(reportEarlySettlement);
+                        expect(await docker.readRuntimeEnvironment('web')).toMatchObject({ BUILD_PUBLIC: publicValue });
+                        const address = { serverId: home.serverId, environmentId: environment.environmentId };
+                        const page = DeploymentReceiptListResultV1Schema.parse(await invoke('deployments.receipts.list', address));
+                        if (!page.ok) throw new Error(page.error);
+                        const committing = page.items.find(row => row.state === 'running');
+                        if (!committing) throw new Error('Expected the rollout receipt for the active Compose child');
+                        const cancel = (expectedReceiptRevision: number) => requestCancel({
+                            ...address, deploymentId: committing.id, expectedReceiptRevision,
+                        });
+                        if (sourceKind === 'railpack-offline-committing') {
+                            await daemon.disconnectMachineTransport();
+                            try {
+                                const offline = await readOfflineReceipt(address.environmentId, committing.id);
+                                expect(await recordOfflineCancel(address.environmentId, committing.id, offline.revision)).toMatchObject({
+                                    ok: true, deploymentId: committing.id, cancellation: 'pending_controller' });
+                                expect(await readOfflineReceipt(address.environmentId, committing.id)).toMatchObject({
+                                    id: committing.id, cancelRequestedAtMs: expect.any(Number),
+                                });
+                            } finally {
+                                await daemon.reconnectMachineTransport();
+                            }
+                            return committing.id;
+                        }
+                        expect(await cancel(committing.revision)).toMatchObject({ ok: false, errorCode: 'deployment_cancel_too_late' });
+                    } finally {
+                        await docker.holdActivationReply(false);
+                        await retrying.catch(() => undefined);
+                    }
+                    return requireSucceeded(await retrying);
+                })() : requireSucceeded(await settlePublicApproval(invokeRaw, { ok: true, result: approved }));
+                expect(deploymentId).not.toBe(cancelledDeploymentId);
+                const readReceipt = async () => {
+                    const result = DeploymentReceiptGetResultV1Schema.parse(await invoke('deployments.receipts.get', {
+                        serverId: home.serverId, environmentId: environment.environmentId, deploymentId,
+                    }));
+                    if (!result.ok) throw new Error(result.error);
+                    return result;
+                };
+                const receipt = sourceKind === 'railpack-offline-committing' ? await vi.waitFor(async () => {
+                    const result = await readReceipt();
+                    expect(result).toMatchObject({ deployment: { state: 'succeeded' }, cancellation: 'deployment_cancel_too_late' });
+                    return result;
+                }, { timeout: 10_000 }) : await readReceipt();
+                if (sourceKind === 'railpack-offline-committing') {
+                    expect(await requestCancel({ serverId: home.serverId, environmentId: environment.environmentId,
+                        deploymentId, expectedReceiptRevision: receipt.deployment.revision }))
+                        .toMatchObject({ ok: false, errorCode: 'deployment_cancel_too_late' });
+                    expect(await readReceipt()).toMatchObject({
+                        deployment: { id: deploymentId, state: 'succeeded', revision: receipt.deployment.revision },
+                        cancellation: 'deployment_cancel_too_late',
+                    });
+                }
                 const stored = await nativeDeploymentArtifacts(home).read(receipt.deployment.contentArtifactId);
                 if (!stored || typeof stored.body !== 'string') throw new Error('The Railpack build receipt is missing');
                 const opened = DeploymentContentV1Schema.parse(JSON.parse(stored.body));
@@ -1313,11 +1505,12 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                 const planned = (await readFile(plannerCalls, 'utf8')).trim().split('\n');
                 const invocations = await docker.readInvocations();
                 const built = invocations.filter(call => call.args.includes('buildx') && call.args.includes('build'));
-                expect(planned).toHaveLength(1);
-                expect(built).toHaveLength(1);
-                expect(built[0]?.files[0]?.content).toBe(planned[0]);
-                expect(planned[0]).not.toContain(publicValue);
-                expect(built[0]?.environmentKeys).toContain('HAPPIER_RAILPACK_BUILD_ENV_0');
+                const buildCount = cancelledDeploymentId === undefined ? 1 : 2;
+                expect(planned).toHaveLength(buildCount);
+                expect(built).toHaveLength(buildCount);
+                expect(built.at(-1)?.files[0]?.content).toBe(planned.at(-1));
+                expect(planned.at(-1)).not.toContain(publicValue);
+                expect(built.at(-1)?.environmentKeys).toContain('HAPPIER_RAILPACK_BUILD_ENV_0');
                 expect(await docker.readRuntimeEnvironment('web')).toMatchObject({ BUILD_PUBLIC: publicValue });
                 expect(invocations.some(call => call.args.includes('compose') && call.args.includes('up'))).toBe(true);
             }
@@ -1329,6 +1522,24 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                     totalBytes: Buffer.byteLength(editedDocument + 'compose.yaml\n' + gitIgnoreRules + (isGitFolder ? trackedContent : '')),
                     excludedPaths: ['.env.local', 'ignored.txt'],
                 } } } } });
+            }
+            if (sourceKind === 'stored-no-health') {
+                // Docker's inspect reply has no health payload when the image and Compose both omit a check.
+                await docker.changeNativeHealth('web', 'not_reported');
+                const settled = await settlePublicApproval(invokeRaw, { ok: true, result: approval });
+                if (!settled.ok) throw new Error(`Stored deploy refused: ${settled.errorCode}`);
+                const result = DeploymentReceiptResultV1Schema.parse(settled.result);
+                expect(result).toMatchObject({ ok: true, state: 'running_unverified' });
+                if (!result.ok || !('deploymentId' in result)) throw new Error('Expected the settled rollout receipt');
+                const receipt = DeploymentReceiptGetResultV1Schema.parse(await invoke('deployments.receipts.get', {
+                    serverId: home.serverId, environmentId: environment.environmentId, deploymentId: result.deploymentId,
+                }));
+                if (!receipt.ok) throw new Error(receipt.error);
+                const stored = await nativeDeploymentArtifacts(home).read(receipt.deployment.contentArtifactId);
+                if (!stored || typeof stored.body !== 'string') throw new Error('Expected the signed native receipt artifact');
+                // The native activation step owner authored this data, which the Home transition persisted.
+                expect(DeploymentContentV1Schema.parse(JSON.parse(stored.body)).steps)
+                    .toContainEqual(expect.objectContaining({ id: 'health', state: 'skipped' }));
             }
         } finally {
             try { for (const dispose of cleanup.reverse()) await dispose(); }

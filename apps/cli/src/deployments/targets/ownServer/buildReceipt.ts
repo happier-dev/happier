@@ -125,6 +125,7 @@ export async function buildOwnServerDeploymentReceipt(host: OwnServerDeploymentT
             return { environment, receipt, content, basis, link, deployment: receipt.deployment, retainedSourceIntent, retainedFolderSource };
         };
         let initial = await read();
+        if (initial.deployment.cancelRequestedAtMs !== undefined) return projectDeploymentFailure('cancelled');
         const approvedInputBasis = initial.basis;
         const assertApprovedInput = (content: DeploymentOwnServerContentV1) => {
             const basis = content.ownServer?.approvedInputBasis;
@@ -318,6 +319,7 @@ export async function buildOwnServerDeploymentReceipt(host: OwnServerDeploymentT
             const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'deployment_failed';
             const state: 'outcome_unknown' | 'cancelled' | 'failed' = code === 'outcome_unknown' || isProjectNativeProcessUncertain(error) ? 'outcome_unknown'
                 : signal.aborted ? 'cancelled' : 'failed';
+            if (signal.aborted) throw error;
             const steps = initial.content.steps.map(step => step.id === 'pull' && step.state === 'running' ? { ...step, state } : step);
             const captured = captureOwnServerDeploymentStageLog({ ...initial.content, steps }, stageOutput);
             const written = await host.writeTransition({ environmentId: initial.receipt.deployment.environmentId,

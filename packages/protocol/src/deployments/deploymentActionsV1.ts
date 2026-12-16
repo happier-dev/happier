@@ -174,7 +174,7 @@ export { DEPLOYMENT_ACTION_IDS_V1, isDeploymentActionIdV1, type DeploymentAction
 
 import { DeploymentEnvironmentHeaderV1Schema, DeploymentReceiptHeaderV1Schema, DeploymentReceiptMetadataV1Schema,
   type DeploymentEnvironmentHeaderV1 } from './deploymentHeadersV1.js';
-import { DeploymentEffectStateV1Schema, DeploymentCancellationConsequenceV1Schema } from './deploymentStateV1.js';
+import { DeploymentEffectStateV1Schema, DeploymentCancellationConsequenceV1Schema, DeploymentNativeCancellationV1Schema } from './deploymentStateV1.js';
 import { DeploymentWorkerBuildsOptionsV1Schema, DeploymentWorkerBuildsSelectionV1Schema } from './deploymentCandidatePublicationV1.js';
 
 /** Storage transport leaves. Private deployment records remain deployment-protocol owned. */
@@ -482,7 +482,7 @@ export const DeploymentActionFailureV1Schema = lazyZodSchema(() => z.union([
     effectAttempted: z.literal(false), details: DeploymentTeardownRefusalDetailsV1Schema,
     failureCause: ActionFailureCauseV1Schema }),
   z.strictObject({ ok: z.literal(false), error: z.enum(['deployment_unavailable',
-    'deployment_access_denied', 'deployment_conflict', 'telemetry_bearer_in_use', 'deployment_content_unavailable',
+    'deployment_access_denied', 'deployment_conflict', 'deployment_cancel_too_late', 'telemetry_bearer_in_use', 'deployment_content_unavailable',
     'deployment_teardown_required', 'unsupported_action', 'client_required', 'hosted_analytics_not_included',
     'hosted_analytics_not_configured', 'hosted_analytics_events_limit', 'plan_config_unavailable',
     'account_not_found', 'team_not_found']) }),
@@ -755,6 +755,11 @@ export const DeploymentReceiptResultV1Schema = lazyZodSchema(() => z.union([
     error: z.enum(['broker_signer_unavailable', 'broker_operation_unavailable']) }),
   DeploymentActionFailureV1Schema,
 ]));
+export const DeploymentCancelResultV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ ...DeploymentReceiptAcceptedResultV1Schema._zod.def.options[0].shape,
+    state: z.literal('outcome_unknown'), cancellation: z.literal('pending_controller') }),
+  DeploymentReceiptResultV1Schema,
+]));
 export const DeploymentTeardownResultV1Schema = lazyZodSchema(() => z.union([
   DeploymentTeardownPreviewV1Schema,
   z.strictObject({ ...result, nothingDeployed: z.literal(true), environmentRemoved: z.literal(true) }),
@@ -866,6 +871,7 @@ export const DeploymentReceiptGetResultV1Schema = lazyZodSchema(() => z.union([
       services: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
     })),
     cancellationConsequence: z.optional(DeploymentCancellationConsequenceV1Schema),
+    cancellation: z.optional(DeploymentNativeCancellationV1Schema),
     /** Admitted read-time presentation fact. Absent on older readers, never inferred by clients. */
     cancellable: z.optional(z.boolean()) }), DeploymentActionFailureV1Schema,
 ]));
@@ -1240,7 +1246,7 @@ export const DeploymentActionOutputSchemasV1 = lazyDefinition(() => ({
   'deployments.restart': MachineServiceControlResultV1Schema,
   'deployments.backups.restore': DeploymentBackupRestoreResultV1Schema,
   'deployments.teardown': DeploymentTeardownResultV1Schema,
-  'deployments.cancel': DeploymentReceiptResultV1Schema,
+  'deployments.cancel': DeploymentCancelResultV1Schema,
   'deployments.promote': DeploymentReceiptResultV1Schema,
   'deployments.environments.get': DeploymentEnvironmentGetResultV1Schema,
   'deployments.receipts.get': DeploymentReceiptGetResultV1Schema,
@@ -1418,7 +1424,10 @@ export const DeploymentTransitionInputV1Schema = lazyZodSchema(() => z.strictObj
     context.addIssue({ code: 'custom', message: 'Content transitions require the complete Artifact reference.' });
   }
   const terminal = ['running_unverified', 'succeeded', 'failed', 'cancelled', 'outcome_unknown'].includes(input.state);
-  if ((input.kind === 'settle') !== terminal) context.addIssue({ code: 'custom', path: ['state'], message: 'Transition kind must match settlement.' });
+  const lateNativeEvidence = input.kind === 'stage' && input.state === 'outcome_unknown' && input.contentUpdate !== undefined;
+  if ((input.kind === 'settle') !== terminal && !lateNativeEvidence) {
+    context.addIssue({ code: 'custom', path: ['state'], message: 'Transition kind must match settlement.' });
+  }
   if (input.expectedTargetLinkRevision !== undefined && (input.kind !== 'settle' || !['succeeded', 'running_unverified'].includes(input.state))) {
     context.addIssue({ code: 'custom', path: ['expectedTargetLinkRevision'], message: 'Only a successful settlement can advance the uniform link.' });
   }

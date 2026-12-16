@@ -243,7 +243,7 @@ async function deployCreatedEnvironment(input: Readonly<{
           environmentId: input.environmentId, targetLinkId: input.targetLinkId, expectedTargetLinkRevision: input.targetLinkRevision,
           hostedCredential, provider: input.hostedProvider }, { operation: 'vercel.deploy', branch }),
       }, undefined, input.confirm);
-    });
+    }, DEPLOYMENT_DEPLOY_ACTION_ID_V1);
   }
   try {
     await prepareDeploymentSourceCheckout(input.lifetime, {
@@ -260,12 +260,12 @@ async function deployCreatedEnvironment(input: Readonly<{
     return input.deploy({ environmentId: input.environmentId, targetLinkId: input.targetLinkId,
       ...(input.sourceMethod ? { sourceMethod: input.sourceMethod } : {}) }, undefined, input.confirm);
   };
-  const first = await runDeploymentAction(deploy);
+  const first = await runDeploymentAction(deploy, DEPLOYMENT_DEPLOY_ACTION_ID_V1);
   if (first.kind !== 'refused' || !first.failure || input.controllerMachineId === null) return first;
   try {
     const opened = await openDeploymentSourceCheckoutAfterRefusal(input.lifetime, first.failure, input.controllerMachineId,
       input.checkoutInteraction);
-    return opened ? await runDeploymentAction(deploy) : first;
+    return opened ? await runDeploymentAction(deploy, DEPLOYMENT_DEPLOY_ACTION_ID_V1) : first;
   } catch (error) {
     return isActionApprovalDeclinedErrorCode((error as { code?: unknown } | null)?.code) ? first : readDeploymentActionError(error);
   }
@@ -1228,7 +1228,7 @@ export const DeploymentEnvironmentDraft = React.memo(
                 return selected;
               },
               ...(createdPlatformResourceName ? { createdResourceName: createdPlatformResourceName } : {}) } });
-          // A failure carrying an admitted receipt stays in the hand-off, where that receipt shows the outcome.
+          // The admitted receipt owns the hand-off, including the cancelled Deploy result.
           const refusedBeforeReceipt = deployed.kind === 'refused' && (!handoffTarget || refusedBeforeDeployReceipt(deployed, sentDeploy));
           if (deployed.kind === 'approval' || refusedBeforeReceipt) {
             setHandoff(null);

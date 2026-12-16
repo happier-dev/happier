@@ -7,7 +7,7 @@ import { createOwnServerExpectedDownPublisher } from './expectedDown';
 import { projectDeploymentFailure, projectDeploymentReceiptFailure } from '../../deploymentFailure';
 import { DeploymentExecutionFailureDetailsV1Schema, DeploymentReceiptFailureV1Schema, type DeploymentExecutionFailureDetailsV1, type DeploymentReceiptFailureV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
-import { isDeploymentSettledV1, type DeploymentMachineResultV1, type DeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/contracts/v1';
+import { hasNativeDeploymentCommitStartedV1, isDeploymentSettledV1, type DeploymentMachineResultV1, type DeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/contracts/v1';
 import { projectDeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import type { OwnServerDeploymentRequest, OwnServerDeploymentResult, OwnServerDeploymentTargetHostInput, OwnServerDeploymentReceipt } from './ownServerDeploymentTarget';
 import { isOwnServerBuildReceiptComplete, requiresOwnServerBuildReceipt } from './buildReceipt';
@@ -54,12 +54,28 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
     const result = (): OwnServerDeploymentResult => ({ ok: true, environmentId: receipt.deployment.environmentId,
         revision: initial.environment.environment.revision, deploymentId: receipt.deployment.id,
         deploymentRevision: receipt.deployment.revision, state: receipt.deployment.state });
-    const finishChild = async (outcome: OwnServerDeploymentResult): Promise<OwnServerDeploymentResult> => {
+    const stopRequested = () => receipt.deployment.state === 'outcome_unknown'
+        && receipt.deployment.cancelRequestedAtMs !== undefined;
+    const finishCancelled = (phase: DeploymentReceiptFailureV1['phase']) =>
+        write('cancelled', { ...receipt.content, failure: { code: 'cancelled', phase } });
+    const finishChild = async (outcome: OwnServerDeploymentResult,
+        phase: DeploymentReceiptFailureV1['phase'] = 'activate'): Promise<OwnServerDeploymentResult> => {
         // The cancel route cannot observe a running child. Once that finite
         // child returns, this controller can confirm no later stage will start.
         // A lost child outcome still cannot establish that boundary.
-        if (receipt.deployment.state === 'outcome_unknown' && receipt.deployment.cancelRequestedAtMs !== undefined
-            && (outcome.ok ? outcome.state !== 'outcome_unknown' : outcome.errorCode !== 'outcome_unknown')) return write('cancelled');
+        if (!stopRequested()) return result();
+        if (hasNativeDeploymentCommitStartedV1(receipt.content)) {
+            // A late Stop does not erase the real result. The ordinary uniform
+            // proof and Home's exact Link CAS still own any serving publication.
+            const uniform = readDeploymentUniformTargetLinkRevisionV1({ deploymentId: receipt.deployment.id,
+                actionOperationId: receipt.deployment.actionOperationId, targetLink: admitted.link, content: receipt.content });
+            if (uniform && !enrollAfterActivate) return settle();
+            if (!outcome.ok && outcome.errorCode !== 'outcome_unknown' && outcome.errorCode !== 'cancelled') {
+                return write('failed', { ...receipt.content, failure: projectFailure(phase, outcome.errorCode, outcome) });
+            }
+            return result();
+        }
+        if (outcome.ok ? outcome.state !== 'outcome_unknown' : outcome.errorCode !== 'outcome_unknown') return finishCancelled(phase);
         return result();
     };
     const current = () => receipt.deployment.state === 'running';
@@ -190,6 +206,9 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
         }
         return !dispatched.ok && phase === 'cleanup' ? projectOwnServerCandidateCleanupFailure(dispatched) : dispatched;
     };
+    // Older Home versions wrote the same stop marker for queued and running
+    // receipts. Home stamps startedAt on the transition that permits child dispatch.
+    if (stopRequested() && receipt.deployment.startedAtMs === undefined) return finishCancelled('admission');
     if (isDeploymentSettledV1(receipt.deployment.state) || receipt.deployment.state === 'outcome_unknown') return result();
     if (!host.dispatchMember) return { ok: false, errorCode: 'deployment_executor_unavailable', error: 'deployment_executor_unavailable' };
     if (receipt.deployment.state !== 'queued') return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' };
@@ -290,7 +309,13 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
             ? { deploymentId: admitted.selected.deployment.id, revision: projectDeploymentReviewRevisionV1(
                 admitted.selected.content.sourceIntent, admitted.selected.content.commitSubject) } : null } };
     const started = await write('running', runningContent);
-    if (!started.ok) return started;
+    if (!started.ok) {
+        if (started.errorCode !== 'deployment_conflict') return started;
+        const latest = await read();
+        if (latest.deployment.state === 'cancelled') return result();
+        if (stopRequested() && latest.deployment.startedAtMs === undefined) return finishCancelled('admission');
+        return started;
+    }
     receipt = { ...receipt, content: runningContent, deployment: { ...receipt.deployment,
         state: started.state, revision: started.deploymentRevision } };
     const settle = async (content = receipt.content) => {
@@ -370,7 +395,7 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
             const buildOperationId = receipt.deployment.actionOperationId;
             const built = await host.dispatchBuild(request, receipt.deployment);
             await read();
-            if (!current()) return finishChild(built);
+            if (!current()) return finishChild(built, 'build');
             const complete = isOwnServerBuildReceiptComplete(receipt.content)
                 && receipt.deployment.actionOperationId === buildOperationId && receipt.deployment.revision > beforeBuildRevision;
             if (!complete) return await write(!built.ok && built.errorCode === 'outcome_unknown' ? 'outcome_unknown' : 'failed',
@@ -481,8 +506,8 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
         return await settle();
     } catch (error) {
         await read();
-        if (!current()) return result();
         const code = readRpcErrorCode(error) ?? (error instanceof Error && 'code' in error ? error.code : undefined);
+        if (!current()) return finishChild({ ok: false, errorCode: code ?? 'deployment_failed', error: code ?? 'deployment_failed' });
         const settled = await write(initial.signal.aborted ? 'cancelled' : code === 'outcome_unknown' ? 'outcome_unknown' : 'failed',
             { ...receipt.content, failure: projectFailure('activate',
                 initial.signal.aborted ? 'cancelled' : typeof code === 'string' ? code : 'deployment_failed', error) });

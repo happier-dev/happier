@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit';
 
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { HappyError } from '@/utils/errors/errors';
 
 import { deploymentPartialRecoveryTab, readDeploymentActionResult, runDeploymentAction, useDeploymentChangePress } from './deploymentActionOutcome';
@@ -61,6 +62,27 @@ describe('deployment press outcome', () => {
       });
       expect(outcome).toMatchObject({ kind: 'refused', code: 'deployment_domain_native_unavailable',
         failure: { errorCode: 'deployment_domain_native_unavailable', details, failureCause } });
+    }
+  });
+
+  it('keeps the Home answer that an offline Cancel is pending on its accepted receipt', async () => {
+    // Home supplies the pending marker when the controller did not answer the press.
+    const pending = { ok: true as const, deploymentId: 'native-receipt', cancellation: 'pending_controller' as const };
+    await expect(runDeploymentAction(async () => pending)).resolves.toEqual({ kind: 'receipt',
+      deploymentId: pending.deploymentId, cancellation: 'pending_controller' });
+  });
+
+  it('keeps a cancelled Deploy distinct from refusals across the Action result boundary', async () => {
+    // The CLI Action publishes the typed result of its settled cancelled receipt.
+    const code = 'cancelled';
+    const refusal = { ok: false as const, error: code };
+    const returnedCancellation = async () => refusal;
+    const thrownCancellation = async () => {
+      throw new HappyError(code, false, { code });
+    };
+    for (const press of [returnedCancellation, thrownCancellation]) {
+      await expect(runDeploymentAction(press, DEPLOYMENT_DEPLOY_ACTION_ID_V1)).resolves.toEqual({ kind: 'cancelled' });
+      await expect(runDeploymentAction(press)).resolves.toMatchObject({ kind: 'refused', code });
     }
   });
 

@@ -66,7 +66,8 @@ it.each([
     { autoRestore: false, members: 2, baseline: true, failure: 'machine_unavailable', restores: 2, state: 'failed' },
     { autoRestore: true, members: 1, baseline: true, failure: 'outcome_unknown', restores: 0, state: 'outcome_unknown' },
     { autoRestore: true, members: 1, baseline: true, failure: 'cancelled', restores: 0, state: 'cancelled' },
-    { autoRestore: true, members: 1, baseline: true, serverCancellation: 'initial', failure: 'outcome_unknown', restores: 0, state: 'outcome_unknown' },
+    { autoRestore: true, members: 1, baseline: true, serverCancellation: 'initial', failure: 'outcome_unknown', restores: 0, state: 'cancelled' },
+    { autoRestore: true, members: 1, baseline: true, serverCancellation: 'between', failure: 'cancelled', restores: 0, state: 'cancelled' },
     { autoRestore: true, members: 1, baseline: true, serverCancellation: 'observe', failure: 'action_forbidden', restores: 0, state: 'cancelled' },
     { autoRestore: true, members: 1, baseline: true, serverCancellation: 'build', failure: 'action_forbidden', restores: 0, state: 'cancelled' },
     { autoRestore: true, members: 2, baseline: true, serverCancellation: 'activate', failure: 'action_forbidden', restores: 0, state: 'cancelled' },
@@ -115,6 +116,7 @@ it.each([
     if (!baseline) delete link.activeDeploymentId;
     const receipt = createDeploymentReceiptDetailV1();
     receipt.deployment = { ...receipt.deployment, id: 'candidate', state: 'queued', targetLinkId: link.id,
+        startedAtMs: undefined, settledAtMs: undefined,
         ...('serverCancellation' in scenario ? { revision: 4 } : {}),
         acceptedExecution: { v: 1,
             controller: { machineId: environment.environment.controllerMachineId, installationId: link.members[0].installationId },
@@ -142,7 +144,7 @@ it.each([
         repository: { repository: '/fixture/recorded-repository' },
     };
     if ('serverCancellation' in scenario && scenario.serverCancellation === 'initial') {
-        receipt.deployment = { ...receipt.deployment, state: 'outcome_unknown', revision: 6, cancelRequestedAtMs: 1794181907621 };
+        receipt.deployment = { ...receipt.deployment, state: 'outcome_unknown', revision: 5, cancelRequestedAtMs: 1794181907621 };
     }
     const controller = new AbortController();
     const phases: string[] = [];
@@ -173,13 +175,21 @@ it.each([
         },
         async readReceipt({ deploymentId }) {
             if (deploymentId === 'uniform') servingReads++;
-            else candidateReads++;
+            else {
+                candidateReads++;
+                // Home admits Cancel after the returning member's observe
+                // response, before the next stage can dispatch.
+                if ('serverCancellation' in scenario && scenario.serverCancellation === 'between'
+                    && phases.includes('observe') && !receipt.deployment.cancelRequestedAtMs) cancelledChild();
+            }
             return structuredClone(deploymentId === 'uniform' ? uniform : receipt);
         },
         async writeTransition(input) {
             expect(input.expectedRevision).toBe(receipt.deployment.revision);
             receipt.content = DeploymentOwnServerContentV1Schema.parse(input.content);
-            receipt.deployment = { ...receipt.deployment, revision: receipt.deployment.revision + 1, state: input.state };
+            receipt.deployment = { ...receipt.deployment, revision: receipt.deployment.revision + 1, state: input.state,
+                // Home stamps the first running transition before any child dispatch.
+                ...(input.state === 'running' ? { startedAtMs: receipt.deployment.startedAtMs ?? 1794181907620 } : {}) };
             return { ok: true, environmentId: environment.environment.id, revision: environment.environment.revision,
                 deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: input.state };
         },
@@ -344,7 +354,14 @@ it.each([
     expect(phases.filter(phase => phase === 'cleanup')).toHaveLength(baseline ? 0 : 1);
     expect(link.activeDeploymentId).toBe(baseline ? 'uniform' : undefined);
     expect(receipt.deployment.state).toBe(state);
-    if ('serverCancellation' in scenario) expect(receipt.content.failure).toBeUndefined();
+    if ('serverCancellation' in scenario && state === 'cancelled') {
+        expect(receipt.content.failure).toMatchObject({ code: 'cancelled' });
+        // The same reviewed receipt can be read again after reopening. Its
+        // settled result must neither stage new work nor change its revision.
+        const terminal = structuredClone(receipt);
+        await expect(runRollout(request)).resolves.toMatchObject({ ok: true, state: 'cancelled' });
+        expect(receipt).toEqual(terminal);
+    } else if ('serverCancellation' in scenario) expect(receipt.content.failure).toBeUndefined();
     else {
         expect(receipt.content.failure).toMatchObject({ code: failure });
         if ('thrownFailure' in scenario && scenario.thrownFailure === 'invalid output kind') {

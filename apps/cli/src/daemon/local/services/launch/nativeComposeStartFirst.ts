@@ -32,6 +32,7 @@ export type NativeComposeStartFirstInput = Readonly<{
     target?: NativeComposeActivatedProject;
     routes: NativeComposeStartFirstRoutes;
     onPhase?: Parameters<NativeComposeEnvironmentProject['activate']>[0]['onPhase'];
+    beforeCommit?: Parameters<NativeComposeEnvironmentProject['activate']>[0]['beforeCommit'];
     signal?: AbortSignal;
 }>;
 export type NativeComposeStartFirstResult = Readonly<{ kind: 'activated'; activation: NativeComposeActivatedProject }>
@@ -76,7 +77,8 @@ export async function activateNativeComposeStartFirst(input: NativeComposeStartF
             details: { reason: 'deployment_generation_unavailable' } });
     }
     const activation = input.target ?? await activate({ render: input.render, context: input.context,
-        ...(signal ? { signal } : {}), ...(input.onPhase ? { onPhase: input.onPhase } : {}), cleanupOnFailure: 'retain-images' });
+        ...(signal ? { signal } : {}), ...(input.onPhase ? { onPhase: input.onPhase } : {}),
+        ...(input.beforeCommit ? { beforeCommit: input.beforeCommit } : {}), cleanupOnFailure: 'retain-images' });
     if (activation.health !== 'healthy') return unavailable();
     const candidate = activation.routingGeneration();
     if (input.target && (candidate.environmentInstanceId !== input.render.environmentInstanceId || candidate.engineId !== input.render.engineId

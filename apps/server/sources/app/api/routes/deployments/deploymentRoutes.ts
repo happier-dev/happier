@@ -10,7 +10,7 @@ import { DEPLOYMENT_PENDING_OPERATION_CANCEL_HTTP_PATH_V1 } from '@happier-dev/p
 import {
     DeploymentActionInputSchemasV1 as inputs, DeploymentActionOutputSchemasV1 as outputs,
     DeploymentPromoteAdmissionInputV1Schema, DeploymentTeardownActionAdmissionInputV1Schema,
-    DeploymentTransitionInputV1Schema, DeploymentCancelTransitionInputV1Schema, DeploymentReceiptResultV1Schema, DeploymentActionFailureV1Schema,
+    DeploymentTransitionInputV1Schema, DeploymentCancelTransitionInputV1Schema, DeploymentCancelResultV1Schema, DeploymentReceiptResultV1Schema, DeploymentActionFailureV1Schema,
     DeploymentTargetLinksListInputV1Schema, DeploymentTargetLinksListResultV1Schema,
     DeploymentEnvironmentAccessInputV1Schema, DeploymentEnvironmentAccessResultV1Schema,
     DEPLOYMENT_ENVIRONMENT_CONTROLLER_HTTP_PATH_TEMPLATE_V1, DeploymentEnvironmentControllerInputV1Schema, DeploymentEnvironmentControllerResultV1Schema,
@@ -81,7 +81,7 @@ function responses<T extends z.ZodMiniType>(schema: T) {
 function status(result: { ok: boolean; error?: string }) {
     return result.ok ? 200 : result.error === 'deployment_unavailable' || result.error === 'account_not_found' || result.error === 'team_not_found' ? 404
         : result.error === 'deployment_access_denied' || result.error === 'broker_signer_unavailable' || result.error === 'hosted_analytics_not_included' ? 403
-        : result.error === 'deployment_conflict' || result.error === 'telemetry_bearer_in_use'
+        : result.error === 'deployment_conflict' || result.error === 'deployment_cancel_too_late' || result.error === 'telemetry_bearer_in_use'
             || result.error === 'deployment_in_progress' || result.error === 'deployment_preview_not_enrolled'
             || result.error === 'deployment_content_unavailable' || result.error === 'deployment_teardown_required'
             || result.error === 'managed_server_limit' ? 409
@@ -516,7 +516,7 @@ export function registerDeploymentRoutes(app: Fastify): void {
     app.post('/v1/deployments/environments/:environmentId/deployments/:deploymentId/transitions', {
         preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
         schema: { params: receiptParams, body: z.union([DeploymentTransitionInputV1Schema, DeploymentCancelTransitionInputV1Schema]),
-            response: responses(DeploymentReceiptResultV1Schema) },
+            response: responses(DeploymentCancelResultV1Schema) },
     }, async (request, reply) => {
         if (request.validationError || request.body.environmentId !== request.params.environmentId
             || request.body.deploymentId !== request.params.deploymentId) return reply.code(400).send(invalid);

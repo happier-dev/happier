@@ -429,19 +429,24 @@ describe('admitted deployment settlement', () => {
                 observedCursor = (await db.account.findUniqueOrThrow({ where: { id: f.requester.id } })).seq;
             };
             await expectPublishedFacts(true, 1);
+            const started = await inTx(tx => transitionDeploymentInTx(tx, f.requester.id, f.sign({ serverId,
+                environmentId: f.environment.id, deploymentId: admitted.deploymentId, actionOperationId: f.input.actionOperationId,
+                machineId: f.machineId, installationId: f.installationId, expectedRevision: 1, kind: 'stage', state: 'running' })));
+            expect(started).toMatchObject({ ok: true, state: 'running' });
+            await expectPublishedFacts(false, 2);
             audienceReads = 0;
             expect(await inTx(tx => requestCancelDeploymentInTx(tx, f.requester.id, { serverId,
-                environmentId: f.environment.id, deploymentId: admitted.deploymentId, expectedReceiptRevision: 1 })))
-                .toMatchObject({ ok: true, state: 'outcome_unknown' });
+                environmentId: f.environment.id, deploymentId: admitted.deploymentId, expectedReceiptRevision: 2 })))
+                .toMatchObject({ ok: true, state: 'outcome_unknown', cancellation: 'pending_controller' });
             expect(audienceReads).toBe(1);
-            await expectPublishedFacts(true, 2);
+            await expectPublishedFacts(true, 3);
             audienceReads = 0;
             expect(await inTx(tx => transitionDeploymentInTx(tx, f.requester.id, f.sign({ serverId,
                 environmentId: f.environment.id, deploymentId: admitted.deploymentId,
                 actionOperationId: f.input.actionOperationId, machineId: f.machineId, installationId: f.installationId,
-                expectedRevision: 2, kind: 'settle', state: 'cancelled' })))).toMatchObject({ ok: true, state: 'cancelled' });
+                expectedRevision: 3, kind: 'settle', state: 'cancelled' })))).toMatchObject({ ok: true, state: 'cancelled' });
             expect(audienceReads).toBe(1);
-            await expectPublishedFacts(false, 3);
+            await expectPublishedFacts(false, 4);
         } finally { stop(); }
     });
 

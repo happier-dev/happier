@@ -7,6 +7,19 @@ import { DeploymentDomainFailureDetailsV1Schema } from './deploymentDomainFailur
 import { DeploymentTemplateInstantiationPartialV1Schema } from './deploymentTemplateInstantiationV1.js';
 import { OpenProjectInputV1Schema } from '../projects/openProjectV1.js';
 
+it('uses Machine recovery for fresh and retained missing Buildx failures', () => {
+    const code = 'docker_buildx_not_installed';
+    const remedy = 'install_docker_buildx_plugin_on_machine';
+    const expected = {
+        remedy: 'Docker Buildx is missing on this Machine. Install the Docker Buildx plugin there, then deploy again.',
+        nextAction: { destination: 'machines' },
+    };
+    expect(readDeploymentRefusalRecoveryV1(code, { kind: 'systemToolUnavailable', remedy })).toMatchObject(expected);
+    expect(readDeploymentFailureRecoveryV1('deployment_failed', { failure: { code, remedy } })).toMatchObject(expected);
+    expect(projectDeploymentFailureRecoveryV1({ failure: { code, remedy } }, 'deployment_failed').remedy)
+        .toBe(expected.remedy);
+});
+
 it('routes bare credential_unavailable refusals to connectedAccounts recovery (QA-CUT74-1202 F1)', () => {
     const recovery = readDeploymentRefusalRecoveryV1('credential_unavailable');
     expect(recovery).toMatchObject({

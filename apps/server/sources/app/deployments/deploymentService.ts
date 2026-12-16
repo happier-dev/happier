@@ -44,7 +44,7 @@ import type { ForwardManagedPluginWebhookOperation } from '@/app/api/socket/mana
 import { admitDeploymentTeardownEnvironmentRemovalInTx, removeAdmittedDeploymentEnvironmentInTx } from './deploymentDispositionService';
 import { projectDeploymentReceiptActivityV1 } from '@happier-dev/deployments/contracts/v1';
 import { deploymentTeardownMembershipAdmissionSchema, haveDeploymentMembershipRoutesInTx } from './deploymentMembershipService';
-import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1, deploymentOperationForRootActionV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1, deploymentOperationForRootActionV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { prepareDeploymentAppMachineRevocationInTx } from './deploymentAppRevocation';
 import { readDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { projectDeploymentReceiptCompletionV1 } from '@happier-dev/protocol/plugins/events/hostReferencesV1';
@@ -132,41 +132,61 @@ function transitionContentReference(row: Receipt, input: ReceiptTransitionInput)
 export async function requestCancelDeploymentInTx(tx: Tx, actorAccountId: string, input: DeploymentCancelInputV1,
     authentication: DeploymentAuthentication = {},
     onAccepted?: () => void,
+    executionBinding?: ExternalActionExecutionAuthorizationBindingV1,
 ) {
     await lockDeploymentEnvironmentInTx(tx, input.environmentId);
     const loaded = await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication);
     if (!loaded.ok) return loaded;
     if (!canDeployDeploymentEnvironment(loaded.admission, loaded.row)) return deploymentFailure('deployment_access_denied');
-    const row = await tx.deployment.findFirst({ where: { id: input.deploymentId, environmentId: loaded.row.id } });
+    const row = await tx.deployment.findFirst({ where: { id: input.deploymentId, environmentId: loaded.row.id },
+        include: { targetLink: { select: { sourceKind: true, targetKind: true } } } });
     if (!row) return deploymentFailure('deployment_unavailable', { phase: 'deployment.cancel.receipt', causeKind: 'not_found' });
-    if (row.cancelRequestedAt) {
-        return receiptResult(row, loaded.row.revision);
-    }
-    if (row.revision !== input.expectedReceiptRevision) return deploymentFailure('deployment_conflict');
+    const nativeDeploy = row.operation === 'deploy' && isOwnServerDeploymentTarget(row.targetLink);
     const previousState = DeploymentStateV1Schema.parse(row.state);
-    if (isDeploymentSettledV1(previousState)) return receiptResult(row, loaded.row.revision);
-    if (!canTransitionDeploymentV1(previousState, 'outcome_unknown')) return deploymentFailure('deployment_conflict');
+    if (nativeDeploy && previousState !== 'cancelled' && isDeploymentSettledV1(previousState)) {
+        return deploymentFailure('deployment_cancel_too_late');
+    }
+    const checkedByController = executionBinding?.actionId === DEPLOYMENT_CANCEL_ACTION_ID_V1
+        && executionBinding.machineId === row.acceptedControllerMachineId
+        && executionBinding.installationId === row.acceptedControllerInstallationId;
+    const accepted = (current: Pick<Receipt, 'id' | 'environmentId' | 'revision' | 'state'>) => {
+        const result = receiptResult(current, loaded.row.revision);
+        return nativeDeploy && !checkedByController && current.state === 'outcome_unknown'
+            ? { ...result, state: 'outcome_unknown' as const, cancellation: 'pending_controller' as const } : result;
+    };
+    if (row.cancelRequestedAt) return accepted(row);
+    // The online controller's commit check covers one exact revision. An offline
+    // intent only records withdrawal for this immutable receipt, even if presence
+    // changed its revision after the person's last read.
+    if ((!nativeDeploy || checkedByController) && row.revision !== input.expectedReceiptRevision) {
+        return deploymentFailure('deployment_conflict');
+    }
+    if (isDeploymentSettledV1(previousState)) return accepted(row);
+    // Home stamps startedAt at the admission to dispatch the first child.
+    // The existing stop marker prevents that admission even after a presence loss.
+    const queuedNative = nativeDeploy && (previousState === 'queued' || previousState === 'outcome_unknown' && row.startedAt === null);
+    const state = queuedNative ? 'cancelled' : 'outcome_unknown';
+    if (!canTransitionDeploymentV1(previousState, state)) return deploymentFailure('deployment_conflict');
     const now = await readTransactionDatabaseTime(tx);
-    const changed = await tx.deployment.updateMany({ where: { id: row.id, revision: input.expectedReceiptRevision },
-        data: { cancelRequestedAt: now, state: 'outcome_unknown', revision: { increment: 1 } } });
+    const stopped = { cancelRequestedAt: now, state, ...(nativeDeploy ? { settledAt: queuedNative ? now : null } : {}) };
+    const changed = await tx.deployment.updateMany({ where: { id: row.id, revision: row.revision },
+        data: { ...stopped, revision: { increment: 1 } } });
     if (changed.count !== 1) throw new Error('Locked deployment receipt changed during cancellation');
-    const current = { ...row, state: 'outcome_unknown', revision: row.revision + 1, cancelRequestedAt: now };
+    const current = { ...row, ...stopped, revision: row.revision + 1 };
     // Wake the existing pending/controller readers. Protected member evidence,
     // membership and the last uniform receipt stay untouched.
     const accountIds = await resolveProjectSourceAudienceInTx(tx, [loaded.admission.source], { knownActiveAccountIds: [actorAccountId] });
     await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, loaded.row.revision, undefined, false, accountIds);
     await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, current.revision, current.id,
-        !isDeepStrictEqual(projectDeploymentReceiptActivityV1(previousState),
-            projectDeploymentReceiptActivityV1('outcome_unknown')), accountIds,
+        !isDeepStrictEqual(projectDeploymentReceiptActivityV1(previousState), projectDeploymentReceiptActivityV1(state)), accountIds,
         projectDeploymentReceiptCompletionV1(previousState,
-            { state: 'outcome_unknown', settledAt: current.settledAt, cancelRequestedAt: current.cancelRequestedAt },
-            current.revision, now.getTime()),
+            { state, settledAt: current.settledAt, cancelRequestedAt: current.cancelRequestedAt }, current.revision, now.getTime()),
         current.requestedByAccountId);
     if (row.acceptedHostedOperation) {
         afterTx(tx, () => publishHomeWorkerWake('deployment', formatHostedDeploymentWakeHint('cancel', row.environmentId, row.id)));
     }
     onAccepted?.();
-    return receiptResult(current, loaded.row.revision);
+    return accepted(current);
 }
 
 /** Machine presence has withdrawn the controller that owns these in-flight Receipts. */
@@ -581,7 +601,7 @@ export async function transitionDeploymentInTx(tx: Tx, actorAccountId: string, i
     onStopAccepted?: () => void,
     forwardManagedWebhook?: ForwardManagedPluginWebhookOperation,
 ) {
-    if (input.kind === 'cancel') return requestCancelDeploymentInTx(tx, actorAccountId, input, authentication, onStopAccepted);
+    if (input.kind === 'cancel') return requestCancelDeploymentInTx(tx, actorAccountId, input, authentication, onStopAccepted, executionBinding);
     await lockDeploymentEnvironmentInTx(tx, input.environmentId);
     const row = await readDeploymentTransitionRowInTx(tx, input);
     if (!row || row.actionOperationId !== input.actionOperationId) return deploymentFailure('deployment_unavailable', { phase: 'deployment.transition.receipt', causeKind: row ? 'access_denied' : 'not_found' });
@@ -674,9 +694,14 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
         await publishDeploymentChangesInTx(tx, loaded, loaded.row.id, current.revision, row.id, false, accountIds);
         return receiptResult(current, loaded.row.revision);
     }
-    // Member/build daemons publish child evidence only. The captured controller
-    // alone settles the aggregate or changes uniform/resource custody.
-    if (!isController) {
+    const nativeStop = row.operation === 'deploy' && isOwnServerDeploymentTarget(link)
+        && row.state === 'outcome_unknown' && row.cancelRequestedAt !== null && row.startedAt !== null;
+    // An already-committing native member can publish its finite evidence while
+    // Stop is pending. The signed, captured member cannot start or settle anything here.
+    const lateNativeEvidence = nativeStop && isMember && input.kind === 'stage'
+        && input.state === 'outcome_unknown' && input.contentUpdate !== undefined
+        && input.expectedTargetLinkRevision === undefined && !input.teardownProof;
+    if (!isController && !lateNativeEvidence) {
         if (input.kind !== 'stage' || input.state !== 'running' || input.expectedTargetLinkRevision !== undefined || input.teardownProof) {
             return deploymentFailure('deployment_access_denied');
         }
@@ -684,6 +709,7 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
             return deploymentFailure('deployment_conflict');
         }
     }
+    if (input.kind === 'stage' && input.state === 'outcome_unknown' && !lateNativeEvidence) return deploymentFailure('deployment_conflict');
     // A replay consumes the committed terminal result; it never reapplies submitted content or activation.
     if (row.state === input.state && isDeploymentSettledV1(input.state)) {
         if (input.contentArtifactId !== undefined && input.contentArtifactId !== row.contentArtifactId) return deploymentFailure('deployment_conflict');
@@ -703,15 +729,17 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
         && input.state === 'running' && !row.cancelRequestedAt;
     // An exact platform observer can confirm the provider finished before Stop took effect.
     // Receipt and Link CAS and the newer-receipt guard still own serving publication.
-    const confirmedLateStop = observedSettlement && row.operation === 'deploy' && input.state === 'succeeded';
+    const nativeLateSettlement = nativeStop && isController && input.kind === 'settle' && input.contentUpdate !== undefined
+        && (input.state === 'succeeded' || input.state === 'running_unverified');
+    const confirmedLateStop = nativeLateSettlement || observedSettlement && row.operation === 'deploy' && input.state === 'succeeded';
     if (row.cancelRequestedAt && !confirmedLateStop
         && (input.state === 'queued' || input.state === 'running' || input.state === 'succeeded' || input.state === 'running_unverified')) {
         return deploymentFailure('deployment_conflict');
     }
     const currentState = row.state as DeploymentStateV1;
-    if (row.revision !== input.expectedRevision || (!resumedTeardown && !observedSettlement && (!canTransitionDeploymentV1(currentState, input.state)
+    if (row.revision !== input.expectedRevision || (!resumedTeardown && !observedSettlement && !nativeLateSettlement && (!canTransitionDeploymentV1(currentState, input.state)
         || isDeploymentSettledV1(currentState)))) return deploymentFailure('deployment_conflict');
-    if (observedSettlement || row.operation === 'teardown' && (input.state === 'running' || input.teardownProof)) {
+    if (observedSettlement || nativeLateSettlement || row.operation === 'teardown' && (input.state === 'running' || input.teardownProof)) {
         const newer = await tx.deployment.findFirst({ where: { targetLinkId: link.id, id: { not: row.id },
             state: { not: DEPLOYMENT_SKIPPED_STATE_V1 },
             OR: [{ requestedAt: { gt: row.requestedAt } }, { requestedAt: row.requestedAt, id: { gt: row.id } }] }, select: { id: true } });

@@ -4,11 +4,11 @@ import { ActionActorV1Schema } from '@happier-dev/protocol/actions/actionRequest
 
 import { DeploymentEnvironmentContentStoredReadV1Schema, DeploymentEnvironmentHeaderV1Schema } from '../artifacts/deploymentEnvironmentContent.js';
 import { DeploymentTargetLinkContentV1Schema, DeploymentTargetLinkHeaderV1Schema } from '../targets/deploymentTargetContracts.js';
-import { DeploymentContentV1Schema, DeploymentReceiptHeaderV1Schema, DeploymentStepV1Schema } from '../artifacts/deploymentReceiptRecord.js';
+import { DeploymentContentV1Schema, DeploymentReceiptHeaderV1Schema, DeploymentStepV1Schema, type DeploymentContentV1 } from '../artifacts/deploymentReceiptRecord.js';
 import { DeploymentIdentifierV1Schema } from '../artifacts/deploymentIdentity.js';
 import { DeploymentEnvironmentHealthAggregateV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { DeploymentReviewRevisionV1Schema, projectDeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
-import { DeploymentCancellationConsequenceV1Schema, type DeploymentCancellationConsequenceV1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
+import { DeploymentCancellationConsequenceV1Schema, DeploymentNativeCancellationV1Schema, type DeploymentCancellationConsequenceV1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
 import { DeploymentControllerAvailabilityV1Schema, hasDeploymentReceiptContentV1, type DeploymentReceiptGetInputV1, type DeploymentReceiptGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentReceiptHistoryItemV1Schema } from '@happier-dev/protocol/deployments/deploymentActivityPageV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -100,6 +100,7 @@ export const DeploymentReceiptDetailV1Schema = z.strictObject({
     /** The admitted receipt's permission, narrowed by any private provider Stop requirements. */
     cancellable: z.optional(z.boolean()),
     cancellationConsequence: z.optional(DeploymentCancellationConsequenceV1Schema),
+    cancellation: z.optional(DeploymentNativeCancellationV1Schema),
 });
 export type DeploymentReceiptDetailV1 = z.infer<typeof DeploymentReceiptDetailV1Schema>;
 
@@ -131,8 +132,10 @@ export async function readDeploymentReceiptActionFactsV1(
     if ('errorCode' in opened) return opened;
     const { sourceIntent, sourceMethod, failure: recorded, platform } = opened.content;
     const cancellable = projectDeploymentReceiptCancellableV1(opened, receipt.cancellable);
+    const cancellation = projectNativeDeploymentCancellationV1(opened);
     const projected = { ...receipt,
         ...(cancellable === undefined ? {} : { cancellable }),
+        ...(cancellation === undefined ? {} : { cancellation }),
         ...(address.projection === 'investigation' ? {
             investigation: {
                 ...projectDeploymentReceiptInvestigationV1({
@@ -148,6 +151,21 @@ export async function readDeploymentReceiptActionFactsV1(
     if (!recorded) return { ...projected, failureSummary: null };
     const { requiredFact, remedy } = projectDeploymentFailureRecoveryV1(recorded);
     return { ...projected, failureSummary: { phase: recorded.phase, code: recorded.code, requiredFact, remedy } };
+}
+
+/** The signed activation step is published before the native owner's first irreversible effect. */
+export function hasNativeDeploymentCommitStartedV1(content: DeploymentContentV1): boolean {
+    return 'ownServer' in content && content.ownServer?.stageLogs?.some(log =>
+        log.steps?.some(step => step.ref === 'activate')) === true;
+}
+
+export function projectNativeDeploymentCancellationV1(receipt: Pick<DeploymentReceiptDetailV1, 'deployment' | 'content'>):
+    DeploymentReceiptActionSuccessV1['cancellation'] {
+    const { deployment, content } = receipt;
+    if (deployment.operation !== 'deploy' || deployment.cancelRequestedAtMs === undefined
+        || deployment.state === 'cancelled' || !('ownServer' in content) || !content.ownServer) return undefined;
+    if (hasNativeDeploymentCommitStartedV1(content)) return 'deployment_cancel_too_late';
+    return deployment.state === 'outcome_unknown' ? 'pending_controller' : undefined;
 }
 
 /** A contributed deploy can issue a provider Stop only after observing the exact deployment. */

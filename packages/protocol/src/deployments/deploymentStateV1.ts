@@ -20,6 +20,8 @@ export const DeploymentCancellationConsequenceV1Schema = lazyZodSchema(() => z.s
 }));
 export type DeploymentCancellationConsequenceV1 = z.infer<typeof DeploymentCancellationConsequenceV1Schema>;
 
+export const DeploymentNativeCancellationV1Schema = lazyZodSchema(() => z.enum(['pending_controller', 'deployment_cancel_too_late']));
+
 /** P40-R13: only effecting receipts occupy the slot; unknown outcomes remain readable history. */
 export function deploymentInProgressStates(): string[] {
     return ['queued', 'running'];

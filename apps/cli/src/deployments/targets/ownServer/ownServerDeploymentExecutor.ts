@@ -11,7 +11,7 @@ import { readHostAdmittedReviewedChildHttpProofV1 } from '@happier-dev/protocol/
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { join } from 'node:path';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { DeploymentOwnServerContentV1Schema, OwnServerDeploymentInputBasisV1Schema, getDeploymentTargetLinkLineageV1, environmentSecretBindingIdentityV1, isDeploymentSettledV1 } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentOwnServerContentV1Schema, OwnServerDeploymentInputBasisV1Schema, getDeploymentTargetLinkLineageV1, environmentSecretBindingIdentityV1, hasNativeDeploymentCommitStartedV1, isDeploymentSettledV1 } from '@happier-dev/deployments/contracts/v1';
 import { projectDeploymentReceiptFactsV1 } from '@happier-dev/deployments';
 import { DeploymentReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import type { DeploymentEnvironmentDetailV1, OwnServerDeploymentInputBasisV1, OwnServerDeploymentRuntimeProjectionV1, DeploymentMachineResultV1 } from '@happier-dev/deployments/contracts/v1';
@@ -1288,7 +1288,11 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             const receipt = currentReceipt ?? await host.readReceipt({ environmentId: request.input.environmentId,
                 deploymentId: request.receipt.deploymentId, context: request.context });
             currentReceipt = undefined;
-            if (receipt.deployment.state !== 'running') return failure('outcome_unknown');
+            const state = receipt.deployment.state;
+            const stopped = state === 'outcome_unknown' && receipt.deployment.cancelRequestedAtMs !== undefined;
+            if (state !== 'running' && !(stopped && hasNativeDeploymentCommitStartedV1(receipt.content))) {
+                return failure(stopped ? 'cancelled' : 'outcome_unknown');
+            }
             const captured = captureOwnServerDeploymentStageLog(receipt.content, output);
             const content = { ...captured, ...(failureFact && !captured.failure ? { failure: failureFact } : {}),
                 ...(referenceAddresses?.length && captured.ownServer ? { ownServer: { ...captured.ownServer,
@@ -1299,10 +1303,10 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     ? captured.machineResults.map(value => value.machineId === host.machineId ? row : value) : [...captured.machineResults, row] };
             if (isDeepStrictEqual(receipt.content, content)) return {
                 ok: true, environmentId: receipt.deployment.environmentId, revision: request.receipt.revision,
-                deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: 'running' };
+                deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state };
             const written = await host.writeTransition({ environmentId: receipt.deployment.environmentId, deploymentId: receipt.deployment.id,
-                receiptHeader: receipt.deployment, expectedRevision: receipt.deployment.revision, state: 'running', context: request.context,
-                content });
+                receiptHeader: receipt.deployment, expectedRevision: receipt.deployment.revision, state, context: request.context, content,
+                ...(stopped ? { lateNativeEvidence: true } : {}) });
             if (written.ok || written.errorCode !== 'deployment_conflict') return written;
         }
     }
@@ -1325,7 +1329,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 enqueueWrite(() => publishContent(captureOwnServerDeploymentStageLog(receipt.content, { provenance })));
             if (input.machineId !== host.machineId || !snapshot.link.members.some(member => member.machineId === host.machineId
                 && member.installationId === input.installationId)) refuse('target_mismatch');
-            if (receipt.deployment.state !== 'running') return failure('outcome_unknown');
+            if (receipt.deployment.state !== 'running') return failure(receipt.deployment.cancelRequestedAtMs === undefined
+                ? 'outcome_unknown' : 'cancelled');
             const deploymentConfiguration = snapshot.environment.content.ownServer;
             const migrationConfiguration = request.actionId !== 'deployments.rollback' && deploymentConfiguration?.migration
                 && (!receipt.content.services || receipt.content.services.includes(deploymentConfiguration.migration.service)) ? deploymentConfiguration : undefined;
@@ -1475,8 +1480,17 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 else if (telemetrySampling || previous?.currentDeploymentId !== result.currentDeploymentId) delete result.telemetrySampling;
                 return result;
             };
-            try {
+            const markCommit = async () => {
+                snapshot.signal.throwIfAborted();
                 await prepared.stageOutput?.beginStep({ stepId: input.phase });
+                snapshot.signal.throwIfAborted();
+            };
+            const startActivation = async () => {
+                await markCommit();
+                activated = true;
+            };
+            try {
+                if (input.phase !== 'activate') await prepared.stageOutput?.beginStep({ stepId: input.phase });
                 const rendered = await prepared.project.render({ signal: snapshot.signal });
                 const expected = parentApproval.runtimeProjections?.find(value => value.machineId === host.machineId
                     && value.installationId === input.installationId);
@@ -1562,6 +1576,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     if (!host.settlePrivateWorkloadFirewall) return refuse('private_scope_unenforceable');
                     const docker = await activationProject.readNativeDocker({ render: activationRender, signal: snapshot.signal });
                     try {
+                        await markCommit();
                         await host.settlePrivateWorkloadFirewall(request, { environment: publicationEnvironment,
                             render: activationRender, docker, installationId: input.installationId,
                             context, signal: snapshot.signal });
@@ -1773,7 +1788,10 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                             }
                         },
                         async writeStep(step) {
-                            if (step.state === 'running') await prepared.stageOutput?.beginStep({ stepId: step.id });
+                            if (step.state === 'running') {
+                                await markCommit();
+                                await prepared.stageOutput?.beginStep({ stepId: step.id });
+                            }
                             const content = { ...receipt.content, steps: [...receipt.content.steps.filter(value => value.id !== step.id), step] };
                             await publishContent(content);
                         },
@@ -1808,7 +1826,6 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                             }
                         } : undefined;
                     const activate = async () => {
-                        await prepared.stageOutput?.beginStep({ stepId: input.phase });
                         await settlePublications(context);
                         if (startFirst && incumbent) {
                             if (!host.readStartFirstRoutes) return refuse('native_route_unavailable');
@@ -1825,9 +1842,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                 const docker = await observation.lifecycle.nativeDocker({ signal: snapshot.signal });
                                 const routes = await host.readStartFirstRoutes(request, { docker, installationId: input.installationId,
                                     affectedServices: activationRender.services, context, signal: snapshot.signal });
-                                activated = true;
                                 let target: NativeComposeActivatedProject | undefined;
                                 if (restored) {
+                                    await startActivation();
                                     let observed = await activationProject.observeActivated({ render: activationRender, signal: snapshot.signal });
                                     if (observed.kind === 'absent') {
                                         // Rebuilding an absent rollback target is a fresh native generation.
@@ -1840,7 +1857,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                     target = observed.activation;
                                 }
                                 const result = await activationProject.activateStartFirst({ render: activationRender, context, incumbent,
-                                    ...(target ? { target } : {}), ...(onPhase ? { onPhase } : {}), routes, signal: snapshot.signal });
+                                    ...(target ? { target } : {}), ...(onPhase ? { onPhase } : {}), routes, beforeCommit: startActivation,
+                                    signal: snapshot.signal });
                                 if (result.kind !== 'activated') {
                                     await settleCleanup('Start-first failed activation dispose', () => result.activation.dispose());
                                     return refuse('outcome_unknown');
@@ -1848,13 +1866,10 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                 return result.activation;
                             } finally { await settleCleanup('Start-first activation launch release', () => launch.release()); }
                         }
-                        const activateReplacement = () => {
-                            activated = true;
-                            return activationProject.activate({ render: activationRender, context, signal: snapshot.signal,
-                                onIncumbentServicesChanged, ...(onPhase ? { onPhase } : {}),
-                                ...(!snapshot.link.activeDeploymentId && receipt.content.onFailure === 'rollbackAll'
-                                    ? { cleanupOnFailure: restored ? 'retain-images' : 'abandon-images' } : {}) });
-                        };
+                        const activateReplacement = () => activationProject.activate({ render: activationRender, context,
+                            signal: snapshot.signal, beforeCommit: startActivation, onIncumbentServicesChanged, ...(onPhase ? { onPhase } : {}),
+                            ...(!snapshot.link.activeDeploymentId && receipt.content.onFailure === 'rollbackAll'
+                                ? { cleanupOnFailure: restored ? 'retain-images' : 'abandon-images' } : {}) });
                         if (!incumbentReceipt || !host.readStartFirstRoutes) return activateReplacement();
                         const docker = await activationProject.readNativeDocker({ render: activationRender, signal: snapshot.signal });
                         try {
@@ -1981,6 +1996,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     prepared.stageOutput.appendRedacted('stderr', Buffer.from(`\nCandidate cleanup failed (${reason}).\n`));
                 }
                 const projected = failure(uncertain ? 'outcome_unknown' : code, error);
+                if (snapshot.signal.aborted && !activated) return projected;
                 const receiptFailure = projectDeploymentReceiptFailure(projected, input.phase === 'restore' ? 'restore' : 'activate');
                 const imageCleanup = DeploymentNativeCleanupWarningV1Schema.safeParse({
                     machineId: host.machineId, code: native?.nativeImageCleanupWarning,

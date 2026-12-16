@@ -19,7 +19,7 @@ import {
 import {
     readDeploymentReceiptArtifactV1, readDeploymentTargetLinkArtifactV1,
 } from '@happier-dev/deployment-protocol/v1';
-import { projectDeploymentCancellationConsequenceV1, projectDeploymentReceiptCancellableV1,
+import { projectDeploymentCancellationConsequenceV1, projectDeploymentReceiptCancellableV1, projectNativeDeploymentCancellationV1,
     type DeploymentReceiptDetailV1, type DeploymentReceiptHeaderV1 } from '@happier-dev/deployments/contracts/v1';
 import { readDeploymentEnvironmentArtifactHeaderV1, readDeploymentEnvironmentArtifactV1, readDeploymentReceiptArtifactHeaderV1, readDeploymentDomainArtifactV1 } from '@happier-dev/deployments';
 import type {
@@ -536,10 +536,12 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
         const presentation = readDeploymentReceiptArtifactHeaderV1(receipt.deployment, artifact ?? null);
         const cancellationConsequence = projectDeploymentCancellationConsequenceV1(openedReceipt);
         const cancellable = projectDeploymentReceiptCancellableV1(openedReceipt, receipt.cancellable);
+        const cancellation = projectNativeDeploymentCancellationV1(openedReceipt);
         return { ok: true, value: { ...openedReceipt,
             ...(presentation.ok ? { collectionReceipt: projectCollectionReceipt(receipt.deployment, presentation, content.content) } : {}),
             ...(cancellable === undefined ? {} : { cancellable }),
-            ...(cancellationConsequence ? { cancellationConsequence } : {}) } };
+            ...(cancellationConsequence ? { cancellationConsequence } : {}),
+            ...(cancellation === undefined ? {} : { cancellation }) } };
     });
     type InFlightDataSize = {
         controller: AbortController;

@@ -96,6 +96,7 @@ export type OwnServerDeploymentTransition = OwnServerDeploymentReadContext & Rea
     teardownProof?: DeploymentTeardownProofV1;
     /** Live Link revision captured by the admitted platform observer before contacting the provider. */
     observedTargetLinkRevision?: number;
+    lateNativeEvidence?: true;
 }> & Pick<DeploymentTransitionInputV1, 'telemetryMachineId' | 'telemetryTokenHash'>;
 
 /** The installed daemon lends its existing ports; this is not another effect dispatcher. */

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { DeploymentFailureRecoveryDestinationV1, DeploymentRefusalRequestV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import type { OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import { readDeploymentTemplateInstantiationPartialV1 as readDeploymentPartialResult } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
@@ -51,9 +52,10 @@ function createDeploymentOutcomeController(outcome: DeploymentActionOutcome | nu
  * appear in the rail, or a typed refusal. Nothing here retries.
  */
 export type DeploymentActionOutcome =
-  | Readonly<{ kind: 'receipt'; deploymentId: string }>
+  | Readonly<{ kind: 'receipt'; deploymentId: string; cancellation?: 'pending_controller' }>
   | Readonly<{ kind: 'approval'; artifactId: string }>
   | Readonly<{ kind: 'started' }>
+  | Readonly<{ kind: 'cancelled' }>
   | Readonly<{
       kind: 'refused';
       reason: DeploymentRefusalReason;
@@ -92,7 +94,7 @@ export type DeploymentRefusalReason =
   | 'other';
 
 type ReceiptResult =
-  | Readonly<{ ok: true; deploymentId?: string }>
+  | Readonly<{ ok: true; deploymentId?: string; cancellation?: 'pending_controller' }>
   | Readonly<{ ok: false; error: string; deploymentId?: string; details?: unknown; diagnostic?: unknown;
       failureCause?: ActionExecuteFailure['failureCause']; effectAttempted?: boolean }>;
 
@@ -117,7 +119,7 @@ export function readDeploymentActionResult(
 ): DeploymentActionOutcome {
   if (result.ok)
     return typeof result.deploymentId === 'string'
-      ? { kind: 'receipt', deploymentId: result.deploymentId }
+      ? { kind: 'receipt', deploymentId: result.deploymentId, ...(result.cancellation ? { cancellation: result.cancellation } : {}) }
       : { kind: 'started' };
   const details = result.details !== undefined ? result.details
     : result.diagnostic !== undefined ? { diagnostic: result.diagnostic } : undefined;
@@ -151,12 +153,18 @@ export function readDeploymentActionError(
 /** Run one press through the Action owner and read its answer. */
 export async function runDeploymentAction(
   press: () => Promise<ReceiptResult>,
+  actionId?: typeof DEPLOYMENT_DEPLOY_ACTION_ID_V1,
 ): Promise<DeploymentActionOutcome> {
+  let outcome: DeploymentActionOutcome;
   try {
-    return readDeploymentActionResult(await press());
+    outcome = readDeploymentActionResult(await press());
   } catch (error) {
-    return readDeploymentActionError(error);
+    outcome = readDeploymentActionError(error);
   }
+  if (actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 && outcome.kind === 'refused' && outcome.code === 'cancelled') {
+    return { kind: 'cancelled' };
+  }
+  return outcome;
 }
 
 type DeploymentPressOptions = Readonly<{

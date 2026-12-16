@@ -138,6 +138,14 @@ const withStateLock = fn => {
         try { fs.unlinkSync(lockPath); } catch {}
     }
 };
+const waitForFixtureRelease = (heldKey) => {
+    withStateLock(current => { current.heldDeployCommandPid = process.pid; });
+    const release = () => {
+        if (!JSON.parse(fs.readFileSync(statePath, 'utf8'))[heldKey]) process.exit(1);
+    };
+    fs.watch(__dirname, (_, file) => { if (String(file) === 'docker-state.json') release(); });
+    release();
+};
 const imageFor = (reference, source = state) => {
     // Docker resolves a tagged digest reference by digest, independently of its tag.
     const digestReference = reference.replace(/:[^/:@]+(?=@)/, '');
@@ -329,7 +337,9 @@ else if (args[0] === 'version') {
 }
 else if (args[0] === 'info') write(args.at(-1) === '{{json .}}'
     ? { ID: state.engineId, OperatingSystem: state.operatingSystem } : state.engineId+'\n');
-else if (args[0] === 'image' && args[1] === 'pull' && /^docker\.io\/library\/haproxy@sha256:[a-f0-9]{64}$/.test(args[2])) {
+else if (args[0] === 'image' && args[1] === 'pull' && args.at(-1) === state.holdPullReply) {
+    waitForFixtureRelease('holdPullReply');
+} else if (args[0] === 'image' && args[1] === 'pull' && /^docker\.io\/library\/haproxy@sha256:[a-f0-9]{64}$/.test(args[2])) {
     (state.relayImages ||= {})[args[2]] = 'sha256:' + hash(args[2]); save();
 } else if (args[0] === 'image' && args[1] === 'inspect' && state.relayImages?.[args.at(-1)]) {
     write(state.relayImages[args.at(-1)]);
@@ -427,6 +437,10 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
     const reference = args.at(-1);
     const image = imageFor(reference);
     if (!image) throw new Error('fixture_image_unavailable');
+    if (image.image.registryReference === state.holdPullReply) {
+        process.stderr.write('Error response from daemon: No such image: ' + reference + '\n');
+        process.exit(1);
+    }
     write([{ Id: image.nativeId, Descriptor: { digest: image.image.manifestDigest, mediaType: 'application/vnd.oci.image.manifest.v1+json' },
         RepoTags: [...new Set([...(state.pruneImages?.[image.nativeId]?.repoTags || []),
             ...Object.keys(state.tags).filter(alias => !alias.includes('@') && imageFor(alias)?.nativeId === image.nativeId)])],
@@ -533,6 +547,12 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
     write(args.includes('--no-interpolate') ? model : JSON.stringify(model).replaceAll('$', () => '$$'));
     }
 } else if (args[0] === 'buildx' && args[1] === 'build') {
+    // At this boundary a test can hold a real child process inside Buildx.
+    // Releasing the fixture is cleanup and never completes the build.
+    if (state.holdBuildReply) {
+        waitForFixtureRelease('holdBuildReply');
+        return;
+    }
     const plan = files.length === 1 && JSON.parse(files[0].content);
     const planSecretNames = args.flatMap((arg, index) => arg === '--secret' ? [args[index + 1].match(/^id=([^,]+),env=/)?.[1]] : []);
     if (!plan || !Array.isArray(plan.steps) || !plan.deploy?.startCommand || !Array.isArray(plan.secrets)
@@ -1183,6 +1203,18 @@ else throw new Error('fixture_unexpected_docker_command:' + JSON.stringify(args)
         async holdImageRemovalReplies(hold: boolean) {
             const state = JSON.parse(await readFile(statePath, 'utf8')) as Record<string, unknown>;
             state.holdImageRemovalReplies = hold; await writeState(state);
+        },
+        async holdBuildReply(hold: boolean) {
+            const state = JSON.parse(await readFile(statePath, 'utf8')) as Record<string, unknown>;
+            state.holdBuildReply = hold; await writeState(state);
+        },
+        async holdPullReply(reference?: string) {
+            const state = JSON.parse(await readFile(statePath, 'utf8')) as Record<string, unknown>;
+            state.holdPullReply = reference; await writeState(state);
+        },
+        async readHeldDeployCommandPid(): Promise<number | undefined> {
+            const state = JSON.parse(await readFile(statePath, 'utf8')) as { heldDeployCommandPid?: number };
+            return state.heldDeployCommandPid;
         },
         async holdActivationReply(hold: boolean) {
             const state = JSON.parse(await readFile(statePath, 'utf8')) as Record<string, unknown>;

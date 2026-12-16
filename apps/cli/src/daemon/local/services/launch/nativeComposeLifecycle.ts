@@ -227,6 +227,7 @@ export type NativeComposeEnvironmentProject = Readonly<{
     activate(input: Readonly<{ render: NativeComposeProjectRender; context: MachineNativeEffectContext; signal?: AbortSignal;
         volumeRebind?: Readonly<{ volume: string; physicalName: string; runningServices: readonly string[] }>;
         onPhase?: NativeComposeActivationProgress;
+        beforeCommit?(): Promise<void>;
         cleanupOnFailure?: 'abandon-images' | 'retain-images'; onIncumbentServicesChanged?(services: readonly string[]): Promise<void> }>): Promise<NativeComposeActivatedProject>;
     settleNative(): Promise<void>;
     dispose(): Promise<void>;
@@ -1922,6 +1923,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                 }
                 const quiesce = await nativeBinds.writers(current.sharedData.seeds.flatMap(seed =>
                     [join(seedRoot, seed.relativePath), ...(seed.sourcePath ? [seed.sourcePath] : [])]));
+                await request.beforeCommit?.();
                 // Quiesce only native services overlapping a pending seed's
                 // source or destination, including an existing shared ancestor.
                 if (quiesce.length) {
@@ -1974,6 +1976,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                 ? input.storage?.previewDataVolumes?.filter(volume => current.services.includes(volume.service)) ?? [] : [];
             const preexistingPreviewVolumes = previewTargets.length ? new Set(await readNativeComposeProjectVolumeNames({
                 projects: [projectName], run: args => run(args, request.signal) })) : undefined;
+            if (!(input.storage?.sharedData && current.sharedData?.seeds.length)) await request.beforeCommit?.();
             let telemetryProjection: readonly NativeComposeTelemetryProjectionFact[] = [];
             const runtimeProjection = (commandArguments: readonly string[]) => createNativeRuntimeProjectionForHost({
                 kind: 'runtime', source: input.source, model: capture.unresolvedModel,
