@@ -17,7 +17,17 @@ import {
     PRIVATE_BROKER_DATA_VIEW_PRIVATE_CANCEL_HTTP_PATH_V1, type SignedPrivateBrokerDataViewArmV1,
     type SignedPrivateBrokerDataViewCancelV1Schema,
 } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
+import type { DeploymentCredentialCustodyV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import type { z } from 'zod/mini';
+
+/** Configured custody stays with the Broker when the transport is unavailable. */
+export function readPrivateDeploymentBrokerOrigin(env: NodeJS.ProcessEnv = process.env): string | undefined {
+    return env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN?.trim() || undefined;
+}
+
+export function readDeploymentCredentialCustody(): DeploymentCredentialCustodyV1 {
+    return readPrivateDeploymentBrokerOrigin() ? 'broker' : 'home';
+}
 
 const unavailable = { ok: false, errorCode: 'broker_operation_unavailable', error: 'broker_operation_unavailable' } as const;
 const uncertain = { ok: false, errorCode: 'broker_operation_outcome_uncertain', error: 'broker_operation_outcome_uncertain' } as const;
@@ -52,7 +62,7 @@ export async function submitPrivateBrokerRequest<T extends z.ZodMiniType>(
     path: PrivateBrokerPath, input: unknown, resultSchema: T, signal: AbortSignal,
     env: NodeJS.ProcessEnv = process.env,
 ): Promise<z.output<T> | z.output<typeof ActionExecuteFailureSchema>> {
-    const origin = env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN?.trim();
+    const origin = readPrivateDeploymentBrokerOrigin(env);
     const token = env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN?.trim();
     if (!origin || !token || signal.aborted) return unavailable;
     let url: URL;

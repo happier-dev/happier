@@ -1,4 +1,7 @@
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
+import { isPrivateBrokerCredentialResourceId } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
+import { DeploymentTargetRoleResultV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import {
     DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1, PrivateBrokerEffectResultV1Schema, isPrivateBrokerEffectPendingV1,
 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
@@ -7,7 +10,7 @@ import { claimHostedDeploymentInTx, isHostedDeploymentExecutionActiveInTx, recov
     acknowledgeHostedProviderInTx, claimHostedProviderObservationInTx, deferHostedProviderObservationInTx, readHostedProviderPendingPage,
     readNextHostedProviderObservationAt, readHostedRecoveryCandidates, readNextHostedRecoveryStartAfter, type HostedDeploymentExecution } from '@/app/deployments/deploymentService';
 import { deploymentWriteIsolationLevel } from '@/app/deployments/deploymentEnvironmentService';
-import { submitPrivateBrokerOperation, submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
+import { readDeploymentCredentialCustody, submitPrivateBrokerOperation, submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 
 import { db } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
@@ -43,10 +46,27 @@ async function runClaimedDeployment(job: HostedDeploymentExecution, signal: Abor
     let outcome: Parameters<typeof settleHostedDeploymentInTx>[2];
     let state: Parameters<typeof settleHostedDeploymentInTx>[3];
     const proof = job.receipt.brokerEffect;
-    if (!proof) {
-        // A pre-cutover queue item cannot acquire broker-owned authority.
+    if (!proof && (readDeploymentCredentialCustody() === 'broker' || isPrivateBrokerCredentialResourceId(job.receipt.credential.resourceId))) {
         outcome = { error: 'broker_operation_unavailable' };
         state = 'failed';
+    } else if (!proof) {
+        try {
+            const { runHostedApiDeployment } = await import('./hostedWorkerExecution');
+            const run = await runHostedApiDeployment(job, AbortSignal.any([signal, deadline]));
+            deadline.throwIfAborted();
+            if (run.ok) {
+                const result = DeploymentTargetRoleResultV1Schema.parse(run.value);
+                outcome = { result };
+                state = isPrivateBrokerEffectPendingV1(result.state) ? 'running_unverified' : result.state;
+            } else {
+                outcome = { error: run.error };
+                state = 'failed';
+            }
+        } catch (error) {
+            outcome = { error: deadline.aborted ? 'provider_outcome_unknown'
+                : signal.aborted ? 'cancelled' : isPluginError(error) ? error.code : 'provider_outcome_unknown' };
+            state = 'outcome_unknown';
+        }
     } else {
         const run = await submitPrivateBrokerOperation(proof, PrivateBrokerEffectResultV1Schema, AbortSignal.any([signal, deadline]));
         if (run.ok) {

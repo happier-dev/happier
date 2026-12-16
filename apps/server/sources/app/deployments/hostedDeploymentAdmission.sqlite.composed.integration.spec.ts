@@ -1,7 +1,8 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent, DeploymentEnvironmentCreateResultV1Schema,
-    createActionExecutor, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, sealEncryptedDataKeyEnvelopeV1, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
+    buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+    DeploymentReceiptResultV1Schema, signMachineInstallationProof, createActionExecutor, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, sealEncryptedDataKeyEnvelopeV1, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
 import { DeploymentContentV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptContentV1';
 import { projectDeploymentReceiptUrlFactsV1 } from '@happier-dev/deployments';
 import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
@@ -15,6 +16,7 @@ import {
     EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
     computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1,
+    signExternalActionApprovalInputV1, type ActionExecutorContext,
 } from '@happier-dev/protocol/actions';
 import { sealPrivateBrokerCredentialV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -26,7 +28,6 @@ import nacl from 'tweetnacl';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
-import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
 
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { runWithServerHttpBaseUrl } from '../../../../cli/src/api/client/serverHttpBaseUrl';
@@ -36,6 +37,38 @@ import { createUnavailableActionTransportDeps } from '../../../../cli/src/testki
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
+import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
+import { startSocket } from '@/app/api/socket';
+import { createHappierSocket } from '@happier-dev/sync-client/socket/createHappierSocket';
+import { buildCurrentCliClientCompatibilitySocketAuth } from '../../../../cli/src/api/clientCompatibility/cliClientCompatibility';
+import { SESSION_RUNTIME_ACTIVITY_CLOSE_EVENT, SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT,
+    SessionRuntimeActivityCloseAckSchema, SessionRuntimeActivitySnapshotAckSchema } from '@happier-dev/protocol/sessions/runtime/activity/transport';
+import { resolveCliAccountContentStorageContext } from '../../../../cli/src/api/client/accountKvJsonTransport';
+import { projectExternalActionAccountMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { registerSessionDeleteRoute } from '@/app/api/routes/session/registerSessionDeleteRoute';
+import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
+import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
+import { registerAutomationActionIndexRoutes } from '@/app/api/routes/automations/registerAutomationActionIndexRoutes';
+import { accountRoutes } from '@/app/api/routes/account/accountRoutes';
+import { registerAuthPingRoute } from '@/app/api/routes/auth/registerAuthPingRoute';
+import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
+import { registerSessionCreateOrLoadRoute } from '@/app/api/routes/session/registerSessionCreateOrLoadRoute';
+import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { fetchAccountProfile } from '../../../../cli/src/api/accountProfile';
+import { createCliActionAutomationPortV1 } from '../../../../cli/src/api/actionAutomations';
+import { resolveAvailableAccountSettings } from '../../../../cli/src/settings/accountSettings/resolveAvailableAccountSettings';
+import { prepareExternalActionRequesterAccountAuthorizationResult,
+    verifyExternalActionExecutionAuthorizationCurrent } from '../../../../cli/src/api/externalActionExecutionAuthorization';
+import { AccountPqEnrollmentMutationResponseV1Schema, enrollAccountFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createResourceDataKey } from '../../../../cli/src/api/encryption/resourceDataKey';
+import { buildSessionMetadataEnvelopeFields } from '../../../../cli/src/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { readOrCreateInstallationIdentity } from '../../../../cli/src/daemon/identity/store';
+import { prepareInstalledRequesterAccountActionContext } from '../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection';
+import { createDaemonApprovalExecutionAuthorizationPreparer } from '../../../../cli/src/daemon/externalActions/approvalExecutionAuthorization';
+import { createDaemonApprovalExecutionOriginCurrentness } from '../../../../cli/src/daemon/externalActions/daemonExternalActionTargetResolver';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { readArtifactForCallerInTx } from '@/app/artifacts/artifactAccessService';
 import { claimHostedDeploymentInTx } from '@/app/deployments/deploymentService';
@@ -85,9 +118,12 @@ async function storeCredential(accountId: string, consent = true) {
     return { resourceId: id, resourceRevision: 1 };
 }
 
-async function createHostedDeploymentFixture(encryptionMode: 'plain' | 'e2ee' = 'plain') {
-    const recipientKey = encryptionMode === 'e2ee' ? nacl.box.keyPair().publicKey : undefined;
-    const account = await db.account.create({ data: { encryptionMode, ...(recipientKey ? createSignedAccountContentBinding(recipientKey) : {}) } });
+async function createHostedDeploymentFixture(encryptionMode: 'plain' | 'e2ee' = 'plain', recoverySecret?: Uint8Array) {
+    const recipientKey = recoverySecret ? nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(recoverySecret)).publicKey
+        : encryptionMode === 'e2ee' ? nacl.box.keyPair().publicKey : undefined;
+    const signing = recoverySecret ? nacl.sign.keyPair.fromSeed(recoverySecret) : undefined;
+    const account = await db.account.create({ data: { encryptionMode,
+        ...(recipientKey ? createSignedAccountContentBinding(recipientKey, signing) : {}) } });
     const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
     const credential = await storeCredential(account.id);
     const foreignCredential = await storeCredential(stranger.id);
@@ -99,7 +135,8 @@ async function createHostedDeploymentFixture(encryptionMode: 'plain' | 'e2ee' = 
         },
     }));
     if (!source.ok) throw new Error(source.error);
-    const person = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user' });
+    const person = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user',
+        ...(recoverySecret ? { signIn: 'new' } : {}) });
     const other = await createAccountTokenForTests(stranger.id, { kind: 'account', authority: 'present_user' });
     const agent = await createAccountTokenForTests(account.id, { kind: 'terminal', authority: 'account_automation' });
     const foreignAgent = await createAccountTokenForTests(stranger.id, { kind: 'terminal', authority: 'account_automation' });
@@ -130,7 +167,13 @@ async function createHostedDeploymentFixture(encryptionMode: 'plain' | 'e2ee' = 
 function hostedDeploymentRoutes(app: Parameters<typeof registerDeploymentRoutes>[0]) {
     registerDeploymentRoutes(app);
     artifactsRoutes(app);
-    registerSavedSecretResourceRoutes(app);
+    accountRoutes(app);
+    featuresRoutes(app);
+    registerAuthPingRoute(app);
+    registerExternalActionRoutes(app);
+    registerAutomationActionIndexRoutes(app);
+    machinesRoutes(app);
+    registerSessionCreateOrLoadRoute(app);
 }
 
 function bindHostedDeploymentFixture(app: Parameters<typeof registerDeploymentRoutes>[0], fixture: Awaited<ReturnType<typeof createHostedDeploymentFixture>>) {
@@ -235,10 +278,55 @@ function bindHostedDeploymentFixture(app: Parameters<typeof registerDeploymentRo
 
 async function withHostedDeploymentFixture(verify: (fixture: ReturnType<typeof bindHostedDeploymentFixture>) => Promise<void>,
     encryptionMode?: 'plain' | 'e2ee',
+    recoverySecret?: Uint8Array,
+    runLiveSocket = false,
 ) {
-    const fixture = await createHostedDeploymentFixture(encryptionMode);
-    await withAuthenticatedTestApp(hostedDeploymentRoutes, app => verify(bindHostedDeploymentFixture(app, fixture)), { authentication: 'real' });
+    const fixture = await createHostedDeploymentFixture(encryptionMode, recoverySecret);
+    let closeSocket: ReturnType<typeof startSocket> | undefined;
+    await withAuthenticatedTestApp(app => {
+        if (runLiveSocket) closeSocket = startSocket(app);
+        hostedDeploymentRoutes(app);
+    }, async app => {
+        try {
+            await verify(bindHostedDeploymentFixture(app, fixture));
+        } finally {
+            await closeSocket?.();
+        }
+    }, { authentication: 'real' });
 }
+
+const normalEnvironment = { kind: 'native', selection: { kind: 'production' } };
+const vercel = {
+    target: { pluginId: 'happier.deploy.vercel', localId: 'runtime' },
+    fields: { providerAccountId: 'team_exact', projectId: 'prj_exact', providerEnvironment: normalEnvironment },
+};
+const apiTargets = [
+    { ...vercel, kind: 'vercel', origin: 'https://api.vercel.com', resourceId: 'prj_exact', method: 'GET', calls: 2,
+        respond: (path: string) => path === '/v9/projects/prj_exact'
+            ? { id: 'prj_exact', accountId: 'team_exact', name: 'backend', link: {
+                type: 'github', org: 'example', repo: 'backend', repoId: 123, productionBranch: 'main' } }
+            : { repos: [{ id: 123, provider: 'github', namespace: 'example', slug: 'backend' }] } },
+    { kind: 'railway', target: { pluginId: 'happier.deploy.railway', localId: 'runtime' },
+        fields: { providerAccountId: 'project', providerEnvironment: { kind: 'native', selection: {
+            projectId: 'project', environmentId: 'environment', serviceId: 'service' } } },
+        origin: 'https://backboard.railway.com', resourceId: 'service', method: 'POST', calls: 1,
+        respond: () => ({ data: { serviceInstance: { serviceId: 'service', environmentId: 'environment',
+            serviceName: 'backend', service: { projectId: 'project' }, source: { repo: 'example/backend' } },
+        gitHubRepoAccessAvailable: { hasAccess: true } } }) },
+    { kind: 'cloudflare-workers', target: { pluginId: 'happier.deploy.cloudflare', localId: 'workers' },
+        fields: { providerAccountId: 'a'.repeat(32), providerEnvironment: { kind: 'native', selection: {
+            kind: 'script', scriptName: 'backend', workerTag: 'b'.repeat(32) } } },
+        origin: 'https://api.cloudflare.com', resourceId: 'b'.repeat(32), method: 'GET', calls: 2,
+        respond: (path: string) => ({ success: true, result: path.endsWith('/triggers') ? [
+            { trigger_uuid: 'trigger-selected', external_script_id: 'b'.repeat(32),
+                repo_connection: { provider_type: 'github', provider_account_name: 'example', repo_name: 'backend', repo_id: '123' } },
+        ] : { id: 'b'.repeat(32), name: 'backend' } }) },
+    { kind: 'cloudflare-pages', target: { pluginId: 'happier.deploy.cloudflare', localId: 'pages' },
+        fields: { providerAccountId: 'cf_account', providerEnvironment: normalEnvironment, preparedNative: { projectName: 'backend' } },
+        origin: 'https://api.cloudflare.com', resourceId: 'cf_project', method: 'GET', calls: 1,
+        respond: () => ({ success: true, result: { id: 'cf_project', name: 'backend', production_branch: 'main',
+            source: { type: 'github', config: { owner: 'example', repo_name: 'backend' } } } }) },
+] as const;
 
 describe('hosted deployment admission', () => {
     let harness: LightSqliteHarness;
@@ -256,6 +344,371 @@ describe('hosted deployment admission', () => {
         vi.useRealTimers();
         vi.unstubAllEnvs();
         vi.unstubAllGlobals();
+    });
+
+    it.each(apiTargets.flatMap(target => (['plain', 'e2ee'] as const).map(mode => ({ target, mode }))))(
+        'deploys the checked $target.kind target from a Brokerless Home on a $mode Account', async ({ target, mode }) => {
+            vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', undefined);
+            vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', undefined);
+            await withHostedDeploymentFixture(async ({ account, source, createEnvironment, post, other }) => {
+                const saved = await post('/v1/account/saved-secrets/resources', {
+                    resourceId: randomUUID(), displayName: 'Provider API token', kind: 'token', encryptionMode: 'plain',
+                    storedContent: { t: 'plain', v: { v: 1, name: 'Provider API token', kind: 'token', value: 'provider-fixture-token',
+                        hostedWorkerConsents: [{ service: 'always_on', purpose: 'api_deploy' }] } },
+                });
+                expect(saved.statusCode, saved.body).toBe(200);
+                const { resourceId, revision: resourceRevision } = saved.json<{ resourceId: string; revision: number }>();
+                const hostedCredential = { resourceId, resourceRevision };
+                const provider = vi.fn<typeof fetch>(async (url, init) => {
+                    const { origin, pathname } = new URL(String(url));
+                    const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : '';
+                    expect(origin).toBe(target.origin);
+                    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer provider-fixture-token');
+                    if (target.kind === 'vercel' && pathname === '/v13/deployments') {
+                        expect(JSON.parse(body)).toMatchObject({ project: 'prj_exact', gitSource: { ref: 'main' } });
+                        return Response.json({ id: 'provider-receipt', projectId: 'prj_exact', name: 'backend', target: 'production',
+                            readyState: 'READY', aliasAssigned: true, alias: ['backend.vercel.app'], url: 'backend.vercel.app' });
+                    }
+                    if (target.kind === 'railway' && body.includes('serviceInstanceDeployV2')) {
+                        expect(JSON.parse(body).variables).toEqual({ environmentId: 'environment', serviceId: 'service' });
+                        return Response.json({ data: { serviceInstanceDeployV2: 'provider-receipt' } });
+                    }
+                    if (target.kind === 'cloudflare-pages' && init?.method === 'POST') {
+                        expect(pathname).toBe('/client/v4/accounts/cf_account/pages/projects/backend/deployments');
+                        expect(body).toMatch(/name="branch"\r?\n\r?\nmain/);
+                        return Response.json({ success: true, result: { id: 'provider-receipt', environment: 'production',
+                            latest_stage: { name: 'deploy', status: 'success' } } });
+                    }
+                    if (target.kind === 'cloudflare-workers' && init?.method === 'POST') {
+                        expect(pathname).toBe(`/client/v4/accounts/${'a'.repeat(32)}/builds/triggers/trigger-selected/builds`);
+                        expect(JSON.parse(body)).toEqual({ branch: 'main' });
+                        return Response.json({ success: true, result: { build_uuid: 'provider-receipt', status: 'queued' } });
+                    }
+                    expect(init?.method).toBe(target.method);
+                    return Response.json(target.respond(pathname));
+                });
+                vi.stubGlobal('fetch', provider);
+                const env = await createEnvironment();
+                const path = `/v1/deployments/environments/${env.environmentId}`;
+                const checked = await post(DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, {
+                    serverId, projectSourceId: source.source.id, environmentId: env.environmentId, controllerMachineId: null,
+                    target: target.target, fields: target.fields, hostedCredential,
+                });
+                expect(checked.statusCode, checked.body).toBe(200);
+                const inspection = DeploymentTargetCheckResultV1Schema.parse(checked.json());
+                expect(inspection).toMatchObject({ kind: 'ready', provider: { providerIdentity: { providerResourceId: target.resourceId } } });
+                if (inspection.kind !== 'ready') throw new Error('Expected the provider to confirm the linked repository');
+                expect(provider).toHaveBeenCalledTimes(target.calls);
+                const linked = await post(`${path}/targets`, {
+                    serverId, environmentId: env.environmentId, expectedRevision: env.revision, requestKey: randomUUID(),
+                    role: 'runtime', targetId: target.target.localId, targetKind: target.kind, machines: [],
+                    source: { kind: 'plugin', contribution: target.target },
+                    hostedProvider: { t: 'plain', v: inspection.provider },
+                });
+                expect(linked.statusCode, linked.body).toBe(200);
+                const { targetLinkId } = linked.json<{ targetLinkId: string }>();
+                const input = { serverId, environmentId: env.environmentId, targetLinkId, hostedCredential, requestKey: randomUUID() };
+                expect((await post(`${path}/deploy`, input, other)).json()).toMatchObject({ ok: false });
+                expect(provider).toHaveBeenCalledTimes(target.calls);
+                const worker = startDeploymentWorker();
+                try {
+                    const deployed = await post(`${path}/deploy`, input);
+                    expect(deployed.statusCode, deployed.body).toBe(200);
+                    const accepted = DeploymentReceiptResultV1Schema.parse(deployed.json());
+                    if (!accepted.ok) throw new Error(accepted.error);
+                    await worker.settled();
+                    const expectedState = target.kind === 'vercel' || target.kind === 'cloudflare-pages' ? 'succeeded' : 'running_unverified';
+                    await expect(db.deployment.findUniqueOrThrow({ where: { id: accepted.deploymentId } }))
+                        .resolves.toMatchObject({ state: expectedState, requestedByAccountId: account.id, acceptedControllerMachineId: null,
+                            acceptedHostedOperation: { outcome: { result: { providerDeploymentId: 'provider-receipt' } } } });
+                    expect(provider).toHaveBeenCalledTimes(target.calls + 1);
+                    expect(await db.machine.count()).toBe(0);
+                } finally { await worker.stop(); }
+            }, mode);
+        },
+    );
+
+    it.each(['plain', 'e2ee'] as const)('replays an approved %s Session deploy using the requester on another Account’s installation', async mode => {
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', undefined);
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', undefined);
+        vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'optional');
+        const homeFetch = globalThis.fetch;
+        const recoverySecret = mode === 'e2ee' ? nacl.randomBytes(32) : undefined;
+        await withHostedDeploymentFixture(async ({ account, source, app, post, person, createEnvironment }) => {
+            const encryption = recoverySecret ? { type: 'legacy' as const, secret: recoverySecret } : null;
+            const credentials = { token: person, encryption };
+            const platform = apiTargets[0];
+            const provider = vi.fn<typeof fetch>(async (url, init) => {
+                const { origin, pathname } = new URL(String(url));
+                expect(origin).toBe(platform.origin);
+                expect(new Headers(init?.headers).get('authorization')).toBe('Bearer requester-provider-token');
+                if (pathname === '/v13/deployments') {
+                    const body = JSON.parse(new TextDecoder().decode(init?.body as Uint8Array));
+                    expect(body).toMatchObject({ project: 'prj_exact', gitSource: { sha } });
+                    return Response.json({ id: 'dpl_requester', projectId: 'prj_exact', name: 'backend', target: 'production',
+                        readyState: 'READY', aliasAssigned: true, alias: ['backend.vercel.app'], url: 'backend.vercel.app' });
+                }
+                return Response.json(platform.respond(pathname));
+            });
+            let homeOrigin: string | undefined;
+            vi.stubGlobal('fetch', (async (input, init) => {
+                const destination = new URL(input instanceof Request ? input.url : String(input));
+                if (destination.origin === homeOrigin) return homeFetch(input, init);
+                return provider(input, init);
+            }) satisfies typeof fetch);
+            const saved = await post('/v1/account/saved-secrets/resources', {
+                resourceId: randomUUID(), displayName: 'Requester provider API token', kind: 'token', encryptionMode: 'plain',
+                storedContent: { t: 'plain', v: { v: 1, name: 'Requester provider API token', kind: 'token', value: 'requester-provider-token',
+                    hostedWorkerConsents: [{ service: 'always_on', purpose: 'api_deploy' }] } },
+            });
+            expect(saved.statusCode, saved.body).toBe(200);
+            const { resourceId, revision: resourceRevision } = saved.json<{ resourceId: string; revision: number }>();
+            const hostedCredential = { resourceId, resourceRevision };
+            const env = await createEnvironment();
+            const path = `/v1/deployments/environments/${env.environmentId}`;
+            const check = await post(DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, {
+                serverId, projectSourceId: source.source.id, environmentId: env.environmentId, controllerMachineId: null,
+                target: platform.target, fields: platform.fields, hostedCredential,
+            });
+            expect(check.statusCode, check.body).toBe(200);
+            const inspection = DeploymentTargetCheckResultV1Schema.parse(check.json());
+            if (inspection.kind !== 'ready') throw new Error('Expected real Vercel inspection to authorize the selected Git repository');
+            const linked = await post(`${path}/targets`, { serverId, environmentId: env.environmentId, expectedRevision: env.revision,
+                requestKey: randomUUID(), role: 'runtime', targetId: 'runtime', targetKind: 'vercel', machines: [],
+                source: { kind: 'plugin', contribution: platform.target }, hostedProvider: { t: 'plain', v: inspection.provider } });
+            expect(linked.statusCode, linked.body).toBe(200);
+            const { targetLinkId } = linked.json<{ targetLinkId: string }>();
+            const input = { serverId, environmentId: env.environmentId, targetLinkId, hostedCredential, commitSha: sha, requestKey: randomUUID() };
+
+            const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const custodianToken = await auth.createToken(custodian.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+            const installation = await readOrCreateInstallationIdentity();
+            const installationId = installation.installationId;
+            const keys = { publicKey: decodeBase64(installation.publicKey, 'base64url'), privateKey: installation.privateKey };
+            const machineId = randomUUID();
+            const compatibilityHeaders = buildAccountStoredContentCompatibilityHttpHeadersV1(
+                CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+            );
+            try {
+                const registered = await app.inject({ method: 'POST', url: '/v1/machines',
+                    headers: { authorization: `Bearer ${custodianToken}`, ...compatibilityHeaders },
+                    payload: { id: machineId, installationId, installationPublicKey: installation.publicKey,
+                        metadata: encodePlainMachineStoredContent({ host: 'session-host', platform: 'linux', happyCliVersion: 'test',
+                            homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' }),
+                        dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+                        installationProof: signMachineInstallationProof({
+                            payload: { version: 1, accountId: custodian.id, machineId, installationId },
+                            privateKey: keys.privateKey,
+                        }),
+                    },
+                });
+                expect(registered.statusCode, registered.body).toBe(200);
+                const { machine } = registered.json<{ machine: { id: string } }>();
+                const birthWritePolicy = admitAccountWritePolicy({ mode, accountScopedWriteV2At: null });
+                const sessionKey = await createResourceDataKey({ suite: 'legacy', purpose: 'session', credentials, mode });
+                const metadata = buildSessionMetadataEnvelopeFields({ credentials, writePolicy: birthWritePolicy, accountEncryptionMode: mode,
+                    metadata: { machineId: machine.id, permissionMode: 'default' }, agentState: null,
+                    ...(sessionKey.mode === 'plain' ? { storedContentMode: 'plain' as const }
+                        : { storedContentMode: 'e2ee' as const, encryptionKey: sessionKey.dataKey, encryptionVariant: 'dataKey' as const }),
+                });
+                const { ownerMetadataValue: _ownerMetadataValue, ...metadataFields } = metadata;
+                const born = await app.inject({ method: 'POST', url: '/v1/sessions',
+                    headers: { authorization: `Bearer ${person}`, ...compatibilityHeaders },
+                    payload: { tag: randomUUID(), ...metadataFields, encryptionMode: mode,
+                        dataEncryptionKey: sessionKey.mode === 'e2ee' ? sessionKey.dataEncryptionKey : null },
+                });
+                expect(born.statusCode, born.body).toBe(200);
+                const { session } = born.json<{ session: { id: string } }>();
+                onTestFinished(async () => {
+                    await withAuthenticatedTestApp(registerSessionDeleteRoute, async cleanup => {
+                        const remove = () => cleanup.inject({ method: 'DELETE', url: `/v1/sessions/${session.id}`,
+                            headers: { authorization: `Bearer ${person}` } });
+                        const deleted = await remove();
+                        expect(deleted.statusCode, deleted.body).toBe(200);
+                        expect(deleted.json()).toEqual({ success: true });
+                        expect((await remove()).statusCode).toBe(404);
+                    }, { authentication: 'real' });
+                });
+                if (recoverySecret) {
+                    await enrollAccountFromRecoverySecretV1({
+                        homeId: serverId, accountId: account.id, recoverySecret, randomBytes: nacl.randomBytes,
+                        credentialIsCurrent: async () => true,
+                        mutate: async payload => {
+                            const enrolled = await app.inject({ method: 'PATCH', url: '/v1/account/encryption',
+                                headers: { authorization: `Bearer ${person}` }, payload });
+                            expect(enrolled.statusCode, enrolled.body).toBe(200);
+                            return AccountPqEnrollmentMutationResponseV1Schema.parse(enrolled.json());
+                        },
+                    });
+                }
+                await expect(inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+                    actorAccountId: custodian.id, machineId: machine.id, principal: { kind: 'account', accountId: account.id }, level: 'admin',
+                }))).resolves.toMatchObject({ kind: 'saved' });
+                await expect(inTx(tx => createSessionMachineAccessKeyInTx(tx, {
+                    accountId: account.id, machineId: machine.id, sessionId: session.id, data: 'opaque-access-key',
+                }))).resolves.toMatchObject({ ok: true });
+                const origin = homeOrigin = await app.listen({ host: '127.0.0.1', port: 0 });
+                const { socket: client, transport } = createHappierSocket({
+                    endpoint: origin, token: person, clientType: 'session-scoped', sessionId: session.id, machineId: machine.id,
+                    authExtras: buildCurrentCliClientCompatibilitySocketAuth('session-runner'),
+                });
+                const worker = startDeploymentWorker();
+                try {
+                    await transport.connect();
+                    const registration = SessionRuntimeActivitySnapshotAckSchema.parse(await client.emitWithAck(
+                        SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT, { sessionId: session.id, mutationId: randomUUID(),
+                            snapshot: { state: 'active', activeCount: 1 } },
+                    ));
+                    expect(registration.status).toBe('applied');
+                    const resolveCurrentSessionMachine = app.resolveCurrentSessionMachine;
+                    if (!resolveCurrentSessionMachine) throw new Error('Home Session publisher resolver is unavailable');
+                    expect(await resolveCurrentSessionMachine({ accountId: account.id, sessionId: session.id })).toBe(machine.id);
+                    const requestId = randomUUID();
+                    const target = { kind: 'machine', machineId: machine.id } as const;
+                    const actionId = DEPLOYMENT_DEPLOY_ACTION_ID_V1;
+                    const caller = { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 } as const;
+                    const sessionInputSource = { sourceSessionId: session.id, sourceTurnId: 'approved-turn', via: 'action' } as const;
+                    const callerPermissionMode = 'default' as const;
+                    const accountStorage = await resolveCliAccountContentStorageContext({ credentials, serverBaseUrl: origin });
+                    expect(accountStorage.mode).toBe(mode);
+                    const actionCrypto = accountStorage.mode === 'e2ee' ? {
+                        material: projectExternalActionAccountMaterialV2(accountStorage.material),
+                        writePolicy: accountStorage.admittedWritePolicy,
+                    } : undefined;
+                    const issued = await prepareExternalActionRequesterAccountAuthorizationResult({
+                        accountId: account.id, serverId, serverIdentityId: serverId, serverHttpBaseUrl: origin,
+                        actionId, input, machineId: machine.id, sourceMachineId: machine.id, target, requestId,
+                        token: person, tokenEpochHint: account.tokenEpoch, accountEncryptionMode: mode,
+                        ...(actionCrypto ? { actionCrypto } : {}),
+                        sessionActionOrigin: { v: 1, caller, sourceTurnId: sessionInputSource.sourceTurnId, callerPermissionMode, requestId },
+                        installationId, privateKey: keys.privateKey,
+                        isCurrent: async () => await resolveCurrentSessionMachine({ accountId: account.id, sessionId: session.id }) === machine.id,
+                    });
+                    if (!('authorization' in issued)) throw new Error(`Session requester admission refused: ${issued.phase}/${issued.requiredFact}`);
+                    const { authorization, envelope } = issued;
+                    expect(authorization.binding).toMatchObject({ accountId: account.id, custodianAccountId: custodian.id, accountEncryptionMode: mode });
+                    const signApprovalInput: NonNullable<ActionExecutorContext['signExternalActionApprovalInput']> = proof =>
+                        signExternalActionApprovalInputV1({ ...proof, authorizationToken: proof.authorization.token, privateKey: keys.privateKey });
+                    const approvals = (token: string) => createCliApprovalsArtifactStore({
+                        credentials: { token, encryption: token === person ? encryption : null },
+                        serverId, serverIdentityId: serverId, serverHttpBaseUrl: origin,
+                    });
+                    const verifyAuthorization = (retained: Parameters<typeof verifyExternalActionExecutionAuthorizationCurrent>[0]['authorization']) =>
+                        verifyExternalActionExecutionAuthorizationCurrent({ authorization: retained, effectActionId: actionId, target,
+                            serverHttpBaseUrl: origin, installationId, privateKey: keys.privateKey });
+                    const resolveExecutionOrigin = async () => ({ machineId: machine.id, serverIdentityId: serverId });
+                    const isRequesterSessionCurrent = async () =>
+                        await resolveCurrentSessionMachine({ accountId: account.id, sessionId: session.id }) === machine.id;
+                    const executorFor = (actorAccountId: string, token: string) => {
+                        const executor: ReturnType<typeof createActionExecutor> = createActionExecutor({
+                            ...createUnavailableActionTransportDeps(), ...approvals(token),
+                            // The Home serves this Account's automatic checks. None exist here, so no private check may open.
+                            actionAutomations: createCliActionAutomationPortV1({ token, serverHttpBaseUrl: origin, checks: {
+                                prepareMatching: async () => async (_evidence, selected) => {
+                                    expect(selected).toEqual([]);
+                                    return { matched: [], notices: [] };
+                                },
+                                resolveConsent: async () => ({ current: false }),
+                                allowConsent: async () => { throw new Error('This Account has no shared automatic checks'); },
+                            } }),
+                            isApprovalExecutionOriginCurrent: createDaemonApprovalExecutionOriginCurrentness({
+                                accountId: actorAccountId, machineId: machine.id, serverId,
+                                resolveCurrentMachineExecutionOriginContext: resolveExecutionOrigin,
+                                resolveTarget: async ({ target: reached }) => reached?.kind === 'machine' && reached.machineId === machine.id ? reached : null,
+                                isAccountCurrent: async () => (await fetchAccountProfile({ token, projection: 'self' })).id === actorAccountId,
+                                listAccountApiTokens: async () => { throw new Error('Account approval does not use a PAT'); },
+                                externalActionMachinePublicKey: keys.publicKey,
+                                verifyExternalExecutionAuthorization: ({ authorization: retained }) => verifyAuthorization(retained),
+                                isSessionCallerCurrent: async ({ caller: source }) =>
+                                    await resolveCurrentSessionMachine({ accountId: actorAccountId, sessionId: source.sessionId }) === machine.id,
+                                resolveCurrentPermissionMode: async () => callerPermissionMode,
+                                resolveCurrentSessionAgentSpawnPolicyV1: async (_origin, signal) =>
+                                    (await resolveAvailableAccountSettings({
+                                        credentials: { token, encryption: token === person ? encryption : null },
+                                        publication: 'invocation', signal,
+                                    }))?.sessionAgentSpawnPolicyV1 ?? null,
+                            }),
+                            prepareApprovalExecutionAuthorization: createDaemonApprovalExecutionAuthorizationPreparer({
+                                machineId: machine.id, serverId, serverBaseUrl: origin, daemonWorkSignal: new AbortController().signal,
+                                resolveCurrentMachineExecutionOriginContext: resolveExecutionOrigin,
+                                prepareRequesterAccountContext: input => prepareInstalledRequesterAccountActionContext({
+                                    authorization: input.authorization, purpose: input.purpose ?? { kind: 'external_action' },
+                                    machineId: machine.id, serverId, serverHttpBaseUrl: origin,
+                                    ownCredentials: { token: custodianToken, encryption: null },
+                                    resolveAuthenticatedOwnAccountId: async () => (await fetchAccountProfile({ token: custodianToken, projection: 'self' })).id,
+                                    resolveRequesterSessionBootstrap: async (id, attribution) =>
+                                        id === session.id && attribution.accountId === account.id
+                                            ? { credentials, attribution, serverHttpBaseUrl: origin, getBoundSessionId: () => session.id,
+                                                isCurrent: isRequesterSessionCurrent, release: async () => {} }
+                                            : null,
+                                    resolveCurrentMachineExecutionOriginContext: resolveExecutionOrigin,
+                                    createExecutor: () => executor,
+                                    ...(input.signal ? { signal: input.signal } : {}),
+                                }),
+                            }),
+                            ...createCliDeploymentActionDeps({
+                                serverHttpBaseUrl: origin,
+                                admitAccount: (home, ctx) => home === serverId && ctx.runtimeAccountId === actorAccountId ? null
+                                    : { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' },
+                                resolveRequestHeaders: (ctx, effectActionId, request) => {
+                                    const retained = ctx.externalActionExecutionAuthorization;
+                                    if (retained) return retained.requesterHttpProjection?.createRequestHeaders({ ...request, effectActionId }) ?? null;
+                                    return request.path.endsWith('/deploy') ? null : { authorization: `Bearer ${token}` };
+                                },
+                                dispatchReceipt: async () => { throw new Error('A Home receipt must never require a Machine'); },
+                            }),
+                        });
+                        return executor;
+                    };
+                    const reviewer = { surface: 'cli', authority: 'present_user', serverId, serverIdentityId: serverId,
+                        runtimeAccountId: account.id, actionCaller: { kind: 'host' }, actionRequestId: randomUUID() } as const;
+                    const executor = executorFor(account.id, person);
+                    await runWithServerHttpBaseUrl(origin, async () => {
+                        const asked = await executor.execute(actionId, input, { ...reviewer, surface: 'agent', authority: 'account_automation',
+                            sessionId: session.id, actionCaller: caller, actionRequestId: requestId, defaultSessionMachineId: machine.id,
+                            sessionInputSource, callerPermissionMode,
+                            externalActionExecutionAuthorization: authorization, externalActionTarget: target, originalActionEnvelope: envelope,
+                            signExternalActionApprovalInput: signApprovalInput });
+                        expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+                        if (!asked.ok || !asked.result || typeof asked.result !== 'object'
+                            || !('artifactId' in asked.result) || typeof asked.result.artifactId !== 'string') {
+                            throw new Error('Expected a saved Ask approval request');
+                        }
+                        const decision = { artifactId: asked.result.artifactId, decision: 'approve' } as const;
+                        const foreign = await executorFor(custodian.id, custodianToken).execute(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, decision,
+                            { ...reviewer, runtimeAccountId: custodian.id });
+                        expect(foreign, JSON.stringify(foreign)).toMatchObject({ ok: false, errorCode: 'approval_not_found' });
+                        expect(await db.deployment.count({ where: { environmentId: env.environmentId } })).toBe(0);
+                        const approved = await executor.execute(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, decision, reviewer);
+                        expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+                        expect(await approvals(person).approvalsGet({ artifactId: decision.artifactId, serverId })).toMatchObject({
+                            status: 'executed', executionOriginV1: { accountId: account.id, requestId, caller, authority: 'account_automation' },
+                        });
+                    });
+                    await worker.settled();
+                    await expect(db.deployment.findFirstOrThrow({ where: { environmentId: env.environmentId } })).resolves.toMatchObject({
+                        requestedByAccountId: account.id, acceptedControllerMachineId: null, state: 'succeeded',
+                        acceptedHostedOperation: { outcome: { result: { providerDeploymentId: 'dpl_requester' } } },
+                    });
+                    expect(provider).toHaveBeenCalledTimes(platform.calls + 1);
+                } finally {
+                    try {
+                        if (client.connected) {
+                            const closed = SessionRuntimeActivityCloseAckSchema.parse(await client.emitWithAck(
+                                SESSION_RUNTIME_ACTIVITY_CLOSE_EVENT, { sessionId: session.id },
+                            ));
+                            expect(['closed', 'already_inactive']).toContain(closed.status);
+                        }
+                    } finally {
+                        client.disconnect();
+                        await worker.stop();
+                    }
+                }
+            } finally {
+                await db.accessKey.deleteMany({ where: { machineId } });
+                await db.machine.deleteMany({ where: { id: machineId } });
+            }
+        }, mode, recoverySecret, true);
     });
 
     it.each(['plain', 'e2ee'] as const)('creates a Home Environment without a prepared Artifact on a %s Account', async mode => {
@@ -295,6 +748,7 @@ describe('hosted deployment admission', () => {
     });
 
     it('refuses a signed Session execution that cannot produce an installed broker proof', async () => {
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://private-broker.invalid');
         await withHostedDeploymentFixture(async ({ account, stranger, app, linkTarget, credential, provider }) => {
             const { env, path, linked } = await linkTarget({ pluginId, sourceMethod: 'gitIntegration' });
             expect(linked.statusCode, linked.body).toBe(200);
@@ -350,7 +804,7 @@ describe('hosted deployment admission', () => {
         });
     });
 
-    const apiTargets = [
+    const legacyBrokerTargets = [
         { kind: 'vercel', pluginId, localId: 'runtime', purpose: 'deploy.manage',
             providerIdentity: { providerAccountId: 'team_exact', providerResourceId: 'prj_exact', providerEnvironment: 'production' },
             selection: { kind: 'production' }, native: { projectName: 'backend', gitSource: { type: 'github', repoId: '123' }, gitBranch: 'main' } },
@@ -366,10 +820,11 @@ describe('hosted deployment admission', () => {
             selection: { kind: 'script', scriptName: 'backend' }, native: { projectName: 'backend', triggerUuid: 'worker-trigger' } },
     ] as const;
 
-    it.each(apiTargets.flatMap(target => (['plain', 'e2ee'] as const).map(mode => ({
+    it.each(legacyBrokerTargets.flatMap(target => (['plain', 'e2ee'] as const).map(mode => ({
         target, mode, action: target.kind === 'vercel' ? 'Link' : 'Deploy',
     }))))(
         'refuses a legacy $target.kind Home $action on a $mode Account before metering or provider contact', async ({ target, mode }) => {
+            vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://private-broker.invalid');
             vi.stubEnv('HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX', '1');
             await withHostedDeploymentFixture(async ({ account, other, foreignCredential, createEnvironment, post }) => {
                 const payload = { resourceId: randomUUID(), displayName: 'Provider API token',
@@ -928,7 +1383,8 @@ describe('hosted deployment admission', () => {
         });
     });
 
-    it('retains legacy Home inspection and link reads while refusing a provider mutation', async () => {
+    it('retains legacy Home inspection and link reads while refusing a provider mutation on a Broker Home', async () => {
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://private-broker.invalid');
         await withHostedDeploymentFixture(async ({ source, credential, provider, post, prepare }) => {
             vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (url, init) => {
                 const path = new URL(String(url)).pathname;
@@ -959,6 +1415,7 @@ describe('hosted deployment admission', () => {
     });
 
     it('requires installed proof for a broker-backed deploy and rollback even when Home owns the target link', async () => {
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://private-broker.invalid');
         await withHostedDeploymentFixture(async ({ account, linkTarget, post }) => {
             const hostedCredential = { resourceId: 'broker:vercel', resourceRevision: 1 };
             const { env, path, linked } = await linkTarget({ pluginId, sourceMethod: 'gitIntegration', prepared: {
@@ -1107,7 +1564,8 @@ describe('hosted deployment admission', () => {
         });
     });
 
-    it('keeps reviewed CLI and Agent access from opening a legacy Home deployment credential', async () => {
+    it('keeps reviewed CLI and Agent access from opening a legacy Home deployment credential on a Broker Home', async () => {
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://private-broker.invalid');
         await withHostedDeploymentFixture(async ({
             account, stranger, foreignCredential, source, person, other, agent, foreignAgent, provider,
             app, post, environmentPayload, postEnvironment, linkTarget, prepare,

@@ -12,6 +12,7 @@ const ADMITTED_SECRET_USE_BRAND = Symbol('happier.savedSecrets.admittedSecretUse
 export type AdmittedSecretDomainOwner =
     | 'plugin_webhook_endpoint'
     | 'managed_machine'
+    | 'deployment_environment'
     | 'data_view'
     | 'growth_worker';
 

@@ -3,6 +3,7 @@ import type { AccountPlanResponseV1, PlanPriceV1, SupporterOfferV1 } from "@happ
 import { normalizePlanBillingSource, SERVER_MONITOR_ADD_ON_PACK_SIZE, withoutHostedVoiceAllowance } from "@happier-dev/protocol/plans/accountPlanV1";
 
 import { readArtifactStorageUsageInTx } from "@/app/artifacts/artifactStorageService";
+import { readDeploymentCredentialCustody } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { readPrivateRepairBrokerRelayToken } from '@/app/machines/privateRepairBrokerHome';
 import { countAccountManagedServersInTx, countAccountServerMonitorsInTx, readAccountManagedServerEnrollmentsInTx, readAccountPlanEntitlementInTx, readAlwaysOnCapacityInTx, resolveHostedAccountLimits, withAlwaysOnLimits } from "./accountPlanEntitlement";
 import { readSubscriberOffersInTx } from "@/app/billing/subscriberIntake";
@@ -158,6 +159,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
         contributor: contributor ? { number: contributor.number, since: contributor.createdAt.toISOString() } : null,
         ...(backupVaultReplacement && { backupVaultReplacement }),
         offers: {
+            deploymentCredentialCustody: readDeploymentCredentialCustody(),
             baseLimits: params.bits.plans && table.ok ? table.base : null,
             graceDays: table.ok ? table.graceDays : 0,
             plans,

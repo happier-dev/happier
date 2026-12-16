@@ -518,6 +518,14 @@ export const TeamUsageResponseV1Schema = lazyZodSchema(() => z.object({
 }));
 export type TeamUsageResponseV1 = z.infer<typeof TeamUsageResponseV1Schema>;
 
+export const DeploymentCredentialCustodyV1Schema = lazyZodSchema(() => z.enum(['home', 'broker']));
+export type DeploymentCredentialCustodyV1 = z.infer<typeof DeploymentCredentialCustodyV1Schema>;
+
+export const AccountPlanUnavailableV1Schema = lazyZodSchema(() => z.object({
+  error: z.literal('not_found'),
+  offers: z.optional(z.object({ deploymentCredentialCustody: DeploymentCredentialCustodyV1Schema })),
+}));
+
 /** `GET /v1/account/plan`. Open objects: an old client drops what it does not know. */
 export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
   plan: z.nullable(z.object({
@@ -598,6 +606,8 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
     supporter: z.nullable(SupporterOfferV1Schema),
     portalUrl: z.nullable(z.string()),
     alwaysOn: z.optional(AlwaysOnOfferV1Schema),
+    /** Deployment credential custody on this Home. Older Homes omit this offer fact. */
+    deploymentCredentialCustody: z.optional(DeploymentCredentialCustodyV1Schema),
     backupVault: z.optional(z.array(z.object({
       offerId: z.string().check(z.minLength(1)),
       storageBytes: z.int().check(z.positive()),

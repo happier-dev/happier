@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
+import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import { afterEach, expect, it, vi } from 'vitest';
 import { DeploymentHostedTargetLinkInputV1Schema, DeploymentTargetHostedCheckInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -34,12 +36,18 @@ const CHECK = '/v1/deployments/targets/check';
 const CONSENTED = '/v1/account/saved-secrets/resources?includeHostedWorkerConsents=true';
 const TOKEN = { resourceId: 'deploy-token', resourceRevision: 2 };
 
-async function openEditor(controllerMachineId: string | null) {
+async function openEditor(controllerMachineId: string | null, homeOrigin?: string) {
   await homes.reset();
   const pluginId = `com.example.home-${controllerMachineId ?? 'zero'}`;
   const authored = createDeploymentTargetsTestPlugin(pluginId, undefined, { emptyChoices: true });
-  const serverId = await homes.addHome({ name: 'Deploy Home', serverUrl: `https://deploy-home-${controllerMachineId ?? 'zero'}.test`,
+  const serverId = await homes.addHome({ name: 'Deploy Home', serverUrl: homeOrigin ?? `https://deploy-home-${controllerMachineId ?? 'zero'}.test`,
     serverIdentityId: `srv_${'d'.repeat(32)}`, accountId: 'owner', currentAccount: true });
+  homes.answer(serverId, 'GET /v1/account/plan', { body: {
+    plan: null, limits: { sessionRetentionDays: 30, subagentRetentionDays: 7, toolOutputRetentionDays: 7, pinnedSessions: 3, artifactStorageBytes: null }, usage: { pinnedSessions: 0, artifactStorageBytes: null },
+    supporter: { active: false, since: null, number: null, recurringSince: null }, supporterRing: false,
+    offers: { baseLimits: null, graceDays: 0, plans: [], teams: null, supporter: null, portalUrl: null,
+      deploymentCredentialCustody: 'home' },
+  } });
   const context = await captureLazyActionAccountContext(serverId);
   const installed = await installPortableAccountPluginReleaseForTest({ manifest: authored.manifest,
     activate: api => authored.activateAccount(api, DEPLOYMENT_TARGETS_TEST_EXECUTION.account), accountLifetime: context.accountLifetime, publishProjection: true });
@@ -131,4 +139,19 @@ it('keeps a Machine-backed Environment on its connected account, with no Home to
   } finally {
     await view.dispose();
   }
+});
+
+it.each(['ios', 'web'] as const)('keeps Cloud deploy credentials off Home on %s even when Home advertises custody', async (platform) => {
+  const previous = Platform.OS;
+  Object.defineProperty(Platform, 'OS', { value: platform, configurable: true });
+  try {
+    const view = await openEditor(null, HAPPIER_CLOUD_ORIGIN);
+    try {
+      // Wait until target declarations are onscreen, so an empty loading sheet cannot satisfy the refusal.
+      await view.settle(() => expect(view.screen.getTextContent()).toContain('Beta runtime'));
+      expect(view.screen.root.findAllByType(DeploymentHostedCredentialField)).toHaveLength(0);
+      expect(homes.requests.filter(request => request.path.startsWith('/v1/account/saved-secrets/resources'))).toHaveLength(0);
+      expect(view.optionReads).toHaveLength(0);
+    } finally { await view.dispose(); }
+  } finally { Object.defineProperty(Platform, 'OS', { value: previous, configurable: true }); }
 });

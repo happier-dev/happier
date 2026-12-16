@@ -4,8 +4,11 @@ import { decideHostedDataViewAlertObservation, type ArmedHostedDataViewAlert, ty
     type CloudAutomationRunOutcome, type CloudDataViewClaim } from '@/app/automations/automationCloudClaimService';
 import { evaluateWorkflowMetricSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { WorkflowMetricSeriesV1Schema, WorkflowMetricSeriesUnavailableV1Schema } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
-import type { PlatformDeploymentTargetKey } from './platformTargetRole';
+import type { HostedDeploymentExecution } from '@/app/deployments/deploymentService';
+import { bindPlatformDeploymentReceipt } from '@happier-dev/deployments/platform';
+import { readPlatformDeploymentTarget, runPlatformTargetRole, type PlatformDeploymentTargetKey } from './platformTargetRole';
 import {
+    readHostedDeploymentOperationSecretInTx,
     readHostedWorkerSavedSecretInTx,
     readTelegramStatusNoticeSetupSecretInTx,
     type HostedWorkerSavedSecretResult,
@@ -18,7 +21,7 @@ import {
 } from "@/app/account/savedSecrets/admittedSecretUse";
 import { isPluginError, PluginError } from "@happier-dev/cli-common/plugins/errors";
 import { createFetchPluginHttpRuntime } from "@happier-dev/cli-common/plugins/http";
-import { prepareHostedDeploymentTargetRead } from "./hostedDeploymentTargetRead";
+import { createHostedDeploymentHttp, prepareHostedDeploymentTargetRead } from "./hostedDeploymentTargetRead";
 import type { TelegramHostedStatusNotice } from "@happier-dev/plugins-channel-telegram/hosted";
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type { PluginWebhookTelegramStatusNoticeBindingV1 } from "@happier-dev/protocol/plugins/webhooks/endpointV1";
@@ -325,6 +328,22 @@ function settleHostedDataViewDelivery(result: HostedDataViewDeliveryResult, inte
         return { kind: 'outcome_uncertain', errorCode: `hosted_data_view_${intent}_outcome_uncertain` };
     }
     return { kind: 'failed', errorCode: `hosted_data_view_${intent}_not_delivered` };
+}
+
+/** deployment_worker executes an admitted Git API operation from the deployment environment owner. */
+export async function runHostedApiDeployment(job: HostedDeploymentExecution, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const target = readPlatformDeploymentTarget(job.receipt.target);
+    const grant = await inTx(tx => readHostedDeploymentOperationSecretInTx(tx, job));
+    if (!grant.ok) return grant;
+    signal.throwIfAborted();
+
+    const http = createHostedDeploymentHttp(target, grant.value.secretValue, globalThis.fetch);
+    const operands = bindPlatformDeploymentReceipt(job.receipt.operation.operands, {
+        id: job.deploymentId, revision: job.revision, actionOperationId: job.actionOperationId,
+    });
+    return { ok: true as const, value: await runPlatformTargetRole(job.receipt.target, job.receipt.operation.role,
+        operands, { http, signal, now: Date.now }) };
 }
 
 /** Inline target reads share the same admitted provider transport. */

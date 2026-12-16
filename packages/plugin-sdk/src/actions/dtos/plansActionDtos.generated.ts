@@ -405,6 +405,7 @@ export type PlansActionResultById = {
                     addOnUnits: number;
                 };
             };
+            deploymentCredentialCustody?: 'broker' | 'home' | undefined;
             backupVault?: undefined | {
                 offerId: string;
                 storageBytes: number;

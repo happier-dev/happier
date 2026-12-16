@@ -77,6 +77,10 @@ import { DeploymentPlatformCredentialDisclosure } from './DeploymentPlatformCred
 import { deploymentSheetStyles, showDeploymentSheet } from './deploymentSheet';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import type { CustomModalInjectedProps } from '@/modal/types';
+import { isHappierCloudHomeOrigin } from '@happier-dev/cli-common/happierCloud';
+import { useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
+import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readProjectRepositoryIdentityV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
@@ -115,6 +119,8 @@ import {
 import { managedDataTargets } from './managedData';
 import { useActionFieldCreation } from '@/components/sessions/actions/useActionFieldCreation';
 import { DeploymentHostedCredentialField } from './DeploymentHostedCredentialField';
+
+const selectDeploymentCredentialCustody = (entry: AccountPlanEntry) => entry.data?.offers?.deploymentCredentialCustody ?? entry.deploymentCredentialCustody;
 
 type Actions = ReturnType<typeof createDeploymentActions>;
 type TargetMode = 'existing' | 'create' | 'createParent';
@@ -393,10 +399,19 @@ export function DeploymentPlatformTargetEditor(
   const target = provisioned
     ? targets.find(entry => entry.pluginId === provisioned.source.contribution.pluginId && entry.targetId === provisioned.source.contribution.localId) ?? null
     : targets.find((entry) => entry.key === targetKey) ?? targets[0] ?? null;
-  // With no Machine the Home checks, links and deploys, using a saved token the person let it read (never a Machine's
-  // connected account).
   const hosted = props.environment.controllerMachineId === null;
-  const privateCustody = hosted && target !== null && requiresPrivateBrokerDeploymentCustodyV1(target.pluginId, target.targetKind);
+  const serverId = props.lifetime.scope.serverId;
+  const activeServer = getActiveServerSnapshot();
+  const activeHome = areServerProfileIdentifiersEquivalent(activeServer.serverId, serverId);
+  const profile = getServerProfileById(serverId);
+  const cloudHome = [profile?.canonicalServerUrl, profile?.serverUrl,
+    ...(activeHome ? [activeServer.serverUrl, activeServer.runtimeOrigin] : []),
+  ].some(url => typeof url === 'string' && isHappierCloudHomeOrigin(url));
+  const custody = useAccountPlan(selectDeploymentCredentialCustody, { enabled: hosted && activeHome && !cloudHome });
+  const brokerTarget = target !== null && requiresPrivateBrokerDeploymentCustodyV1(target.pluginId, target.targetKind);
+  // The client identifies Cloud by the configured endpoint, independently of the Home's offer.
+  const privateCustody = hosted && (cloudHome || custody === 'broker'
+    || (brokerTarget && (!activeHome || custody !== 'home')));
   // Create new makes the resource for an existing Environment here, or for the draft's Environment once it exists. The
   // Home links a resource that already exists; making one runs on a Machine.
   const createAvailable = !hosted && Boolean(props.onPrepared || (props.environment.id && props.environment.revision !== undefined));
@@ -1246,7 +1261,7 @@ export function DeploymentPlatformTargetEditor(
     setCursors({});
     resetFrom();
   });
-  const accountChooser = connectionNeeded || !target ? null : privateCustody ? (
+  const accountChooser = connectionNeeded || !target || (privateCustody && !brokerTarget) ? null : privateCustody ? (
       Platform.OS !== 'web' ? (
         <SectionActionButton testID="project-deployments.platform.private-inspection" icon="lock"
           disabled={busy !== null} title={t('projects.deployments.platformLink.brokerPilot.check')} onPress={() => {

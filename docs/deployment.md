@@ -1,6 +1,6 @@
 # Deployment
 
-## Git-integrated Deploy from Home (0.3 development)
+## Git-integrated Deploy from a Brokerless Home (0.3 development)
 
 Create a standard Environment for an existing Account-owned Git Project with
 `deployments.environments.create`. Set `controllerMachineId: null` and supply
@@ -841,7 +841,7 @@ Create, the Action, approval and retained operation keep the typed refusal.
 The retained operation also holds the exact project. **Finish linking** uses
 that project and the current Environment revision.
 
-In the unreleased 0.3 private Vercel pilot, a Machine-free Environment uses
+In the unreleased 0.3 private Vercel pilot on a Broker Home, a Machine-free Environment uses
 the Account's Broker enrollment for Check, Link and Deploy. Open **Check Vercel
 project** in the Happier app on a phone or tablet. A signed Check supplies the
 provider facts for the existing Link review or for creating the Environment.

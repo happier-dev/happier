@@ -3,6 +3,7 @@ import { readDeploymentTargetLinkSelectionConflictV1 } from '@happier-dev/protoc
 import { admitHostedDeploymentCredentialPinInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import type { DeploymentHostedTargetLinkInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { requiresPrivateBrokerDeploymentCustodyV1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
+import { readDeploymentCredentialCustody } from './privateBroker/submitPrivateBrokerOperation';
 import { isPrivateBrokerCredentialResourceId } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import type { DeploymentTargetLinkHeaderV1, DeploymentTargetLinkInputV1 } from '@happier-dev/protocol';
 import type { Prisma } from '@prisma/client';
@@ -404,7 +405,7 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
             const privateCustody = requiresPrivateBrokerDeploymentCustodyV1(plugin.contribution.pluginId, input.targetKind);
             const available = isPrivateBrokerCredentialResourceId(credential.resourceId)
                 ? privateCustody
-                : !privateCustody && await admitHostedDeploymentCredentialPinInTx(tx, actorAccountId, credential);
+                : (!privateCustody || readDeploymentCredentialCustody() === 'home') && await admitHostedDeploymentCredentialPinInTx(tx, actorAccountId, credential);
             if (!available) return deploymentFailure('deployment_access_denied');
         }
     }

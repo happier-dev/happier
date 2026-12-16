@@ -1,20 +1,21 @@
 import { AccountPlanResponseV1Schema, readServerEnabledBit } from "@happier-dev/protocol";
 import { ACCOUNT_PLAN_GET_ACTION_ID } from "@happier-dev/protocol/actions/actionIds";
 import { evaluateApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
-import { PlanResetRedeemByGrantInputV1Schema, PlanResetRedeemResultV1Schema } from '@happier-dev/protocol/plans/accountPlanV1';
+import { AccountPlanUnavailableV1Schema, PlanResetRedeemByGrantInputV1Schema, PlanResetRedeemResultV1Schema } from '@happier-dev/protocol/plans/accountPlanV1';
 import { z } from "zod/mini";
 
 import type { Fastify } from "@/app/api/types";
 import { resolveServerFeaturesForGating } from "@/app/features/catalog/serverFeatureGate";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
+import { readDeploymentCredentialCustody } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 
 import { readAccountPlanInTx } from "./readAccountPlan";
 import { redeemUsageResetTokenInTx } from './usageGrants';
 
 /**
  * `GET /v1/account/plan`: the session's plan, limits, usage, supporter facts and offers.
- * 404 unless the `plans` or `supporter` bit is on, so a server that hides both answers nothing.
+ * 404 with the Home's deployment custody offer when both `plans` and `supporter` are off.
  * Read on page open and on the plan change hint only; never at boot, never polled.
  */
 export function registerAccountPlanRoute(app: Fastify): void {
@@ -26,7 +27,7 @@ export function registerAccountPlanRoute(app: Fastify): void {
             response: {
                 200: AccountPlanResponseV1Schema,
                 403: z.object({ error: z.string() }),
-                404: z.object({ error: z.literal("not_found") }),
+                404: AccountPlanUnavailableV1Schema,
             },
         },
     }, async (request, reply) => {
@@ -42,7 +43,9 @@ export function registerAccountPlanRoute(app: Fastify): void {
             supporter: readServerEnabledBit(features, "supporter") === true,
             hostedVoice: readServerEnabledBit(features, "voice.happierVoice") === true,
         };
-        if (!bits.plans && !bits.supporter) return reply.code(404).send({ error: "not_found" });
+        if (!bits.plans && !bits.supporter) return reply.code(404).send({
+            error: "not_found", offers: { deploymentCredentialCustody: readDeploymentCredentialCustody() },
+        });
         const response = await inReadSnapshot(tx => readAccountPlanInTx(tx, {
             accountId: request.userId, env, bits,
             includeQuota: request.query.includeQuota === '1',

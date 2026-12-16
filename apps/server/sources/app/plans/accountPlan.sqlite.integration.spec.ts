@@ -647,7 +647,15 @@ describe("Account plan state on a real database", () => {
         expect(supporterOnly.offers?.supporter).not.toBeNull();
 
         process.env.HAPPIER_FEATURE_SUPPORTER__ENABLED = "0";
-        expect((await getPlan(account.id)).statusCode).toBe(404);
+        delete process.env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN;
+        const home = await getPlan(account.id);
+        expect(home.statusCode).toBe(404);
+        expect.soft(home.json()).toMatchObject({ error: "not_found", offers: { deploymentCredentialCustody: "home" } });
+
+        process.env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN = "https://private-broker.test";
+        const broker = await getPlan(account.id);
+        expect(broker.statusCode).toBe(404);
+        expect(broker.json()).toMatchObject({ error: "not_found", offers: { deploymentCredentialCustody: "broker" } });
     });
 
     it("grants Voice minutes on an active Pro plan and withholds them during billing grace", async () => {

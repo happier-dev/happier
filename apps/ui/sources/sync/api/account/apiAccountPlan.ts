@@ -1,6 +1,8 @@
 import {
     ACCOUNT_PLAN_SWITCH_ESTIMATE_PATH,
     AccountPlanResponseV1Schema,
+    AccountPlanUnavailableV1Schema,
+    type DeploymentCredentialCustodyV1,
     AccountPlanSwitchEstimateV1Schema,
     BACKUP_VAULT_CHECKOUT_EMAIL_PATH,
     BILLING_PLAN_CHANGE_PATH_V1,
@@ -37,7 +39,7 @@ import { serverFetch, type ServerFetch } from '@/sync/http/client';
 export type AccountPlanReadResult =
     | Readonly<{ kind: 'ok'; plan: AccountPlanResponseV1 }>
     /** 404: neither `plans` nor `supporter` is on for this server. */
-    | Readonly<{ kind: 'unavailable' }>;
+    | Readonly<{ kind: 'unavailable'; deploymentCredentialCustody?: DeploymentCredentialCustodyV1 }>;
 
 export class PlanSurfaceRequestError extends Error {
     readonly status: number;
@@ -67,7 +69,11 @@ async function readErrorCode(response: Response): Promise<string | null> {
 export async function fetchAccountPlan(signal?: AbortSignal, request: ServerFetch = serverFetch, options: Readonly<{ includeQuota?: boolean }> = {}): Promise<AccountPlanReadResult> {
     const path = '/v1/account/plan';
     const response = await request(options.includeQuota ? `${path}?includeQuota=1` : path, { method: 'GET', signal });
-    if (response.status === 404) return { kind: 'unavailable' };
+    if (response.status === 404) {
+        const unavailable = AccountPlanUnavailableV1Schema.safeParse(await response.json().catch(() => undefined));
+        const custody = unavailable.success ? unavailable.data.offers?.deploymentCredentialCustody : undefined;
+        return custody ? { kind: 'unavailable', deploymentCredentialCustody: custody } : { kind: 'unavailable' };
+    }
     if (!response.ok) throw new PlanSurfaceRequestError(path, response.status, await readErrorCode(response));
     return { kind: 'ok', plan: AccountPlanResponseV1Schema.parse(await response.json()) };
 }

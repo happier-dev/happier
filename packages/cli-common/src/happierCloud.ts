@@ -52,6 +52,16 @@ export function isHappierCloudServerUrl(serverUrl: string): boolean {
   return serverUrl.trim().replace(/\/+$/u, '') === HAPPIER_CLOUD_ORIGIN;
 }
 
+/** Origins whose deployed provider credentials are always held by the private Broker. */
+export function isHappierCloudHomeOrigin(serverUrl: string): boolean {
+  try {
+    const { origin } = new URL(serverUrl);
+    return isHappierCloudServerUrl(origin) || origin === ALPHA_API_URL;
+  } catch {
+    return false;
+  }
+}
+
 /** Retained export for Cloud-specific consumers; custom and unconfigured builds have none. */
 export const DEFAULT_HAPPIER_CLOUD_SERVER_URL = isHappierCloudServerUrl(resolveBuildDefaultProfile().home?.url ?? '')
   ? HAPPIER_CLOUD_ORIGIN : '';

@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { Platform } from 'react-native';
 import { afterEach, expect, it, vi } from 'vitest';
 
+import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readDeploymentTargetInspectionV1 } from '@happier-dev/deployments';
@@ -83,17 +84,23 @@ async function chooseMutation(screen: Awaited<ReturnType<typeof renderScreen>>, 
     await act(async () => button.props.onPress());
 }
 
-async function openSheet(scenario: string, sourceRevision = 1, mode: 'direct' | 'linked' | 'draft' | 'web' = 'direct') {
+async function openSheet(scenario: string, sourceRevision = 1, mode: 'direct' | 'linked' | 'draft' | 'web' | 'self-hosted-web' = 'direct') {
     const homeId = `srv_${'a'.repeat(32)}`;
     const accountId = 'owner';
     const projectSourceId = 'source-app';
     const recoverySecret = randomBytes(32);
     const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }), secret: encodeBase64(recoverySecret, 'base64url') };
-    const serverId = await homes.addHome({ name: 'Broker Home', serverUrl: `https://broker-${scenario}.test`,
+    const cloud = mode === 'linked' || mode === 'draft';
+    const serverId = await homes.addHome({ name: 'Broker Home', serverUrl: cloud ? HAPPIER_CLOUD_ORIGIN : `https://broker-${scenario}.test`,
         serverIdentityId: homeId, accountId, currentAccount: true, accountEncryptionMode: 'e2ee', credentials });
     homes.answer(serverId, 'GET /v1/account/encryption/currentness', {
         body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials),
     });
+    if (mode === 'self-hosted-web') {
+        homes.answer(serverId, 'GET /v1/account/plan', { status: 404,
+            body: { error: 'not_found', offers: { deploymentCredentialCustody: 'home' } } });
+        homes.answer(serverId, 'GET /v1/account/saved-secrets/resources?includeHostedWorkerConsents=true', { body: { resources: [] } });
+    }
     const account = await captureLazyActionAccountContext(serverId);
     homes.answer(serverId, `GET /v1/projects/sources/${projectSourceId}`, { body: { ok: true, canManage: true, source: {
         id: projectSourceId, revision: sourceRevision, name: sourceRevision === 1 ? 'App' : 'Renamed App',
@@ -123,8 +130,10 @@ async function openSheet(scenario: string, sourceRevision = 1, mode: 'direct' | 
         installed = await installPortableAccountPluginReleaseForTest({ manifest, activate: activateAccount,
             accountLifetime: lifetime, publishProjection: true });
         homes.answer(serverId, 'POST /v1/deployments/targets/list', { body: { ok: true, items: [], nextCursor: null, coverage: 'complete' } });
+        if (cloud) homes.answer(serverId, '/v1/account/plan', { body: {
+            ...plan, offers: { ...plan.offers!, deploymentCredentialCustody: 'home' },
+        } });
         if (mode === 'draft') {
-            homes.answer(serverId, '/v1/account/plan', { body: plan });
             homes.answer(serverId, 'GET /v1/deployments/environments', { body: { ok: true, items: [], nextCursor: null } });
             await screen.update(<ModalProvider><DeploymentEnvironmentDraft lifetime={lifetime} sourceId={projectSourceId}
                 phone platformAvailable initialTargetKey={`${pluginId}/${runtimeTargetId}`} actions={actions}
@@ -141,7 +150,7 @@ async function openSheet(scenario: string, sourceRevision = 1, mode: 'direct' | 
                 revision: 1, definition: { kind: 'repository' }, projectSourceId, controllerMachineId: null },
             ownerAccountId: accountId, lifetime, actions, onApproval: () => {}, initialTargetKey: `${pluginId}/${runtimeTargetId}` }));
         }
-        if (mode === 'web') return { serverId, screen, account, enrollment, installed, frame };
+        if (mode === 'web' || mode === 'self-hosted-web') return { serverId, screen, account, enrollment, installed, frame };
         await waitForHomeGovernance(() => expect(screen.findByTestId(privateRow), screen.getTextContent()).not.toBeNull());
         expect(screen.findByTestId('project-deployments.platform.sourceMethod')).toBeNull();
         expect(screen.getTextContent()).not.toContain('Choose an Account first');
@@ -176,6 +185,7 @@ it.each(['linked', 'draft'] as const)('uses the enrolled destination from the mo
     };
     homes.answer(serverId, `POST ${DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1}`, { select: input => {
         expect(SignedPrivateBrokerOperationV1Schema.parse(input).request.operation).toBe('enroll');
+        expect(JSON.stringify(input)).not.toContain('synthetic-provider-token');
         return { body: { ok: true, resourceRevision: 1 } };
     } });
     homes.answer(serverId, `POST ${DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1}`, { select: async input => {
@@ -262,6 +272,17 @@ it('tells web users to continue Vercel enrollment in the native app', async () =
             await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('from the Happier app on your phone or tablet'));
             expect(screen.findByTestId(privateRow)).toBeNull();
             expect(screen.root.findAllByType(DeploymentHostedCredentialField)).toHaveLength(0);
+        } finally { await screen.unmount(); await installed?.dispose(); account.dispose(); }
+    } finally { Object.defineProperty(Platform, 'OS', { value: previous, configurable: true }); }
+});
+
+it('offers the consented Vercel token on a Brokerless web Home with billing surfaces turned off', async () => {
+    const previous = Platform.OS;
+    Object.defineProperty(Platform, 'OS', { value: 'web', configurable: true });
+    try {
+        const { screen, account, installed } = await openSheet('home-web', 1, 'self-hosted-web');
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.platform.homeToken.form')).not.toBeNull());
         } finally { await screen.unmount(); await installed?.dispose(); account.dispose(); }
     } finally { Object.defineProperty(Platform, 'OS', { value: previous, configurable: true }); }
 });

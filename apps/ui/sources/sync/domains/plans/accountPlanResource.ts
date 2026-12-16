@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import type { AccountPlanQuotaV1, AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import type { AccountPlanQuotaV1, AccountPlanResponseV1, DeploymentCredentialCustodyV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 
 import { log } from '@/log';
 import { fetchAccountPlan } from '@/sync/api/account/apiAccountPlan';
@@ -25,6 +25,7 @@ export type AccountPlanStatus = 'idle' | 'loading' | 'ready' | 'error' | 'unavai
 export type AccountPlanEntry = Readonly<{
     data: AccountPlanResponseV1 | null;
     status: AccountPlanStatus;
+    deploymentCredentialCustody?: DeploymentCredentialCustodyV1;
     /** Epoch ms of the last successful read, exposed when a refresh fails. */
     readAtMs: number | null;
 }>;
@@ -46,7 +47,8 @@ function activeServerId(): string {
 
 function publish(serverId: string, next: AccountPlanEntry): void {
     const previous = entries.get(serverId) ?? IDLE_ENTRY;
-    if (previous.data === next.data && previous.status === next.status && previous.readAtMs === next.readAtMs) return;
+    if (previous.data === next.data && previous.status === next.status && previous.readAtMs === next.readAtMs
+        && previous.deploymentCredentialCustody === next.deploymentCredentialCustody) return;
     entries.set(serverId, next);
     for (const listener of listeners) listener();
 }
@@ -76,7 +78,8 @@ function load(serverId: string, rerunIfStarted = false): Promise<void> {
             const previous = entries.get(serverId) ?? IDLE_ENTRY;
             if (result.kind === 'unavailable') {
                 lastSuccessfulReadAt.delete(serverId);
-                publish(serverId, { data: null, status: 'unavailable', readAtMs: null });
+                publish(serverId, { data: null, status: 'unavailable', readAtMs: null,
+                    deploymentCredentialCustody: result.deploymentCredentialCustody });
                 return;
             }
             // A read without the quota keeps the last quota while a quota reader is still open.

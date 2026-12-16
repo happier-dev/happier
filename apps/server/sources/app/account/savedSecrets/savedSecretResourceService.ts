@@ -1,3 +1,4 @@
+import type { HostedDeploymentExecution } from '@/app/deployments/deploymentService';
 import { isAutomationArmingSecretAllowedV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import type { VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import type { AutomationArmingGrantV1 } from '@happier-dev/protocol/automations/automationApiV3';
@@ -1504,6 +1505,29 @@ function readHostedWorkerConsentedContent(
         return { ok: false as const, error: 'hosted_worker_use_not_allowed' as const };
     }
     return { ok: true as const, value: stored.v };
+}
+
+export async function readHostedDeploymentOperationSecretInTx(tx: Tx,
+    execution: HostedDeploymentExecution,
+): Promise<HostedWorkerSavedSecretResult> {
+    const { isHostedDeploymentExecutionActiveInTx } = await import('@/app/deployments/deploymentService');
+    const use = {
+        domainOwner: 'deployment_environment',
+        requesterAccountId: execution.requesterAccountId,
+        bindingId: execution.environmentId,
+        jobId: execution.actionOperationId,
+        workerIdentity: 'deployment_worker',
+        service: 'always_on',
+        purpose: 'api_deploy',
+    } as const;
+    if (!(await isHostedDeploymentExecutionActiveInTx(tx, execution))) {
+        emitHostedWorkerSecretAudit(use, { outcome: 'binding_not_found' });
+        return { ok: false, error: 'binding_not_found' };
+    }
+    const credential = execution.receipt.credential;
+    return await readConsentedHostedWorkerSavedSecretValueInTx(tx, {
+        ...use, resourceId: credential.resourceId, expectedRevision: credential.resourceRevision,
+    }, undefined, { ownerOnly: true });
 }
 
 async function readConsentedHostedWorkerSavedSecretInTx(
