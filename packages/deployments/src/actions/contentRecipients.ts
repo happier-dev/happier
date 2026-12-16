@@ -5,17 +5,27 @@ import type {
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import {
+  DeploymentBackupConfigureInputV1Schema,
+  DeploymentBackupConfigureResultV1Schema,
+  DeploymentBindingsSetInputV1Schema,
+  DeploymentBindingsSetResultV1Schema,
   DeploymentDomainListResultV1Schema,
   DeploymentEnvironmentGetResultV1Schema,
   DeploymentEnvironmentListResultV1Schema,
+  DeploymentEnvironmentTelemetrySetInputV1Schema,
+  DeploymentEnvironmentTelemetrySetSuccessV1Schema,
   DeploymentEnvironmentUpdateInputV1Schema,
   DeploymentEnvironmentUpdateResultV1Schema,
   DeploymentReceiptGetResultV1Schema,
   DeploymentTargetLinkActionInputV1Schema,
   DeploymentTargetLinkResultV1Schema,
+  hasDeploymentEnvironmentContentPatchV1,
   type DeploymentEnvironmentUpdateInputV1,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import {
+  DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1,
+  DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1,
+  DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1,
   DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1,
   DEPLOYMENT_TARGET_LINK_ACTION_ID_V1,
 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -202,8 +212,30 @@ export function prepareProjectSourceDeploymentRecipientsV1(ports: DeploymentCont
 
 type DeploymentActionRoute = NonNullable<ActionExecutorDeps['deploymentAction']>;
 
-/** Trigger 2 for every host: a committed Permissions Save that changed the Environment revision delivers
- * its heads, after the route returns. `portsFor` returns null where this host holds no keys of its own. */
+async function collectRotatedEnvironmentHeads(
+  ports: DeploymentContentRecipientPortsV1,
+  serverId: string,
+  environmentId: string,
+  context: ActionExecutorContext,
+  heads: string[],
+  includeRuntimeLink: boolean,
+): Promise<void> {
+  const detail = readResult(DeploymentEnvironmentGetResultV1Schema, await ports.deploymentAction(
+    'deployments.environments.get',
+    { serverId, environmentId },
+    context,
+  ));
+  if (!detail?.ok) return;
+  heads.push(detail.environment.contentArtifactId);
+  if (includeRuntimeLink && detail.environment.runtimeTargetLinkId) {
+    const runtimeLink = detail.targetLinks.find(link => link.id === detail.environment.runtimeTargetLinkId);
+    if (runtimeLink) heads.push(runtimeLink.contentArtifactId);
+  }
+}
+
+/** Trigger 2 for every host: a committed Environment/Link content rotation or Permissions Save delivers
+ * its current heads to the Source audience after the route returns. `portsFor` returns null where this host
+ * holds no keys of its own. */
 export function withDeploymentEnvironmentRecipientDeliveryV1(route: DeploymentActionRoute,
   portsFor: (context: ActionExecutorContext) => DeploymentContentRecipientPortsV1 | null): DeploymentActionRoute {
   return async (actionId, input, context, review) => {
@@ -233,14 +265,73 @@ export function withDeploymentEnvironmentRecipientDeliveryV1(route: DeploymentAc
       });
       return result;
     }
+    if (actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1) {
+      const saved = DeploymentBindingsSetResultV1Schema.safeParse(result);
+      const bindingsInput = DeploymentBindingsSetInputV1Schema.safeParse(input);
+      if (!saved.success || !saved.data.ok || !bindingsInput.success || 'copyRestoreSeal' in bindingsInput.data
+        || saved.data.revision === bindingsInput.data.expectedRevision) return result;
+      const ports = portsFor(context);
+      if (!ports) return result;
+      const rotatedRuntimeLink = saved.data.providerVariables !== undefined;
+      const preparedArtifactId = saved.data.preparedArtifact?.contentArtifactId
+        ?? ('contentArtifactId' in bindingsInput.data ? bindingsInput.data.contentArtifactId : undefined);
+      await deliver(ports, context, async heads => {
+        if (preparedArtifactId && !rotatedRuntimeLink) {
+          heads.push(preparedArtifactId);
+          return;
+        }
+        await collectRotatedEnvironmentHeads(
+          ports, bindingsInput.data.serverId, bindingsInput.data.environmentId, context, heads, rotatedRuntimeLink,
+        );
+      });
+      return result;
+    }
+    if (actionId === DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1) {
+      const saved = DeploymentEnvironmentTelemetrySetSuccessV1Schema.safeParse(result);
+      const telemetryInput = DeploymentEnvironmentTelemetrySetInputV1Schema.safeParse(input);
+      if (!saved.success || !telemetryInput.success
+        || saved.data.revision === telemetryInput.data.expectedRevision) return result;
+      const ports = portsFor(context);
+      if (!ports) return result;
+      await deliver(ports, context, heads => collectRotatedEnvironmentHeads(
+        ports, telemetryInput.data.serverId, telemetryInput.data.environmentId, context, heads, true,
+      ));
+      return result;
+    }
+    if (actionId === DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1) {
+      const saved = DeploymentBackupConfigureResultV1Schema.safeParse(result);
+      const backupInput = DeploymentBackupConfigureInputV1Schema.safeParse(input);
+      if (!saved.success || (saved.data.kind !== 'configured' && saved.data.kind !== 'notNeeded')
+        || !backupInput.success || saved.data.revision === backupInput.data.expectedRevision) return result;
+      const ports = portsFor(context);
+      if (!ports) return result;
+      await deliver(ports, context, heads => collectRotatedEnvironmentHeads(
+        ports, backupInput.data.serverId, backupInput.data.environmentId, context, heads, false,
+      ));
+      return result;
+    }
     if (actionId !== DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1) return result;
     const update = DeploymentEnvironmentUpdateInputV1Schema.safeParse(input);
     const saved = DeploymentEnvironmentUpdateResultV1Schema.safeParse(result);
-    if (!update.success || update.data.mode === 'preview' || !changesDeploymentEnvironmentAccessV1(update.data)
+    if (!update.success || update.data.mode === 'preview'
       || !saved.success || !saved.data.ok || saved.data.revision === update.data.expectedRevision) return result;
     const ports = portsFor(context);
-    if (ports) await prepareDeploymentEnvironmentRecipientsV1(ports,
-      { serverId: update.data.serverId, environmentId: update.data.environmentId }, context);
+    if (!ports) return result;
+    if (changesDeploymentEnvironmentAccessV1(update.data)) {
+      await prepareDeploymentEnvironmentRecipientsV1(ports,
+        { serverId: update.data.serverId, environmentId: update.data.environmentId }, context);
+    } else if (saved.data.preparedArtifact || hasDeploymentEnvironmentContentPatchV1(update.data.patch)) {
+      const preparedArtifactId = saved.data.preparedArtifact?.contentArtifactId;
+      await deliver(ports, context, async heads => {
+        if (preparedArtifactId) {
+          heads.push(preparedArtifactId);
+          return;
+        }
+        await collectRotatedEnvironmentHeads(
+          ports, update.data.serverId, update.data.environmentId, context, heads, false,
+        );
+      });
+    }
     return result;
   };
 }
