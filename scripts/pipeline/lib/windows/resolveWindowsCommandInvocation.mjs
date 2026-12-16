@@ -1,6 +1,6 @@
 // @ts-check
 
-import { existsSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import { delimiter as pathDelimiter, join, normalize as normalizePath } from 'node:path';
 
 /**
@@ -60,6 +60,18 @@ function expandPathextCaseVariants(exts) {
 }
 
 /**
+ * A PATH directory can hold a folder named like the command (Team Explorer's `git`).
+ * @param {string} pathLike
+ */
+function isFile(pathLike) {
+  try {
+    return statSync(pathLike).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
  * @param {string} command
  */
 function isCommandOnly(command) {
@@ -99,11 +111,7 @@ function buildWindowsCommandCandidates(commandLike, env) {
  */
 export function resolveWindowsCommandPath(commandPath, env = process.env) {
   for (const candidate of buildWindowsCommandCandidates(commandPath, env)) {
-    try {
-      if (existsSync(candidate)) return candidate;
-    } catch {
-      // ignore
-    }
+    if (isFile(candidate)) return candidate;
   }
 
   return null;
@@ -128,11 +136,7 @@ export function resolveWindowsCommandOnPath(command, env = process.env) {
     if (!trimmedDir) continue;
     for (const name of candidates) {
       const full = join(trimmedDir, name);
-      try {
-        if (existsSync(full)) return full;
-      } catch {
-        // ignore
-      }
+      if (isFile(full)) return full;
     }
   }
 
