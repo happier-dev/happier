@@ -3510,19 +3510,18 @@ describe('createSessionMutationOutbox', () => {
         await restarted.close();
     });
 
-    it('caps transcript deliveries per reconnect flush without blocking other mutation kinds', async () => {
+    it('keeps a later ordered turn behind a transcript deferred by the per-flush limit', async () => {
         process.env.HAPPIER_SESSION_MUTATION_OUTBOX_TRANSCRIPT_FLUSH_BATCH_LIMIT = '1';
         process.env.HAPPIER_SESSION_MUTATION_OUTBOX_BASE_RETRY_MS = '60000';
-        const deliveredUrls: string[] = [];
-        const deliveredTranscriptLocalIds: string[] = [];
+        const delivered: string[] = [];
         vi.mocked(axios.post).mockImplementation(async (url) => {
-            deliveredUrls.push(String(url));
+            if (String(url).includes('/turns/mutations')) delivered.push('turn-independent');
             return { status: 200, data: { ok: true } } as never;
         });
         const socket = createObservationSocket({
             onObservation: (payload) => {
                 const localId = (payload as { localId?: unknown }).localId;
-                if (typeof localId === 'string') deliveredTranscriptLocalIds.push(localId);
+                if (typeof localId === 'string') delivered.push(localId);
             },
         });
         const { createSessionMutationOutbox } = await import('./createSessionMutationOutbox');
@@ -3589,17 +3588,13 @@ describe('createSessionMutationOutbox', () => {
             requestReconnect: () => {},
         });
 
-        await outbox.flush('connect');
-
-        expect(deliveredTranscriptLocalIds).toEqual(['segment-1']);
-        expect(deliveredUrls.some((url) => url.includes('/turns/mutations'))).toBe(true);
-        await expect(readPersistedOutboxMutations('s1')).resolves.toEqual([
-            expect.objectContaining({
-                kind: 'transcript_message_append',
-                mutationId: 'transcript:s1:segment-2',
-            }),
-        ]);
-        await outbox.close();
+        try {
+            await outbox.flush('connect');
+            await outbox.flush('flush');
+            expect(delivered).toEqual(['segment-1', 'segment-2', 'turn-independent']);
+        } finally {
+            await outbox.close();
+        }
     });
 
     it('limits durable deliveries globally across reattached session outboxes', async () => {

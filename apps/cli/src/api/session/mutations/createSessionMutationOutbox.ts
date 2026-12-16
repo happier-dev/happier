@@ -1135,6 +1135,7 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
                             Date.now() + resolveSessionMutationRetryDelayMs(0),
                         ),
                     } as QueuedSessionMutation);
+                    earlierAuthoritativeMutationBlocked = true;
                     refreshInFlightMutations(index + 1);
                     didChange = true;
                     continue;
