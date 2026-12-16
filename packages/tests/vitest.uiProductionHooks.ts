@@ -151,6 +151,9 @@ const appSourceAliasesPlugin: Plugin = {
     if (id === '@happier-tests/server-machine-carrier-grant') {
       return resolve(serverSourcesRoot, 'app/api/testkit/machineCarrierGrantIntegrationTestkit.ts');
     }
+    if (id === '@happier-tests/server-managed-handoff-authorization') {
+      return resolve(serverSourcesRoot, 'app/api/testkit/managedHandoffAuthorizationFixture.ts');
+    }
     if (id === '@/platform/cryptoRandom') return uiSource('platform/cryptoRandom.node.ts');
     if (id === '@/platform/hmacSha512') return uiSource('platform/hmacSha512.node.ts');
     if (id === '@/platform/randomUUID') return uiSource('platform/randomUUID.node.ts');
