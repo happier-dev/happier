@@ -58,7 +58,7 @@ vi.mock('@/text', async () => {
 
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { DiscussionDetailsPanel } from '@/components/discussions/DiscussionDetailsPanel';
-import { buildDiscussionStorageRouteHref } from '@/components/discussions/discussionRoutes';
+import { buildDiscussionRouteHref, buildDiscussionStorageRouteHref } from '@/components/discussions/discussionRoutes';
 import { WorkspaceRouteBody as DiscussionStorageRoute } from '@/app/(app)/discussions/storage';
 import type { DiscussionStorageSource } from './DiscussionStorage';
 
@@ -739,7 +739,7 @@ describe('Storage from a Discussion’s Details (storage-view lab scene 5 A)', (
     }
   });
 
-  it('heads the phone’s pushed page with a Back that names the Discussion, and keeps each file’s “…”', async () => {
+  it.each([true, false])('heads the phone’s page with a Back that names the Discussion, and keeps each file’s “…” (history=%s)', async (history) => {
     // A phone window: the workspace hosts the pushed page under its own navigation bar.
     vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 2, fontScale: 1 });
     const disconnect = await serve();
@@ -750,11 +750,12 @@ describe('Storage from a Discussion’s Details (storage-view lab scene 5 A)', (
       const params = Object.fromEntries(url.searchParams);
       routerMock.state = { pathname: url.pathname, params };
       const back = vi.fn();
+      const replace = vi.fn();
       const page = await renderScreen(
         <AppPaneProvider>
           <DestinationInstanceHost tabId="discussion-storage" phone ref={{ kind: 'discussionStorage', params }}
             pathname={url.pathname} focused visible
-            navigation={{ push: () => {}, replace: () => {}, back, canGoBack: () => true }}>
+            navigation={{ push: () => {}, replace, back, canGoBack: () => history }}>
             <DiscussionStorageRoute />
           </DestinationInstanceHost>
         </AppPaneProvider>,
@@ -769,7 +770,10 @@ describe('Storage from a Discussion’s Details (storage-view lab scene 5 A)', (
           && typeof node.props.onPress === 'function').at(0);
         expect(backButton).toBeDefined();
         await act(async () => { invokeTestInstanceHandler(backButton!, 'onPress'); });
-        expect(back).toHaveBeenCalledTimes(1);
+        // Entered inside the app, Back returns the way the person came; a direct link goes to the Discussion it names.
+        expect(back).toHaveBeenCalledTimes(history ? 1 : 0);
+        if (!history) expect(replace).toHaveBeenCalledWith(buildDiscussionRouteHref({ target: {
+          kind: 'discussion', address: { serverId: scope.serverId }, discussionId: DISCUSSION } }));
         expect(rowMenus(page).get(VIDEO)).toEqual(expect.arrayContaining(['show']));
         expect(rowMenus(page).get(TRACE)).toContain('remove');
       } finally {

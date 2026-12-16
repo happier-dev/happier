@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { Dimensions } from 'react-native';
+import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 
@@ -31,6 +33,8 @@ vi.mock('@/modal', async () => {
 
 const { Modal, ModalProvider } = await import('@/modal');
 const { StoreMyListingsScreen } = await import('./StoreMyListingsScreen');
+const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+const { buildPluginsHomeRoute } = await import('@/components/settings/plugins/model/pluginsSurfaceRoutes');
 // Warm the lazy action executor once before timed UI assertions.
 await import('@/sync/ops/actions/defaultActionExecutor');
 
@@ -88,10 +92,11 @@ afterEach(async () => {
   served = null;
   modal.confirm = true;
   resetServerFeaturesClientForTests();
+  vi.restoreAllMocks();
   await standardCleanup();
 });
 
-async function open(slug: string | null, remote = false) {
+async function open(slug: string | null, remote = false, host: (page: React.ReactElement) => React.ReactElement = (page) => page) {
   const writes: ServedHomeRequest[] = [];
   let reads = 0;
   const features = createRootLayoutFeaturesResponse();
@@ -139,7 +144,7 @@ async function open(slug: string | null, remote = false) {
   getStorage().setState({ profileScope: scope, settingsScope: scope });
   const screen = await renderScreen(
     <>
-      <StoreMyListingsScreen slug={slug} />
+      {host(<StoreMyListingsScreen slug={slug} />)}
       <ModalProvider />
     </>,
   );
@@ -176,6 +181,38 @@ describe('Store → My listings', () => {
         screen.getTextContent(screen.findByTestId('store.mine.restricted')!),
       ).toContain('A copyright notice from Northwind Studio.');
       expect(reads()).toBe(1);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it.each([
+    { phone: true, history: true },
+    { phone: true, history: false },
+    { phone: false, history: false },
+  ])('returns from a listing through history, else to My listings (phone=$phone, history=$history)', async ({ phone, history }) => {
+    vi.spyOn(Dimensions, 'get').mockReturnValue({ width: phone ? 390 : 1440, height: 844, scale: 2, fontScale: 1 });
+    const back = vi.fn();
+    const replace = vi.fn();
+    const { screen } = await open('warm-paper', false, (page) => (
+      <DestinationInstanceHost tabId="my-listing" phone={phone} ref={{ kind: 'store', params: {} }} pathname="/plugins"
+        focused visible navigation={{ push: () => {}, replace, back, canGoBack: () => history }}>
+        {page}
+      </DestinationInstanceHost>
+    ));
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('store.mine.detail.header')).not.toBeNull());
+      const backs = screen.root.findAll((node) => node.props?.accessibilityLabel === t('common.back')
+        && typeof node.props.onPress === 'function');
+      if (!phone) {
+        // A wide layout's way out is the Store's own chrome, so the page draws none.
+        expect(backs).toHaveLength(0);
+        return;
+      }
+      expect(backs.length).toBeGreaterThan(0);
+      await act(async () => { backs[0]!.props.onPress(); });
+      expect(back).toHaveBeenCalledTimes(history ? 1 : 0);
+      if (!history) expect(replace).toHaveBeenCalledWith(buildPluginsHomeRoute('app', { view: 'mine' }));
     } finally {
       await screen.unmount();
     }

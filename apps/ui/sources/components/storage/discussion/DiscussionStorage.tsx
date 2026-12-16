@@ -5,9 +5,11 @@ import type { StorageInventoryInputV1, StorageInventoryItemV1 } from '@happier-d
 
 import { useLocalSearchParams, useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { useStorageInventoryRead, type ArtifactActionFailure, type StorageInventoryRead } from '@/components/artifacts/artifactActionsClient';
-import { buildDiscussionRouteHref } from '@/components/discussions/discussionRoutes';
+import { buildDiscussionRouteHref, buildDiscussionsRouteHref } from '@/components/discussions/discussionRoutes';
 import { useRemoveDiscussionFile } from '@/components/storage/useRemoveDiscussionFile';
 import { Icon } from '@/components/ui/icons/Icon';
+import { NavigationBackChromeProvider, useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
+import { usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -183,6 +185,13 @@ function readParam(value: string | string[] | undefined): string | null {
     return first ? first : null;
 }
 
+/** The page belongs to its Discussion (lab scene 5 A, phone); an address without one belongs to the list. */
+function storageParentHref(serverId: string | null, discussionId: string | null): Href {
+    if (!serverId) return '/discussions';
+    return (discussionId ? buildDiscussionRouteHref({ target: { kind: 'discussion', address: { serverId }, discussionId } })
+        : buildDiscussionsRouteHref({ serverId })) as Href;
+}
+
 const NO_SERVER_IDS: readonly string[] = [];
 
 /**
@@ -190,9 +199,19 @@ const NO_SERVER_IDS: readonly string[] = [];
  * surface: the same view, scoped by the route's Home and Discussion, one scoped read per page.
  */
 export function DiscussionStorageRoute(): React.ReactElement {
+    const inheritedBack = useNavigationBackControl();
     const params = useLocalSearchParams() as Record<string, string | string[] | undefined>;
     const serverId = readParam(params.serverId);
     const discussionId = readParam(params.discussionId);
+    const phoneBack = usePhoneDestinationBack('discussion-storage:back', storageParentHref(serverId, discussionId));
+    return (
+        <NavigationBackChromeProvider control={phoneBack ?? inheritedBack}>
+            <DiscussionStorageRouteBody serverId={serverId} discussionId={discussionId} />
+        </NavigationBackChromeProvider>
+    );
+}
+
+function DiscussionStorageRouteBody({ serverId, discussionId }: Readonly<{ serverId: string | null; discussionId: string | null }>) {
     const serverIds = React.useMemo(() => serverId ? [serverId] : NO_SERVER_IDS, [serverId]);
     const bindings = useServerCredentialAccountScopeBindings(serverIds);
     const scope = [...bindings.values()][0]?.scope ?? null;

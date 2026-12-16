@@ -15,8 +15,10 @@ import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/plugi
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { NavigationBackChromeProvider, useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
+import { usePageBackControl } from '@/components/ui/layout/usePageBackControl';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -39,6 +41,8 @@ import {
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
+import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { StoreItemMark } from '../catalog/StoreItemMark';
@@ -264,12 +268,14 @@ export function StoreMyListingsScreen(
   else if (mine.listings === null) body = null;
   else if (props.slug !== null)
     return entry ? (
-      <ListingDetail
-        key={listingKey(entry)}
-        destination={entry.destination}
-        listing={entry.listing}
-        onChange={(change) => mine.patch(entry, change)}
-      />
+      <ListingBack>
+        <ListingDetail
+          key={listingKey(entry)}
+          destination={entry.destination}
+          listing={entry.listing}
+          onChange={(change) => mine.patch(entry, change)}
+        />
+      </ListingBack>
     ) : (
       <ItemList pageColumn="wide" testID="store.mine.detail">
         <PageContentColumn>
@@ -500,6 +506,27 @@ type SavePhase =
   | Readonly<{ kind: 'saving' }>
   | Readonly<{ kind: 'saved' }>
   | Readonly<{ kind: 'failed'; failure: CommunityIndexPublisherFailure }>;
+
+/**
+ * A phone's Back from a listing, to My listings when nothing is behind it. A listing shares the Store's own path, which
+ * counts as a main screen, so `usePhoneDestinationBack` would give it none.
+ */
+function ListingBack(props: Readonly<{ children: React.ReactNode }>) {
+  const inheritedBack = useNavigationBackControl();
+  const router = useRouter();
+  const phone = useDeviceType() === 'phone';
+  const pageBack = usePageBackControl('store.mine.detail.back', () =>
+    safeRouterBack({
+      router,
+      fallbackHref: buildPluginsHomeRoute('app', { view: 'mine' }) as NavigationHref,
+    }),
+  );
+  return (
+    <NavigationBackChromeProvider control={phone ? pageBack : inheritedBack}>
+      {props.children}
+    </NavigationBackChromeProvider>
+  );
+}
 
 function ListingDetail(
   props: Readonly<{
