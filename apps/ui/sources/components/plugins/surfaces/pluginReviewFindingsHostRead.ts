@@ -50,7 +50,8 @@ export function createPluginReviewFindingsHostReadStore(input: Readonly<{
             const release = observeReviewCommentChanges({ ...target,
                 readComments: () => readReviewRunComments(target).comments,
                 reload: () => loadReviewRunComments(target),
-                onReadFailed: () => markReviewRunCommentsFailed(target),
+                // The window owner keeps the read's typed cause beside its rows or withdraws them; pass it unchanged.
+                onReadFailed: error => markReviewRunCommentsFailed(target, error),
             });
             const dispose = () => {
                 release(); unsubscribe(); options?.signal?.removeEventListener('abort', dispose);

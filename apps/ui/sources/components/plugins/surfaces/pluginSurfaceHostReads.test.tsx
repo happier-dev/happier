@@ -252,6 +252,58 @@ describe('mounted native and hosted host reads', () => {
         } finally { release?.dispose(); native.dispose(); }
     });
 
+    // REAUDIT-1215 gap 2 consumer: a targeted read the Home's change feed asks for is the native observer's only failure
+    // path (reloads settle in the window owner). With no earlier failure, its typed cause reaches the window only
+    // through the host read's forwarding observer callback.
+    it('carries the typed cause of a refused targeted finding read from a manual refresh into the mounted window', async () => {
+        const { ChangesResponseSchema, CurrentCursorResponseSchema, CHANGES_AFTER_CURSOR_HTTP_HEADER } = await import('@happier-dev/protocol/changes');
+        const { deriveArtifactStoredKindV1, REVIEW_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+        const reviewId = 'feed-refused-finding';
+        const resource = { hostRead: 'reviews.comments.list', input: { reviewId } } satisfies PluginUiHostReadReferenceV1;
+        const finding = buildReviewCommentFixture({ id: 'feed-finding', reviewId, findingIdentity: 'c'.repeat(64),
+            finding: { id: 'feed-finding', title: 'Keep the socket', severity: 'high', category: 'correctness', summary: 'A persisted finding.' } });
+        const artifact = createPlainArtifactHttpFixture({ id: reviewId, title: 'Review', isDecrypted: true,
+            rawHeader: { kind: 'review.v1', v: 1, reviewId, title: 'Review' },
+            body: JSON.stringify({ v: 1, rounds: [] }), headerVersion: 1, bodyVersion: 1, seq: 1,
+            createdAt: 1, updatedAt: 1 }, 'account-a');
+        let changed = false;
+        const { native } = await mount(request => {
+            const path = request.url.pathname;
+            if (path === '/v1/artifacts/read') return createArtifactReadBatchHttpResponse(request.body,
+                id => ({ ok: true, artifactId: id, artifact, recipientCensus: null }));
+            if (path === '/v1/reviews/comments') return Response.json({ items: [storePlainReviewCommentFixture(finding)], cursor: null });
+            if (path === `/v1/reviews/comments/${finding.id}`) {
+                return Response.json({ error: 'database_transaction_timeout', statusCode: 503 }, { status: 503 });
+            }
+            if (changed && path === '/v2/cursor') return Response.json(CurrentCursorResponseSchema.parse({ cursor: 1, changesFloor: 0 }));
+            if (changed && path === '/v2/changes') {
+                // The Home's published change for one finding, in the hint shape `markAccountChanged` writes.
+                const echo = request.headers.get(CHANGES_AFTER_CURSOR_HTTP_HEADER);
+                const after = Number(request.url.searchParams.get('after') ?? echo ?? 0);
+                return Response.json(ChangesResponseSchema.parse({ nextCursor: 1, changes: after >= 1 ? [] : [{
+                    cursor: 1, kind: 'artifact', entityId: reviewId, changedAt: 2,
+                    hint: { artifactKinds: [deriveArtifactStoredKindV1({ kind: REVIEW_ARTIFACT_KIND_V1 })],
+                        reviewComments: { v: 1, changes: [{ commentId: finding.id, serverRevision: finding.serverRevision + 1, state: finding.state }] } },
+                }] }), echo === null ? {} : { headers: { [CHANGES_AFTER_CURSOR_HTTP_HEADER]: echo } });
+            }
+            return undefined;
+        });
+        const read = async () => JSON.parse(new TextDecoder().decode((await native.api.readResource(resource)).bytes));
+        let release: Awaited<ReturnType<typeof native.api.watchResource>> | undefined;
+        try {
+            release = await native.api.watchResource(resource, () => {});
+            expect(await read()).toMatchObject({ status: 'loaded', rows: [{ rowId: finding.id }] });
+            expect(await read()).not.toHaveProperty('failure');
+            changed = true;
+            await sync.resumeSync('manual');
+            // Control: the feed reached the observer, which asked the Home for the changed finding.
+            await expect.poll(() => home!.requests.some(request => request.path.split('?')[0] === `/v1/reviews/comments/${finding.id}`)).toBe(true);
+            await expect.poll(read).toMatchObject({ status: 'failed', rows: [{ rowId: finding.id }],
+                failure: { ok: false, errorCode: 'database_transaction_timeout', error: 'database_transaction_timeout',
+                    details: { httpStatus: 503 } } });
+        } finally { release?.dispose(); native.dispose(); }
+    });
+
     it('opens the admitted Review finding window and pushes the same persisted decision and history without draining pages', async () => {
         const resource = { hostRead: 'reviews.comments.list', input: { reviewId: 'embedded-review' } } satisfies PluginUiHostReadReferenceV1;
         let enabled = false;

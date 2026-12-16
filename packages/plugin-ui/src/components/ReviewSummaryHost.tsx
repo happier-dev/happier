@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
+import type { PluginUiActionFailureV1 } from '@happier-dev/plugin-sdk/ui';
 import {
   presentReviewRoundQualityV1,
   readReviewFindingDecisionV1,
@@ -21,6 +22,7 @@ import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
 import { Stack } from './Layout.js';
 import { Button } from './Button.js';
 import { ErrorState, LoadingState } from './State.js';
+import { ActionFailureState } from './ActionFailure.js';
 import { Markdown } from './Content.js';
 import { Text } from './Text.js';
 import { Timeline } from './Timeline.js';
@@ -33,6 +35,11 @@ export type HappierReviewFindingWindow = Readonly<{
   cursor: string | null;
   rows: readonly Readonly<{ rowId: string; finding: ReviewFinding; comment: ReviewCommentV1 }>[];
   unavailableFindings: readonly ReviewCommentV1[];
+  /**
+   * The window owner's typed failure, unchanged. Beside retained rows it is a refresh that failed; with no rows the
+   * owner withdrew them. A successful read clears it.
+   */
+  failure?: PluginUiActionFailureV1;
 }>;
 export type HappierReviewSummaryHandle = Readonly<{ refresh: () => Promise<void> }>;
 export type HappierReviewSummaryHostProps = Readonly<{
@@ -140,6 +147,10 @@ function HappierReviewSummaryHost({ reviewId, leadsPage, pullRequest }, ref) {
   // ("Every finding is decided · 1 finding" over an empty list). Last-known findings stay, with the line under them.
   const findingsFailed = Boolean(findingResource.value.error || window?.status === 'failed');
   const failed = (Boolean(detail.error) && qualityGlance === null) || (findingsFailed && !window?.rows.length);
+  // The window's typed reason also explains a withdrawal when Review detail refused at the same time.
+  const failureState = () => window?.failure
+    ? <ActionFailureState failure={window.failure} layout="centered" onRetry={retry} />
+    : <ErrorState title={unavailable} onRetry={retry} />;
   const row = window?.rows.find(value => value.rowId === opened);
   const findingsOrdinal = publication.status === 'current' ? publication.roundOrdinal : roundOrdinal;
   const observedHead = pullRequest?.observedHead;
@@ -156,7 +167,7 @@ function HappierReviewSummaryHost({ reviewId, leadsPage, pullRequest }, ref) {
   return <HappierPageSheet colors={palette} rowDividers={false}>
     <Stack gap="small" style={{ paddingHorizontal: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx,
       paddingVertical: HAPPIER_PAGE_METRICS.rowPaddingVerticalPx }}>
-      {failed ? <ErrorState title={unavailable} onRetry={retry} /> : qualityGlance === null ? <LoadingState /> : <>
+      {failed ? failureState() : qualityGlance === null ? <LoadingState /> : <>
         <HappierReviewSummary heading={text('happier.plugin-ui.review.heading', 'Review')} subject={null}
           revision={reviewedAt ? { label: text('happier.plugin-ui.review.at', 'at'),
             value: /^[0-9a-f]{40,64}$/i.test(reviewedAt) ? reviewedAt.slice(0, 7) : reviewedAt } : null}
@@ -200,7 +211,7 @@ function HappierReviewSummaryHost({ reviewId, leadsPage, pullRequest }, ref) {
             </Stack>} />
         </HappierReviewFinding> : null}
         {!hostDrawsFindings && findingResource.value.pending === 'initial' ? <LoadingState /> : null}
-        {detail.error || findingsFailed || window?.unavailableFindings.length ? <ErrorState title={unavailable} onRetry={retry} /> : null}
+        {detail.error || findingsFailed || window?.unavailableFindings.length ? failureState() : null}
       </>}
     </Stack>
   </HappierPageSheet>;
