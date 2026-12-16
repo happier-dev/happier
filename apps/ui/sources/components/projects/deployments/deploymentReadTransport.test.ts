@@ -23,10 +23,9 @@ import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFAC
 import { DeploymentOwnServerContentV1Schema, DeploymentPlatformContentV1Schema, DeploymentEnvironmentCollectionV1Schema } from '@happier-dev/deployments/contracts/v1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { encodeBase64 } from '@/encryption/base64';
-import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createDeploymentReadControllerV1 } from '@happier-dev/deployments';
-import { buildDeploymentAccountChangeV1, DeploymentDomainPageSuccessV1Schema, DeploymentEnvironmentListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { buildDeploymentAccountChangeV1, DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1, DeploymentDomainPageSuccessV1Schema, DeploymentEnvironmentListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentDomainHeaderV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import * as storedAppInput from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { DATABASE_PLUGIN_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1,
@@ -41,6 +40,26 @@ import { installHostResourceWatchSocket } from './resourceWatchSocket.testFixtur
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
+
+async function addDeploymentArtifactHome(input: Readonly<{
+    name: string;
+    serverUrl: string;
+    serverIdentityId: string;
+    accountId: string;
+    mode: 'plain' | 'e2ee';
+}>) {
+    const { mode, accountId, serverIdentityId, ...home } = input;
+    if (mode === 'plain') return homes.addHome({ ...home, serverIdentityId, accountId, accountEncryptionMode: mode });
+    const secret = new Uint8Array(32).fill(11);
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const serverId = await homes.addHome({ ...home, serverIdentityId, accountId, accountEncryptionMode: mode,
+        credentials: { token, secret: encodeBase64(secret, 'base64url') } });
+    homes.answer(serverId, '/v1/account/encryption/currentness', {
+        body: await createSealingLegacyAccountEncryptionCurrentnessFixture({ accountId, homeId: serverIdentityId, secret }),
+    });
+    return serverId;
+}
+
 const { createDeploymentReadTransport } = await import('./deploymentReadTransport');
 const { createFrontDoorUiActionExecutor } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
 const { useDeploymentEnvironmentChecks, useDeploymentDataServicePage } = await import('./useDeploymentReads');
@@ -56,17 +75,8 @@ describe('deployment scoped read transport', () => {
     afterEach(() => standardCleanup());
 
     it.each(['plain', 'e2ee'] as const)('opens one %s exact receipt Artifact across metadata-only updates and honors fresh Home refusals', async mode => {
-        const token = `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
-        const secret = new Uint8Array(32).fill(11);
-        const serverId = await homes.addHome({ name: 'Receipt progress', serverUrl: 'https://receipt-versions.test',
-            accountId: 'owner', accountEncryptionMode: mode,
-            ...(mode === 'e2ee' ? { credentials: { token, secret: encodeBase64(secret, 'base64url') } } : {}) });
-        if (mode === 'e2ee') homes.answer(serverId, '/v1/account/encryption/currentness', { body: {
-            mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing-fingerprint',
-            contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
-                createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } }).contentPublicKeyFingerprint),
-            updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' },
-        } });
+        const serverId = await addDeploymentArtifactHome({ name: 'Receipt progress', serverUrl: 'https://receipt-versions.test',
+            serverIdentityId: 'srv_receipt_versions', accountId: 'owner', mode });
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
         const account = await captureLazyActionAccountContext(serverId);
         const fixture = createDeploymentReceiptDetailV1();
@@ -123,17 +133,8 @@ describe('deployment scoped read transport', () => {
     });
 
     it.each(['plain', 'e2ee'] as const)('opens %s Environment and Backup subject names from private headers on the addressed Home', async mode => {
-        const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-owner' })).toString('base64url')}.signature`;
-        const secret = new Uint8Array(32).fill(11);
-        const serverId = await homes.addHome({ name: 'Subject names', serverUrl: 'https://subject-names.test',
-            serverIdentityId: 'srv_subject_names', accountId: 'account-owner', accountEncryptionMode: mode,
-            ...(mode === 'e2ee' ? { credentials: { token, secret: encodeBase64(secret, 'base64url') } } : {}) });
-        if (mode === 'e2ee') homes.answer(serverId, '/v1/account/encryption/currentness', { body: {
-            mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing-fingerprint',
-            contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
-                createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } }).contentPublicKeyFingerprint),
-            updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' },
-        } });
+        const serverId = await addDeploymentArtifactHome({ name: 'Subject names', serverUrl: 'https://subject-names.test',
+            serverIdentityId: 'srv_subject_names', accountId: 'account-owner', mode });
         const details = ['first', 'second'].map(id => createDeploymentEnvironmentDetailV1({
             environment: createDeploymentEnvironmentHeaderV1({ id, serverId: 'srv_subject_names', contentArtifactId: `subject-${id}` }),
         }));
@@ -696,17 +697,8 @@ describe('deployment scoped read transport', () => {
     });
 
     it.each(['plain', 'e2ee'] as const)('projects %s live addresses from the serving receipt and current Domains in one batch, including latest commit facts', async mode => {
-        const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-owner' })).toString('base64url')}.signature`;
-        const secret = new Uint8Array(32).fill(11);
-        const serverId = await homes.addHome({ name: 'Live address', serverUrl: 'https://live-address.test',
-            accountId: 'account-owner', accountEncryptionMode: mode,
-            ...(mode === 'e2ee' ? { credentials: { token, secret: encodeBase64(secret, 'base64url') } } : {}) });
-        if (mode === 'e2ee') homes.answer(serverId, '/v1/account/encryption/currentness', { body: {
-            mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing-fingerprint',
-            contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
-                createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } }).contentPublicKeyFingerprint),
-            updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' },
-        } });
+        const serverId = await addDeploymentArtifactHome({ name: 'Live address', serverUrl: 'https://live-address.test',
+            serverIdentityId: 'srv_live_address', accountId: 'account-owner', mode });
         const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId }) });
         const active = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({
             id: 'serving-old', contentArtifactId: 'serving-artifact', state: 'succeeded' }) });
@@ -874,17 +866,8 @@ describe('deployment scoped read transport', () => {
     });
 
     it.each(['plain', 'e2ee'] as const)('opens %s Account Domain labels from the bundled page without detail fanout', async mode => {
-        const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-owner' })).toString('base64url')}.signature`;
-        const secret = new Uint8Array(32).fill(11);
-        const serverId = await homes.addHome({ name: 'Domain labels', serverUrl: 'https://domain-labels.test',
-            accountId: 'account-owner', accountEncryptionMode: mode,
-            ...(mode === 'e2ee' ? { credentials: { token, secret: encodeBase64(secret, 'base64url') } } : {}) });
-        if (mode === 'e2ee') homes.answer(serverId, '/v1/account/encryption/currentness', { body: {
-            mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing-fingerprint',
-            contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
-                createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } }).contentPublicKeyFingerprint),
-            updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' },
-        } });
+        const serverId = await addDeploymentArtifactHome({ name: 'Domain labels', serverUrl: 'https://domain-labels.test',
+            serverIdentityId: 'srv_domain_labels', accountId: 'account-owner', mode });
         const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId }) });
         const domain = { v: 1, id: 'domain-label', environmentId: detail.environment.id, targetLinkId: detail.targetLinks[0]!.targetLink.id,
             revision: 1, state: 'active', contentArtifactId: 'domain-label-artifact', contentHeaderVersion: 1, contentBodyVersion: 1,
@@ -962,17 +945,8 @@ describe('deployment scoped read transport', () => {
     });
 
     it.each(['plain', 'e2ee'] as const)('reads %s Activity through the existing mode-aware receipt transport', async mode => {
-        const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-owner' })).toString('base64url')}.signature`;
-        const secret = new Uint8Array(32).fill(11);
-        const serverId = await homes.addHome({ name: 'Activity', serverUrl: 'https://activity-deployments.test',
-            accountId: 'account-owner', accountEncryptionMode: mode,
-            ...(mode === 'e2ee' ? { credentials: { token, secret: encodeBase64(secret, 'base64url') } } : {}) });
-        if (mode === 'e2ee') homes.answer(serverId, '/v1/account/encryption/currentness', { body: {
-            mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing-fingerprint',
-            contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
-                createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } }).contentPublicKeyFingerprint),
-            updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' },
-        } });
+        const serverId = await addDeploymentArtifactHome({ name: 'Activity', serverUrl: 'https://activity-deployments.test',
+            serverIdentityId: 'srv_activity_deployments', accountId: 'account-owner', mode });
         const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId }) });
         const receipt = createDeploymentReceiptDetailV1();
         Object.assign(receipt.content, { actor: { actorKind: 'agent', sessionId: 'claude-session', onBehalfOf: { serverId: 'home', accountId: 'ana' } } });
@@ -988,13 +962,15 @@ describe('deployment scoped read transport', () => {
         homes.answer(serverId, root, { body: { ok: true, items: [detail.environment], nextCursor: null } });
         homes.answer(serverId, `${root}/${detail.environment.id}`, { body: { ok: true, environment: detail.environment,
             targetLinks: detail.targetLinks.map(item => item.targetLink) } });
-        homes.answer(serverId, `${root}/${detail.environment.id}/deployments`, {
-            select: (_input, request) => {
-                const query = new URL(request.url).searchParams;
-                expect(Object.fromEntries(query)).toMatchObject({ actorAccountId: 'account-owner',
-                    requestedAtFromMs: '1000', requestedAtToMs: '2000' });
-                return { body: { ok: true, items: [receipt.deployment], nextCursor: null } };
-            } });
+        homes.answer(serverId, `POST ${DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1}`, {
+            select: input => {
+                expect(input).toMatchObject({ environmentIds: [detail.environment.id], actorAccountId: 'account-owner',
+                    requestedAtFromMs: 1000, requestedAtToMs: 2000 });
+                return { body: { ok: true, results: [
+                    { environmentId: detail.environment.id, items: [receipt.deployment], nextCursor: null },
+                ] } };
+            },
+        });
         const lifetime: ServerAccountScopeLifetime = { scope: { serverId, accountId: 'account-owner' },
             isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
         const { readDeploymentActivityPage } = await import('./deploymentActivityRead');
@@ -1008,21 +984,14 @@ describe('deployment scoped read transport', () => {
     });
 
     it.each(['plain', 'e2ee'] as const)('opens the exact %s protected pending request without blanking the Environment', async mode => {
-        const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-owner' })).toString('base64url')}.signature`;
-        const secret = new Uint8Array(32).fill(11);
-        const serverId = await homes.addHome({ name: 'Pending request', serverUrl: 'https://pending-deployments.test', accountId: 'account-owner',
-            accountEncryptionMode: mode, ...(mode === 'e2ee' ? { credentials: { token, secret: encodeBase64(secret, 'base64url') } } : {}) });
-        if (mode === 'e2ee') homes.answer(serverId, '/v1/account/encryption/currentness', { body: {
-            mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing-fingerprint',
-            contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
-                createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } }).contentPublicKeyFingerprint),
-            updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' },
-        } });
+        const homeId = 'srv_pending_deployments';
+        const serverId = await addDeploymentArtifactHome({ name: 'Pending request', serverUrl: 'https://pending-deployments.test',
+            serverIdentityId: homeId, accountId: 'account-owner', mode });
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
         const { DeploymentPendingDeployIntentV1Schema } = await import('@happier-dev/protocol/deployments/storedAppInputV1');
         const { ArtifactEncryption } = await import('@/sync/encryption/artifactEncryption');
         const account = await captureLazyActionAccountContext(serverId);
-        const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId }) });
+        const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: homeId }) });
         try {
             await account.createArtifactDocument({ artifactId: detail.environment.contentArtifactId,
                 header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: detail.content.name }, body: JSON.stringify(detail.content) });
@@ -1033,19 +1002,21 @@ describe('deployment scoped read transport', () => {
             if (!resource) throw new Error('Missing fixture resource');
             const pendingDeploy = mode === 'plain' ? { t: 'plain', v: intent } : { t: 'encrypted',
                 c: await new ArtifactEncryption(resource.dataKey!).encryptHeader(intent) };
-            const pendingAdmission = { requesterAccountId: 'account-owner', serverId, requestKey: intent.requestKey,
+            const pendingAdmission = { requesterAccountId: 'account-owner', serverId: homeId, requestKey: intent.requestKey,
                 actionOperationId: intent.actionOperationId, controller: { machineId: 'machine-a', installationId: 'installation-a' }, environmentRevision: 1 };
             const secretScope = { status: 'ready', reason: 'secret_scope_current', requiredGrantCount: 2, missingGrantCount: 0 };
             const answer = (pending: unknown, admission: unknown = pendingAdmission) => homes.answer(serverId, `/v1/deployments/environments/${detail.environment.id}`,
                 { body: { ok: true, environment: detail.environment, targetLinks: detail.targetLinks.map(row => row.targetLink), pendingDeploy: pending, pendingAdmission: admission ?? undefined, secretScope } });
             answer(pendingDeploy);
             const transport = createDeploymentReadTransport(account.accountLifetime);
-            const controller = createDeploymentReadControllerV1({ scope: account.accountLifetime.scope, transport });
+            const controller = createDeploymentReadControllerV1({ scope: { ...account.accountLifetime.scope, serverId: homeId }, transport });
             const lease = controller.acquireEnvironment(detail.environment.id, { mounted: true, visible: true, focused: true });
             const before = homes.requests.filter(request => request.path === '/v1/artifacts/read').length;
             try {
                 await lease.refresh();
-                expect(lease.getSnapshot()).toMatchObject({ status: 'ready', value: { content: detail.content, secretScope,
+                const snapshot = lease.getSnapshot();
+                expect(snapshot.failure).toBeNull();
+                expect(snapshot).toMatchObject({ status: 'ready', value: { content: detail.content, secretScope,
                     pendingDeployment: { status: 'ready', intent, admission: pendingAdmission } } });
                 expect(homes.requests.filter(request => request.path === '/v1/artifacts/read').length - before).toBe(1);
                 answer(mode === 'plain' ? { t: 'encrypted', c: 'wrong-mode' } : { t: 'plain', v: intent });
@@ -1386,18 +1357,8 @@ describe('deployment scoped read transport', () => {
     });
 
     it.each(['plain', 'e2ee'] as const)('projects %s Environment headers and batches visible history facts', async mode => {
-        const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-owner' })).toString('base64url')}.signature`;
-        const secret = new Uint8Array(32).fill(11);
-        const serverId = await homes.addHome({ name: 'Deployments', serverUrl: 'https://deployments-ui.test', accountId: 'account-owner',
-            accountEncryptionMode: mode,
-            ...(mode === 'e2ee' ? { credentials: { token, secret: encodeBase64(secret, 'base64url') } } : {}),
-        });
-        if (mode === 'e2ee') homes.answer(serverId, '/v1/account/encryption/currentness', { body: {
-            mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing-fingerprint',
-            contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
-                createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } }).contentPublicKeyFingerprint),
-            updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' },
-        } });
+        const serverId = await addDeploymentArtifactHome({ name: 'Deployments', serverUrl: 'https://deployments-ui.test',
+            serverIdentityId: 'srv_deployments_ui', accountId: 'account-owner', mode });
         const lifetime: ServerAccountScopeLifetime = { scope: { serverId, accountId: 'account-owner' }, isCurrent: () => true,
             onRetire: () => ({ dispose() {} }) };
         const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId }) });
