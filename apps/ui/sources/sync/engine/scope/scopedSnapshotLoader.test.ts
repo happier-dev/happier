@@ -54,10 +54,10 @@ describe('createScopedSnapshotLoader', () => {
         const releaseOld = createDeferred<void>();
         const requests: string[] = [];
         const publications: string[] = [];
-        const loader = createScopedSnapshotLoader({
+        const loader = createScopedSnapshotLoader<typeof a>({
             shouldLoadOnObserve: () => true,
             invalidateTarget: () => {},
-            load: async (target: typeof a, context) => {
+            load: async (target, context) => {
                 requests.push(target.machineId);
                 acquired.resolve();
                 if (target === a) await releaseOld.promise;
