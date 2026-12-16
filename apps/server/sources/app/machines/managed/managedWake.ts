@@ -517,11 +517,11 @@ export async function bindPresetAcquiredMachineToAutomationRunInTx(tx: Tx, input
             route: { select: { enabled: true, revokedAt: true } } } } },
     });
     if (linkedDelivery) {
-        const binding = await bindAdmittedPresetWebhookDeliveryInTx(tx, {
+        // Linked Delivery eligibility does not revoke the already-admitted Run.
+        await bindAdmittedPresetWebhookDeliveryInTx(tx, {
             delivery: linkedDelivery, homeId: input.homeId, enrolledMachineId: guest.id,
             installationId: guestAccess.installationId,
         });
-        if (!binding.bound) throw new ManagedMachineError('admission_unavailable');
     }
     await tx.automationRunAssignment.create({
         data: {

@@ -34,6 +34,7 @@ import { recordPluginWebhookAutomationReply } from "./automationCustody";
 import { createInitialPluginWebhookCredentialV1 } from "./credentialStore";
 import { createVerifiedWebhookIngressEventDedupeKeyV1 } from "./deliveryIdentity";
 import { ingestPluginWebhookV1 } from "./ingest";
+import { revokePluginWebhookEndpointV1 } from "./endpointStore";
 
 const HOME_ID = `srv_${"c".repeat(32)}`;
 const NOW = new Date("2026-08-10T01:00:00.000Z");
@@ -313,7 +314,7 @@ describe("verified webhook/channel ingress -> admitAutomationEventV1 (Gate 2 pt 
         expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(2);
     });
 
-    it("binds a controllerless Telegram delivery to its admitted Run machine and preserves replay and reply receipts", async () => {
+    it.each(["active", "revoked"] as const)("binds a controllerless Telegram delivery to its admitted Run machine and preserves replay and reply receipts (%s endpoint)", async (endpointState) => {
         const now = new Date();
         Object.assign(process.env, { HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX: "10" });
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
@@ -588,7 +589,32 @@ describe("verified webhook/channel ingress -> admitAutomationEventV1 (Gate 2 pt 
                 custodianAccountId: account.id, homeId: HOME_ID, runId: run.id,
                 managedId: managed.id, enrolledMachineId: enrolledMachine.id,
             }));
+            if (endpointState === "revoked") {
+                // Revocation is after Run admission but before the acquired sandbox binds.
+                expect(await revokePluginWebhookEndpointV1({
+                    accountId: account.id, webhookEndpointId: endpoint.id,
+                    expectedRevision: endpoint.revision, idempotencyKey: randomUUID(), now,
+                })).toMatchObject({ kind: "revoked" });
+            }
             expect(await bind()).toEqual({ bound: true });
+            expect(await db.automationRunAssignment.findMany({
+                where: { runId: run.id }, select: { machineId: true },
+            })).toEqual([{ machineId: enrolledMachine.id }]);
+            if (endpointState === "revoked") {
+                const runClaim = await claimAutomationRun({
+                    accountId: account.id, machineId: enrolledMachine.id, leaseDurationMs: 30_000,
+                    scope: "workflow", recipeFeaturePolicy: { workflowsEnabled: true },
+                });
+                expect(runClaim.run?.id).toBe(run.id);
+                expect(await db.pluginWebhookDelivery.findUniqueOrThrow({ where: { id: delivery.id } }))
+                    .toMatchObject({ targetMachineId: null, targetMachineInstallationId: null, targetMaterializationId: null });
+                expect(await claimPluginWebhookDeliveryV1({
+                    accountId: account.id,
+                    machine: { machineId: enrolledMachine.id, machineInstallationId: enrolledMachine.installationId! },
+                    now,
+                })).toMatchObject({ kind: "none" });
+                return;
+            }
             expect(await db.pluginWebhookDelivery.findUniqueOrThrow({ where: { id: delivery.id } })).toMatchObject({
                 targetMachineId: enrolledMachine.id, targetMachineInstallationId: enrolledMachine.installationId,
                 targetMaterializationId: materializationId,
