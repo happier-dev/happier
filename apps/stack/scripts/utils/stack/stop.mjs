@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { getComponentDir, getRepoDir, resolveExplicitStackEnvFilePath } from '../paths/paths.mjs';
 import { isPidAlive, readPidState } from '../expo/expo.mjs';
 import { loadDevTargetsConfig } from '../dev_targets/config.mjs';
-import { retireStackDevTarget } from '../dev_targets/retirement.mjs';
+import { projectStackDevTargetRetirement, retireStackDevTarget } from '../dev_targets/retirement.mjs';
 import { prepareDevTargetOpenSsh, runDevTargetControlProcess } from '../dev_targets/sync_project.mjs';
 import { resolveDevTargetMutagenRuntime } from '../dev_targets/mutagen_runtime.mjs';
 import { loadControlledRuntimeConfig } from '../dev_targets/service_placement.mjs';
@@ -697,14 +697,10 @@ async function stopStackWithEnvInternal({
         actions.remoteDaemonStopped = true;
       }
       actions.warnings.push(...(retirement?.warnings ?? []).map(warning => ({ ...warning, target: name })));
-      const daemonPreserved = preserveDaemon && state.services.daemon === true && retirement?.daemonPreserved !== false;
-      const daemonStatus = daemonPreserved ? (state.serviceStatus?.daemon ?? state.status) : 'stopped';
-      await recordStackRuntimeUpdate(runtimeStatePath, { remoteTargets: { [name]: {
-        status: daemonStatus,
-        phase: null, error: null,
-        serviceStatus: Object.fromEntries(Object.entries(state.services).filter(([, enabled]) => enabled === true)
-          .map(([service]) => [service, service === 'daemon' ? daemonStatus : 'stopped'])),
-      } } });
+      const stateAfterRetirement = projectStackDevTargetRetirement({
+        services: state.services, preserveDaemon, retirement, previousDaemonStatus: state.serviceStatus?.daemon ?? state.status,
+      });
+      await recordStackRuntimeUpdate(runtimeStatePath, { remoteTargets: { [name]: stateAfterRetirement } });
     } catch (error) {
       if (error?.reason !== 'ssh-authentication-failed') {
         const message = redactFailureDiagnostic(error instanceof Error ? error.message : String(error), env);

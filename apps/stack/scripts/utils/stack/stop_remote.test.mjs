@@ -9,7 +9,9 @@ import { buildRemoteQaBrowserStopCommand, resolveRemoteStackStatePaths } from '.
 import { createServer } from 'node:net';
 import { once } from 'node:events';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
+import { withPatchedProcessEnv } from '../../testkit/core/env_scope.mjs';
 import { spawnDetachedInlineNodeTestProcess } from '../../testkit/core/spawn_test_process.mjs';
+import { readStackInfoSnapshot } from '../../stack/stack_info_snapshot.mjs';
 import { completeInterruptedStackStopBeforeStart, createStackRuntimeCleanupIncompleteError, stopStackWithEnv as stopStackWithEnvImpl } from './stop.mjs';
 import { captureDevTargetSyncFixture } from '../../testkit/core/dev_target_sync.mjs';
 import { runCaptureResult } from '../proc/proc.mjs';
@@ -357,6 +359,65 @@ for (const serverRunning of [true, false]) {
     assert.equal(plans[0].services.daemon, false,
       'a source Server replacement must not attest a daemon that the native retirement did not preserve');
   });
+}
+
+for (const recoveredReason of ['ports_retained', 'daemon_preserved']) {
+test(`server reload settles remote daemon custody after a lost native Stop receipt (${recoveredReason})`, async t => {
+  const f = await fixture(t);
+  withPatchedProcessEnv(t, { HAPPIER_STACK_STORAGE_DIR: f.input.env.HAPPIER_STACK_STORAGE_DIR });
+  const readInfo = () => readStackInfoSnapshot({ rootDir: f.input.rootDir, stackName: f.input.stackName,
+    synchronizeDaemonState: false,
+    // The native receipt settles Stop. No live daemon observation has arrived.
+    runRemoteProcessImpl: async () => ({ code: 255 }),
+  });
+  await recordStackRuntimeUpdate(f.statePath, { placement: { server: 'linux1' }, remoteTargets: { linux1: {
+    runtimeMode: 'source-snapshot',
+    services: { server: true, daemon: true },
+    serviceStatus: { server: 'running', daemon: 'running' },
+  } } });
+  let serverAlive = true;
+  let daemonAlive = recoveredReason === 'daemon_preserved';
+  let preserve = true;
+  let deliverReceipt = false;
+  const input = { ...f.input, preserveDaemon: true };
+  const runCaptureResultImpl = async (_command, args) => {
+    const command = String(args.at(-1));
+    if (command.includes('stack stop')) {
+      assert.equal(command.includes('--preserve-daemon'), preserve);
+      serverAlive = false;
+      if (!preserve) daemonAlive = false;
+      return deliverReceipt ? { ok: true, exitCode: 0, out: JSON.stringify({ ok: true, stopped: {
+        finalization: { finalized: true, reason: preserve ? recoveredReason : 'deleted' },
+      } }) } : { ok: false, exitCode: null, signal: 'SIGTERM' };
+    }
+    const alive = serverAlive || (!preserve && daemonAlive);
+    return { ok: !alive, exitCode: alive ? 1 : 0 };
+  };
+  const stopped = await stopStackWithEnv(input, { runCaptureResultImpl });
+  assert.equal(stopped.finalization.finalized, true);
+  assert.deepEqual(stopped.remoteRetirementPending?.map(item => item.target), ['linux1']);
+  assert.equal((await readStackRuntimeStateFile(f.statePath)).remoteTargets.linux1.serviceStatus.daemon, 'retirement-pending');
+  assert.ok((await readInfo()).runtime.health.issues.includes('stop_cleanup_incomplete'));
+
+  deliverReceipt = true;
+  const settled = await stopStackWithEnv(input, { runCaptureResultImpl });
+  assert.equal(settled.finalization.finalized, true);
+  assert.equal(settled.remoteRetirementPending, undefined);
+  assert.equal((await readInfo()).runtime.health.issues.includes('stop_cleanup_incomplete'), false);
+  const state = await readStackRuntimeStateFile(f.statePath);
+  assert.equal(state.stopRequest, null);
+  assert.equal(state.remoteTargets.linux1.serviceStatus.server, 'stopped');
+  assert.equal(state.remoteTargets.linux1.serviceStatus.daemon, daemonAlive ? 'unknown' : 'stopped');
+  if (!daemonAlive) return;
+
+  // The next full Stop still owns the preserved daemon even though the
+  // previous preserve Stop has settled and made no readiness claim.
+  preserve = false;
+  const fullStop = await stopStackWithEnv(f.input, { runCaptureResultImpl });
+  assert.equal(fullStop.finalization.finalized, true);
+  assert.equal(daemonAlive, false);
+  assert.equal(await readStackRuntimeStateFile(f.statePath), null);
+});
 }
 
 test('reachable browser cleanup failure is a typed warning without refusing stack stop', async t => {

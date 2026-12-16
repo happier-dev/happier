@@ -1232,8 +1232,12 @@ test('preserved remote daemon reconnects its original endpoint to a moved local 
   assert.equal(commands.some(command => command.includes('stack stop')), false, 'preserving a transport-only adoption releases only the local forward');
 });
 
-for (const daemonUsesCanonicalUrl of [true, false]) {
-test(`co-located server recovery retains its private port and the preserved daemon route (${daemonUsesCanonicalUrl ? 'canonical' : 'private'})`, async t => {
+for (const { daemonUsesCanonicalUrl, daemonReady, loseStopReceipt, name } of [
+  { daemonUsesCanonicalUrl: true, name: 'canonical' },
+  { daemonUsesCanonicalUrl: false, daemonReady: true, name: 'private' },
+  { daemonUsesCanonicalUrl: true, loseStopReceipt: true, name: 'lost Stop receipt' },
+]) {
+test(`co-located server recovery retains its private port and the preserved daemon route (${name})`, async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-preserved-daemon-server-forward-' });
   const localServerPort = 3027;
   const instanceId = 42;
@@ -1248,29 +1252,44 @@ test(`co-located server recovery retains its private port and the preserved daem
   });
   const children = [];
   const states = [];
+  const ready = Promise.withResolvers();
   const controller = await startStackDevTargets({
     stackName: 'agent-qa', stackBaseDir: root, sourceDir: repoDir, sourceSnapshot: true,
     localServerPort, canonicalServerUrl: `http://happier-agent-qa.localhost:${localServerPort}`,
     publicServerUrl: `http://happier-agent-qa.localhost:${localServerPort}`,
     credentialPath: join(root, 'credential'), targetPlans, instanceId,
-    onTargetStateChange: state => { states.push(state); },
+    onTargetStateChange: state => {
+      states.push(state);
+      if (state.serviceStatus.daemon === 'running') ready.resolve();
+    },
     remoteServerRuntimeConfig: remoteLightSqliteRuntimeConfig, env: {},
   }, {
     runProcess: async ({ command, args }) => {
       const remote = String(args.at(-1));
+      if (command === 'ssh' && remote.includes('stack stop')) {
+        return loseStopReceipt ? { code: 255, err: 'Connection closed after dispatch' }
+          : { code: 0, out: JSON.stringify({ ok: true, stopped: {
+            finalization: { finalized: true, reason: 'daemon_preserved' },
+          } }) };
+      }
+      if (command === 'ssh' && remote.includes('--check-placement')) {
+        return { code: 0, out: JSON.stringify({ retainedRemoteData: true }) };
+      }
       if (command === 'ssh' && remote.includes('sourceRuntimeIdentities')) return { code: 0, out: JSON.stringify({
-        sourceRuntimeIdentities: { daemon: { selected: 'preserved', loaded: 'preserved' } },
+        sourceRuntimeIdentities: {
+          daemon: { selected: 'preserved', loaded: 'preserved' },
+          server: { selected: 'replacement', loaded: 'replacement' },
+        },
         daemonServerUrl: `http://127.0.0.1:${daemonUsesCanonicalUrl ? localServerPort : incumbentServerPort}`,
         serverPort: incumbentServerPort,
       }) };
       return { code: 0 };
     },
-    runCommand: async () => ({ code: 0, out: JSON.stringify({ retainedRemoteData: true }) }),
     spawnProcess: input => { const child = { ...input, exitCode: null }; children.push(child); return child; },
     stopProcess: async child => { child.exitCode = 0; },
     waitForProcess: async () => new Promise(() => {}),
-    waitForServerReady: async () => new Promise(() => {}),
-    waitForDaemonReady: async () => new Promise(() => {}),
+    waitForServerReady: async () => { if (!daemonReady) await new Promise(() => {}); },
+    waitForDaemonReady: async () => { if (!daemonReady) await new Promise(() => {}); },
   });
   try {
     const expectedPrivatePort = incumbentServerPort;
@@ -1303,7 +1322,84 @@ test(`co-located server recovery retains its private port and the preserved daem
       error => error?.code === 'ESERVERTOPOLOGYFOREIGN',
       'a genuinely foreign listener remains a fail-closed startup refusal',
     );
+    if (loseStopReceipt) {
+      await assert.rejects(controller.close({ preserveDaemon: true }), /prior Stack retirement failed/);
+      assert.equal(states.at(-1).phase, 'stop');
+      assert.equal(states.at(-1).serviceStatus.daemon, 'failed');
+    } else {
+      if (daemonReady) await ready.promise;
+      await controller.close({ preserveDaemon: true });
+      assert.equal(states.at(-1).serviceStatus.daemon, daemonReady ? 'running' : 'unknown');
+      assert.equal(states.at(-1).serviceStatus.server, 'stopped');
+    }
   } finally { await controller.close({ preserveDaemon: true }); }
+});
+}
+
+for (const loseReceipt of [false, true]) {
+test(`startup rollback keeps adopted daemon custody (${loseReceipt ? 'lost Stop receipt' : 'confirmed preservation'})`, { timeout: 10_000 }, async t => {
+  const { root } = await createTempFixture(t, { prefix: 'hstack-preserved-daemon-rollback-' });
+  const target = { name: 'linux3', platform: 'posix', ssh: 'linux3-ssh', repoDir: '/remote/repo', cliHomeDir: '/remote/home' };
+  const expoTarget = { ...target, name: 'linux4', ssh: 'linux4-ssh', remoteServerPort: 3028 };
+  const targetPlans = resolvePreservedDaemonTargetPlans({
+    targetPlans: [
+      { target, services: { server: true, expo: false, daemon: false } },
+      { target: expoTarget, services: { server: false, expo: true, daemon: false } },
+    ],
+    targets: [target, expoTarget],
+    runtimeState: { remoteTargets: { [target.name]: { services: { daemon: true }, serviceStatus: { daemon: 'running' } } } },
+    daemonRequested: false,
+  });
+  const workerStarted = Promise.withResolvers();
+  const states = [];
+  let serverStarted = false;
+  await assert.rejects(startStackDevTargets({
+    stackName: 'agent-qa', stackBaseDir: root, sourceDir: repoDir, localServerPort: 3027,
+    publicServerUrl: 'http://127.0.0.1:3027',
+    remoteServerRuntimeConfig: remoteLightSqliteRuntimeConfig,
+    targetPlans, onTargetStateChange: state => states.push(state), env: {},
+  }, {
+    runProcess: async ({ command, args }) => {
+      const remote = String(args.at(-1));
+      if (command === 'ssh' && remote.includes('daemonServerUrl')) {
+        return { code: 0, out: JSON.stringify({ daemonServerUrl: 'http://127.0.0.1:3027', serverPort: 43865 }) };
+      }
+      if (command === 'ssh' && remote.includes('hasTrustedStackRuntimeLifecycle')) {
+        return { code: args.includes(expoTarget.ssh) ? 1 : 0 };
+      }
+      if (command === 'ssh' && remote.includes('stack stop')) {
+        if (args.includes(expoTarget.ssh)) {
+          await workerStarted.promise;
+          return { code: 1, out: JSON.stringify({ ok: false, stopped: {
+            finalization: { finalized: false, reason: 'cleanup_incomplete' },
+          } }) };
+        }
+        assert.match(remote, /--preserve-daemon/);
+        if (serverStarted && loseReceipt) return { code: 255, err: 'Connection closed after dispatch' };
+        return { code: 0, out: JSON.stringify({ ok: true, stopped: {
+          finalization: { finalized: true, reason: 'daemon_preserved' },
+        } }) };
+      }
+      return { code: 0 };
+    },
+    runDependencyBootstrap: successfulDependencyBootstrap,
+    waitForRetry: async () => new Promise(() => {}),
+    spawnProcess: input => {
+      if (input.command === 'ssh' && input.args.includes(target.ssh) && input.args.at(-1).includes('stack dev')) {
+        assert.match(input.args.at(-1), /--no-daemon/);
+        serverStarted = true;
+        workerStarted.resolve();
+      }
+      return { ...input, exitCode: null };
+    },
+    stopProcess: async child => { child.exitCode = 0; },
+    waitForProcess: async () => new Promise(() => {}),
+    waitForServerReady: async () => new Promise(() => {}),
+  }), { code: 'EDEVTARGETRETIREMENTREFUSED' });
+  assert.equal(serverStarted, true);
+  const settled = states.findLast(state => state.name === target.name);
+  assert.equal(settled.serviceStatus.daemon, loseReceipt ? 'failed' : 'unknown');
+  if (!loseReceipt) assert.equal(settled.serviceStatus.server, 'stopped');
 });
 }
 

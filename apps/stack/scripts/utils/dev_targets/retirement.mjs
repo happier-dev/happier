@@ -5,6 +5,20 @@ import { describeStackRuntimeCleanupFailure } from '../stack/stop_failure.mjs';
 import { readRetainedNamedQaCuts } from '../../stack/qa_green.mjs';
 import { resolveStacksStorageRoot } from '../stack/repo_stack_identity.mjs';
 
+export function projectStackDevTargetRetirement({ services, preserveDaemon, retirement, previousDaemonStatus }) {
+  const daemonPreserved = preserveDaemon && services.daemon === true && retirement?.daemonPreserved !== false;
+  const hasReadinessObservation = ['running', 'sign-in-required', 'reload-required'].includes(previousDaemonStatus);
+  // A preserve Stop retains native command custody even if no daemon is alive.
+  const daemonStatus = daemonPreserved ? (hasReadinessObservation ? previousDaemonStatus : 'unknown') : 'stopped';
+  return {
+    status: daemonStatus,
+    phase: null,
+    error: null,
+    serviceStatus: Object.fromEntries(Object.entries(services).filter(([, enabled]) => enabled === true)
+      .map(([service]) => [service, service === 'daemon' ? daemonStatus : 'stopped'])),
+  };
+}
+
 // Startup replacement, supervisor shutdown and an interrupted parent stop all
 // delegate retirement to the native Stack owner. Transport loss is not cleanup.
 export async function retireStackDevTarget({ target, options, sourceDir, sshArgs = [], env, probeBeforeStop = true },
@@ -40,10 +54,10 @@ export async function retireStackDevTarget({ target, options, sourceDir, sshArgs
       ...(daemonAbsent ? { daemonPreserved: false } : {}) };
   }
   // Cleanup can terminate its transport without publishing an exit status.
-  // The same fresh absence probe proves retirement for every failed terminal
-  // result; a signal or missing code alone never proves that Sessions are gone.
+  // The absence probe can recover a lost Stop result only when no daemon
+  // disposition is needed. It still supplies transport diagnostics either way.
   const retirementProbe = await probe();
-  if (retirementProbe?.code === 0) {
+  if (!needsDaemonDisposition && retirementProbe?.code === 0) {
     logger.warn?.(`[dev-targets] ${target.name} prior Stack retirement transport closed (code=${String(result?.code ?? 'unknown')}) after cleanup was verified`);
     return;
   }

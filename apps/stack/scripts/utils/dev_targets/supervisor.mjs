@@ -39,7 +39,7 @@ import {
 import { defaultSpawnProcess as spawnDevTargetProcess, inspectDevTargetSync, runDevTargetCommand, runDevTargetDependencyBootstrap } from './executor.mjs';
 import { startDevTargetRuntime } from './managed_runtime.mjs';
 import { repairRecoverableDevTargetSyncConflicts } from './sync_service.mjs';
-import { retireStackDevTarget } from './retirement.mjs';
+import { projectStackDevTargetRetirement, retireStackDevTarget } from './retirement.mjs';
 import { waitForExpoMetroRunning } from '../expo/expo.mjs';
 import { resolveServerReadyTimeoutMs, waitForServerReady as waitForHappierServerReady } from '../server/server.mjs';
 import { parseDaemonReadinessLine } from './daemon_readiness.mjs';
@@ -565,6 +565,7 @@ export async function startStackDevTargets(
   // Only verified loaded identities can authorize retained-runtime recovery.
   const sourceRuntimeObservationsByTarget = new Map();
   const sourcePreparationsByTarget = new Map();
+  const daemonStatusByTarget = new Map();
   const targetFailuresByTarget = new Map();
   const provisionedTargets = new Set();
   const deferredCompanionPreparationsByTarget = new Map();
@@ -614,6 +615,7 @@ export async function startStackDevTargets(
         .filter(([, enabled]) => enabled === true)
         .map(([service]) => [service, details.serviceStatus?.[service] ?? status]),
     );
+    if (plan.services.daemon) daemonStatusByTarget.set(plan.target.name, serviceStatus.daemon);
     // Native incarnation and listener port are internal startup evidence, not
     // remote-target projection fields (the controller has its own runtime owner).
     const { startedAt: _sourceStartedAt, serverPort: _nativeServerPort, ...sourceRuntimeObservation } = sourceSnapshot
@@ -655,6 +657,28 @@ export async function startStackDevTargets(
       );
     }
   };
+  const retireRemoteTarget = (target, options, { probeBeforeStop = true } = {}) => retireStackDevTarget({
+    target, options, sourceDir, sshArgs: syncProject.openSsh.sshArgs, env: infraEnv, probeBeforeStop,
+  }, { runProcess, logger });
+  const retireAndPublishTarget = async (plan, preserveDaemon) => {
+    const { target, services } = plan;
+    try {
+      // Launch options omit adopted daemons. Retirement consumes plan custody.
+      const retirement = startedRemoteTargets.has(target.name) || !preserveDaemon
+        ? await retireRemoteTarget(target, {
+          ...remoteStackOptionsByTarget.get(target.name), services, preserveDaemon,
+        }, { probeBeforeStop: false })
+        : null;
+      const { status, ...details } = projectStackDevTargetRetirement({
+        services, preserveDaemon, retirement, previousDaemonStatus: daemonStatusByTarget.get(target.name),
+      });
+      await publishTargetState(plan, status, details);
+    } catch (error) {
+      await publishTargetState(plan, 'failed', { phase: 'stop', error: error instanceof Error ? error.message : String(error),
+        failure: { code: 'remote_target_stop_failed', ...readSourceReloadRefusal(error, infraEnv) } });
+      throw error;
+    }
+  };
   try {
     syncProject = await ensureDevTargetSyncProject({
       stackBaseDir: syncStackBaseDir,
@@ -672,9 +696,6 @@ export async function startStackDevTargets(
     // Native control transport recovers a refused session before dispatch.
     // Foreground forwards and retirement retain their own transport custody.
     const openSsh = syncProject.openSsh;
-    const retireRemoteTarget = (target, options, { probeBeforeStop = true } = {}) => retireStackDevTarget({
-      target, options, sourceDir, sshArgs: openSsh.sshArgs, env: infraEnv, probeBeforeStop,
-    }, { runProcess, logger });
     const mutagenEnv = syncProject.env;
     const mutagenMonitorEnv = {
       ...mutagenEnv,
@@ -1790,21 +1811,10 @@ export async function startStackDevTargets(
           if (isSuperseded) break;
           const { target } = plan;
           if (!startedRemoteTargets.has(target.name) && !plan.preserveDaemon) continue;
-          const options = remoteStackOptionsByTarget.get(target.name);
           try {
-            const retirement = startedRemoteTargets.has(target.name) || !preserveDaemon
-              ? await retireRemoteTarget(target, { ...options, preserveDaemon }, { probeBeforeStop: false })
-              : null;
-            const daemonPreserved = preserveDaemon && plan.services.daemon === true && retirement?.daemonPreserved !== false;
-            await publishTargetState(plan, daemonPreserved ? 'running' : 'stopped', {
-              phase: null, error: null,
-              serviceStatus: Object.fromEntries(Object.entries(plan.services).filter(([, enabled]) => enabled === true)
-                .map(([service]) => [service, daemonPreserved && service === 'daemon' ? 'running' : 'stopped'])),
-            });
+            await retireAndPublishTarget(plan, preserveDaemon);
           } catch (error) {
             stopFailure ??= error;
-            await publishTargetState(plan, 'failed', { phase: 'stop', error: error instanceof Error ? error.message : String(error),
-              failure: { code: 'remote_target_stop_failed', ...readSourceReloadRefusal(error, infraEnv) } });
           }
         }
         for (const worker of workersByTarget.values()) {
@@ -1825,14 +1835,7 @@ export async function startStackDevTargets(
     if (syncProject && !isSuperseded) for (const plan of servicePlans) {
       const { target } = plan;
       if (!startedRemoteTargets.has(target.name)) continue;
-      try {
-        await retireStackDevTarget({ target, options: remoteStackOptionsByTarget.get(target.name), sourceDir,
-          sshArgs: syncProject.openSsh.sshArgs, env: infraEnv, probeBeforeStop: false }, { runProcess, logger });
-        await publishTargetState(plan, 'stopped', { phase: null, error: null });
-      } catch (cleanupError) {
-        await publishTargetState(plan, 'failed', { phase: 'stop', error: cleanupError instanceof Error ? cleanupError.message : String(cleanupError),
-          failure: { code: 'remote_target_stop_failed', ...readSourceReloadRefusal(cleanupError, infraEnv) } });
-      }
+      await retireAndPublishTarget(plan, plan.preserveDaemon === true).catch(() => {});
     }
     for (const worker of workersByTarget.values()) {
       await stopProcess(worker).catch(() => {});
