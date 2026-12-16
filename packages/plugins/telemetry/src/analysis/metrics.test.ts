@@ -21,6 +21,15 @@ describe('retained metric window arithmetic', () => {
   expect(Object.values(result.producers[0]!)).not.toContain(undefined);
   expect(analyzeMetricWindow([{...sum(0,1000),value:'9223372036854775700'},{...sum(0,3000),value:'9223372036854775715'}],{since:1000,until:3000,statistic:'sum'})).toMatchObject({status:'complete',value:15});
  });
+ it('keeps cumulative streams with different dimensional value types distinct', () => {
+  const numeric = { ...sum(10, 1000), dimensions: { code: 2 } };
+  const textual = { ...sum(100, 1000), dimensions: { code: '2' } };
+  const points = [numeric, textual,
+   { ...numeric, timeUnixNano: '2000000000', value: 13 },
+   { ...textual, timeUnixNano: '2000000000', value: 106 }];
+  expect(analyzeMetricWindow(points, { since: 1000, until: 2000, statistic: 'sum' }))
+   .toMatchObject({ status: 'complete', value: 9, reasons: [] });
+ });
  it('uses observed complete emitter intervals inside arbitrary person windows without inventing boundary data', () => {
   const result=analyzeMetricWindow([sum(20,1000),sum(25,2000),sum(35,3000)],{since:500,until:3500,statistic:'sum'});
   expect(result).toMatchObject({status:'partial',value:15,reasons:['boundary_gap'],observedWindow:{since:1000,until:3000}});

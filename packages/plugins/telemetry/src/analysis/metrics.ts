@@ -1,3 +1,4 @@
+import { metricSeriesKey } from '../otlp/metricSeriesKey.js';
 import type { NormalizedMetricPoint } from '../otlp/types.js';
 import type { DatabaseTelemetryMetricIntervalV1 } from '@happier-dev/database-protocol';
 export type MetricInterval = DatabaseTelemetryMetricIntervalV1;
@@ -11,7 +12,6 @@ export type MetricWindowAnalysis = Readonly<{
 }>;
 
 type IntervalPoint = { point: NormalizedMetricPoint; since: number; until: number };
-const compareAnalysisDimensionKey = (left: string, right: string): number => (left < right ? -1 : left > right ? 1 : 0);
 const time = (value:string) => Number(BigInt(value)) / 1_000_000;
 function sameNumberArray(left:readonly number[],right:readonly number[]):boolean {
  if(left===right)return true;
@@ -24,27 +24,6 @@ function producerIdentityKey(point:NormalizedMetricPoint):string {
  const version=point.serviceVersion===undefined?'0':`1:${point.serviceVersion.length}:${point.serviceVersion}`;
  const instance=point.serviceInstanceId===undefined?'0':`1:${point.serviceInstanceId.length}:${point.serviceInstanceId}`;
  return `${name}|${version}|${instance}`;
-}
-function encodeOptionalField(value:string|undefined):string {
- return value===undefined?'0':`1:${value.length}:${value}`;
-}
-function inMemorySeriesKey(point:NormalizedMetricPoint):string {
- let key=`${encodeOptionalField(point.name)}|${encodeOptionalField(point.unit)}|${point.metricType}|${point.temporality}|`+
-  `${encodeOptionalField(point.scopeName)}|${encodeOptionalField(point.scopeVersion)}|`+
-  `${encodeOptionalField(point.resourceSchemaUrl)}|${encodeOptionalField(point.scopeSchemaUrl)}|`+
-  `${encodeOptionalField(point.serviceName)}|${encodeOptionalField(point.serviceVersion)}|`+
-  `${encodeOptionalField(point.serviceInstanceId)}|${encodeOptionalField(point.streamIdentity)}|`+
-  `${point.metricType==='sum'?String(point.isMonotonic):'-'}`;
- const dimKeys=Object.keys(point.dimensions);
- if(dimKeys.length>0) {
-  if(dimKeys.length>1) dimKeys.sort(compareAnalysisDimensionKey);
-  for(let i=0;i<dimKeys.length;i++) {
-   const k=dimKeys[i]!;
-   const v=String(point.dimensions[k]);
-   key+=`|${k.length}:${k}=${v.length}:${v}`;
-  }
- }
- return key;
 }
 function numeric(value:number|string,reasons:Set<string>):number|undefined {
  const result=Number(value);
@@ -138,8 +117,8 @@ export function analyzeMetricWindow(points:readonly NormalizedMetricPoint[],opti
  if(!unit&&statistic!=='count')reasons.add('unknown_unit');
  if(inWindow.some(point=>point.name!==first.name||(statistic!=='count'&&point.unit!==unit)||point.metricType!==first.metricType))reasons.add('incompatible_series');
  const series=new Map<string,NormalizedMetricPoint[]>();
- for(const point of selected){const key=inMemorySeriesKey(point);const group=series.get(key)??[];group.push(point);series.set(key,group);}
- if(first.metricType==='gauge'&&statistic==='latest'&&new Set(inWindow.map(inMemorySeriesKey)).size>1)reasons.add('multiple_gauge_series');
+ for(const point of selected){const key=metricSeriesKey(point);const group=series.get(key)??[];group.push(point);series.set(key,group);}
+ if(first.metricType==='gauge'&&statistic==='latest'&&new Set(inWindow.map(metricSeriesKey)).size>1)reasons.add('multiple_gauge_series');
  const intervals:IntervalPoint[]=[];
  const naturalIntervals:IntervalPoint[]=[];
  for(const rawGroup of series.values()) {

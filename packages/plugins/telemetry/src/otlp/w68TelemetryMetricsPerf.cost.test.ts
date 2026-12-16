@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { normalizeOtlpEnvelope } from "./normalization.js";
-import { metricSeriesKey } from "../store/metrics.js";
+import { metricSeriesKey } from "./metricSeriesKey.js";
 import { analyzeMetricWindow } from "../analysis/metrics.js";
 
 afterEach(() => {
@@ -60,7 +60,6 @@ describe("W68-PLUGINS-CHAN-P7 Telemetry metrics performance cost contracts", () 
     });
     expect(["complete", "partial", "inconclusive"]).toContain(analysis.status);
 
-    // On HEAD: calls String.prototype.localeCompare hundreds of times across metricAttributeIdentity + metricSeriesKey + inMemorySeriesKey.
     expect(localeCompareSpy).toHaveBeenCalledTimes(0);
   });
 });
