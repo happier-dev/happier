@@ -21,7 +21,7 @@ describe('buildHandoffSessionMetadataFromTrackedSession', () => {
     it('passes only canonical identity and descriptor facts to the current Agent handoff leaf', async () => {
         const inputMetadata = {
             machineId: 'machine-session-handoff',
-            path: '/repo-source-current',
+            path: '/repo-source-current ',
             homeDir: '/Users/target',
             flavor: 'claude',
             runtimeDescriptorV1: {
@@ -79,7 +79,7 @@ describe('buildHandoffSessionMetadataFromTrackedSession', () => {
         expect(buildRuntimeLocalMetadata).toHaveBeenCalledWith({
             identity: {
                 machineId: 'machine-session-handoff',
-                workingDirectory: '/repo-source-current',
+                workingDirectory: '/repo-source-current ',
                 transcriptStorage: 'direct',
                 vendorResumeId: 'provider-handoff-private-operation',
             },
@@ -119,6 +119,24 @@ describe('buildHandoffSessionMetadataFromTrackedSession', () => {
         });
 
         expect(metadata).toBeNull();
+    });
+
+    it('preserves the tracked workspace in handoff metadata before a runner reports', async () => {
+        const metadata = await buildHandoffSessionMetadataFromTrackedSession({
+            trackedSession: {
+                startedBy: 'daemon',
+                pid: 235,
+                happySessionId: 'sess_handoff_fallback',
+                spawnOptions: {
+                    directory: '/repo-source ',
+                    backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+                },
+            } as never,
+            machineId: 'machine-source',
+            fallbackHomeDir: '/Users/source',
+        });
+
+        expect(metadata?.exportMetadata).toMatchObject({ path: '/repo-source ' });
     });
 
     it('does not masquerade a configured ACP backend as an Agent when webhook metadata is missing', async () => {

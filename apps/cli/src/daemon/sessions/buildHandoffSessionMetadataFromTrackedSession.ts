@@ -10,6 +10,7 @@ import type { TrackedSession } from '../types';
 import { resolveConcreteBackendTargetRefV2 } from '@/session/backendTargets/resolveConcreteBackendTargetRefs';
 import { ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 
 function asMetadataRecord(value: unknown): Metadata | null {
@@ -50,10 +51,7 @@ function resolveTrackedSessionFallbackMetadata(params: Readonly<{
     machineId?: string;
     fallbackHomeDir?: string;
 }>): Record<string, unknown> | null {
-    const sourcePath =
-        typeof params.trackedSession.spawnOptions?.directory === 'string'
-            ? params.trackedSession.spawnOptions.directory.trim()
-            : '';
+    const sourcePath = readWorkspacePathSpellingV1(params.trackedSession.spawnOptions?.directory);
     const machineId = typeof params.machineId === 'string' ? params.machineId.trim() : '';
     const fallbackHomeDir = typeof params.fallbackHomeDir === 'string' ? params.fallbackHomeDir.trim() : '';
     const homeDir = fallbackHomeDir;
@@ -116,7 +114,7 @@ export async function buildHandoffSessionMetadataFromTrackedSession(params: Read
             : null;
         const identity = {
             machineId: normalizeOptionalString(metadata.machineId),
-            workingDirectory: normalizeOptionalString(metadata.path),
+            workingDirectory: readWorkspacePathSpellingV1(metadata.path),
             transcriptStorage: normalizeTranscriptStorage(
                 params.trackedSession.spawnOptions?.transcriptStorage,
             ),

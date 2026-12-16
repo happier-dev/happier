@@ -8,6 +8,7 @@ import type {
 import {
     mapExternalTakeoverLaunchPlanToSpawnOptions,
 } from './mapExternalTakeoverLaunchPlanToSpawnOptions';
+import { resolvePreparedSessionDirectory } from '@/daemon/startup/resolvePreparedSessionDirectory';
 
 type TargetAgent = Parameters<
     typeof mapExternalTakeoverLaunchPlanToSpawnOptions
@@ -52,6 +53,22 @@ function resolvedIdentity(
 }
 
 describe('mapExternalTakeoverLaunchPlanToSpawnOptions', () => {
+    it('uses the selected workspace even when the linked Session retains a foreign cwd', () => {
+        const options = mapExternalTakeoverLaunchPlanToSpawnOptions({
+            plan: {},
+            targetDirectory: '/mnt/c/workspace',
+            resolvedIdentity: resolvedIdentity(),
+            linkedSessionId: 'session-linked',
+            targetAgent: targetAgent(),
+        });
+        if (!options) throw new Error('Expected takeover launch options');
+        expect(resolvePreparedSessionDirectory({
+            options,
+            normalizedExistingSessionId: 'session-linked',
+            ownerMetadata: null,
+            existingSessionWorkspacePath: 'C:\\workspace',
+        })).toMatchObject({ directory: '/mnt/c/workspace', directoryKind: 'path' });
+    });
     it('copies the validated Agent-owned runtime descriptor without generic interpretation', () => {
         const runtimeDescriptorV1 = {
             v: 1 as const,
@@ -113,6 +130,7 @@ describe('mapExternalTakeoverLaunchPlanToSpawnOptions', () => {
             }),
         })).toEqual({
             directory: '/workspace/fresh',
+            attachMetadataIdentityPolicy: 'replace_with_runtime_identity',
             agentTarget: {
                 kind: 'agent',
                 identity: {
@@ -191,6 +209,7 @@ describe('mapExternalTakeoverLaunchPlanToSpawnOptions', () => {
             }),
         })).toEqual({
             directory: '/workspace/custom',
+            attachMetadataIdentityPolicy: 'replace_with_runtime_identity',
             agentTarget: {
                 kind: 'agent',
                 identity: {

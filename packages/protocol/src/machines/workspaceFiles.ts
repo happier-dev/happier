@@ -54,7 +54,7 @@ export const DaemonWorkspaceFileExecResultSchema = lazyZodSchema(() => z.strictO
 export type DaemonWorkspaceFileExecResult = z.infer<typeof DaemonWorkspaceFileExecResultSchema>;
 
 export const DaemonWorkspaceFileListRequestSchema = lazyZodSchema(() => z.strictObject({
-  rootPath: z.string().check(z.trim(), z.minLength(1), z.maxLength(10_000)),
+  rootPath: z.string().check(z.minLength(1), z.maxLength(10_000), z.refine(value => value.trim().length > 0)),
   workspace: z.optional(ManagedWorkspaceAddressV2Schema),
   query: z.optional(z.string().check(maxCodeUnits(WORKSPACE_FILE_LIST_MAX_QUERY_CODE_UNITS))),
   glob: z.optional(z.string().check(z.minLength(1), maxCodeUnits(WORKSPACE_FILE_LIST_MAX_QUERY_CODE_UNITS))),

@@ -234,6 +234,7 @@ export type ExecuteSpawnSessionRequestParams = Readonly<{
     sessionHost?: import('../sessionHost/daemonSessionHost').DaemonSessionHost;
     readAccountChangesCheckpoint?: () => AccountChangesCheckpoint | undefined;
     freshCallerDemand?: AbortSignal;
+    requiredWorkspaceDirectory?: string;
     /** This daemon's Machine id: carried in the session host's launch record. */
     machineId?: string;
     readSpawnFailureLimits?: SpawnFailureLimitsReader;
@@ -544,6 +545,7 @@ export async function executeSpawnSessionRequest(
         if (prepared.effectiveResume) {
             const admission = await resolveExistingSessionSpawnPreGate({
                 existingSessionId: prepared.normalizedExistingSessionId,
+                requiredWorkspaceDirectory: params.requiredWorkspaceDirectory,
                 providerConversation: { backendTarget: prepared.effectiveBackendTargetV2, resumeId: prepared.effectiveResume },
                 trackedSessionsByKey: params.trackedSessionsByKey,
                 probeSessionRunnerPresence: async (sessionId) => await probeSessionRunnerPresence({

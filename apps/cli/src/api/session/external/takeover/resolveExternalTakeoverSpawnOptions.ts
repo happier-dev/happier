@@ -6,6 +6,7 @@ import {
 } from '@happier-dev/plugin-sdk/sessions/external';
 
 import { activateAgentRuntimeContributionOnDemand } from '@/agent/runtime/registry/activationDemand';
+import { ensureSessionDirectory } from '@/daemon/startup/ensureSessionDirectory';
 import {
   hasConnectedServiceBindings,
   mergeConnectedServiceRuntimeSnapshots,
@@ -257,6 +258,17 @@ export async function resolveExternalTakeoverSpawnOptions({
   const signal = params.signal ?? new AbortController().signal;
   const resolved = await resolveExternalTakeoverLaunchPlan({ ...params, signal });
   if (!resolved.ok) return resolved;
+
+  // Persisted takeover stages history and workspace media before spawning.
+  // Use the same native preparation as spawn before handing off to that stage.
+  if (params.transcriptStorage === 'persisted') {
+    if (signal.aborted) return { ok: false, code: 'cancelled' };
+    const workspace = await ensureSessionDirectory({
+      directory: resolved.value.options.directory,
+      approvedNewDirectoryCreation: resolved.value.options.approvedNewDirectoryCreation === true,
+    });
+    if (!workspace.ok) return { ok: false, code: 'invalid_request' };
+  }
 
   const snapshot = mergeConnectedServiceRuntimeSnapshots(
     readConnectedServiceRuntimeSnapshot(params.linked.metadata),

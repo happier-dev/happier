@@ -65,6 +65,7 @@ export function mapExternalTakeoverLaunchPlanToSpawnOptions(params: Readonly<{
         directory: params.targetDirectory,
         agentTarget: agentTarget.data,
         existingSessionId: params.linkedSessionId,
+        attachMetadataIdentityPolicy: 'replace_with_runtime_identity',
         resume: params.resolvedIdentity.remoteSessionId,
         approvedNewDirectoryCreation: true,
         ...(params.terminal ? { terminal: params.terminal } : {}),

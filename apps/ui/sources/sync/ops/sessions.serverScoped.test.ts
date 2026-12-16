@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { SessionModelSelectionV1Schema} from '@happier-dev/protocol/providers/selection/v1';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { SessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
@@ -275,12 +276,13 @@ describe('session resume and fork routing through the Home and Account boundary'
         expect(resumeRequests()[0]?.payload).not.toHaveProperty('executionAuthorization');
     });
 
-    it.each(['pending', 'explicit'] as const)('normalizes foreign Machine broker failures and opened outcomes during %s resume', async surface => {
+    it.each(['pending', 'explicit', 'automated-operation', 'automated-action'] as const)('normalizes foreign Machine broker failures and opened outcomes during %s resume', async surface => {
         const serverIdentityId = `srv_foreign_${surface}_resume`;
         home = await boundary.addHome(`https://foreign-${surface}-resume.test`, 'requester', { serverIdentityId });
         const machineId = `foreign-${surface}-machine`;
-        setSession('session-1', { active: false,
-            metadata: metadata.MetadataSchema.parse({ path: '/tmp', host: 'guest.local', machineId }) });
+        const sessionId = surface === 'automated-action' ? 'c123456789012345678901234' : 'session-1';
+        setSession(sessionId, { active: false,
+            metadata: metadata.MetadataSchema.parse({ path: '/tmp', host: 'guest.local', machineId, flavor: 'claude', claudeSessionId: 'native-session' }) });
         const machine = { ...machineFixtures.createPlainMachineRowFixture({ id: machineId, accountId: 'machine-owner' }),
             installationPublicKey: encodeBase64(nacl.sign.keyPair().publicKey, 'base64') };
         const originalHttp = respondHttp;
@@ -288,6 +290,11 @@ describe('session resume and fork routing through the Home and Account boundary'
         let brokerAvailable = false;
         const brokerDetail = { kind: 'launch_error', code: 'broker_unavailable', message: 'Broker transport is unavailable' };
         const paths: string[] = [];
+        const selectedDirectory = {
+            directory: '/tmp/selected workspace ', attachMetadataIdentityPolicy: 'replace_with_runtime_identity',
+            approvedNewDirectoryCreation: false,
+        } as const;
+        const authorityCeilings: Array<string | null> = [];
         respondHttp = async (input, init) => {
             const path = new URL(String(input)).pathname;
             paths.push(path);
@@ -304,22 +311,42 @@ describe('session resume and fork routing through the Home and Account boundary'
                 } });
             }
             if (path === '/v1/actions/session.open') {
+                authorityCeilings.push(new Headers(init?.headers).get(AUTHORITY_CEILING_HEADER_V1));
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                if (surface === 'automated-operation' || surface === 'automated-action') {
+                    expect(request.envelope).toMatchObject({ v: 1, input: { resumeRequest: selectedDirectory } });
+                }
                 if (!brokerAvailable) return Response.json({ v: 1, actionId: 'session.open', requestId: request.envelope.requestId,
                     execution: { ok: false, errorCode: 'resume_failed', error: brokerDetail.message,
                         details: { errorDetail: brokerDetail } } });
                 opened = true;
                 // The daemon Action publishes opened, rather than a spawn RPC's success discriminator.
                 return Response.json({ v: 1, actionId: 'session.open', requestId: request.envelope.requestId,
-                    execution: { ok: true, result: { ok: true, status: 'opened', sessionId: 'session-1', serverId: serverIdentityId,
-                        address: { serverId: serverIdentityId, sessionId: 'session-1' } } } });
+                    execution: { ok: true, result: { ok: true, status: 'opened', sessionId, serverId: serverIdentityId,
+                        address: { serverId: serverIdentityId, sessionId } } } });
             }
             return await originalHttp(input, init);
         };
         boundary.setHttpResponder(createSessionReadBatchFetchBoundary(respondHttp));
+        if (surface === 'automated-action') {
+            brokerAvailable = true;
+            const { createDefaultActionExecutor } = await import('./actions/defaultActionExecutor');
+            const result = await createDefaultActionExecutor().execute('session.open', {
+                sessionId, serverId: home.id, intent: 'resume',
+                resumeRequest: { type: 'resume-session', sessionId, backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+                    ...selectedDirectory },
+            }, { serverId: home.id, surface: 'ui', authority: 'account_automation', actionRequestId: 'exact-automated-resume', bypassApprovals: true });
+            expect(result).toMatchObject({ ok: true, result: { status: 'opened' } });
+            expect(authorityCeilings).toEqual(['account_automation']);
+            expect(resumeRequests()).toHaveLength(0);
+            return;
+        }
         const resume = () => surface === 'pending'
             ? ops.ensureSessionRuntimeForPendingInput(resumeOptions({ machineId }))
-            : ops.resumeSession(resumeOptions({ machineId }));
+            : ops.resumeSession(resumeOptions({ machineId,
+                ...(surface === 'automated-operation' ? { ...selectedDirectory, preferRequestedMachineTarget: true,
+                    executionAuthority: 'account_automation' as const } : {}),
+            }));
         const unavailable = await resume();
         expect(unavailable).toEqual(surface === 'pending' ? { type: 'pending' } : {
             type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED, rpcErrorCode: brokerDetail.code,
@@ -331,6 +358,7 @@ describe('session resume and fork routing through the Home and Account boundary'
         expect(opened, JSON.stringify({ result, paths })).toBe(true);
         expect(result).toMatchObject({ type: 'success', sessionId: 'session-1' });
         expect(resumeRequests()).toHaveLength(0);
+        if (surface === 'automated-operation') expect(authorityCeilings).toEqual(['account_automation', 'account_automation']);
     });
 
     it.each([SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED])(

@@ -42,6 +42,7 @@ import { installDaemonMachineAdmissionTransport } from './machineAdmissionTransp
 import { createSessionSecretRequestTargetResolver } from './sessions/sessionSecretRequests';
 import { createClientActionReverseDispatcher } from '@/session/actions/clientActionReverseDispatch';
 import { TrackedSession } from './types';
+import { readTrackedSessionDirectory } from './sessions/readTrackedSessionDirectory';
 import { MachineMetadata } from '@/api/types';
 import type { SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { prepareProjectOpenReceiptPersistence, type RetainedProjectOpenReceipt } from './actionOperations/projectOpenReceiptPersistence';
@@ -1234,8 +1235,6 @@ export async function startDaemon(
     };
 
     const trackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>();
-    const readTrackedSessionDirectory = (tracked: TrackedSession) =>
-      tracked.runnerAgentInvocationContext?.cwd ?? tracked.spawnOptions?.directory ?? tracked.happySessionMetadataFromLocalWebhook?.path;
     let releaseAcpCatalogHydrationObserver: (() => void) | undefined;
     let storageModelPacks: DaemonPublicVoiceModelPackRuntime | null = null;
     let residentVoiceWorker: VoiceInferenceWorkerHandle | null = null;

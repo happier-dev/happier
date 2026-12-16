@@ -100,6 +100,22 @@ describe('buildInactiveSessionResumeSpawnOptions', () => {
     } finally { Object.defineProperty(process, 'platform', platformDescriptor); }
   });
 
+  it.skipIf(process.platform === 'win32')('resumes the exact workspace when its directory name ends with a space', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-inactive-workspace-spelling-'));
+    const directory = join(root, 'workspace ');
+    try {
+      await mkdir(directory);
+      const options = buildInactiveSessionResumeSpawnOptions({ sessionId: 'inactive-workspace',
+        rawSession: { machineId: 'machine-1' },
+        metadata: { machineId: 'machine-1', path: directory, flavor: 'codex' },
+      });
+      expect(options).toMatchObject({ directory });
+      expect(await executeNativeSessionDirectoryPreparation({ kind: 'session.directory.prepare',
+        request: { directory: { kind: 'path', path: options!.directory } }, approvedNewDirectoryCreation: false,
+      })).toMatchObject({ ok: true, directory });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('refuses directory carriers that disagree after mapping to Machine paths', () => {
     expect(buildInactiveSessionResumeSpawnOptions({ sessionId: 'inactive-mapped-conflict',
       rawSession: { machineId: 'machine-1', path: '/different/workspace' },

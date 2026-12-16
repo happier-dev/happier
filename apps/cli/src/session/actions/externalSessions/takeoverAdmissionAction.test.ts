@@ -353,8 +353,10 @@ describe('external-session persisted takeover admission action', () => {
         remoteSessionId: 'remote-1',
         source: { kind: 'codexHome', home: 'user' },
       },
+      targetDirectory: '/local/selected/workspace',
       importedAtMs: 100,
     })).toEqual({
+      path: '/local/selected/workspace',
       externalHistoryImportV1: {
         v: 1,
         agentId: 'codex',

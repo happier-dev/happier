@@ -272,13 +272,14 @@ describe('strict persisted takeover /session-started admission', () => {
         directSessionV1: { live: 'released' },
       },
       linked,
+      targetDirectory: '/local/selected/workspace',
       importedAtMs: 123,
     });
 
     expect(readNonAuthoritativeLinkedExternalSessionV1FromMetadata(retired)).toBeNull();
     expect(retired).not.toHaveProperty('externalSessionV1');
     expect(retired).not.toHaveProperty('directSessionV1');
-    expect(retired.path).toBe('/tmp/external-session');
+    expect(retired.path).toBe('/local/selected/workspace');
     expect(readExternalHistoryImportV1FromMetadata(retired)).toEqual({
       v: 1,
       agentId: linked.agentId,
@@ -344,6 +345,40 @@ describe('strict persisted takeover /session-started admission', () => {
     } finally {
       await rm(activeServerDir, { recursive: true, force: true });
     }
+  });
+
+  it('commits the chosen workspace as part of retiring the linked Session, before the runner publishes metadata', async () => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-admission-workspace-'));
+    const waiter = createPersistedTakeoverAdmissionWaiter();
+    const record = admittingRecord();
+    waiter.register(persistedAdmissionWaiterCorrelation({ operationId: record.operationId, attemptId: 'attempt-1' }));
+    const sendHistoricalCommand = vi.fn(async (command: ExternalSessionOperationSocketCommandV1) => ({
+      v: 1 as const, kind: 'takeover_admitted' as const, mode: 'persisted' as const,
+      claim: command.claim, revision: command.expectedRevision, attemptId: 'attempt-1',
+    }));
+    const owner = createAdmissionOwner({
+      activeServerDir, admissionWaiter: waiter, isFollowSuspended: () => true,
+      suspendFollow: async () => undefined, resolveSpawnOptions: async () => resolvedSpawn(),
+      loadCurrent: async () => currentSource({
+        metadataLayoutVersion: 1, metadata: JSON.stringify({ v: 1 }),
+        ownerMetadata: { t: 'plain', v: { v: 1, workspace: { path: 'C:\\work', host: 'workspace-host' } } },
+        agentState: null, agentStateVersion: 0, encryptionMode: 'plain', dataEncryptionKey: null,
+      }),
+      sendHistoricalCommand,
+    });
+    try {
+      await writeExternalSessionOperationRecord(activeServerDir, record);
+      await owner.admit(persistedAdmissionCorrelation({
+        sessionId: 'session-1', operationId: record.operationId, attemptId: 'attempt-1',
+      }));
+      expect(sendHistoricalCommand).toHaveBeenCalledWith(expect.objectContaining({
+        kind: 'admit_persisted_takeover', mode: 'persisted', metadataPatch: expect.objectContaining({
+          ownerMetadata: { t: 'plain', v: expect.objectContaining({
+            workspace: expect.objectContaining({ path: '/local/selected/workspace', host: 'workspace-host' }),
+          }) },
+        }),
+      }));
+    } finally { await rm(activeServerDir, { recursive: true, force: true }); }
   });
 
   it('abandons runtime_bound completion when the reporting request ends before a delayed durable write', async () => {
@@ -582,15 +617,18 @@ describe('strict persisted takeover /session-started admission', () => {
         operationId: record.operationId,
         attemptId: 'attempt-1',
       }));
+      // The third argument is the refreshed admission context; this admission carries none.
       expect(loadCurrent).toHaveBeenNthCalledWith(
         1,
         record,
         'already_current_for_admission',
+        undefined,
       );
       expect(loadCurrent).toHaveBeenNthCalledWith(
         2,
         expect.objectContaining({ operationId: record.operationId }),
         'already_current_for_admission',
+        undefined,
       );
     } finally {
       await rm(activeServerDir, { recursive: true, force: true });
@@ -797,8 +835,10 @@ describe('strict persisted takeover /session-started admission', () => {
       expect(overlappingDuplicateResponse.statusCode).toBe(200);
       await expect(registration.outcome).resolves.toEqual({ status: 'committed' });
       expect(cleanupTerminalStaging).toHaveBeenCalledOnce();
+      // The second argument is the Account scope; this fixture has none.
       expect(cleanupTerminalStaging).toHaveBeenCalledWith(
         'external-takeover:operation-1',
+        undefined,
       );
       expect(durableAtTerminalCleanup).toMatchObject({
         revision: 12,

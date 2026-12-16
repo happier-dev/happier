@@ -208,12 +208,16 @@ export function createCliSessionActionTransport(
       } as const;
     }
     const metadata = readTransportSessionOwnerMetadata(input.transport) ?? {};
+    const selectedWorkspaceDirectory = input.effectActionId === 'session.open' && input.context?.authority === 'present_user'
+      && input.resumeRequest?.attachMetadataIdentityPolicy === 'replace_with_runtime_identity'
+      ? input.resumeRequest.directory : undefined;
     const resumeControls = input.resumeRequest ? (() => {
       const { type: _type, sessionId: _sessionId, directory: _directory,
         agentTarget: _agentTarget, backendTarget: _backendTarget,
         executionAuthorization: _executionAuthorization, initialTranscriptAfterSeq: _initialTranscriptAfterSeq,
         spawnNonce: _spawnNonce, initialGoal: _initialGoal,
-        approvedNewDirectoryCreation: _approvedNewDirectoryCreation, ...controls } = input.resumeRequest;
+        approvedNewDirectoryCreation: _approvedNewDirectoryCreation,
+        attachMetadataIdentityPolicy: _attachMetadataIdentityPolicy, ...controls } = input.resumeRequest;
       return controls;
     })() : undefined;
     // A request can date an already admitted explicit Resume. Its payload cannot grant that authority.
@@ -239,6 +243,7 @@ export function createCliSessionActionTransport(
       } : {}),
       ...(input.signal ? { signal: input.signal } : {}),
       ...(input.waitForReady === true ? { waitForReady: true } : {}),
+      ...(selectedWorkspaceDirectory ? { selectedWorkspaceDirectory } : {}),
       ...(input.approvedNewDirectoryCreation === true ? { approvedNewDirectoryCreation: true } : {}),
       machineRpcTransport: (method, request, options) => callMachineAction({
         machineId: normalizeStringValue(input.transport.rawSession.machineId) ?? normalizeStringValue(metadata.machineId) ?? '',

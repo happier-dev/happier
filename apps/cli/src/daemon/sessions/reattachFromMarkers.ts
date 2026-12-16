@@ -6,6 +6,7 @@ import { daemonProcessMatchesCurrentScope } from '../ownership/daemonProcessScop
 import type { StoredCredentials } from '@/persistence';
 import { parseOptionalBooleanEnv } from '@happier-dev/protocol/env/parseBooleanEnv';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { hasActiveTerminalControlServiceabilityDescriptor } from '@/daemon/startup/terminalControlServiceabilityProjection';
 import {
   resolveCatalogAgentId,
@@ -84,7 +85,7 @@ function extractBackendTargetFromCommand(command: string): SpawnSessionOptions['
 function buildRecoveredSpawnOptions(
   processInfo: Readonly<{ command: string; cwd?: string; environmentVariables?: Record<string, string> }>,
 ): SpawnSessionOptions | undefined {
-  const directory = typeof processInfo.cwd === 'string' ? processInfo.cwd.trim() : '';
+  const directory = readWorkspacePathSpellingV1(processInfo.cwd);
   const backendTarget = extractBackendTargetFromCommand(processInfo.command);
   if (!directory || !backendTarget) {
     return undefined;

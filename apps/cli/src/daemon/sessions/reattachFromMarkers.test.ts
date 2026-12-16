@@ -1362,14 +1362,14 @@ describe('reattachTrackedSessionsFromMarkers', () => {
         createdAt: 1,
         updatedAt: 1,
         startedBy: 'daemon',
-        cwd: '/tmp/project',
+        cwd: '/tmp/project ',
       } as any,
     ]);
     mockHappyProcessesForDiscovery([
       {
         pid: 12345,
         type: 'daemon-spawned-session',
-        cwd: '/tmp/project',
+        cwd: '/tmp/project ',
         command,
       } as any,
     ]);
@@ -1394,7 +1394,7 @@ describe('reattachTrackedSessionsFromMarkers', () => {
         pid: 12345,
         vendorResumeId: 'vendor-1',
         spawnOptions: {
-          directory: '/tmp/project',
+          directory: '/tmp/project ',
           backendTarget: { kind: 'backend', backendId: 'opencode', sourceKind: 'built_in' },
           resume: 'vendor-1',
         },
@@ -1410,7 +1410,7 @@ describe('reattachTrackedSessionsFromMarkers', () => {
       trackingKey: legacyPidSessionTrackingKey(12345), pid: 12345,
       happySessionId: 'session-123',
       startedBy: 'daemon',
-      cwd: '/tmp/project',
+      cwd: '/tmp/project ',
       processStartTimeMs,
       processCommandHash:
         'hash:/home/guest/.happier/cli-preview/current/happier opencode --happy-starting-mode remote --started-by daemon --resume vendor-1 --existing-session session-123',
@@ -1418,7 +1418,7 @@ describe('reattachTrackedSessionsFromMarkers', () => {
         '/home/guest/.happier/cli-preview/current/happier opencode --happy-starting-mode remote --started-by daemon --resume vendor-1 --existing-session session-123',
       respawn: {
         version: 1,
-        directory: '/tmp/project',
+        directory: '/tmp/project ',
         backendTarget: { kind: 'builtInAgent', agentId: 'opencode' },
         resume: 'vendor-1',
         vendorResumeId: 'vendor-1',

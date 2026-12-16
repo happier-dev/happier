@@ -2,13 +2,16 @@ import { isPidPlaceholderSessionId } from '../sessionRegistry';
 import { extractResumeIdFromCommand } from '../sessions/extractResumeIdFromCommand';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { BackendTargetRefV2 } from '@happier-dev/protocol';
+import { normalizeWorkspaceRootPathV1 } from '@happier-dev/protocol/workspaces';
 import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
 import {
   SPAWN_SESSION_ERROR_CODES,
+  projectSpawnValidationFailure,
   type SpawnSessionResult,
 } from '@/session/shared/spawnSessionContract';
 import { waitForExistingSessionExitIfStopRequested } from '../sessions/waitForExistingSessionExitIfStopRequested';
 import type { TrackedSession } from '../types';
+import { readTrackedSessionDirectory } from '../sessions/readTrackedSessionDirectory';
 import { classifyTrackedSessionProcessPresence, type SessionRunnerPresenceProbe } from '../sessions/isSessionRunnerActive';
 import type { Metadata } from '@/api/types';
 import type { ProcessCensusProcessFact } from '@/processes/census/processFacts';
@@ -127,6 +130,24 @@ function sleep(delayMs: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, Math.max(0, delayMs)));
 }
 
+export function resolveExistingRunnerWorkspaceConflict(params: Readonly<{
+  requiredWorkspaceDirectory: string | undefined;
+  sessionId: string;
+  trackedSessions: Iterable<TrackedSession>;
+}>): Extract<SpawnSessionResult, { type: 'error' }> | undefined {
+  if (params.requiredWorkspaceDirectory === undefined) return undefined;
+  const required = normalizeWorkspaceRootPathV1(params.requiredWorkspaceDirectory);
+  const runners = [...params.trackedSessions].filter(tracked =>
+    (tracked.happySessionId ?? tracked.spawnOptions?.existingSessionId) === params.sessionId);
+  // Only an admitted runner path can satisfy the selected path. Filesystem
+  // preparation for a new runner still belongs to the target native process.
+  if (required && runners.length > 0 && runners.every(tracked => normalizeWorkspaceRootPathV1(
+    readTrackedSessionDirectory(tracked),
+  ) === required)) return undefined;
+  return projectSpawnValidationFailure('intent_changed',
+    'This session is already starting or running. Reopen it to see its current folder, or stop it before choosing another.');
+}
+
 export async function resolveExistingSessionSpawnPreGate(params: Readonly<{
   existingSessionId: string | undefined;
   providerConversation?: Readonly<{ backendTarget: BackendTargetRefV2; resumeId: string }>;
@@ -137,6 +158,7 @@ export async function resolveExistingSessionSpawnPreGate(params: Readonly<{
   logDebug: (message: string, payload?: unknown) => void;
   logWarn: (message: string, payload?: unknown) => void;
   pendingSessionStartup?: PendingSessionStartup;
+  requiredWorkspaceDirectory?: string;
   onAlreadyRunning?: (sessionId: string) => Promise<ExistingSessionAlreadyRunningDecision | void>;
 }>): Promise<ResolveExistingSessionSpawnPreGateResult> {
   const normalizedExistingSessionId = typeof params.existingSessionId === 'string' ? params.existingSessionId.trim() : '';
@@ -250,7 +272,14 @@ export async function resolveExistingSessionSpawnPreGate(params: Readonly<{
       pendingAccepted = true;
     }
   }
-  if (pendingAccepted) return { shortCircuitResult: { type: 'success', sessionId: normalizedExistingSessionId } };
+  const workspaceConflict = () => resolveExistingRunnerWorkspaceConflict({
+    requiredWorkspaceDirectory: params.requiredWorkspaceDirectory,
+    sessionId: normalizedExistingSessionId,
+    trackedSessions: params.trackedSessionsByKey.values(),
+  });
+  if (pendingAccepted) {
+    return { shortCircuitResult: workspaceConflict() ?? { type: 'success', sessionId: normalizedExistingSessionId } };
+  }
 
   const waitStartedAtMs = Date.now();
   const waitBudgetMs = Math.max(0, params.waitForExitTimeoutMs);
@@ -273,6 +302,8 @@ export async function resolveExistingSessionSpawnPreGate(params: Readonly<{
   }
 
   params.logDebug('[DAEMON RUN] Resume target is already running');
+  const conflict = workspaceConflict();
+  if (conflict) return { shortCircuitResult: conflict };
   let decision = await params.onAlreadyRunning?.(normalizedExistingSessionId);
   while (decision?.action === 'wait_for_exit' && remainingWaitMs() > 0) {
     await sleep(Math.min(

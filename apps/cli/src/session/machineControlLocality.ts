@@ -1,3 +1,4 @@
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 import type { RetainedSessionWorkspace } from '@/workspaces/source/workspaceSource';
 import { ManagedWorkspaceAddressV2Schema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { z } from 'zod/v4-mini';
@@ -108,7 +109,7 @@ export function resolveSessionMachineWorkspacePath(params: Readonly<{
   currentMachineId?: unknown;
   candidatePath?: unknown;
 }>): string | null {
-  const candidatePath = readString(params.candidatePath) ?? '';
+  const candidatePath = readWorkspacePathSpellingV1(params.candidatePath, process.platform === 'win32' ? 'win32' : 'posix') ?? '';
   const currentMachineId = readString(params.currentMachineId);
   if (!currentMachineId) return candidatePath || null;
   return resolveSessionWorkspaceRootForMachine({

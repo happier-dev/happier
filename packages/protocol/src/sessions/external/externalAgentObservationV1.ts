@@ -1,4 +1,5 @@
 import { maxCodeUnits } from '../../strings/maxCodeUnits.js';
+import { isWindowsAbsoluteWorkspacePathV1 } from '../../workspaces/workspacePathSpellingV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -68,10 +69,7 @@ export function isCanonicalAbsoluteObservationFilePath(value: string): boolean {
   ) {
     return false;
   }
-  const isPosixAbsolute = value.startsWith('/');
-  const isWindowsDriveAbsolute = /^[A-Za-z]:[\\/]/u.test(value);
-  const isWindowsUncAbsolute = /^[/\\]{2}[^/\\]+[/\\][^/\\]+/u.test(value);
-  if (!isPosixAbsolute && !isWindowsDriveAbsolute && !isWindowsUncAbsolute) {
+  if (!value.startsWith('/') && !isWindowsAbsoluteWorkspacePathV1(value)) {
     return false;
   }
   const segments = value.split(/[\\/]/u);

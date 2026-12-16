@@ -161,6 +161,18 @@ describe('resolveSessionRuntimeSnapshot', () => {
       persistedMetadata: { runtimeDescriptorV1: persisted }, resolutionMode: 'retained_live_process',
     }).spawnOptions.runtimeDescriptorV1).toEqual(persisted);
   });
+  it('retains the live runner workspace and its launch consent across an ordinary Resume', async () => {
+    const { resolveSessionRuntimeSnapshot } = await import('./resolveSessionRuntimeSnapshot');
+    const result = resolveSessionRuntimeSnapshot({
+      resolutionMode: 'retained_live_process',
+      trackedSpawnOptions: { directory: '/tmp/actual workspace ', directoryKind: 'path', approvedNewDirectoryCreation: true },
+      incomingOptions: { directory: '/tmp/outdated hint', directoryKind: 'path', approvedNewDirectoryCreation: false },
+    });
+    expect(result.spawnOptions).toMatchObject({
+      directory: '/tmp/actual workspace ', directoryKind: 'path', approvedNewDirectoryCreation: true,
+    });
+  });
+
   it('rehydrates managed directory identity without retaining one-shot creation or consent', async () => {
     const runtimeSnapshot = await loadRuntimeSnapshotModule();
     expect(runtimeSnapshot).not.toBeNull();

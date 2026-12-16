@@ -1,6 +1,7 @@
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { resolveVendorResumeIdFromSessionMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
 import type { TrackedSession } from "@/daemon/types";
+import { readTrackedSessionDirectory } from "../readTrackedSessionDirectory";
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { resolveSessionRuntimeSnapshot } from "@/daemon/sessions/runtimeSnapshot/resolveSessionRuntimeSnapshot";
 
@@ -24,9 +25,16 @@ export async function refreshTrackedSessionsRuntimeSnapshot(
 
   for (const tracked of input.trackedSessions) {
     if (tracked.happySessionId !== input.sessionId) continue;
+    const directory = readTrackedSessionDirectory(tracked);
+    const workspace = directory === null ? {} : {
+      directory,
+      approvedNewDirectoryCreation: tracked.spawnOptions?.approvedNewDirectoryCreation,
+    };
+    const trackedSpawnOptions = tracked.spawnOptions ? { ...tracked.spawnOptions, ...workspace } : null;
     const incomingOptions: SpawnSessionOptions = {
-      ...tracked.spawnOptions,
+      ...trackedSpawnOptions,
       ...input.incomingOptions,
+      ...workspace,
       existingSessionId: input.sessionId,
     };
     const runtimeSnapshot = resolveSessionRuntimeSnapshot({
@@ -34,7 +42,7 @@ export async function refreshTrackedSessionsRuntimeSnapshot(
       incomingOptions,
       persistedMetadata: metadata,
       persistedVendorResumeId,
-      trackedSpawnOptions: tracked.spawnOptions ?? null,
+      trackedSpawnOptions,
       trackedVendorResumeId: tracked.vendorResumeId ?? null,
     });
     tracked.spawnOptions = runtimeSnapshot.spawnOptions;

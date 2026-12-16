@@ -77,6 +77,17 @@ describe('workspace file list: folder results', () => {
         expect(response).toEqual({ ok: true, paths: ['big-7/a/b/p03-join2-deep/'], truncated: true });
     });
 
+    it.skipIf(process.platform === 'win32')('searches the literal root when a trimmed sibling also exists', async () => {
+        root = await mkdtemp(join(tmpdir(), 'workspace-folder-list-'));
+        const rootPath = join(root, 'folder ');
+        await mkdir(join(root, 'folder', 'ordinary-hit'), { recursive: true });
+        await mkdir(join(rootPath, 'literal-hit'), { recursive: true });
+        const response = DaemonWorkspaceFileListResponseSchema.parse(await createHandler()({
+            rootPath, query: 'hit', resultType: 'folder', maxDepth: 1,
+        }));
+        expect(response).toEqual({ ok: true, paths: ['literal-hit/'], truncated: false });
+    });
+
     it('reports a missing root as root_not_found', async () => {
         const response = await createHandler()({ rootPath: join(tmpdir(), 'workspace-folder-list-missing-0'), query: 'x', resultType: 'folder' });
         expect(response).toEqual({ ok: false, errorCode: 'root_not_found' });

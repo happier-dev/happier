@@ -1,5 +1,8 @@
 import fs from 'fs/promises';
 import { constants } from 'node:fs';
+import { isAbsolute } from 'node:path';
+
+import { isWindowsAbsoluteWorkspacePathV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 
 import type { SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { projectWorkspaceSpawnFailure, SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
@@ -19,6 +22,9 @@ export async function ensureSessionDirectory(opts: {
   const refuse = (code: SessionWorkspaceFailureCodeV1): EnsureSessionDirectoryResult => ({
     ok: false, response: projectWorkspaceSpawnFailure(SPAWN_SESSION_ERROR_CODES.DIRECTORY_CREATE_FAILED, code),
   });
+  if (!isAbsolute(opts.directory) && isWindowsAbsoluteWorkspacePathV1(opts.directory)) {
+    return refuse('workspace_path_invalid');
+  }
   try {
     if (!(await fs.stat(opts.directory)).isDirectory()) {
       return refuse('workspace_not_directory');

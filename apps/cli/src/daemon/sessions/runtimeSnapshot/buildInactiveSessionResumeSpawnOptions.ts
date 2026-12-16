@@ -18,6 +18,8 @@ import {
   type CanonicalAbsolutePath,
 } from '@/utils/path/expandHomeDirPath';
 
+import { isWindowsAbsoluteWorkspacePathV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
+
 import { resolveSessionRuntimeSnapshot, SessionRuntimeDescriptorSelectionError } from './resolveSessionRuntimeSnapshot';
 
 /** Launch controls only: persisted Session identity and workspace stay authoritative. */
@@ -34,6 +36,8 @@ export type BuildInactiveSessionResumeSpawnOptionsParams = Readonly<{
   rawSession: unknown;
   metadata: Record<string, unknown>;
   incomingOptions?: InactiveSessionResumeRuntimeOptions;
+  /** Folder explicitly chosen by the person after exact Session and Machine admission. */
+  selectedWorkspaceDirectory?: string;
   initialTranscriptAfterSeq?: number;
   executionAuthorization?: import('@happier-dev/protocol').SpawnSessionExecutionAuthorization;
 }>;
@@ -44,12 +48,14 @@ function readNonEmptyString(value: unknown): string | null {
 
 type PersistedDirectory = CanonicalAbsolutePath | Readonly<{ path: string; comparisonKey: null }>;
 
-function resolveCanonicalPersistedDirectory(value: unknown): PersistedDirectory | null {
-  const raw = readNonEmptyString(value);
+function resolveCanonicalPersistedDirectory(raw: string | null): PersistedDirectory | null {
   if (!raw) return null;
   // Home belongs to the effective native identity, which is selected later.
   if (isHomeDirPath(raw)) return { path: raw, comparisonKey: null };
-  return resolveCanonicalAbsolutePath(raw);
+  // The execution host checks whether a recorded workspace can be used.
+  return resolveCanonicalAbsolutePath(raw) ?? (isWindowsAbsoluteWorkspacePathV1(raw)
+    ? resolveCanonicalAbsolutePath(raw, { platform: 'win32' })
+    : null);
 }
 
 function selectCanonicalPersistedDirectory(
@@ -181,7 +187,7 @@ export function buildInactiveSessionResumeSpawnOptions(
   const createdAt = typeof rawSession.createdAt === 'number' && Number.isFinite(rawSession.createdAt)
     ? rawSession.createdAt : 0;
 
-  const firstManagedBirth = !rawDirectory && !metadataDirectory
+  const firstManagedBirth = params.selectedWorkspaceDirectory === undefined && !rawDirectory && !metadataDirectory
     && rawSession.runtimeActivityRevision === 0
     && initialRecipe?.execution.directory.kind === 'managed'
     && correspondence !== null;
@@ -189,9 +195,9 @@ export function buildInactiveSessionResumeSpawnOptions(
     ? createManagedSessionDirectories().prepareForCreation({ sessionCreationTag: correspondence.sessionCreationTag }).directory
     : selectCanonicalPersistedDirectory(rawDirectory, metadataDirectory);
   const runtimeIdentity = resolveSessionPersistedRuntimeIdentity(params.metadata);
-  if (!persistedDirectory || !machineId || !runtimeIdentity) return null;
-  const directory = persistedDirectory;
-  const directoryKind = readSessionDirectoryKind(params.metadata);
+  const directory = params.selectedWorkspaceDirectory ?? persistedDirectory;
+  if (!directory || !machineId || !runtimeIdentity) return null;
+  const directoryKind = params.selectedWorkspaceDirectory ? 'path' : readSessionDirectoryKind(params.metadata);
 
   let resolved: SpawnSessionOptions;
   try {
@@ -234,6 +240,8 @@ export function buildInactiveSessionResumeSpawnOptions(
   // durable tracked state. Reattach only this invocation's fresh controls.
   return {
     ...resolved,
+    ...(params.selectedWorkspaceDirectory ? { directoryKind, approvedNewDirectoryCreation: false,
+      attachMetadataIdentityPolicy: 'replace_with_runtime_identity' } : {}),
     ...(firstManagedBirth ? { freshSessionCreation: true } : {}),
     ...(typeof params.initialTranscriptAfterSeq === 'number'
       && Number.isSafeInteger(params.initialTranscriptAfterSeq)

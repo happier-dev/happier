@@ -123,6 +123,7 @@ type PersistedTakeoverAdmissionOwnerDependencies = Readonly<{
   ): Promise<LoadedLinkedExternalSession>;
   prepareLinkRetirementPatch?(input: Readonly<{
     linked: LoadedLinkedExternalSession;
+    targetDirectory: string;
     importedAtMs: number;
     credentials?: PersistedTakeoverAdmissionContext['credentials'];
   }>): Promise<PersistedTakeoverMetadataPatch>;
@@ -136,10 +137,12 @@ export function buildPersistedTakeoverRetiredMetadata(input: Readonly<{
     LoadedLinkedExternalSession,
     'agentId' | 'remoteSessionId' | 'source' | 'linkData'
   >;
+  targetDirectory: string;
   importedAtMs: number;
 }>): Record<string, unknown> {
   return {
     ...removeLinkedExternalSessionMetadataV1(input.metadata),
+    path: input.targetDirectory,
     externalHistoryImportV1: ExternalHistoryImportV1Schema.parse({
       v: 1,
       agentId: input.linked.agentId,
@@ -155,6 +158,7 @@ export function buildPersistedTakeoverRetiredMetadata(input: Readonly<{
 
 async function preparePersistedTakeoverLinkRetirementPatch(input: Readonly<{
   linked: LoadedLinkedExternalSession;
+  targetDirectory: string;
   importedAtMs: number;
   credentials?: PersistedTakeoverAdmissionContext['credentials'];
 }>): Promise<PersistedTakeoverMetadataPatch> {
@@ -172,6 +176,7 @@ async function preparePersistedTakeoverLinkRetirementPatch(input: Readonly<{
     updater: (metadata) => buildPersistedTakeoverRetiredMetadata({
       metadata,
       linked: input.linked,
+      targetDirectory: input.targetDirectory,
       importedAtMs: input.importedAtMs,
     }),
   });
@@ -1414,6 +1419,7 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
         const authority = assertCurrentAuthority(record, current);
         const preparedMetadataPatch = await prepareLinkRetirementPatch({
           linked: current.linked,
+          targetDirectory: record.request.targetDirectory,
           importedAtMs: nowMs(),
           ...(input.context?.credentials ? { credentials: input.context.credentials } : {}),
         });

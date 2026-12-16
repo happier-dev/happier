@@ -1,11 +1,12 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setTimeout } from 'node:timers';
 
 import { probeSessionRunnerPresence as readRunnerPresence } from '../sessions/isSessionRunnerActive';
 
 import { readProcessIdentityByPid } from '../processIdentity';
 import { resolveExistingSessionAttachContext } from '../sessionEncryption/resolveExistingSessionAttachContext';
-import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import axios from '@/api/client/credentialAxios';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import type { TrackedSession } from '../types';
 import { serializeWindowsCommandLine } from '../platform/windows/windowsCommandLine';
@@ -13,15 +14,24 @@ import { configuration } from '@/configuration';
 import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
 import { createOnHappySessionWebhook } from '../sessions/onHappySessionWebhook';
 import { waitForSessionWebhook } from './waitForSessionWebhook';
+import { refreshTrackedSessionsRuntimeSnapshot } from '../sessions/runtimeSnapshot/respawn';
 import type { SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 
 vi.mock('@/session/transport/http/sessionsHttp', () => ({ fetchSessionByIdCompat: vi.fn() }));
-vi.mock('@/api/client/connectedServiceCredentialApi', () => ({
-  fetchAccountEncryptionCurrentness: vi.fn(async () => ({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 })),
-}));
 
 import { resolveExistingSessionSpawnPreGate } from './resolveExistingSessionSpawnPreGate';
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+
+beforeEach(() => {
+  vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+    expect(url).toMatch(/\/v1\/account\/encryption\/currentness$/u);
+    return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+  });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 async function observeRunnerPresence(sessionId: string, present: boolean) {
   return await readRunnerPresence({
@@ -112,6 +122,58 @@ describe('resolveExistingSessionSpawnPreGate', () => {
     expect(probeSessionRunnerPresence).toHaveBeenCalledWith(privateSessionId);
     expect(onAlreadyRunning).toHaveBeenCalledWith(privateSessionId);
     expect(serializeLogCalls(logDebug.mock.calls)).not.toContain(privateSessionId);
+  });
+
+  it.each(['ready', 'pending', 'terminal'] as const)('only adopts a runner with the required workspace (%s)', async (mode) => {
+    const sessionId = 'existing-workspace';
+    const trackingKey = legacyPidSessionTrackingKey(91234);
+    const directory = '/tmp/actual workspace ';
+    const reportedDirectory = `${directory}/`;
+    const tracked: TrackedSession = {
+      trackingKey, pid: 91234, startedBy: mode === 'terminal' ? 'terminal' : 'daemon', happySessionId: sessionId,
+      ...(mode === 'terminal' ? {
+        happySessionMetadataFromLocalWebhook: createSessionMetadata({
+          directory: reportedDirectory,
+          flavor: 'codex',
+          machineId: 'owner',
+          startedBy: 'terminal',
+          launchControlMetadata: captureSessionLaunchControlMetadata({ processEnvironment: {} }),
+        }).metadata,
+      } : {
+        spawnOptions: { directory, existingSessionId: sessionId },
+      }),
+    };
+    const admit = (requiredWorkspaceDirectory: string) => resolveExistingSessionSpawnPreGate({
+      existingSessionId: sessionId,
+      trackedSessionsByKey: new Map([[trackingKey, tracked]]),
+      probeSessionRunnerPresence: async () => ({ state: 'runner_present' }),
+      waitForExitTimeoutMs: 0,
+      waitForExitPollIntervalMs: 50,
+      logDebug: vi.fn(), logWarn: vi.fn(),
+      ...(mode === 'pending' ? { pendingSessionStartup: {
+        spawnAwaiterByKey: new Map([[trackingKey, {}]]), machineId: 'owner', happyHomeDir: '/home/owner',
+        readSessionMetadata: async () => null,
+      } } : {}),
+      ...(mode === 'terminal' ? {
+        onAlreadyRunning: async () => {
+          await refreshTrackedSessionsRuntimeSnapshot({
+            sessionId,
+            incomingOptions: { directory: requiredWorkspaceDirectory, approvedNewDirectoryCreation: false },
+            trackedSessions: [tracked],
+            readPersistedSessionMetadata: async () => ({ path: '/saved workspace' }),
+          });
+        },
+      } : {}),
+      requiredWorkspaceDirectory,
+    });
+    await expect(admit('/tmp/actual workspace')).resolves.toMatchObject({ shortCircuitResult: {
+      type: 'error', errorCode: 'SPAWN_VALIDATION_FAILED', errorDetail: { kind: 'launch_error', code: 'intent_changed' },
+    } });
+    await expect(admit(directory)).resolves.toEqual({ shortCircuitResult: { type: 'success', sessionId } });
+    if (mode === 'terminal') {
+      expect(tracked.spawnOptions).toMatchObject({ directory: reportedDirectory, approvedNewDirectoryCreation: undefined });
+    }
+    await expect(admit(reportedDirectory)).resolves.toEqual({ shortCircuitResult: { type: 'success', sessionId } });
   });
 
   it('fences unavailable process evidence without logging private probe details', async () => {

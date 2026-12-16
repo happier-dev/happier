@@ -1,4 +1,5 @@
 import fs from 'fs/promises';
+import { randomUUID } from 'node:crypto';
 import os from 'os';
 import { join } from 'node:path';
 
@@ -23,6 +24,26 @@ afterEach(async () => {
 });
 
 describe('ensureSessionDirectory', () => {
+  it.skipIf(process.platform === 'win32')('does not create a literal Windows path on POSIX', async () => {
+    const directory = `C:\\happier-${randomUUID()}\\workspace`;
+    try {
+      const result = await ensureSessionDirectory({ directory, approvedNewDirectoryCreation: true });
+      await expect(fs.stat(directory)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(result).toMatchObject({ ok: false, response: { type: 'error', errorCode: 'DIRECTORY_CREATE_FAILED',
+        errorDetail: { kind: 'launch_error', code: 'workspace_path_invalid',
+          failureCause: { phase: 'workspace', code: 'workspace_path_invalid' } } } });
+      expect(JSON.stringify(result)).not.toContain(directory);
+    } finally { await fs.rm(directory, { recursive: true, force: true }); }
+  });
+
+  it.skipIf(process.platform === 'win32')('allows a POSIX relative folder beginning with one literal backslash', async () => {
+    const directory = `\\happier-${randomUUID()}`;
+    try {
+      await expect(ensureSessionDirectory({ directory, approvedNewDirectoryCreation: true }))
+        .resolves.toEqual({ ok: true, directoryCreated: true });
+      expect((await fs.stat(directory)).isDirectory()).toBe(true);
+    } finally { await fs.rm(directory, { recursive: true, force: true }); }
+  });
   it('refuses a directory the runtime cannot traverse instead of offering mkdir approval', async () => {
     const root = await createTempRoot();
     const access = vi.spyOn(fs, 'access').mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'EACCES' }));

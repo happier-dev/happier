@@ -1,3 +1,6 @@
+import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import type {
@@ -308,12 +311,34 @@ describe('External Session takeover launch consumption', () => {
       await expect(resolveExternalTakeoverSpawnOptions({
         linked: linked(),
         sessionId: 'linked-session-1',
-        targetDirectory: TARGET_DIRECTORY,
+        targetDirectory: tmpdir(),
         credentials: { token: 'admitted-account-a', encryption: null },
       })).resolves.toMatchObject({ ok: true });
     } finally {
       outerResolutionMocks.readStoredCredentials.mockReset();
     }
+  });
+
+  it.each(['existing_file', 'new_folder'] as const)('checks the %s before handing a persisted takeover to historical import', async kind => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-takeover-workspace-'));
+    const directory = join(root, 'chosen workspace ');
+    try {
+      if (kind === 'existing_file') await writeFile(directory, 'Keep this file');
+      outerResolutionMocks.acquireRuntimeRegistryLease.mockResolvedValueOnce({
+        registry: runtimeRegistry(contributions({ resolveLaunch: async () => ({ ok: true, value: {} }) })),
+        release: async () => undefined,
+      });
+      const result = await resolveExternalTakeoverSpawnOptions({
+        linked: linked(), sessionId: 'linked-session-1', targetDirectory: directory, transcriptStorage: 'persisted',
+      });
+      if (kind === 'existing_file') {
+        expect(result).toMatchObject({ ok: false, code: 'invalid_request' });
+        expect((await stat(directory)).isFile()).toBe(true);
+      } else {
+        expect(result).toMatchObject({ ok: true, value: { options: { directory } } });
+        expect((await stat(directory)).isDirectory()).toBe(true);
+      }
+    } finally { await rm(root, { recursive: true, force: true }); }
   });
 
   it('applies the canonical account auth default when the Agent launch plan opts in', async () => {
@@ -351,7 +376,7 @@ describe('External Session takeover launch consumption', () => {
     const result = await resolveExternalTakeoverSpawnOptions({
       linked: linked(),
       sessionId: 'linked-session-1',
-      targetDirectory: TARGET_DIRECTORY,
+      targetDirectory: tmpdir(),
     });
 
     expect(outerResolutionMocks.resolveSessionDefaults).toHaveBeenCalledWith(
@@ -427,6 +452,7 @@ describe('External Session takeover launch consumption', () => {
             },
           },
           existingSessionId: 'linked-session-1',
+          attachMetadataIdentityPolicy: 'replace_with_runtime_identity',
           resume: 'fresh-remote',
           approvedNewDirectoryCreation: true,
           runtimeDescriptorV1: {

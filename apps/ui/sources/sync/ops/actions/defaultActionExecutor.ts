@@ -3428,6 +3428,7 @@ function deferActionPort<T>(create: () => T): () => T {
         if (intent === 'resume' && !tabId && !destination && machineTarget) {
           const execution = await executeOriginalAccountMachineAction({ account: accountContext, actionId: 'session.open',
             requestId: actionRequestId ?? randomUUID(), machineId: machineTarget.machineId, foreignTargetOnly: true,
+            authority: context.authority,
             input: { sessionId, serverId: accountContext.serverId, intent: 'resume',
               ...(resumeRequest ? { resumeRequest } : {}),
               ...(approvedNewDirectoryCreation === true ? { approvedNewDirectoryCreation: true } : {}) },

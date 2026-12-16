@@ -1,6 +1,6 @@
 import { homedir } from 'node:os';
 import { posix, win32 } from 'node:path';
-import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
+import { isWindowsAbsoluteWorkspacePathV1, readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 
 function pathApi(platform: NodeJS.Platform) {
   return platform === 'win32' ? win32 : posix;
@@ -85,7 +85,7 @@ function inferAbsolutePathPlatform(value: string): NodeJS.Platform | null {
   // Recognize Windows drive and UNC syntax before POSIX. A forward-slash UNC
   // path is also POSIX-absolute, but it must retain Windows case/separator
   // semantics when compared with the equivalent backslash spelling.
-  if (/^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/u.test(value)) {
+  if (isWindowsAbsoluteWorkspacePathV1(value)) {
     return 'win32';
   }
   if (posix.isAbsolute(value)) return 'linux';

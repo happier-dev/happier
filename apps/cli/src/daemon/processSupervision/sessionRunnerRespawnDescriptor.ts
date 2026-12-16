@@ -27,6 +27,7 @@ import { SessionModelSelectionSchema, readSessionModelSelectionProviderConnectio
 import { SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import type { BackendTargetRefV1, BackendTargetRefV2, BackendTargetRefV2Input, AgentExecutionTargetV1 } from '@happier-dev/protocol';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import * as z from 'zod/mini';
 import {
   resolveConcreteBackendTargetRefV2,
@@ -560,7 +561,7 @@ export function buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(
     vendorResumeId?: string;
   }>,
 ): SessionRunnerRespawnDescriptorV1 | null {
-  const directory = normalizeOptionalString(spawnOptions.directory);
+  const directory = readWorkspacePathSpellingV1(spawnOptions.directory);
   if (!directory) return null;
   // Opaque Agent identity: recovery must respawn with the same bytes.
   const resume = readNonBlankOpaqueIdentifier(spawnOptions.resume) ?? undefined;

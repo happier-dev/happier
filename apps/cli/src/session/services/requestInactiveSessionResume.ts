@@ -215,6 +215,7 @@ export async function requestInactiveSessionResume(params: Readonly<{
   rawSession: RawSessionRecord;
   metadata: Record<string, unknown>;
   incomingOptions?: InactiveSessionResumeRuntimeOptions;
+  selectedWorkspaceDirectory?: string;
   timeoutMs?: number;
   signal?: AbortSignal;
   waitForReady?: boolean;
@@ -296,13 +297,14 @@ export async function requestInactiveSessionResume(params: Readonly<{
     rawSession: params.rawSession,
     metadata: params.metadata,
     ...(params.incomingOptions ? { incomingOptions: params.incomingOptions } : {}),
+    ...(params.selectedWorkspaceDirectory ? { selectedWorkspaceDirectory: params.selectedWorkspaceDirectory } : {}),
     ...(typeof params.rawSession.seq === 'number' ? { initialTranscriptAfterSeq: params.rawSession.seq } : {}),
     executionAuthorization,
   });
   if (!options || options.machineId !== machineId || (!options.agentTarget && !options.backendTarget)) {
     return { ok: false, code: 'unsupported', message: 'Inactive session resume identity is incomplete; pending custody was retained' };
   }
-  if (params.approvedNewDirectoryCreation === true) {
+  if (params.approvedNewDirectoryCreation === true && !params.selectedWorkspaceDirectory) {
     options.approvedNewDirectoryCreation = true;
   }
   if (params.initialGoal) options.initialGoal = params.initialGoal;

@@ -542,6 +542,49 @@ describe('daemon Account Action Session caller context', () => {
     } finally { resumeNetwork.io.mockReset(); fixture.cleanup(); }
   });
 
+  it.each(['report_foreign_workspace', 'person_selected_workspace', 'automation_uses_recorded_workspace'] as const)(
+    'keeps the native workspace authority for exact session.open resume (%s)', async outcome => {
+      const recordedDirectory = 'C:\\Users\\me\\work';
+      const pickedDirectory = '/mnt/c/Users/me/work';
+      const fixture = callerSessionFixture(recordedDirectory, 0, false, { machineId: 'caller-machine', seq: 17,
+        metadata: JSON.stringify({ path: recordedDirectory, machineId: 'caller-machine', flavor: 'claude',
+          runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} }, claudeSessionId: 'provider-session-one' }),
+      });
+      const calls: unknown[] = [];
+      const errorDetail = { kind: 'launch_error', code: 'workspace_path_invalid', message: 'Choose another folder.',
+        failureCause: { phase: 'workspace', code: 'workspace_path_invalid', failureReason: 'workspace_preparation_failed' } } as const;
+      const deps = createCliActionDeps({ ...fixture.params, serverId: configuration.activeServerId,
+        serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+        machineActionDirectTargetTransport: { machineId: 'caller-machine', invoke: async (method, request) => {
+          calls.push({ method, request });
+          return outcome !== 'person_selected_workspace'
+            ? { type: 'error', errorCode: 'DIRECTORY_CREATE_FAILED', errorMessage: errorDetail.message, errorDetail }
+            : { type: 'success', sessionId: fixture.sessionId };
+        } },
+      });
+      try {
+        const result = await createActionExecutor(deps).execute('session.open', { sessionId: fixture.sessionId,
+          serverId: configuration.activeServerId, intent: 'resume',
+          ...(outcome === 'report_foreign_workspace' ? {} : { resumeRequest: {
+            type: 'resume-session', sessionId: fixture.sessionId, directory: pickedDirectory,
+            backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+            attachMetadataIdentityPolicy: 'replace_with_runtime_identity',
+          } }),
+        }, { surface: 'cli', authority: outcome === 'automation_uses_recorded_workspace' ? 'account_automation' : 'present_user',
+          actionRequestId: 'exact-workspace-resume', serverId: configuration.activeServerId });
+        if (outcome === 'person_selected_workspace') {
+          expect(result).toMatchObject({ ok: true });
+          expect(calls).toMatchObject([{ method: 'spawn-happy-session', request: { sessionId: fixture.sessionId,
+            directory: pickedDirectory, attachMetadataIdentityPolicy: 'replace_with_runtime_identity', approvedNewDirectoryCreation: false,
+            runtimeDescriptorV1: { v: 1, agentId: 'claude' }, initialTranscriptAfterSeq: 17 } }]);
+        } else {
+          expect(result).toMatchObject({ ok: false, details: { errorDetail } });
+          expect(calls).toMatchObject([{ method: 'spawn-happy-session', request: { sessionId: fixture.sessionId,
+            directory: recordedDirectory, runtimeDescriptorV1: { v: 1, agentId: 'claude' }, initialTranscriptAfterSeq: 17 } }]);
+        }
+      } finally { fixture.cleanup(); }
+    });
+
   it.each(['accepted', 'wrong_session', 'archived', 'retained_refusal'] as const)('uses canonical exact inactive custody for session.open resume (%s)', async outcome => {
     const fixture = callerSessionFixture('/repo', 0, false, { machineId: 'caller-machine', seq: 17,
       ...(outcome === 'archived' ? { archivedAt: 10 } : {}),
@@ -853,7 +896,9 @@ describe('daemon Account Action Session caller context', () => {
         })).toMatchObject({ ok: true });
       }
       expect(received).toEqual([
-        expect.objectContaining({ input: { id: 'question-one', approved: true, decision: 'approved', answers: { 'Branch?': ['dev'] } },
+        // An account automation answer is attributed as automated even without workflow or trigger ids.
+        expect.objectContaining({ input: { id: 'question-one', approved: true, decision: 'approved', answers: { 'Branch?': ['dev'] },
+          automationAttribution: {} },
           origin: expect.objectContaining({ caller, sourceTurnId: 'turn-one', requestId: 'answer-action' }) }),
         expect.objectContaining({ input: { id: 'question-one', disposition: 'pass_up' } }),
       ]);

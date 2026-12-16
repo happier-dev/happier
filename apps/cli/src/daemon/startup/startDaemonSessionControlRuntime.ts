@@ -625,7 +625,7 @@ import {
   computeDaemonSpawnRequestKey,
   createSpawnRequestCoalescer,
 } from '../spawn/spawnRequestCoalescer';
-import { resolveExistingSessionSpawnPreGate } from '../spawn/resolveExistingSessionSpawnPreGate';
+import { resolveExistingRunnerWorkspaceConflict, resolveExistingSessionSpawnPreGate } from '../spawn/resolveExistingSessionSpawnPreGate';
 import {
   createSessionRunnerRespawnManager,
   isCurrentDefiniteSessionStartupFailure,
@@ -4417,6 +4417,10 @@ export async function startDaemonSessionControlRuntime(
           return requesterRuntime && !await requesterRuntime.isCurrent(signal) ? unavailable : true;
         } };
       }
+      const requiredWorkspaceDirectory = !behavior.managerResume && behavior.freshExplicitResumeAdmission
+        && options.executionAuthorization?.provenance === 'user_request'
+        && options.attachMetadataIdentityPolicy === 'replace_with_runtime_identity'
+        && options.approvedNewDirectoryCreation === false ? options.directory : undefined;
       // Pending input may request Resume while its canonical planned
       // replacement is preparing. Retain requester admission above, then
       // rejoin that launcher without probing the retiring runner's controls.
@@ -4432,7 +4436,11 @@ export async function startDaemonSessionControlRuntime(
         const refusal = projectSessionRunnerLaunchAdmissionFailure(options.beforeSessionRunnerLaunch
           ? await options.beforeSessionRunnerLaunch() : true);
         if (refusal) return refusal;
-        return { type: 'success', sessionId: existingSessionId };
+        return resolveExistingRunnerWorkspaceConflict({
+          requiredWorkspaceDirectory,
+          sessionId: existingSessionId,
+          trackedSessions: spawnParams.trackedSessionsByKey.values(),
+        }) ?? { type: 'success', sessionId: existingSessionId };
       }
       const explicitRequestedAt = options.executionAuthorization?.provenance === 'user_request'
         ? options.executionAuthorization.requestedAt : undefined;
@@ -4561,6 +4569,7 @@ export async function startDaemonSessionControlRuntime(
           const existingSessionPreGate =
             await resolveExistingSessionSpawnPreGate({
               existingSessionId: options.existingSessionId,
+              requiredWorkspaceDirectory,
               trackedSessionsByKey: spawnParams.trackedSessionsByKey,
               probeSessionRunnerPresence: async (sessionId) => await probeSessionRunnerPresence({
                 sessionId, trackedSessions: spawnParams.trackedSessionsByKey.values(),
@@ -4673,6 +4682,7 @@ export async function startDaemonSessionControlRuntime(
           const spawnResult = await spawnConcurrencyGate.run(
             async () =>
               await (await import('./executeSpawnSessionRequest')).executeSpawnSessionRequest({
+                requiredWorkspaceDirectory,
                 sessionHost: sessionHostPlacement.place(),
                 readAccountChangesCheckpoint: () => spawnParams.getApiMachineForSessions()?.readAccountChangesCheckpoint(),
                 onRestrictedBirthReadiness: (sessionId, listener) =>

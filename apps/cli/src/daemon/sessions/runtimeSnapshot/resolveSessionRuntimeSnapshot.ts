@@ -397,6 +397,8 @@ function applySnapshotToSpawnOptions(
   }
 
   if (retainedLiveRuntimeOptions) {
+    next.directory = retainedLiveRuntimeOptions.directory;
+    next.approvedNewDirectoryCreation = retainedLiveRuntimeOptions.approvedNewDirectoryCreation;
     if (retainedLiveRuntimeOptions.modelSelection) {
       next.modelSelection = retainedLiveRuntimeOptions.modelSelection;
     } else {

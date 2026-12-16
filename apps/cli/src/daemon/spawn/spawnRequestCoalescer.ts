@@ -178,7 +178,7 @@ export function computeDaemonSpawnRequestKey(
   const existingSessionId = normalizeNonEmptyString(options.existingSessionId);
   if (existingSessionId) {
     const serializationKey = `existing:${existingSessionId}`;
-    const executionAuthorization = options.executionAuthorization;
+    const { executionAuthorization, persistedTakeoverAdmission } = options;
     const authorizationKey = executionAuthorization
       ? executionAuthorization.requestedAt === undefined
         ? `${serializationKey}:authorization:${sha256Hex(executionAuthorization.requestId)}`
@@ -194,6 +194,7 @@ export function computeDaemonSpawnRequestKey(
     }
     const requestKey = `:request:${sha256Hex(stableJsonStringify({
       ...(executionAuthorization ? { executionAuthorization } : {}),
+      ...(persistedTakeoverAdmission ? { persistedTakeoverAdmission } : {}),
       spawnSemantics: buildSpawnSemanticFingerprint(options),
     }))}`;
     return {

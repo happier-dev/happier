@@ -2,6 +2,7 @@ import { realpathSync } from 'node:fs'
 import { posix, win32 } from 'node:path'
 
 import type { MachineFileBrowserRoot } from '@happier-dev/protocol'
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1'
 import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath'
 
 type MachineBrowsePathValidationResult =
@@ -41,10 +42,11 @@ export function validateMachineBrowsePath(input: ValidateMachineBrowsePathInput)
   const platform = input.platform ?? process.platform
   // This runs inside the selected filesystem process, whose environment owns
   // home intent. UI Machine metadata may describe a different OS user.
-  const rawPath = expandHomeDirPath(String(input.targetPath ?? '').trim(), process.env, platform)
-  if (!rawPath) {
+  const spelling = readWorkspacePathSpellingV1(input.targetPath, platform === 'win32' ? 'win32' : 'posix')
+  if (spelling === null) {
     return { valid: false, error: 'Path is required' }
   }
+  const rawPath = expandHomeDirPath(spelling, process.env, platform)
   const isAbsolute = platform === 'win32' ? win32.isAbsolute : posix.isAbsolute
   if (!isAbsolute(rawPath)) {
     return { valid: false, error: 'Path must be absolute' }
