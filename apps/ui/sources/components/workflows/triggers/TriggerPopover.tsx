@@ -82,7 +82,7 @@ import {
     type TriggerWhenValue,
 } from './sessionTriggerForm';
 import { createWorkflowTriggerStartWhen, readWorkflowTriggerStartId } from './workflowTriggerStarts';
-import { buildSimpleScheduleCron, formatScheduleTimeInput, readOnceDateTimeBound, resolveOnceSchedule } from './triggerSchedule';
+import { buildSimpleScheduleCron, formatScheduleTimeInput, readOnceDateTimeBound, resolveOnceSchedule, SIMPLE_SCHEDULE_WEEKDAYS } from './triggerSchedule';
 import { LocalDateTimeEditor } from '@/components/ui/dateTime/LocalDateTimeEditor';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useTriggerScheduleCommands } from './useTriggerScheduleCommands';
@@ -932,7 +932,7 @@ export function ScheduleRows(props: Readonly<{
                     currentUiContextCommandScope={props.currentUiContextCommandScope === undefined ? undefined : `${props.currentUiContextCommandScope}-day`}
                     testID={`${props.testID}-day`}
                     title={t('workflows.triggers.popover.day')}
-                    items={[1, 2, 3, 4, 5, 6, 0].map((day) => ({ id: String(day), title: weekdayName(day) }))}
+                    items={SIMPLE_SCHEDULE_WEEKDAYS.map((day) => ({ id: String(day), title: weekdayName(day) }))}
                     selectedId={String(schedule.day)}
                     onSelect={(id) => setSchedule({ ...schedule, day: Number(id) })}
                 />

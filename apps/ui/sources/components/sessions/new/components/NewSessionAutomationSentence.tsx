@@ -7,20 +7,22 @@ import { RoundButton, RoundButtonSizeScope } from '@/components/ui/buttons/Round
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { FIELD_BOX_METRICS } from '@/components/ui/forms/fieldBox';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { MenuRowValue } from '@/components/ui/lists/SelectableRow';
 import { FloatingOverlay, type FloatingOverlayArrow } from '@/components/ui/overlays/FloatingOverlay';
 import { Text } from '@/components/ui/text/Text';
 import { WorkflowSentenceChip, WorkflowSentenceUnit } from '@/components/workflows/sentence/WorkflowSentenceChip';
 import { workflowSentenceStyles } from '@/components/workflows/sentence/workflowSentenceStyles';
-import { lowerTriggerSentenceStart } from '@/components/workflows/triggers/formatTriggerSummary';
+import { formatCronSentence, lowerTriggerSentenceStart, weekdayName } from '@/components/workflows/triggers/formatTriggerSummary';
 import {
     buildTriggerDefinition,
     readDeviceTimeZone,
     type SessionTriggerWhenKind,
     type TriggerWhenValue,
 } from '@/components/workflows/triggers/sessionTriggerForm';
-import { buildSimpleScheduleCron, formatClockTime } from '@/components/workflows/triggers/triggerSchedule';
+import { buildSimpleScheduleCron, formatClockTime, formatClockTimeInput,
+    parseScheduleTime, SIMPLE_SCHEDULE_WEEKDAYS } from '@/components/workflows/triggers/triggerSchedule';
 import { randomUUID } from '@/platform/randomUUID';
 import type { NewSessionAutomationTriggerDraft } from '@/sync/domains/automations/automationDraft';
 import { t } from '@/text';
@@ -29,12 +31,12 @@ import type { NewSessionAutomationControls, NewSessionAutomationIncomplete } fro
 import { buildNewSessionInitialAutomation, newSessionAutomationWhenKinds } from '../modules/newSessionAutomationWhen';
 
 export type NewSessionAutomationTarget = 'newSession' | 'thisSession';
-/** A repeating time or once; `hourly` runs on the hour, so it has no time to choose. */
-export type NewSessionAutomationRepeat = 'hourly' | 'daily' | 'weekdays' | 'weekly' | 'once';
+type NewSessionAutomationRepeat = 'hourly' | 'daily' | 'weekdays' | 'weekly' | 'once';
 type EventKind = Exclude<SessionTriggerWhenKind, 'schedule'>;
-export type NewSessionAutomationWhen =
-    | Readonly<{ kind: 'time'; repeat: NewSessionAutomationRepeat; hour: number; minute: number }>
-    | Readonly<{ kind: 'event'; event: EventKind }>;
+type TimeChoice = Readonly<{ kind: 'time'; repeat: NewSessionAutomationRepeat }>;
+type EventChoice = Readonly<{ kind: 'event'; event: EventKind }>;
+type WhenChoice = TimeChoice | EventChoice;
+type NewSessionAutomationWhen = (TimeChoice & Readonly<{ hour: number; minute: number; day: number }>) | EventChoice;
 
 type SentenceWord = 'runThisPrompt' | 'followUp' | 'at' | 'in' | 'everyHour' | 'everyDay' | 'everyWeekday' | 'everyWeek'
     | 'once' | 'onEvent' | 'newSession' | 'thisSession' | 'notForCloud' | 'thenSend' | 'thenSendPlaceholder'
@@ -48,19 +50,20 @@ const REPEAT_WORD = {
 /** This session's events are the lifecycle kinds its owner lets the composer author. */
 const EVENT_KINDS = newSessionAutomationWhenKinds('thisSession').filter((kind): kind is EventKind => kind !== 'schedule');
 const ON_EVENT_ID = 'on-event';
-/** Half-hour steps: the sentence picks a time of day; the editor keeps any other minute. */
-const TIMES = Array.from({ length: 48 }, (_, index) => ({ hour: Math.floor(index / 2), minute: (index % 2) * 30 }));
-const DEFAULT_TIME = { hour: 9, minute: 0 } as const;
+const DEFAULT_TIME = { hour: 9, minute: 0, day: 1 } as const;
 
-function whenLabel(when: NewSessionAutomationWhen): string {
+function whenLabel(when: WhenChoice): string {
     return when.kind === 'event'
         ? lowerTriggerSentenceStart(t(`workflows.triggers.kind.${when.event}`))
         : word(REPEAT_WORD[when.repeat]);
 }
 
 /** "every weekday at 9:00", "when a turn ends": the sentence's When as the summary line says it. */
-export function describeNewSessionAutomationWhen(when: NewSessionAutomationWhen): string {
+function describeNewSessionAutomationWhen(when: NewSessionAutomationWhen, triggerWhen: TriggerWhenValue): string {
     if (when.kind === 'event' || when.repeat === 'hourly') return whenLabel(when);
+    if (when.repeat === 'weekly' && triggerWhen.kind === 'schedule') {
+        return formatCronSentence(triggerWhen.expression) ?? whenLabel(when);
+    }
     return t('workflows.triggers.composerSentence.whenAt', { when: whenLabel(when), time: formatClockTime(when) });
 }
 
@@ -72,15 +75,16 @@ function nextOccurrenceDate(hour: number, minute: number, nowMs: number): string
 }
 
 /** The trigger form's own When, so both targets save through the trigger form's builders. */
-export function toNewSessionAutomationTriggerWhen(when: NewSessionAutomationWhen, nowMs: number): TriggerWhenValue {
+function toNewSessionAutomationTriggerWhen(when: NewSessionAutomationWhen, nowMs: number): TriggerWhenValue {
     if (when.kind === 'event') return { kind: when.event };
     const timezone = readDeviceTimeZone();
     if (when.repeat === 'once') {
-        const time = `${String(when.hour).padStart(2, '0')}:${String(when.minute).padStart(2, '0')}`;
+        const time = formatClockTimeInput(when);
         return { kind: 'schedule', schedule: null, expression: '', timezone,
             once: { date: nextOccurrenceDate(when.hour, when.minute, nowMs), time, relative: '' } };
     }
-    const schedule = { repeat: when.repeat, hour: when.hour, minute: when.repeat === 'hourly' ? 0 : when.minute, day: 1 };
+    const { repeat, hour, minute, day } = when;
+    const schedule = { repeat, hour, minute, day };
     return { kind: 'schedule', schedule, expression: buildSimpleScheduleCron(schedule), timezone };
 }
 
@@ -143,13 +147,13 @@ export function NewSessionAutomationSentence(props: Readonly<{
     const newSessionReason = controls?.availability === 'cloud_unavailable' ? word('notForCloud') : null;
     const newSessionOpen = newSessionListed && newSessionReason === null;
     const [target, setTarget] = React.useState<NewSessionAutomationTarget>(newSessionOpen ? 'newSession' : 'thisSession');
-    const [when, setWhen] = React.useState<NewSessionAutomationWhen>(() => newSessionOpen
-        ? { kind: 'time', repeat: 'weekdays', ...DEFAULT_TIME }
+    const [when, setWhen] = React.useState<WhenChoice>(() => newSessionOpen
+        ? { kind: 'time', repeat: 'weekdays' }
         : { kind: 'event', event: 'turnEnds' });
+    const [day, setDay] = React.useState<number>(DEFAULT_TIME.day);
+    const [clockTime, setClockTime] = React.useState(() => formatClockTimeInput(DEFAULT_TIME));
     const [thenSend, setThenSend] = React.useState('');
     const [refusal, setRefusal] = React.useState<string | null>(null);
-    const lastTime = React.useRef<{ hour: number; minute: number }>(DEFAULT_TIME);
-    if (when.kind === 'time') lastTime.current = { hour: when.hour, minute: when.minute };
 
     const here = target === 'thisSession';
     const whenItems = React.useMemo<DropdownMenuItem[]>(() => {
@@ -160,9 +164,9 @@ export function NewSessionAutomationSentence(props: Readonly<{
             title: lowerTriggerSentenceStart(t(`workflows.triggers.kind.${event}`)), checked: when.kind === 'event' && when.event === event }));
         return [...events, ...times.map((item) => ({ ...item, category: 'time' }))];
     }, [here, testID, when]);
-    const timeItems = React.useMemo<DropdownMenuItem[]>(() => TIMES.map((time) => (
-        { id: `${time.hour}:${time.minute}`, title: formatClockTime(time),
-            checked: when.kind === 'time' && when.hour === time.hour && when.minute === time.minute })), [when]);
+    const weekdays = React.useMemo<DropdownMenuItem[]>(() => SIMPLE_SCHEDULE_WEEKDAYS.map((value) => ({
+        id: String(value), testID: `${testID}-weekday:${value}`, title: weekdayName(value), checked: value === day,
+    })), [day, testID]);
     const targetItems = React.useMemo<DropdownMenuItem[]>(() => [
         ...(!newSessionListed ? [] : [{ id: 'newSession', testID: `${testID}-in:new`, title: word('newSession'), checked: !here,
             disabled: newSessionReason !== null,
@@ -173,9 +177,12 @@ export function NewSessionAutomationSentence(props: Readonly<{
         { id: 'thisSession', testID: `${testID}-in:here`, title: word('thisSession'), checked: here },
     ], [here, newSessionListed, newSessionReason, testID]);
 
-    const nowMs = Date.now();
-    const triggerWhen = toNewSessionAutomationTriggerWhen(when, nowMs);
-    const definition = here ? null : buildTriggerDefinition({ when: triggerWhen, enabled: true, sessionId: null });
+    const hourly = when.kind === 'time' && when.repeat === 'hourly';
+    const parsedTime = hourly ? { hour: DEFAULT_TIME.hour, minute: 0 } : when.kind === 'time'
+        ? parseScheduleTime({ ...DEFAULT_TIME, day, repeat: when.repeat === 'once' ? 'daily' : when.repeat }, clockTime) : null;
+    const resolved = when.kind === 'event' ? when : parsedTime === null ? null : { ...when, ...parsedTime, day };
+    const triggerWhen = resolved === null ? null : toNewSessionAutomationTriggerWhen(resolved, Date.now());
+    const definition = here || triggerWhen === null ? null : buildTriggerDefinition({ when: triggerWhen, enabled: true, sessionId: null });
     const openEditor = (rows: readonly NewSessionAutomationTriggerDraft[]) => {
         if (controls === undefined) return;
         const result = controls.openEditor(rows);
@@ -190,7 +197,7 @@ export function NewSessionAutomationSentence(props: Readonly<{
             return;
         }
         if ((REPEATS as readonly string[]).includes(id)) {
-            setWhen({ kind: 'time', repeat: id as NewSessionAutomationRepeat, ...lastTime.current });
+            setWhen({ kind: 'time', repeat: id as NewSessionAutomationRepeat });
             return;
         }
         setWhen({ kind: 'event', event: id as EventKind });
@@ -201,17 +208,18 @@ export function NewSessionAutomationSentence(props: Readonly<{
         setTarget(next);
         // A new session starts on a time (the editor owns event starts); a follow-up in this session starts on its
         // usual event, when a turn ends (lab `fAuto` here).
-        if (next === 'newSession' && when.kind === 'event') setWhen({ kind: 'time', repeat: 'weekdays', ...lastTime.current });
+        if (next === 'newSession' && when.kind === 'event') setWhen({ kind: 'time', repeat: 'weekdays' });
         if (next === 'thisSession' && when.kind === 'time') setWhen({ kind: 'event', event: 'turnEnds' });
     };
 
-    const whenWords = describeNewSessionAutomationWhen(when);
     const promptMissing = !here && controls !== undefined && controls.readPrompt().trim().length === 0;
-    const thisSessionEntry = here ? buildNewSessionInitialAutomation(triggerWhen, thenSend) : null;
+    const thisSessionEntry = here && triggerWhen !== null ? buildNewSessionInitialAutomation(triggerWhen, thenSend) : null;
     const complete = here ? thisSessionEntry !== null : definition !== null && !promptMissing;
-    const summary = refusal ?? (promptMissing ? word('writePromptFirst')
-        : here ? t('workflows.triggers.composerSentence.summaryHere', { when: whenWords })
-            : t('workflows.triggers.composerSentence.summaryNew', { when: whenWords }));
+    const whenWords = resolved === null || triggerWhen === null ? null : describeNewSessionAutomationWhen(resolved, triggerWhen);
+    const summary = refusal ?? (whenWords === null ? t('workflows.triggers.popover.invalidSchedule')
+        : promptMissing ? word('writePromptFirst')
+            : here ? t('workflows.triggers.composerSentence.summaryHere', { when: whenWords })
+                : t('workflows.triggers.composerSentence.summaryNew', { when: whenWords }));
     const withDraft = (rows: readonly NewSessionAutomationTriggerDraft[]) => definition === null ? rows
         : [...rows, { clientId: randomUUID(), definition }];
     const add = () => {
@@ -229,7 +237,7 @@ export function NewSessionAutomationSentence(props: Readonly<{
     return <FloatingOverlay maxHeight={props.maxHeight} scrollEnabled surfaceChrome="theme" arrow={props.arrow ?? false}
         footer={<RoundButtonSizeScope size="small" presentation="uniform"><View style={styles.foot}>
             {here || controls === undefined ? null : <TextLinkButton testID={`${testID}-editor`} label={word('openEditor')}
-                onPress={() => openEditor(withDraft(controls.triggers))} />}
+                disabled={triggerWhen === null} onPress={() => openEditor(withDraft(controls.triggers))} />}
             <View style={styles.footEnd}>
                 <RoundButton size="small" display="inverted" testID={`${testID}-cancel`} title={t('common.cancel')} onPress={props.onCancel} />
                 {here || controls?.replaceTriggers ? <RoundButton size="small" testID={`${testID}-add`}
@@ -244,13 +252,19 @@ export function NewSessionAutomationSentence(props: Readonly<{
                     <SentenceChoice testID={`${testID}-when`} title={t('workflows.triggers.section.title')} label={whenLabel(when)}
                         items={whenItems} selectedId={when.kind === 'event' ? when.event : when.repeat} onSelect={selectWhen} />
                 </WorkflowSentenceUnit>
-                {/* An event or an hourly When has no time of day: "at [time]" drops out. */}
-                {when.kind === 'time' && when.repeat !== 'hourly' ? <WorkflowSentenceUnit {...(atWord ? { word: atWord } : {})}>
-                    <SentenceChoice testID={`${testID}-time`} title={formatClockTime(when)} label={formatClockTime(when)}
-                        items={timeItems} selectedId={`${when.hour}:${when.minute}`}
-                        onSelect={(id) => {
-                            const [hour = DEFAULT_TIME.hour, minute = DEFAULT_TIME.minute] = id.split(':').map(Number);
-                            setWhen({ ...when, hour, minute });
+                {when.kind === 'time' && when.repeat === 'weekly' ? <WorkflowSentenceUnit>
+                    <SentenceChoice testID={`${testID}-weekday`} title={t('workflows.triggers.popover.day')} label={weekdayName(day)}
+                        items={weekdays} selectedId={String(day)} onSelect={(id) => {
+                            const selectedDay = SIMPLE_SCHEDULE_WEEKDAYS.find(value => String(value) === id);
+                            if (selectedDay !== undefined) setDay(selectedDay);
+                        }} />
+                </WorkflowSentenceUnit> : null}
+                {when.kind === 'time' && !hourly ? <WorkflowSentenceUnit {...(atWord ? { word: atWord } : {})}>
+                    <FieldTextInput testID={`${testID}-time`} value={clockTime} invalid={parsedTime === null}
+                        accessibilityLabel={t('workflows.triggers.popover.at')} autoCapitalize="none" selectTextOnFocus
+                        placeholder="HH:MM" style={styles.time} onChangeText={(text) => {
+                            setRefusal(null);
+                            setClockTime(text);
                         }} />
                 </WorkflowSentenceUnit> : null}
                 <WorkflowSentenceUnit word={word('in')}>
@@ -278,6 +292,7 @@ const styles = StyleSheet.create((theme) => ({
         paddingTop: theme.space.s16,
         gap: theme.space.s16,
     },
+    time: { minWidth: 0, width: FIELD_BOX_METRICS.triggerMinWidthPx },
     field: {
         gap: theme.space.s6,
     },

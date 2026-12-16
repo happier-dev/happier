@@ -73,6 +73,33 @@ describe('NewSessionAutomationSentence', () => {
         expect(state.closed).toBe(1);
     });
 
+    it('hands off and adds the selected weekly day and exact minute', async () => {
+        const { screen, state } = await renderChip({ availability: 'available', prompt: 'Check the inbox' });
+        await openMenu(screen, 'new-session-automation-when');
+        await screen.pressByTestIdAsync('new-session-automation-when:weekly');
+        await openMenu(screen, 'new-session-automation-weekday');
+        await screen.pressByTestIdAsync('new-session-automation-weekday:4');
+        await act(async () => screen.changeTextByTestId('new-session-automation-time', '14:17'));
+        expect(screen.findHostByTestId('new-session-automation-time')?.props.value).toBe('14:17');
+        const thursday = [{ definition: { kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '17 14 * * 4' } } }];
+        vi.mocked(state.controls!.openEditor).mockReturnValueOnce({ kind: 'incomplete', reason: 'placement_required' });
+        await screen.pressByTestIdAsync('new-session-automation-editor');
+        expect(vi.mocked(state.controls!.openEditor).mock.calls[0]?.[0]).toMatchObject(thursday);
+        await screen.pressByTestIdAsync('new-session-automation-add');
+        expect(state.scheduled).toMatchObject(thursday);
+        expect(state.initial).toEqual([]);
+    });
+
+    it('keeps the hourly schedule on the hour after editing the daily time', async () => {
+        const { screen, state } = await renderChip({ availability: 'available', prompt: 'Check the inbox' });
+        await act(async () => screen.changeTextByTestId('new-session-automation-time', '14:17'));
+        await openMenu(screen, 'new-session-automation-when');
+        await screen.pressByTestIdAsync('new-session-automation-when:hourly');
+        await vi.waitFor(() => expect(screen.findHostByTestId('new-session-automation-time')).toBeNull());
+        await screen.pressByTestIdAsync('new-session-automation-add');
+        expect(state.scheduled).toMatchObject([{ definition: { kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '0 * * * *' } } }]);
+    });
+
     it('offers the workflow editor when the composer cannot save a schedule', async () => {
         const { screen, state } = await renderChip({ availability: 'available', prompt: 'Check the inbox', canSave: false });
         expect(screen.findHostByTestId('new-session-automation-add')).toBeNull();

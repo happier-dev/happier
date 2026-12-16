@@ -100,6 +100,7 @@ export function resolveOnceSchedule(draft: OnceScheduleDraft, nowMs = Date.now()
  * this one parser, so a trigger never reads as "Every day" in one place and as its expression in another.
  */
 export const SIMPLE_SCHEDULE_REPEATS = ['daily', 'weekdays', 'weekly'] as const;
+export const SIMPLE_SCHEDULE_WEEKDAYS = [1, 2, 3, 4, 5, 6, 0] as const;
 export type SimpleScheduleRepeat = typeof SIMPLE_SCHEDULE_REPEATS[number] | 'hourly';
 
 export const TRIGGER_INTERVAL_UNIT_MS = { minutes: 60_000, hours: 3_600_000, days: 86_400_000 } as const;

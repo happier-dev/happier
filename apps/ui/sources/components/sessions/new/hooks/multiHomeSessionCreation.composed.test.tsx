@@ -4378,6 +4378,144 @@ describe('multi-Home Session creation composition', () => {
         } finally { await hook.unmount(); }
     });
 
+    it.each([false, true])('exposes and retains the separate follow-up after Create automation (remove: %s)', async (removeFollowUp) => {
+        const { NEW_SESSION_TRIGGERS_CHIP_KEY } = await import('../newSessionActionChipPlacements');
+        const { SessionSpawnNewInputV2Schema } = await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');
+        const { createWorkflowAutomationHttpBoundary } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+        const automations = createWorkflowAutomationHttpBoundary();
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        sessionHttpBoundary = async (url, init) => {
+            const parsed = new URL(url);
+            if (parsed.origin === 'https://home-a-f18-mixed.example.test') {
+                if (parsed.pathname.startsWith('/v1/artifacts')) return artifacts.handle(`${parsed.pathname}${parsed.search}`, init);
+                const response = await automations.handle(parsed, init);
+                if (response) return response;
+            }
+            return coreHttp(parsed.pathname);
+        };
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('f18-mixed', { applyConnectionManager: true }));
+        const { writeNewSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const scope = { serverId: homeAScopeId, accountId: 'account-a' };
+        const draftId = crypto.randomUUID();
+        routeBoundary.params = {
+            machineId: 'machine-b', directory: '/workspace/project', spawnServerId: scope.serverId,
+            draftServerId: scope.serverId, draftAccountId: scope.accountId,
+            backendTargetKey: 'agent:happier.agent.codex/codex',
+        };
+        writeNewSessionDraft({ scope, draftId, materializationIntent: 'userEdit', patch: {
+            text: 'Read the release notes.', selectedPath: '/workspace/project',
+            authoring: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                profileId: null, executionTarget: { kind: 'machine', target: { serverId: scope.serverId, machineId: 'machine-b' } } },
+        } });
+        const hook = await renderProductionCreateCaller({ activeServerId: scope.serverId, targetServerId: scope.serverId, draftId });
+        const readProps = () => {
+            const model = hook.getCurrent();
+            return model.variant === 'simple' ? model.simpleProps : model.wizardProps.footer;
+        };
+        const openAutomation = async () => {
+            const open = readProps().agentInputExtraActionChips?.find(
+                chip => chip.key === NEW_SESSION_TRIGGERS_CHIP_KEY)?.renderCollapsedPopover;
+            if (!open) throw new Error('Expected the mounted composer Automations chip');
+            return renderScreen(<>{open({ anchorRef: React.createRef(), onRequestClose: () => {} })}</>);
+        };
+        try {
+            const prompt = 'Read the release notes.';
+            await act(async () => readProps().setSessionPrompt(prompt));
+            expect(readProps().composerDocument?.readCurrentDocumentSnapshot()?.text).toBe(prompt);
+            const followUp = await openAutomation();
+            try {
+                await followUp.pressByTestIdAsync('new-session-automation-in');
+                await vi.waitFor(() => expect(followUp.findHostByTestId('new-session-automation-in:here')).not.toBeNull());
+                await followUp.pressByTestIdAsync('new-session-automation-in:here');
+                await vi.waitFor(() => expect(followUp.findHostByTestId('new-session-automation-then')).not.toBeNull());
+                await act(async () => followUp.changeTextByTestId('new-session-automation-then', 'Summarize what changed.'));
+                await followUp.pressByTestIdAsync('new-session-automation-add');
+            } finally { await followUp.unmount(); }
+            const composeSchedule = async (action: 'editor' | 'add') => {
+                const schedule = await openAutomation();
+                try {
+                    await schedule.pressByTestIdAsync('new-session-triggers-add');
+                    expect(schedule.findHostByTestId('new-session-automation-add')).not.toBeNull();
+                    await schedule.pressByTestIdAsync('new-session-automation-in');
+                    await vi.waitFor(() => expect(schedule.findHostByTestId('new-session-automation-in:new')).not.toBeNull());
+                    await schedule.pressByTestIdAsync('new-session-automation-in:new');
+                    expect(schedule.findHostByTestId('new-session-automation-then')).toBeNull();
+                    expect(schedule.findHostByTestId('new-session-automation-add')?.props.disabled).not.toBe(true);
+                    if (!removeFollowUp) {
+                        await schedule.pressByTestIdAsync('new-session-automation-when');
+                        await vi.waitFor(() => expect(schedule.findHostByTestId('new-session-automation-when:weekly')).not.toBeNull());
+                        await schedule.pressByTestIdAsync('new-session-automation-when:weekly');
+                        await vi.waitFor(() => expect(schedule.findHostByTestId('new-session-automation-weekday')).not.toBeNull());
+                        await schedule.pressByTestIdAsync('new-session-automation-weekday');
+                        await vi.waitFor(() => expect(schedule.findHostByTestId('new-session-automation-weekday:4')).not.toBeNull());
+                        await schedule.pressByTestIdAsync('new-session-automation-weekday:4');
+                        await act(async () => schedule.changeTextByTestId('new-session-automation-time', '14:17'));
+                    }
+                    await schedule.pressByTestIdAsync(`new-session-automation-${action}`);
+                } finally { await schedule.unmount(); }
+            };
+            const expectedSchedule = { kind: 'schedule', enabled: true, schedule: removeFollowUp
+                ? { kind: 'cron' } : { kind: 'cron', scheduleExpr: '17 14 * * 4' } };
+            if (!removeFollowUp) {
+                const { readNewSessionAutomationHandoffSeed } = await import('@/sync/domains/workflows/newSessionAutomationHandoffSeed');
+                await composeSchedule('editor');
+                const route = routeBoundary.push.mock.lastCall?.[0] as { pathname: string; params: { newSessionDraftSeedId: string } };
+                expect(route).toMatchObject({ pathname: '/workflows/new', params: { newSessionDraftSeedId: expect.any(String) } });
+                const seed = readNewSessionAutomationHandoffSeed(route.params.newSessionDraftSeedId,
+                    { serverId: homeAScopeId, accountId: 'account-a' });
+                expect(seed?.triggers).toMatchObject([{ definition: expectedSchedule }]);
+                expect(automations.creates).toHaveLength(0);
+            }
+            await composeSchedule('add');
+
+            expect({ disabled: readProps().automationSubmit?.disabled,
+                status: readProps().automationStatus?.status }).toEqual({ disabled: false, status: undefined });
+            const mixed = await openAutomation();
+            try {
+                expect(mixed.findHostByTestId('new-session-trigger-draft:0')).not.toBeNull();
+                expect(mixed.getTextContent()).toContain('Summarize what changed.');
+            } finally { await mixed.unmount(); }
+
+            await act(async () => { await readProps().automationSubmit?.submit(); });
+            await vi.waitFor(() => expect(readProps().automationStatus?.status).toMatchObject({ kind: 'created' }));
+            expect([...automations.rows.values()]).toMatchObject([{ workflowDefinitionId: expect.any(String),
+                enabled: true, lastRunAt: null, triggers: [expectedSchedule] }]);
+            expect(socketBoundary.fetches.mock.calls.filter(([url, method]) => method === 'POST'
+                && /\/runs(?:\/|$)/u.test(new URL(url).pathname))).toEqual([]);
+            expect(automations.creates).toHaveLength(1);
+            expect(sessionSpawnCalls()).toHaveLength(0);
+            expect(readProps().automationSubmit).toBeUndefined();
+            const retained = await openAutomation();
+            try {
+                expect(retained.getTextContent()).toContain('Summarize what changed.');
+                if (removeFollowUp) {
+                    await retained.pressByTestIdAsync('new-session-trigger-draft:0-more');
+                    await vi.waitFor(() => expect(retained.findHostByTestId('new-session-trigger-draft:0-remove')).not.toBeNull());
+                    await retained.pressByTestIdAsync('new-session-trigger-draft:0-remove');
+                }
+            } finally { await retained.unmount(); }
+
+            await act(async () => readProps().setSessionPrompt('Start a separate session.'));
+            socketBoundary.result = {
+                type: 'success', disposition: 'created', sessionId: 'created-after-automation',
+                executionTarget: { serverId: homeAScopeId, machineId: 'machine-b' },
+                organizationPlacement: { folderId: null, tagIds: [] },
+                initialInput: { status: 'accepted', localId: 'separate-session-input' },
+            };
+            await act(async () => { void readProductionCreateAction(hook.getCurrent())(); });
+            await vi.waitFor(() => expect(sessionSpawnCalls()).toHaveLength(1));
+            const birth = SessionSpawnNewInputV2Schema.parse(sessionSpawnCalls()[0]?.input);
+            expect(birth.initialInput?.text).toBe('Start a separate session.');
+            expect(birth.initialTriggers ?? []).toMatchObject(removeFollowUp ? [] : [{
+                trigger: { kind: 'sessionLifecycle', events: ['parentTurnCompleted', 'parentTurnFailed', 'parentTurnCancelled'] },
+                target: { kind: 'inline', definition: { blocks: [{ document: { text: 'Summarize what changed.' } }] } },
+            }]);
+            expect(birth.initialTriggers ?? []).toHaveLength(removeFollowUp ? 0 : 1);
+            expect(automations.creates).toHaveLength(1);
+        } finally { await hook.unmount(); }
+    });
+
     it('preserves the creator after an accepted spawn when attachment follow-up fails', async () => {
         ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA());
         await arrangeHomeB();

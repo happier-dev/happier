@@ -83,6 +83,7 @@ import {
   readOnceDateTimeBound,
   resolveOnceSchedule,
   type SpentOnceSchedulePresentation,
+    SIMPLE_SCHEDULE_WEEKDAYS,
 } from './triggerSchedule';
 import { useProposedScheduleOccurrence } from './useProposedScheduleOccurrence';
 import { useTriggerScheduleCommands } from './useTriggerScheduleCommands';
@@ -842,7 +843,7 @@ function ScheduleTrackRows(
             <ValueFieldSelect
               testID={`${props.testID}-day`}
               label={t('workflows.triggers.popover.day')}
-              items={[1, 2, 3, 4, 5, 6, 0].map((day) => ({
+              items={SIMPLE_SCHEDULE_WEEKDAYS.map((day) => ({
                 id: String(day),
                 title: weekdayName(day),
               }))}

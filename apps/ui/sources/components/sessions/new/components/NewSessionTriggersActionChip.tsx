@@ -132,23 +132,35 @@ function NewSessionTriggersPopover(props: InitialTriggersProps & Readonly<{
         {({ maxHeight, presentation }) => <AgentInputPopoverSurface maxHeight={maxHeight}>
             {/* The automations this composer will make, each removable, then Add another (lab `fAuto` chip). */}
             <ListPresentationProvider value="page">
-            <ItemGroup surface="none" {...(presentation === 'sheet' ? {} : { title: t('workflows.triggers.section.title') })}>
-                {scheduled.map((row) => <Item key={row.clientId} testID={`new-session-automation-row:${row.clientId}`}
-                    title={formatTriggerSummary(row.definition)} subtitle={t('workflows.triggers.composerSentence.listNewSession')}
-                    showChevron={false}
-                    rightElement={replaceScheduled ? <IconButton testID={`new-session-automation-row:${row.clientId}-remove`}
-                        iconName="x" variant="plain" accessibilityLabel={`${t('common.remove')} ${formatTriggerSummary(row.definition)}`}
-                        onPress={() => replaceScheduled(scheduled.filter((candidate) => candidate.clientId !== row.clientId))} /> : undefined} />)}
-                {props.initialTriggers.map((entry, index) => <TriggerRow key={index} testID={`new-session-trigger-draft:${index}`}
-                    title={describeTriggerTarget(entry.target, options.resolveWorkflowTitle)} qualifier={formatTriggerSummary(entry.trigger)}
-                    enabled={entry.trigger.enabled}
-                    {...(readTriggerWhen(entry.trigger) ? { onPress: () => setEditing(index) } : {})}
-                    onToggle={(enabled) => props.onInitialTriggersChange((current) => current.map((value, itemIndex) =>
-                        itemIndex === index ? { ...value, trigger: { ...value.trigger, enabled } } : value))} />)}
-                <Item testID="new-session-triggers-add" title={t('workflows.triggers.composerSentence.addAnother')}
-                    icon={<Icon name="plus" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}
-                    showChevron={false} onPress={() => setEditing('new')} />
-            </ItemGroup>
+                <ItemGroup surface="none" {...(presentation === 'sheet' ? {} : { title: t('workflows.triggers.section.title') })}>
+                    {scheduled.map((row) => <Item key={row.clientId} testID={`new-session-automation-row:${row.clientId}`}
+                        title={formatTriggerSummary(row.definition)} subtitle={t('workflows.triggers.composerSentence.listNewSession')}
+                        showChevron={false}
+                        rightElement={replaceScheduled ? <IconButton testID={`new-session-automation-row:${row.clientId}-remove`}
+                            iconName="x" variant="plain" accessibilityLabel={`${t('common.remove')} ${formatTriggerSummary(row.definition)}`}
+                            onPress={() => replaceScheduled(scheduled.filter((candidate) => candidate.clientId !== row.clientId))} /> : undefined} />)}
+                </ItemGroup>
+                {props.initialTriggers.length > 0 ? <ItemGroup surface="none" title={t('workflows.triggers.sessionScope.session.title')}>
+                    {props.initialTriggers.map((entry, index) => {
+                        const then = readTriggerThen(entry.target, undefined, entry.inputs);
+                        const rowId = `new-session-trigger-draft:${index}`;
+                        return <TriggerRow key={rowId} testID={rowId}
+                            title={then.kind === 'sendPrompt' && then.prompt.trim()
+                                ? then.prompt : describeTriggerTarget(entry.target, options.resolveWorkflowTitle)}
+                            qualifier={formatTriggerSummary(entry.trigger)} enabled={entry.trigger.enabled}
+                            {...(readTriggerWhen(entry.trigger) ? { onPress: () => setEditing(index) } : {})}
+                            onToggle={(enabled) => props.onInitialTriggersChange((current) => current.map((value, itemIndex) =>
+                                itemIndex === index ? { ...value, trigger: { ...value.trigger, enabled } } : value))}
+                            menuActions={[{ id: `${rowId}-remove`, title: t('common.remove'), icon: 'x',
+                                onPress: () => props.onInitialTriggersChange((current) => current.filter((_, itemIndex) => itemIndex !== index)),
+                            }]} />;
+                    })}
+                </ItemGroup> : null}
+                <ItemGroup surface="none">
+                    <Item testID="new-session-triggers-add" title={t('workflows.triggers.composerSentence.addAnother')}
+                        icon={<Icon name="plus" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}
+                        showChevron={false} onPress={() => setEditing('new')} />
+                </ItemGroup>
             </ListPresentationProvider>
         </AgentInputPopoverSurface>}
     </AgentInputSelectionPopover>;
