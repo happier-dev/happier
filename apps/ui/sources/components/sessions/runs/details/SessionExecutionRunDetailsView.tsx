@@ -222,7 +222,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const [rawToolResultExpanded, setRawToolResultExpanded] = React.useState(false);
     const { messages: sessionMessages, isLoaded: sessionMessagesLoaded } = useSessionMessages(
         props.sessionId ?? '',
-        { enabled: props.sessionId !== null && hasQualifiedSession },
+        { enabled: props.sessionId !== null && hasQualifiedSession, textUpdates: false },
     );
     const transcriptFallback = React.useMemo<ExecutionRunTranscriptFallback | null>(() => {
         const transcriptState = findTranscriptExecutionRunState(sessionMessages, props.runId);

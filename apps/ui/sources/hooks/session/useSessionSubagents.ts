@@ -108,7 +108,7 @@ export function useSessionSubagents(params: Readonly<{
     // the memo on it keeps the roster off the heartbeat: `activeAt` advances continuously while the
     // session is attached and this stays `null` the whole time, then changes exactly once when the
     // runtime is judged gone.
-    const runtimeNowMs = useSessionListRuntimeNowMs();
+    const runtimeNowMs = useSessionListRuntimeNowMs(params.session !== null);
     const sessionRuntimeLostSinceMs = params.session
         ? readSessionRuntimeLostSinceMs(params.session, Math.max(runtimeNowMs, Date.now()))
         : null;

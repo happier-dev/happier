@@ -1357,6 +1357,40 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         await vi.waitFor(() => expect(screen.findAllByType(SessionMessageDetailsView)).toHaveLength(1));
         expect(composer()).toHaveLength(0); expect(screen.findAllByType(SessionExecutionRunInfoCard)).toHaveLength(0);
     });
+    it('does not refetch the selected Run as the parent agent streams text', async () => {
+        runState = liveRun(); publishMarker();
+        const publishParentText = (text: string, updatedAtMs: number) => getStorage().getState().applyMessages('s1', [{
+            id: 'parent-stream', localId: 'parent-stream', createdAt: 3, seq: 3, role: 'agent', isSidechain: false,
+            content: [{ type: 'text', text, uuid: 'parent-text', parentUUID: null }],
+            meta: { happierStreamSegmentV1: { v: 1, segmentKind: 'assistant', segmentLocalId: 'parent-stream',
+                segmentState: 'streaming', startedAtMs: 3, updatedAtMs } },
+        }]);
+        publishParentText('Checking', 3);
+        await mount(); await loaded();
+        expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET)).toHaveLength(1);
+        const deltas = ['Checking the', 'Checking the patch', 'Checking the patch now'];
+        for (const [index, text] of deltas.entries()) {
+            await act(async () => { publishParentText(text, 4 + index); });
+            expect(Object.values(getStorage().getState().sessionMessages.s1?.messagesById ?? {})).toContainEqual(
+                expect.objectContaining({ kind: 'agent-text', text }),
+            );
+        }
+        expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET)).toHaveLength(1);
+        expect(info().run).toEqual(runState);
+    });
+
+    it('opens detached Run Details without Session Run inventory or clock demand', async ({ onTestFinished }) => {
+        const { sessionListRuntimeClock } = await import('@/hooks/session/sessionListRuntimeClock');
+        const subscribe = vi.spyOn(sessionListRuntimeClock, 'subscribe');
+        onTestFinished(() => { subscribe.mockRestore(); });
+        runState = liveRun();
+        await mount({ sessionId: null, workspace: { machineId: 'm1' } });
+        await loaded();
+        expect(info().run).toEqual(runState);
+        expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_LIST)).toHaveLength(0);
+        expect(subscribe).toHaveBeenCalledTimes(0);
+    });
+
     it('applies only exact Run activity and preserves the loaded composer through live refresh and completion', async () => {
         runState = liveRun();
         const original = boundary.call.getMockImplementation()!;
