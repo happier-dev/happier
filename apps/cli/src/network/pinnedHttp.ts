@@ -7,6 +7,8 @@ import { resolveUrlConnectionIdentity } from './urlConnectionIdentity';
 export type PinnedHttpStreamRequest = Readonly<{
   url: string;
   validatedAddresses: readonly string[];
+  /** Physical port for a bound private origin with a different logical authority. */
+  connectPort?: number;
   tlsCertificateSha256?: string;
   headers: Readonly<Record<string, string>>;
   method?: string;
@@ -80,8 +82,8 @@ export function openPinnedHttpStream(
       : dependencies.httpRequest ?? httpRequest;
     const request = requestBoundary({
       protocol: url.protocol,
-      hostname: connectionIdentity.hostname,
-      port: url.port || undefined,
+      hostname: input.connectPort === undefined ? connectionIdentity.hostname : pinnedAddress,
+      port: input.connectPort ?? (url.port || undefined),
       path: `${url.pathname}${url.search}`,
       method: input.method ?? 'GET',
       headers: pinnedRequestHeaders(url, input.headers, input.body),

@@ -104,6 +104,31 @@ describe('finite saved HTTP and certificate health', () => {
             expect(result.cause).not.toHaveProperty('expectStatus');
         }
     });
+    it.each(['app.example.test', '127.0.0.2'])('distinguishes a private Caddy challenge from an observed app when both answer 401 for %s', async hostname => {
+        let admittedToApp = false;
+        const requests: { host: string | undefined; marker: string | string[] | undefined }[] = [];
+        const url = await endpoint((request, response) => {
+            requests.push({ host: request.headers.host, marker: request.headers['x-happier-fallback'] });
+            response.writeHead(401, {
+                'WWW-Authenticate': 'Basic realm="restricted"',
+                ...(admittedToApp ? { 'X-Happier-Private-Health': '1' } : {}),
+            }).end('private-response-sentinel');
+        });
+        const value = new URL(url);
+        const check = { ...admitted(url), target: { kind: 'domain', environmentId: 'env', targetLinkId: 'link',
+            domainId: 'domain', domainRevision: 1, targetLinkRevision: 1, hostname,
+            privateOrigin: { hostAddress: value.hostname, hostPort: Number(value.port) },
+            healthCheck: { path: '/health', expectStatus: 401 },
+        } } satisfies AdmittedHttpHealthCheckV1;
+        const denied = await readHttpHealthCheckV1(check, context(url));
+        expect(requests).toEqual([{ host: hostname, marker: '1' }]);
+        expect(denied).toMatchObject({ status: 'unknown', cause: { httpStatus: 401, reason: 'private_health_response_denied' } });
+        admittedToApp = true;
+        const observed = await readHttpHealthCheckV1(check, context(url));
+        expect(observed).toMatchObject({ status: 'up', cause: { httpStatus: 401, expectStatus: 401 } });
+        expect(JSON.stringify({ denied, observed })).not.toContain('private-response-sentinel');
+    });
+
     it('identifies the health client on the wire instead of inheriting the HTTP library signature', async () => {
         let userAgent: string | undefined;
         const url = await endpoint((request, response) => { userAgent = request.headers['user-agent']; response.end(); });

@@ -11,7 +11,7 @@ type NativeWorkloadInput = Readonly<{
     receipts: AsyncIterable<DeploymentReceiptDetailV1>;
     signal: AbortSignal;
     observedAtMs: number;
-    edge?: Pick<CurrentDomainEdgeObservation, 'read' | 'subscribe'>;
+    edge?: Pick<CurrentDomainEdgeObservation, 'readAggregateObservations' | 'subscribe'>;
     local: Readonly<{ machineId: string; installationId: string;
         rows: Pick<ReturnType<typeof createMachineServiceRowProjection>, 'read' | 'subscribe'>;
         resolve(identity: Pick<EnvironmentProjectManagedServiceHandle['identity'], 'machineId' | 'environmentId' | 'composeService'>): EnvironmentProjectManagedServiceHandle | null }>;
@@ -65,10 +65,7 @@ export async function observeNativeWorkload(input: NativeWorkloadInput): Promise
         }) };
     });
     const retirementSignal = AbortSignal.any([input.signal, ...retained.map(({ handle }) => handle.retirementSignal)]);
-    const currentObservations = () => {
-        const edge = input.edge?.read(environment.id, targetLink.id);
-        return edge ? [...observations, edge] : observations;
-    };
+    const currentObservations = () => [...observations, ...(input.edge?.readAggregateObservations(environment.id, targetLink.id) ?? [])];
     const health = createDeploymentHealthAggregateLeaseV1({ initial: { environment, targetLink, observations: currentObservations() },
         isCurrent: () => retained.every(({ handle }) => handle.isCurrent()), retirementSignal });
     const subscription = input.local.rows.subscribe(input.local.machineId, retained.map(value => value.handle), change => {

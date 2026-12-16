@@ -3,7 +3,7 @@ import { DeploymentEnvironmentDetailV1Schema } from '@happier-dev/deployments/co
 import { DeploymentEnvironmentHealthAggregateV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
-import { projectDeploymentHealthAggregateV1, projectDeploymentHealthFactsV1, type DeploymentHealthObservationV1 } from './deploymentHealthAggregate.js';
+import { projectDeploymentHealthAggregateV1, projectDeploymentHealthFactsV1, type DeploymentHealthObservationV1, type DeploymentHealthServicesObservationV1 } from './deploymentHealthAggregate.js';
 import { createDeploymentProjectionV1 } from './deploymentStore.js';
 import { createDeploymentReadControllerV1 } from '../controller/createDeploymentReadControllerV1.js';
 import type { DeploymentReadTransportV1 } from '../controller/deploymentReadControllerTypes.js';
@@ -248,7 +248,7 @@ describe('Environment health aggregate', () => {
         const input = { environment, targetLink, observations: [healthy[0], { ...healthy[1], status: 'unknown' as const, reason: 'machine_unavailable' }] };
         lease.adopt(input);
         expect(changes).toHaveLength(2);
-        expect(lease.snapshot()).toMatchObject({ down: 0, unknown: 1, authoritativeRecovery: false });
+        expect(lease.snapshot()).toMatchObject({ down: 1, unknown: 1, authoritativeRecovery: false });
         expect(lease.snapshot().members[0]).toBe(first.members[0]);
         retirement.abort();
         lease.adopt({ environment, targetLink, observations: healthy });
@@ -364,7 +364,7 @@ describe('Environment health aggregate', () => {
             observation('a'), observation('b', { status: 'unknown', reason: 'machine_unavailable' }),
             observation('joining', { status: 'down' }), observation('controller', { status: 'down' }),
         ] });
-        expect(result).toMatchObject({ status: 'unknown', n: 2, down: 0, unknown: 1, degraded: 0,
+        expect(result).toMatchObject({ status: 'degraded', n: 2, down: 1, unknown: 1, degraded: 0,
             affectedMachineIds: ['b'], authoritativeRecovery: false });
         expect(result.members[1]).toMatchObject({ machineId: 'b', status: 'unknown',
             evidence: [{ role: 'runtime', status: 'unknown', reason: 'machine_unavailable' }] });
@@ -372,9 +372,30 @@ describe('Environment health aggregate', () => {
         expect(allUnknown).toMatchObject({ status: 'unknown', n: 2, down: 0, unknown: 2 });
         const nonProduction = projectDeploymentHealthAggregateV1({
             environment: { ...environment, protection: 'nonProduction' }, targetLink,
-            observations: [observation('a'), observation('b', { status: 'unknown', reason: 'coverage_unavailable' })],
+            observations: [observation('a'), observation('b', { status: 'unknown', reason: 'machine_unavailable' })],
         });
         expect(nonProduction).toMatchObject({ status: 'unknown', down: 0, unknown: 1, authoritativeRecovery: false });
+    });
+
+    it('uses the marked Domain probe for the matching native service and respects an expected stop', () => {
+        const member = observation('b');
+        const web = { serviceId: 'environment/web' };
+        const worker = { serviceId: 'environment/worker' };
+        const privateWeb = (status: DeploymentHealthObservationV1['status'], reason?: string): DeploymentHealthObservationV1 => ({
+            ...member, status, reason, source: { kind: 'privateProbe', fallbackDisabled: true, serviceId: web.serviceId },
+        });
+        const project = (probe: DeploymentHealthObservationV1, services: DeploymentHealthServicesObservationV1['services']) =>
+            projectDeploymentHealthAggregateV1({ environment, targetLink, observations: [healthy[0], probe, {
+                ...member, source: { kind: 'native' }, services,
+            }] });
+        expect(project(privateWeb('down'), [web])).toMatchObject({ down: 1, affectedMachineIds: ['b'] });
+        expect(project(privateWeb('unknown', 'connection'), [web])).toMatchObject({ down: 1, unknown: 1 });
+        expect(project(privateWeb('unknown', 'private_health_response_denied'), [web])).toMatchObject({ down: 0, unknown: 1 });
+        expect(project(privateWeb('up'), [web, worker])).toMatchObject({ down: 0, unknown: 1, authoritativeRecovery: false });
+        expect(project(privateWeb('down'), [{ ...web, observation: {
+            status: 'down', observedAtMs: 2000, expectedDown: 'stop',
+        } }])).toMatchObject({ down: 0, expectedDown: 'stop', authoritativeRecovery: false });
+        expect(project(privateWeb('up'), [web])).toMatchObject({ down: 0, unknown: 0, authoritativeRecovery: true });
     });
 
     it('includes an edge-only outage and deduplicates a Machine sharing runtime and edge roles', () => {
@@ -396,7 +417,8 @@ describe('Environment health aggregate', () => {
     it('requires exact marked member probes and outside edge coverage for recovery', () => {
         const edgeEnvironment = { ...environment, ingress: { kind: 'edgeCaddy' as const, edgeMachineId: 'edge' } };
         const unproved = projectDeploymentHealthAggregateV1({ environment: edgeEnvironment, targetLink, observations: [
-            observation('a', { source: { kind: 'privateProbe', fallbackDisabled: false } }),
+            observation('a', { source: { kind: 'privateProbe', fallbackDisabled: false },
+                status: 'unknown', reason: 'machine_unavailable' }),
             observation('b', { source: { kind: 'presence' } }),
             observation('edge', { role: 'edge', source: { kind: 'domain', observerMachineId: 'edge' } }),
         ] });

@@ -205,8 +205,11 @@ it.each([
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', collectorTopology: 'userspaceAdd' },
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', collectorTopology: 'boundAdd' },
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', collectorTopology: 'boundAdd', refreshedContainers: true },
+    { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', collectorTopology: 'boundAdd', repeatedOrdinaryDomain: 'edgeCaddy' },
+    { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', collectorTopology: 'boundAdd', repeatedOrdinaryDomain: 'cloudflareTunnel' },
+    { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', collectorTopology: 'boundAdd', repeatedOrdinaryDomain: 'cloudflareTunnel', stalePrivateListener: true },
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', collectorTopology: 'userspacePublicAdd', publicListener: true },
-] as const)('settles captured $encryptionMode Domain custody (cutover: $cutover, missing engine: $missingEngine, mismatched engine: $mismatchedEngine, connector: $connectorRetirement, artifact refusal: $artifactRefusal, diagnostic: $diagnostic, Desktop: $desktop, preview: $preview, public: $publicListener, DNS: $dns, collector topology: $collectorTopology, offer: $offer)', async scenario => withSocketTempDir(async directory => {
+] as const)('settles captured $encryptionMode Domain custody (cutover: $cutover, missing engine: $missingEngine, mismatched engine: $mismatchedEngine, connector: $connectorRetirement, artifact refusal: $artifactRefusal, diagnostic: $diagnostic, Desktop: $desktop, preview: $preview, public: $publicListener, DNS: $dns, collector topology: $collectorTopology, offer: $offer, repeated ordinary Domain: $repeatedOrdinaryDomain)', async scenario => withSocketTempDir(async directory => {
     const { encryptionMode, missingEngine, mismatchedEngine, cutover, connectorRetirement } = scenario;
     const verifying = 'verify' in scenario && scenario.verify;
     const preview = 'preview' in scenario && scenario.preview;
@@ -220,6 +223,7 @@ it.each([
     const publicListener = 'publicListener' in scenario && scenario.publicListener;
     const listener = publicListener ? 'public' as const : 'privateOrigin' as const;
     const collectorTopology = 'collectorTopology' in scenario && scenario.collectorTopology;
+    const repeatedOrdinaryDomain = 'repeatedOrdinaryDomain' in scenario && scenario.repeatedOrdinaryDomain;
     if (collectorTopology) {
         const tailscale = join(directory, 'tailscale');
         const prefs = collectorTopology === 'unreadableSource' ? '{}' :
@@ -259,8 +263,8 @@ it.each([
     const configPath = join(directory, 'initial.json');
     const domain = { ...(dns === 'mismatch'
         ? { hostname: 'sample.93-184-216-34.sslip.io', addressKind: 'generatedCaddy' as const }
-        : { hostname: 'app.example.test' }), target: collectorTopology
-        ? { kind: 'telemetry' as const } : { service: 'web', containerPort: 8080 },
+        : { hostname: 'app.example.test' }), target: repeatedOrdinaryDomain ? { service: 'collector', containerPort: 4318 }
+        : collectorTopology ? { kind: 'telemetry' as const } : { service: 'web', containerPort: 8080 },
         healthCheck: { path: '/health', expectStatus: 200 } };
     const connectorSubject = { v: 1 as const, kind: 'connectorToken' as const, machineId: 'receiver',
         installationId: 'receiver-installation', provider: { kind: 'builtin' as const, id: 'cloudflareNamed' as const },
@@ -377,11 +381,16 @@ it.each([
             HostConfig: { RestartPolicy: { Name: 'unless-stopped' }, Mounts: [
                 { Type: 'bind', Source: directory, Target: '/run/domain-native' },
                 { Type: 'bind', Source: configPath, Target: '/etc/caddy/happier.json' },
-            ], ...(collectorTopology ? { PortBindings: ports } : {}) }, NetworkSettings: { Ports: ports, Networks: {} },
+            ], ...(collectorTopology ? { PortBindings: ports } : {}),
+                ...(repeatedOrdinaryDomain ? { NetworkMode: 'environment_default' } : {}) },
+            NetworkSettings: { Ports: ports, Networks: repeatedOrdinaryDomain
+                ? { environment_default: { IPAddress: '172.20.0.4' } } : {} },
         } } : {}), ...(connectorRetirement !== 'none' ? { nativeCloudflare: nativeConnector } : {}) });
         vi.stubEnv('PATH', `${bin}${delimiter}${process.env.PATH ?? ''}`);
         const environment = createDeploymentEnvironmentDetailV1();
         environment.environment.serverId = 'srv_archive_home';
+        if (repeatedOrdinaryDomain) environment.content.ingress = repeatedOrdinaryDomain === 'edgeCaddy'
+            ? { kind: 'edgeCaddy', edgeMachineId: 'edge' } : { kind: 'cloudflareTunnel' };
         const link = environment.targetLinks[0].targetLink;
         link.machines = ['receiver']; link.members = [{ machineId: 'receiver', installationId: 'receiver-installation', state: 'active' }];
         const placement = { serverId: environment.environment.serverId, accountId: 'bob', environmentId: environment.environment.id, targetLinkId: link.id,
@@ -489,15 +498,37 @@ it.each([
                 open: async id => {
                     if (id === job.capture.content.contentArtifactId) return opened(id, 'deployment-domain.v1',
                         collectorTopology === 'boundAdd' ? { ...domain, privatePlacementBindings: [{ machineId: placement.machineId,
-                            installationId: placement.installationId, dockerEngineId: job.capture.dockerEngineId, nativeServer: placement.nativeServer, binding }] }
+                            installationId: placement.installationId, dockerEngineId: job.capture.dockerEngineId,
+                            nativeServer: 'stalePrivateListener' in scenario ? 'retired-listener' : placement.nativeServer, binding }] }
                             : domain);
                     const document = content.get(id);
                     return document ? opened(id, document.kind, document.value) : null;
                 },
-                async readEnvironment() { throw new Error('Add must use captured Domain custody'); },
+                async readEnvironment() {
+                    if (repeatedOrdinaryDomain) return environment;
+                    throw new Error('Add must use captured Domain custody');
+                },
                 async readReceipt() { throw new Error('Add must use captured Domain custody'); },
             });
             const member = { machineId: placement.machineId, installationId: placement.installationId };
+            if (repeatedOrdinaryDomain) {
+                const discovery = DeploymentDomainDiscoverChildRpcV1Schema.parse({ v: 1, kind: 'domainDiscover',
+                    actionId: 'deployments.domains.add', ...member, input: { ...job.input, ...job.capture.content,
+                        targetLinkId: link.id, expectedRevision: environment.environment.revision,
+                        expectedTargetLinkRevision: link.revision, requestKey: 'accepted-membership',
+                        membershipDeploymentId: 'membership-change', membershipMachines: [member] } });
+                const result = await native(discovery, {});
+                if ('stalePrivateListener' in scenario) {
+                    expect(result).not.toHaveProperty('settledPrivateBinding');
+                    expect(result).toMatchObject({ caddy: { status: 'ready', privateOrigins: [] } });
+                } else {
+                    expect(result).toMatchObject({ settledPrivateBinding: binding,
+                        caddy: { status: 'ready', privateOrigins: [{ serverId: placement.nativeServer,
+                            endpoint: `100.70.0.2:${privatePort.hostPort}`, network }] } });
+                }
+                expect(mutations).toEqual([]);
+                return;
+            }
             const child = { ...job, topology: { members: [member], machines: [DeploymentDomainMachineTopologyV1Schema.parse({
                 ...member, dockerEngineId: job.capture.dockerEngineId, privateNetworks: [actualNetwork],
                 caddy: { status: 'ready', containerId: 'caddy', containerName: 'observed-caddy',

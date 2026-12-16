@@ -1,5 +1,6 @@
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { logger } from '@/ui/logger';
+import { CADDY_FALLBACK_HEADER as FALLBACK_HEADER, CADDY_PRIVATE_HEALTH_HEADER } from '@happier-dev/cli-common/deploymentHealth';
 import type { DeploymentDomainContentV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { nativeCaddyDomainRouteIdsV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 
@@ -35,6 +36,7 @@ type CaddyProxy = {
 type CaddyHandler = CaddyProxy
     | { handler: 'static_response'; status_code: number; body?: string; headers?: Readonly<Record<string, readonly string[]>> }
     | { handler: 'subroute'; routes: readonly CaddyRoute[] }
+    | { handler: 'headers'; response: { deferred: true; set: Readonly<Record<string, readonly string[]>> } }
     | { handler: 'vars'; happierLocalProxy: string }
     | { handler: 'vars'; happierTelemetryCollectorNetwork: string }
     | { handler: 'authentication'; providers: { http_basic: {
@@ -184,8 +186,6 @@ export function materializeCaddyInitialConfigV1(input: CaddyInitialConfigInput):
     }
     return result;
 }
-
-const FALLBACK_HEADER = 'X-Happier-Fallback';
 
 function exactPath(path: string): CaddyMatcher['path_regexp'] {
     // Caddy's path matcher case-folds and interprets '*'. RE2 anchors preserve
@@ -348,6 +348,13 @@ function renderCaddyDomainRoute(input: CaddyDomainRenderInput, privatePeerAllowe
             headers: { 'Content-Type': ['text/plain; charset=utf-8'] }, body: 'We’ll be back soon.\n' }] });
     }
     const appProxy = redirectTo ? undefined : proxy(proxyId, upstreams, local ? 'local' : 'privateOrigin');
+    if (exemptPrivateHealth && appProxy && local) {
+        // Only a marked read that passed the exact private path and source
+        // matcher can distinguish an application's 401 from listener Auth.
+        routes.push({ match: [{ ...healthMatcher, header: { [FALLBACK_HEADER]: ['1'] } }],
+            handle: [{ handler: 'headers', response: { deferred: true, set: { [CADDY_PRIVATE_HEALTH_HEADER]: ['1'] } } }],
+        });
+    }
     routes.push(redirectTo ? { handle: [{ handler: 'static_response', status_code: 308,
         headers: { Location: [`${redirectTo}{http.request.uri}`] } }] } : { handle: [
         ...(local ? [{ handler: 'vars' as const, happierLocalProxy: proxyId }]

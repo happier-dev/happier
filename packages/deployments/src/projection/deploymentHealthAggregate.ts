@@ -23,7 +23,7 @@ export type DeploymentHealthObservationV1 = Readonly<{
     reason?: string;
     expectedOperationId?: string;
     source: Readonly<{ kind: 'native' }> | Readonly<{ kind: 'presence' }>
-        | Readonly<{ kind: 'privateProbe'; fallbackDisabled: boolean }>
+        | Readonly<{ kind: 'privateProbe'; fallbackDisabled: boolean; serviceId?: string }>
         | Readonly<{ kind: 'domain'; observerMachineId: string }>;
 }>;
 
@@ -58,6 +58,14 @@ export const DEPLOYMENT_RUNNING_UNVERIFIED_REASON_V1 = 'running_unverified';
 /** Current native liveness with no reported readiness check. */
 export function isDeploymentServiceRunningWithoutCheckV1(status: DeploymentHealthStatusV1 | undefined, reason: string | null | undefined): boolean {
     return status === 'unknown' && reason === DEPLOYMENT_RUNNING_UNVERIFIED_REASON_V1;
+}
+
+/** An admitted private member failure can count toward Production downtime while retaining its unknown cause. */
+export function isProductionPrivateProbeUnknownV1(protection: DeploymentEnvironmentHeaderV1['protection'],
+    status: DeploymentHealthStatusV1, reason: string | undefined): boolean {
+    return protection === 'production' && status === 'unknown' && reason !== undefined
+        && reason !== 'coverage_unavailable' && reason !== 'failure_threshold_pending'
+        && reason !== 'private_health_response_denied' && reason !== 'private_health_binding_unavailable';
 }
 
 function evidenceRank(evidence?: RankedHealthEvidence): number {
@@ -131,10 +139,10 @@ function roleEvidence(role: DeploymentHealthRoleV1, observation: Observation | u
         || (role === 'runtime' && source.kind === 'privateProbe' && source.fallbackDisabled)
         || (role === 'edge' && source.kind === 'domain' && source.observerMachineId !== observation.machineId);
     const status = provingSource ? observation.status : 'unknown';
+    const reason = source.kind === 'privateProbe' && !provingSource ? 'coverage_unavailable' : observation.reason;
     return [{ evidence: {
         role, status, source: source.kind,
-        ...(status === 'unknown' ? { reason: observation.reason ?? 'coverage_unavailable' }
-            : observation.reason === undefined ? {} : { reason: observation.reason }),
+        ...(status === 'unknown' ? { reason: reason ?? 'coverage_unavailable' } : reason === undefined ? {} : { reason }),
         ...(observation.expectedOperationId === undefined ? {} : { expectedOperationId: observation.expectedOperationId }),
     } }];
 }
@@ -188,6 +196,7 @@ export function projectDeploymentHealthFactsV1({ environment, targetLink, observ
     const sameMembership = prior !== undefined && prior.members.length === members.length
         && members.every((member, index) => sameMember(member, prior.members[index]));
     const current = new Map<string, Readonly<{ observation: Observation; evidence: readonly RoleEvidence[] }>>();
+    const privateProbes = new Map<string, Map<string, DeploymentHealthObservationV1>>();
     const supplied = new Set<string>();
     for (const observation of observations) {
         const identity = key(observation.machineId, observation.role);
@@ -196,6 +205,18 @@ export function projectDeploymentHealthFactsV1({ environment, targetLink, observ
         if (!member || observation.environmentId !== environment.id || observation.targetLinkId !== targetLink.id
             || observation.targetLinkRevision !== targetLink.revision || !member.roles.includes(observation.role)
             || (member.installationId !== undefined && observation.installationId !== member.installationId)) continue;
+        if (!('services' in observation) && observation.source.kind === 'privateProbe'
+            && observation.role === 'runtime' && observation.source.fallbackDisabled && observation.source.serviceId) {
+            const serviceId = observation.source.serviceId;
+            const probes = privateProbes.get(identity) ?? new Map<string, DeploymentHealthObservationV1>();
+            const incumbent = probes.get(serviceId);
+            if (!incumbent || rank[observation.status] > rank[incumbent.status]
+                || observation.status === incumbent.status && observation.observedAtMs > incumbent.observedAtMs) {
+                probes.set(serviceId, observation);
+            }
+            privateProbes.set(identity, probes);
+            continue;
+        }
         const incumbent = current.get(identity);
         const services = 'services' in observation;
         const incumbentServices = incumbent !== undefined && 'services' in incumbent.observation;
@@ -217,8 +238,21 @@ export function projectDeploymentHealthFactsV1({ environment, targetLink, observ
             // Wrong-link/revision/installation results cannot replace proof.
             // A changed membership cannot borrow that proof to recover either.
             const previousEvidence = old?.evidence.filter(item => item.role === role);
-            const retained = sameMembership && !observation && supplied.has(identity) ? previousEvidence : undefined;
-            const value = retained ?? (observation?.evidence ?? roleEvidence(role, undefined)).map(item => item.evidence);
+            const probes = privateProbes.get(identity);
+            const retained = sameMembership && !observation && !probes && supplied.has(identity) ? previousEvidence : undefined;
+            const workload = observation?.observation;
+            let evidence = observation?.evidence ?? [];
+            if (probes) {
+                const services = workload && 'services' in workload ? workload.services : [];
+                if (workload && 'services' in workload) {
+                    const native = services.filter(service => service.observation || !probes.has(service.serviceId));
+                    evidence = native.length ? roleEvidence(role, { ...workload, services: native }) : [];
+                }
+                const stopped = new Set(services.filter(service => service.observation?.expectedDown === 'stop').map(service => service.serviceId));
+                const direct = [...probes].flatMap(([serviceId, probe]) => stopped.has(serviceId) ? [] : roleEvidence(role, probe));
+                evidence = [...evidence, ...direct];
+            }
+            const value = retained ?? (evidence.length ? evidence : roleEvidence(role, undefined)).map(item => item.evidence);
             return value.map((item, index) => previousEvidence?.[index] && sameEvidence(previousEvidence[index], item)
                 ? previousEvidence[index] : item);
         });
@@ -227,7 +261,9 @@ export function projectDeploymentHealthFactsV1({ environment, targetLink, observ
             && evidence.length === old.evidence.length && evidence.every((value, i) => value === old.evidence[i])) return old;
         return { ...member, status, evidence };
     });
-    const down = rows.filter(member => member.evidence.some(value => value.expectedDown !== 'stop' && value.status === 'down')).length;
+    const down = rows.filter(member => member.evidence.some(value => value.expectedDown !== 'stop'
+        && (value.status === 'down' || (value.source === 'privateProbe'
+            && isProductionPrivateProbeUnknownV1(environment.protection, value.status, value.reason))))).length;
     const degraded = rows.filter(member => member.status === 'degraded').length;
     const unknown = rows.filter(member => member.evidence.some(value => value.expectedDown !== 'stop' && value.status === 'unknown')).length;
     const edge = rows.flatMap(member => member.evidence.filter(value => value.role === 'edge'));
@@ -267,7 +303,7 @@ export function projectDeploymentHealthFactsV1({ environment, targetLink, observ
         }));
     // A subject check proves a failure for the Environment, not for any particular Machine.
     const status = failingSavedChecks && runtimeStatus !== 'down' ? 'degraded' : runtimeStatus;
-    const aggregate = prior && prior.protection === environment.protection && prior.status === status
+    const aggregate = prior && prior.protection === environment.protection && prior.status === status && prior.down === down
         && samePrimary && sameFailures
         && rows.length === prior.members.length && rows.every((member, index) => member === prior.members[index]) ? prior : {
         v: 1, environmentId: environment.id, targetLinkId: targetLink.id, protection: environment.protection,

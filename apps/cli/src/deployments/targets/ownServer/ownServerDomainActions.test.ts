@@ -698,3 +698,86 @@ describe('ownServer domain fan-out cost contracts', () => {
         } finally { transition.mockRestore(); }
     });
 });
+
+it('settles a protected direct probe binding when reconciling an already active ordinary Domain', async () => {
+    const environment = createDeploymentEnvironmentDetailV1();
+    const { id: environmentId, serverId, createdByAccountId: accountId, controllerMachineId: machineId } = environment.environment;
+    const link = environment.targetLinks[0]!.targetLink;
+    const member = link.members[0]!;
+    const reference = { contentArtifactId: 'legacy-domain-content', contentHeaderVersion: 1, contentBodyVersion: 1 };
+    const body = { hostname: 'app.example.test', target: { service: 'web', containerPort: 8080 } };
+    const domainId = 'legacy-app';
+    const operationId = 'membership-operation';
+    const requestId = 'membership-request';
+    const captures = (['privateOrigin', 'public'] as const).map(listener => ({ desired: true, listener, content: reference,
+        dockerEngineId: 'engine', placement: { serverId, accountId, environmentId, targetLinkId: link.id, domainId,
+            machineId, installationId: member.installationId, nativeServer: listener, actionOperationId: operationId, requestId } }));
+    const active = DeploymentDomainHeaderV1Schema.parse({ v: 1, id: domainId, environmentId, targetLinkId: link.id,
+        revision: 3, state: 'active', ...reference, placements: captures, createdAtMs: 1, updatedAtMs: 1, createdByAccountId: accountId });
+    const pending = { ...active, revision: 4, state: 'pending' as const };
+    const network = { provider: { kind: 'builtin', id: 'tailscale' }, state: 'ready', networkIdentity: 'shared-overlay',
+        interfaceName: 'overlay0', addresses: ['100.70.0.2'], sourceRanges: ['100.64.0.0/10'], displayName: null,
+        dnsName: null, magicDnsEnabled: false };
+    const binding = { interfaceName: network.interfaceName, sourceRanges: network.sourceRanges, exposure: {
+        requirementId: 'caddy-origin', exposure: 'privateNetwork', providerId: 'tailscale', networkIdentity: network.networkIdentity,
+        hostAddress: '100.70.0.2', hostPort: 9481, protocol: 'tcp',
+    } };
+    const preparedRef = { ...reference, contentBodyVersion: 2 };
+    const published = { ...pending, ...preparedRef, revision: 5, placements: captures.map(capture => ({ ...capture, content: preparedRef })) };
+    const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId,
+        target: { kind: 'machine', machineId }, input: { environmentId } });
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture', binding: {
+        serverIdentityId: serverId, accountId, custodianAccountId: accountId, authentication: { kind: 'account', tokenEpoch: 0 },
+        machineId, installationId: member.installationId, actionId: 'deployments.deploy', requestId,
+        target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+    } });
+    const observed: unknown[] = [];
+    const transitions = vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: {
+        ok: true, environmentId, revision: environment.environment.revision + 1, domain: { ...published, state: 'active' },
+    } });
+    const bodyWrites: unknown[] = [];
+    try {
+        const actions = createOwnServerDomainActions({ serverId, machineId, serverHttpBaseUrl: 'https://home.test',
+            credentials: { token: 'fixture', encryption: null }, headers: async () => ({}), readEnvironment: async () => environment,
+            readReceipt: unexpected, readInstallation: unexpected, createContent: unexpected,
+            storage: async (actionId, input) => {
+                if (actionId === 'deployments.domains.list') return { ok: true, environmentId, revision: environment.environment.revision,
+                    domains: [active], nextCursor: null };
+                if (actionId !== 'deployments.domains.add') return unexpected();
+                expect(input).toMatchObject({ domainId, membershipDeploymentId: 'accepted-membership', expectedDomainRevision: active.revision });
+                return { ok: true, environmentId, revision: environment.environment.revision + 1, domain: pending };
+            },
+            open: async id => ({ artifactId: id, header: { kind: 'deployment-domain.v1', title: 'App' },
+                body: JSON.stringify(body), revision: { headerVersion: 1, bodyVersion: 1 } }),
+            async persistPreparedContent(next) {
+                expect(next.domain).toMatchObject({ revision: pending.revision, state: 'pending' });
+                expect(next.capture).toEqual(captures[0]);
+                bodyWrites.push(next.content);
+                return published;
+            },
+            async dispatch(job) {
+                if (job.kind === 'domainDiscover') return { machineId, installationId: member.installationId,
+                    dockerEngineId: 'engine', privateNetworks: [network], settledPrivateBinding: binding,
+                    replicas: [{ containerName: 'web', networkNames: ['workload'] }], caddy: {
+                        status: 'ready', containerId: 'caddy', containerName: 'caddy', adminSocketPath: '/run/caddy.sock', networkNames: ['workload'],
+                        servers: [{ serverId: 'privateOrigin', listen: [':8080'], tls: false, automaticHttpsDisabled: true, endpoints: [] },
+                            { serverId: 'public', listen: [':443'], tls: true, automaticHttpsDisabled: false,
+                                endpoints: [{ hostAddress: '0.0.0.0', hostPort: 443, containerPort: 443 }] }],
+                        privateOrigins: [{ serverId: 'privateOrigin', endpoint: '100.70.0.2:9481', network }],
+                    } };
+                if (job.kind !== 'domain') return unexpected();
+                observed.push(job.capture.content);
+                return { capture: job.capture, state: 'active',
+                    proof: { version: 1, algorithm: 'ed25519', signature: Buffer.alloc(64).toString('base64url') } };
+            },
+        });
+        const result = await actions.reconcileMembership({ environmentId, targetLinkId: link.id, deploymentId: 'accepted-membership',
+            requestKey: 'membership-reconcile' }, { externalActionExecutionAuthorization: authorization, originalActionEnvelope: envelope,
+            operationAcceptance: { operationId, accept() {} } } as Parameters<typeof actions.reconcileMembership>[1]);
+        expect(result).toBeNull();
+        expect(bodyWrites).toEqual([{ ...body, privatePlacementBindings: [{
+            machineId, installationId: member.installationId, nativeServer: 'privateOrigin', dockerEngineId: 'engine', binding,
+        }] }]);
+        expect(observed).toEqual([preparedRef, preparedRef]);
+    } finally { transitions.mockRestore(); }
+});

@@ -4,12 +4,23 @@ import type { HttpService, HttpResponse } from '../plugins/http/contracts.js';
 import { isPluginError } from '../plugins/errors.js';
 import { isNativeTlsErrorCode } from './tlsError.js';
 import { finiteHealthCheckResult, type HealthCheckObservationBasisV1 } from './finiteHealthCheckResult.js';
+import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import { readHealthCheckHttpTargetV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { deploymentDomainHealthStatusMatchesV1 } from '@happier-dev/protocol/deployments/deploymentDomainHealthCheckV1';
 
 /** P50 resolves these facts from the current saved source and chosen observer.
  * This host-internal value is never an Action operand or network authority. */
 const UTF8_DECODER = new TextDecoder();
+export const CADDY_FALLBACK_HEADER = 'X-Happier-Fallback';
+export const CADDY_PRIVATE_HEALTH_HEADER = 'X-Happier-Private-Health';
+
+export type PrivateOriginHttpRead = (input: Readonly<{
+    url: string;
+    hostAddress: string;
+    hostPort: number;
+    headers: Readonly<Record<string, string>>;
+    signal: AbortSignal;
+}>) => Promise<Readonly<{ status: number; headers: Readonly<Record<string, string | undefined>> }>>;
 
 export type AdmittedHttpHealthCheckV1 = Readonly<{
     sourceInstanceId: string;
@@ -20,6 +31,7 @@ export type AdmittedHttpHealthCheckV1 = Readonly<{
     target:
         | Readonly<{ kind: 'domain'; environmentId: string; targetLinkId: string; domainId: string;
             domainRevision: number; targetLinkRevision: number; hostname: string;
+            privateOrigin?: Readonly<{ hostAddress: string; hostPort: number }>;
             healthCheck?: DeploymentDomainContentV1['healthCheck'] }>
         | Readonly<{ kind: 'machineService'; machineId: string; serviceId: string;
             endpoint: string; expectStatus: number }>
@@ -31,6 +43,7 @@ export type AdmittedHttpHealthCheckV1 = Readonly<{
 export type HealthCheckFiniteLeafContextV1 = Readonly<{
     signal: AbortSignal;
     now(): number;
+    readPrivateOrigin?: PrivateOriginHttpRead;
     reportIncomplete?(kind: 'http' | 'certificate', error: unknown): void;
     /** The existing HTTP owner bound by P50 to this exact saved endpoint,
      * observer and network policy, including destination/redirect admission. */
@@ -38,7 +51,7 @@ export type HealthCheckFiniteLeafContextV1 = Readonly<{
 }>;
 
 type HttpProbe = HealthCheckObservationBasisV1 & Readonly<{
-    target: Parameters<typeof readHealthCheckHttpTargetV1>[0];
+    target: AdmittedHttpHealthCheckV1['target'];
     keyword?: string;
     minimumValidForMs?: number;
 }>;
@@ -98,13 +111,24 @@ async function observe(check: HttpProbe, context: HealthCheckFiniteLeafContextV1
         reason: 'not_checked', disclosure: 'No HTTP health probe is configured',
         requiredFact: 'healthProbeEndpoint', remedy: 'Configure the check endpoint before running the health probe.',
     });
-    const { url, expectStatus } = target;
-    let response: HttpResponse;
+    const origin = kind === 'http' && check.target.kind === 'domain' ? check.target.privateOrigin : undefined;
+    const requestUrl = new URL(target.url);
+    if (origin) requestUrl.protocol = 'http:';
+    const url = requestUrl.href;
+    const { expectStatus } = target;
+    let response: Omit<HttpResponse, 'headers'> & { headers: Readonly<Record<string, string | undefined>> };
     let errorPrefix = '';
     try {
         const request = { url, method: 'GET' as const, redirect: 'manual' as const,
             headers: { 'User-Agent': 'Happier-Health-Check' } };
-        if (kind === 'http' && check.keyword === undefined) {
+        if (origin) {
+            if (!context.readPrivateOrigin) return result(check, kind, context, undefined, 'unknown', {
+                reason: 'private_health_binding_unavailable',
+            });
+            const privateResponse = await context.readPrivateOrigin({ url, ...origin,
+                headers: { ...request.headers, [CADDY_FALLBACK_HEADER]: '1' }, signal: context.signal });
+            response = { ...privateResponse, finalUrl: url, body: new Uint8Array() };
+        } else if (kind === 'http' && check.keyword === undefined) {
             const stream = await context.http.requestStream(request, { signal: context.signal });
             try {
                 // Healthy status-only probes still read no body. For Cloudflare's
@@ -130,7 +154,12 @@ async function observe(check: HttpProbe, context: HealthCheckFiniteLeafContextV1
         context.signal.throwIfAborted();
         // Authority/policy failures retain the transport's typed reason. A body
         // exceeding its existing budget is incomplete keyword evidence.
-        if (isPluginError(error) && error.code !== 'plugin_fetch_response_too_large') throw error;
+        if (isPluginError(error) && error.code !== 'plugin_fetch_response_too_large') {
+            if (!origin) throw error;
+            return result(check, kind, context, undefined, 'unknown', {
+                reason: readUnexpectedActionErrorDiagnosticV1(error).errorCode ?? 'private_health_transport_unavailable',
+            });
+        }
         if (error instanceof Error && error.name === 'AbortError') throw error;
         const failure = nativeFailure(error, url);
         if (failure === 'http_port_blocked' || (failure && (failure === 'tls' || kind === 'http'))) {
@@ -142,6 +171,12 @@ async function observe(check: HttpProbe, context: HealthCheckFiniteLeafContextV1
     }
     context.signal.throwIfAborted();
     if (kind === 'http') {
+        if (origin && (response.status === 401 || response.status === 403)
+            && response.headers[CADDY_PRIVATE_HEALTH_HEADER.toLowerCase()] !== '1') {
+            return result(check, kind, context, startedAt, 'unknown', {
+                httpStatus: response.status, reason: 'private_health_response_denied',
+            });
+        }
         // Cloudflare's 521–526 family reports failure between its edge and the
         // origin (including origin TLS), rather than an application response.
         if (response.status >= 521 && response.status <= 526) {
@@ -158,11 +193,12 @@ async function observe(check: HttpProbe, context: HealthCheckFiniteLeafContextV1
                 remedy: 'Review Cloudflare error 1010 guidance for this health client. Pages and workers.dev Browser Integrity Check cannot be disabled; other zones can adjust the blocking rule.' });
         }
         const statusMatched = deploymentDomainHealthStatusMatchesV1(response.status, expectStatus);
-        const keywordMatched = check.keyword === undefined || UTF8_DECODER.decode(response.body).includes(check.keyword);
+        const keyword = origin ? undefined : check.keyword;
+        const keywordMatched = keyword === undefined || UTF8_DECODER.decode(response.body).includes(keyword);
         return result(check, kind, context, startedAt, statusMatched && keywordMatched ? 'up' : 'down',
             { httpStatus: response.status, ...(expectStatus === undefined ? {} : { expectStatus }),
                 ...(!statusMatched ? { reason: 'http_status_mismatch' } : {}),
-                ...(check.keyword === undefined ? {} : { keywordMatched }) });
+                ...(keyword === undefined ? {} : { keywordMatched }) });
     }
     const peer = response.tlsPeer;
     if (!peer || peer.url !== url || response.finalUrl !== url) {

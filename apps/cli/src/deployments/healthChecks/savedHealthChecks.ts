@@ -2,11 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1, TELEMETRY_METRICS_READ_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import { readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import { deploymentUnavailableDiagnostic } from '../deploymentFailure';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { MachineServicesDetailResultV1Schema, type AccountSettings, type ActionExecutorContext } from '@happier-dev/protocol';
 import { dispatchOriginalAccountAction, projectChildExternalActionRequesterInvocation } from '@/api/externalActionExecutionAuthorization';
@@ -29,7 +29,7 @@ import { HEALTH_CHECK_KINDS_V1, HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HealthCheckRe
 import type { ResolveAutomationEventAdoptedDefinitionSetV1 } from '@/plugins/runtime/automations/automationEventActionExecutor';
 import type { PluginInvocationServicesSeed } from '@/plugins/runtime/invocation/services/types';
 import { readAdoptedHealthCheckBatch } from './readAdoptedHealthCheckBatch';
-import { readCertificateHealthCheckV1, readHttpHealthCheckV1, type AdmittedHttpHealthCheckV1 } from './finiteHttpHealthCheck';
+import { readCertificateHealthCheckV1, readHttpHealthCheckV1, type AdmittedHttpHealthCheckV1, type HealthCheckFiniteLeafContextV1 } from './finiteHttpHealthCheck';
 import { admitSavedEndpointCheck, readSavedEndpointCheck } from './savedEndpointCheck';
 import { readHeartbeatHealthCheckV1 } from './finiteHeartbeatHealthCheck';
 import { finiteHealthCheckResult } from './finiteHealthCheckResult';
@@ -64,6 +64,12 @@ function missingDomainServingAddress(cause?: unknown): never {
             remedy: 'Deploy the app successfully, then add its Domain before setting up this health check.' },
     }, { cause }), 'deployment.health_check.domain.serving_address', 'binding_missing', cause);
 }
+
+export type SavedDomainMemberResult = Readonly<{
+    machineId: string; installationId: string; serviceId: string;
+    origin?: Extract<AdmittedHttpHealthCheckV1['target'], { kind: 'domain' }>['privateOrigin'];
+    result: HealthCheckResultV1;
+}>;
 
 export type SavedMachineServiceHealthResult = Readonly<{
     serverId: string; sourceInstanceId: string; caller: PluginMachineMaterializationRefV1; occurrenceId: string;
@@ -101,13 +107,15 @@ export function createSavedHealthChecksHost(input: Readonly<{
     readObserver(): Readonly<{ machineId: string; installationId: string }> | null;
     openDomainArtifact(artifactId: string, signal: AbortSignal): Promise<DeploymentArtifactDocumentV1 | null>;
     onServiceResult?(input: SavedMachineServiceHealthResult): Promise<void> | void;
+    readPrivateOrigin?: HealthCheckFiniteLeafContextV1['readPrivateOrigin'];
     onDomainResult?(input: Readonly<{ sourceInstanceId: string; sourceRevision: string;
         caller: PluginMachineMaterializationRefV1; occurrenceId: string; check: HealthCheckDefinitionV1;
         checkId: string; kind: 'http' | 'certificate';
         subject: Readonly<{ kind: 'environment'; environmentId: string }>;
         environment: DeploymentEnvironmentHeaderV1; targetLink: DeploymentTargetLinkHeaderV1;
         domain: DeploymentDomainHeaderV1; observer: Readonly<{ machineId: string; installationId: string }>;
-        result: HealthCheckResultV1; tlsKind?: 'custom' | 'managed'; signal: AbortSignal }>): Promise<void> | void;
+        result: HealthCheckResultV1; memberResults?: readonly SavedDomainMemberResult[];
+        tlsKind?: 'custom' | 'managed'; signal: AbortSignal }>): Promise<void> | void;
     now?(): number;
     manageHeartbeat?(request: Readonly<{ caller: PluginMachineMaterializationRefV1;
         input: Parameters<HealthChecksService['manageHeartbeat']>[0] }>, signal: AbortSignal): ReturnType<HealthChecksService['manageHeartbeat']>;
@@ -439,7 +447,27 @@ export function createSavedHealthChecksHost(input: Readonly<{
                             if (!current.content.hostname) return unavailable('health_check_subject_unavailable');
                             const config = HealthCheckDomainHttpConfigV1Schema.safeParse(check.config);
                             if (!config.success) return unavailable('source_config_invalid');
-                            return { kind: 'domain' as const, check, current, value: {
+                            const service = 'service' in current.content.target ? current.content.target.service : undefined;
+                            const memberTargets = service && check.kind.localId === 'http' && check.binding.kind === 'environmentHealth'
+                                && current.targetLink.targetKind === 'ownServer'
+                                && current.targetLink.id === environment.environment.runtimeTargetLinkId
+                                && (current.domain.state === 'active' || current.domain.state === 'warning')
+                                ? current.targetLink.members.flatMap(member => {
+                                    if (member.state !== 'active') return [];
+                                    const placement = current.domain.placements?.find(candidate => candidate.desired
+                                        && candidate.listener === 'privateOrigin' && candidate.placement.machineId === member.machineId
+                                        && candidate.placement.installationId === member.installationId);
+                                    const binding = placement && current.content.privatePlacementBindings?.find(candidate =>
+                                        candidate.machineId === member.machineId && candidate.installationId === member.installationId
+                                        && candidate.nativeServer === placement.placement.nativeServer
+                                        && candidate.dockerEngineId === placement.dockerEngineId);
+                                    const exposure = binding?.binding.exposure;
+                                    return [{ machineId: member.machineId, installationId: member.installationId,
+                                        serviceId: `${environment.environment.id}/${service}`,
+                                        origin: exposure?.exposure === 'privateNetwork' && exposure.protocol === 'tcp'
+                                            ? { hostAddress: exposure.hostAddress, hostPort: exposure.hostPort } : undefined }];
+                                }) : [];
+                            return { kind: 'domain' as const, check, current, memberTargets, value: {
                                 sourceInstanceId: request.sourceInstanceId, checkId: check.checkId, subject,
                                 observer, vantage: deploymentDomainProbeVantageV1(
                                     environment.environment, current.targetLink, observer.machineId),
@@ -452,26 +480,39 @@ export function createSavedHealthChecksHost(input: Readonly<{
                         }));
                         const context = { signal, http: services.http, now: input.now ?? Date.now };
                         const admittedActions = bindAdmittedActions(environment.environment);
-                        const results = await Promise.all(admitted.map(async item => item.kind === 'contributed'
-                            ? readContributed(item.check, admittedActions) : item.kind === 'endpoint'
-                            ? readSavedEndpointCheck(item.value, context, readHeartbeat)
-                            : { checkId: item.check.checkId, result: await (item.check.kind.localId === 'http'
-                                ? readHttpHealthCheckV1 : readCertificateHealthCheckV1)(item.value, context) }));
-                        signal.throwIfAborted();
-                        if (input.onDomainResult) {
-                            const onDomainResult = input.onDomainResult;
-                            await Promise.all(admitted.flatMap((item, index) => {
-                                if (item.kind !== 'domain') return [];
-                                signal.throwIfAborted();
-                                return [onDomainResult({ sourceInstanceId: request.sourceInstanceId, sourceRevision: batch.revision,
-                                    caller, occurrenceId: seed.occurrenceId, check: item.check,
-                                    checkId: item.check.checkId,
-                                    kind: item.check.kind.localId as 'http' | 'certificate', subject,
-                                    environment: environment.environment, targetLink: item.current.targetLink,
-                                    domain: item.current.domain, observer, result: results[index]!.result,
-                                    tlsKind: item.current.content.tls?.kind, signal })];
-                            }));
-                        }
+                        const results = await Promise.all(admitted.map(async item => {
+                            if (item.kind === 'contributed') return readContributed(item.check, admittedActions);
+                            if (item.kind === 'endpoint') return readSavedEndpointCheck(item.value, context, readHeartbeat);
+                            const kind = item.check.kind.localId as 'http' | 'certificate';
+                            const readOutside = async () => {
+                                try {
+                                    return await (kind === 'http' ? readHttpHealthCheckV1 : readCertificateHealthCheckV1)(item.value, context);
+                                } catch (error) {
+                                    signal.throwIfAborted();
+                                    if (!item.memberTargets.length || !isPluginError(error)) throw error;
+                                    return finiteHealthCheckResult(item.value, kind, context.now(), undefined, 'unknown', {
+                                        reason: readUnexpectedActionErrorDiagnosticV1(error).errorCode ?? 'transport_incomplete',
+                                    });
+                                }
+                            };
+                            const [result, memberResults] = await Promise.all([readOutside(),
+                                Promise.all(input.onDomainResult ? item.memberTargets.map(async member => {
+                                    const observed = member.origin ? await readHttpHealthCheckV1({ ...item.value,
+                                        target: { ...item.value.target, privateOrigin: member.origin },
+                                    }, { ...context, readPrivateOrigin: input.readPrivateOrigin })
+                                        : finiteHealthCheckResult(item.value, 'http', context.now(), undefined, 'unknown', {
+                                            reason: 'private_health_binding_unavailable',
+                                        });
+                                    return { ...member, result: observed };
+                                }) : []),
+                            ]);
+                            signal.throwIfAborted();
+                            await input.onDomainResult?.({ sourceInstanceId: request.sourceInstanceId, sourceRevision: batch.revision,
+                                caller, occurrenceId: seed.occurrenceId, check: item.check, checkId: item.check.checkId,
+                                kind, subject, environment: environment.environment, targetLink: item.current.targetLink,
+                                domain: item.current.domain, observer, result, memberResults, tlsKind: item.current.content.tls?.kind, signal });
+                            return { checkId: item.check.checkId, result };
+                        }));
                         signal.throwIfAborted();
                         return results;
                     }

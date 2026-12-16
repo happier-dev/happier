@@ -132,14 +132,14 @@ describe('current workload aggregate', () => {
             occurrenceId: 'occurrence', check, environment, targetLink, domain, observer,
             result: finiteHealthCheckResult({ observer, vantage: 'outside' }, 'http', 1000, 995, 'down', { reason: 'connection' }) } as const;
         edge.publish(proof);
-        const readEdge = vi.fn(edge.read);
+        const readEdge = vi.fn(edge.readAggregateObservations);
         const input = { environment: createDeploymentEnvironmentDetailV1({ environment,
                 targetLinks: [{ targetLink, content: {} }] }), receipts: (async function* () {})(),
             signal: new AbortController().signal, observedAtMs: 1000,
             local: { machineId: 'controller', installationId: 'installation-controller',
                 rows: { read: () => { throw new Error('no retained native handle'); }, subscribe: () => ({ dispose() {} }) },
                 resolve: () => null },
-            edge: { ...edge, read: readEdge } };
+            edge: { ...edge, readAggregateObservations: readEdge } };
         const lease = await observeNativeWorkload(input);
         expect(lease?.snapshot()).toMatchObject({ n: 2, edgeUnreachable: true,
             members: expect.arrayContaining([expect.objectContaining({ machineId: 'edge', status: 'down' })]) });

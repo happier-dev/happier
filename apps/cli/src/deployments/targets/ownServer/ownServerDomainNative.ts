@@ -338,17 +338,24 @@ export function createOwnServerDomainNative(host: Readonly<{
                 observeNativeCaddyContainer({ privateNetworks, privateBinding }, { run, signal });
             const capture = job.kind === 'domain' && job.capture.desired && job.capture.listener === 'privateOrigin' ? job.capture : undefined;
             const collectorPlacement = telemetry && capture;
-            const savedBinding = capture && domain.privatePlacementBindings?.find(item =>
+            const readsOrdinaryPlacement = !telemetry && member && (job.kind === 'domainDiscover' || reviewing);
+            const savedPlacement = (capture || readsOrdinaryPlacement) && domain.privatePlacementBindings?.find(item =>
                 item.machineId === host.machineId && item.installationId === identity.installationId
-                && item.dockerEngineId === docker.engineId && item.nativeServer === capture.placement.nativeServer)?.binding;
-            const discoveryBinding = collectorPlacement && job.kind === 'domain' && !observing
+                && item.dockerEngineId === docker.engineId && (!capture || item.nativeServer === capture.placement.nativeServer));
+            const savedBinding = savedPlacement ? savedPlacement.binding : undefined;
+            const discoveryBinding = capture && job.kind === 'domain' && !observing
                 ? job.topology?.machines.find(item => item.machineId === host.machineId && item.installationId === identity.installationId
                     && item.dockerEngineId === docker.engineId)?.settledPrivateBinding : undefined;
-            if (discoveryBinding && !isDeepStrictEqual(discoveryBinding, savedBinding)) return refuse('private_scope_unenforceable', { requiredFact: 'collectorPrivatePlacementBinding' });
+            if (collectorPlacement && discoveryBinding && !isDeepStrictEqual(discoveryBinding, savedBinding)) return refuse('private_scope_unenforceable', { requiredFact: 'collectorPrivatePlacementBinding' });
             if (collectorPlacement && observing && !savedBinding)
                 return refuse('private_scope_unenforceable', { requiredFact: 'collectorPrivatePlacementBinding' });
-            let caddy = await observeCaddy(collectorPlacement ? savedBinding : undefined);
-            let settledPrivateBinding: ReturnType<typeof MachineCaddyPrivateBindingV1Schema.parse> | undefined;
+            let settledPrivateBinding = discoveryBinding ?? savedBinding;
+            let caddy = await observeCaddy(settledPrivateBinding);
+            if (readsOrdinaryPlacement && savedPlacement && caddy.status === 'ready') {
+                const privateOrigins = caddy.privateOrigins?.filter(origin => origin.serverId === savedPlacement.nativeServer);
+                caddy = { ...caddy, privateOrigins };
+                if (!privateOrigins?.length) settledPrivateBinding = undefined;
+            }
             const retainedCaddy = caddy.status === 'ready' ? caddy : undefined;
             const standaloneTelemetry = telemetry && !telemetryApp;
             // Only an admitted Domain add prepares or reconciles infrastructure. Verify,
@@ -356,7 +363,8 @@ export function createOwnServerDomainNative(host: Readonly<{
             const membershipReplay = 'membershipDeploymentId' in job.input && job.input.membershipDeploymentId !== undefined;
             const telemetryReconcile = telemetry && 'telemetryMachineId' in job.input && job.input.telemetryMachineId !== undefined;
             const needsCaddySetup = (!telemetry || !membershipReplay || telemetryReconcile) && (job.kind === 'domainDiscover' || reviewing) && isDeploymentDomainAddActionIdV1(job.actionId) && !!member && !!environmentContent
-                && (telemetry && privateNetworks.some(network => network.state === 'ready')
+                && ((telemetry || environmentContent.ingress?.kind === 'edgeCaddy' && !retainedCaddy?.privateOrigins?.length)
+                    && privateNetworks.some(network => network.state === 'ready')
                     || caddy.status === 'needs_setup' || caddy.status === 'stopped'
                     || caddy.status === 'unavailable' && caddy.reason === 'required_fact_unavailable'
                     || retainedCaddy && ((!telemetry && retainedCaddy.containerOrigins?.length === 0)
@@ -388,8 +396,8 @@ export function createOwnServerDomainNative(host: Readonly<{
                     installationId: identity.installationId, dockerEngineId: docker.engineId, run, signal });
                 if (ready.status !== 'ready') return refuse('reason' in ready ? ready.reason : 'native_route_unavailable',
                     'details' in ready ? ready.details : undefined);
-                if (telemetry && prepared.input.privateBinding)
-                    settledPrivateBinding = MachineCaddyPrivateBindingV1Schema.parse(prepared.input.privateBinding);
+                settledPrivateBinding = prepared.input.privateBinding
+                    ? MachineCaddyPrivateBindingV1Schema.parse(prepared.input.privateBinding) : undefined;
                 caddy = await observeCaddy(settledPrivateBinding);
             }
             let privatePlacementRefusal: Extract<NonNullable<DeploymentDomainObservationBodyV1['networkExposure']>, { kind: 'unavailable' }> | undefined;

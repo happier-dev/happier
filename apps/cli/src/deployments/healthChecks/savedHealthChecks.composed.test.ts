@@ -19,6 +19,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import { createPluginHttpFixture } from '@happier-dev/plugin-sdk/testing';
 import type { HealthCheckSourceConfigV1, JsonValue } from '@happier-dev/plugin-sdk';
@@ -34,6 +35,14 @@ import { createSavedHealthChecksHost, type SavedMachineServiceHealthResult } fro
 import { publishSavedServiceHealthResult } from './publishServiceHealth';
 import { readAdoptedHealthCheckBatch } from './readAdoptedHealthCheckBatch';
 import { createCurrentDomainEdgeObservation } from './currentDomainEdgeObservation';
+import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
+import { DeploymentDomainHeaderV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { readOwnedNoticeArtifactV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
+import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
+import { createMachineServiceRowProjection } from '@/daemon/local/services/launch/machineServiceRowProjection';
+import { attachDeploymentServiceHealthNotices } from '../deploymentServiceHealthNotices';
+import { observeNativeWorkload } from './readNativeWorkload';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { createPluginHttpService } from '@/plugins/runtime/fetch/service';
 import { createGlobalFetchRuntime } from '@/plugins/runtime/fetch/globalFetchRuntime';
@@ -612,6 +621,129 @@ describe('saved source finite native producer binding', () => {
             .rejects.toMatchObject({ code: 'health_check_subject_mismatch' });
         expect(request).not.toHaveBeenCalled();
     });
+
+    it.each(['public healthy', 'public transport refused', 'legacy private binding missing'] as const)(
+        'keeps member coverage explicit for a saved Domain with %s', async mode => {
+        const home = await createDeploymentSocketHome();
+        const lifetime = new AbortController();
+        const currentDomain = createCurrentDomainEdgeObservation();
+        const credentials = { token: home.token, encryption: null };
+        let notices: ReturnType<typeof attachDeploymentServiceHealthNotices> | undefined;
+        try {
+            await db.machine.create({ data: {
+                id: 'member-b', accountId: home.accountId, installationId: 'installation-b', active: true,
+                dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+                metadata: createMachineContentCodec({ encryptionMode: 'plain' }).encodeStored({
+                    host: 'member-b-host', displayName: 'Member B', platform: 'linux', happyCliVersion: 'test',
+                    homeDir: '/home/member-b', happyHomeDir: '/home/member-b/.happier',
+                }),
+            } });
+            const environment = createDeploymentEnvironmentHeaderV1({ serverId: home.serverId, owner: {
+                kind: 'account', accountId: home.accountId }, createdByAccountId: home.accountId,
+                controllerMachineId: home.machineId, ingress: { kind: 'edgeCaddy', edgeMachineId: 'edge' } });
+            const members = [
+                { machineId: home.machineId, installationId: home.installationId, state: 'active' as const },
+                { machineId: 'member-b', installationId: 'installation-b', state: 'active' as const },
+            ];
+            const targetLink = createDeploymentTargetLinkHeaderV1({ environmentId: environment.id,
+                machines: members.map(member => member.machineId), members });
+            const content = { contentArtifactId: 'artifact-member-domain', contentHeaderVersion: 1, contentBodyVersion: 1 };
+            const placements = members.map(({ machineId, installationId }) => ({
+                placement: { serverId: home.serverId, accountId: home.accountId, environmentId: environment.id,
+                    targetLinkId: targetLink.id, domainId: 'member-domain', machineId, installationId, actionOperationId: 'domain-add',
+                    requestId: 'domain-request', nativeServer: 'happier_private' },
+                content, desired: true, listener: 'privateOrigin' as const, dockerEngineId: 'docker-' + machineId,
+            }));
+            const domain = DeploymentDomainHeaderV1Schema.parse({ v: 1, id: 'member-domain', environmentId: environment.id,
+                targetLinkId: targetLink.id, revision: 1, state: 'active', createdByAccountId: home.accountId,
+                ...content, placements, createdAtMs: 1000, updatedAtMs: 1000 });
+            const body = JSON.stringify({ hostname: 'app.example.test', target: { service: 'web', containerPort: 3000 },
+                healthCheck: { path: '/ready', expectStatus: 204 }, privatePlacementBindings: (mode === 'legacy private binding missing' ? placements.slice(0, 1) : placements).map(({ placement, dockerEngineId }, index) => ({
+                    machineId: placement.machineId, installationId: placement.installationId,
+                    nativeServer: placement.nativeServer, dockerEngineId,
+                    binding: { interfaceName: 'overlay0', sourceRanges: ['100.64.0.0/10'], exposure: {
+                        requirementId: 'caddy-origin', exposure: 'privateNetwork', providerId: 'tailnet',
+                        networkIdentity: 'shared-overlay', hostAddress: index === 0 ? '100.70.0.2' : '100.70.0.3',
+                        hostPort: 9481, protocol: 'tcp',
+                    } },
+                })) });
+            const sourceConfig: HealthCheckSourceConfigV1 = { v: 1, subject: { kind: 'environment', environmentId: environment.id },
+                checks: [{ ...definition('http', {}), binding: { kind: 'environmentHealth', domainId: domain.id, targetLinkId: targetLink.id } }] };
+            const f = await adopted(sourceConfig, home.machineId);
+            const observer = { machineId: home.machineId, installationId: home.installationId };
+            const readEnvironment = async () => createDeploymentEnvironmentDetailV1({ environment,
+                targetLinks: [{ targetLink, content: {} }] });
+            const aggregate = await observeNativeWorkload({ environment: await readEnvironment(),
+                receipts: (async function* () {})(), signal: lifetime.signal, observedAtMs: 1000,
+                edge: currentDomain, local: { ...observer, rows: createMachineServiceRowProjection(watch => watch.watchId), resolve: () => null } });
+            if (!aggregate) throw new Error('Expected the Environment aggregate');
+            notices = attachDeploymentServiceHealthNotices({ credentials, serverId: home.serverId, homeServerIdentityId: home.serverId,
+                serverHttpBaseUrl: home.baseUrl, machineId: home.machineId, environment: { environment }, readEnvironment,
+                handles: [], health: aggregate, readHealthAlertSource: async () => ({ kind: 'unconfigured' }) });
+            await notices.settled();
+            const execute = vi.fn(async (id: string) => {
+                if (id === 'deployments.environments.get') return { ok: true, environment, targetLinks: [targetLink] };
+                if (id === 'deployments.domains.get') return { ok: true, environmentId: environment.id, revision: environment.revision, domain };
+                throw new Error('Unexpected Home request ' + id);
+            });
+            // The public and exact private listeners are separate network boundaries.
+            const requestStream = vi.fn<HttpService['requestStream']>(async request => {
+                const url = new URL(request.url);
+                expect(url.host).toBe('app.example.test');
+                expect(url.protocol).toBe('https:');
+                if (mode === 'public transport refused') {
+                    throw new PluginError({ code: 'plugin_fetch_destination_denied', retryable: false });
+                }
+                expect(url.pathname).toBe('/ready');
+                return { status: 204, finalUrl: request.url, headers: {},
+                    chunks: (async function* () {})(), dispose: async () => {} };
+            });
+            const readPrivateOrigin = vi.fn<NonNullable<Parameters<typeof createSavedHealthChecksHost>[0]['readPrivateOrigin']>>(async request => {
+                expect(request.url).toBe('http://app.example.test/ready');
+                expect(request.hostPort).toBe(9481);
+                const marked = new Headers(request.headers).get('x-happier-fallback') === '1';
+                return { status: request.hostAddress === '100.70.0.3' && marked ? 503 : 204, headers: {} };
+            });
+            const service = createSavedHealthChecksHost({ serverId: home.serverId, homeServerIdentityId: home.serverId,
+                resolveAdoptedDefinitionSet: () => f.owner, readObserver: () => observer, now: () => 2000,
+                openDomainArtifact: async () => ({ artifactId: content.contentArtifactId, body,
+                    header: { kind: 'deployment-domain.v1' }, revision: { headerVersion: 1, bodyVersion: 1 } }),
+                readPrivateOrigin, onDomainResult: value => currentDomain.publish(value),
+            }).bind(f.seed, { actions: { execute } as unknown as ActionsService,
+                http: { requestStream } as Pick<HttpService, 'requestStream'> as HttpService });
+            if (!service) throw new Error('Expected the adopted Environment health observer');
+            const selected = await service.read({ sourceInstanceId: 'health:subject', checkIds: ['http'] });
+            expect(selected[0]?.result.status).toBe(mode === 'public transport refused' ? 'unknown' : 'up');
+            if (mode === 'legacy private binding missing') {
+                expect(aggregate.snapshot()).toMatchObject({ n: 3, down: 0, members: expect.arrayContaining([
+                    expect.objectContaining({ machineId: 'member-b', status: 'unknown', evidence: [expect.objectContaining({
+                        status: 'unknown', reason: 'private_health_binding_unavailable',
+                    })] }),
+                ]) });
+                expect(readPrivateOrigin.mock.calls.map(([request]) => request.hostAddress)).toEqual(['100.70.0.2']);
+                return;
+            }
+            const affectedMachineIds = mode === 'public transport refused' ? ['edge', 'member-b'] : ['member-b'];
+            expect(aggregate.snapshot()).toMatchObject({ n: 3, down: 1, status: 'degraded', affectedMachineIds,
+                members: expect.arrayContaining([expect.objectContaining({ machineId: 'member-b', status: 'down' })]) });
+            expect(requestStream.mock.calls.map(([request]) => request.url)).toEqual(['https://app.example.test/ready']);
+            expect(readPrivateOrigin.mock.calls.map(([request]) => request.hostAddress)).toEqual(['100.70.0.2', '100.70.0.3']);
+            await notices.settled();
+            const store = createCredentialedAccountArtifactStore(credentials);
+            const { items } = await runWithServerHttpBaseUrl(home.baseUrl, () => store.list({ kinds: ['account_notice.v1'] }));
+            const healthItems = items.filter(item => item.header.source?.topic === 'service_health');
+            expect(healthItems).toEqual([expect.objectContaining({ header: expect.objectContaining({ title: '1 of 3 servers down' }) })]);
+            const persisted = await runWithServerHttpBaseUrl(home.baseUrl, () => store.read(healthItems[0]!.artifactId, { includeSharedAudience: false }));
+            const notice = persisted && readOwnedNoticeArtifactV1(persisted, home.accountId);
+            expect(notice).toMatchObject({ kind: 'account_notice.v1', body: expect.stringContaining('Member B'),
+                environmentHealth: { n: 3, down: 1, affectedMachineIds } });
+        } finally {
+            notices?.dispose();
+            lifetime.abort();
+            currentDomain.dispose();
+            await home.close();
+        }
+    }, 180_000);
 
     it('executes generic Environment endpoint checks from its controller without a Domain or watched service', async () => {
         const environment = createDeploymentEnvironmentHeaderV1({ id: 'environment', serverId: 'server', controllerMachineId: 'observer' });

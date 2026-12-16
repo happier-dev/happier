@@ -688,7 +688,7 @@ export function createOwnServerDomainActions(host: Readonly<{
                             ? { ...placement, telemetryCollectorDeploymentId: collector.deploymentId } : placement),
                         ...(discovered.telemetryMachineId ? { telemetryMachineId: discovered.telemetryMachineId } : {}) };
                     topology = discovered.topology;
-                    if (content.target.kind === 'telemetry') {
+                    if (content.privatePlacementBindings || discovered.placements.some(placement => placement.listener === 'privateOrigin')) {
                         const bindings = discovered.placements.flatMap(placement => {
                             if (placement.listener !== 'privateOrigin') return [];
                             const machine = topology?.machines.find(item => item.machineId === placement.machineId
