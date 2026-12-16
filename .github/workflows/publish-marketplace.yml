@@ -105,7 +105,10 @@ jobs:
           headers="$(mktemp)"
           live="$(mktemp)"
           trap 'rm -f "$headers" "$live"' EXIT
+          # A first workers.dev deploy or a new custom domain answers 404 for a few seconds
+          # after the upload (run 49837673303); curl retries the fetch for up to ~2 minutes.
           status="$(curl --fail --silent --show-error \
+            --retry 12 --retry-delay 10 --retry-all-errors \
             --dump-header "$headers" \
             --output "$live" \
             --write-out '%{http_code}' \
