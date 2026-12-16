@@ -22,37 +22,59 @@ type ReadyQuestion = Readonly<{
 /** A question as the group holds it: who asked it travels beside the question, never inside its words. */
 type GroupedQuestion = ReadyQuestion & Readonly<{ asker: string | null }>;
 
-type QuestionGroupState = Readonly<{ ready: readonly GroupedQuestion[]; total: number }>;
+type QuestionOutcome = Readonly<{ id: string; label: string; asker: string | null; result: GroupedQuestionResult }>;
 
-/** Every question in the group, answered or not, so its one Send can say how many are ready (lab W1 "3 of 3 answered"). */
+type QuestionGroupState = Readonly<{
+    ready: readonly GroupedQuestion[];
+    total: number;
+    /** How many answers the running Send holds; 0 when none runs. */
+    sendingCount: number;
+    results: readonly QuestionOutcome[];
+}>;
+
+/** Every question in the group, answered or not, so its one Send can say how many are ready (lab W1 "3 of 3 answered"), and what that Send did. */
 function createReadyQuestionGroup() {
     const questions = new Map<object, Readonly<{ question: GroupedQuestion; ready: boolean }>>();
     const listeners = new Set<() => void>();
-    let state: QuestionGroupState = { ready: [], total: 0 };
-    function publish() {
-        const entries = [...questions.values()];
-        state = { ready: entries.filter(entry => entry.ready).map(entry => entry.question), total: entries.length };
+    let state: QuestionGroupState = { ready: [], total: 0, sendingCount: 0, results: [] };
+    function publish(next: Partial<QuestionGroupState>) {
+        state = { ...state, ...next };
         listeners.forEach(listener => listener());
     }
+    function publishQuestions() {
+        const entries = [...questions.values()];
+        publish({ ready: entries.filter(entry => entry.ready).map(entry => entry.question), total: entries.length });
+    }
     return {
-        read: () => state.ready,
         readState: () => state,
+        async send() {
+            const sendingNow = state.ready;
+            if (state.sendingCount > 0 || sendingNow.length === 0) return;
+            publish({ sendingCount: sendingNow.length });
+            try {
+                publish({ results: await Promise.all(sendingNow.map(async ({ id, label, asker, send }) => ({ id, label, asker, result: await send() }))) });
+            } finally {
+                publish({ sendingCount: 0 });
+            }
+        },
         subscribe(listener: () => void) {
             listeners.add(listener);
             return () => { listeners.delete(listener); };
         },
         register(key: object, question: GroupedQuestion, ready: boolean) {
             questions.set(key, { question, ready });
-            publish();
+            publishQuestions();
             return () => {
                 questions.delete(key);
-                publish();
+                publishQuestions();
             };
         },
     };
 }
 
-const QuestionGroup = React.createContext<ReturnType<typeof createReadyQuestionGroup> | null>(null);
+type ReadyQuestionGroup = ReturnType<typeof createReadyQuestionGroup>;
+
+const QuestionGroup = React.createContext<ReadyQuestionGroup | null>(null);
 export const QuestionGroupAsker = React.createContext<string | null>(null);
 
 export function useGroupedQuestion(): boolean {
@@ -79,9 +101,38 @@ export function ReadyQuestionEntry({ question, ready }: Readonly<{ question: Rea
  */
 export type QuestionSendGroupChrome = 'card' | 'inline';
 
-export function QuestionSendGroup({ children, chrome = 'card' }: React.PropsWithChildren<Readonly<{ chrome?: QuestionSendGroupChrome }>>) {
+export function QuestionSendGroup({ children }: React.PropsWithChildren) {
     const [group] = React.useState(createReadyQuestionGroup);
-    return <QuestionGroup.Provider value={group}>{children}<QuestionSendGroupControls group={group} chrome={chrome} /></QuestionGroup.Provider>;
+    return (
+        <QuestionGroup.Provider value={group}>
+            {children}
+            <QuestionSendBar group={group} chrome="card" />
+            <QuestionSendResults group={group} chrome="card" />
+        </QuestionGroup.Provider>
+    );
+}
+
+/** The composer tray's set: its questions and their outcomes scroll, its Send stands in the tray's fixed foot. Null while no set shows. */
+export function useInlineQuestionSendGroup(shown: boolean): ReadyQuestionGroup | null {
+    // State, not a memo: React may drop a memo, and the group holds the set's choices and outcomes.
+    const [group, setGroup] = React.useState(() => shown ? createReadyQuestionGroup() : null);
+    if (shown === (group !== null)) return group;
+    const next = shown ? createReadyQuestionGroup() : null;
+    setGroup(next);
+    return next;
+}
+
+export function InlineQuestionSet(props: React.PropsWithChildren<Readonly<{
+    group: ReadyQuestionGroup;
+    /** The outcomes land at the end of the set, which the host may have scrolled away from its foot's Send. */
+    onResults: () => void;
+}>>) {
+    return (
+        <QuestionGroup.Provider value={props.group}>
+            {props.children}
+            <QuestionSendResults group={props.group} chrome="inline" onResults={props.onResults} />
+        </QuestionGroup.Provider>
+    );
 }
 
 function QuestionSendFrame({ chrome, testID, children }: React.PropsWithChildren<Readonly<{ chrome: QuestionSendGroupChrome; testID?: string }>>) {
@@ -93,62 +144,49 @@ function QuestionSendFrame({ chrome, testID, children }: React.PropsWithChildren
     );
 }
 
-type QuestionOutcome = Readonly<{ id: string; label: string; asker: string | null; result: GroupedQuestionResult }>;
-
-function QuestionSendGroupControls({ group, chrome }: Readonly<{ group: ReturnType<typeof createReadyQuestionGroup>; chrome: QuestionSendGroupChrome }>) {
-    const { ready, total } = React.useSyncExternalStore(group.subscribe, group.readState, group.readState);
-    const sending = React.useRef(false);
-    const [sendingCount, setSendingCount] = React.useState(0);
-    const [results, setResults] = React.useState<readonly QuestionOutcome[]>([]);
-    const send = async () => {
-        const sendingNow = group.read();
-        if (sending.current || sendingNow.length === 0) return;
-        sending.current = true;
-        setSendingCount(sendingNow.length);
-        try {
-            setResults(await Promise.all(sendingNow.map(async ({ id, label, asker, send }) => ({ id, label, asker, result: await send() }))));
-        } finally {
-            sending.current = false;
-            setSendingCount(0);
-        }
-    };
-    const count = sendingCount || ready.length;
-    return <>
-        {/* One Send for every ready answer, a card at the foot of the asks it sends (lab session-orchestration W1/W3):
-            how many of the group's questions are answered, then the one primary. */}
-        {count > 0 ? (
-            <QuestionSendBar chrome={chrome} answered={count} total={Math.max(total, count)} sending={sendingCount > 0} onSend={() => { void send(); }} />
-        ) : null}
-        {results.length > 0 ? <QuestionSendResults chrome={chrome} results={results} /> : null}
-    </>;
-}
-
-function QuestionSendBar(props: Readonly<{ chrome: QuestionSendGroupChrome; answered: number; total: number; sending: boolean; onSend: () => void }>) {
+/**
+ * One Send for every ready answer, at the foot of the asks it sends (lab session-orchestration W1/W3): how many of the
+ * group's questions are answered, then the one primary. In Work it arrives with the first answer; the tray's foot stands
+ * from the start, so answering never moves the questions.
+ */
+export function QuestionSendBar({ group, chrome, questionCount = 0 }: Readonly<{
+    group: ReadyQuestionGroup;
+    chrome: QuestionSendGroupChrome;
+    /** How many questions the host shows: their forms load after the foot, so the group alone would first count none. */
+    questionCount?: number;
+}>) {
     const { theme } = useUnistyles();
     const presentationTheme = usePluginUiTheme(theme);
-    const { answered, total } = props;
+    const { ready, total: grouped, sendingCount } = React.useSyncExternalStore(group.subscribe, group.readState, group.readState);
+    const answered = sendingCount || ready.length;
+    const total = Math.max(grouped, answered, questionCount);
     const label = t('sessionWork.needsYou.answered', { answered, total });
     // One dash per question, answered ones in the accent (lab W1 `.uws-send` meter).
     const segments = React.useMemo(() => Array.from({ length: total }, (_, index) => ({
         value: 1 / total,
         color: index < answered ? theme.colors.accent.blue : theme.colors.border.default,
     })), [answered, total, theme.colors.accent.blue, theme.colors.border.default]);
+    if (answered === 0 && chrome === 'card') return null;
+    const sending = sendingCount > 0;
     return (
-        <QuestionSendFrame chrome={props.chrome}>
-            <View style={[styles.sendBar, props.chrome === 'inline' ? styles.sendBarInline : null]}>
+        <QuestionSendFrame chrome={chrome}>
+            <View style={[styles.sendBar, chrome === 'inline' ? styles.sendBarInline : null]}>
                 <HappierProgress label={label} theme={presentationTheme} semantics="image" segments={segments}
                     segmentGap={theme.space.s2} trackColor="transparent" height={theme.space.s4} style={styles.meter} />
                 <Text testID="question-group-progress" numberOfLines={1} style={styles.progress}>{label}</Text>
-                <RoundButton testID="question-group-send" size="small" display="default" loading={props.sending}
-                    title={t('sessionWork.questions.send', { count: answered })} disabled={props.sending} onPress={props.onSend} />
+                <RoundButton testID="question-group-send" size="small" display="default" loading={sending}
+                    title={t('sessionWork.questions.send', { count: answered })} disabled={sending || answered === 0} onPress={() => { void group.send(); }} />
             </View>
         </QuestionSendFrame>
     );
 }
 
 /** What one Send did: a heading that says how many landed, then each answer's outcome (lab W3 sent/stale). */
-function QuestionSendResults({ chrome, results }: Readonly<{ chrome: QuestionSendGroupChrome; results: readonly QuestionOutcome[] }>) {
+function QuestionSendResults({ group, chrome, onResults }: Readonly<{ group: ReadyQuestionGroup; chrome: QuestionSendGroupChrome; onResults?: () => void }>) {
     const { theme } = useUnistyles();
+    const { results } = React.useSyncExternalStore(group.subscribe, group.readState, group.readState);
+    React.useLayoutEffect(() => { if (results.length > 0) onResults?.(); }, [onResults, results]);
+    if (results.length === 0) return null;
     const sent = results.filter(({ result }) => result === 'sent').length;
     return (
         <QuestionSendFrame chrome={chrome} testID="question-group-results">

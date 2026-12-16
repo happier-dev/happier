@@ -1,0 +1,123 @@
+// @vitest-environment jsdom
+
+import * as React from 'react';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
+import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
+import { HappyError } from '@/utils/errors/errors';
+
+vi.mock('react-native', async () => vi.importActual('react-native-web'));
+vi.mock('react-native-reanimated', async () => {
+    const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
+    const { View, ScrollView, Text } = await vi.importActual<typeof import('react-native-web')>('react-native-web');
+    const mock = createReanimatedModuleMock();
+    const animated = { ...mock.default, View, ScrollView, Text };
+    return { ...mock, ...animated, default: animated };
+});
+vi.mock('react-native-unistyles', async () => {
+    const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
+    return createUnistylesMock();
+});
+vi.mock('expo-router', async () => {
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    return createExpoRouterMock().module;
+});
+// The icon SDK draws through native SVG; a browser only needs its box.
+vi.mock('@hugeicons/react-native', async () => {
+    const { View } = await vi.importActual<typeof import('react-native-web')>('react-native-web');
+    return {
+        HugeiconsIcon: (props: { size?: number }) =>
+            React.createElement(View, { style: { width: props.size ?? 16, height: props.size ?? 16 } }),
+    };
+});
+
+installWebLayoutBridge();
+
+// The tray loads its card body and question form on demand. Their cold graph belongs to collection, not to one
+// case's wait: a wait that gives up leaves its `act` pending, and no later case commits state.
+await import('@/components/tools/shell/views/ToolInlineBody');
+await import('@/components/tools/renderers/workflow/AskUserQuestionView');
+const { QuestionTraySpecimen } = await import('@/components/dev/questionTray/QuestionTraySpecimen');
+
+let root: Root | null = null;
+let host: HTMLElement | null = null;
+
+afterEach(async () => {
+    await act(async () => root?.unmount());
+    root = null;
+    host?.remove();
+    host = null;
+});
+
+/** Two waiting questions in the real tray, the first one answered unless `answer` is false. */
+async function renderAnsweredSet(width: number, roomPx: number, answer = true, answerUserAction?: () => Promise<void>) {
+    // react-native-web reads its window from the document element, which jsdom leaves at zero.
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: width });
+    window.dispatchEvent(new Event('resize'));
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => { root!.render(<AppPaneProvider><QuestionTraySpecimen scene="set" roomPx={roomPx} answerUserAction={answerUserAction} /></AppPaneProvider>); });
+    // The card shows its question form a moment after it mounts; lay out the tray once its choices are there.
+    const firstChoice = '[data-testid="ask-user-question.option:0:0"]';
+    await vi.waitFor(async () => {
+        await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+        expect(host!.querySelector(firstChoice)).not.toBeNull();
+    }, { timeout: 30_000 });
+    if (answer) await act(async () => { host!.querySelector<HTMLElement>(firstChoice)!.click(); });
+    return host;
+}
+
+describe('two waiting questions in the composer tray, as a browser lays them out', () => {
+    it.each([
+        { width: 1440, height: 900, roomPx: 520 },
+        { width: 390, height: 844, roomPx: 520 },
+        { width: 390, height: 844, roomPx: 300 },
+    ])('keeps their one Send in view below the scrolled questions at $width wide with $roomPx px of room', async ({ width, height, roomPx }) => {
+        const container = await renderAnsweredSet(width, roomPx);
+        const layout = await measureWebLayout(container, { viewport: { width, height }, settle: (replay) => act(replay) });
+        const questions = layout.rect('agentInput.permissionRequests.scroll');
+        const send = layout.rect('question-group-send');
+
+        // The questions are taller than their room, so a Send among them would be scrolled out of view.
+        expect(questions.clipped).toBe(true);
+        expect(send.receivesPointer).toBe(true);
+        expect(send.top).toBeGreaterThanOrEqual(questions.bottom);
+        // The foot comes out of the tray's room, not on top of it.
+        expect(layout.rect('agentInput.permissionRequests.questionSend').bottom - questions.top).toBeLessThanOrEqual(roomPx);
+    });
+
+    it('stands the foot from the start, with nothing to send yet and no per-question send line', async () => {
+        const container = await renderAnsweredSet(390, 300, false);
+        const layout = await measureWebLayout(container, { viewport: { width: 390, height: 844 }, settle: (replay) => act(replay) });
+        const questions = layout.rect('agentInput.permissionRequests.scroll');
+        expect(layout.rect('question-group-progress').text).toBe('0 of 2 answered');
+        expect(layout.rect('question-group-send').top).toBeGreaterThanOrEqual(questions.bottom);
+        expect(container.querySelector('[data-testid="question-group-send"]')!.getAttribute('aria-disabled')).toBe('true');
+        // A grouped question goes out with the set's one Send, so its own send line would describe a button it lacks.
+        expect(container.querySelector('[data-testid="ask-user-question.hint"]')).toBeNull();
+    });
+
+    it('brings a failed send\'s outcome into view while its question stays waiting', async () => {
+        // A sent answer leaves the tray and takes the set with it; an answer that fails keeps its question waiting,
+        // so the outcome lands at the end of the set, out of view of the Send that sent it.
+        const homeDown = async () => { throw new HappyError('The Home is unavailable', true, { code: 'http_error' }); };
+        const container = await renderAnsweredSet(390, 300, true, homeDown);
+        const viewport = { width: 390, height: 844 };
+        await measureWebLayout(container, { viewport, settle: (replay) => act(replay) });
+        const scroller = container.querySelector<HTMLElement>('[data-testid="agentInput.permissionRequests.scroll"]')!;
+        expect(scroller.scrollTop).toBe(0);
+        await act(async () => { container.querySelector<HTMLElement>('[data-testid="question-group-send"]')!.click(); });
+        const layout = await measureWebLayout(container, { viewport, settle: (replay) => act(replay) });
+        const questions = layout.rect('agentInput.permissionRequests.scroll');
+        const outcome = layout.rect('question-group-results');
+        expect(scroller.scrollTop).toBeGreaterThan(0);
+        expect(outcome.top).toBeGreaterThanOrEqual(questions.top);
+        expect(outcome.bottom).toBeLessThanOrEqual(questions.bottom);
+        // The failed question is still there to answer again.
+        expect(container.querySelector('[data-testid="question-group-send"]')).not.toBeNull();
+    });
+});

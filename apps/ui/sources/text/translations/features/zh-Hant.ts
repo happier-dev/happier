@@ -17407,7 +17407,15 @@ const Domain_sessionWorkTranslations = (() => {
 const en = Shared_sessionWorkTranslations.en;
 
 const zhHant: typeof en = {
-    questions: en.questions,
+    questions: {
+        send: ({ count }) => count === 0 ? '傳送' : `立即傳送 ${count} 個`,
+        sent: '已傳送',
+        sentAll: ({ count }) => `已傳送 ${count} 個回答`,
+        sentSome: ({ sent, total }) => `已傳送 ${sent}/${total}`,
+        replaced: '問題已變更。你的草稿已保留。',
+        previousDraft: '先前的草稿',
+        unconfirmed: '尚未確認送達',
+    },
     botControls: en.botControls,
     showOlderSessions: en.showOlderSessions,
     hideOlderSessions: en.hideOlderSessions,

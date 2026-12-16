@@ -17542,7 +17542,15 @@ const Domain_sessionWorkTranslations = (() => {
 const en = Shared_sessionWorkTranslations.en;
 
 const fr: typeof en = {
-    questions: en.questions,
+    questions: {
+        send: ({ count }) => count === 0 ? 'Envoyer' : `En envoyer ${count} maintenant`,
+        sent: 'Envoyée',
+        sentAll: ({ count }) => count === 1 ? '1 réponse envoyée' : `${count} réponses envoyées`,
+        sentSome: ({ sent, total }) => `${sent} sur ${total} envoyées`,
+        replaced: 'La question a changé. Ton brouillon est conservé.',
+        previousDraft: 'Brouillon précédent',
+        unconfirmed: 'Envoi non confirmé',
+    },
     botControls: en.botControls,
     showOlderSessions: en.showOlderSessions,
     hideOlderSessions: en.hideOlderSessions,

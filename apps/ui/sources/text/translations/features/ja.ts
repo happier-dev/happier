@@ -17447,7 +17447,15 @@ const Domain_sessionWorkTranslations = (() => {
 const en = Shared_sessionWorkTranslations.en;
 
 const ja: typeof en = {
-    questions: en.questions,
+    questions: {
+        send: ({ count }) => count === 0 ? '送信' : `${count}件を今すぐ送信`,
+        sent: '送信済み',
+        sentAll: ({ count }) => `${count}件の回答を送信しました`,
+        sentSome: ({ sent, total }) => `${total}件中${sent}件を送信しました`,
+        replaced: '質問が変わりました。下書きは残っています。',
+        previousDraft: '前の下書き',
+        unconfirmed: '送信を確認できていません',
+    },
     botControls: en.botControls,
     showOlderSessions: en.showOlderSessions,
     hideOlderSessions: en.hideOlderSessions,

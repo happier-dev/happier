@@ -17544,7 +17544,15 @@ const Domain_sessionWorkTranslations = (() => {
 const en = Shared_sessionWorkTranslations.en;
 
 const ru: typeof en = {
-    questions: en.questions,
+    questions: {
+        send: ({ count }) => count === 0 ? 'Отправить' : `Отправить сейчас: ${count}`,
+        sent: 'Отправлено',
+        sentAll: ({ count }) => `Отправлено ответов: ${count}`,
+        sentSome: ({ sent, total }) => `Отправлено ${sent} из ${total}`,
+        replaced: 'Вопрос изменился. Черновик сохранён.',
+        previousDraft: 'Предыдущий черновик',
+        unconfirmed: 'Доставка не подтверждена',
+    },
     botControls: en.botControls,
     showOlderSessions: en.showOlderSessions,
     hideOlderSessions: en.hideOlderSessions,

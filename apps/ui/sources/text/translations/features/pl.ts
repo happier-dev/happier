@@ -17534,7 +17534,15 @@ const Domain_sessionWorkTranslations = (() => {
 const en = Shared_sessionWorkTranslations.en;
 
 const pl: typeof en = {
-    questions: en.questions,
+    questions: {
+        send: ({ count }) => count === 0 ? 'Wyślij' : `Wyślij teraz ${count}`,
+        sent: 'Wysłano',
+        sentAll: ({ count }) => count === 1 ? 'Wysłano 1 odpowiedź' : `Wysłano ${count} odpowiedzi`,
+        sentSome: ({ sent, total }) => `Wysłano ${sent} z ${total}`,
+        replaced: 'Pytanie się zmieniło. Twój szkic został zachowany.',
+        previousDraft: 'Poprzedni szkic',
+        unconfirmed: 'Dostarczenie niepotwierdzone',
+    },
     botControls: en.botControls,
     showOlderSessions: en.showOlderSessions,
     hideOlderSessions: en.hideOlderSessions,

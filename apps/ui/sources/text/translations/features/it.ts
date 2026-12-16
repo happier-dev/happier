@@ -17511,7 +17511,15 @@ const Domain_sessionWorkTranslations = (() => {
 const en = Shared_sessionWorkTranslations.en;
 
 const it: typeof en = {
-    questions: en.questions,
+    questions: {
+        send: ({ count }) => count === 0 ? 'Invia' : `Invia ${count} ora`,
+        sent: 'Inviata',
+        sentAll: ({ count }) => count === 1 ? '1 risposta inviata' : `${count} risposte inviate`,
+        sentSome: ({ sent, total }) => `Inviate ${sent} di ${total}`,
+        replaced: 'La domanda è cambiata. La tua bozza è conservata.',
+        previousDraft: 'Bozza precedente',
+        unconfirmed: 'Consegna non confermata',
+    },
     botControls: en.botControls,
     showOlderSessions: en.showOlderSessions,
     hideOlderSessions: en.hideOlderSessions,

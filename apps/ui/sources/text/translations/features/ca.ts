@@ -17503,7 +17503,15 @@ const Domain_sessionWorkTranslations = (() => {
 const en = Shared_sessionWorkTranslations.en;
 
 const ca: typeof en = {
-    questions: en.questions,
+    questions: {
+        send: ({ count }) => count === 0 ? 'Envia' : `Envia'n ${count} ara`,
+        sent: 'Enviada',
+        sentAll: ({ count }) => count === 1 ? 'S’ha enviat 1 resposta' : `S’han enviat ${count} respostes`,
+        sentSome: ({ sent, total }) => `Enviades ${sent} de ${total}`,
+        replaced: 'La pregunta ha canviat. El teu esborrany es conserva.',
+        previousDraft: 'Esborrany anterior',
+        unconfirmed: 'Entrega sense confirmar',
+    },
     botControls: en.botControls,
     showOlderSessions: en.showOlderSessions,
     hideOlderSessions: en.hideOlderSessions,

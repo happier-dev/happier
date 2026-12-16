@@ -12,7 +12,7 @@ import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { useCurrentUiContextLocalCommands, type CurrentUiContextLocalCommand } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { PermissionPromptCard } from '@/components/tools/shell/permissions/PermissionPromptCard';
 import { UserActionPromptCard } from '@/components/tools/shell/userActions/UserActionPromptCard';
-import { QuestionSendGroup } from '@/components/tools/renderers/workflow/QuestionSendGroup';
+import { InlineQuestionSet, QuestionSendBar, useInlineQuestionSendGroup } from '@/components/tools/renderers/workflow/QuestionSendGroup';
 const LazyApprovalPromptCard = React.lazy(() =>
     import('@/components/tools/shell/approvals/ApprovalPromptCard').then((module) => ({
         default: module.ApprovalPromptCard,
@@ -240,6 +240,16 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
         const height = Math.ceil(event.nativeEvent.layout.height);
         setEarlierFailuresRowPx((previous) => previous === height ? previous : height);
     }, []);
+    // The set's one Send stands in the tray's fixed foot, where the pager is, so it never scrolls away from its questions.
+    const questionSet = shownPending.find((item) => item.kind === 'questions');
+    const questionSendGroup = useInlineQuestionSendGroup(questionSet !== undefined);
+    const [questionSendPx, setQuestionSendPx] = React.useState(0);
+    const onQuestionSendLayout = React.useCallback((event: LayoutChangeEvent) => {
+        const height = Math.ceil(event.nativeEvent.layout.height);
+        setQuestionSendPx((previous) => previous === height ? previous : height);
+    }, []);
+    const revealQuestionResults = React.useCallback(() => trayScrollRef.current?.scrollToEnd({ animated: false }), []);
+    const fixedRowsPx = foldRowPx + (questionSendGroup ? questionSendPx : 0);
     // The requests share the tray: each card reports the height it wants, and the room is divided so every
     // card's decision is in view at once (the shortest keep their height; the rest split what is left).
     const [cardHeights, setCardHeights] = React.useState<ReadonlyMap<string, ApprovalPromptCardHeights>>(() => new Map());
@@ -252,10 +262,10 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
         }
         const ceilingPx = props.maxHeightCeilingPx ?? null;
         return resolveApprovalPromptTrayMaxHeight({
-            preferredPx: Math.max(0, props.maxHeightPx - foldRowPx), decisionsPx,
-            ceilingPx: ceilingPx === null ? null : Math.max(0, ceilingPx - foldRowPx),
+            preferredPx: Math.max(0, props.maxHeightPx - fixedRowsPx), decisionsPx,
+            ceilingPx: ceilingPx === null ? null : Math.max(0, ceilingPx - fixedRowsPx),
         });
-    }, [cardHeights, foldRowPx, props.maxHeightCeilingPx, props.maxHeightPx, shownRequests.length]);
+    }, [cardHeights, fixedRowsPx, props.maxHeightCeilingPx, props.maxHeightPx, shownRequests.length]);
     const scrollStyle = React.useMemo(() => ({ maxHeight: trayMaxHeightPx }), [trayMaxHeightPx]);
     const reportCardHeights = React.useCallback((cardId: string, heights: ApprovalPromptCardHeights | null) => setCardHeights((current) => {
         const previous = current.get(cardId);
@@ -317,16 +327,16 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
                     style={styles.divider}
                 />
             ) : null}
-            {item.kind === 'question' ? renderQuestion(item.request) : item.kind === 'questions' ? (
-                // One Send for the set, at its foot (lab bots-next-1126 Questions Q1); each answer still goes to its own request.
-                <QuestionSendGroup chrome="inline">
+            {item.kind === 'question' ? renderQuestion(item.request) : item.kind === 'questions' ? questionSendGroup && (
+                // One Send for the set, in the tray's foot (lab bots-next-1126 Questions Q1); each answer still goes to its own request.
+                <InlineQuestionSet group={questionSendGroup} onResults={revealQuestionResults}>
                     {item.requests.map((request, index) => (
                         <React.Fragment key={request.id}>
                             {index > 0 ? <View style={styles.divider} /> : null}
                             {renderQuestion(request)}
                         </React.Fragment>
                     ))}
-                </QuestionSendGroup>
+                </InlineQuestionSet>
             ) : item.kind === 'permission' ? (
                 <PermissionPromptCard
                     chrome="inline"
@@ -429,7 +439,12 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
                     </View>
                 ) : null}
                 </View>
-                {/* The pager sits at the tray foot, which stays put while cards of different heights page above it. */}
+                {/* The set's Send and the pager sit at the tray foot, which stays put while the requests scroll and page above it. */}
+                {questionSendGroup ? (
+                    <View testID="agentInput.permissionRequests.questionSend" onLayout={onQuestionSendLayout}>
+                        <QuestionSendBar group={questionSendGroup} chrome="inline" questionCount={questionSet?.requests.length} />
+                    </View>
+                ) : null}
                 {oneAtATime ? (
                     <View testID="agentInput.permissionRequests.pager" style={styles.pager}>
                         <Text variant="meta" emphasis="medium" style={styles.pagerPosition} numberOfLines={1}>

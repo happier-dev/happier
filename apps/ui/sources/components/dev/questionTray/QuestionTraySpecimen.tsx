@@ -3,6 +3,7 @@ import { useWindowDimensions, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
 
+import { AgentInput } from '@/components/sessions/agentInput/AgentInput';
 import { AgentInputPermissionRequests } from '@/components/sessions/agentInput/components/AgentInputPermissionRequests';
 import { SessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { createReadOnlySessionTranscriptSource } from '@/components/sessions/transcript/source/readOnlySessionTranscriptSource';
@@ -13,6 +14,9 @@ const SESSION_ID = 'dev-question-tray';
 const NO_PERMISSIONS = Object.freeze([]);
 const NO_LOCATIONS = new Map<string, null>();
 const noop = () => {};
+const noSuggestions = async () => [];
+const answerNowhere = async () => {};
+const NO_KINDS = Object.freeze([]);
 
 export const QUESTION_TRAY_SCENES = ['recommended', 'note', 'set'] as const;
 export type QuestionTrayScene = (typeof QUESTION_TRAY_SCENES)[number];
@@ -99,13 +103,21 @@ const SCENES: Record<
 /**
  * Dev-only: the composer's question tray drawn by the real tray, prompt card and question form. `recommended` marks the
  * choice the agent recommends, `note` shows a recommendation that names no choice, `set` is two waiting questions sent
- * with one Send. Narrow windows page the tray as a phone does. Answers go nowhere.
+ * with one Send. It docks on the real composer, or stands alone in a fixed room. Narrow windows page the tray as a phone
+ * does. Answers go nowhere.
  */
 export function QuestionTraySpecimen(
-  props: Readonly<{ scene: QuestionTrayScene; roomPx: number }>,
+  props: Readonly<{
+    scene: QuestionTrayScene;
+    roomPx: number | null;
+    /** Where answers go; by default nowhere, so a sent question stays waiting. */
+    answerUserAction?: () => Promise<void>;
+  }>,
 ) {
   const { width } = useWindowDimensions();
+  const [draft, setDraft] = React.useState('');
   const requests = SCENES[props.scene];
+  const { answerUserAction } = props;
   const source = React.useMemo(
     () =>
       createReadOnlySessionTranscriptSource({
@@ -117,12 +129,12 @@ export function QuestionTraySpecimen(
         interaction: { canSendMessages: true, canApprovePermissions: true },
         actions: {
           respondToPermission: async () => {},
-          answerUserAction: async () => {},
+          answerUserAction: answerUserAction ?? answerNowhere,
           abort: async () => {},
           submitMessage: async () => {},
         },
       }),
-    [requests],
+    [requests, answerUserAction],
   );
   const questionRequests = React.useMemo<readonly PendingPermissionRequest[]>(
     () =>
@@ -135,20 +147,38 @@ export function QuestionTraySpecimen(
     <View style={styles.page} testID="dev-question-tray">
       <View style={styles.tray}>
         <SessionTranscriptSourceProvider source={source}>
-          <AgentInputPermissionRequests
-            sessionId={SESSION_ID}
-            permissionRequests={NO_PERMISSIONS}
-            questionRequests={questionRequests}
-            permissionLocationsById={NO_LOCATIONS}
-            metadata={null}
-            canApprovePermissions
-            maxHeightPx={props.roomPx}
-            maxHeightCeilingPx={props.roomPx}
-            presentation={width < 700 ? 'oneAtATime' : 'shared'}
-            onContentSizeChange={noop}
-            onLayout={noop}
-            onScroll={noop}
-          />
+          {props.roomPx === null ? (
+            <AgentInput
+              sessionId={SESSION_ID}
+              value={draft}
+              onChangeText={setDraft}
+              onSend={noop}
+              placeholder="Message the agent…"
+              autocompleteKinds={NO_KINDS}
+              autocompleteSuggestions={noSuggestions}
+              messageHistory="none"
+              voiceAffordance="none"
+              engineControls="none"
+              permissionRequests={NO_PERMISSIONS}
+              questionRequests={questionRequests}
+              canApprovePermissions
+            />
+          ) : (
+            <AgentInputPermissionRequests
+              sessionId={SESSION_ID}
+              permissionRequests={NO_PERMISSIONS}
+              questionRequests={questionRequests}
+              permissionLocationsById={NO_LOCATIONS}
+              metadata={null}
+              canApprovePermissions
+              maxHeightPx={props.roomPx}
+              maxHeightCeilingPx={props.roomPx}
+              presentation={width < 700 ? 'oneAtATime' : 'shared'}
+              onContentSizeChange={noop}
+              onLayout={noop}
+              onScroll={noop}
+            />
+          )}
         </SessionTranscriptSourceProvider>
       </View>
     </View>

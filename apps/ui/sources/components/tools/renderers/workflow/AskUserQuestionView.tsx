@@ -1493,7 +1493,10 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                 ) : null}
                 {(canInteract || isSubmitting || answerUnconfirmed) && (
                     <View style={[styles.footer, inTray && styles.footerInTray]}>
-                        <Text testID="ask-user-question.hint" style={styles.footerHint}>{formatFooterHint(footerHint)}</Text>
+                        {/* A grouped question goes out with the set's one Send, so its own line would describe a button it lacks. */}
+                        {!grouped || footerHint.kind === 'progress' ? (
+                            <Text testID="ask-user-question.hint" style={styles.footerHint}>{formatFooterHint(footerHint)}</Text>
+                        ) : null}
                         <View style={styles.footerActions}>
                             <PermissionDecisionButton
                                 testID="ask-user-question.dismiss"

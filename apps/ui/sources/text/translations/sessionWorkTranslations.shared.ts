@@ -68,7 +68,7 @@ export const en = {
         expandMap: 'Open the map beside the session',
     },
     questions: {
-        send: ({ count }: { count: number }) => `Send ${count} now`,
+        send: ({ count }: { count: number }) => count === 0 ? 'Send' : `Send ${count} now`,
         sent: 'Sent',
         sentAll: ({ count }: { count: number }) => count === 1 ? 'Sent 1 answer' : `Sent ${count} answers`,
         sentSome: ({ sent, total }: { sent: number; total: number }) => `Sent ${sent} of ${total}`,

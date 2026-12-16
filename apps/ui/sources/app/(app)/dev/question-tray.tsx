@@ -6,7 +6,7 @@ import {
   QuestionTraySpecimen,
 } from '@/components/dev/questionTray/QuestionTraySpecimen';
 
-/** Dev-only: the composer's question tray. `?scene=recommended|note|set&room=<px>`. */
+/** Dev-only: the composer's question tray. `?scene=recommended|note|set`, docked on the composer; `&room=<px>` stands it alone. */
 export default function QuestionTrayDevScreen() {
   const params = useLocalSearchParams<{ scene?: string; room?: string }>();
   const scene =
@@ -15,7 +15,7 @@ export default function QuestionTrayDevScreen() {
   return (
     <QuestionTraySpecimen
       scene={scene}
-      roomPx={Number.isFinite(room) && room > 0 ? room : 520}
+      roomPx={Number.isFinite(room) && room > 0 ? room : null}
     />
   );
 }
