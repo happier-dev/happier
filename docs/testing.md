@@ -1135,9 +1135,10 @@ the host. Queue time is excluded. A stall logs measured elapsed and CPU values a
 recorded duration and peak, releases the admitted job and returns typed
 incomplete to the report.
 Priority waiters keep arrival order within their rank. An eligible priority
-head pledges releases immediately. While a shared producer has enough slice
-memory and waits for its physical host floor, a fitting job can backfill
-within the projected wait.
+head pledges releases immediately. A waiter below its physical host floor
+keeps its arrival but has no pledge, even when running jobs could release
+enough memory for it later. Fitting work does not need a duration estimate
+to pass this waiter.
 The Expo dev-startup web UI build also ranks as a shared producer because
 borrowed-UI lanes wait on its output. Waiting clients reconnect to a successor
 with their original arrival and first acknowledged order within that
@@ -1779,10 +1780,8 @@ uses arrival order. Within the ordinary tier, source reloads precede class
 rank. Learned runtimes inform placement and backfill estimates. Preparation
 priority and head eligibility can change while a request waits. An eligible
 head receives the first grant it can use. A projected release cannot free
-protected jobs-slice memory. When the slice fits and a running slot must
-release to meet the head's host floor, a fitting job whose recorded duration
-fits within that wait may backfill. A waiter above achievable capacity keeps its
-arrival and becomes eligible when capacity recovers. If a fresh request and a
+protected jobs-slice memory. A waiter regains its turn when it meets
+its physical host floor. If a fresh request and a
 reconnecting waiter carry the same arrival millisecond across a broker restart,
 the fresh request can run first. Both requests retain their queue entries.
 When resubmitting a native-routed Linux command, carry its original
@@ -1794,8 +1793,10 @@ read-only checks see capacity available without a duration-qualified backfill.
 Full commit-coherence comparisons rank their existing worker pool by the
 coherence compiler's admission class. Each admitted comparison holds its full
 memory reservation through exit and credits the working set already resident.
-Before starting another full comparison, the broker also counts the room
-reserved for running comparisons to grow against the incoming host floor.
+Before starting another full comparison, the broker includes potential
+growth of running comparisons. An older client can send a combined physical
+floor. Only the amount above its compiler ceiling counts as host reserve
+already covering growth.
 The wait bound activates on existing release/recovery events, without a new
 timer or cumulative backfill allowance. Workspace-busy
 requests release their offered capacity and partial leases, then wait for their
