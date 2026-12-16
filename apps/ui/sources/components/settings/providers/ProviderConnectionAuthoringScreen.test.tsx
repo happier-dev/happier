@@ -14,7 +14,6 @@ import {
     installProviderConnectionsCatalogHttpBoundary,
 } from '@/dev/testkit/harness/providerSettingsHarness';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsRowMutationV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
-import { PROVIDER_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { renderScreenWithHappierUi as renderScreen } from '@/dev/testkit/render/renderInCollectionLayout';
 import { reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit';
@@ -654,8 +653,7 @@ describe('ProviderConnectionAuthoringScreen', () => {
     });
 
     it('defers pristine contribution validation, then presents invalid edited endpoints without enabling Connect', async () => {
-        state.contributionKey = 'happier.provider.cliproxyapi/cliproxyapi';
-        state.providerName = 'CLIProxyAPI';
+        // This fixture is supplied by the Machine, including its endpoint validation.
         describeProviderConnections.mockResolvedValue({ status: 'error', error: createProviderErrorV1('provider_connection_invalid') });
         const { ProviderConnectionAuthoringScreen } = await import('./ProviderConnectionAuthoringScreen');
         const screen = await renderScreen(<ProviderConnectionAuthoringScreen contributionKey={state.contributionKey} />);
@@ -1051,6 +1049,119 @@ describe('ProviderConnectionAuthoringScreen', () => {
         expect(account.home.requestsFor('/v1/account/saved-secrets/resources').filter(request => request.input != null)).toHaveLength(0);
     });
 
+    it('keeps the OpenRouter Account preview ready across a Machine switch and probes the saved connection once on the new Machine', async () => {
+        await administrationTarget.controller.setMachines([{ machineId: 'machine-a' }, { machineId: 'machine-b' }]);
+        installBundledProviderDeclarationsRpcBoundary(providerHarness);
+        state.contributionKey = 'happier.provider.openrouter/openrouter';
+        state.providerName = 'OpenRouter';
+        state.credential = { required: true };
+        probeProviderDraft.mockResolvedValue({ status: 'not_supported' });
+        const { ProviderConnectionAuthoringScreen } = await import('./ProviderConnectionAuthoringScreen');
+        const screen = await renderScreen(<ProviderConnectionAuthoringScreen contributionKey={state.contributionKey} />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('settings-provider-authoring-api-key.choose')).toBeTruthy());
+        const ref = await publishProviderKey();
+        const sheet = await openProviderKeySheet(screen);
+        await React.act(async () => { sheet.onResult({ kind: 'selected', secretRef: ref }); });
+        await waitForHomeGovernance(() => expect(screen.findByTestId('settings-provider-authoring-connect')?.props.disabled).toBe(false));
+        const connectId = 'settings-provider-authoring-connect';
+        let observedCommits = 0;
+        let blockedConnectCommits = 0;
+        const stopObserving = screen.subscribe(() => {
+            observedCommits += 1;
+            if (screen.findByTestId(connectId)?.props.disabled !== false) blockedConnectCommits += 1;
+        });
+        try {
+            await React.act(async () => { await administrationTarget.controller.select('machine-b'); });
+            await waitForHomeGovernance(() => expect(providerHarness.state.requests).toContainEqual(expect.objectContaining({
+                machineId: 'machine-b', method: RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE,
+            })));
+            await React.act(async () => { await flushHookEffects({ cycles: 1, turns: 2 }); });
+        } finally {
+            stopObserving();
+        }
+        expect(observedCommits).toBeGreaterThan(0);
+        expect(blockedConnectCommits, 'Connect must remain ready while the same Account preview applies').toBe(0);
+        expect(describeProviderConnections).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync(connectId);
+        await waitForHomeGovernance(() => expect(stored.writes).toBe(1));
+        const connection = stored.catalog.connections[0]!;
+        expect(connection.source).toEqual({ kind: 'contribution', contributionKey: state.contributionKey });
+        expect(stored.catalog.secretBindingsByConnectionId[connection.id]?.account?.apiKey).toBe(ref);
+        await waitForHomeGovernance(() => expect(routerReplace).toHaveBeenCalledWith(
+            expect.stringContaining(`/(app)/settings/providers/${encodeURIComponent(connection.id)}`),
+        ));
+        expect(providerHarness.state.requests.filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_PROBE))
+            .toMatchObject([{ machineId: 'machine-b', accountId: 'account-a', payload: { connectionId: connection.id } }]);
+        expect(probeProviderDraft).toHaveBeenCalledBefore(routerReplace);
+    });
+
+    it('replaces the Account preview when the selected Machine publishes a different endpoint under the same key', async () => {
+        const { readAccountProviderDeclaration } = await import('@/providers/catalog/accountProviderDeclarations');
+        const key = 'happier.provider.openrouter/openrouter';
+        const bundled = readAccountProviderDeclaration(key, { kind: 'account' })!;
+        installBundledProviderDeclarationsRpcBoundary(providerHarness, { [key]: {
+            endpointTemplates: bundled.definition.endpointTemplates.map((endpoint, index) =>
+                index === 0 ? { ...endpoint, baseUrl: 'https://other.example.test/v1' } : endpoint),
+        } }, { contributionKeys: [key] });
+        const method = RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE;
+        const projected = providerHarness.state.interceptors.get(method)!;
+        let releaseProjection!: () => void;
+        const pending = new Promise<void>(resolve => { releaseProjection = resolve; });
+        providerHarness.intercept(method, async (request, next) => {
+            await pending;
+            return projected(request, next);
+        });
+        describeProviderConnections.mockResolvedValue({ status: 'error', error: createProviderErrorV1('provider_machine_unavailable') });
+        const { ProviderConnectionAuthoringScreen } = await import('./ProviderConnectionAuthoringScreen');
+        const screen = await renderScreen(<ProviderConnectionAuthoringScreen contributionKey={key} />);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findAllByType(ItemGroup).some(group =>
+                group.props.description === 'settingsProvidersCollection.addAccountScopeHint')).toBe(true));
+            expect(describeProviderConnections).not.toHaveBeenCalled();
+        } finally {
+            await React.act(async () => { releaseProjection(); });
+        }
+        await waitForHomeGovernance(() => expect(screen.findByTestId('provider-error:provider_machine_unavailable')).toBeTruthy());
+        expect(describeProviderConnections).toHaveBeenCalledWith(expect.objectContaining({
+            machineId: 'machine-a', authoringPreview: expect.objectContaining({ contributionKey: key }),
+        }));
+        expect(screen.findByTestId('settings-provider-authoring-connect')?.props.disabled).toBe(true);
+        expect(stored.writes).toBe(0);
+    });
+
+    it('ignores a retired Machine preview after switching a local Provider to another Machine', async () => {
+        await administrationTarget.controller.setMachines([{ machineId: 'machine-a' }, { machineId: 'machine-b' }]);
+        const originalPreview = describeProviderConnections.getMockImplementation()!;
+        let releaseOldPreview!: () => void;
+        const oldPreview = new Promise<void>(resolve => { releaseOldPreview = resolve; });
+        describeProviderConnections.mockImplementation(async (request: { machineId: string }) => {
+            if (request.machineId === 'machine-a') {
+                await oldPreview;
+                return originalPreview(request);
+            }
+            return { status: 'error', error: createProviderErrorV1('provider_machine_unavailable', { machineId: request.machineId }) };
+        });
+        const { ProviderConnectionAuthoringScreen } = await import('./ProviderConnectionAuthoringScreen');
+        const screen = await renderScreen(<ProviderConnectionAuthoringScreen contributionKey={state.contributionKey} />);
+        const machineErrorId = 'provider-error:provider_machine_unavailable';
+        try {
+            await waitForHomeGovernance(() => expect(describeProviderConnections).toHaveBeenCalledWith(expect.objectContaining({
+                machineId: 'machine-a', authoringPreview: expect.objectContaining({ contributionKey: state.contributionKey }),
+            })));
+            await React.act(async () => { await administrationTarget.controller.select('machine-b'); });
+            await waitForHomeGovernance(() => expect(screen.findByTestId(machineErrorId)).toBeTruthy());
+            expect(describeProviderConnections.mock.calls.map(([request]) => request.machineId)).toEqual(['machine-a', 'machine-b']);
+        } finally {
+            await React.act(async () => {
+                releaseOldPreview();
+                await flushHookEffects({ cycles: 1, turns: 2 });
+            });
+        }
+        expect(screen.findByTestId(machineErrorId)).toBeTruthy();
+        expect(screen.findByTestId('settings-provider-authoring-connect')?.props.disabled).toBe(true);
+        expect(stored.writes).toBe(0);
+    });
+
     it('connects a built-in contribution in one step, switched on (PA1)', async () => {
         const { ProviderConnectionAuthoringScreen } = await import('./ProviderConnectionAuthoringScreen');
         const screen = await renderScreen(<ProviderConnectionAuthoringScreen contributionKey="acme.plugin/ollama" />);
@@ -1175,11 +1286,12 @@ describe('ProviderConnectionAuthoringScreen', () => {
         expect(rows.find((item) => item.props.title === 'openai-chat')).toBeUndefined();
         await waitForHomeGovernance(() => expect(screen.findByTestId('settings-provider-authoring-connect')?.props.disabled).toBe(false));
         expect(describeProviderConnections).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            machineId: 'machine-a',
             authoringPreview: expect.objectContaining({ selectedCandidateId: 'discovery-candidate:v1:second' }),
         }));
         await screen.pressByTestIdAsync('settings-provider-authoring-connect');
         await waitForHomeGovernance(() => expect(run).toHaveBeenCalledWith(expect.objectContaining({
-            action: 'createContribution',
+            action: 'createContribution', machineId: 'machine-a',
             authoringReview: {
                 candidateId: 'discovery-candidate:v1:second',
                 fingerprint: 'authoring-review:v1:second',
@@ -1292,12 +1404,6 @@ describe('ProviderConnectionAuthoringScreen', () => {
                 fingerprint: 'authoring-review:v1:local',
                 revision: 1,
             },
-        }).mockImplementation(async (payload: unknown) => {
-            // The daemon's remote review uses the same Account semantics as the subsequent create.
-            // Let the real owner derive its fingerprint from the admitted CPX declaration.
-            const { describeProviderConnections: describeAccount } = await import('@/providers/actions/client');
-            const input = PROVIDER_ACTION_INPUT_SCHEMAS_V1['providers.connections.describe'].parse(payload);
-            return describeAccount({ ...input, machineId: undefined, serverId: account.serverId });
         });
         const { ProviderConnectionAuthoringScreen } = await import('./ProviderConnectionAuthoringScreen');
         const screen = await renderScreen(
@@ -1334,15 +1440,11 @@ describe('ProviderConnectionAuthoringScreen', () => {
             { endpointTemplateId: 'cliproxyapi-openai-chat', baseUrl: 'https://remote.gateway.example/v1' },
             { endpointTemplateId: 'cliproxyapi-anthropic', baseUrl: 'https://remote.gateway.example/' },
         ];
-        await waitForHomeGovernance(() => expect(describeProviderConnections).toHaveBeenLastCalledWith(expect.objectContaining({
-            authoringPreview: expect.objectContaining({
-                contributionKey: state.contributionKey,
-                selectedCandidateId: null,
-                endpointOverrides,
-            }),
-        })));
-
         await waitForHomeGovernance(() => expect(screen.findByTestId('settings-provider-authoring-connect')?.props.disabled).toBe(false));
+        expect(describeProviderConnections).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            machineId: 'machine-a',
+            authoringPreview: expect.objectContaining({ contributionKey: state.contributionKey, endpointOverrides: [] }),
+        }));
         await screen.pressByTestIdAsync('settings-provider-authoring-connect');
         await waitForHomeGovernance(() => expect(stored.writes, screen.getTextContent()).toBe(1));
         expect(stored.catalog.connections).toEqual([expect.objectContaining({

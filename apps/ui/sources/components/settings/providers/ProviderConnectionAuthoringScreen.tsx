@@ -10,7 +10,9 @@ import { parseProviderIpAddress } from '@happier-dev/protocol/providers/safety/l
 import { parseProviderManualModelInput } from '@happier-dev/protocol/providers/manualModelInput';
 import type { DaemonProviderContributionAuthoringPreviewV1 } from '@happier-dev/protocol/rpc';
 import { chooseProviderGatewayContributionV1, readProviderGatewayContributionPurposesV1 } from '@happier-dev/protocol/providers/gatewayContributionsV1';
-import { readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
+import { isProviderContributionAuthoringMachineRequiredV1 } from '@happier-dev/protocol/providers/connections/creationV1';
+import { retainIfEqual } from '@/sync/domains/state/structuralSharing';
+import { readAccountProviderDeclaration, readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
 import { createProviderGateway, readProviderGatewayModelRoles, readProviderGatewayFamilyAvailability, type ProviderGatewayDraftConfiguration } from '@/providers/connection/gatewayConfiguration';
 
 import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -448,6 +450,23 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
         setContributionDisplayName(null);
     }, [candidateMachineId, contributionEndpointPublicHeaders, contributionEndpointValues, draft, effectiveSecretId, enableAfterSaving, managedDeployment, serverId]);
 
+    // Account previews see only bundled declarations. A Machine may supply a different
+    // definition under the same key, which Create will use for its review fingerprint.
+    const bundledDefinition = React.useMemo(() => requestedContributionKey && !managed
+        ? readAccountProviderDeclaration(requestedContributionKey, { kind: 'account' })?.definition
+        : undefined, [managed, requestedContributionKey]);
+    const previewDefinition = React.useMemo(() => {
+        if (!requestedContributionKey || managed || !query.declarationContext.projection) return bundledDefinition;
+        return retainIfEqual(bundledDefinition, readAccountProviderDeclaration(requestedContributionKey, query.declarationContext)?.definition);
+    }, [bundledDefinition, managed, query.declarationContext, requestedContributionKey]);
+
+    const previewRequiresMachine = !bundledDefinition || previewDefinition !== bundledDefinition
+        || isProviderContributionAuthoringMachineRequiredV1({
+            definition: previewDefinition, selectedCandidateId, endpointOverrides: contributionEndpointOverrides,
+        });
+    // The selection only belongs to the identity of a preview addressed to that Machine.
+    const previewMachineId = previewRequiresMachine ? machineId : null;
+
     // Preview identity depends on default versus named role; save reads the current name text.
     React.useEffect(() => {
         const generation = authoringPreviewGenerationRef.current + 1;
@@ -466,8 +485,9 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
         setAuthoringPreviewError(null);
         setAuthoringPreviewLoading(true);
         const controller = new AbortController();
+        const previewTarget = previewMachineId ? { machineId: previewMachineId } : {};
         void describeProviderConnections({
-            ...(machineId ? { machineId } : {}),
+            ...previewTarget,
             serverId,
             authoringPreview: {
                 connectionId,
@@ -485,7 +505,7 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
             }
             if (!result.authoringPreview) {
                 setAuthoringPreviewError(createProviderErrorV1('provider_endpoint_unavailable', {
-                    connectionId, ...(machineId ? { machineId } : {}),
+                    connectionId, ...previewTarget,
                 }));
                 return;
             }
@@ -493,13 +513,13 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
         }).catch((caught) => {
             if (!accountStillCurrent() || authoringPreviewGenerationRef.current !== generation) return;
             setAuthoringPreviewLoading(false);
-            setAuthoringPreviewError(providerErrorFromRpcFailure(caught, { connectionId, ...(machineId ? { machineId } : {}) }));
+            setAuthoringPreviewError(providerErrorFromRpcFailure(caught, { connectionId, ...previewTarget }));
         });
         return () => {
             authoringPreviewGenerationRef.current += 1;
             controller.abort();
         };
-    }, [accountLifetime, accountStillCurrent, describeProviderConnections, authoringPreviewRefreshNonce, connectionId, contributionDisplayName === null, contributionEndpointOverridesKey, enabled, focused, machineId, managed, props.contributionKey, selectedCandidateId, serverId]);
+    }, [accountLifetime, accountStillCurrent, describeProviderConnections, authoringPreviewRefreshNonce, bundledDefinition, connectionId, contributionDisplayName === null, contributionEndpointOverridesKey, enabled, focused, managed, previewDefinition, previewMachineId, props.contributionKey, selectedCandidateId, serverId]);
     const retryAuthoringPreview = React.useCallback(async (): Promise<void> => {
         if (!accountStillCurrent()) return;
         setAuthoringPreviewRefreshNonce((current) => current + 1);
