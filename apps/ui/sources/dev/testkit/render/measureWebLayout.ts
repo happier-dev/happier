@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
+import type { Page } from 'playwright';
 import { vi } from 'vitest';
 
 import { relativeLineHeight } from '@/components/ui/text/webUnistylesFontOverrides';
@@ -216,6 +217,34 @@ function serialize(container: HTMLElement, width: number): string {
         + `</head><body><div id="root" style="display:flex;flex-direction:column;width:${width}px">${serializeMarkup(container)}</div></body></html>`;
 }
 
+async function loadBrowserLayout(
+    page: Page,
+    container: HTMLElement,
+    width: number,
+    elements = Array.from(container.querySelectorAll('*')),
+): Promise<void> {
+    // Serializing the markup drops runtime scroll positions. Capture them from the
+    // same elements as the markup, using the order shared by the layout replay.
+    const offsets: Array<{ index: number; top: number; left: number }> = [];
+    elements.forEach((element, index) => {
+        const top = element.scrollTop;
+        const left = element.scrollLeft;
+        if (top || left) offsets.push({ index, top, left });
+    });
+    await page.setContent(serialize(container, width));
+    if (offsets.length === 0) return;
+
+    await page.evaluate(({ offsets, expectedElementCount }) => {
+        const browserElements = document.querySelectorAll('#root *');
+        if (browserElements.length !== expectedElementCount) {
+            throw new Error(`measureWebLayout: the browser parsed ${browserElements.length} elements, jsdom holds ${expectedElementCount}`);
+        }
+        for (const { index, top, left } of offsets) {
+            browserElements[index]!.scrollTo({ top, left, behavior: 'instant' });
+        }
+    }, { offsets, expectedElementCount: elements.length });
+}
+
 export async function measureWebLayout(container: HTMLElement, options: Readonly<{
     viewport: Readonly<{ width: number; height: number }>;
     /** Text whose boxes the test needs (headings without a test id). */
@@ -291,7 +320,7 @@ export async function measureWebLayout(container: HTMLElement, options: Readonly
                 // The elements serialized now are the ones the browser measures; a runtime that re-renders
                 // on its own timers (a virtualized list) may change the markup while the page loads.
                 const elements = Array.from(container.querySelectorAll('*'));
-                await page.setContent(serialize(container, options.viewport.width));
+                await loadBrowserLayout(page, container, options.viewport.width, elements);
                 const boxes = await page.evaluate(() => Array.from(document.querySelectorAll('#root *')).map((element) => {
                     const r = element.getBoundingClientRect();
                     return { rect: { top: r.top, bottom: r.bottom, left: r.left, right: r.right, width: r.width, height: r.height },
@@ -321,7 +350,7 @@ export async function measureWebLayout(container: HTMLElement, options: Readonly
                 throw new Error('measureWebLayout: layout did not settle after 8 passes (two unchanged passes required)');
             }
         }
-        await page.setContent(serialize(container, options.viewport.width));
+        await loadBrowserLayout(page, container, options.viewport.width);
         if (options.textBaselines !== undefined) await page.evaluate(() => document.fonts.ready.then(() => undefined));
         if (options.focusedTestId) await page.getByTestId(options.focusedTestId).focus();
         if (options.keyAfterFocus) await page.keyboard.press(options.keyAfterFocus);

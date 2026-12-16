@@ -128,6 +128,29 @@ describe('real browser layout convergence', () => {
         }
     });
 
+    it('measures content revealed by the host scrolling on both axes', async () => {
+        const { container, field } = createChangingLayout();
+        Object.assign(field.style, { position: 'relative', width: '100px', height: '80px', overflow: 'auto' });
+        const content = document.createElement('div');
+        Object.assign(content.style, { position: 'relative', width: '260px', height: '240px' });
+        const control = document.createElement('button');
+        control.dataset.testid = 'revealed-control';
+        control.textContent = 'Continue';
+        Object.assign(control.style, { position: 'absolute', top: '120px', left: '145px' });
+        content.append(control);
+        field.append(content);
+        field.scrollTop = 110;
+        field.scrollLeft = 120;
+
+        const layout = await measureWebLayout(container, {
+            viewport: { width: 390, height: 300 }, settle: (replay) => replay(),
+        });
+        const viewport = layout.rect('field');
+        const revealed = layout.rect('revealed-control');
+        expect(revealed).toMatchObject({ top: viewport.top + 10, left: viewport.left + 25, receivesPointer: true });
+        expect(control.getBoundingClientRect()).toMatchObject({ top: revealed.top, left: revealed.left });
+    });
+
     it('measures the final browser geometry after the layout feedback settles', async () => {
         const { container, field } = createChangingLayout();
         let pass = 0;
