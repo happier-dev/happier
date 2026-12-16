@@ -154,7 +154,7 @@ test.describe('ui e2e: ACP catalog settings', () => {
     await postgres?.stop().catch(() => {});
   });
 
-  test('renders the ACP catalog settings screen after auth and daemon startup', async ({ page }) => {
+  test('opens the ACP sign-in method menu with Enter and Space and returns focus on Escape', async ({ page }) => {
     test.setTimeout(540_000);
     if (!server || !uiBaseUrl) throw new Error('missing fixtures');
 
@@ -170,6 +170,21 @@ test.describe('ui e2e: ACP catalog settings', () => {
 
     await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/settings/agents?happier_hmr=0`);
     await expect(page.getByTestId('settings-agents-collection.addCustomAcp')).toHaveCount(1, { timeout: 60_000 });
+    await page.getByTestId('settings-agents-collection.addCustomAcp').click();
+    await page.getByTestId('dropdown-option-acp').click();
+    const trigger = page.getByTestId('settings.acpCatalog.backendEditor.authSupport');
+    await expect(trigger).toBeVisible();
+    await trigger.focus();
+    const option = page.getByTestId('dropdown-option-login_terminal');
+    for (const key of ['Enter', 'Space']) {
+      await page.keyboard.press(key);
+      await expect(option).toBeVisible();
+      await expect(trigger).toHaveAttribute('aria-expanded', 'true');
+      await page.keyboard.press('Escape');
+      await expect(option).toBeHidden();
+      await expect(trigger).toBeFocused();
+    }
+    await expect(trigger).toHaveAttribute('aria-expanded', 'false');
   });
 
   test('adds a custom ACP agent, replies twice, resumes, stops, and removes its fixtures in one journey', async ({ page }, testInfo) => {

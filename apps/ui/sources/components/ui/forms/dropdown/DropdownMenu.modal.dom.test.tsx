@@ -279,13 +279,13 @@ it('opens the Item trigger with Enter and Space and closes with Escape without s
         for (const key of ['Enter', ' ']) {
             trigger.focus();
             // The trigger is a native button: a browser clicks it on Enter (keydown) and Space (keyup).
-            // jsdom does not run that activation, so the test performs it with the keys.
+            // jsdom does not run that activation. Only emulate it when the real trigger allows it.
             expect(trigger.tagName).toBe('BUTTON');
             await act(async () => {
-                trigger.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
-                if (key === 'Enter') trigger.click();
-                trigger.dispatchEvent(new KeyboardEvent('keyup', { key, bubbles: true, cancelable: true }));
-                if (key === ' ') trigger.click();
+                const downAllowed = trigger.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+                if (key === 'Enter' && downAllowed) trigger.click();
+                const upAllowed = trigger.dispatchEvent(new KeyboardEvent('keyup', { key, bubbles: true, cancelable: true }));
+                if (key === ' ' && downAllowed && upAllowed) trigger.click();
             });
             await vi.waitFor(() => expect(document.querySelector('[data-testid="keyboard-manifest-option"]')).not.toBeNull());
             expect(trigger.getAttribute('aria-expanded')).toBe('true');
