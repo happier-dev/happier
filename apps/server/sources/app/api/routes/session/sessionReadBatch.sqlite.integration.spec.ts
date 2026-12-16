@@ -1109,7 +1109,7 @@ describe('Session id-batched reads (SQLite integration)', () => {
         }, { authentication: 'real' });
     }, 120_000);
 
-    it('admits only signed snapshot preparation while retaining captured operands, subtree and currentness', async () => {
+    it('admits only signed snapshot preparation within requester access and applies subtree filters and currentness', async () => {
         const owner = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: 'plain' } });
         const keyPair = tweetnacl.sign.keyPair();
         const machine = await db.machine.create({ data: { accountId: owner.id, id: crypto.randomUUID(),
@@ -1215,9 +1215,22 @@ describe('Session id-batched reads (SQLite integration)', () => {
             expect(subtree.statusCode, subtree.body).toBe(200);
             expect(subtree.json().results).toMatchObject([{ sessionId: child.id, detail: { status: 200 } },
                 { sessionId: outside.id, detail: { status: 404 } }]);
-            const { underSessionId: _underSessionId, ...withoutSubtreeRoot } = subtreeDemand;
-            expect((await read(installed, withoutSubtreeRoot)).statusCode).toBe(401);
-            expect((await read(installed, { ...subtreeDemand, underSessionId: outside.id })).statusCode).toBe(401);
+            const requesterDemand = { ...demand, sessionIds: [child.id, outside.id, foreign.id] };
+            const requesterSnapshot = await read(installed, requesterDemand);
+            expect(requesterSnapshot.statusCode, requesterSnapshot.body).toBe(200);
+            expect(SessionReadBatchResponseV1Schema.parse(requesterSnapshot.json()).results).toMatchObject([
+                { sessionId: child.id, detail: { status: 200 } },
+                { sessionId: outside.id, detail: { status: 200 } },
+                { sessionId: foreign.id, detail: { status: 404 } },
+            ]);
+
+            const otherSubtree = await read(installed, { ...requesterDemand, underSessionId: outside.id });
+            expect(otherSubtree.statusCode, otherSubtree.body).toBe(200);
+            expect(SessionReadBatchResponseV1Schema.parse(otherSubtree.json()).results).toMatchObject([
+                { sessionId: child.id, detail: { status: 404 } },
+                { sessionId: outside.id, detail: { status: 200 } },
+                { sessionId: foreign.id, detail: { status: 404 } },
+            ]);
             await db.sessionFollowEdge.delete({ where: { destinationSessionId_sourceSessionId_relation: {
                 destinationSessionId: source.id, sourceSessionId: child.id, relation: 'manager',
             } } });
