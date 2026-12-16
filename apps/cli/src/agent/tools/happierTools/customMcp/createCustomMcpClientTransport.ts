@@ -1,13 +1,13 @@
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { createOutboundMcpStdioTransport, type OutboundMcpPeer } from '@/mcp/bridges/outboundMcpTransport';
 import { prepareHostMcpStdioTransport, type PrepareMcpStdioTransport } from '@/mcp/runtime/supervisedStdioTransport';
-import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
+import { buildScopedProcessEnv, type ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
 
 import type { McpServerConfig } from '@/agent';
 
 export async function createCustomMcpClientTransport(
   config: McpServerConfig,
-  processEnv: NodeJS.ProcessEnv,
+  processEnv: ProcessEnvInput,
   options: OutboundMcpPeer & Readonly<{ prepareTransport?: PrepareMcpStdioTransport }>,
 ): Promise<Transport> {
   options.signal?.throwIfAborted();

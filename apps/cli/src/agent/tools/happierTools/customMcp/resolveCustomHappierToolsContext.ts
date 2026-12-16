@@ -23,7 +23,7 @@ export async function resolveCustomHappierToolsContext(params: Readonly<{
   signal?: AbortSignal;
   machineId: string;
   directory: string;
-  processEnv?: NodeJS.ProcessEnv;
+  processEnv?: ProcessEnvInput;
   /** What a definition's `${NAME}` may read when it isn't `processEnv`. */
   expansionEnv?: ProcessEnvInput;
   isolationEnabled?: boolean;

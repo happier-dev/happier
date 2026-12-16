@@ -8,6 +8,7 @@ import { isRemoteMcpRequestAuthFailure, RemoteMcpAuthenticationRequiredError } f
 import type { RemoteBridgeConfig } from '@/mcp/bridges/connectRemoteMcpClient';
 import { McpServerCatalogUnavailableError } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
 import type { PrepareMcpStdioTransport } from '@/mcp/runtime/supervisedStdioTransport';
+import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
 import type { z } from 'zod/mini';
 import { createCustomMcpClientTransport } from './createCustomMcpClientTransport';
 
@@ -41,7 +42,7 @@ function projectRemoteError(error: unknown, redact: (value: string) => string): 
 
 /** Owns the transports opened by the admitted Session profile. */
 export function createSessionCustomMcpClientPool(input: Readonly<{
-  processEnv: NodeJS.ProcessEnv;
+  processEnv: ProcessEnvInput;
   prepareTransport?: PrepareMcpStdioTransport;
   signal?: AbortSignal;
   isCurrent?: () => boolean | Promise<boolean>;

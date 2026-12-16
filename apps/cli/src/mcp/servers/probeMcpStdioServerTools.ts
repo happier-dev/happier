@@ -14,7 +14,7 @@ import { appendBoundedStderrTail, sanitizeChildStderrTail } from '@/daemon/spawn
 import type { ProviderStreamingSanitizer } from '@/providers/spawn/redaction';
 import { StdioMcpServerStartupFailureSchema, type StdioMcpServerStartupFailure } from '@/mcp/launchers/stdioMcpServerStartupFailure';
 import { prepareHostMcpStdioTransport } from '@/mcp/runtime/supervisedStdioTransport';
-import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
+import { buildScopedProcessEnv, type ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
 import { getMcpToolDisplayName } from '@/mcp/sdk/protocolBoundary';
 
 export type McpServerProbeTool = Readonly<{
@@ -44,7 +44,7 @@ export class McpServerProbeError extends Error {
 
 export async function probeMcpStdioServerTools(params: Readonly<{
   config: McpServerConfig;
-  baseEnv?: NodeJS.ProcessEnv;
+  baseEnv?: ProcessEnvInput;
   connectTimeoutMs?: number;
   listToolsTimeoutMs?: number;
   signal?: AbortSignal;

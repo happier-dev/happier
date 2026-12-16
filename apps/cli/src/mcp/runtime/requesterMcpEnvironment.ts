@@ -17,17 +17,17 @@ export async function selectRequesterMcpEnvironment(input: Readonly<{
   machineEnvironment: ProcessEnvInput;
   /** Values the host already admitted for this requester's own launch. */
   requesterEnvironment?: Readonly<Record<string, string>>;
-}>): Promise<Readonly<{ env: NodeJS.ProcessEnv; expansionEnv: ProcessEnvInput; machineCustodian: boolean }>> {
+}>): Promise<Readonly<{ env: ProcessEnvInput; expansionEnv: ProcessEnvInput; machineCustodian: boolean }>> {
   const own = input.requesterEnvironment ?? {};
   // A hosted Session holds no Machine environment, only its own launch environment
   // (hostedSessionScope.ts runInHostedSessionScope/runAddedHostedSession), which another person's
   // launch already had withheld (executeSpawnSessionRequest.ts:380 → resolveSpawnChildEnvironment.ts:845).
   if (readHostedSessionScope() !== undefined) {
-    const env: NodeJS.ProcessEnv = { ...sessionProcessEnvironment(), ...own };
+    const env: ProcessEnvInput = { ...sessionProcessEnvironment(), ...own };
     return { env, expansionEnv: env, machineCustodian: true };
   }
   if (input.requester === null || isCustodianRequesterAdmission(input.requester)) {
-    const env: NodeJS.ProcessEnv = { ...input.machineEnvironment, ...own };
+    const env: ProcessEnvInput = { ...input.machineEnvironment, ...own };
     return { env, expansionEnv: env, machineCustodian: true };
   }
   const { getDefaultEnvironment } = await import('@modelcontextprotocol/sdk/client/stdio.js');
