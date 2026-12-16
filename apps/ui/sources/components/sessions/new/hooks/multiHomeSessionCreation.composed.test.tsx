@@ -2621,21 +2621,24 @@ describe('multi-Home Session creation composition', () => {
         } finally { await hook.unmount(); }
     });
 
-    async function runTemporaryTeamModelJourney(journey: 'acquisition' | 'switch-agent' | 'remembered-control' | 'launch' | 'reopen' | 'resume' | 'refresh-selection' | 'run-refresh-selection' | 'empty-team-models' | 'incompatible-team-models' | 'managed-preset' | 'managed-preset-empty' | 'exact-projected-model' | 'retained-incompatible-direct') {
+    async function runTemporaryTeamModelJourney(journey: 'acquisition' | 'replace-closed-launch' | 'switch-agent' | 'remembered-control' | 'launch' | 'reopen' | 'resume' | 'refresh-selection' | 'run-refresh-selection' | 'empty-team-models' | 'incompatible-team-models' | 'managed-preset' | 'managed-preset-empty' | 'exact-projected-model' | 'retained-incompatible-direct') {
+        const replaceClosedLaunch = journey === 'replace-closed-launch';
         const incompatibleDirect = journey === 'retained-incompatible-direct';
         const exactProjectionCase = journey === 'exact-projected-model';
         const managedPresetCase = journey === 'managed-preset' || journey === 'managed-preset-empty';
         const noSelectableTeamModels = journey === 'empty-team-models' || journey === 'incompatible-team-models' || journey === 'managed-preset-empty';
-        const sourceCase = journey !== 'acquisition';
+        const sourceCase = journey !== 'acquisition' && !replaceClosedLaunch;
         const launchCase = journey === 'launch' || journey === 'reopen' || noSelectableTeamModels || incompatibleDirect;
         const retainedTeamSelection = journey === 'reopen' || incompatibleDirect || !sourceCase || managedPresetCase || noSelectableTeamModels;
         const resourceRevision = journey === 'resume' ? 0 : 7;
         if (launchCase || journey === 'resume') socketBoundary.nativeSignInStatus = 'signedOut';
         // The first genuine Home baseline owns this preference. Re-publishing
         // changed bytes at the same Settings revision would correctly be ignored.
-        accountHttpSettings = { useEnhancedSessionWizard: true };
+        const useEnhancedSessionWizard = !replaceClosedLaunch;
+        accountHttpSettings = { useEnhancedSessionWizard };
         ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA(
-            managedPresetCase ? journey : launchCase ? 'team-launch-signed-out' : 'temporary-account-capture', { applyConnectionManager: true }));
+            managedPresetCase || replaceClosedLaunch ? journey : launchCase ? 'team-launch-signed-out' : 'temporary-account-capture',
+            { applyConnectionManager: true }));
         // Account replacement during first-use acquisition is independent of
         // cross-Home selection. Keep this journey on its initiating Home; the
         // borrowed-Home material preparation contract is covered separately.
@@ -2644,7 +2647,7 @@ describe('multi-Home Session creation composition', () => {
         homeBToken = homeAToken;
         const { storage } = await import('@/sync/domains/state/storageStore');
         const { buildServerFeaturesResponse } = await import('@/hooks/server/serverFeaturesTestUtils');
-        await vi.waitFor(() => expect(storage.getState().settings.useEnhancedSessionWizard).toBe(true));
+        await vi.waitFor(() => expect(storage.getState().settings.useEnhancedSessionWizard).toBe(useEnhancedSessionWizard));
         const [{ tryWriteServerEnabledBitInPlace}, { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION}] = await Promise.all([import('@happier-dev/protocol/features/serverEnabledBit'), import('@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1')]);
         const { bindHomeDomainActionHttpRequestV1 } = await import('@happier-dev/protocol/actions/homeDomainActionFamily');
         const { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowReadResponseV1Schema }
@@ -2663,6 +2666,7 @@ describe('multi-Home Session creation composition', () => {
         const { writeNewSessionDraft, writeSessionDraftLocalSupplement } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
         const scope = { serverId: homeBScopeId, accountId: 'account-a' };
         const draftId = crypto.randomUUID();
+        const activationId = replaceClosedLaunch ? crypto.randomUUID() : null;
         routeBoundary.params = { spawnServerId: homeBScopeId, draftServerId: homeBScopeId, draftAccountId: scope.accountId,
             backendTargetKey: 'agent:happier.agent.codex/codex',
             ...(exactProjectionCase ? { machineId: 'machine-b' } : {}) };
@@ -2676,6 +2680,7 @@ describe('multi-Home Session creation composition', () => {
                 } } } : retainedTeamSelection ? { modelSelection: { v: 1, updatedAt: 1, ref: {
                     agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'gpt-5',
                 } } } : {}),
+                ...(activationId ? { temporaryComputerActivationRef: { v: 1, activationId, createdOnDeviceLabel: 'Creating device' } } : {}),
                 executionTarget: sourceCase
                     ? { kind: 'machine', target: { serverId: homeBScopeId, machineId: 'machine-b' } }
                     : { kind: 'temporary_computer', serverId: homeBScopeId,
@@ -2797,6 +2802,19 @@ describe('multi-Home Session creation composition', () => {
             url: 'https://runner-publication.test/happier-runner-v0.3.0-linux-x64.zip',
             checksumsUrl: 'https://runner-publication.test/checksums.txt', checksumsSignatureUrl: 'https://runner-publication.test/checksums.txt.minisig',
             sizeBytes: 1, entries: [{ path: 'happier-runner', kind: 'file', sizeBytes: 1, mode: 0o755 }] }] });
+        const closed = activationId ? await (async () => {
+            const [{ RunnerActivationProjectionV1Schema }, { default: tweetnacl }, { encodeBase64 }] = await Promise.all([
+                import('@happier-dev/protocol/ephemeralRunner/projection'), import('tweetnacl'), import('@/encryption/base64'),
+            ]);
+            return RunnerActivationProjectionV1Schema.parse({
+                activationId, draftId, homeServerIdentityId: homeA.serverIdentityId, creatorAccountId: 'account-a', creatorTokenEpoch: 0,
+                activationExpiresAt: null, workspace: { kind: 'choose_on_endpoint' }, sessionId: 'closed-session', machineId: 'closed-machine',
+                activationSigningPublicKey: encodeBase64(tweetnacl.sign.keyPair().publicKey, 'base64url'), authoringCommitment: 'A'.repeat(43),
+                artifact: publication.artifacts[0]!.identity,
+                endpointFactsRecipient: { mode: 'plain', creatorAccountId: 'account-a' },
+                state: 'closed', closeReason: 'revoked', claim: null, endpointFacts: null,
+            });
+        })() : null;
         const teamPath = bindHomeDomainActionHttpRequestV1('teams.list', {
             v: 1, scope: 'member', archived: 'active', limit: TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1,
         }).path;
@@ -2853,8 +2871,10 @@ describe('multi-Home Session creation composition', () => {
             if (parsed.pathname === '/v2/account/settings' && (!init?.method || init.method === 'GET')) {
                 // Background Settings refresh uses this same Home boundary;
                 // it must retain the wizard preference selected for this flow.
-                return Response.json({ content: { t: 'plain', v: { useEnhancedSessionWizard: true } }, version: 1 });
+                return Response.json({ content: { t: 'plain', v: { useEnhancedSessionWizard } }, version: 1 });
             }
+            if (closed && (init?.method ?? 'GET') === 'GET'
+                && parsed.pathname.startsWith(EPHEMERAL_RUNNER_ACTIVATIONS_PATH_V1)) return Response.json(closed);
             if (parsed.pathname === EPHEMERAL_RUNNER_ARTIFACTS_PATH_V1) return Response.json(publication);
             if (parsed.pathname === EPHEMERAL_RUNNER_ACTIVATIONS_PATH_V1) {
                 if (init?.method === 'POST') activationEffects.push(url);
@@ -2873,6 +2893,31 @@ describe('multi-Home Session creation composition', () => {
         expect(await getServerFeaturesSnapshot({ serverId: homeBScopeId, force: true })).toMatchObject({
             status: 'ready', features: { features: { teams: { enabled: true } } },
         });
+        if (replaceClosedLaunch) {
+            const { NewSessionComposerCard } = await import('../components/NewSessionComposerCard');
+            const send = vi.fn();
+            const mounted: { launch?: ReturnType<typeof useTemporaryComputerLaunch>; props?: {
+                canCreate: boolean; connectionStatus?: { text?: string } | null;
+            } } = {};
+            function SimpleComposer() {
+                const model = useNewSessionScreenModel({ draftId });
+                if (model.variant !== 'simple' || !model.temporaryComputerLaunch) throw new Error('Expected the simple composer with its launch input');
+                mounted.props = model.simpleProps;
+                mounted.launch = useTemporaryComputerLaunch(model.temporaryComputerLaunch.input);
+                return <NewSessionComposerCard layout="embedded" panelProps={{ ...model.simpleProps, handleCreateSession: send }} />;
+            }
+            const screen = await renderScreen(<InjectedAuthProvider credentials={{ token: homeAToken }}><SimpleComposer /></InjectedAuthProvider>);
+            try {
+                await vi.waitFor(() => expect({ state: mounted.launch?.projection?.state, status: mounted.launch?.status })
+                    .toEqual({ state: 'closed', status: 'failed' }));
+                await vi.waitFor(() => expect(mounted.props?.canCreate, mounted.props?.connectionStatus?.text).toBe(true));
+                expect(send).not.toHaveBeenCalled();
+                await act(async () => { await mounted.launch?.replaceTerminal(); });
+                await flushHookEffects();
+                expect(send, 'replacement invokes the card Send').toHaveBeenCalledTimes(1);
+            } finally { await screen.unmount(); }
+            return;
+        }
         const checksums = createDeferred<Response>();
         let checksumRequested = false;
         const publicationFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
@@ -3325,6 +3370,10 @@ describe('multi-Home Session creation composition', () => {
             }
         },
     );
+
+    it('runs the simple composer Send once when a closed Temporary computer launch is replaced', async () => {
+        await runTemporaryTeamModelJourney('replace-closed-launch');
+    });
 
     it('reopens a Temporary computer draft without selecting or dispatching to an available Machine', async () => {
         ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA());

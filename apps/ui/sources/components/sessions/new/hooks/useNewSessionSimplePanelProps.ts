@@ -89,6 +89,10 @@ function useStableContentPopoverConfig(
     }, [configRef, renderContentRef, onRequestCloseRef, hasOnRequestClose, signature]);
 }
 
+/** The screen and its variant builder add these after this hook. Every other panel prop must be carried below. */
+type PropsAddedAfterThisHook = 'creationReviewSummary' | 'onReviewCredentialVisibility' | 'requesterIsolation'
+    | 'sessionIsolation' | 'managedMachineDraft' | 'managedRun' | 'intro' | 'inputPlaceholder' | 'renderComposerHeader';
+
 export function useNewSessionSimplePanelProps(
     params: NewSessionSimplePanelProps,
 ): NewSessionSimplePanelProps {
@@ -116,6 +120,7 @@ export function useNewSessionSimplePanelProps(
         automationSubmit: params.automationSubmit,
         automationStatus: params.automationStatus,
         newSessionAfterSendMode: params.newSessionAfterSendMode,
+        registerTemporaryComputerReplacementLaunch: params.registerTemporaryComputerReplacementLaunch,
         canCreate: params.canCreate,
         isCreating: params.isCreating,
         pendingLaunchAttempt: params.pendingLaunchAttempt,
@@ -186,7 +191,7 @@ export function useNewSessionSimplePanelProps(
         onRemoveFolder: params.onRemoveFolder,
         targetServerId: params.targetServerId,
         attachmentFlowId: params.attachmentFlowId,
-    }), [
+    } satisfies Record<Exclude<keyof NewSessionSimplePanelProps, PropsAddedAfterThisHook>, unknown>), [
         params.acpConfigOptionOverrides,
         params.acpConfigOptions,
         params.acpModelConfigOptionId,
@@ -217,6 +222,7 @@ export function useNewSessionSimplePanelProps(
         params.automationSubmit,
         params.automationStatus,
         params.newSessionAfterSendMode,
+        params.registerTemporaryComputerReplacementLaunch,
         params.handlePermissionModeChange,
         params.allowedPermissionModes,
         params.headerHeight,
