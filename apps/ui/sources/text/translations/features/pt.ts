@@ -18535,7 +18535,7 @@ const portuguese: TeamsTranslationRoot = {
             description: 'Um lugar para cada membro e administrador. Os convidados são gratuitos.',
             openPortal: "Abrir o portal de faturação",
             portalFailed: "Não foi possível abrir o portal de faturação da equipa. Tenta novamente.",
-            portalAccountMissing: "Não foi encontrada uma conta de faturação para esta equipa.",
+            portalAccountMissing: "Não é possível abrir a página de faturação desta equipa. Se a subscrição ainda estiver ativa, «Cancelar subscrição» abaixo termina-a no fim do período pago. As faturas não estão disponíveis aqui.",
             cancelSubscription: "Cancelar subscrição",
             cancelSubscriptionTitle: ({ team }: { team: string }) => `Queres cancelar a subscrição de ${team}?`,
             cancelSubscriptionBody: "Cancelar impede a próxima renovação. A equipa mantém os benefícios pagos até ao fim do período atual.",

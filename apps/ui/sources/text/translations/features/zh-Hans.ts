@@ -18425,7 +18425,7 @@ const simplifiedChinese: TeamsTranslationRoot = {
             description: '每位成员和管理员占用一个席位。访客免费。',
             openPortal: "打开账单门户",
             portalFailed: "无法打开团队的账单门户。请重试。",
-            portalAccountMissing: "未找到此团队的账单账户。",
+            portalAccountMissing: "无法为此团队打开账单页面。如果订阅仍然有效，可使用下方的“取消订阅”在已付费周期结束时终止。此处无法查看发票。",
             cancelSubscription: "取消订阅",
             cancelSubscriptionTitle: ({ team }: { team: string }) => `要取消 ${team} 的订阅吗？`,
             cancelSubscriptionBody: "取消后订阅将不再续订。团队可继续使用付费权益，直至当前付费周期结束。",

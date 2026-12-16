@@ -18577,7 +18577,7 @@ const polish: TeamsTranslationRoot = {
             description: 'Jedno miejsce na każdego członka i administratora. Goście są za darmo.',
             openPortal: "Otwórz portal rozliczeń",
             portalFailed: "Nie udało się otworzyć portalu rozliczeń zespołu. Spróbuj ponownie.",
-            portalAccountMissing: "Nie znaleziono konta rozliczeniowego dla tego zespołu.",
+            portalAccountMissing: "Nie można otworzyć strony rozliczeń dla tego zespołu. Jeśli subskrypcja jest nadal aktywna, przycisk „Anuluj subskrypcję” poniżej zakończy ją z końcem opłaconego okresu. Faktury nie są tutaj dostępne.",
             cancelSubscription: "Anuluj subskrypcję",
             cancelSubscriptionTitle: ({ team }: { team: string }) => `Anulować subskrypcję zespołu ${team}?`,
             cancelSubscriptionBody: "Anulowanie wyłącza kolejne odnowienie. Zespół zachowa płatne korzyści do końca obecnego okresu rozliczeniowego.",

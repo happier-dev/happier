@@ -18625,7 +18625,7 @@ const french: TeamsTranslationRoot = {
             description: 'Un siège pour chaque membre et administrateur. Les invités sont gratuits.',
             openPortal: "Ouvrir le portail de facturation",
             portalFailed: "Impossible d’ouvrir le portail de facturation de l’équipe. Réessayez.",
-            portalAccountMissing: "Aucun compte de facturation n’a été trouvé pour cette équipe.",
+            portalAccountMissing: "La page de facturation ne peut pas s’ouvrir pour cette équipe. Si son abonnement est toujours actif, « Résilier l’abonnement » ci-dessous y met fin à la fin de la période payée. Les factures ne sont pas disponibles ici.",
             cancelSubscription: "Résilier l’abonnement",
             cancelSubscriptionTitle: ({ team }: { team: string }) => `Résilier l’abonnement de ${team} ?`,
             cancelSubscriptionBody: "La résiliation arrête le renouvellement. L’équipe conserve ses avantages payants jusqu’à la fin de la période en cours.",

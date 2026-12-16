@@ -18485,7 +18485,7 @@ const japanese: TeamsTranslationRoot = {
             description: 'メンバーと管理者1人につき1シートです。ゲストは無料です。',
             openPortal: "請求ポータルを開く",
             portalFailed: "チームの請求ポータルを開けませんでした。もう一度お試しください。",
-            portalAccountMissing: "このチームの請求アカウントが見つかりませんでした。",
+            portalAccountMissing: "このチームの請求ページを開けません。サブスクリプションがまだ有効な場合は、下の「サブスクリプションを解約」で支払い済み期間の終了時に終了できます。請求書はここでは確認できません。",
             cancelSubscription: "サブスクリプションを解約",
             cancelSubscriptionTitle: ({ team }: { team: string }) => `${team}のサブスクリプションを解約しますか？`,
             cancelSubscriptionBody: "解約すると次回の更新が停止します。チームの有料特典は現在の契約期間が終了するまで利用できます。",

@@ -18359,7 +18359,7 @@ const german: TeamsTranslationRoot = {
             description: 'Ein Platz für jedes Mitglied und jeden Administrator. Gäste sind kostenlos.',
             openPortal: "Abrechnungsportal öffnen",
             portalFailed: "Das Abrechnungsportal des Teams konnte nicht geöffnet werden. Versuch es erneut.",
-            portalAccountMissing: "Für dieses Team wurde kein Abrechnungskonto gefunden.",
+            portalAccountMissing: "Die Abrechnungsseite lässt sich für dieses Team nicht öffnen. Ist das Abo noch aktiv, beendet „Abo kündigen“ unten es zum Ende des bezahlten Zeitraums. Rechnungen sind hier nicht verfügbar.",
             cancelSubscription: "Abo kündigen",
             cancelSubscriptionTitle: ({ team }: { team: string }) => `Möchtest du das Abo für ${team} kündigen?`,
             cancelSubscriptionBody: "Mit der Kündigung endet die automatische Verlängerung. Das Team behält seine kostenpflichtigen Vorteile bis zum Ende des laufenden Abrechnungszeitraums.",

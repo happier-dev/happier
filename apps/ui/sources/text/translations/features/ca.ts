@@ -18563,7 +18563,7 @@ const catalan: TeamsTranslationRoot = {
             description: 'Una plaça per a cada membre i administrador. Els convidats són gratuïts.',
             openPortal: "Obre el portal de facturació",
             portalFailed: "No s’ha pogut obrir el portal de facturació de l’equip. Torna-ho a provar.",
-            portalAccountMissing: "No s’ha trobat cap compte de facturació per a aquest equip.",
+            portalAccountMissing: "La pàgina de facturació no es pot obrir per a aquest equip. Si la subscripció encara és activa, «Cancel·la la subscripció» a sota la finalitza al final del període pagat. Les factures no estan disponibles aquí.",
             cancelSubscription: "Cancel·la la subscripció",
             cancelSubscriptionTitle: ({ team }: { team: string }) => `Vols cancel·lar la subscripció de ${team}?`,
             cancelSubscriptionBody: "Si cancel·les, la subscripció no es renovarà. L’equip mantindrà els avantatges de pagament fins al final del període actual.",

@@ -21,7 +21,7 @@ export const english = {
             description: 'One seat for each member and admin. Guests are free.',
             openPortal: "Open billing portal",
             portalFailed: "Couldn’t open the Team billing portal. Try again.",
-            portalAccountMissing: "No billing account was found for this Team.",
+            portalAccountMissing: "The billing page can't open for this Team. If its subscription is still active, Cancel subscription below ends it when the paid period ends. Invoices aren't available here.",
             cancelSubscription: "Cancel subscription",
             cancelSubscriptionTitle: ({ team }: { team: string }) => `Cancel the subscription for ${team}?`,
             cancelSubscriptionBody: "Cancelling stops the next renewal. The Team keeps paid benefits until the current paid period ends.",

@@ -18549,7 +18549,7 @@ const italian: TeamsTranslationRoot = {
             description: 'Un posto per ogni membro e amministratore. Gli ospiti sono gratis.',
             openPortal: "Apri il portale di fatturazione",
             portalFailed: "Impossibile aprire il portale di fatturazione del team. Riprova.",
-            portalAccountMissing: "Nessun account di fatturazione trovato per questo team.",
+            portalAccountMissing: "Non è possibile aprire la pagina di fatturazione per questo team. Se l’abbonamento è ancora attivo, «Annulla abbonamento» qui sotto lo termina alla fine del periodo pagato. Le fatture non sono disponibili qui.",
             cancelSubscription: "Annulla abbonamento",
             cancelSubscriptionTitle: ({ team }: { team: string }) => `Vuoi annullare l’abbonamento di ${team}?`,
             cancelSubscriptionBody: "L’annullamento interrompe il rinnovo. Il team mantiene i vantaggi a pagamento fino alla fine del periodo in corso.",
