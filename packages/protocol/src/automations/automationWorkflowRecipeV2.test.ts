@@ -126,6 +126,11 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
     expect(armMaterial.projectArmedWorkflowRunMaterialV1({ ...projectionInput,
       scopedPreset: { ...material.scopedPreset, setupRevision: 0 },
     })).toBeNull();
+    // A Home row without an exact Setup pin still arms a device, but never projects a scoped copy.
+    const { setupRevision: _unpinned, ...unpinnedPreset } = projectionInput.preset;
+    expect(armMaterial.projectArmedWorkflowRunMaterialV1({ ...deviceInput, preset: unpinnedPreset }))
+      .toEqual(armMaterial.projectArmedWorkflowRunMaterialV1(deviceInput));
+    expect(armMaterial.projectArmedWorkflowRunMaterialV1({ ...projectionInput, preset: unpinnedPreset })).toBeNull();
     expect(armMaterial.projectArmedWorkflowRunMaterialV1({ ...deviceInput,
       preset: { ...deviceInput.preset, archivedAt: 1 },
     })).toBeNull();

@@ -195,7 +195,7 @@ async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' =
         return { status: response.status, body };
     };
     harness.answer(serverId, 'POST /v3/automations', { select: persist('POST') });
-    return { serverId, settings, persistCreate: persist('POST'), ownerWriteRecipient, content, writes, rows, encryption, credentials, recoverySecret, binding, signedXWingRecipient,
+    return { serverId, settings, persistCreate: persist('POST'), ownerWriteRecipient, content, preset, writes, rows, encryption, credentials, recoverySecret, binding, signedXWingRecipient,
         accountSigningPublicKey: binding.mlDsa65Pk };
 }
 
@@ -793,6 +793,27 @@ describe('saving an unattended trigger held by Happier', () => {
             await expect(addWorkflowTrigger(request)).rejects.toMatchObject({ rawCode: 'automation_rearm_required' });
             expect(prompt).toHaveBeenCalledOnce();
             expect(home.writes).toEqual([]);
+        } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
+    it('refuses a preset its Home sends without an exact Setup pin, and says this Home cannot hold the Workflow', async () => {
+        const home = await createArmingHome();
+        try {
+            // A Home from before the Setup counter sends the row without it; the arm must not assume one.
+            const { setupRevision: _unpinned, ...legacy } = home.preset;
+            harness.answer(home.serverId, machinePresetActionEndpointPathV1('machines.presets.get'), { body: { kind: 'found', preset: legacy } });
+            const project = { machineId: 'm1', directory: '/repo', sessionPlacement: { kind: 'preset' as const, homeId, presetId } };
+            const refused = await addWorkflowTrigger({ target: { kind: 'inline', definition: createWorkflowDefinitionFixture({
+                defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+            }) }, project, trigger: schedule }).then(() => null, (error: unknown) => error);
+            expect(refused).toBeInstanceOf(WorkflowActionError);
+            expect((refused as InstanceType<typeof WorkflowActionError>).rawCode).toBe('automation_hosted_escrow_not_supported');
+            expect(resolveWorkflowProblemPresentation(refused)).toMatchObject({ code: 'automation_hosted_escrow_not_supported',
+                message: t('workflows.triggers.custody.refusals.hostedEscrowNotSupported') });
+            expect(home.writes).toEqual([]);
+            expectNoMaterialSent();
         } finally {
             home.encryption.retireAccountMaterial();
         }

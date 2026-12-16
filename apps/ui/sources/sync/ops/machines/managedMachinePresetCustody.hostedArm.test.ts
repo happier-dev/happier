@@ -159,6 +159,11 @@ describe('Hosted Workflow arming through managed preset custody', () => {
             await expect(custody.prepareHostedWorkflowAutomationArmV1({ ...input,
                 preset: { ...input.preset, controllerPoolId: '70111ae5-2285-4afe-b100-1521de365aaf' },
             })).resolves.toBeNull();
+            // A row its Home sent without an exact Setup pin is refused with a typed cause, before any key is opened.
+            const { setupRevision: _unpinned, ...unpinned } = input.preset;
+            await expect(custody.prepareHostedWorkflowAutomationArmV1({ ...input, preset: unpinned }))
+                .rejects.toMatchObject({ code: 'automation_hosted_escrow_not_supported' });
+            expect(prepareArm).not.toHaveBeenCalled();
 
             answerConsent([{ ...consent, purpose: 'api_deploy' }]);
             await expect(custody.prepareHostedWorkflowAutomationArmV1(input)).resolves.toBeNull();

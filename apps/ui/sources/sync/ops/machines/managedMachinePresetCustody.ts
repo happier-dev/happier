@@ -14,7 +14,7 @@ import {
     type ManagedMachinePresetContentV1,
     type ManagedMachinePresetRecipientProjectionV1,
 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import type { ManagedMachinePresetRevisionV1, ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import type {
     MachineSetupPlanResultV1,
     MachineSetupSourceApplyV1,
@@ -219,8 +219,8 @@ export async function captureManagedMachinePresetE2eeCustodyV1(params: Readonly<
 
 export type PrepareHostedWorkflowAutomationArmV1Input = Readonly<{
     account: LazyActionAccountContext;
-    preset: ManagedMachinePresetRevisionV1
-        & Pick<ManagedMachinePresetV1, 'owner' | 'controller' | 'controllerPoolId' | 'contentEncryptionMode'>
+    preset: Pick<ManagedMachinePresetV1, 'id' | 'homeId' | 'revision' | 'setupRevision' | 'archivedAt'
+        | 'owner' | 'controller' | 'controllerPoolId' | 'contentEncryptionMode'>
         & Readonly<{ recipientProjection: ManagedMachinePresetRecipientProjectionV1 }>;
     material: Omit<ProjectArmedWorkflowRunMaterialV1Input, 'preset' | 'scopedPreset' | 'hostedWakeCredential'>;
     authoring: Omit<Extract<Parameters<LazyActionAccountContext['prepareAutomationArmingGrant']>[0],
@@ -316,6 +316,12 @@ export async function prepareHostedWorkflowAutomationArmV1(
         || preset.owner.kind !== 'account' || preset.owner.accountId !== account.accountId
         || preset.archivedAt !== undefined || preset.controller || preset.controllerPoolId
         || preset.contentEncryptionMode !== 'e2ee') return null;
+    // The copy is sealed to the Home's exact Setup pin. A row without one comes from a Home that can't hold
+    // this copy, so it is refused with that cause before any key is opened, never sealed to an assumed pin.
+    const { setupRevision } = preset;
+    if (setupRevision === undefined) {
+        throw Object.assign(new Error('automation_hosted_escrow_not_supported'), { code: 'automation_hosted_escrow_not_supported' });
+    }
 
     const custody = await captureManagedMachinePresetE2eeCustodyV1({ account, expectedAccountId: material.accountId, signal });
     if (!custody) return null;
@@ -340,7 +346,7 @@ export async function prepareHostedWorkflowAutomationArmV1(
 
     const copyDataKey = getRandomBytes(32);
     try {
-        const { homeId, id, revision, setupRevision } = preset;
+        const { homeId, id, revision } = preset;
         const projected = projectArmedWorkflowRunMaterialV1({
             ...material, preset,
             scopedPreset: { homeId, id, revision, setupRevision, content, copyDataKey: encodeBase64(copyDataKey) },

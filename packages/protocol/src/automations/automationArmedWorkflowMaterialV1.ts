@@ -28,7 +28,7 @@ import { projectNativeJsonValueForTransport, StrictJsonValueSchema, type JsonVal
 import { MachineInstallationBindingV1Schema, verifyMachineInstallationBindingV1,
   type MachineInstallationBindingPayloadV1 } from '../machines/identity/machineInstallationBindingV1.js';
 import { ManagedMachinePresetContentV1Schema } from '../machines/managed/managedMachinePresetContentSchemaV1.js';
-import { ManagedMachinePresetRevisionV1Schema, type ManagedMachinePresetRevisionV1 } from '../machines/managed/managedMachinePresetV1.js';
+import { ManagedMachinePresetRevisionV1Schema, type ManagedMachinePresetV1 } from '../machines/managed/managedMachinePresetV1.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
 import { createPrivateProvisionBrokerArmSigningInputV1, digestPrivateProvisionBrokerLaunchV1, PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1,
   PrivateProvisionBrokerEnrollmentPackageV1Schema, sealPrivateProvisionBrokerArmV1,
@@ -119,7 +119,11 @@ export type ProjectArmedWorkflowRunMaterialV1Input = Readonly<{
     presetTarget: Readonly<{ homeId: string; presetId: string }>;
     content: ArmedWorkflowRunMaterialV1['definition'];
   }>;
-  preset: ManagedMachinePresetRevisionV1;
+  /**
+   * The Home's preset row. A Home from before the Setup counter omits `setupRevision`; a device arm doesn't
+   * need it, but a scoped copy must match an exact pin, so such a row never projects one.
+   */
+  preset: Pick<ManagedMachinePresetV1, 'id' | 'homeId' | 'revision' | 'setupRevision' | 'archivedAt'>;
   settings: LaunchSettings;
   runKeyCensus: ArmedWorkflowRunMaterialV1['runKeyCensus'];
   scopedPreset?: ArmedWorkflowRunMaterialV1['scopedPreset'];
