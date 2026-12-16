@@ -2,7 +2,7 @@ import type { ExecutionRunProtocolV2Requirement } from '../../actions/executor/t
 import { parseCapabilityProtocol } from '../../capabilities/index.js';
 import { isRpcMethodNotFoundError, isRpcMethodNotFoundResult, RPC_ERROR_CODES } from '../../rpc/errors.js';
 
-export const EXECUTION_RUN_CAPABILITY_ID = 'tool.executionRuns';
+export const EXECUTION_RUN_CAPABILITY_ID: 'tool.executionRuns' = 'tool.executionRuns';
 
 /** Transport adapters retain observation facts; this owner decides Run support. */
 export type ExecutionRunCapabilityObservation =
