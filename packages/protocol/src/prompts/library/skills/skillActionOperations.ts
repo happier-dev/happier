@@ -14,7 +14,7 @@ import { isMigratedReachRuleIdV1, reachRulesToDraftsV1, resolveCreateReachV1 } f
 import type { ReachRuleV1 } from '../../../reach/reachRuleV1.js';
 import type { RegistryItemPointerV1, RegistryItemV1, RegistrySkillContentRefV1 } from '../../../registries/registryItemsV1.js';
 import type { RegistryFormatV1, RegistrySourceDescriptorV1 } from '../../../registries/registrySourcesV1.js';
-import { RegistryUpstreamV1Schema, registryUpstreamEqualV1, type RegistryUpstreamV1 } from '../../../registries/registryUpstreamV1.js';
+import { RegistryUpstreamV1Schema, registryContentRefEqualV1, registryUpstreamEqualV1, type RegistryUpstreamV1 } from '../../../registries/registryUpstreamV1.js';
 import type { RegistryProvenanceV1 } from '../../../registries/registryItemsV1.js';
 import { encodeSkillRevisionV1, findHeldSkillV1, skillSourceIdentityV1, readSkillLockV1, readSkillUploadRootsV1, isSkillModifiedV1, readSkillFrontmatterV1, writeSkillFrontmatterV1, isPluginSkillIdV1, SkillSourceFolderNameV1Schema,
   registrySkillReferenceKeyV1, type SkillListItemV1, type SkillUnavailableItemV1, type SkillLockV1, type SkillProvenanceV1 } from './skillLibraryItemV1.js';
@@ -708,9 +708,20 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
                   return fail('registry_version_mismatch');
                 return item;
               })) : await readLinkSkills(url);
+            const pinnedPreviews = new Map<string, { ref: RegistrySkillContentRefV1; pending: ReturnType<typeof preview> }[]>();
             previews = await withSourceSiblingPreviews(await Promise.all(items.map(item => {
               if (item.payload.kind !== 'skill') return fail('unsupported_source');
-              return preview(item, item.payload.skill.ref.kind === 'wellKnown' ? item.payload.skill.ref : { kind: 'link', url, ref: item.payload.skill.ref }, url);
+              const { ref } = item.payload.skill;
+              const provenance: SkillProvenanceV1 = ref.kind === 'wellKnown' ? ref : { kind: 'link', url, ref };
+              if (ref.kind !== 'gitTree' || item.summary.problem) return preview(item, provenance, url);
+              const identity = skillSourceIdentityV1(provenance)!;
+              const pins = pinnedPreviews.get(identity) ?? [];
+              const existing = pins.find(pin => registryContentRefEqualV1(pin.ref, ref));
+              if (existing) return existing.pending;
+              const pending = preview(item, provenance, url);
+              pins.push({ ref, pending });
+              pinnedPreviews.set(identity, pins);
+              return pending;
             // Reviewed refs already name the exact selected source trees; paths alone cannot distinguish repositories.
             })), input.selectPaths, signal, input.source.refs === undefined); }
           const held = await heldSkills(input.source.kind === 'upload', signal);

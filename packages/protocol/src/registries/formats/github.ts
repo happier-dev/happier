@@ -60,7 +60,10 @@ function skillPaths(tree: z.infer<typeof treeSchema>, source: RegistrySourceV1):
     .filter(path => !root || path === root || path.startsWith(root + '/'))
     .map(path => root ? path.slice(root.length).replace(/^\//, '') : path);
 }
-function createGitHubRegistryAdapterV1(readRepositoryTree: typeof readRegistryGitHubTreeV1): RegistrySkillFormatAdapterV1 {
+function createGitHubRegistryAdapterV1(
+  readRepositoryTree: typeof readRegistryGitHubTreeV1,
+  readSkillMarkdown: typeof readRegistryGitHubTextV1 = readRegistryGitHubTextV1,
+): RegistrySkillFormatAdapterV1 {
 return {
   format:'git', kinds:['skill'], browserFetchable: source => readGitHubRepositoryV1(source.url) !== null, supportsQuery:true,
   async list(ctx, req): Promise<RegistryListPageV1> {
@@ -94,7 +97,7 @@ return {
     const unsupported = entries.find(entry => entry.mode === '120000' || entry.mode === '160000' || entry.type === 'commit');
     const files = entries.filter(entry => entry.type === 'blob' && (entry.mode === '100644' || entry.mode === '100755'))
       .map(entry => ({path:entry.path.slice(prefix.length),size:entry.size ?? 0,unixMode:entry.mode === '100755' ? 0o755 as const : 0o644 as const,blobSha:entry.sha}));
-    const skillMarkdown = unsupported ? '' : await readRegistryGitHubTextV1(ctx, req.source, { repo, commit }, prefix + 'SKILL.md');
+    const skillMarkdown = unsupported ? '' : await readSkillMarkdown(ctx, req.source, { repo, commit }, prefix + 'SKILL.md');
     const frontmatter = readSkillFrontmatterV1(skillMarkdown);
     return {summary:{sourceId:req.source.id,kind:'skill',itemId:req.itemId,title:frontmatter.name || req.itemId.split('/').at(-1) || req.source.title,
       ...(frontmatter.description ? {description:frontmatter.description} : {}),version:commit,links:{repository:repo.url},
@@ -139,10 +142,10 @@ return {
 }
 export const githubRegistryAdapterV1 = createGitHubRegistryAdapterV1(readRegistryGitHubTreeV1);
 
-/** One link listing and its pinned reads share the repository result. The
- * caller creates this reader per operation; no result survives that operation. */
+/** A link listing and its pinned reads share trees and immutable Skill markdown during the operation. */
 export function createGitHubRegistryOperationV1(): RegistrySkillFormatAdapterV1 {
   const reads = new Map<string, ReturnType<typeof readRegistryGitHubTreeV1>>();
+  const markdownReads = new Map<string, ReturnType<typeof readRegistryGitHubTextV1>>();
   const keyFor = (source: RegistrySourceV1, ref: string) => JSON.stringify([
     readGitHubRepositoryV1(source.url)?.url, ref, source.token ?? null,
   ]);
@@ -156,6 +159,14 @@ export function createGitHubRegistryOperationV1(): RegistrySkillFormatAdapterV1 
       return result;
     });
     reads.set(key, pending);
+    return pending;
+  }, (ctx, source, resolved, path) => {
+    ctx.signal?.throwIfAborted();
+    const key = JSON.stringify([keyFor(source, resolved.commit), source.id, source.url, path]);
+    const existing = markdownReads.get(key);
+    if (existing) return existing;
+    const pending = readRegistryGitHubTextV1(ctx, source, resolved, path);
+    markdownReads.set(key, pending);
     return pending;
   });
 }

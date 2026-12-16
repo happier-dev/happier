@@ -108,10 +108,13 @@ describe('skill library Actions', () => {
     const siblingBundle = [{ path: 'SKILL.md', bytes: siblingBytes, unixMode: 0o644 as const }];
     const treeFiles = [...bundle.map(file => ({ ...file, path: `${path}/${file.path}` })),
       ...(differentRepositories ? siblingBundle.map(file => ({ ...file, path: `skills/sibling/${file.path}` })) : [])];
+    const markdownReads: string[] = [];
+    const fileReads: string[] = [];
     const http: RegistryHttpV1 = {
       getJson: async target => {
         if (target.endsWith('/marketplace.json')) return { ok: true, fetchedAt: 1,
-          value: { plugins: [{ name: 'examples', source: './' }, { name: 'documents',
+          value: { plugins: [{ name: 'examples', source: './', commands: ['examples.md'] }, { name: 'documents',
+            commands: ['publish.md', 'preview.md'],
             source: differentRepositories ? { source: 'github', repo: 'anthropics/other-skills' } : './' }] } };
         if (target.includes('/commits/')) return { ok: true, fetchedAt: 1, value: { sha: commit } };
         if (target.includes('/git/trees/')) return { ok: true, fetchedAt: 1, value: {
@@ -126,8 +129,14 @@ describe('skill library Actions', () => {
         } };
         return { ok: false, status: { state: 'invalid_source' } };
       },
-      getText: async target => ({ ok: true, fetchedAt: 1, value: new TextDecoder().decode(target.includes('/sibling/') ? siblingBytes : bytes) }),
-      getBytes: async target => ({ ok: true, fetchedAt: 1, value: target.includes('/sibling/') ? siblingBytes : bytes }),
+      getText: async target => {
+        markdownReads.push(target);
+        return { ok: true, fetchedAt: 1, value: new TextDecoder().decode(target.includes('/sibling/') ? siblingBytes : bytes) };
+      },
+      getBytes: async target => {
+        fileReads.push(target);
+        return { ok: true, fetchedAt: 1, value: target.includes('/sibling/') ? siblingBytes : bytes };
+      },
     };
     // Only HTTP and the existing Artifact/row stores are boundaries; discovery, preview and installation stay real.
     const registry = createRegistryHostV1({ host: 'node', http, readSources: async () => [] });
@@ -137,6 +146,14 @@ describe('skill library Actions', () => {
       await h.execute('skills.install', { source, dryRun: true }, { surface: 'ui' }));
     if (!('items' in preview)) throw new Error('Expected skill preview');
     expect(preview.items.map(item => item.path)).toEqual(differentRepositories ? [path, 'skills/sibling', path, 'skills/sibling'] : [path]);
+    if (!differentRepositories) {
+      const sourceFile = `https://raw.githubusercontent.com/anthropics/skills/${commit}/${path}/SKILL.md`;
+      expect({ markdownReads, fileReads }).toEqual({ markdownReads: [sourceFile], fileReads: [sourceFile] });
+      expect(await registry.readLinkSkills(url)).toMatchObject([
+        { summary: { itemId: `examples/${path}` }, payload: { skill: { notImported: { commands: 1 } } } },
+        { summary: { itemId: `documents/${path}` }, payload: { skill: { notImported: { commands: 2 } } } },
+      ]);
+    }
     // Choosing A's primary and B's sibling must not silently admit A's unticked sibling at the same path.
     const chosen = differentRepositories ? [preview.items[0]!, preview.items[3]!] : [];
     const refs = chosen.map(item => {
