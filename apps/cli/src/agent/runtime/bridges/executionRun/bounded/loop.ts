@@ -106,8 +106,8 @@ export async function executeBoundedBackendRun(args: Readonly<{
       startedAtMs,
       ...(params.structuredOutputRecovery ? { structuredOutputRecovery: params.structuredOutputRecovery } : {}),
     } as const;
-    let effectiveInstructions = start.instructions;
-    const prompt = profile.buildPrompt({ ...start, instructions: effectiveInstructions });
+    let effectiveInput = { instructions: start.instructions, structuredInput: params.structuredInput };
+    const prompt = profile.buildPrompt(start);
     const outputSchema = profile.buildNativeOutputSchema?.(start);
 
     function waitForLiveIntervention(): Promise<void> {
@@ -296,13 +296,15 @@ export async function executeBoundedBackendRun(args: Readonly<{
           }
 
           const updateText = next.message.trim();
+          let { instructions } = effectiveInput;
           if (updateText) {
-            effectiveInstructions = effectiveInstructions
-              ? `${effectiveInstructions}\n\nUser update:\n${updateText}`
+            instructions = instructions
+              ? `${instructions}\n\nUser update:\n${updateText}`
               : `User update:\n${updateText}`;
           }
-          const updatedPrompt = profile.buildPrompt({ ...start, instructions: effectiveInstructions });
-          const structuredInput = next.structuredInput ?? params.structuredInput;
+          const structuredInput = next.structuredInput ?? effectiveInput.structuredInput;
+          effectiveInput = { instructions, structuredInput };
+          const updatedPrompt = profile.buildPrompt({ ...start, instructions });
           const updatedSendPromise = sendTurnPrompt({
             text: updatedPrompt,
             ...(structuredInput ? { structuredInput: normalizeStrictJsonValue(structuredInput) } : {}),

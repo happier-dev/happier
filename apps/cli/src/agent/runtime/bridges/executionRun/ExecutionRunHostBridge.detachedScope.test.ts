@@ -309,6 +309,51 @@ describe('ExecutionRunHostBridge detached task scope', () => {
     }
   });
 
+  it('keeps the most recent attachments on a second interrupt without attachments', async () => {
+    const attachment = (id: string) => ({
+      v: 1 as const, instanceId: id, attachment: { pluginId: 'acme.review', localId: 'comment' },
+      key: id, value: { comment: id }, presentation: { label: 'Review', typeLabel: 'Comment' },
+    });
+    const opening = { v: 1 as const, composerAttachments: [attachment('opening')] };
+    const update = { v: 1 as const, composerAttachments: [attachment('update')] };
+    type Input = Parameters<ExecutionRunHostRuntime['deliverInput']>[1];
+    const inputs: Input[] = [];
+    const opened = Promise.withResolvers<void>();
+    const firstTerminal = Promise.withResolvers<void>();
+    const secondTerminal = Promise.withResolvers<void>();
+    const terminals = [firstTerminal, secondTerminal];
+    const provider = createProviderHarness({
+      async deliverInput(_runtimeId, input) {
+        inputs.push(input);
+        if (inputs.length === 1) opened.resolve();
+        if (inputs.length === 3) provider.emit({ type: 'model-output', fullText: 'Finished.' });
+        return { status: 'admitted' };
+      },
+      cancel() { terminals[inputs.length - 1]?.resolve(); },
+      async waitForTurnCompletion() { await terminals[inputs.length - 1]?.promise; },
+    });
+    runtimeFactoryMock.createExecutionRunBridgeRuntime.mockReturnValue(provider.runtime);
+    const manager = new ExecutionRunHostBridge({ parentProvider: TEST_BACKEND_ID, cwd: directory, sendAcp: async () => {} });
+    try {
+      const { runId } = await manager.start({ sessionId: null, intent: 'agent', modelSelection: null,
+        backendTarget: { kind: 'builtInAgent', agentId: TEST_BACKEND_ID }, instructions: 'Open the bounded task.',
+        permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+        structuredInput: opening });
+      await opened.promise;
+      await expect(manager.send(runId, { message: 'First update.', delivery: 'interrupt', structuredInput: update })).resolves.toMatchObject({ ok: true });
+      await expect(manager.send(runId, { message: 'Second update.', delivery: 'interrupt' })).resolves.toMatchObject({ ok: true });
+      await manager.waitForTerminal(runId);
+      expect(inputs[2]?.text).toContain('First update.');
+      expect(inputs[2]?.text).toContain('Second update.');
+      expect(inputs.map(({ structuredInput }) => structuredInput)).toEqual([opening, update, update]);
+      expect(manager.get(runId)?.status).toBe('succeeded');
+    } finally {
+      firstTerminal.resolve();
+      secondTerminal.resolve();
+      await manager.dispose();
+    }
+  });
+
   it('admits a detached plan at the profile owner and retains its structured result without Session facts', async () => {
     const runtime = createTestExecutionRunHostRuntime({
       onSendPrompt: async () => runtime.emitMessage({ type: 'model-output',
