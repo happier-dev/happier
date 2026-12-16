@@ -16854,6 +16854,7 @@ settingsSession: {
         notInstalled: "未安裝",
         superseded: "自你檢查後已變更",
         supersededReason: "請重新檢查，查看新版本使用的內容。",
+        busyReason: ({ name }: { name: string }) => `此裝置上 ${name} 的另一項變更仍在進行中。`,
         reviewAgain: "重新檢查",
     },
     marketplaceInstallRefused: ({ reason }: { reason: string }) => `未安裝外掛程式。\n\n${reason}`,

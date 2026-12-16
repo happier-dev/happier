@@ -6018,7 +6018,6 @@ const detailPageTranslations = { fr: {
             homeUnavailableTitle: 'Home indisponible',
             contextTitle: 'Demandé par',
             contextDescription: 'La session et l’agent à l’origine de la demande.',
-            contextDescriptionNoSession: 'Qui a fait cette demande ?',
             sessionOnHome: ({ home }) => `Une session sur ${home}`,
             sessionElsewhere: 'Une session absente de cet appareil',
             requesterYou: 'Vous',

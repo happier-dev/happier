@@ -149,9 +149,10 @@ export const ApprovalSessionContextCard = React.memo(function ApprovalSessionCon
     return (
         <ItemGroup
             title={t('detailPages.approval.contextTitle')}
-            // The description promises a session only when one asked.
-            description={t(guard ? 'detailPages.approval.requesterGuardDescription'
-                : sessionTitle || sessionResolving ? 'detailPages.approval.contextDescription' : 'detailPages.approval.contextDescriptionNoSession')}
+            // The description promises a session only when one asked. Without one the title already says what the
+            // section is ("Requested by"), so no line under it restates it.
+            {...(guard ? { description: t('detailPages.approval.requesterGuardDescription') }
+                : sessionTitle || sessionResolving ? { description: t('detailPages.approval.contextDescription') } : {})}
         >
         <SectionContentRow>
         <View style={styles.card}>

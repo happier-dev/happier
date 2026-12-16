@@ -6014,7 +6014,6 @@ const detailPageTranslations = { ru: {
             homeUnavailableTitle: 'Home недоступен',
             contextTitle: 'Кто запросил',
             contextDescription: 'Сессия и агент, от которых пришёл запрос.',
-            contextDescriptionNoSession: 'Кто отправил этот запрос?',
             sessionOnHome: ({ home }) => `Сессия на ${home}`,
             sessionElsewhere: 'Сессия, которой нет на этом устройстве',
             requesterYou: 'Вы',

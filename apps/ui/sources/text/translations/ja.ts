@@ -22548,6 +22548,7 @@ settingsSession: {
         notInstalled: "インストールされていません",
         superseded: "確認後に変更されました",
         supersededReason: "新しいリリースが使うものを確認するため、もう一度確認してください。",
+        busyReason: ({ name }: { name: string }) => `このマシンでは ${name} の別の変更がまだ進行中です。`,
         reviewAgain: "もう一度確認",
     },
     marketplaceInstallRefused: ({ reason }: { reason: string }) => `プラグインはインストールされませんでした。\n\n${reason}`,

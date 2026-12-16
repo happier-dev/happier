@@ -94,6 +94,14 @@ export function countInboxNeedsYouByKind(model: InboxCountSource & Readonly<{ it
     return { approvals, decisions, blocked, alerts, failedActions, actions: model.actionOperationEntries.length - failedActions };
 }
 
+/**
+ * The kinds the page's summary names ("1 decision · 3 failed actions"), or `null` when one kind or none waits: then the
+ * tab's count and that kind's own section heading already say it, and a third count would only repeat them.
+ */
+export function readInboxNeedsYouSummaryKinds(kinds: InboxNeedsYouKinds): InboxNeedsYouKinds | null {
+    return Object.values(kinds).filter((count) => count > 0).length > 1 ? kinds : null;
+}
+
 /** The "Needs you" view's share of the count. */
 export function countInboxNeedsYou(model: InboxCountSource): number {
     if (model.items) {

@@ -22254,6 +22254,7 @@ settingsSession: {
         notInstalled: "未安装",
         superseded: "自你检查后已更改",
         supersededReason: "请重新检查，查看新版本使用的内容。",
+        busyReason: ({ name }: { name: string }) => `此设备上 ${name} 的另一项更改仍在进行中。`,
         reviewAgain: "重新检查",
     },
     marketplaceInstallRefused: ({ reason }: { reason: string }) => `插件未安装。\n\n${reason}`,

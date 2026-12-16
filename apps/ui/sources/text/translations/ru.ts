@@ -22593,6 +22593,7 @@ settingsSession: {
         notInstalled: "Не установлено",
         superseded: "Изменилось после вашей проверки",
         supersededReason: "Проверьте снова, чтобы увидеть, что использует новый выпуск.",
+        busyReason: ({ name }: { name: string }) => `На этой машине ещё выполняется другое изменение ${name}.`,
         reviewAgain: "Проверить снова",
     },
     marketplaceInstallRefused: ({ reason }: { reason: string }) => `Плагин не установлен.\n\n${reason}`,

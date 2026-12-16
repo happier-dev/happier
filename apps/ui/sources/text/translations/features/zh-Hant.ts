@@ -5900,7 +5900,6 @@ const detailPageTranslations = { 'zh-Hant': {
             homeUnavailableTitle: 'Home 無法使用',
             contextTitle: '請求來源',
             contextDescription: '發起此請求的工作階段和代理。',
-            contextDescriptionNoSession: '誰發起了此請求。',
             sessionOnHome: ({ home }) => `${home} 上的工作階段`,
             sessionElsewhere: '不在此裝置上的工作階段',
             requesterYou: '你',

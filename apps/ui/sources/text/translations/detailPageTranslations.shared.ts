@@ -8,7 +8,6 @@ export type DetailPageTranslations = Readonly<{
         homeUnavailableTitle: string;
         contextTitle: string;
         contextDescription: string;
-        contextDescriptionNoSession: string;
         sessionOnHome: (params: Readonly<{ home: string }>) => string;
         sessionElsewhere: string;
         requesterYou: string;
@@ -89,7 +88,6 @@ export const detailPageTranslationsEnglish = { en: {
             homeUnavailableTitle: 'Home unavailable',
             contextTitle: 'Requested by',
             contextDescription: 'The session and agent that asked for this.',
-            contextDescriptionNoSession: 'Who asked for this.',
             sessionOnHome: ({ home }) => `A session on ${home}`,
             sessionElsewhere: 'A session that isn’t on this device',
             requesterYou: 'You',

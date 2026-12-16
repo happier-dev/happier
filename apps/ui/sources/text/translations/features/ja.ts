@@ -5939,7 +5939,6 @@ const detailPageTranslations = { ja: {
             homeUnavailableTitle: 'Home を利用できません',
             contextTitle: '依頼元',
             contextDescription: 'このリクエストを出したセッションとエージェントです。',
-            contextDescriptionNoSession: 'このリクエストを出した人です。',
             sessionOnHome: ({ home }) => `${home} 上のセッション`,
             sessionElsewhere: 'このデバイスにないセッション',
             requesterYou: 'あなた',

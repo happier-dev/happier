@@ -40,7 +40,6 @@ import type { PluginListingRouteParams } from './pluginsSurfaceRoutes';
 import { type PluginProjectionV2} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { type PluginScaffoldUiMode } from '@happier-dev/protocol/actions';
 import {
-    MarketplaceRegistryProfileRequirementV1Schema,
     type MarketplaceRegistryProfileRequirementV1,
     type PluginUpdatePolicyV1,
 } from '@happier-dev/protocol/marketplace';
@@ -69,6 +68,7 @@ import {
     readPendingPluginChanges,
     resolvePluginDaemonOperationsAvailability,
     readPluginInstallationReviewChange,
+    readPluginInstallRegistryRequirement,
     resolvePluginReadOnlySnapshotNotice,
     resolvePluginTruthReadState,
     type DevelopmentPluginEntry,
@@ -651,12 +651,8 @@ export function usePluginSettingsScreenState(params: Readonly<{
                         if (!isAuthorityCurrent()) {
                             return { supported: false as const, reason: 'cancelled' as const };
                         }
-                        if (actionId === 'plugins.install' && execution.errorCode === 'plugin_registry_profile_required') {
-                            const requirement = MarketplaceRegistryProfileRequirementV1Schema.safeParse(execution.details);
-                            if (requirement.success) {
-                                return { supported: true as const, registryRequirement: requirement.data };
-                            }
-                        }
+                        const registryRequirement = actionId === 'plugins.install' ? readPluginInstallRegistryRequirement(execution) : null;
+                        if (registryRequirement) return { supported: true as const, registryRequirement };
                         if (isActionApprovalDeclinedErrorCode(execution.errorCode)) {
                             settle({
                                 scope: params.method === 'install' ? 'discover' : 'installed',

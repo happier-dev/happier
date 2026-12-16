@@ -234,9 +234,15 @@ it('keeps a failed check out of bulk install and offers its explicit override in
     try {
         const prefix = 'settings.plugins.installOnMachines';
         await vi.waitFor(() => {
-            expect(screen.findByTestId(`${prefix}.review.checked`)).not.toBeNull();
+            expect(screen.findByTestId(`${prefix}.withheld.checked`)).not.toBeNull();
             expect(screen.findByTestId(`${prefix}.outcome.ordinary`)).not.toBeNull();
         });
+        // One outcome row per Machine: the failed check's question carries its Review, never a second Review row.
+        expect(screen.findByTestId(`${prefix}.review.checked`)).toBeNull();
+        // Every Machine is on the one Home: no Machine repeats it under its name.
+        const machineGroups = screen.findAll(node => typeof node.type !== 'string' && node.props.testID === `${prefix}.machine.checked`);
+        expect(machineGroups.length).toBeGreaterThan(0);
+        expect(machineGroups.map(node => node.props.description)).toEqual(machineGroups.map(() => undefined));
         const getRosterReads = (id: string) => account.home.requestsFor(`/v1/artifacts/${id}/access/grants`)
             .filter(request => request.method === 'GET' && request.serverId === serverId).length;
         expect.soft([getRosterReads(overrideId), getRosterReads(ordinaryId)], 'two loaded Machine rows before opening Review').toEqual([0, 0]);
@@ -249,12 +255,15 @@ it('keeps a failed check out of bulk install and offers its explicit override in
             decision: { kind: 'approve' },
         }));
         await vi.waitFor(() => expect(screen.findByTestId(`${prefix}.install`)?.props.loading).not.toBe(true));
+        // Only the held Machine is left open and nothing here can confirm it: no "Install on 0 Machines" primary.
+        await vi.waitFor(() => expect(screen.findByTestId(`${prefix}.install`)).toBeNull());
+        expect(screen.findByTestId(`${prefix}.cancel`)).not.toBeNull();
         const approvalWrites = () => account.home.requestsFor(`/v1/artifacts/${overrideId}`).filter(request => request.method === 'POST');
         expect.soft(approvalWrites()).toHaveLength(0);
         const afterFooter = JSON.parse(account.home.artifacts(serverId).readPlainBody(overrideId) ?? 'null');
         expect.soft(afterFooter?.decision).toBeUndefined();
         expect(afterFooter).toMatchObject({ status: 'open', automaticChecks: { phase: 'override' } });
-        await screen.pressByTestIdAsync(`${prefix}.review.checked`);
+        await screen.pressByTestIdAsync(`${prefix}.withheld.checked`);
         await vi.waitFor(() => expect(screen.findByTestId('approvals.automatic-checks:override')).not.toBeNull());
         expect.soft(getRosterReads(overrideId), 'opening one Review reads its roster once').toBe(1);
         expect.soft(getRosterReads(ordinaryId), 'the other Machine stays unread').toBe(0);
@@ -264,6 +273,30 @@ it('keeps a failed check out of bulk install and offers its explicit override in
             status: 'approved', decision: { kind: 'approve' }, automaticChecks: { phase: 'passed' },
         }));
         expect(approvalWrites()).toHaveLength(1);
+    } finally {
+        await screen.unmount();
+    }
+});
+
+it('says a Machine\'s refused install in this flow\'s words: the registry it needs, or the plugin by name while another change runs', async () => {
+    await account.restore({ serverIdentityId: bulkHome, machines: [] });
+    const now = Date.now();
+    const settled = (machineId: string, result: Extract<PluginInstallReviewRow, { kind: 'settled' }>['result']): PluginInstallReviewRow => ({
+        kind: 'settled', target: { serverIdentityId: bulkHome, machineId }, targetLabel: { machine: machineId, server: 'Home' }, result });
+    const screen = await openBulkInstallReview([
+        settled('registry-box', { ok: false, errorCode: 'plugin_registry_profile_required',
+            error: "Npm registry 'https://registry.example.test' requires a usable registry profile before installing acme-storage-sync.",
+            details: { registryOrigin: 'https://registry.example.test', packageName: 'acme-storage-sync', registryProfileId: null } }),
+        settled('busy-box', { ok: false, errorCode: 'busy', error: 'Another plugin change is already in progress for acme.storage-sync.' }),
+    ], now);
+    try {
+        const prefix = 'settings.plugins.installOnMachines';
+        await vi.waitFor(() => expect(screen.findByTestId(`${prefix}.outcome.busy-box`)).not.toBeNull());
+        const text = screen.getTextContent();
+        expect(text).toContain('settingsPlugins.discover.registrySelectionRequired(origin=https://registry.example.test)');
+        expect(text).toContain('settingsPlugins.multiInstall.busyReason(name=Storage Sync)');
+        expect(text).not.toContain('requires a usable registry profile');
+        expect(text).not.toContain('acme.storage-sync');
     } finally {
         await screen.unmount();
     }

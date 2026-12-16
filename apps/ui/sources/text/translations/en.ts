@@ -25445,6 +25445,7 @@ const enSettingsPlugins = {
       notInstalled: "Not installed",
       superseded: "Changed since you reviewed it",
       supersededReason: "Review it again to see what the new release uses.",
+      busyReason: ({ name }: { name: string }) => `Another change to ${name} is still in progress on this machine.`,
       reviewAgain: "Review again",
   },
   marketplaceInstallRefused: ({ reason }: { reason: string }) =>

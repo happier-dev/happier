@@ -22463,6 +22463,7 @@ settingsSession: {
               notInstalled: "Nie zainstalowano",
               superseded: "Zmieniono od Twojego sprawdzenia",
               supersededReason: "Sprawdź ponownie, aby zobaczyć, czego używa nowe wydanie.",
+              busyReason: ({ name }: { name: string }) => `Na tej maszynie nadal trwa inna zmiana ${name}.`,
               reviewAgain: "Sprawdź ponownie",
           },
           marketplaceInstallRefused: ({ reason }: { reason: string }) => `Wtyczka nie została zainstalowana.\n\n${reason}`,

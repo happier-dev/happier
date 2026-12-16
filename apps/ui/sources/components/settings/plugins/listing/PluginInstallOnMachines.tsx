@@ -24,6 +24,7 @@ import type { CustomModalInjectedProps } from '@/modal/types';
 import type { MachineAdministrationCandidateV1 } from '@/sync/domains/machines/administration/targetSelection';
 import { t } from '@/text';
 
+import { readPluginInstallRegistryRequirement } from '../model/pluginMarketplaceModel';
 import type {
   PluginInstallReviewRow,
   PluginInstallReviewSet,
@@ -321,6 +322,9 @@ export function PluginInstallOnMachinesSheet(
   }, []);
 
   const chosenTargets = React.useMemo(() => [...chosen.values()], [chosen]);
+  // Each Machine names its Home only when the targets span Homes; one Home said under every Machine adds nothing.
+  const spansHomes = new Set((review?.rows.map((row) => row.target) ?? chosenTargets)
+    .map((target) => target.serverIdentityId)).size > 1;
   const needsApproval = phase === 'review' && !running && summary.open > 0;
   const reviewNote = needsApproval ? t('settingsPlugins.multiInstall.footerNote') : null;
   const subtitle = needsApproval ? t('settingsPlugins.multiInstall.reviewDescription') : null;
@@ -339,6 +343,19 @@ export function PluginInstallOnMachinesSheet(
               void startInstall(chosenTargets);
             },
           }}
+        />
+      );
+    }
+    // Open approvals that this person cannot confirm here (a failed check or a consent waits in its Review) leave
+    // nothing for the primary to do: the footer keeps Cancel and its note, and each Machine's row says what it needs.
+    if (needsApproval && summary.approvable === 0) {
+      return (
+        <MachineSetupReviewFooter
+          onCancel={() => {
+            void withdraw();
+          }}
+          cancelTestID="settings.plugins.installOnMachines.cancel"
+          note={reviewNote}
         />
       );
     }
@@ -362,7 +379,7 @@ export function PluginInstallOnMachinesSheet(
             label,
             testID: 'settings.plugins.installOnMachines.install',
             loading: deciding,
-            disabled: deciding || summary.approvable === 0,
+            disabled: deciding,
             onPress: () => {
               void install();
             },
@@ -493,9 +510,11 @@ export function PluginInstallOnMachinesSheet(
                 row={row}
                 register={register}
                 sharedFacts={sharedFacts}
+                name={props.name}
+                showHome={spansHomes}
               />
             ) : (
-              <MachineSettledResult key={targetKey(row.target)} row={row} />
+              <MachineSettledResult key={targetKey(row.target)} row={row} name={props.name} showHome={spansHomes} />
             ),
           )
         : chosenTargets.map((target) => {
@@ -506,7 +525,7 @@ export function PluginInstallOnMachinesSheet(
               <ItemGroup
                 key={targetKey(target)}
                 title={candidate?.displayName ?? target.machineId}
-                description={candidate?.serverLabel}
+                {...(spansHomes && candidate ? { description: candidate.serverLabel } : {})}
               >
                 <Item
                   title={t('settingsPlugins.multiInstall.checking')}
@@ -541,17 +560,38 @@ const styles = StyleSheet.create((theme) => ({
   },
 }));
 
+/**
+ * A refused install in this flow's words: the registry selection the Machine named, or the plugin's own name while
+ * another change to it is in progress. Any other refusal keeps its own reason.
+ */
+function describeInstallRefusal(
+  failure: Readonly<{ errorCode?: string | null; error: string }>,
+  registryOrigin: string | null,
+  name: string,
+): string {
+  if (registryOrigin !== null) return t('settingsPlugins.discover.registrySelectionRequired', { origin: registryOrigin });
+  if (failure.errorCode === 'busy') return t('settingsPlugins.multiInstall.busyReason', { name });
+  return failure.error;
+}
+
 /** Show the outcome returned by the Machine. */
 function MachineSettledResult(
   props: Readonly<{
     row: Extract<PluginInstallReviewRow, { kind: 'settled' }>;
+    name: string;
+    showHome: boolean;
   }>,
 ) {
   const { row } = props;
+  const refusal = row.result.ok ? null : describeInstallRefusal(
+    { errorCode: row.result.errorCode, error: row.result.error },
+    readPluginInstallRegistryRequirement(row.result)?.registryOrigin ?? null,
+    props.name,
+  );
   return (
     <ItemGroup
       title={row.targetLabel.machine}
-      description={row.targetLabel.server}
+      {...(props.showHome ? { description: row.targetLabel.server } : {})}
     >
       <Item
         testID={`settings.plugins.installOnMachines.outcome.${row.target.machineId}`}
@@ -560,7 +600,7 @@ function MachineSettledResult(
             ? t('settingsPlugins.multiInstall.installed')
             : t('settingsPlugins.multiInstall.notInstalled')
         }
-        subtitle={row.result.ok ? undefined : row.result.error}
+        subtitle={refusal ?? undefined}
         subtitleLines={0}
         mode="info"
         showChevron={false}
@@ -579,6 +619,8 @@ function MachineApprovalReview(
     ) => void;
     /** Facts every reporting Machine shares, shown once above; a fact of this row's that differs stays here. */
     sharedFacts: readonly ConsentFact[];
+    name: string;
+    showHome: boolean;
   }>,
 ) {
   const { row, register, sharedFacts } = props;
@@ -605,7 +647,7 @@ function MachineApprovalReview(
   };
   const decideRef = React.useRef(ready?.decide);
   decideRef.current = ready?.decide;
-  const settlement = ready ? describeMachineSettlement(ready) : null;
+  const settlement = ready ? describeMachineSettlement(ready, props.name) : null;
   const approvable = Boolean(
     ready?.approvable && ready.open && !ready.awaitsRequester,
   );
@@ -665,7 +707,7 @@ function MachineApprovalReview(
   return (
     <ItemGroup
       title={row.targetLabel.machine}
-      description={row.targetLabel.server}
+      {...(props.showHome ? { description: row.targetLabel.server } : {})}
       testID={`settings.plugins.installOnMachines.machine.${row.target.machineId}`}
     >
       {review.kind === 'loading' ? (
@@ -689,41 +731,15 @@ function MachineApprovalReview(
               showChevron={false}
             />
           ))}
-          {withheldReason ? (
-            <Item
-              testID={`settings.plugins.installOnMachines.withheld.${row.target.machineId}`}
-              title={withheldReason}
-              subtitleLines={0}
-              mode="info"
-              showChevron={false}
-            />
-          ) : null}
-          {review.automaticChecks && readApprovalAutomaticChecksShown(review.automaticChecks) ? (
-            <Item
-              testID={`settings.plugins.installOnMachines.review.${row.target.machineId}`}
-              title={t('approvals.review')}
-              onPress={openReview}
-            />
-          ) : null}
-          {approvable ? (
-            <Item
-              testID={`settings.plugins.installOnMachines.outcome.${row.target.machineId}`}
-              title={t('settingsPlugins.multiInstall.ready')}
-              mode="info"
-              showChevron={false}
-            />
-          ) : null}
-          {settlement && settlement.kind !== 'open' ? (
-            <Item
-              testID={`settings.plugins.installOnMachines.outcome.${row.target.machineId}`}
-              title={settlement.title}
-              subtitle={settlement.reason ?? undefined}
-              subtitleLines={0}
-              loading={settlement.kind === 'pending'}
-              mode="info"
-              showChevron={false}
-            />
-          ) : null}
+          <MachineOutcomeRow
+            machineId={row.target.machineId}
+            outcome={withheldReason ? { kind: 'withheld', title: withheldReason }
+              : approvable ? { kind: 'outcome', title: t('settingsPlugins.multiInstall.ready') }
+              : settlement && settlement.kind !== 'open' ? { kind: 'outcome', title: settlement.title,
+                reason: settlement.reason ?? null, pending: settlement.kind === 'pending' }
+              : null}
+            onReview={review.automaticChecks && readApprovalAutomaticChecksShown(review.automaticChecks) ? openReview : null}
+          />
         </>
       )}
     </ItemGroup>
@@ -740,8 +756,39 @@ type MachineSettlement = Readonly<{
   reason?: string | null;
 }>;
 
+/**
+ * A Machine's one outcome row: whether it is ready, why it waits, or what became of it, with its Review one press away
+ * on the same row rather than a row of its own. Without an outcome yet, the row is the Review itself.
+ */
+function MachineOutcomeRow(
+  props: Readonly<{
+    machineId: string;
+    outcome: Readonly<{ kind: 'withheld' | 'outcome'; title: string; reason?: string | null; pending?: boolean }> | null;
+    onReview: (() => void) | null;
+  }>,
+) {
+  const { machineId, outcome, onReview } = props;
+  if (outcome === null) {
+    return onReview ? (
+      <Item testID={`settings.plugins.installOnMachines.review.${machineId}`} title={t('approvals.review')} onPress={onReview} />
+    ) : null;
+  }
+  return (
+    <Item
+      testID={`settings.plugins.installOnMachines.${outcome.kind}.${machineId}`}
+      title={outcome.title}
+      subtitle={outcome.reason ?? undefined}
+      subtitleLines={0}
+      loading={outcome.pending === true}
+      {...(onReview
+        ? { onPress: onReview, detail: t('approvals.review') }
+        : { mode: 'info' as const, showChevron: false })}
+    />
+  );
+}
+
 /** What became of one Machine's approval, in this flow's words; its typed failure stays its own. */
-function describeMachineSettlement(review: ReadyReview): MachineSettlement {
+function describeMachineSettlement(review: ReadyReview, name: string): MachineSettlement {
   const update =
     'preview' in review.request &&
     readPluginInstallApprovalChange(review.request.preview) === 'update';
@@ -789,7 +836,8 @@ function describeMachineSettlement(review: ReadyReview): MachineSettlement {
   return {
     kind: 'failed',
     title: t('settingsPlugins.multiInstall.notInstalled'),
-    reason:
-      review.executionFailure?.reason ?? formatApprovalStatusLabel(status),
+    reason: review.executionFailure
+      ? describeInstallRefusal({ errorCode: failureCode, error: review.executionFailure.reason }, null, name)
+      : formatApprovalStatusLabel(status),
   };
 }

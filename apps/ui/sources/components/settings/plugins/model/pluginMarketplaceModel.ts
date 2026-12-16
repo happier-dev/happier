@@ -26,9 +26,11 @@ import {
 } from '@happier-dev/protocol/marketplace/internal';
 import {
     MarketplaceRegistryProfileRequiredResultV1Schema,
+    MarketplaceRegistryProfileRequirementV1Schema,
     type MarketplaceRegistryProfileRequirementV1,
     type PluginUpdatePolicyV1,
 } from '@happier-dev/protocol/marketplace';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
     ManagedResourceDependencyV1Schema,
     type ManagedResourceDependencyV1,
@@ -543,6 +545,17 @@ export function projectPluginMutationResult(
     }
     return { kind, failureReason: kind === 'failed' ? readNonEmptyString(change.message) : null,
         managedResources, registryRequirement, disabledNoop: false };
+}
+
+/**
+ * The registry selection a refused `plugins.install` names (`plugin_registry_profile_required` and its typed details),
+ * read once for every install surface: Install & Trust opens the selection from it, and the several-Machine review
+ * says it in that Machine's row instead of the daemon's sentence.
+ */
+export function readPluginInstallRegistryRequirement(failure: ActionExecuteFailure): MarketplaceRegistryProfileRequirementV1 | null {
+    if (failure.errorCode !== 'plugin_registry_profile_required') return null;
+    const requirement = MarketplaceRegistryProfileRequirementV1Schema.safeParse(failure.details);
+    return requirement.success ? requirement.data : null;
 }
 
 function readMarketplaceCapabilityData(

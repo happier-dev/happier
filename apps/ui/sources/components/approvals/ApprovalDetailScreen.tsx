@@ -103,6 +103,9 @@ export const ApprovalDetailScreen = React.memo((props: ApprovalReviewInput) => {
       <PageHeader
         testID="approvals.header"
         alwaysShowTitle
+        // A pane's open-in-window and close controls end the title's line, as a pane header's do; the status and facts
+        // run beneath at full width instead of pushing the controls under them (VISUAL-PASS-RELAUNCH3 D17).
+        actionsLayout="hang"
         title={review.title}
         description={review.description}
         meta={review.headerFacts.length > 0 ? review.headerFacts : undefined}

@@ -22741,6 +22741,7 @@ settingsSession: {
         notInstalled: "Não instalado",
         superseded: "Mudou desde que você revisou",
         supersededReason: "Revise novamente para ver o que a nova versão usa.",
+        busyReason: ({ name }: { name: string }) => `Outra alteração de ${name} ainda está em andamento nesta máquina.`,
         reviewAgain: "Revisar novamente",
     },
     marketplaceInstallRefused: ({ reason }: { reason: string }) => `O plugin não foi instalado.\n\n${reason}`,

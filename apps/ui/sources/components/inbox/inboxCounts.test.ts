@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { countInbox, countInboxItems, countInboxNeedsYou, countInboxNeedsYouByKind, countInboxUpdates, type InboxCountSource } from './inboxCounts';
+import { countInbox, countInboxItems, countInboxNeedsYou, countInboxNeedsYouByKind, countInboxUpdates, readInboxNeedsYouSummaryKinds, type InboxCountSource } from './inboxCounts';
 import type { InboxItem } from './inboxItems';
 
 function source(overrides: Partial<InboxCountSource> = {}): InboxCountSource {
@@ -69,6 +69,13 @@ describe('Inbox counts', () => {
         const kinds = countInboxNeedsYouByKind(model);
         expect(kinds).toEqual({ approvals: 2, decisions: 1, blocked: 0, alerts: 0, failedActions: 2, actions: 1 });
         expect(Object.values(kinds).reduce((sum, count) => sum + count, 0)).toBe(countInboxNeedsYou(model));
+    });
+    it('names the waiting kinds only when more than one kind waits; one kind is already said by its tab and section', () => {
+        const none = { approvals: 0, decisions: 0, blocked: 0, alerts: 0, failedActions: 0, actions: 0 };
+        expect(readInboxNeedsYouSummaryKinds(none)).toBeNull();
+        expect(readInboxNeedsYouSummaryKinds({ ...none, approvals: 5 })).toBeNull();
+        const mixed = { ...none, decisions: 1, failedActions: 3 };
+        expect(readInboxNeedsYouSummaryKinds(mixed)).toEqual(mixed);
     });
     it('names a notice that needs you as an alert, not as a blocked session (R19-D3 B)', () => {
         const item = (key: string, kind: string) => ({ key, type: 'blocked', view: 'needs_you', producer: 'live',

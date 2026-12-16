@@ -5879,7 +5879,6 @@ const detailPageTranslations = { 'zh-Hans': {
             homeUnavailableTitle: 'Home 不可用',
             contextTitle: '请求来源',
             contextDescription: '发起此请求的会话和代理。',
-            contextDescriptionNoSession: '谁发起了此请求。',
             sessionOnHome: ({ home }) => `${home} 上的会话`,
             sessionElsewhere: '不在此设备上的会话',
             requesterYou: '你',

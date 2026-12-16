@@ -764,19 +764,22 @@ function AccountStorageItems(
     onSelectionStore(selectionStore);
     return () => onSelectionStore(null);
   }, [onSelectionStore, selectionStore]);
+  // Kind tells rows apart only where they can differ: All, and Artifacts (a document, a board, a video). A filter to one
+  // single-item kind (Old versions, Attachments) would say the same word on every row.
+  const kindVaries = props.filter === 'all' || props.filter === 'artifacts';
   const fields = React.useMemo(
     (): CollectionField<AccountStorageItem>[] => [
-      {
+      ...(kindVaries ? [{
         key: 'kind',
         title: t('artifacts.browser.storageView.items.kind'),
         minWidth: 110,
         priority: 1,
-        render: (item) => (
+        render: (item: AccountStorageItem) => (
           <Text style={stylesheet.cell} numberOfLines={1}>
-            {itemKindLabel(item)}
+            {itemKindSaid(item) ? null : itemKindLabel(item)}
           </Text>
         ),
-      },
+      }] : []),
       {
         key: 'changed',
         title: t('artifacts.browser.storageView.items.changed'),
@@ -797,7 +800,7 @@ function AccountStorageItems(
         render: (item) => <ItemSize item={item} bar largest={largest} mark={marks[item.kind]} />,
       },
     ],
-    [largest, marks],
+    [kindVaries, largest, marks],
   );
   const anatomy = React.useMemo(
     (): CollectionAnatomy<AccountStorageItem> => ({
@@ -816,7 +819,7 @@ function AccountStorageItems(
       byline: (item) => props.compact ? (
         <View style={stylesheet.phoneLine}>
           <Text testID={`storage:item:${item.key}:line`} style={stylesheet.where} numberOfLines={1}>
-            {[item.pending || itemTitle(item) !== itemKindLabel(item) ? itemKindLabel(item) : null, itemLocation(item)].filter(Boolean).join(' · ')}
+            {[itemKindSaid(item) ? null : itemKindLabel(item), itemLocation(item)].filter(Boolean).join(' · ')}
           </Text>
           {/* The meter under the line, against the largest listed item (lab 390). */}
           {item.bytes === undefined ? null : (
@@ -872,6 +875,8 @@ function AccountStorageItems(
                   'artifacts.browser.storageView.items.filterLabel',
                 )}
                 testIDPrefix="storage:filter"
+                // A phone keeps the chips on one line that scrolls sideways, never a chip alone on a second line.
+                {...(props.compact ? { overflow: 'scroll' as const } : {})}
                 tabs={[
                   {
                     id: 'all',
@@ -923,12 +928,14 @@ function AccountStorageItems(
           </View>
         ) : null}
       </ItemGroup>
-      {/* The Map and the table share one sheet (lab scene 1 Map): the picture, its key, then the same rows. */}
+      {/* The filter's first read lists nothing yet: the page's quiet failure line in the sheet's place, not the
+          stale-content line, whose contract is a read that failed while what it read stays listed. */}
+      {props.readFailure ? (
+        <StorageFirstReadFailureSection testID="storage:items:read-failed" failure={props.readFailure} onRetry={props.onRetry}
+          reason={t('artifacts.browser.storageView.items.readFailed')} />
+      ) : (
+      /* The Map and the table share one sheet (lab scene 1 Map): the picture, its key, then the same rows. */
       <ItemGroup header="none">
-        {props.readFailure ? (
-          <StorageReadRetryLine testID="storage:items:read-failed" failure={props.readFailure} onRetry={props.onRetry}
-            reason={t('artifacts.browser.storageView.items.readFailed')} />
-        ) : <>
         {/* A failed name read heads the rows it leaves on the kind's label, on their sheet, as the foot's line does. */}
         {props.namesFailure && props.onRetryNames ? (
           <StorageReadRetryLine testID="storage:items:names-failed" failure={props.namesFailure} onRetry={props.onRetryNames}
@@ -974,8 +981,8 @@ function AccountStorageItems(
         ) : props.onMore ? (
           <StorageShowMoreLink testID="storage:items:more" onPress={props.onMore} disabled={props.loadingMore} />
         ) : null}
-        </>}
       </ItemGroup>
+      )}
     </>
   );
 }
@@ -1201,6 +1208,11 @@ function itemKindLabel(item: AccountStorageItem): string {
   if (item.kind === 'artifacts' && row && row.artifact.isDecrypted !== false) return artifactKindFact(row.kind, readArtifactCodeLanguage(row.artifact)).label;
   // One item is one of its kind: "Attachment", not the kind's plural name the chips use.
   return t(`artifacts.browser.storageView.kinds.itemNames.${item.kind}`);
+}
+
+/** An item whose name is its kind (an Artifact whose header is not read) has said its kind already: no row says it twice. */
+function itemKindSaid(item: AccountStorageItem): boolean {
+  return !item.pending && itemTitle(item) === itemKindLabel(item);
 }
 
 function itemIcon(item: AccountStorageItem): IconName {

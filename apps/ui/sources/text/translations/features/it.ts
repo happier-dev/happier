@@ -5988,7 +5988,6 @@ const detailPageTranslations = { it: {
             homeUnavailableTitle: 'Home non disponibile',
             contextTitle: 'Richiesto da',
             contextDescription: 'La sessione e l’agente che l’hanno chiesto.',
-            contextDescriptionNoSession: 'Chi ha fatto questa richiesta?',
             sessionOnHome: ({ home }) => `Una sessione su ${home}`,
             sessionElsewhere: 'Una sessione che non è su questo dispositivo',
             requesterYou: 'Tu',

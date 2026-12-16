@@ -35,10 +35,17 @@ export function StorageShowMoreLink({ testID, onPress, disabled }: Readonly<{
   );
 }
 
+/**
+ * A Storage read that failed with nothing of it listed yet: the page's own first read, or a filter's first read under a
+ * summary that did read. One quiet say-line names what could not be read and that nothing changed, with Retry and the
+ * typed cause one press away. A read whose earlier result stays listed uses `StorageReadRetryLine` instead.
+ */
 export function StorageFirstReadFailureSection(props: Readonly<{
   testID: string;
   failure?: ArtifactActionFailure | null;
   onRetry: () => void;
+  /** What could not be read, when it is not the whole page ("Items couldn’t be read."). */
+  reason?: string;
 }>) {
   const { testID, failure, onRetry } = props;
   const title = t('common.retry');
@@ -46,7 +53,7 @@ export function StorageFirstReadFailureSection(props: Readonly<{
   return (
     <StorageSaySection
       testID={`${testID}:say`}
-      lead={t('artifacts.browser.storageView.say.failed')}
+      lead={props.reason ?? t('artifacts.browser.storageView.say.failed')}
       text={t('artifacts.browser.storageView.say.failedBody')}
       trailing={<>
         <TextLinkButton testID={`${testID}:retry`} tone="strong" label={title} onPress={onRetry} />
