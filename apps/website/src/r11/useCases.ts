@@ -1495,7 +1495,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 title: 'Compare the funnel and search with the release',
-                detail: 'Every deploy is marked in Insights and in your Search Console history. Compare the signup funnel since the launch with the release before it, then find pages with many impressions and few clicks.',
+                detail: 'Every deploy is marked in Insights and in your Search Console history. Compare the signup funnel since the launch with the release before it, then find pages with many impressions and few clicks. In the 0.3 development version, a drop in finalized search clicks can also trigger a notice.',
                 featureSlug: '/features/insights',
                 featureLabel: 'Insights',
                 shot: {

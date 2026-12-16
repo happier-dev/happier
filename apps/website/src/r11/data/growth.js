@@ -813,7 +813,7 @@ export default {
       id: 'search-console',
       eyebrow: 'SEARCH CONSOLE',
       title: 'Search Console history aligned with your releases',
-      lede: 'Connect Google Search Console with Google sign-in, or use a service account JSON key for a team or CI setup. Machine-placed sites sync final daily totals, top queries and pages into local SQLite; Cloud-placed sites keep syncing while your Machines are offline once you opt in. Reuse Account keyword lists with target URLs so authorized coding Sessions receive matched SEO context, track source-level referrals, and turn on the opt-in SEO deploy-impact learning workflow to save editable takeaways after releases.',
+      lede: 'Connect Google Search Console with Google sign-in, or use a service account JSON key for a team or CI setup. Machine-placed sites sync final daily totals, top queries and pages into local SQLite; Cloud-placed sites keep syncing while your Machines are offline once you opt in. The 0.3 development version can notify you when clicks drop across finalized Search Console reporting windows. Reuse Account keyword lists with target URLs so authorized coding Sessions receive matched SEO context, track source-level referrals, and turn on the opt-in SEO deploy-impact learning workflow to save editable takeaways after releases.',
       html: SEARCH_HTML,
       mount: mountSearch,
     },

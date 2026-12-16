@@ -9,6 +9,8 @@ import fastify from 'fastify';
 import tweetnacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { prepareScheduledMediaKeyHandoff } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { frameSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
@@ -583,7 +585,8 @@ describe('Growth worker SQLite execution', () => {
             year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(Date.now());
         const today = ['year', 'month', 'day'].map(type => californiaParts.find(part => part.type === type)?.value).join('-');
         const previousFinalDate = new Date(Date.parse(today) - 7 * 86_400_000).toISOString().slice(0, 10);
-        const nextFinalDate = new Date(Date.parse(previousFinalDate) + 86_400_000).toISOString().slice(0, 10);
+        const date = (days: number) => new Date(Date.parse(previousFinalDate) + days * 86_400_000).toISOString().slice(0, 10);
+        const nextFinalDate = date(1);
         expect(await store.writeSiteRows(siteId, 1, [{ kind: 'site',
             id: 'gsc-sync-state:sc-domain:example.com',
             value: { property: 'sc-domain:example.com', latestFinalDate: previousFinalDate },
@@ -596,9 +599,15 @@ describe('Growth worker SQLite execution', () => {
             const body = JSON.parse(new TextDecoder().decode(init?.body as Uint8Array)) as {
                 dimensions: string[]; startDate: string; endDate: string;
             };
+            if (body.dimensions[0] === 'date' && body.startDate === date(-55)) {
+                expect(body.endDate).toBe(nextFinalDate);
+                return new Response(JSON.stringify({ rows: [[-54, 50], [-27, 10], [0, 33], [1, 2]].map(([days, clicks]) =>
+                    ({ keys: [date(days!)], clicks, impressions: 100, ctr: clicks! / 100, position: 3 })) }), { status: 200 });
+            }
             if (body.dimensions[0] === 'date') {
                 expect(body.startDate >= nextFinalDate).toBe(true);
                 expect(body.endDate >= body.startDate).toBe(true);
+                if (body.startDate > nextFinalDate) return new Response(JSON.stringify({ rows: [] }), { status: 200 });
             }
             const key = body.dimensions[0] === 'date' ? body.startDate
                 : body.dimensions[0] === 'query' ? 'happier' : 'https://example.com/';
@@ -631,19 +640,23 @@ describe('Growth worker SQLite execution', () => {
             value: { syncedAt: expect.any(Number) },
         }]);
         expect(await db.accountChange.count({ where: { accountId: requester.id, kind: 'pluginDomain' } })).toBe(1);
-        expect(fetch).toHaveBeenCalledTimes(4);
+        const notices = () => db.artifact.findMany({ where: { accountId: { in: [requester.id, otherAccount.id] } },
+            select: { accountId: true, kind: true } }).then(rows => rows.filter(row =>
+                decodeArtifactKindV1(row.kind).kindHint === ACCOUNT_NOTICE_ARTIFACT_KIND_V1).map(row => row.accountId));
+        expect(await notices()).toEqual([requester.id]);
+        expect(fetch).toHaveBeenCalledTimes(5);
         const refused = await create('Foreign GSC', foreignSecret);
         expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
         await vi.waitFor(async () => expect(await db.automationRun.findFirstOrThrow({ where: { automationId: refused.id },
             select: { state: true, errorCode: true } })).toEqual({ state: 'failed', errorCode: 'binding_not_found' }), { timeout: 3_000 });
-        expect(fetch).toHaveBeenCalledTimes(4);
+        expect(fetch).toHaveBeenCalledTimes(5);
         const legacyOAuth = await secret(requester.id, JSON.stringify({ type: 'oauth',
             clientId: 'gsc-client', refreshToken: 'legacy-refresh' }));
         const legacyRun = await create('Legacy standalone OAuth', legacyOAuth);
         expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
         await vi.waitFor(async () => expect(await db.automationRun.findFirstOrThrow({ where: { automationId: legacyRun.id },
             select: { state: true, errorCode: true } })).toEqual({ state: 'failed', errorCode: 'reauth_required' }), { timeout: 3_000 });
-        expect(fetch).toHaveBeenCalledTimes(4);
+        expect(fetch).toHaveBeenCalledTimes(5);
         const ref = { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'gsc-one' };
         const created = await mutateQualifiedConnectedServiceCredential({ accountId: requester.id, ref,
             expectedCredentialRevision: null, authenticationModeId: 'oauth',
@@ -670,6 +683,7 @@ describe('Growth worker SQLite execution', () => {
         expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
         await vi.waitFor(async () => expect(await db.automationRun.findFirstOrThrow({ where: { automationId: oauthRun.id },
             select: { state: true, errorCode: true } })).toEqual({ state: 'succeeded', errorCode: null }), { timeout: 3_000 });
+        expect(await notices()).toEqual([requester.id]);
         const rotated = await readQualifiedConnectedServiceCredential({ accountId: requester.id, ref });
         expect(rotated.status).toBe('resolved');
         if (rotated.status === 'resolved') expect(JSON.stringify(rotated.credential.content)).toContain('rotated-refresh');

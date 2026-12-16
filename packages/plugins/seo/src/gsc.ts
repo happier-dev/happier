@@ -4,6 +4,7 @@ import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions
 import { growthPlacementHasCloudHistory } from '@happier-dev/plugin-sdk/protocol';
 import { defineProtocolLiteral, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import type { DaemonDatabase } from '@happier-dev/plugin-sdk/storage';
+import { CRITICAL_NOTIFICATION } from './history.js';
 import { GSC_API_ORIGIN, GSC_INSPECT_ORIGIN, GSC_PURPOSE, gscAccountRef } from './gscContract.js';
 import { collectPages, GSC_DAILY_SQL, GSC_DEPLOYS_SQL, GSC_DIMENSION_SQL, GSC_LATEST_FINAL_SQL, GSC_UNOBSERVED_SQL, openSeoDatabase, readJsonPage } from './database.js';
 import { keywordCannibalization, trackedKeywords } from './keywords.js';
@@ -157,7 +158,49 @@ function createSearchClient(property: string, headers: Readonly<Record<string, s
     };
 }
 
-async function fetchSearchRows(search: ReturnType<typeof createSearchClient>, latest: string | null, now: number) {
+type SearchDecay = { kind: 'declined'; previousClicks: number; currentClicks: number; windowEnd: string }
+    | { kind: 'unavailable'; code: string };
+
+function compareFinalClickWindows(rows: readonly SearchRow[], end: string) {
+    const currentStart = offset(end, -27);
+    const previousStart = offset(end, -55);
+    let previousClicks = 0;
+    let currentClicks = 0;
+    for (const { keys: [key], clicks } of rows) {
+        if (key < previousStart || key > end) continue;
+        if (key < currentStart) previousClicks += clicks;
+        else currentClicks += clicks;
+    }
+    return previousClicks >= 50 && currentClicks * 10 <= previousClicks * 7
+        ? { previousClicks, currentClicks } : null;
+}
+
+async function readSearchDecay(search: ReturnType<typeof createSearchClient>, previousEnd: string, windowEnd: string,
+    signal: AbortSignal): Promise<SearchDecay | null> {
+    try {
+        const rows = await search(['date'], { startDate: offset(previousEnd, -55), endDate: windowEnd });
+        // A final Search Console date query omits dates without observations. The two
+        // comparisons cover the previous and current finalized cutoffs in the same response.
+        if (rows.length >= SEARCH_ANALYTICS_ROW_LIMIT || compareFinalClickWindows(rows, previousEnd)) return null;
+        const decline = compareFinalClickWindows(rows, windowEnd);
+        return decline ? { kind: 'declined', ...decline, windowEnd } : null;
+    } catch (error) {
+        signal.throwIfAborted();
+        return { kind: 'unavailable', code: error instanceof PluginError ? error.code : 'gsc_unavailable' };
+    }
+}
+
+export function projectSearchDecayNotice(siteId: string, decay: SearchDecay | null) {
+    if (decay?.kind !== 'declined') return null;
+    return {
+        itemId: `search-decay:${siteId}:${decay.windowEnd}`,
+        type: 'update' as const,
+        title: 'Search Console clicks declined',
+        body: `The latest finalized 28 days received ${decay.currentClicks} clicks. The preceding 28 days received ${decay.previousClicks}. Open Search to compare them.`,
+    };
+}
+
+async function fetchSearchRows(search: ReturnType<typeof createSearchClient>, latest: string | null, now: number, signal: AbortSignal) {
     const endDate = californiaDate(now);
     const startDate = latest ? offset(latest, 1) : backfillStart(endDate);
     const daily = startDate <= endDate ? await search(['date'], { startDate, endDate }) : [];
@@ -165,8 +208,12 @@ async function fetchSearchRows(search: ReturnType<typeof createSearchClient>, la
     const windowEnd = latestFinalDate || offset(endDate, -1);
     const windowStart = offset(windowEnd, -27);
     const window = { startDate: windowStart, endDate: windowEnd };
-    const [queries, pages] = await Promise.all([search(['query'], window), search(['page'], window)]);
-    return { daily, queries, pages, latestFinalDate: latestFinalDate || null, windowStart, windowEnd };
+    const [queries, pages, decay] = await Promise.all([
+        search(['query'], window),
+        search(['page'], window),
+        latest && latestFinalDate > latest ? readSearchDecay(search, latest, latestFinalDate, signal) : null,
+    ]);
+    return { daily, queries, pages, latestFinalDate: latestFinalDate || null, windowStart, windowEnd, decay };
 }
 
 export function fetchHostedGscSync(input: {
@@ -180,7 +227,7 @@ export function fetchHostedGscSync(input: {
         throw new PluginError({ code: 'invalid_input' });
     }
     return fetchSearchRows(createSearchClient(gscProperty, { authorization: `Bearer ${accessToken}` }, http, signal),
-        latestFinalDate ?? null, Date.now());
+        latestFinalDate ?? null, Date.now(), signal);
 }
 
 export async function syncSearch(input: ReturnType<typeof gscSyncInput.parse>, context: PluginInvocationContext, publish: (siteId: string) => void): Promise<JsonValue> {
@@ -196,7 +243,7 @@ export async function syncSearch(input: ReturnType<typeof gscSyncInput.parse>, c
     const latest = storageProperty === property ? await getLatestFinalDate(db, site.id, property, signal) : null;
     const now = Date.now();
     const search = await searchClient(site, input.connectedAccount, context);
-    const { daily, queries, pages, latestFinalDate, windowStart, windowEnd } = await fetchSearchRows(search, latest, now);
+    const { daily, queries, pages, latestFinalDate, windowStart, windowEnd, decay } = await fetchSearchRows(search, latest, now, signal);
     await writeSiteHistory(site.id, context, () => db.transaction(async tx => {
         const scope = { siteId: site.id, source: 'gsc' as const, property };
         await replaceSearchWindow(tx, scope, ['query', 'page'], windowStart, windowEnd, signal);
@@ -207,7 +254,20 @@ export async function syncSearch(input: ReturnType<typeof gscSyncInput.parse>, c
                     incomplete: values.length === SEARCH_ANALYTICS_ROW_LIMIT }))), signal);
     }, { signal }));
     publish(site.id);
-    return { latestFinalDate, dailyRows: daily.length, queries: queries.length, pages: pages.length };
+    const notice = projectSearchDecayNotice(site.id, decay);
+    let notification: JsonValue = null;
+    if (decay?.kind === 'unavailable') notification = { status: 'failed', code: decay.code };
+    if (notice) {
+        try {
+            notification = { status: 'attempted', ...await context.services.notifications.send({
+                ...notice, clientRequestId: notice.itemId, categoryId: CRITICAL_NOTIFICATION,
+                data: { siteId: site.id, windowEnd },
+            }, { signal }) };
+        } catch (error) {
+            notification = { status: 'failed', code: error instanceof PluginError ? error.code : 'seo_regression_notification_failed' };
+        }
+    }
+    return { latestFinalDate, dailyRows: daily.length, queries: queries.length, pages: pages.length, ...(notification ? { notification } : {}) };
 }
 
 type DimensionRow = Metrics & { key: string; windowStart: string; windowEnd: string; incomplete: boolean };

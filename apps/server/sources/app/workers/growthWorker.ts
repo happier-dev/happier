@@ -229,15 +229,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     const notify = async () => {
                         try {
                             const notice = projectNotice(comparison);
-                            if (!notice || postCommitSignal.aborted) return;
-                            const [{ writeAccountNotice }, { SEO_PLUGIN_ID }] = await Promise.all([
-                                import('@/app/activity/writeAccountNotice'), import('@happier-dev/seo-protocol/v1'),
-                            ]);
-                            await writeAccountNotice({
-                                accountId: attempt.accountId, title: notice.title, logModule: 'growth-worker',
-                                body: { v: 1, source: { kind: 'plugin', pluginId: SEO_PLUGIN_ID, itemId: notice.itemId },
-                                    type: notice.type, resolved: false, body: notice.body },
-                            });
+                            if (notice) await deliverGrowthNotice(attempt.accountId, claim.runId, postCommitSignal, notice);
                         } catch (error) {
                             if (postCommitSignal.aborted) return;
                             warn({ module: 'growth-worker', runId: claim.runId,
@@ -499,6 +491,24 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
     return worker;
 }
 
+async function deliverGrowthNotice(accountId: string, runId: string, signal: AbortSignal,
+    notice: Readonly<{ itemId: string; type: 'update'; title: string; body: string }>) {
+    if (signal.aborted) return;
+    try {
+        const [{ writeAccountNotice }, { SEO_PLUGIN_ID }] = await Promise.all([
+            import('@/app/activity/writeAccountNotice'), import('@happier-dev/seo-protocol/v1'),
+        ]);
+        await writeAccountNotice({
+            accountId, title: notice.title, logModule: 'growth-worker',
+            body: { v: 1, source: { kind: 'plugin', pluginId: SEO_PLUGIN_ID, itemId: notice.itemId },
+                type: notice.type, resolved: false, body: notice.body },
+        });
+    } catch (error) {
+        if (!signal.aborted) warn({ module: 'growth-worker', runId,
+            errorName: error instanceof Error ? error.name : 'unknown' }, 'Could not deliver SEO notice');
+    }
+}
+
 /** Execute one consented Search Console sync for the requester's Cloud site. */
 async function executeGscSync(job: GscSyncJob, env: NodeJS.ProcessEnv, signal: AbortSignal,
     attempt: CloudGrowthAttempt): Promise<GscSyncResult> {
@@ -539,7 +549,8 @@ async function executeGscSync(job: GscSyncJob, env: NodeJS.ProcessEnv, signal: A
         const latestFinalDate = previousValue && typeof previousValue === 'object' && !Array.isArray(previousValue)
             && 'latestFinalDate' in previousValue && typeof previousValue.latestFinalDate === 'string'
             ? previousValue.latestFinalDate : undefined;
-        const { exchangeGscServiceAccountToken, parseHostedGscCredential } = await import('@happier-dev/plugins-seo/hosted');
+        const { exchangeGscServiceAccountToken, parseHostedGscCredential, projectSearchDecayNotice } =
+            await import('@happier-dev/plugins-seo/hosted');
         const { createFetchPluginHttpRuntime } = await import('@happier-dev/cli-common/plugins/http');
         let accessToken: string;
         if ('ref' in grant.value) {
@@ -594,7 +605,13 @@ async function executeGscSync(job: GscSyncJob, env: NodeJS.ProcessEnv, signal: A
                 })),
         ];
         const written = await store.writeGscSnapshot(job.siteId, placement.revision, job.gscProperty, rows);
-        return written.ok ? { ok: true, value } : written;
+        if (!written.ok) return written;
+        const notice = projectSearchDecayNotice(job.siteId, value.decay);
+        if (notice) await deliverGrowthNotice(job.requesterAccountId, attempt.runId, signal, notice);
+        if (value.decay?.kind === 'unavailable' && !signal.aborted) {
+            warn({ module: 'growth-worker', runId: attempt.runId, errorCode: value.decay.code }, 'Could not compare finalized Search Console clicks');
+        }
+        return { ok: true, value };
     } catch (error) {
         return growthFailure(error, signal);
     }

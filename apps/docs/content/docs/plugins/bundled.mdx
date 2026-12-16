@@ -200,6 +200,8 @@ In Keywords, choose **New list** to name a reusable list and enter one keyword p
 
 For a Cloud-placed site, daily Search Console sync can run from Home while your Machines are offline. Select a Home-managed Saved Secret with hosted sync permission so Home can use it for the scheduled run.
 
+In the 0.3 development source, Search Console sync sends a critical search notice when a site’s clicks fall by at least 30% between consecutive finalized 28-day windows and the earlier window had at least 50 clicks. The notice can fire again after clicks recover.
+
 Link the site to a deployment Environment, enable the post-deploy crawl and publish the site’s IndexNow key file. For a Cloud-placed site, Home checks that file on the serving site before submitting changed URLs, even while your Machines are offline. The public key travels with the Cloud crawl inputs when you move the site.
 
 | Plugin | Id | What it does |

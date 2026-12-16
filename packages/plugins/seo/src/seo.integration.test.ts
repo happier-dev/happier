@@ -1911,6 +1911,53 @@ describe('SEO daemon Actions', () => {
         expect(await action('gsc/report', { siteId: site.id })).toMatchObject({ daily: [expect.objectContaining({ impressions: 50 })] });
     });
 
+    it('sends one Search Console decay notice per final downturn and re-arms after recovery', async () => {
+        const origin = Date.parse('2026-03-01T00:00:00Z');
+        const date = (days: number) => new Date(origin + days * 86_400_000).toISOString().slice(0, 10);
+        const requests: { dimensions: string[]; startDate: string; endDate: string; dataState: string }[] = [];
+        let finalDay = 55;
+        const { site, action, notifications } = await hostFixture('https://decay.example', {
+            vendorRequest: async request => {
+                expect(request.url).toMatch(/^https:\/\/www\.googleapis\.com\/webmasters\/.+\/searchAnalytics\/query$/);
+                const input = JSON.parse(new TextDecoder().decode(request.body)) as (typeof requests)[number];
+                requests.push(input);
+                const rows = [];
+                if (input.dimensions[0] === 'date') {
+                    for (let day = 0; day <= finalDay; day++) {
+                        const key = date(day);
+                        if (key < input.startDate || key > input.endDate) continue;
+                        const clicks = (day >= 56 && day <= 69) || day >= 126 ? 1 : 4;
+                        rows.push({ keys: [key], clicks, impressions: 20, ctr: clicks / 20, position: 11 });
+                    }
+                }
+                return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ rows })) };
+            },
+        });
+        const connectedAccount = { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search' };
+        const sync = () => action('gsc/sync', { siteId: site.id, connectedAccount });
+        await expect(sync()).resolves.toMatchObject({ latestFinalDate: date(55) });
+        expect(notifications).toHaveLength(0);
+        expect(requests).toHaveLength(3);
+
+        for (const [end, expectedNotices] of [[69, 1], [70, 1], [125, 1], [139, 2]] as const) {
+            const previousFinalDay = finalDay;
+            finalDay = end;
+            const requestOffset = requests.length;
+            await expect(sync()).resolves.toMatchObject({ latestFinalDate: date(end) });
+            const phase = requests.slice(requestOffset);
+            expect(phase).toHaveLength(4);
+            expect(phase.filter(input => input.dimensions[0] === 'date')).toEqual([
+                expect.objectContaining({ startDate: date(previousFinalDay + 1), dataState: 'final' }),
+                expect.objectContaining({ startDate: date(previousFinalDay - 55), endDate: date(end), dataState: 'final' }),
+            ]);
+            expect(notifications).toHaveLength(expectedNotices);
+        }
+        const previousRequests = requests.length;
+        await sync();
+        expect(requests.slice(previousRequests).map(input => input.dimensions)).toEqual([['date'], ['query'], ['page']]);
+        expect(notifications).toHaveLength(2);
+    });
+
     it('starts both dimension requests once the final daily window is known', async () => {
         const { baseUrl } = await siteFixture();
         const { site, action, searchRequests, searchBoundary } = await hostFixture(baseUrl);
