@@ -282,4 +282,46 @@ describe('waitForExecutionRunTerminal', () => {
     expect(readRun).toHaveBeenCalledOnce();
     expect(waitForTerminal).not.toHaveBeenCalled();
   });
+
+  it('reads once on entry before parking on waitForChange for change/attention conditions', async () => {
+    vi.useFakeTimers();
+    try {
+      let data = { run: { status: 'running', attention: undefined as undefined | { kind: 'permission_required'; requestIds: string[] } } };
+      const listeners = new Set<() => void>();
+      const readRun = vi.fn(async () => ({ ok: true as const, data }));
+      const waitForChange = vi.fn((_id: string, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
+        const wake = () => { cleanup(); resolve(); };
+        const abort = () => { cleanup(); reject(signal?.reason); };
+        const cleanup = () => { listeners.delete(wake); signal?.removeEventListener('abort', abort); };
+        listeners.add(wake);
+        signal?.addEventListener('abort', abort, { once: true });
+      }));
+      const wait = waitForExecutionRunTerminal({
+        runId: 'run_1',
+        timeoutMs: null,
+        condition: 'change',
+        after: { run: { status: 'running' } },
+        readRun,
+        waitForTerminal: async () => { throw new Error('snapshot must use changes'); },
+        waitForChange,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      // Must perform exactly 1 initial read before parking on waitForChange (not 2).
+      expect(readRun).toHaveBeenCalledTimes(1);
+      expect(waitForChange).toHaveBeenCalledTimes(1);
+      expect(listeners.size).toBe(1);
+
+      // Genuine change wakes once and reads once to produce the changed snapshot.
+      data = { run: { status: 'running', attention: { kind: 'permission_required', requestIds: ['req_1'] } } };
+      for (const wake of [...listeners]) wake();
+      await expect(wait).resolves.toMatchObject({
+        ok: true,
+        status: 'running',
+        disposition: 'snapshot',
+        result: data,
+      });
+      expect(readRun).toHaveBeenCalledTimes(2);
+      expect(listeners.size).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
 });

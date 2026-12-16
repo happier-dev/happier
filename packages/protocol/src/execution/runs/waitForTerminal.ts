@@ -127,13 +127,16 @@ export async function waitForExecutionRunTerminal<TData, TFailure extends Execut
   const now = args.now ?? Date.now;
   const deadlineMs = timeoutMs === null ? null : now() + timeoutMs;
   const condition = args.condition ?? 'terminal';
+  const normalizedAfter = condition === 'change' && args.after !== undefined
+    ? JSON.parse(JSON.stringify(args.after))
+    : undefined;
   const match = (data: TData): ExecutionRunWaitLoopResult<TData, TFailure> | null => {
     const status = readExecutionRunStatus(data);
     if (condition === 'change') {
       // Compare the transport shape, not property insertion order or optional
       // undefined values omitted by JSON delivery. Reuse the Protocol comparator.
       return args.after === undefined || !sameStrictJsonValue(
-        JSON.parse(JSON.stringify(data)), JSON.parse(JSON.stringify(args.after)),
+        JSON.parse(JSON.stringify(data)), normalizedAfter,
       )
         ? { ok: true, status: ExecutionRunStatusSchema.parse(status), disposition: 'snapshot', result: data } : null;
     }
@@ -146,18 +149,42 @@ export async function waitForExecutionRunTerminal<TData, TFailure extends Execut
   };
 
   args.signal?.throwIfAborted();
-  const initial = await args.readRun({ runId: args.runId });
-  if (!initial.ok) return initial;
-  const initialMatch = match(initial.data);
-  // A public terminal projection can precede transcript/retained completion
-  // custody. Only passive snapshots and attention bypass that host barrier.
-  if (initialMatch && 'disposition' in initialMatch) return initialMatch;
-  // The initial snapshot is asynchronous. Re-check before creating the terminal
-  // observation so an abort delivered during that read cannot be lost before
-  // the listener below is attached.
-  args.signal?.throwIfAborted();
-
   const terminalObserverAbort = new AbortController();
+  // Register the change observer before the initial read so an unmatched wait
+  // parks directly on that observation instead of issuing an immediate second
+  // readRun before any change occurs.
+  const preArmChange = condition !== 'terminal'
+    && !(condition === 'change' && args.after === undefined)
+    && args.waitForChange !== undefined;
+  let pendingChange: Promise<void> | null = preArmChange
+    ? args.waitForChange!(args.runId, terminalObserverAbort.signal)
+    : null;
+  void pendingChange?.catch(() => {});
+
+  let initial: ExecutionRunWaitReadResult<TData, TFailure>;
+  let initialMatch: ExecutionRunWaitLoopResult<TData, TFailure> | null;
+  try {
+    initial = await args.readRun({ runId: args.runId });
+    if (!initial.ok) {
+      terminalObserverAbort.abort(createAbortError());
+      return initial;
+    }
+    initialMatch = match(initial.data);
+    // A public terminal projection can precede transcript/retained completion
+    // custody. Only passive snapshots and attention bypass that host barrier.
+    if (initialMatch && 'disposition' in initialMatch) {
+      terminalObserverAbort.abort(createAbortError());
+      return initialMatch;
+    }
+    // The initial snapshot is asynchronous. Re-check before creating the terminal
+    // observation so an abort delivered during that read cannot be lost before
+    // the listener below is attached.
+    args.signal?.throwIfAborted();
+  } catch (error) {
+    terminalObserverAbort.abort(createAbortError());
+    throw error;
+  }
+
   let conditionResult: ExecutionRunWaitLoopResult<TData, TFailure> | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let onAbort: (() => void) | null = null;
@@ -167,6 +194,12 @@ export async function waitForExecutionRunTerminal<TData, TFailure extends Execut
         if (!args.waitForChange) throw new Error('Execution-run condition observation requires the owner change source');
         while (true) {
           terminalObserverAbort.signal.throwIfAborted();
+          if (pendingChange !== null) {
+            const armed = pendingChange;
+            pendingChange = null;
+            await armed;
+            continue;
+          }
           const change = args.waitForChange(args.runId, terminalObserverAbort.signal);
           // Keep an abort rejection handled even when the re-read matches first.
           void change.catch(() => {});
