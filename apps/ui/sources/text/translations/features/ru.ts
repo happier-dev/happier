@@ -1136,6 +1136,9 @@ const pluginPublishTranslations = {
         pushSource: 'Отправить исходный код', createRelease: 'Создать релиз GitHub', createRepository: 'Создать репозиторий',
         repositoryName: 'Имя репозитория', repositoryOwner: 'Владелец репозитория', noIconResources: 'Добавьте в проект ресурс PNG, включаемый в пакет, чтобы выбрать значок.',
         ready: 'Готово', passed: 'Пройдено', notConfigured: 'Не настроено', machineRequired: 'Выберите машину, чтобы подготовить и опубликовать.', notRun: 'Ещё не запускалось', running: 'Выполняется…',
+        chooseProject: 'Откройте проект плагина в разделе «Разработка», чтобы опубликовать его.', openDevelopment: 'Открыть «Разработку»',
+        machinesReadFailed: 'Не удалось загрузить машины этого Home.', machinesSignedOut: 'Войдите в этот Home снова, чтобы публиковать с его машин.',
+        machinesMissingHome: 'Этого Home нет на этом устройстве. Добавьте его в Homes, чтобы публиковать с его машин.', openHomes: 'Открыть Homes',
         githubReviewUnknown: 'Проверьте репозиторий и релиз в GitHub перед повтором неподтверждённой операции.',
     },
 } as const;

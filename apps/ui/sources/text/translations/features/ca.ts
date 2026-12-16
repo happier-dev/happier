@@ -1133,6 +1133,9 @@ const pluginPublishTranslations = {
         pushSource: 'Puja el codi font', createRelease: 'Crea una versió a GitHub', createRepository: 'Crea un repositori',
         repositoryName: 'Nom del repositori', repositoryOwner: 'Propietari del repositori', noIconResources: 'Afegeix al projecte un recurs PNG inclòs al paquet per triar una icona.',
         ready: 'A punt', passed: 'Superat', notConfigured: 'Sense configurar', machineRequired: 'Tria una màquina per preparar i publicar.', notRun: 'Encara no s’ha executat', running: 'En curs…',
+        chooseProject: 'Obre un projecte de connector a Desenvolupament per publicar-lo.', openDevelopment: 'Obre Desenvolupament',
+        machinesReadFailed: 'No s’han pogut carregar les màquines d’aquesta Home.', machinesSignedOut: 'Torna a iniciar sessió en aquesta Home per publicar des de les seves màquines.',
+        machinesMissingHome: 'Aquesta Home no és en aquest dispositiu. Afegeix-la a Homes per publicar des de les seves màquines.', openHomes: 'Obre Homes',
         githubReviewUnknown: 'Revisa el repositori i la versió a GitHub abans de tornar a provar una operació sense confirmar.',
     },
 } as const;

@@ -258,3 +258,26 @@ function projectCandidateState(
             return Object.freeze({ kind: 'revoked', target, snapshot: candidate });
     }
 }
+
+/**
+ * What a page scoped to one Machine still needs before it can act, from this selection alone: nothing (a target is
+ * chosen; its own state says whether it can run), the Home's list (still loading), a first Machine (the settled list is
+ * empty), a choice (the list has Machines but none is chosen), or the list's typed refusal.
+ */
+export type MachineAdministrationTargetNeedV1 =
+    | Readonly<{ kind: 'selected' }>
+    | Readonly<{ kind: 'loading' }>
+    | Readonly<{ kind: 'noMachine' }>
+    | Readonly<{ kind: 'choose' }>
+    | Readonly<{ kind: 'refused'; status: Exclude<MachineInventoryReadStatus, 'idle' | 'loading'> }>;
+
+export function readMachineAdministrationTargetNeed(
+    selection: Readonly<{ state: MachineAdministrationTargetStateV1; candidates: readonly MachineAdministrationCandidateV1[];
+        inventoryStatus?: MachineInventoryReadStatus }>,
+): MachineAdministrationTargetNeedV1 {
+    if (selection.state.kind !== 'unselected') return { kind: 'selected' };
+    const status = selection.inventoryStatus ?? 'loading';
+    if (status === 'loading') return { kind: 'loading' };
+    if (status !== 'idle') return { kind: 'refused', status };
+    return selection.candidates.length === 0 ? { kind: 'noMachine' } : { kind: 'choose' };
+}

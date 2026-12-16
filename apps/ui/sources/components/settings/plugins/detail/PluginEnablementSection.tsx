@@ -23,7 +23,13 @@ export function PluginEnablementSection(props: Readonly<{
     installed: InstalledPluginEntry;
     /** The Machine "On this machine" means; beside the Plugins page no header chip names it. */
     machineLabel: string | null;
+    /** The Machine switches wait while the Machine can't act or a change is in flight. */
     disabled: boolean;
+    /**
+     * "Who can use it" is the Account intent: it waits only for this plugin's own change in flight, never for the
+     * Machine (a Machine whose registry did not load leaves it editable).
+     */
+    projectScopeBusy: boolean;
     onChange: (action: 'enable' | 'disable', scope: EnablementScope) => void;
 }>) {
     const { installed } = props;
@@ -56,7 +62,7 @@ export function PluginEnablementSection(props: Readonly<{
                 );
             })}
             {/* Who can use it: the same Account intent, narrowed to chosen Projects. */}
-            <PluginProjectScopeItem pluginId={installed.pluginId} disabled={props.disabled} />
+            <PluginProjectScopeItem pluginId={installed.pluginId} disabled={props.projectScopeBusy} />
         </ItemGroup>
     );
 }

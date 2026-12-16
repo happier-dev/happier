@@ -32,9 +32,10 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 const push = vi.hoisted(() => vi.fn());
+const PUBLISH_ROUTE = { projectRoot: '/project', machineId: 'publisher-machine', serverIdentityId: 'srv_publisher' };
+const route = vi.hoisted(() => ({ params: null as Record<string, string> | null }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
-    pathname: '/settings/plugins/publish', params: { projectRoot: '/project', machineId: 'publisher-machine',
-        serverIdentityId: 'srv_publisher' }, router: { push },
+    pathname: '/settings/plugins/publish', params: () => route.params ?? PUBLISH_ROUTE, router: { push },
 }).module);
 vi.mock('@/sync/domains/state/browserRecordStorage', async () => (await import('@/dev/testkit/mocks/browserRecordStorage')).createBrowserRecordStorageModuleMock());
 const modal = vi.hoisted(() => ({ show: vi.fn() }));
@@ -107,7 +108,7 @@ beforeEach(async () => {
     answer('plugins.dev.publication.prepare', report);
     modal.show.mockReset().mockReturnValue('connect');
 });
-afterEach(async () => { vi.unstubAllGlobals(); standardCleanup(); await disconnectActiveServerConnection(); await homes.reset(); });
+afterEach(async () => { route.params = null; vi.unstubAllGlobals(); standardCleanup(); await disconnectActiveServerConnection(); await homes.reset(); });
 const mount = (projectRoot = '/project') => renderHook(() => usePluginPublish({ projectRoot,
     initialTarget: { machineId: 'publisher-machine', serverIdentityId: 'srv_publisher' } }));
 
@@ -253,6 +254,162 @@ describe('mounted plugin publisher', () => {
         await screen.unmount();
         expect(await invoke(publish.id)).toMatchObject({ ok: false });
     });
+    describe('asks for what publishing needs before its editable surface mounts', () => {
+        async function mountPublisher(serverUrl = 'https://publisher.test') {
+            const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+            const { MainAppTabStateProvider } = await import('@/components/navigation/mobile/chrome/MainAppTabStateProvider');
+            const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+            const { CurrentUiContextProvider, useOptionalCurrentUiContextReader } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+            const { PluginPublishScreen } = await import('./PluginPublishScreen');
+            const { t } = await import('@/text');
+            const credentials = (await TokenStorage.getCredentialsForServerUrl(serverUrl))!;
+            let reader: ReturnType<typeof useOptionalCurrentUiContextReader>;
+            function Observe() { reader = useOptionalCurrentUiContextReader(); return null; }
+            const screen = await renderScreen(React.createElement(InjectedAuthProvider, { credentials,
+                children: React.createElement(MainAppTabStateProvider, null, React.createElement(AppPaneProvider, null,
+                    React.createElement(CurrentUiContextProvider, null, React.createElement(Observe), React.createElement(PluginPublishScreen)))),
+            }));
+            // The draft patch and publication mode belong to the editable surface (VP-07).
+            const draftCommands = () => (reader?.readCurrentUiContext()?.commands ?? [])
+                .filter(value => value.title === t('settingsPlugins.publish.patchDraft') || value.title === t('settingsPlugins.publish.publicationMode'))
+                .map(value => value.title).sort();
+            return { screen, draftCommands, t };
+        }
+        // The Home's Machine list is what the selection owner reads when no target is chosen: answer it with the
+        // same rows the sync inventory carries, so an unanswered list (a typed read error) is not mistaken for either.
+        async function publishHomeMachines(machines: ReturnType<typeof createMachineFixture>[]) {
+            homes.answer(serverId, '/v1/machines', { body: machines.map(machine =>
+                createPlainMachineRowFixture({ id: machine.id, accountId: 'publisher-owner', machine })) });
+            await publishMachineInventoryForTest({ serverId, accountId: 'publisher-owner' }, machines);
+        }
+        // Which prerequisite the page shows, so a wrong state names itself instead of waiting out the test.
+        const shownPrerequisite = (screen: Awaited<ReturnType<typeof renderScreen>>) =>
+            ['loading', 'refused', 'noMachine', 'choose', 'project'].find(kind => screen.findByTestId(`plugin-publish.prerequisite.${kind}`) !== null)
+                ?? (screen.findByTestId('plugin-publish.submit') !== null ? 'form' : 'none');
+        const editable = (screen: Awaited<ReturnType<typeof renderScreen>>) => ({
+            form: screen.findByTestId('plugin-publish.submit') !== null,
+            footer: screen.findByTestId('plugin-publish.footer.reason') !== null || screen.findByTestId('plugin-publish.submit') !== null,
+        });
+
+        it('mounts the form, footer and draft commands once a project and a Machine are chosen', async () => {
+            await activateAccount();
+            const { screen, draftCommands, t } = await mountPublisher();
+            await vi.waitFor(() => expect(screen.findByTestId('plugin-publish.submit')).not.toBeNull());
+            await vi.waitFor(() => expect(draftCommands()).toEqual([t('settingsPlugins.publish.patchDraft'), t('settingsPlugins.publish.publicationMode')].sort()));
+            for (const state of ['noMachine', 'choose', 'project', 'loading', 'refused']) {
+                expect(screen.findByTestId(`plugin-publish.prerequisite.${state}`)).toBeNull();
+            }
+            await screen.unmount();
+        });
+
+        it('offers Add a machine on the publisher\'s Home, with no form, footer or draft commands, when the Home has no Machine', async () => {
+            route.params = { projectRoot: '/project' };
+            await activateAccount();
+            await publishHomeMachines([]);
+            const { screen, draftCommands } = await mountPublisher();
+            await vi.waitFor(() => expect(shownPrerequisite(screen)).toBe('noMachine'), { timeout: 5_000 });
+            expect(editable(screen)).toEqual({ form: false, footer: false });
+            expect(draftCommands()).toEqual([]);
+            await screen.pressByTestIdAsync('plugin-publish.prerequisite.noMachine:action');
+            expect((modal.show.mock.calls.at(-1)?.[0] as { chrome?: { testID?: string } }).chrome?.testID).toBe('machine-add-sheet');
+            await screen.unmount();
+        });
+
+        it('leads to the Machine chip when Machines exist but none is chosen', async () => {
+            route.params = { projectRoot: '/project' };
+            await activateAccount();
+            await publishHomeMachines([
+                createMachineFixture({ id: 'publisher-machine', activeAt: Date.now() }),
+                createMachineFixture({ id: 'second-machine', activeAt: Date.now() }),
+            ]);
+            const { screen, draftCommands } = await mountPublisher();
+            await vi.waitFor(() => expect(shownPrerequisite(screen)).toBe('choose'), { timeout: 5_000 });
+            expect(screen.findByTestId('plugin-publish.prerequisite.choose:action')).toBeNull();
+            expect(editable(screen)).toEqual({ form: false, footer: false });
+            expect(draftCommands()).toEqual([]);
+            await screen.unmount();
+        });
+
+        // R23 review: a route without a Machine leaves the choice to the selection owner, so a sole or saved Machine still reaches the form.
+        it('reaches the form with no Machine in the route when the Home has one live Machine', async () => {
+            route.params = { projectRoot: '/project' };
+            await activateAccount();
+            await publishHomeMachines([createMachineFixture({ id: 'publisher-machine', activeAt: Date.now() })]);
+            const { screen } = await mountPublisher();
+            await vi.waitFor(() => expect(shownPrerequisite(screen)).toBe('form'), { timeout: 5_000 });
+            await screen.unmount();
+        });
+
+        it('reaches the form with no Machine in the route when a Machine was chosen before', async () => {
+            route.params = { projectRoot: '/project' };
+            await activateAccount();
+            await publishHomeMachines([
+                createMachineFixture({ id: 'publisher-machine', activeAt: Date.now() }),
+                createMachineFixture({ id: 'second-machine', activeAt: Date.now() }),
+            ]);
+            const { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } = await import('@/sync/domains/machines/administration/selectionPreferences');
+            getStorage().setState(state => ({ settings: { ...state.settings, machineAdministrationTargetsLocalV1: {
+                [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.plugins]: { serverIdentityId: 'srv_publisher', machineId: 'publisher-machine' },
+            } } }));
+            const { screen } = await mountPublisher();
+            await vi.waitFor(() => expect(shownPrerequisite(screen)).toBe('form'), { timeout: 5_000 });
+            await screen.unmount();
+        });
+
+        it('waits for the Home\'s Machine list while it loads, with no form or Add a machine', async () => {
+            route.params = { projectRoot: '/project' };
+            const freshId = await homes.addHome({ name: 'Fresh', serverUrl: 'https://fresh.test', serverIdentityId: 'srv_fresh',
+                accountId: 'fresh-owner', currentAccount: true });
+            homes.answer(freshId, '/v1/auth/ping', { body: { success: true } });
+            homes.answer(freshId, '/v1/machines', { body: [], respondAfter: new Promise<void>(() => {}) });
+            await restoreConnectionToActiveServer((await TokenStorage.getCredentialsForServerUrl('https://fresh.test'))!);
+            getStorage().getState().activateProfileScope({ serverId: freshId, accountId: 'fresh-owner' });
+            const { screen, draftCommands } = await mountPublisher('https://fresh.test');
+            await vi.waitFor(() => expect(shownPrerequisite(screen)).toBe('loading'), { timeout: 5_000 });
+            await flushHookEffects();
+            expect(shownPrerequisite(screen)).toBe('loading');
+            expect(editable(screen)).toEqual({ form: false, footer: false });
+            expect(draftCommands()).toEqual([]);
+            await screen.unmount();
+        });
+
+        it('says the Home\'s Machine list failed and retries it', async () => {
+            // A Home whose first list read fails: a list that loaded once keeps its last rows through a failed refresh.
+            // Leave the publisher Home the way the app does, so its Machines are not carried into the next Home.
+            route.params = { projectRoot: '/project' };
+            await activateAccount();
+            await disconnectActiveServerConnection();
+            const freshId = await homes.addHome({ name: 'Fresh', serverUrl: 'https://fresh.test', serverIdentityId: 'srv_fresh',
+                accountId: 'fresh-owner', currentAccount: true });
+            homes.answer(freshId, '/v1/auth/ping', { body: { success: true } });
+            homes.answer(freshId, '/v1/machines', { status: 500, body: { error: 'unavailable' } });
+            await restoreConnectionToActiveServer((await TokenStorage.getCredentialsForServerUrl('https://fresh.test'))!);
+            getStorage().getState().activateProfileScope({ serverId: freshId, accountId: 'fresh-owner' });
+            const { sync } = await import('@/sync/sync');
+            await sync.refreshMachines({ serverId: freshId }).catch(() => undefined);
+            const { screen } = await mountPublisher('https://fresh.test');
+            await vi.waitFor(() => expect(shownPrerequisite(screen)).toBe('refused'), { timeout: 5_000 });
+            expect(editable(screen)).toEqual({ form: false, footer: false });
+            // Only a new read can settle a failed list, so reaching the empty-Home state proves Retry read it again.
+            homes.answer(freshId, '/v1/machines', { body: [] });
+            await screen.pressByTestIdAsync('plugin-publish.prerequisite.refused:action');
+            await vi.waitFor(() => expect(shownPrerequisite(screen)).toBe('noMachine'), { timeout: 5_000 });
+            await screen.unmount();
+        });
+
+        it('opens Development for the project once a Machine is chosen, with no form, footer or draft commands', async () => {
+            route.params = { machineId: 'publisher-machine', serverIdentityId: 'srv_publisher' };
+            await activateAccount();
+            const { screen, draftCommands } = await mountPublisher();
+            await vi.waitFor(() => expect(shownPrerequisite(screen)).toBe('project'), { timeout: 5_000 });
+            expect(editable(screen)).toEqual({ form: false, footer: false });
+            expect(draftCommands()).toEqual([]);
+            await screen.pressByTestIdAsync('plugin-publish.prerequisite.project:action');
+            expect(push).toHaveBeenCalledWith('/settings/plugins/development');
+            await screen.unmount();
+        });
+    });
+
     it('surfaces a failed publication link and opens it after the client opener recovers', async () => {
         await activateAccount();
         const packageUrl = 'https://www.npmjs.com/package/@acme/triage';
@@ -282,6 +439,19 @@ describe('mounted plugin publisher', () => {
             botTemplate: { draftArtifactId: '20fe6b6d-2a3e-4fdb-ae3d-00c0e7cd664d', expectedRevision: { headerVersion: 2, bodyVersion: 3 }, release } }));
         expect(hook.getCurrent().draft.getState().fields).toMatchObject({
             title: 'Garden', description: 'Plant care', version: '1.2.0', changelog: 'First release', push: false });
+    });
+    it('reads the Machine need from the template\'s Home, loading while only the active Home has settled', async () => {
+        const templatesId = await homes.addHome({ name: 'Templates', serverUrl: 'https://templates.test', serverIdentityId: 'srv_templates',
+            accountId: 'template-owner', active: false });
+        homes.answer(templatesId, '/v1/machines', { body: [], respondAfter: new Promise<void>(() => {}) });
+        await activateAccount();
+        const source = await resolveServerCredentialAccountScope(templatesId);
+        if (source.kind !== 'bound') throw new Error('Expected signed-in template Account');
+        const { readMachineAdministrationTargetNeed } = await import('@/sync/domains/machines/administration/targetSelection');
+        const hook = await renderHook(() => usePluginPublish({ projectRoot: '/project', sourceScope: source.scope }));
+        await flushHookEffects();
+        expect(hook.getCurrent().administration.selection.candidates).toEqual([]);
+        expect(readMachineAdministrationTargetNeed(hook.getCurrent().administration.selection)).toEqual({ kind: 'loading' });
     });
     it('prepares a saved Bot template after its original Account target resolves with one version and changelog', async () => {
         const release: BotTemplateReleaseV1 = { v: 1, version: '1.0.0', changelog: 'Seed', releasedAtMs: 123,

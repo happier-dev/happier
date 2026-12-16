@@ -1118,6 +1118,9 @@ const pluginPublishTranslations = {
         pushSource: '推送源代码', createRelease: '创建 GitHub 发行版', createRepository: '创建仓库',
         repositoryName: '仓库名称', repositoryOwner: '仓库所有者', noIconResources: '请在项目中添加随软件包分发的 PNG 资源，以便选择图标。',
         ready: '就绪', passed: '通过', notConfigured: '未配置', machineRequired: '选择一台机器来准备和发布。', notRun: '尚未运行', running: '运行中…',
+        chooseProject: '在“开发”中打开插件项目即可发布。', openDevelopment: '打开开发',
+        machinesReadFailed: '无法加载此 Home 的机器。', machinesSignedOut: '重新登录此 Home 即可从其机器发布。',
+        machinesMissingHome: '此 Home 不在这台设备上。在 Homes 中添加后即可从其机器发布。', openHomes: '打开 Homes',
         githubReviewUnknown: '重试未确认的操作前，请在 GitHub 上检查仓库和发行版。',
     },
 } as const;

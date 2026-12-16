@@ -4,6 +4,7 @@ import { presentMachineAuthorityV1 } from '@happier-dev/protocol/machines/machin
 import { normalizePluginGitRepositoryUrl, type PluginContentNotImportedV1, type PluginGitCatalogSourceV1 } from '@happier-dev/protocol/plugins/source-spec';
 import type { RegistryVendorPluginSummaryV1 } from '@happier-dev/protocol/registries';
 import type { DaemonMergedProjectionPhase } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
+import { readMachineAdministrationTargetNeed } from '@/sync/domains/machines/administration/targetSelection';
 import type { useMachineCapabilitiesCache } from '@/hooks/server/useMachineCapabilitiesCache';
 import type { StatusPillVariant } from '@/components/ui/status/StatusPill';
 import { type CapabilityId } from '@/sync/api/capabilities/capabilitiesProtocol';
@@ -235,7 +236,8 @@ export type PluginReadOnlySnapshotNoticeState = Readonly<{
 }>;
 
 export function resolvePluginReadOnlySnapshotNotice(params: Readonly<{
-    hasSelectedTarget: boolean;
+    /** The Machine selection: its owner decides whether a target is chosen, a sole Machine picked for the person included. */
+    targetSelection: Parameters<typeof readMachineAdministrationTargetNeed>[0];
     daemonOperationsAvailable: boolean;
     daemonTransportOnline: boolean;
     projectionPhase: DaemonMergedProjectionPhase;
@@ -250,7 +252,7 @@ export function resolvePluginReadOnlySnapshotNotice(params: Readonly<{
      */
     targetResolving?: boolean;
 }>): PluginReadOnlySnapshotNoticeState | null {
-    if (!params.hasSelectedTarget) return { reason: 'noTarget' };
+    if (readMachineAdministrationTargetNeed(params.targetSelection).kind !== 'selected') return { reason: 'noTarget' };
     if (params.targetResolving && !params.daemonTransportOnline) {
         return params.hasCapabilitySnapshot || params.installedPluginCount > 0 || params.developmentPluginCount > 0
             ? { reason: 'refreshing' }

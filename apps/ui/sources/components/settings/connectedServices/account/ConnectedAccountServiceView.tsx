@@ -597,7 +597,7 @@ const ConnectedAccountServiceController = React.memo(
     const machineId = machineRequired && (selectedBrowserMachineSupport === null || selectedBrowserMachineSupport === 'supported')
         ? selectedMachineId : '';
     const browserMachineInventoryLoading = browserRequiresMachine && !machineId && !attempt && !configuration
-        && !hasSupportedBrowserMachine && targetSelection.activeAccountInventoryStatus === 'loading';
+        && !hasSupportedBrowserMachine && targetSelection.inventoryStatus === 'loading';
     const browserMachineUnavailableCode = !browserMachineInventoryLoading && !machineId && !attempt && !configuration
         && browserRequiresMachine && accountAuthenticationModes?.status === 'available'
         ? selectedBrowserMachineNeedsUpdate || hasOnlineBrowserMachine && !hasSupportedBrowserMachine

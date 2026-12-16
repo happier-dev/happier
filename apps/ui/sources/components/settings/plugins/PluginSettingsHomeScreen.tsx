@@ -28,6 +28,7 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { t } from '@/text';
 import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
 import { useAddMachineAction } from '@/components/settings/machines/collection/useAddMachineAction';
+import { readMachineAdministrationTargetNeed } from '@/sync/domains/machines/administration/targetSelection';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useInPlaceApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
 import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
@@ -156,11 +157,9 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
         ? null
         : state.discoverSources.find((source) => source.id === state.selectedDiscoverSourceId)?.title ?? null;
     const targetSelection = state.administrationTargetSelection;
-    const noTarget = targetSelection.state.kind === 'unselected';
-    const needsMachine = activeView === 'installed'
-        && noTarget
-        && targetSelection.activeAccountInventoryStatus === 'idle'
-        && targetSelection.candidates.length === 0;
+    const targetNeed = readMachineAdministrationTargetNeed(targetSelection).kind;
+    const noTarget = targetNeed !== 'selected';
+    const needsMachine = activeView === 'installed' && targetNeed === 'noMachine';
 
     // `?view=browse` (the listing page's breadcrumb, a deep link, the Plugins column) opens the Browse
     // view, and `?view=installed` (the Plugins column) the Installed one.
@@ -298,6 +297,8 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
             // In the Store, Browse is the Plugins kind page: it is named for its kind, like the other kind pages.
             title={storePluginsKind ? t('capabilities.store.kinds.plugin.title') : t(pluginsHomeTitleKey(host))}
             description={storePluginsKind ? t('capabilities.store.kinds.plugin.description') : t('settingsPlugins.surfaces.purpose')}
+            // The Machine chip scopes the page and the body points at it, so a phone keeps it here, not in the bar's "⋯".
+            actionsPlacement="page"
             actions={(
                 <>
                 {host === 'app' ? <StoreProjectScopeChip /> : null}

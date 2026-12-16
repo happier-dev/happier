@@ -455,7 +455,7 @@ export function usePluginSettingsScreenState(params: Readonly<{
         ...Object.values(pluginProjectionById).flatMap((plugin) => plugin.diagnostics),
     ], [pluginProjectionById, registryDiagnostics]);
     const readOnlySnapshotNotice = resolvePluginReadOnlySnapshotNotice({
-        hasSelectedTarget: administrationTargetSelection.selectedTarget !== null,
+        targetSelection: administrationTargetSelection,
         daemonOperationsAvailable,
         daemonTransportOnline,
         projectionPhase: daemonMergedProjection.phase,

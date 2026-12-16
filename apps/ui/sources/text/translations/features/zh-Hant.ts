@@ -1139,6 +1139,9 @@ const pluginPublishTranslations = {
         pushSource: '推送原始碼', createRelease: '建立 GitHub 發行版本', createRepository: '建立儲存庫',
         repositoryName: '儲存庫名稱', repositoryOwner: '儲存庫擁有者', noIconResources: '請在專案中加入隨套件散布的 PNG 資源，以便選擇圖示。',
         ready: '就緒', passed: '通過', notConfigured: '未設定', machineRequired: '選擇一台機器來準備和發布。', notRun: '尚未執行', running: '執行中…',
+        chooseProject: '在「開發」中開啟外掛程式專案即可發佈。', openDevelopment: '開啟開發',
+        machinesReadFailed: '無法載入此 Home 的機器。', machinesSignedOut: '重新登入此 Home 即可從其機器發佈。',
+        machinesMissingHome: '此 Home 不在這台裝置上。在 Homes 中新增後即可從其機器發佈。', openHomes: '開啟 Homes',
         githubReviewUnknown: '重試未確認的操作前，請在 GitHub 上檢查儲存庫和發行版本。',
     },
 } as const;

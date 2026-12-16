@@ -1153,6 +1153,9 @@ const pluginPublishTranslations = {
         pushSource: 'Pousser le code source', createRelease: 'Créer une release GitHub', createRepository: 'Créer un dépôt',
         repositoryName: 'Nom du dépôt', repositoryOwner: 'Propriétaire du dépôt', noIconResources: 'Ajoutez une ressource PNG au paquet du projet pour choisir une icône.',
         ready: 'Prêt', passed: 'Réussi', notConfigured: 'Non configuré', machineRequired: 'Choisissez une machine pour préparer et publier.', notRun: 'Pas encore lancé', running: 'En cours…',
+        chooseProject: 'Ouvrez un projet de plugin dans Développement pour le publier.', openDevelopment: 'Ouvrir Développement',
+        machinesReadFailed: 'Impossible de charger les machines de ce Home.', machinesSignedOut: 'Reconnectez-vous à ce Home pour publier depuis ses machines.',
+        machinesMissingHome: 'Ce Home n’est pas sur cet appareil. Ajoutez-le dans Homes pour publier depuis ses machines.', openHomes: 'Ouvrir Homes',
         githubReviewUnknown: 'Vérifiez le dépôt et la release sur GitHub avant de réessayer une opération non confirmée.',
     },
 } as const;

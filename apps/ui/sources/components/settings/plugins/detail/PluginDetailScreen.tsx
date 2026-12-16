@@ -208,7 +208,8 @@ function PluginDetailCurrentContent(props: Readonly<{
             />
             {installed && !scopedEnablement ? (
                 <ItemGroup>
-                    <PluginProjectScopeItem pluginId={installed.pluginId} disabled={actionsDisabled} />
+                    {/* The Account intent: only this plugin's own change in flight holds it, never the Machine. */}
+                    <PluginProjectScopeItem pluginId={installed.pluginId} disabled={state.isPluginActionInFlight(installed.pluginId)} />
                 </ItemGroup>
             ) : null}
             {installed && scopedEnablement ? (
@@ -216,6 +217,7 @@ function PluginDetailCurrentContent(props: Readonly<{
                     installed={installed}
                     machineLabel={state.administrationTargetLabel?.machine ?? null}
                     disabled={actionsDisabled}
+                    projectScopeBusy={state.isPluginActionInFlight(installed.pluginId)}
                     onChange={(action, scope) => state.runInstalledPluginAction(action, installed.pluginId, scope)}
                 />
             ) : null}

@@ -30,6 +30,7 @@ import {
   type DevelopmentPluginEntry,
   type InstalledPluginEntry,
 } from './pluginMarketplaceModel';
+import { createMachineAdministrationTargetSelectionFixture } from '@/dev/testkit/fixtures/machineAdministrationTargetSelectionFixtures';
 
 /**
  * Built from the canonical serialized-review fixture beside the cross-process
@@ -124,6 +125,11 @@ const installed: InstalledPluginEntry = {
   },
   diagnostics: [],
 };
+
+const CHOSEN_MACHINE = createMachineAdministrationTargetSelectionFixture({ selectedMachineId: 'machine-a' });
+const NO_MACHINE_CHOSEN = createMachineAdministrationTargetSelectionFixture({
+  machines: [{ machineId: 'machine-a', displayName: 'Mac' }, { machineId: 'machine-b', displayName: 'Studio' }], selectedMachineId: null,
+});
 
 describe('selected plugin truth read lifecycle', () => {
   it('keeps captured daemon power last-known in a retained review', () => {
@@ -456,18 +462,28 @@ describe('installed marketplace catalog formatting', () => {
     );
   });
 
+  it('treats a sole Machine picked for the person as chosen, as the page\'s own Run on row does', () => {
+    // The selection owner picked the only Machine; nothing is stored yet. The page must not also say "Choose a machine".
+    const pickedForYou = createMachineAdministrationTargetSelectionFixture({ selectedMachineId: null });
+    expect(pickedForYou.state.kind).not.toBe('unselected');
+    expect(pickedForYou.selectedTarget).toBeNull();
+    expect(resolvePluginReadOnlySnapshotNotice({ targetSelection: pickedForYou, daemonOperationsAvailable: false,
+      daemonTransportOnline: false, projectionPhase: 'idle', hasCapabilitySnapshot: false, installedPluginCount: 0,
+      developmentPluginCount: 0 })).not.toEqual({ reason: 'noTarget' });
+  });
+
   it('distinguishes no selected Machine from a selected disconnected Machine', () => {
-    const input = { hasSelectedTarget: false, daemonOperationsAvailable: false, daemonTransportOnline: false,
+    const input = { targetSelection: NO_MACHINE_CHOSEN, daemonOperationsAvailable: false, daemonTransportOnline: false,
       projectionPhase: 'idle' as const, hasCapabilitySnapshot: false, installedPluginCount: 0,
       developmentPluginCount: 0 };
     expect(resolvePluginReadOnlySnapshotNotice(input)).toEqual({ reason: 'noTarget' });
-    expect(resolvePluginReadOnlySnapshotNotice({ ...input, hasSelectedTarget: true })).toEqual({ reason: 'disconnected' });
+    expect(resolvePluginReadOnlySnapshotNotice({ ...input, targetSelection: CHOSEN_MACHINE })).toEqual({ reason: 'disconnected' });
   });
 
   it('marks catalog-only cached management metadata as a read-only snapshot while the daemon is unavailable', () => {
     expect(
       resolvePluginReadOnlySnapshotNotice({
-        hasSelectedTarget: true,
+        targetSelection: CHOSEN_MACHINE,
         daemonOperationsAvailable: false,
         daemonTransportOnline: false,
         projectionPhase: 'idle',
@@ -481,7 +497,7 @@ describe('installed marketplace catalog formatting', () => {
   it('reports a projection failure rather than a disconnect when the machine is still reachable', () => {
     expect(
       resolvePluginReadOnlySnapshotNotice({
-        hasSelectedTarget: true,
+        targetSelection: CHOSEN_MACHINE,
         daemonOperationsAvailable: false,
         daemonTransportOnline: true,
         projectionPhase: 'error',
@@ -495,7 +511,7 @@ describe('installed marketplace catalog formatting', () => {
   it('reports a projection failure when a reachable daemon does not serve the registry projection', () => {
     expect(
       resolvePluginReadOnlySnapshotNotice({
-        hasSelectedTarget: true,
+        targetSelection: CHOSEN_MACHINE,
         daemonOperationsAvailable: false,
         daemonTransportOnline: true,
         projectionPhase: 'unsupported',
@@ -509,7 +525,7 @@ describe('installed marketplace catalog formatting', () => {
   it('does not report a disconnect while a reachable transport is still reading plugin truth', () => {
     expect(
       resolvePluginReadOnlySnapshotNotice({
-        hasSelectedTarget: true,
+        targetSelection: CHOSEN_MACHINE,
         daemonOperationsAvailable: false,
         daemonTransportOnline: true,
         projectionPhase: 'loading',
@@ -522,7 +538,7 @@ describe('installed marketplace catalog formatting', () => {
 
   it('reads a selected machine that is still resolving as checking, never as disconnected', () => {
     const resolving = {
-      hasSelectedTarget: true,
+      targetSelection: CHOSEN_MACHINE,
       daemonOperationsAvailable: false,
       daemonTransportOnline: false,
       targetResolving: true,
@@ -608,7 +624,7 @@ describe('installed marketplace catalog formatting', () => {
   it('shows no notice when daemon operations are available', () => {
     expect(
       resolvePluginReadOnlySnapshotNotice({
-        hasSelectedTarget: true,
+        targetSelection: CHOSEN_MACHINE,
         daemonOperationsAvailable: true,
         daemonTransportOnline: true,
         projectionPhase: 'ready',

@@ -6,7 +6,12 @@ import { formatHappierDataBytes, HAPPIER_PAGE_METRICS } from '@happier-dev/plugi
 import { File } from 'expo-file-system';
 import { encodeBase64, decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { useStore } from 'zustand';
-import { useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
+import { useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { sync } from '@/sync/sync';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+import { presentMachineAddSheet } from '@/components/machines/add/presentMachineAddSheet';
+import { readMachineAdministrationTargetNeed, type MachineAdministrationTargetNeedV1 } from '@/sync/domains/machines/administration/targetSelection';
 import { useCurrentUiContextLocalCommands, useCurrentUiContextMountedCommand, type CurrentUiContextLocalCommand } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { CurrentUiContextVoiceInvocationOutcome } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
@@ -276,8 +281,7 @@ function NpmSection({ controller }: Readonly<{ controller: PluginPublishControll
             selectedId={controller.profile?.profileId ?? null} itemTrigger={{ title: copy('npmProfile') }}
             items={controller.inspection.profiles.map(profile => ({ id: profile.profileId, title: profile.displayName, subtitle: profile.origin }))}
             onSelect={profileId => controller.selectProfile(profileId)} /> : null}
-        <Item title={controller.profile?.displayName ?? copy('connect')} subtitle={controller.profile?.origin
-            ?? (controller.administration.selection.selectedTarget === null ? chooseMachineReason() : copy('signInRequired'))}
+        <Item title={controller.profile?.displayName ?? copy('connect')} subtitle={controller.profile?.origin ?? copy('signInRequired')}
             showChevron={false} mode="info" rightElement={<RoundButton title={copy(controller.profile ? 'change' : 'connect')}
                 size="small" display="secondary" disabled={!controller.available || controller.pending !== null}
                 onPress={() => { void controller.connect(); }} />} />
@@ -365,7 +369,6 @@ function PublishFooter({ controller }: Readonly<{ controller: PluginPublishContr
     const versionTaken = useStore(controller.draft, state => controller.takenVersion !== null && state.fields.version.trim() === controller.takenVersion);
     // When Publish is off for a reason the person can fix, the sentence names only that reason.
     const reason = controller.pending ? null
-        : controller.administration.selection.selectedTarget === null ? chooseMachineReason()
         : controller.available && !controller.profile ? copy('signInToPublish')
         : versionTaken ? copy('versionTakenReason') : null;
     // The sentence says exactly what will happen; the one primary closes the bar at the far edge.
@@ -438,13 +441,61 @@ function usePublisherCurrentContext(controller: PluginPublishController) {
     useCurrentUiContextLocalCommands(commands);
 }
 
+type PluginPublishPrerequisiteKind = Exclude<MachineAdministrationTargetNeedV1['kind'], 'selected'> | 'project';
+
+/**
+ * What publishing still needs before its form can succeed, Machine first (Development needs one too), then a project.
+ * The Machine facts come from the selection owner; `null` once both are there, so the editable surface mounts.
+ */
+function readPluginPublishPrerequisite(input: Readonly<{ machine: MachineAdministrationTargetNeedV1; projectRoot: string;
+    templated: boolean }>): Readonly<{ kind: PluginPublishPrerequisiteKind; machine: MachineAdministrationTargetNeedV1 }> | null {
+    if (input.machine.kind !== 'selected') return { kind: input.machine.kind, machine: input.machine };
+    return !input.templated && !input.projectRoot ? { kind: 'project', machine: input.machine } : null;
+}
+
+/** Says what publishing needs first and leads there: Add a machine, the chip above, Retry, Homes, or Development. */
+function PluginPublishPrerequisite(props: Readonly<{ need: NonNullable<ReturnType<typeof readPluginPublishPrerequisite>>;
+    onAddMachine: () => void; onRetryMachines: () => void; onOpenHomes: () => void; onOpenDevelopment: () => void }>): React.ReactElement {
+    const testID = `plugin-publish.prerequisite.${props.need.kind}`;
+    switch (props.need.kind) {
+        case 'loading':
+            return <SurfaceStateCard testID={testID} kind="loading" title={t('common.loading')} />;
+        case 'refused': {
+            // A list that failed to load is retried; a signed-out or missing Home is fixed in Homes.
+            const status = props.need.machine.kind === 'refused' ? props.need.machine.status : 'error';
+            if (status === 'error') return <SurfaceStateCard testID={testID} kind="error" title={copy('machinesReadFailed')}
+                action={{ label: t('common.retry'), onPress: props.onRetryMachines, testID: `${testID}:action` }} />;
+            return <SurfaceStateCard testID={testID} kind="unavailable"
+                title={status === 'signedOut' ? t('server.signedOut') : t('common.unavailable')}
+                reason={copy(status === 'signedOut' ? 'machinesSignedOut' : 'machinesMissingHome')}
+                action={{ label: copy('openHomes'), onPress: props.onOpenHomes, testID: `${testID}:action` }} />;
+        }
+        case 'noMachine':
+            return <SurfaceStateCard testID={testID} kind="empty" title={t('settingsPlugins.targetSelection.noMachine')}
+                action={{ label: t('settings.addMachine'), onPress: props.onAddMachine, testID: `${testID}:action` }} />;
+        case 'choose':
+            // The Machine chip in the header is the control.
+            return <SurfaceStateCard testID={testID} kind="empty" title={chooseMachineReason()} />;
+        case 'project':
+            return <SurfaceStateCard testID={testID} kind="empty" title={copy('chooseProject')}
+                action={{ label: copy('openDevelopment'), onPress: props.onOpenDevelopment, testID: `${testID}:action` }} />;
+    }
+}
+
+/** The draft's mounted commands live with the editable surface they act on. */
+function PublisherCurrentContext({ controller }: Readonly<{ controller: PluginPublishController }>) {
+    usePublisherCurrentContext(controller);
+    return null;
+}
+
 /** Generic publication page: the only plugin-development publish entry point. */
 export function PluginPublishScreen() {
     const params = useLocalSearchParams<{ projectRoot?: string; machineId?: string; serverIdentityId?: string;
         templateArtifactId?: string; templateServerId?: string }>();
     const projectRoot = typeof params.projectRoot === 'string' ? params.projectRoot : '';
+    // A route without a Machine leaves the choice to the selection owner (saved choice, or the Home's only Machine).
     const initialTarget = React.useMemo(() => typeof params.machineId === 'string' && typeof params.serverIdentityId === 'string'
-        ? { machineId: params.machineId, serverIdentityId: params.serverIdentityId } : null, [params.machineId, params.serverIdentityId]);
+        ? { machineId: params.machineId, serverIdentityId: params.serverIdentityId } : undefined, [params.machineId, params.serverIdentityId]);
     return typeof params.templateArtifactId === 'string' && typeof params.templateServerId === 'string'
         ? <BotTemplatePublisher key={`${params.templateServerId}:${params.templateArtifactId}`} artifactId={params.templateArtifactId}
             serverId={params.templateServerId} projectRoot={projectRoot} initialTarget={initialTarget} />
@@ -452,7 +503,7 @@ export function PluginPublishScreen() {
 }
 
 function BotTemplatePublisher(props: Readonly<{ artifactId: string; serverId: string; projectRoot: string;
-    initialTarget: MachineAdministrationTargetV1 | null }>) {
+    initialTarget?: MachineAdministrationTargetV1 }>) {
     const editor = useBotTemplateEditor(props.artifactId, props.serverId);
     if (!editor.buffer || !editor.scope) return <SurfaceStateCard kind={editor.failed ? 'error' : 'loading'}
         title={t(editor.failed ? 'botTemplates.unavailable' : 'common.loading')}
@@ -463,7 +514,7 @@ function BotTemplatePublisher(props: Readonly<{ artifactId: string; serverId: st
 
 function SavedTemplatePublisher(props: Readonly<{ artifactId: string; serverId: string; projectRoot: string; buffer: BotTemplateEditorBuffer;
     scope: ServerAccountScope;
-    initialTarget: MachineAdministrationTargetV1 | null }>) {
+    initialTarget?: MachineAdministrationTargetV1 }>) {
     const publication = useBotTemplatePublicationSeed(props);
     useCurrentUiContextLocalCommands(publication.failed ? [{ key: 'plugin-publish.retry-template', title: t('common.retry'),
         invoke: publication.retry }] : []);
@@ -475,7 +526,7 @@ function SavedTemplatePublisher(props: Readonly<{ artifactId: string; serverId: 
 }
 
 function PluginPublishForm({ projectRoot, initialTarget, botTemplate, previousRelease, sourceScope }: Readonly<{ projectRoot: string;
-    initialTarget?: MachineAdministrationTargetV1 | null; botTemplate?: PluginPublicationBotTemplate;
+    initialTarget?: MachineAdministrationTargetV1; botTemplate?: PluginPublicationBotTemplate;
     previousRelease?: BotTemplateReleaseV1 | null; sourceScope?: ServerAccountScope }>) {
     const controller = usePluginPublish({ projectRoot, initialTarget, botTemplate, previousRelease, sourceScope });
     const target = controller.administration.executionTarget;
@@ -486,7 +537,9 @@ function PluginPublishForm({ projectRoot, initialTarget, botTemplate, previousRe
         if (resolved) openAuthoring({ sessionDirectory: resolved.sessionDirectory,
             promptText: `${resolved.sourceRootPath}\n\n${copy('scaffoldPrompt')}` });
     }
-    usePublisherCurrentContext(controller);
+    const router = useRouter();
+    const prerequisite = readPluginPublishPrerequisite({ projectRoot, templated: identity !== undefined,
+        machine: readMachineAdministrationTargetNeed(controller.administration.selection) });
     return <View style={{ flex: 1 }}>
         <ItemList keyboardAware keyboardShouldPersistTaps="handled" testID="plugin-publish.screen">
             <SettingsPageHeader title={identity ? t('settingsPlugins.publish.templateTitle', { name: identity.name }) : copy('title')}
@@ -496,8 +549,17 @@ function PluginPublishForm({ projectRoot, initialTarget, botTemplate, previousRe
                 <MachineAdministrationTargetSelector selection={controller.administration.selection} presentation="chip"
                     testIDPrefix="plugin-publish.machine" disabled={controller.pending !== null} />
             } />
-            {identity ? null : <ItemGroup surface="none"><Item title={projectRoot ? formatPathRelativeToHome(projectRoot,
-                controller.administration.executionTarget?.machine.metadata?.homeDir) : copy('unavailable')} mode="info" showChevron={false} /></ItemGroup>}
+            {/* A form that cannot succeed is not drawn: the page says what publishing needs first and leads there. */}
+            {prerequisite ? <PluginPublishPrerequisite need={prerequisite}
+                // The Machine joins the publisher's Home; as its only Machine the selection owner picks it.
+                onAddMachine={() => presentMachineAddSheet({ ...(sourceScope ? { serverId: sourceScope.serverId } : {}), onUseMachine: () => {} })}
+                onRetryMachines={() => fireAndForget(sync.refreshMachines(sourceScope ? { serverId: sourceScope.serverId } : undefined),
+                    { tag: 'PluginPublish.refreshMachines' })}
+                onOpenHomes={() => router.push(SETTINGS_ROUTES.servers)}
+                onOpenDevelopment={() => router.push(SETTINGS_ROUTES.pluginDevelopment)} /> : <>
+            <PublisherCurrentContext controller={controller} />
+            {identity ? null : <ItemGroup surface="none"><Item title={formatPathRelativeToHome(projectRoot,
+                controller.administration.executionTarget?.machine.metadata?.homeDir)} mode="info" showChevron={false} /></ItemGroup>}
             <PluginPublishPackageSection controller={controller} botTemplate={botTemplate} />
             <ItemGroup title={copy('listing')} description={copy('listingDescription')}>
                 <IconField controller={controller} identity={identity} />
@@ -511,8 +573,9 @@ function PluginPublishForm({ projectRoot, initialTarget, botTemplate, previousRe
             <GithubSection controller={controller} />
             <PublicationResult controller={controller} onScaffold={controller.scaffold ? scaffoldSource : undefined} />
             <PublishedVersions controller={controller} />
+            </>}
         </ItemList>
-        <PublishFooter controller={controller} />
+        {prerequisite ? null : <PublishFooter controller={controller} />}
     </View>;
 }
 

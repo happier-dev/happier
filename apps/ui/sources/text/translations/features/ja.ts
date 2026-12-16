@@ -1126,6 +1126,9 @@ const pluginPublishTranslations = {
         pushSource: 'ソースをプッシュ', createRelease: 'GitHub リリースを作成', createRepository: 'リポジトリを作成',
         repositoryName: 'リポジトリ名', repositoryOwner: 'リポジトリの所有者', noIconResources: 'アイコンを選択するには、パッケージに含める PNG リソースをプロジェクトに追加してください。',
         ready: '準備完了', passed: '成功', notConfigured: '未設定', machineRequired: '準備と公開を行うマシンを選択してください。', notRun: '未実行', running: '実行中…',
+        chooseProject: '公開するには、開発でプラグインプロジェクトを開いてください。', openDevelopment: '開発を開く',
+        machinesReadFailed: 'この Home のマシンを読み込めませんでした。', machinesSignedOut: 'この Home のマシンから公開するには、もう一度サインインしてください。',
+        machinesMissingHome: 'この Home はこのデバイスにありません。Homes で追加すると、そのマシンから公開できます。', openHomes: 'Homes を開く',
         githubReviewUnknown: '未確認の操作を再試行する前に、GitHub でリポジトリとリリースを確認してください。',
     },
 } as const;

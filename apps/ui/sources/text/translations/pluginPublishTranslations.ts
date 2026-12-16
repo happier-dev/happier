@@ -54,6 +54,9 @@ const en = {
     repositoryName: 'Repository name', repositoryOwner: 'Repository owner',
     noIconResources: 'Add a packaged PNG resource to the project to choose an icon.',
     ready: 'Ready', passed: 'Passed', notConfigured: 'Not configured', machineRequired: 'Choose a machine to prepare and publish.', notRun: 'Not run yet', running: 'Running…',
+    chooseProject: 'Open a plugin project in Development to publish it.', openDevelopment: 'Open Development',
+    machinesReadFailed: 'Couldn’t load this Home’s machines.', machinesSignedOut: 'Sign in to this Home again to publish from its machines.',
+    machinesMissingHome: 'This Home isn’t on this device. Add it in Homes to publish from its machines.', openHomes: 'Open Homes',
     githubReviewUnknown: 'Review the repository and release on GitHub before retrying an unconfirmed effect.',
 };
 

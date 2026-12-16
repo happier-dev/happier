@@ -67,7 +67,7 @@ vi.mock('./model/usePluginSettingsScreenState', () => ({
         pluginActionApproval: mocks.pluginActionApproval,
         administrationTargetSelection: mocks.targetChosen
             ? { state: { kind: 'online' }, candidates: [], selectedTarget: { serverIdentityId: 'server-a', machineId: 'machine-a' }, canExecute: true, resolveExecutionTarget: () => null }
-            : { state: { kind: 'unselected' }, candidates: [], activeAccountInventoryStatus: mocks.emptyMachineInventory ? 'idle' : 'loading', selectedTarget: null, canExecute: false, resolveExecutionTarget: () => null },
+            : { state: { kind: 'unselected' }, candidates: [], inventoryStatus: mocks.emptyMachineInventory ? 'idle' : 'loading', selectedTarget: null, canExecute: false, resolveExecutionTarget: () => null },
         installedPlugins: mocks.installedPlugins,
         installedPluginById: new Map(),
         canRefreshInstalledPlugins: true,
@@ -225,6 +225,15 @@ describe('Settings > Plugins information architecture', () => {
         expect(screen.findAll((node) => typeof node.props?.testID === 'string' && node.props.testID.startsWith('settings.plugins.collectionView'))).toHaveLength(0);
         expect(screen.findByTestId('settings.plugins.add')).toBeNull();
         // The Machine chip stays: it is the one thing the page asks for.
+        expect(screen.findAll((node) => String(node.type) === 'MachineAdministrationTargetSelector')).toHaveLength(1);
+    });
+
+    it('keeps the Machine chip on the page on a phone, where the page tells people to choose a machine', async () => {
+        mocks.targetChosen = false;
+        const { NavigationTitleChromeProvider } = await import('@/components/ui/layout/PageHeader');
+        // Phone chrome shows the title in the navigation bar; ordinary page actions fold into its "⋯".
+        const screen = await renderInAppPanes(React.createElement(NavigationTitleChromeProvider, { showsTitle: true },
+            React.createElement(PluginSettingsHomeScreen)));
         expect(screen.findAll((node) => String(node.type) === 'MachineAdministrationTargetSelector')).toHaveLength(1);
     });
 
