@@ -747,8 +747,12 @@ export function HappierListItem({
       : <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>{authoredAccessory}{overflow}</View>;
   // A table row's ⋯ at rest stands in the row's flow, so its cells end before the header's: the cell reports its width
   // and holds the table's widest, and the Collection keeps that slot after its last title (Settings › Storage, cut 92).
-  const restingEndCell = rowActionsAtRest && overflow != null ? collectionItem?.restingEndCell : undefined;
-  const accessory = restingEndCell === undefined ? endCellContent : (
+  // Every row of that table ends in this one cell, whatever it holds: its control, the ⋯ when its menu has anything (its
+  // own actions, or only the selection's Select), or nothing. Only this row knows what its menu holds, so the cell is
+  // decided here; a row's own guess put an empty slot before a Select-only ⋯ and stood its figures 36 px left (P2-5).
+  const restingEndCell = rowActionsAtRest ? collectionItem?.restingEndCell : undefined;
+  const holdsEndCell = restingEndCell !== undefined && (endCellContent != null || restingEndCell.slotPx > 0);
+  const accessory = restingEndCell === undefined || !holdsEndCell ? endCellContent : (
     <View style={{ minWidth: restingEndCell.slotPx, alignItems: 'flex-end' }}
       onLayout={(event) => { restingEndCell.report(event.nativeEvent.layout.width); }}>
       {endCellContent}
@@ -913,7 +917,8 @@ export function HappierListItem({
     hasPrimaryAction: onPress !== undefined,
     hasSecondaryActions,
     hasAccessory: accessory !== undefined && accessory !== null,
-    accessoryOutsidePressable,
+    // The table's end cell is a cell of its own, beside the press target, even when it holds only the empty slot.
+    accessoryOutsidePressable: accessoryOutsidePressable === true || holdsEndCell,
     // A Collection's list row takes its one line from `listRule`, below.
     showDivider: catalogRow || collectionItem?.listRule !== undefined ? false : showDivider,
     // A page section's rows are all ruled; elsewhere a row is ruled only with two or more lines (the one list-row rule).

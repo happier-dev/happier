@@ -2288,10 +2288,10 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
   const holdsNoCell = rowAccessory == null && listAction === null;
   // A table row keeps the widest row control's slot whether or not it has a control of its own, so its figures stay
   // under their titles (Database Activity: only an active session can be cancelled).
-  // A table row that holds its ⋯ at rest ends in a cell the row item lays out (its control, if any, then the ⋯). That
-  // cell reports and holds the table's slot (`restingEndCell`), so this one neither measures nor pads itself.
-  const restingActions = geometry === 'table' && rowActionsAtRest
-    && (peekable || (actions.onSecondaryAction !== undefined && (actions.secondaryActions?.length ?? 0) > 0));
+  // A table that holds its rows' ⋯ at rest ends every row in a cell the row item lays out (its control, if any, then the
+  // ⋯ when its menu has anything, the selection's Select included). That cell reports and holds the table's slot
+  // (`restingEndCell`), so this one neither measures nor pads itself, and no row guesses whether its item draws a ⋯.
+  const restingActions = geometry === 'table' && rowActionsAtRest;
   // A page list's rows keep that slot too, so a row's ⋯ never pushes its figure off the edge the others' share (R4-15,
   // Processes at 390: "9 MiB" stood 41 px left of the Happier row's memory).
   const slotted = (geometry === 'table' || (geometry === 'list' && stage.pageSections && !catalog)) && !restingActions;
