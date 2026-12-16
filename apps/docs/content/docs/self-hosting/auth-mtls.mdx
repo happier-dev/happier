@@ -134,6 +134,14 @@ Notes:
 
 ### Native app handoff
 
+On iOS and Android, the system browser can present a client certificate during sign-in. The mobile app cannot present one on its own HTTPS and WebSocket connections to the Home. If your gateway requires a certificate on every connection, serve the Happier web app and API from the same HTTPS origin and open the web app in a browser configured with the certificate. With separate origins, a browser's CORS preflight can fail before the API request reaches Happier.
+
+The CLI and daemon also cannot present client certificates to the relay. If your network policy allows private access, set `HAPPIER_LOCAL_SERVER_URL` on those machines to a private address for the same relay. Keep the public address for pairing links.
+
+To test a certificate requirement with nginx, use `ssl_verify_client on` with the trusted client CA. Check that a request without a certificate fails. With `optional`, nginx accepts requests without a certificate unless you add a separate access rule.
+
+A Home reached over [Iroh](/self-hosting/iroh-relay) does not pass through your HTTPS gateway. If all Home connections must pass through that gateway, set `HAPPIER_HOME_IROH_MODE=disabled` on the server and keep the CLI and daemon on an approved route.
+
 - `HAPPIER_FEATURE_AUTH_MTLS__RETURN_TO_ALLOW_PREFIXES` (CSV; defaults to `happier://` and `HAPPIER_WEBAPP_URL`)
 - `HAPPIER_FEATURE_AUTH_MTLS__CLAIM_TTL_SECONDS` (default `60`)
 
