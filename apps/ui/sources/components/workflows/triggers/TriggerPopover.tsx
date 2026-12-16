@@ -71,6 +71,7 @@ import {
     buildSessionTriggerWorkflowInputs,
     createDefaultThen,
     createDefaultWhen,
+    carryPullRequestApprovalProfile,
     isSessionLifecycleWhen,
     type SessionTriggerWhenKind,
     type ExecutableTriggerFormValue,
@@ -421,7 +422,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
         ? { ...when, timezone: props.recurringScheduleTimezone } : when;
     const contextualWhen = isNew ? seedContextualWhen(displayedWhen) : displayedWhen;
     function changeWhenKind(kind: SessionTriggerWhenKind): void {
-        const next = createDefaultWhen(kind, props.pullRequestLinks);
+        const next = carryPullRequestApprovalProfile(createDefaultWhen(kind, props.pullRequestLinks), when, savedWhen);
         if (isSessionLifecycleWhen(when) && isSessionLifecycleWhen(next)) {
             const startId = readWorkflowTriggerStartId(next);
             setWhen(startId === null ? next : createWorkflowTriggerStartWhen(startId, when) ?? next);

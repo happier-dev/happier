@@ -31,7 +31,8 @@ import { AutomationRunPluginEventTriggerEvidenceV1Schema, matchesCauseEvidence }
 import { AutomationEventAdmitDefinitionSelectorV1Schema, type AutomationEventAdmitDefinitionSelectorV1 } from '@happier-dev/protocol/automations/automationEventV1';
 import { readAutomationTriggerDefinitionStoredPayloadV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { readAdmittedEventTriageEntryV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
-import { AutomationPluginEventOccurrenceEvidenceV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { AutomationPullRequestTriggerSchema } from '@happier-dev/protocol/automations/pullRequestTrigger';
+import { AutomationConversationOccurrenceEvidenceV1Schema, AutomationPluginEventOccurrenceEvidenceV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { ScmHostingPullRequestLifecycleV1Schema, type ScmHostingPullRequestLifecycleV1 } from '@happier-dev/protocol/scm/pullRequestLifecycleV1';
 import { convertLegacyAutomationRecipeToInlineWorkflowV1 } from '@happier-dev/protocol/automations/automationLegacyWorkflowV1';
 import { WorkflowAcceptedSnapshotV1Schema, WorkflowResolvedInputsV1Schema, type WorkflowAcceptedSnapshotV1, type WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -2523,6 +2524,20 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           return refuse('trigger_definition', 'content_unavailable');
         }
         triggerDefContent = openedTrigger.kind === 'available' ? openedTrigger.definition : null;
+      } else if (approvalCause.kind === 'conversation' && approvalCause.triggerId !== undefined
+        && (claim.triggerDefinitionEnvelope != null || triggerDefContent !== null)) {
+        const occurrence = AutomationConversationOccurrenceEvidenceV1Schema.safeParse(evidenceContent);
+        const scope = occurrence.success ? occurrence.data.hostEvidence : undefined;
+        if (!scope || scope.triggerId !== approvalCause.triggerId) return refuse('trigger_definition', 'content_unavailable');
+        const openedTrigger = readAutomationTriggerDefinitionStoredPayloadV1({
+          binding: { v: 1, automationId: claim.automationId, triggerId: approvalCause.triggerId,
+            triggerRevision: scope.triggerRevision, triggerKind: scope.triggerKind },
+          payload: triggerDefContent,
+        });
+        if (openedTrigger.kind !== 'available') return refuse('trigger_definition', 'content_unavailable');
+        const definition = AutomationPullRequestTriggerSchema.safeParse(openedTrigger.definition);
+        if (!definition.success || definition.data.kind !== scope.triggerKind) return refuse('trigger_definition', 'content_unavailable');
+        triggerDefContent = definition.data;
       }
       if (triggerDefContent && typeof triggerDefContent === 'object' && !Array.isArray(triggerDefContent)) {
         const rawProfileId = (triggerDefContent as Record<string, unknown>).defaultApprovalProfileId;

@@ -359,6 +359,18 @@ describe('session trigger form', () => {
         expect(buildTriggerDefinition({ when: createDefaultWhen(kind), enabled: true, sessionId: 'session-1' })).toBeNull();
         expect(buildTriggerDefinition({ when, enabled: true, sessionId: null })).toBeNull();
     });
+    // Owner 12-14: what a person chose on the trigger wins, so editing anything else must not lose it.
+    // `null` is a choice too (their own approval settings), never the same as nothing chosen.
+    it.each([['prComment', 'builtin:careful'], ['prComment', null], ['ciFailed', 'builtin:careful'], ['ciFailed', null]] as const)(
+        'keeps the approval profile chosen on a saved %s trigger (%s) when the trigger is edited', (kind, defaultApprovalProfileId) => {
+            const pullRequest = { repository: 'happier-dev/happier', number: 42 };
+            const when = readTriggerWhen({ kind, pullRequest, defaultApprovalProfileId, id: AutomationTriggerIdSchema.parse('saved-watch'),
+                sourceSessionId: 'watch-session', revision: 0, enabled: true, createdAt: 1, updatedAt: 1 });
+            if (!when) throw new Error('Expected the saved pull request trigger');
+            const edited = { kind, enabled: false, pullRequest, defaultApprovalProfileId };
+            expect(buildTriggerDefinition({ when, enabled: false, sessionId: 'watch-session' })).toEqual(edited);
+            expect(buildInitialTriggerDefinition({ when, enabled: false })).toEqual(edited);
+        });
     it('preselects exactly one link without copying its provider into the strict pull-request selection', () => {
         const link = { provider: 'github' as const, repository: 'happier-dev/happier', number: 42 };
         expect(createDefaultWhen('prComment', [link])).toEqual({ kind: 'prComment',

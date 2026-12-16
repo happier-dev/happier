@@ -194,7 +194,6 @@ export type AutomationEncryptedTriggerDefinitionEnvelopeV1 = z.infer<
 export const AutomationAuthoredPullRequestTriggerSchema = lazyZodSchema(() => z.strictObject({
   ...AutomationPullRequestTriggerSchema.shape,
   deadline: z.optional(AutomationOnceScheduleSchema),
-  defaultApprovalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
 }));
 
 export const AutomationPullRequestEncryptedTriggerSchema = lazyZodSchema(() => z.strictObject({

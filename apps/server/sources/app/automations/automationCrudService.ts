@@ -54,7 +54,8 @@ import { AUTOMATION_EVENT_WATCHER_NOT_OWNED } from '@happier-dev/protocol/workfl
 import { parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { isAccountScopedBlobCiphertextForKind } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { AutomationEventTriggerDefinitionStoredPayloadV1Schema, validateAutomationEventFilterAgainstPayloadSchemaV1, validateAutomationReplyHandoffStoredEnvelopeOuterForModeV1 } from '@happier-dev/protocol/automations/event';
-import { AutomationPullRequestTriggerSchema, type AutomationTriggerDefinition, type AutomationTriggerDefinitionInput, type AutomationPluginEventDefinitionTriggerInput, type AutomationPluginEventEncryptedDefinitionTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import { projectAutomationPullRequestTriggerDefinitionV1 } from '@happier-dev/protocol/automations/pullRequestTrigger';
+import { type AutomationTriggerDefinition, type AutomationTriggerDefinitionInput, type AutomationPluginEventDefinitionTriggerInput, type AutomationPluginEventEncryptedDefinitionTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
 import { isPluginAutomationEventSubjectV1, readPluginAutomationSubjectV1 } from '@happier-dev/protocol/automations/automationPluginSubjectV1';
 import { readAutomationEventSubjectKindsV1 } from '@happier-dev/protocol/automations/automationEventDeclarationV1';
@@ -68,7 +69,7 @@ import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributio
 import { AUTOMATION_ACTION_TRIGGER_FIELDS_CLEARED, automationConsentReferenceSelect, decodeAutomationActionTriggerConfiguration, isAutomationConsentDefinition } from './automationActionTriggerConfiguration';
 import { normalizeAutomationActionTriggerWriteInTx, readAutomationActionDefinitionEnvelope,
     resealAutomationActionTriggerWriteInTx } from './automationActionTriggerWrite';
-import { createAutomationPluginEventTriggerDefinitionV1, sealAutomationTriggerDefinitionStoredEnvelopeV1, openAutomationTriggerDefinitionStoredEnvelopeV1, type AutomationTriggerDefinitionBindingV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
+import { createAutomationPluginEventTriggerDefinitionV1, sealAutomationTriggerDefinitionStoredEnvelopeV1, openAutomationTriggerDefinitionStoredEnvelopeV1, isAutomationTriggerDefinitionCiphertextV1, type AutomationTriggerDefinitionBindingV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { parseAutomationRunFailureDetailStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import { parseAutomationRunResultStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationReplyHandoffStoredContent';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
@@ -1159,9 +1160,8 @@ function automationTriggerInputMatches(params: Readonly<{
         try {
             return "triggerDefinitionEnvelope" in requested.trigger
                 ? pluginJsonValuesEqual(JSON.parse(existing.definitionEnvelope), requested.trigger.triggerDefinitionEnvelope)
-                : pluginJsonValuesEqual(readPlainAutomationPrivateTriggerDefinition(params.automation, existing), {
-                    kind: requested.trigger.kind, pullRequest: requested.trigger.pullRequest,
-                });
+                : pluginJsonValuesEqual(readPlainAutomationPrivateTriggerDefinition(params.automation, existing),
+                    projectAutomationPullRequestTriggerDefinitionV1(requested.trigger));
         } catch { return false; }
     }
     if (requested.trigger.kind !== "pluginEvent") return false;
@@ -3254,27 +3254,7 @@ function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
         );
     }
     const cause = decodeAutomationRunCause(params.row);
-    if (params.content.triggerDefinitionEnvelope !== undefined) {
-        const automationId = params.row.automationId;
-        if (!isWorkflowRun || automationId === null || cause?.kind !== "trigger" || cause.triggerKind !== "pluginEvent") {
-            throw new AutomationValidationError("Run trigger definition requires a Workflow Event occurrence");
-        }
-        const definition = validateAutomationTriggerDefinitionEnvelopeOuterForMode({
-            raw: params.content.triggerDefinitionEnvelope,
-            mode: params.mode,
-            binding: {
-                v: 1, automationId, triggerId: cause.triggerId, triggerKind: cause.triggerKind,
-                triggerRevision: cause.triggerRevision, eventRef: cause.evidence.eventRef,
-                sourceSelectorId: cause.evidence.sourceSelectorId,
-            },
-        });
-        if (definition.kind !== "available") {
-            throw new AutomationValidationError("Run trigger definition does not match the Account mode or occurrence binding");
-        }
-        if (definition.envelope.t === "encrypted") {
-            params.writes?.push({ kind: "automation_trigger_definition", ciphertext: definition.envelope.c });
-        }
-    }
+    const triggerDefinitionEnvelope = params.content.triggerDefinitionEnvelope;
     if (cause === null) {
         if (
             !isWorkflowRun
@@ -3313,6 +3293,7 @@ function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
         }
         if (
             params.content.triggerEvidenceEnvelope !== null
+            || triggerDefinitionEnvelope !== undefined
             || params.content.occurrenceEvidenceEqualityTag !== null
             || params.content.replyContextEnvelope !== null
             || params.content.failureDetailEnvelope !== null
@@ -3323,6 +3304,17 @@ function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
             );
         }
         return;
+    }
+    const automationId = params.row.automationId;
+    const scopedPullRequest = automationId !== null && cause.kind === "conversation" && cause.triggerId !== undefined;
+    let definitionBinding: AutomationTriggerDefinitionBindingV1 | undefined;
+    if (triggerDefinitionEnvelope !== undefined && isWorkflowRun && automationId !== null
+        && cause.kind === "trigger" && cause.triggerKind === "pluginEvent") {
+        definitionBinding = {
+            v: 1, automationId, triggerId: cause.triggerId, triggerKind: cause.triggerKind,
+            triggerRevision: cause.triggerRevision, eventRef: cause.evidence.eventRef,
+            sourceSelectorId: cause.evidence.sourceSelectorId,
+        };
     }
     if (causeCarriesOccurrenceEvidence(cause)) {
         const isExemptVerifiedWebhookDelivery = cause.kind === "trigger"
@@ -3398,6 +3390,15 @@ function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
                     "Plain Run evidence does not match its immutable occurrence",
                 );
             }
+            if (triggerDefinitionEnvelope !== undefined && scopedPullRequest && evidence.data.kind === "conversation") {
+                const scope = evidence.data.hostEvidence;
+                if (scope && scope.triggerId === cause.triggerId) {
+                    definitionBinding = {
+                        v: 1, automationId, triggerId: scope.triggerId, triggerRevision: scope.triggerRevision,
+                        triggerKind: scope.triggerKind,
+                    };
+                }
+            }
         }
     } else if (
         params.content.triggerEvidenceEnvelope !== null
@@ -3406,6 +3407,26 @@ function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
         throw new AutomationValidationError(
             "Scheduled and manual Runs must not retain trigger evidence or an equality tag",
         );
+    }
+
+    if (triggerDefinitionEnvelope !== undefined) {
+        // Plain PR binding comes from the already-validated immutable occurrence. The
+        // E2EE reader verifies the private binding when it opens the scoped content.
+        const definition = definitionBinding
+            ? validateAutomationTriggerDefinitionEnvelopeOuterForMode({
+                raw: triggerDefinitionEnvelope, mode: params.mode, binding: definitionBinding,
+            })
+            : scopedPullRequest && params.mode === "e2ee"
+                ? validateAutomationStoredContentEnvelopeOuterForMode({ raw: triggerDefinitionEnvelope, mode: params.mode })
+                : { kind: "contentInvalid" } as const;
+        if (definition.kind !== "available" ||
+            (!definitionBinding && definition.envelope.t === "encrypted"
+                && !isAutomationTriggerDefinitionCiphertextV1(definition.envelope.c))) {
+            throw new AutomationValidationError("Run trigger definition does not match the Account mode or occurrence binding");
+        }
+        if (definition.envelope.t === "encrypted") {
+            params.writes?.push({ kind: "automation_trigger_definition", ciphertext: definition.envelope.c });
+        }
     }
 
     if (isWorkflowRun) {
@@ -4823,9 +4844,7 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
             }).kind !== "available") throw new AutomationStoredContentReadError("modeMismatch");
         } else {
             if (currentness.mode !== "plain") throw new AutomationStoredContentReadError("modeMismatch");
-            const definition = AutomationPullRequestTriggerSchema.parse({
-                kind: params.input.kind, pullRequest: params.input.pullRequest,
-            });
+            const definition = projectAutomationPullRequestTriggerDefinitionV1(params.input);
             envelope = JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: "plain", binding, definition }));
         }
         return { isEvent: false, data: { ...common, kind: params.input.kind,

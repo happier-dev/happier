@@ -104,6 +104,35 @@ describe('accepted Workflow selection bindings', () => {
     if (!accepted.ok) throw new Error(accepted.error.code);
     expect(accepted.snapshot.materializedLeaves.map(leaf => leaf.selection.approvalProfileId)).toEqual([expected, expected]);
   });
+  // DESIGN-V2 12-14: a trigger's profile belongs to the new work its Run starts. A Session that already
+  // exists keeps its own, so delivering into it must not ask for a different one.
+  it.each([
+    { name: "the trigger's own choice", source: 'trigger' as const, delivered: undefined },
+    { name: 'a profile with no recorded trigger choice', source: undefined, delivered: 'profile:trigger' },
+  ])('keeps $name off the steps that write into an existing Session', async ({ source, delivered }) => {
+    const existing = { kind: 'existing_session', sessionId: 'watched', machineId: 'machine' };
+    const fromStep = (blockId: string) => ({ kind: 'from_step', producer: { blockId, scope: { kind: 'current' } } });
+    const step = (id: string, conversation?: object, extra?: object) => ({ ...definition.blocks[0], id,
+      ...(conversation || extra ? { execution: { ...(conversation ? { conversation } : {}), ...extra } } : {}) });
+    const accepted = await materialize({ definition: { ...definition, defaults: { agentTarget }, blocks: [
+      step('deliver', { kind: 'origin_session' }), step('named', existing), step('reply', fromStep('deliver')),
+      step('chosen', existing, { approvalProfileId: 'profile:step' }),
+      step('fresh'), step('continue', fromStep('fresh')),
+      { kind: 'action', id: 'list', actionId: 'workflow.trigger.list', input: { scope: { kind: 'literal', value: 'account_all' } } },
+    ] }, context: { ...context, origin: { kind: 'direct', originSessionId: 'watched', actionPolicy: {
+      authority: 'account_automation', approvalProfileId: 'profile:trigger',
+      ...(source ? { approvalProfileSource: source } : {}),
+    } } }, effects: { resolveTargetAvailability: available, readActionContract: async () =>
+      freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec('workflow.trigger.list'))) },
+    });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    expect(Object.fromEntries(accepted.snapshot.materializedLeaves.map(leaf =>
+      [leaf.blockId, [leaf.selection.approvalProfileId, leaf.approvalProfileSource]]))).toEqual({
+      deliver: [delivered, undefined], named: [delivered, undefined], reply: [delivered, undefined],
+      chosen: ['profile:step', 'step'],
+      fresh: ['profile:trigger', source], continue: ['profile:trigger', source], list: ['profile:trigger', source],
+    });
+  });
   it.each(['literal', 'input', 'item', 'model', 'child'] as const)('demands the selected Role at the canonical %s resolution and freezes its layered facts', async (kind) => {
     const roleId = 'selected-role';
     const reads: string[] = [];

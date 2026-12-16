@@ -717,9 +717,10 @@ function prepareAutomationRunAdmission(params: Readonly<{
             // The queued row must already carry its frozen bytes; the Workflow
             // attachment below changes custody under the same transaction.
             executionInputEnvelope: frozen.executionInputEnvelope,
-            triggerDefinitionEnvelope: frozen.workflowDefinitionEnvelope !== null
-                && cause.kind === "trigger" && cause.triggerKind === "pluginEvent"
-                ? params.triggersById.get(cause.triggerId)?.definitionEnvelope ?? null
+            triggerDefinitionEnvelope: sourceTriggerId
+                && ((cause.kind === "trigger" && cause.triggerKind === "pluginEvent" && frozen.workflowDefinitionEnvelope !== null)
+                    || (cause.kind === "conversation" && params.scopedConversationMatches))
+                ? params.triggersById.get(sourceTriggerId)?.definitionEnvelope ?? null
                 : null,
             workflowDefinitionEnvelope: frozen.workflowDefinitionEnvelope,
             frozenTemplateCiphertext: frozen.frozenTemplateCiphertext,

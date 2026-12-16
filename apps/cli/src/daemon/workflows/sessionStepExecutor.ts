@@ -95,6 +95,18 @@ import {
   type SessionSpawnNewActionInputV2,
 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 
+/**
+ * The profile a step asks of the Session it runs in: its own, else the one its Run was admitted with. A profile chosen
+ * on the trigger is for the work the Run starts, so a step that received none keeps its Session's own.
+ */
+function readAdmittedStepApprovalProfileId(
+  execution: Pick<WorkflowSessionAuthoringSelection, 'approvalProfileId'>,
+  origin: Pick<WorkflowAcceptedOriginV1, 'actionPolicy'> | undefined,
+): string | null | undefined {
+  if (execution.approvalProfileId !== undefined) return execution.approvalProfileId;
+  return origin?.actionPolicy?.approvalProfileSource === 'trigger' ? undefined : origin?.actionPolicy?.approvalProfileId;
+}
+
 function workflowSessionResumeOptions(
   selection: WorkflowStepExecutionSelection,
   modelSelection = readAuthoredSessionModelSelection(selection),
@@ -1059,9 +1071,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       ? materializeActionRequestAttributionV1({ ...starter,
         persona: { serverId: starter.requester.serverId, sessionId: conversation.sessionId }, origin: null })
       : undefined);
-    const admittedApprovalProfileId = params.execution.approvalProfileId !== undefined
-      ? params.execution.approvalProfileId
-      : params.origin?.actionPolicy?.approvalProfileId;
+    const admittedApprovalProfileId = readAdmittedStepApprovalProfileId(params.execution, params.origin);
     const admission = await sessionInput.enqueue({
       credentials: deps.credentials,
       sessionId: conversation.sessionId,
@@ -1356,9 +1366,7 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
           params.originSessionId ? { kind: 'session', ids: [params.originSessionId] } : { kind: 'available' },
           existing ? { kind: 'session', ids: [existing.sessionId] } : { kind: 'unavailable' });
       }
-      const admittedApprovalProfileId = params.execution.approvalProfileId !== undefined
-        ? params.execution.approvalProfileId
-        : params.origin?.actionPolicy?.approvalProfileId;
+      const admittedApprovalProfileId = readAdmittedStepApprovalProfileId(params.execution, params.origin);
       const baseSelection = admittedApprovalProfileId !== undefined && params.execution.approvalProfileId === undefined
         ? { ...params.execution, approvalProfileId: admittedApprovalProfileId }
         : params.execution;

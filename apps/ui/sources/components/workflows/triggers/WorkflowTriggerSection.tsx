@@ -48,7 +48,7 @@ import {
 } from './formatTriggerSummary';
 import { readOfflineTriggerEventName } from './readOfflineTriggerEventName';
 import { readTriggerScheduleHold } from './scheduleHoldPresentation';
-import { isSessionLifecycleWhen, readScheduleWhen, readTriggerWhen, type TriggerWhenValue } from './sessionTriggerForm';
+import { isSessionLifecycleWhen, carryPullRequestApprovalProfile, readScheduleWhen, readTriggerWhen, type TriggerWhenValue } from './sessionTriggerForm';
 import { presentSpentOnceSchedule } from './triggerSchedule';
 import { FieldSelect } from './TriggerPopover';
 import type { TriggerPluginEventRows } from './TriggerPluginEventRows';
@@ -197,10 +197,14 @@ function rowWhen(row: WorkflowTriggerRowModel, set: WorkflowTriggerSetV1 | null,
         const { enabled: _enabled, ...when } = input;
         return when;
     }
-    // A drafted session event (the card only drafts Account kinds; schedules are read above).
-    if (input?.kind === 'sessionLifecycle') {
+    // A drafted session event or pull request trigger; schedules are read above.
+    if (input?.kind === 'sessionLifecycle' || input?.kind === 'prComment' || input?.kind === 'ciFailed') {
         return readTriggerWhen(input);
     }
+    return savedRowWhen(row, set);
+}
+
+function savedRowWhen(row: WorkflowTriggerRowModel, set: WorkflowTriggerSetV1 | null): TriggerWhenValue | null {
     const saved = row.kind === 'saved' ? set?.triggers.find((trigger) => trigger.id === row.triggerId) : null;
     return saved ? readTriggerWhen(saved) : null;
 }
@@ -453,10 +457,10 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     // The shared status line reads each distinct reason once.
     const pendingReason = [...new Set(pendingRows.flatMap(({ reason }) => reason === null ? [] : [reason]))].join('\n');
     // The When select's choice; a session event keeps its Session, and choosing the same start keeps the rows as they are.
-    const selectStart = (when: TriggerWhenValue | null, id: string, apply: (next: TriggerWhenValue) => void) => {
+    const selectStart = (when: TriggerWhenValue | null, id: string, apply: (next: TriggerWhenValue) => void, saved: TriggerWhenValue | null = null) => {
         if (when !== null && readWorkflowTriggerStartId(when) === id) return;
         const next = createWorkflowTriggerStartWhen(id, when, props.startContext);
-        if (next !== null) apply(next);
+        if (next !== null) apply(carryPullRequestApprovalProfile(next, when, saved));
     };
     // This Account's set has no trigger; the library may still list others' triggers on this workflow.
     const ownNone = rows.length === 0 && pending.length === 0 && props.status === 'ready';
@@ -486,7 +490,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     startOptions={when === null ? startOptions : buildWorkflowTriggerStartOptions(catalog.events,
                         { when, title: formatTriggerSummary(row.trigger, { form: 'name' }) }, props.startContext)}
                     onStartsOpenChange={demandCatalog}
-                    onSelectStart={(id) => selectStart(when, id, (next) => editRow(row, next))}
+                    onSelectStart={(id) => selectStart(when, id, (next) => editRow(row, next), savedRowWhen(row, props.set))}
                     {...placement}
                     workspaceRefId={runsOn?.workspaceRefId}
                     accountLifetime={props.accountLifetime}
@@ -620,7 +624,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                             : row.trigger.kind === 'pluginEvent' || row.trigger.kind === 'action'
                                 ? formatTriggerSummary(row.trigger, { form: 'detail' })
                                 : summary === title || row.trigger.kind === 'runLifecycle' ? t('workflows.page.inspector.options') : summary }),
-                    onSelectStart: (id) => selectStart(when, id, (next) => editRow(row, next)),
+                    onSelectStart: (id) => selectStart(when, id, (next) => editRow(row, next), savedRowWhen(row, props.set)),
                     onRemove: () => removeRow(row),
                     payloadless: startsWithoutValues(when),
                     readInputSchema: () => readTriggerInputSchema(when, edited === undefined ? row.payloadSchema : undefined),

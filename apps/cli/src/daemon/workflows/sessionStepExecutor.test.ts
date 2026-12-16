@@ -2611,6 +2611,21 @@ describe('workflow Session step executor', () => {
       details: { code: 'workflow_conversation_unavailable', reason: 'approvalProfileId' },
     });
 
+    // A trigger's own choice belongs to the new work it starts. The Session it delivers into keeps its
+    // profile, while a profile chosen on the step still has to match.
+    const sessionProfile = existingSession;
+    existingSession = { ...existingSession, runtimeSelection: { approvalProfileId: 'profile:session' } };
+    const chosenOnTrigger = { actionPolicy: { approvalProfileId: 'profile:trigger', approvalProfileSource: 'trigger' as const } };
+    await expect(conversations.prepare({
+      ...profileBase, step: profileStep, origin: chosenOnTrigger,
+      execution: { conversation: { kind: 'origin_session' as const }, agentTarget: target },
+    })).resolves.toMatchObject({ inputPath: 'origin_session', existing: { sessionId: 'frozen-origin' } });
+    await expect(conversations.prepare({
+      ...profileBase, step: profileStep, origin: chosenOnTrigger,
+      execution: { conversation: { kind: 'origin_session' as const }, agentTarget: target, approvalProfileId: 'profile:step' },
+    })).rejects.toMatchObject({ details: { reason: 'approvalProfileId' } });
+    existingSession = sessionProfile;
+
     // Compatible origin session carrying the requested approvalProfileId is accepted.
     existingSession = {
       ...existingSession,

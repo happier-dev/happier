@@ -1,4 +1,5 @@
-import { ApprovalProfileV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
+import { buildAutomationConversationOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { ApprovalProfileV1Schema, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -215,6 +216,62 @@ const onlyStep = {
   kind: 'step' as const, id: 'work', document: { text: 'work', references: [], attachments: [] },
   input: [], result: { kind: 'text' as const },
 };
+
+/**
+ * A pull request trigger as its own writer leaves it after two saves: a person chooses `profile`, then a save that
+ * names only another pull request. Home's persistence is the one boundary replaced; it stores a plain definition as
+ * `automationCrudService` does.
+ */
+async function savePullRequestTriggerTwice(definition: WorkflowDefinitionV1, profile: string | null) {
+  const { randomBytes } = await import('node:crypto');
+  const { createAccountWorkflowTriggerActions } = await import('@happier-dev/protocol/actions/executor/workflowTriggerAccountHost');
+  const { AutomationDefinitionDetailSchema, AutomationTriggerDetailSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+  const { sealAutomationTriggerDefinitionStoredEnvelopeV1 } = await import('@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent');
+  const { admitAccountWritePolicy } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+  type Detail = ReturnType<typeof AutomationDefinitionDetailSchema.parse>;
+  const automationId = 'automation-1';
+  const triggerId = AutomationTriggerIdSchema.parse('trigger-private-pr');
+  let row: Detail | null = null;
+  const store = (trigger: object, revision: number) => {
+    if (!('kind' in trigger) || trigger.kind !== 'prComment') throw new Error('Expected the pull request trigger');
+    const { enabled: _enabled, deadline: _deadline, ...authored } = { enabled: true, deadline: undefined, ...trigger };
+    return AutomationTriggerDetailSchema.parse({ id: triggerId, kind: 'prComment', revision, enabled: true,
+      sourceSessionId: 'session-with-pr-link', createdAt: 1, updatedAt: 1,
+      triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
+        binding: { v: 1, automationId, triggerId, triggerRevision: revision, triggerKind: 'prComment' },
+        definition: authored as never })) });
+  };
+  const unexpected = async (): Promise<never> => { throw new Error('Unexpected trigger storage operation'); };
+  const triggers = createAccountWorkflowTriggerActions({ newId: kind => kind === 'trigger' ? triggerId : automationId, randomBytes,
+    resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+      writePolicy: admitAccountWritePolicy({ mode: 'plain' }) }),
+    resolveWorkflow: unexpected,
+    resolveSession: async () => ({ project: { machineId, directory: '/repo' }, nativeGoalOwner: false }),
+    pullRequests: { listLinks: async () => [41, 42].map(number => ({ provider: 'github' as const, repository: 'owner/repo', number })),
+      attach: async () => undefined, removeTrigger: async () => undefined },
+    automations: { delete: unexpected, get: async () => row,
+      list: async () => ({ automations: row ? [row] : [], nextCursor: null }),
+      listDetails: async () => ({ automations: row ? [row] : [], nextCursor: null }),
+      create: async request => row = AutomationDefinitionDetailSchema.parse({ id: automationId, name: request.name, description: null,
+        enabled: true, templateVersion: 1, workflowDefinitionId: null, scopeSessionId: request.scopeSessionId ?? null,
+        lastRunAt: null, targetType: null, existingSessionId: null, createdAt: 1, updatedAt: 1,
+        assignments: [{ machineId, enabled: true, priority: 0, updatedAt: 1 }], executionRecipe: request.executionRecipe,
+        triggers: [store(request.triggers[0]!.trigger, 0)] }),
+      reconcile: async (_id, request) => {
+        const [item] = request.triggers;
+        if (!row || item?.kind !== 'existing' || item.trigger === undefined) throw new Error('Expected the edited trigger');
+        return row = { ...row, templateVersion: row.templateVersion + 1, triggers: [store(item.trigger, 1)] };
+      } },
+  });
+  const added = await triggers.sessionAdd({ sessionId: 'session-with-pr-link', target: { kind: 'inline', definition },
+    trigger: { kind: 'prComment', enabled: true, pullRequest: { repository: 'owner/repo', number: 41 }, defaultApprovalProfileId: profile } });
+  await triggers.update({ automationId: added.set.automationId, triggerId, expectedRevision: added.set.revision,
+    patch: { trigger: { kind: 'prComment', pullRequest: { repository: 'owner/repo', number: 42 } } } });
+  const saved = row as Detail | null;
+  const [trigger] = saved?.triggers ?? [];
+  if (saved?.executionRecipe?.v !== 2 || trigger?.kind !== 'prComment' || !trigger.triggerDefinitionEnvelope) throw new Error('Trigger writer saved no pull request trigger');
+  return { definitionEnvelope: JSON.stringify(saved.executionRecipe.workflow), triggerDefinitionEnvelope: trigger.triggerDefinitionEnvelope };
+}
 
 it.each(['manual', 'schedule', 'event', 'channel'] as const)('retains the trigger requester through contained approval and Resume (%s)', async cause => {
   const directory = process.cwd();
@@ -4820,6 +4877,86 @@ describe('production workflow coordinator', () => {
       } }),
     })).rejects.toBe(captured);
     expect(childContext).toHaveProperty('approvalProfileId', approvalProfileId);
+  });
+
+  it.each([
+    { defaultApprovalProfileId: 'profile:private-pr', expectedProfile: 'profile:private-pr', hasEnvelope: true },
+    { defaultApprovalProfileId: null, expectedProfile: null, hasEnvelope: true },
+    { defaultApprovalProfileId: undefined, expectedProfile: undefined, hasEnvelope: true },
+    { defaultApprovalProfileId: undefined, expectedProfile: undefined, hasEnvelope: false },
+    // The next comment after a save that left the profile out: both envelopes come from the trigger's own writer.
+    { defaultApprovalProfileId: 'profile:private-pr', expectedProfile: 'profile:private-pr', hasEnvelope: true, savedAgain: true },
+    { defaultApprovalProfileId: null, expectedProfile: null, hasEnvelope: true, savedAgain: true },
+  ])('keeps every PR trigger profile out of retained Session delivery and gives child Actions the chosen one ($expectedProfile with envelope $hasEnvelope, saved again $savedAgain)', async ({
+    defaultApprovalProfileId, expectedProfile, hasEnvelope, savedAgain,
+  }) => {
+    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } },
+    }, blocks: [{ ...onlyStep, execution: { conversation: { kind: 'origin_session' } } }] };
+    const saved = savedAgain && defaultApprovalProfileId !== undefined
+      ? await savePullRequestTriggerTwice(definition, defaultApprovalProfileId) : undefined;
+    const triggerRevision = saved ? 1 : 0;
+    const captured = new Error('accepted_snapshot_captured');
+    let childContext: ReturnType<typeof buildWorkflowActionContext> | undefined;
+    let deliveryProfile: string | null | undefined;
+    const coordinate = createProductionWorkflowRunCoordinator({
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
+      token: 'token', accountId, machineId,
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+      isAcceptedAuthorizationCurrent: async () => true,
+      execution: productionExecution(), onCommittedTransition: vi.fn(),
+      resolveMaterializationHost: productionMaterializationHost,
+      prepareAcceptedWorkspaceTarget: async () => ({ ok: true,
+        workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+      }),
+      storage: { observeChanges: quietStorageChanges, execute: async operation => {
+        if (operation.operation !== 'accepted-snapshot.resolve') throw new Error('unexpected_storage_effect');
+        const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+          binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+          envelope: parseWorkflowStoredContentEnvelopeV1(operation.acceptedEnvelope),
+        });
+        if (opened.kind !== 'available') throw new Error('snapshot_unavailable');
+        childContext = buildWorkflowActionContext({ ...opened.content, runId });
+        expect(opened.content.origin?.newSessionApprovalProfileId).toBe(expectedProfile === undefined
+          ? EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID : undefined);
+        const delivery = opened.content.materializedLeaves.find(leaf => leaf.blockId === 'work');
+        expect(delivery?.selection.conversation).toEqual({ kind: 'origin_session' });
+        deliveryProfile = delivery?.selection.approvalProfileId;
+        throw captured;
+      } },
+    });
+    const triggerId = AutomationTriggerIdSchema.parse('trigger-private-pr');
+    const evidence = buildAutomationConversationOccurrenceEvidenceV1({
+      accountMode: 'plain', bindingId: 'github-pr-notices', occurrenceId: 'review-comment-1', occurredAt: 1,
+      caller: { pluginId: 'happier.github', contributionLocalId: 'conversation/run', machineId },
+      sender: { principalId: 'github:user:7' }, text: 'A new PR review comment', resultDelivery: { kind: 'none' },
+      hostEvidence: {
+        bindingId: 'github-pr-notices', triggerId, triggerRevision, triggerKind: 'prComment', sessionId: 'session-with-pr-link',
+        pullRequest: { repository: 'owner/repo', number: 42 }, observationActorPrincipalId: 'github:user:7',
+        actor: { principalId: 'github:user:7', repositoryWriteAccess: true },
+      },
+    });
+    await expect(coordinate({ runId, attempt: 0, expectedRevision: 0, automationId: 'automation-1',
+      scopeSessionId: 'session-with-pr-link',
+      accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+      automationCause: AutomationRunCauseSchema.parse({
+        kind: 'conversation', triggerId, occurrenceKey: deriveAutomationOccurrenceKeyV1(evidence), occurredAt: 1,
+      }), causeWorkDepth: 0,
+      automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }),
+      ...(hasEnvelope ? { triggerDefinitionEnvelope: JSON.stringify({ t: 'plain', v: {
+        v: 1,
+        binding: { v: 1, automationId: 'automation-1', triggerId, triggerRevision: 0, triggerKind: 'prComment' },
+        definition: { kind: 'prComment', pullRequest: { repository: 'owner/repo', number: 42 }, defaultApprovalProfileId },
+      } }) } : {}),
+      definitionEnvelope: JSON.stringify({ t: 'plain', v: { inlineDefinition: definition,
+        workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+      } }),
+      ...saved,
+    })).rejects.toBe(captured);
+    expect(childContext).toBeDefined();
+    expect(childContext?.approvalProfileId).toBe(expectedProfile);
+    // The watched Session keeps its own profile; only the Run's new work takes the trigger's.
+    expect(deliveryProfile).toBeUndefined();
   });
 
   it.each([

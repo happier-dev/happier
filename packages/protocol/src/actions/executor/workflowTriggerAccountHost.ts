@@ -35,6 +35,7 @@ import {
   type AutomationTriggerDefinition,
   type AutomationTriggerDefinitionInput,
 } from '../../automations/automationTriggerDefinition.js';
+import { projectAutomationPullRequestTriggerDefinitionV1 } from '../../automations/pullRequestTrigger.js';
 import {
   AutomationTriggerDefinitionBindingV1Schema,
   AutomationTriggerDefinitionStoredPayloadV1Schema,
@@ -729,6 +730,14 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
     const definition = await openRetained(current, history => openPullRequest(binding, envelope, current, true, history));
     return { trigger, binding, definition };
   };
+  /** A save that leaves the approval profile out changes something else; the one chosen on the pull request trigger stays. */
+  const keepPullRequestApprovalProfile = async <Trigger extends object>(row: AutomationDefinitionDetail,
+    retained: AutomationDefinitionDetail['triggers'][number], trigger: Trigger, current: AvailableAutomationAccountEncryptionV1): Promise<Trigger> => {
+    if (!('pullRequest' in trigger) || 'defaultApprovalProfileId' in trigger && trigger.defaultApprovalProfileId !== undefined
+      || retained.kind !== 'prComment' && retained.kind !== 'ciFailed') return trigger;
+    const { defaultApprovalProfileId } = (await storedPullRequest(row, retained.id, current)).definition;
+    return defaultApprovalProfileId === undefined ? trigger : { ...trigger, defaultApprovalProfileId };
+  };
   const storedSessionLifecycle = async (row: AutomationDefinitionDetail, triggerId: string,
     current: AvailableAutomationAccountEncryptionV1) => {
     const trigger = row.triggers.find(item => item.id === triggerId);
@@ -881,7 +890,7 @@ if (trigger.kind === 'sessionLifecycle') {
       ...(trigger.deadline === undefined ? {} : { deadline: trigger.deadline }),
       triggerDefinitionEnvelope: AutomationEncryptedTriggerDefinitionEnvelopeV1Schema.parse(
         sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'e2ee', material: current.material.material, writePolicy: current.writePolicy,
-          randomBytes: params.randomBytes, binding, definition: { kind: trigger.kind, pullRequest: trigger.pullRequest } })) };
+          randomBytes: params.randomBytes, binding, definition: projectAutomationPullRequestTriggerDefinitionV1(trigger) })) };
   };
   const isPrivateTrigger = automationTriggerHasPrivateDefinitionV1;
   const privateTriggerMatches = async (row: AutomationDefinitionDetail, retained: AutomationDefinitionDetail['triggers'][number],
@@ -904,7 +913,7 @@ if (trigger.kind === 'sessionLifecycle') {
       if (retained.kind !== 'prComment' && retained.kind !== 'ciFailed') return false;
       return retained.watch?.deadline.scheduledAt === requested.deadline?.scheduledAt
         && pluginJsonValuesEqual((await storedPullRequest(row, retained.id, current)).definition,
-        { kind: requested.kind, pullRequest: requested.pullRequest });
+        projectAutomationPullRequestTriggerDefinitionV1(requested));
     }
     if (requested.kind !== 'pluginEvent' || retained.kind !== 'pluginEvent'
       || !pluginJsonValuesEqual(retained.eventRef, requested.eventRef)
@@ -1117,11 +1126,12 @@ if (trigger.kind === 'sessionLifecycle') {
             return resealRetainedObservationDisplay(row, retained,
               item.enabled ?? retained.enabled, observationDisplay, current);
           }
-          const requested = item.trigger === undefined ? undefined
+          const authored = item.trigger && await keepPullRequestApprovalProfile(row, retained, item.trigger, current);
+          const requested = authored === undefined ? undefined
             : observationDisplay
               ? prepareObservationTrigger(automationId, item.triggerId, item.expectedRevision + 1,
-                { ...item.trigger, enabled: item.enabled ?? retained.enabled }, observationDisplay, current)
-              : { ...item.trigger, enabled: item.enabled ?? retained.enabled };
+                { ...authored, enabled: item.enabled ?? retained.enabled }, observationDisplay, current)
+              : { ...authored, enabled: item.enabled ?? retained.enabled };
           if (requested !== undefined && observationDisplay) observationDisplayStored = true;
           if ((item.trigger === undefined && (item.enabled === undefined || item.enabled === retained.enabled)
             && item.triggerDefinitionEnvelope === undefined)

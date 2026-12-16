@@ -4,6 +4,7 @@ import type { AutomationDefinitionDetail, AutomationDefinitionReconcileRequest }
 import type { AdmittedAutomationAccountEncryptionV1 } from '../../automations/automationAccountCurrentnessV1.js';
 import { AutomationTriggerDetailSchema } from '../../automations/automationTriggerProjectionV1.js';
 import { AutomationTriggerIdSchema } from '../../automations/automationTriggerIdentity.js';
+import type { AutomationTriggerDefinition, AutomationTriggerDefinitionInput } from '../../automations/automationTriggerDefinition.js';
 import { openAutomationTriggerDefinitionStoredEnvelopeV1, sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '../../automations/automationTriggerDefinitionStoredContent.js';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '../../crypto/accountScopedCipher.js';
 import { WorkflowDefinitionV1Schema } from '../../workflows/workflowV1.js';
@@ -20,6 +21,16 @@ const modes: AdmittedAutomationAccountEncryptionV1[] = [
     writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
       material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }) },
 ];
+
+/** What Home stores: an encrypted envelope as sent, a plain definition without its row-owned fields. */
+function storedEnvelope(automationId: string, triggerId: string, triggerRevision: number,
+  trigger: Extract<AutomationTriggerDefinition | AutomationTriggerDefinitionInput, { kind: 'prComment' | 'ciFailed' }>) {
+  if ('triggerDefinitionEnvelope' in trigger) return trigger.triggerDefinitionEnvelope;
+  const { enabled: _enabled, deadline: _deadline, ...definition } = { enabled: undefined, ...trigger };
+  return sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
+    binding: { v: 1, automationId, triggerId: AutomationTriggerIdSchema.parse(triggerId), triggerRevision, triggerKind: trigger.kind },
+    definition });
+}
 
 function fixture(encryption: AdmittedAutomationAccountEncryptionV1) {
   let row: AutomationDefinitionDetail | null = null;
@@ -44,11 +55,7 @@ function fixture(encryption: AdmittedAutomationAccountEncryptionV1) {
           assignments: [{ machineId: 'machine-one', enabled: true, priority: 0, updatedAt: 1 }],
           executionRecipe: input.executionRecipe, triggers: input.triggers.map((item) => {
             if (item.trigger.kind !== 'prComment' && item.trigger.kind !== 'ciFailed') throw new Error('Unexpected trigger');
-            const envelope = 'triggerDefinitionEnvelope' in item.trigger ? item.trigger.triggerDefinitionEnvelope
-              : sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
-                binding: { v: 1, automationId: input.automationId, triggerId: AutomationTriggerIdSchema.parse(item.triggerId),
-                  triggerRevision: 0, triggerKind: item.trigger.kind },
-                definition: { kind: item.trigger.kind, pullRequest: item.trigger.pullRequest } });
+            const envelope = storedEnvelope(input.automationId, item.triggerId, 0, item.trigger);
             return AutomationTriggerDetailSchema.parse({ id: item.triggerId, kind: item.trigger.kind,
               revision: 0, enabled: item.trigger.enabled, sourceSessionId: input.scopeSessionId,
               createdAt: 1, updatedAt: 1, triggerDefinitionEnvelope: JSON.stringify(envelope) });
@@ -63,6 +70,12 @@ function fixture(encryption: AdmittedAutomationAccountEncryptionV1) {
           triggers: input.triggers.map((item) => {
             if (item.kind !== 'existing') throw new Error('Unexpected new trigger');
             const old = current.triggers.find((trigger) => trigger.id === item.triggerId)!;
+            if (item.trigger !== undefined) {
+              if (item.trigger.kind !== 'prComment' && item.trigger.kind !== 'ciFailed') throw new Error('Unexpected trigger');
+              return AutomationTriggerDetailSchema.parse({ ...old, kind: item.trigger.kind, revision: old.revision + 1,
+                enabled: item.enabled ?? old.enabled,
+                triggerDefinitionEnvelope: JSON.stringify(storedEnvelope(current.id, old.id, old.revision + 1, item.trigger)) });
+            }
             let envelope = item.triggerDefinitionEnvelope;
             if (!envelope && item.enabled !== undefined && encryption.witness.mode === 'plain'
               && (old.kind === 'prComment' || old.kind === 'ciFailed')) {
@@ -229,6 +242,39 @@ describe('Account PR trigger private content', () => {
       triggerDefinitionEnvelope: { t: 'encrypted' } });
     expect((await host.sessionList({ sessionId: 'session-one' })).sets[0]?.triggers)
       .toMatchObject([{ kind, revision: 1, enabled: false, pullRequest }]);
+  });
+
+  it.each(modes.map(mode => [mode.witness.mode, mode] as const))('keeps the approval profile chosen on a %s PR trigger, then saves only a real change', async (_mode, encryption) => {
+    const f = fixture(encryption);
+    const host = createAccountWorkflowTriggerActions(f.params);
+    const added = await host.sessionAdd({ sessionId: 'session-one', target: { kind: 'inline', definition },
+      trigger: { kind: 'prComment', enabled: true, pullRequest, defaultApprovalProfileId: 'profile:careful' } });
+    expect(added.set.triggers).toMatchObject([{ defaultApprovalProfileId: 'profile:careful' }]);
+    const save = (expectedRevision: number) => host.update({ automationId: added.set.automationId, triggerId: added.triggerId!,
+      expectedRevision, patch: { trigger: { kind: 'prComment', pullRequest, defaultApprovalProfileId: null } } });
+    const changed = await save(added.set.revision);
+    expect(changed.set.triggers).toMatchObject([{ revision: 1, defaultApprovalProfileId: null }]);
+    await save(changed.set.revision);
+    expect((await host.sessionList({ sessionId: 'session-one' })).sets[0]?.triggers)
+      .toMatchObject([{ revision: 1, defaultApprovalProfileId: null }]);
+  });
+
+  // DESIGN-V2 12-14: an agent or the CLI that edits only the pull request leaves the profile out. Left out means unchanged.
+  it.each(modes.map(mode => [mode.witness.mode, mode] as const))('keeps the approval profile of a %s PR trigger when a save leaves it out', async (_mode, encryption) => {
+    const f = fixture(encryption);
+    const host = createAccountWorkflowTriggerActions(f.params);
+    const added = await host.sessionAdd({ sessionId: 'session-one', target: { kind: 'inline', definition },
+      trigger: { kind: 'prComment', enabled: true, pullRequest, defaultApprovalProfileId: 'profile:careful' } });
+    const other = { ...pullRequest, number: 43 };
+    const save = (expectedRevision: number, trigger: { pullRequest: typeof pullRequest; defaultApprovalProfileId?: string | null }) =>
+      host.update({ automationId: added.set.automationId, triggerId: added.triggerId!, expectedRevision, patch: { trigger: { kind: 'prComment', ...trigger } } });
+    const moved = await save(added.set.revision, { pullRequest: other });
+    expect(moved.set.triggers).toMatchObject([{ revision: 1, pullRequest: other, defaultApprovalProfileId: 'profile:careful' }]);
+    // The person's own settings are a choice too, so they are kept the same way.
+    const own = await save(moved.set.revision, { pullRequest: other, defaultApprovalProfileId: null });
+    await save(own.set.revision, { pullRequest });
+    expect((await host.sessionList({ sessionId: 'session-one' })).sets[0]?.triggers)
+      .toMatchObject([{ revision: 3, pullRequest, defaultApprovalProfileId: null }]);
   });
 
   it('opens plain private selectors and rejects a moved binding before disclosure', async () => {

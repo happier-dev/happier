@@ -39,8 +39,14 @@ import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import { encodePlainAutomationOccurrenceEvidence } from "./automationOccurrencePersistence";
-import { createAutomationTrigger, getAutomation } from "./automationCrudService";
+import {
+    createAutomationTrigger,
+    getAutomation,
+    inspectAutomationAccountEncryptionTransitionInTx,
+    validateAutomationAccountEncryptionTransitionStageInTx,
+} from "./automationCrudService";
 import { runAutomationScheduleWorkerPass } from "./automationScheduleWorker";
+import { readAdmittedTriggerDefinition } from "./automationRunPresetPlacement";
 import {
     authorizeAutomationReplyHandoffRedelivery,
     claimNextAutomationReplyHandoff,
@@ -513,7 +519,7 @@ describe("Automation Conversation admission database boundary", () => {
         await db.automation.update({ where: { id: AUTOMATION_ID }, data: { scopeSessionId: scopedTrigger.sessionId } });
         const binding = { v: 1 as const, automationId: AUTOMATION_ID, triggerId: scopedTrigger.triggerId,
             triggerRevision: 0, triggerKind };
-        const definition = { kind: triggerKind, pullRequest: scopedTrigger.pullRequest };
+        const definition = { kind: triggerKind, pullRequest: scopedTrigger.pullRequest, defaultApprovalProfileId: "profile:private-pr" };
         const prUpdate = { v: 1, bindingId: BINDING_ID, sessionId: scopedTrigger.sessionId,
             pullRequest: scopedTrigger.pullRequest, head: { sha: 'head-42', ref: 'feature/pr-loop' },
             events: [{ kind: 'comment', id: 'comment-7', revision: '1', occurredAt: 1,
@@ -595,6 +601,7 @@ describe("Automation Conversation admission database boundary", () => {
         expect(runs.find((run) => run.id === first.runId)).toMatchObject({ state: 'queued', errorCode: null });
         expect(runs.filter((run) => run.state === 'queued')).toHaveLength(2);
         for (const run of runs) {
+            expect(readAdmittedTriggerDefinition(run.admittedPresetPlacement)).toBe(JSON.stringify(envelope));
             const stored = AutomationStoredContentEnvelopeV1Schema.parse(JSON.parse(run.triggerEvidenceEnvelope!));
             const opened = stored.t === 'plain' ? stored.v : account === undefined ? null : openAccountScopedBlobCiphertext({
                 kind: 'automation_trigger_evidence', material: account.snapshot.material, ciphertext: stored.c,
@@ -603,6 +610,29 @@ describe("Automation Conversation admission database boundary", () => {
                 prUpdate: run.id === first.runId ? batchedPrUpdate : prUpdate,
             });
             if (account) expect(JSON.stringify(run)).not.toContain('The complete original review body');
+        }
+
+        const inventory = await inTx(tx => inspectAutomationAccountEncryptionTransitionInTx({
+            tx, accountId: ACCOUNT_ID, sourceMode: mode,
+        }));
+        expect(inventory).toMatchObject({ status: 'complete' });
+        if (inventory.status !== 'complete') throw new Error('Expected the retained Run inventory');
+        const item = inventory.page.items.find(item => item.kind === 'run' && item.runId === first.runId);
+        if (!item || item.kind !== 'run' || !('cause' in item)) throw new Error('Expected the admitted PR Run witness');
+        expect(item.source.triggerDefinitionEnvelope).toBe(JSON.stringify(envelope));
+        if (account) {
+            const resealed = sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                mode: 'e2ee', binding, definition, material: account.snapshot.material,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                randomBytes: length => new Uint8Array(length).fill(18),
+            });
+            await expect(inTx(tx => validateAutomationAccountEncryptionTransitionStageInTx({
+                tx, accountId: ACCOUNT_ID, fromMode: 'e2ee', toMode: 'e2ee',
+                items: [{
+                    kind: 'run', runId: item.runId, origin: item.origin, expectedRevision: item.revision, cause: item.cause,
+                    source: item.source, target: { ...item.source, triggerDefinitionEnvelope: JSON.stringify(resealed) },
+                }],
+            }))).resolves.toEqual({ status: 'validated' });
         }
     });
 

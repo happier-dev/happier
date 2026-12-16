@@ -748,6 +748,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   }
   const materializedLeaves: WorkflowMaterializedLeafV1[] = [];
   const materializedLeafByKey = new Map<string, WorkflowMaterializedLeafV1>();
+  /** Steps that write into a Session that existed before the Run, directly or through the step they continue. */
+  const existingSessionStepKeys = new Set<string>();
   const frozenLeafByKey = replay
     ? new Map<string, WorkflowMaterializedLeafV1>(replay.snapshot.materializedLeaves.map((entry) => [`${entry.sourceKey}\u0000${entry.blockId}`, entry]))
     : undefined;
@@ -1088,12 +1090,22 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         workflow: definition.defaults.approvalProfileId,
         admitted: { profileId: approvalPolicy?.approvalProfileId, from: approvalPolicy?.approvalProfileSource ?? 'none' },
       });
-      if (approvalSelection) {
-        const approvalProfileId = approvalSelection.profileId;
-        if (approvalProfileId !== undefined) {
-          resolved = { ...resolved, selection: { ...resolved.selection, approvalProfileId } };
-          for (const choice of boundEngines?.selections ?? []) choice.selection = { ...choice.selection, approvalProfileId };
-          for (const choice of boundParticipants?.selections ?? []) choice.selection = { ...choice.selection, approvalProfileId };
+      const writesIntoExistingSession = ({ conversation }: WorkflowMaterializedLeafV1['selection']) => leaf.kind === 'step' && (
+        conversation?.kind === 'existing_session' || conversation?.kind === 'origin_session' || conversation?.kind === 'input'
+        || conversation?.kind === 'from_step' && existingSessionStepKeys.has(`${sourceKey}\u0000${conversation.producer.blockId}`));
+      const boundChoices = [...boundEngines?.selections ?? [], ...boundParticipants?.selections ?? []];
+      if ([resolved, ...boundChoices].some(choice => writesIntoExistingSession(choice.selection))) {
+        existingSessionStepKeys.add(`${sourceKey}\u0000${leaf.id}`);
+      }
+      // A trigger chooses for the work its Run starts. A Session that already exists keeps its own profile.
+      const takesApprovalProfile = (selection: WorkflowMaterializedLeafV1['selection']) =>
+        approvalSelection?.from !== 'trigger' || !writesIntoExistingSession(selection);
+      const approvalProfileApplied = [resolved, ...boundChoices].some(choice => takesApprovalProfile(choice.selection));
+      const approvalProfileId = approvalSelection?.profileId;
+      if (approvalProfileId !== undefined) {
+        if (takesApprovalProfile(resolved.selection)) resolved = { ...resolved, selection: { ...resolved.selection, approvalProfileId } };
+        for (const choice of boundChoices) {
+          if (takesApprovalProfile(choice.selection)) choice.selection = { ...choice.selection, approvalProfileId };
         }
       }
       const executionTarget = resolved.executionTarget ?? input.context.executionTarget;
@@ -1127,7 +1139,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       if (!parsedSelection.success) return invalidInput(leaf.id);
       selection = parsedSelection.data;
       const approvalProfileSource = frozen?.approvalProfileSource
-        ?? (approvalSelection?.from === 'none' ? undefined : approvalSelection?.from);
+        ?? (approvalSelection?.from === 'none' || !approvalProfileApplied ? undefined : approvalSelection?.from);
       const sidecar: WorkflowMaterializedLeafV1 = { sourceKey, blockId: leaf.id, kind: leaf.kind, selection, executionTarget,
         ...(approvalProfileSource === undefined ? {} : { approvalProfileSource }),
         ...(boundParticipants?.selections[0] ? { participant: boundParticipants.selections[0].participant } : frozen?.participant

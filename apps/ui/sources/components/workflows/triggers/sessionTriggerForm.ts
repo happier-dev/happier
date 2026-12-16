@@ -78,7 +78,9 @@ export type TriggerWhenValue =
     | Readonly<{ kind: 'schedule'; schedule: SimpleSchedule | null; expression: string; everyMs?: number; timezone: string | null;
         intervalUnit?: TriggerIntervalUnit; once?: OnceScheduleDraft }>
     | Readonly<{ kind: 'prComment' | 'ciFailed'; pullRequest: Readonly<{ repository: string; number: number }> | null;
-        deadline?: Extract<AutomationTriggerDefinitionInput, { kind: 'prComment' | 'ciFailed' }>['deadline'] }>;
+        deadline?: Extract<AutomationTriggerDefinitionInput, { kind: 'prComment' | 'ciFailed' }>['deadline'];
+        /** Chosen here: null is the person's own approval settings; absent means nothing was chosen. */
+        defaultApprovalProfileId?: string | null }>;
 
 export function isSessionLifecycleWhen(when: TriggerWhenValue): when is SessionLifecycleWhen {
     return Object.hasOwn(AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1, when.kind);
@@ -245,6 +247,17 @@ export function createDefaultWhen(
     return { kind };
 }
 
+/**
+ * A pull request start chosen in place of another keeps the approval profile on screen, else the saved one. A save that
+ * leaves the profile out keeps the saved one, so without this the form would show a different profile than the one that applies.
+ */
+export function carryPullRequestApprovalProfile(next: TriggerWhenValue, ...earlier: readonly (TriggerWhenValue | null | undefined)[]): TriggerWhenValue {
+    if (!('pullRequest' in next) || next.defaultApprovalProfileId !== undefined) return next;
+    const from = earlier.find((when) => when != null && 'pullRequest' in when);
+    return from && 'pullRequest' in from && from.defaultApprovalProfileId !== undefined
+        ? { ...next, defaultApprovalProfileId: from.defaultApprovalProfileId } : next;
+}
+
 export function createDefaultThen(kind: TriggerThenKind): TriggerThenValue {
     switch (kind) {
         case 'sendPrompt':
@@ -283,7 +296,8 @@ export function buildTriggerDefinition(params: Readonly<{
     }
     if ('pullRequest' in when) {
         return params.sessionId === null || when.pullRequest === null ? null : { kind: when.kind, enabled, pullRequest: when.pullRequest,
-            ...(when.deadline === undefined ? {} : { deadline: when.deadline }) };
+            ...(when.deadline === undefined ? {} : { deadline: when.deadline }),
+            ...(when.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: when.defaultApprovalProfileId }) };
     }
     if (when.filterInvalid) return null;
     if (when.kind === 'turnEnds' && when.sourceTurnId !== undefined && when.subject?.kind !== 'session') return null;
@@ -312,7 +326,8 @@ export function buildInitialTriggerDefinition(params: Readonly<{
     }
     if ('pullRequest' in when) {
         return when.pullRequest === null ? null : { kind: when.kind, enabled, pullRequest: when.pullRequest,
-            ...(when.deadline === undefined ? {} : { deadline: when.deadline }) };
+            ...(when.deadline === undefined ? {} : { deadline: when.deadline }),
+            ...(when.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: when.defaultApprovalProfileId }) };
     }
     if (when.filterInvalid) return null;
     if (when.kind === 'turnEnds' && when.sourceTurnId !== undefined) return null;
@@ -497,7 +512,8 @@ export function readScheduleWhen(schedule: Readonly<{ kind: 'once'; scheduledAt:
 
 /** Reads a saved trigger back as the When it was written with. */
 export function readTriggerWhen(
-    trigger: SetTrigger | SessionInitialTriggerDefinitionV1 | Omit<Extract<AutomationTriggerDefinitionInput, { kind: 'sessionLifecycle' }>, 'enabled'>,
+    trigger: SetTrigger | SessionInitialTriggerDefinitionV1 | Omit<Extract<AutomationTriggerDefinitionInput, { kind: 'sessionLifecycle' }>, 'enabled'>
+        | Omit<Extract<AutomationTriggerDefinitionInput, { kind: 'prComment' | 'ciFailed' }>, 'enabled'>,
     observationOnly?: Readonly<{ kind: 'observationOnly' }>,
 ): TriggerWhenValue | null {
     if (trigger.kind === 'pluginEvent') return { kind: 'pluginEvent', value: null, eventRef: trigger.eventRef,
@@ -506,7 +522,8 @@ export function readTriggerWhen(
         const deadline = 'watch' in trigger ? trigger.watch?.deadline
             : 'deadline' in trigger ? trigger.deadline : undefined;
         return { kind: trigger.kind, pullRequest: trigger.pullRequest ?? null,
-            ...(deadline === undefined ? {} : { deadline }) };
+            ...(deadline === undefined ? {} : { deadline }),
+            ...(trigger.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: trigger.defaultApprovalProfileId }) };
     }
     if (trigger.kind === 'schedule') return readScheduleWhen(trigger.schedule);
     if (trigger.kind === 'runLifecycle') return { kind: 'runLifecycle', source: trigger.source, condition: trigger.condition };

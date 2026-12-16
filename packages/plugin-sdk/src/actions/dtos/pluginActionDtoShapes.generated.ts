@@ -40831,6 +40831,9 @@ export type ActionDtoShape_ad09a6d2d360e382 = [
         provider: string;
     }
 ][0];
+export type ActionDtoShape_ad0e73f3b7dd1fe3 = [
+    ActionDtoShape_49283aa3605855fa | ActionDtoShape_42a4ab58a6ffa9c5 | ActionDtoShape_465870bf498f9b12 | ActionDtoShape_fd7ec5bdbd2b7aec | ActionDtoShape_a9b0cf02640aaf3f | ActionDtoShape_f911329b14835e1b | ActionDtoShape_08ac82816ec92f5c
+][0];
 export type ActionDtoShape_ad106679f83685de = [
     null | ActionDtoShape_6fa7d8910005663e
 ][0];
@@ -53158,20 +53161,6 @@ export type ActionDtoShape_e384fb5c6a17f996 = [
         key: string;
     }
 ][0];
-export type ActionDtoShape_e3863729cf08e415 = [
-    {
-        kind: 'ciFailed' | 'prComment';
-        pullRequest: ActionDtoShape_01939cfe953d4209;
-        id: string;
-        revision: number;
-        enabled: boolean;
-        createdAt: number;
-        updatedAt: number;
-        sourceSessionId: string;
-        triggerDefinitionEnvelope: string;
-        watch?: ActionDtoShape_42ea272452330b4d;
-    }
-][0];
 export type ActionDtoShape_e3ab50eae7c51dd6 = [
     {
         container: 'reviewEngineOptions';
@@ -54001,9 +53990,6 @@ export type ActionDtoShape_e738b076095bd223 = [
 ][0];
 export type ActionDtoShape_e740ad9f7412e503 = [
     undefined | ActionDtoShape_ce8a9bb379d82c4b
-][0];
-export type ActionDtoShape_e74302875dc5cd25 = [
-    ActionDtoShape_49283aa3605855fa | ActionDtoShape_42a4ab58a6ffa9c5 | ActionDtoShape_465870bf498f9b12 | ActionDtoShape_fd7ec5bdbd2b7aec | ActionDtoShape_a9b0cf02640aaf3f | ActionDtoShape_e3863729cf08e415 | ActionDtoShape_08ac82816ec92f5c
 ][0];
 export type ActionDtoShape_e74313a2577d48a4 = [
     Record<string, readonly ActionDtoShape_047fc97e58469bbd[]> | undefined
@@ -57845,6 +57831,21 @@ export type ActionDtoShape_f9061ab01e113194 = [
         label: string;
         sessionId: string;
         laneLabel?: string | undefined;
+    }
+][0];
+export type ActionDtoShape_f911329b14835e1b = [
+    {
+        kind: 'ciFailed' | 'prComment';
+        pullRequest: ActionDtoShape_01939cfe953d4209;
+        id: string;
+        revision: number;
+        enabled: boolean;
+        createdAt: number;
+        updatedAt: number;
+        sourceSessionId: string;
+        triggerDefinitionEnvelope: string;
+        defaultApprovalProfileId?: null | string | undefined;
+        watch?: ActionDtoShape_42ea272452330b4d;
     }
 ][0];
 export type ActionDtoShape_f920bc2abcc9e2d5 = [

@@ -846,6 +846,7 @@ describe("automationCrudService (integration)", () => {
         const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
         const trigger = AutomationTriggerDefinitionInputSchema.parse({
             kind, enabled: true, pullRequest: { repository: "owner/repo", number: 42 },
+            defaultApprovalProfileId: kind === "prComment" ? "profile:private-pr" : null,
         });
         const write = () => createAutomationTrigger({ accountId: account.id,
             automationId: automation.id, triggerId, trigger });
@@ -867,7 +868,8 @@ describe("automationCrudService (integration)", () => {
         expect(opened.kind).toBe("available");
         if (opened.kind !== "available") throw new Error("PR selection unavailable");
         expect(AutomationPullRequestTriggerSchema.parse(opened.definition)).toEqual({ kind,
-            pullRequest: { repository: "owner/repo", number: 42 } });
+            pullRequest: { repository: "owner/repo", number: 42 },
+            defaultApprovalProfileId: kind === "prComment" ? "profile:private-pr" : null });
         await deleteAutomationTrigger({ accountId: account.id, automationId: automation.id, triggerId, expectedRevision: 1 });
         expect((await getAutomation({ accountId: account.id, automationId: automation.id }))?.triggers).toEqual([]);
     });
