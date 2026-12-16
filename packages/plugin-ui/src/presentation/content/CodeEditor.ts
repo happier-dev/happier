@@ -127,8 +127,12 @@ export type CodeEditorHandle = Readonly<{
     /** Retire one tracked item without reseeding the other engine-mapped ranges. */
     removeDecoration: (layer: EditorDecorationLayer, id: string) => void;
     onDecorationPress: (cb: (layer: EditorDecorationLayer, item: EditorDecoration) => void) => () => void;
-    /** `collapsed` is a caret: Ask still asks about its line, but no selection toolbar is raised. */
-    getSelection?: () => { startLine: number; endLine: number; text: string; rect: Rect | null; collapsed?: boolean; range: CodeEditorSelectionRange } | null;
+    /**
+     * `collapsed` is a caret: Ask still asks about its line, but no selection toolbar is raised. `rect` starts at the
+     * selection's first character and spans down to its last line. `keepClear` holds the window rects of the editor's
+     * own floating widgets (its Find box) that a toolbar anchored to the selection must not cover.
+     */
+    getSelection?: () => { startLine: number; endLine: number; text: string; rect: Rect | null; keepClear?: readonly Rect[]; collapsed?: boolean; range: CodeEditorSelectionRange } | null;
     subscribeSelection?: (listener: () => void) => () => void;
     getLineRect?: (line: number) => Rect | null;
     /** Where a text position sits (1-based line, 0-based UTF-16 character), in window coordinates; null off screen. */

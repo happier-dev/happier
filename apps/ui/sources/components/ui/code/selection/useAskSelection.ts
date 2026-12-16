@@ -20,6 +20,8 @@ export type { AskSelectionTargetContext } from './askSelectionTarget';
 export type { AskSelectionSource } from './askSelectionSource';
 
 export type AskSelection = AskSelectionRange & Readonly<{ text: string; rect?: Rect | null; collapsed?: boolean;
+    /** Window rects of the source's own floating widgets (an editor's Find box) the toolbar keeps clear of. */
+    keepClear?: readonly Rect[];
     /** Stable source identity when identical text can be selected from different records. */
     key?: string;
 }>;

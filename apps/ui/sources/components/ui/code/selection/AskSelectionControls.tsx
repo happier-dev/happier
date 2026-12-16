@@ -175,6 +175,7 @@ export function AskSelectionControls(
   return (
     <SelectionToolbar
       anchor={visible ? (selection?.rect ?? null) : null}
+      keepClear={selection?.keepClear}
       onAsk={onAsk}
       askMenuItems={menuItems}
       onComment={onComment}

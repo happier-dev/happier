@@ -1,0 +1,102 @@
+/** @vitest-environment jsdom */
+import * as React from 'react';
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import type { Rect } from '@/components/ui/code/editor/codeEditorTypes';
+
+// Real RNW, Popover placement and portal; the window size and the unstyled theme cross the test boundary.
+const viewport = vi.hoisted(() => ({ width: 1024, height: 768 }));
+vi.mock('react-native', async () => ({
+  ...(await vi.importActual<typeof import('react-native-web')>(
+    'react-native-web',
+  )),
+  useWindowDimensions: () => ({ ...viewport, scale: 1, fontScale: 1 }),
+  Dimensions: {
+    get: () => ({ ...viewport, scale: 1, fontScale: 1 }),
+    addEventListener: () => ({ remove: () => {} }),
+  },
+}));
+vi.mock('react-native-reanimated', async () =>
+  (
+    await import('@/dev/testkit/mocks/reanimated')
+  ).createReanimatedWebHostsMock(),
+);
+vi.mock('react-native-unistyles', async () =>
+  (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
+);
+vi.mock('@/text', async () =>
+  (await import('@/dev/testkit/mocks/text')).createTextModuleMock(),
+);
+(
+  globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
+const { SelectionToolbar } = await import('./SelectionToolbar');
+
+/** jsdom has no layout: every box, the toolbar included, measures 360 × this. */
+const BAR_HEIGHT = 40;
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  document.body.innerHTML = '';
+});
+
+/** Where the toolbar is shown, read from the placed popover panel. */
+async function placeToolbar(
+  anchor: Rect,
+  keepClear?: readonly Rect[],
+): Promise<{ top: number; bottom: number }> {
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+    () => new DOMRect(0, 0, 360, BAR_HEIGHT),
+  );
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  await act(async () =>
+    root.render(
+      <SelectionToolbar
+        anchor={anchor}
+        keepClear={keepClear}
+        onAsk={() => {}}
+        onCopy={() => {}}
+      />,
+    ),
+  );
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+  const panel = document.querySelector<HTMLElement>('[id^="popover-"]');
+  expect(panel?.style.opacity).toBe('1');
+  const top = Number.parseFloat(panel!.style.top);
+  const shownTop = Number.isFinite(top)
+    ? top
+    : viewport.height - Number.parseFloat(panel!.style.bottom) - BAR_HEIGHT;
+  await act(async () => root.unmount());
+  return { top: shownTop, bottom: shownTop + BAR_HEIGHT };
+}
+
+/** Line 3 of a code editor at 1440: the selection's first character and its one line. */
+const SELECTION = { x: 600, y: 225, width: 0, height: 22 };
+/** The editor's Find box, docked at the top right of the same editor. */
+const FIND_BOX = { x: 640, y: 152, width: 380, height: 34 };
+
+describe('selection toolbar placement', () => {
+  it('rises above the selection when nothing of the surface holds that band', async () => {
+    const shown = await placeToolbar(SELECTION);
+    expect(shown.bottom).toBeLessThanOrEqual(SELECTION.y);
+  });
+
+  it("hangs below the selection when the surface's Find box holds the band above it", async () => {
+    const shown = await placeToolbar(SELECTION, [FIND_BOX]);
+    expect(shown.top).toBeGreaterThanOrEqual(SELECTION.y + SELECTION.height);
+  });
+
+  it('clears the whole selection, not only its first line, when there is no room above', async () => {
+    // Two selected lines at the window's top edge: the toolbar flips below the second line.
+    const nearTop = { x: 600, y: 20, width: 0, height: 44 };
+    const shown = await placeToolbar(nearTop);
+    expect(shown.top).toBeGreaterThanOrEqual(nearTop.y + nearTop.height);
+  });
+});

@@ -14,6 +14,7 @@ import { keepSuggestWidgetInFrame } from './monacoSuggestClearance';
 import { bindMonacoLanguageIntelligence } from './monacoLanguageIntelligence';
 import { CODE_EDITOR_LANGUAGE_COMMANDS, type CodeEditorLanguageCommand, type CodeEditorLanguageIntelligence } from '../codeEditorTypes';
 import { createMonacoPeekZone } from './monacoPeekZone';
+import { observeMonacoOverlayWidgets, readMonacoOverlayWidgetRects } from './monacoOverlayWidgets';
 import type { CodeEditorFindSet } from '../bridge/codeEditorFindBridge';
 import type { editor as MonacoEditorApi } from 'monaco-editor';
 import { useLocalSetting } from '@/sync/store/settingsReadHooks';
@@ -435,15 +436,23 @@ export const MonacoEditorSurface = React.forwardRef<CodeEditorHandle, CodeEditor
         const empty = selection.startLineNumber === selection.endLineNumber && selection.startColumn === selection.endColumn;
         // Only a range gets a toolbar to anchor; locating a bare caret forces a synchronous layout on every keystroke.
         const position = empty ? null : editor.getScrolledVisiblePosition?.({ lineNumber: selection.startLineNumber, column: selection.startColumn });
-        const bounds = position ? editor.getDomNode?.()?.getBoundingClientRect() : null;
+        const node = position ? editor.getDomNode?.() : null;
+        const bounds = node?.getBoundingClientRect() ?? null;
+        const endLine = selection.endLineNumber > selection.startLineNumber && selection.endColumn === 1
+            ? selection.endLineNumber - 1 : selection.endLineNumber;
+        // The rect spans down to the last selected line, so a toolbar that cannot rise above it hangs below it.
+        const last = position && endLine !== selection.startLineNumber
+            ? editor.getScrolledVisiblePosition?.({ lineNumber: endLine, column: 1 }) : null;
+        const keepClear = bounds ? readMonacoOverlayWidgetRects(node) : [];
         return {
             startLine: selection.startLineNumber,
-            endLine: selection.endLineNumber > selection.startLineNumber && selection.endColumn === 1
-                ? selection.endLineNumber - 1 : selection.endLineNumber,
+            endLine,
             text: empty ? model.getLineContent(selection.startLineNumber) : model.getValueInRange(selection),
             range: { start: model.getOffsetAt({ lineNumber: selection.startLineNumber, column: selection.startColumn }),
                 end: model.getOffsetAt({ lineNumber: selection.endLineNumber, column: selection.endColumn }) },
-            rect: position && bounds ? { x: bounds.left + position.left, y: bounds.top + position.top, width: 0, height: position.height } : null,
+            rect: position && bounds ? { x: bounds.left + position.left, y: bounds.top + position.top, width: 0,
+                height: Math.max(position.height, last ? last.top + last.height - position.top : 0) } : null,
+            ...(keepClear.length > 0 ? { keepClear } : {}),
             collapsed: empty,
         };
     }, []);
@@ -910,6 +919,10 @@ export const MonacoEditorSurface = React.forwardRef<CodeEditorHandle, CodeEditor
                     // A scroll moves every anchored surface (selection toolbar, change peek), as CodeMirror's
                     // bridge reports on its viewport changes.
                     editor.onDidScrollChange?.(() => {
+                        for (const listener of selectionListenersRef.current) listener();
+                    }),
+                    // Find opening or closing moves what the selection toolbar must keep clear of.
+                    observeMonacoOverlayWidgets(node, () => {
                         for (const listener of selectionListenersRef.current) listener();
                     }),
                     editor.onDidChangeModelContent((event: MonacoEditorApi.IModelContentChangedEvent) => {

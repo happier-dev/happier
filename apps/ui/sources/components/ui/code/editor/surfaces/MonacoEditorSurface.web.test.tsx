@@ -638,6 +638,41 @@ describe('MonacoEditorSurface (web)', () => {
         changed!();
         expect(listener).not.toHaveBeenCalled();
     });
+    it('spans the selection anchor to its last line and reports the open Find box for the toolbar to keep clear of', async () => {
+        setupMonacoGlobals();
+        const selection = { startLineNumber: 1, startColumn: 3, endLineNumber: 3, endColumn: 4 };
+        const text = 'first\nsecond\nthird';
+        const model = {
+            ...createModelSpy.getMockImplementation()!(),
+            getValue: () => text,
+            getLineContent: (line: number) => text.split('\n')[line - 1],
+            getValueInRange: () => 'rst\nsecond\nthi',
+            getOffsetAt: ({ lineNumber, column }: { lineNumber: number; column: number }) => [0, 6, 13][lineNumber - 1] + column - 1,
+        };
+        const rect = (left: number, top: number, width: number, height: number) =>
+            () => ({ left, top, width, height, right: left + width, bottom: top + height }) as DOMRect;
+        const node = document.createElement('div');
+        node.innerHTML = '<div class="overlayWidgets"><div></div><div></div></div>';
+        node.getBoundingClientRect = rect(100, 200, 700, 400);
+        const [open, closed] = Array.from(node.querySelector('.overlayWidgets')!.children) as HTMLElement[];
+        // Monaco slides a closed widget above the editor instead of removing it; only the open one overlaps.
+        open.getBoundingClientRect = rect(340, 204, 400, 34);
+        closed.getBoundingClientRect = rect(340, 160, 400, 34);
+        createModelSpy.mockReturnValueOnce(model);
+        createEditorSpy.mockReturnValueOnce({
+            ...createEditorSpy.getMockImplementation()!(),
+            getSelection: () => selection,
+            getScrolledVisiblePosition: ({ lineNumber }: { lineNumber: number }) => ({ left: 20, top: 40 + (lineNumber - 1) * 18, height: 18 }),
+            getDomNode: () => node,
+        });
+        const ref = React.createRef<CodeEditorHandle>();
+        await renderScreen(<MonacoEditorSurface ref={ref} resetKey="selection-span" value={text} language="text" onChange={vi.fn()} />);
+        expect(ref.current?.getSelection?.()).toMatchObject({
+            startLine: 1, endLine: 3,
+            rect: { x: 120, y: 240, width: 0, height: 54 },
+            keepClear: [{ x: 340, y: 204, width: 400, height: 34 }],
+        });
+    });
     it('disables every built-in TS and JS service before creating a model and delegates hover to the host', async () => {
         setupMonacoGlobals();
         await renderScreen(<MonacoEditorSurface resetKey="intelligence-order" value="const answer = 42" language="typescript" onChange={vi.fn()} />);

@@ -31,8 +31,10 @@ export type SelectionToolbarAction = Readonly<{
 }>;
 
 export type SelectionToolbarProps = Readonly<{
-  /** Window rect of the selection's start; the toolbar grows from it. Null hides the toolbar. */
+  /** Window rect from the selection's first character down to its last line; the toolbar grows from its start. Null hides the toolbar. */
   anchor: Rect | null;
+  /** Window rects of the selection surface's own floating widgets (an editor's Find box) the toolbar must not cover. */
+  keepClear?: readonly Rect[];
   /** Absent when no target can receive the question (Ask is hidden, Comment/Copy remain). */
   onAsk?: (() => unknown) | null;
   /** Other ways to ask (Ask in a side run); drawn behind the chevron beside Ask. */
@@ -52,6 +54,16 @@ export type SelectionToolbarProps = Readonly<{
  */
 /** One row of menu-row items: the toolbar needs this much room on its side of the selection. */
 const TOOLBAR_HEIGHT_CAP_PX = MENU_ROW_METRICS.minHeightPx * 2;
+const TOOLBAR_GAP_PX = 6;
+
+/**
+ * The toolbar rises above the selection unless one of the surface's own widgets holds that band; then it hangs
+ * below the selection's last line. Either way it stays off the selection, and the Popover still flips for room.
+ */
+function placeToolbar(anchor: Rect, keepClear: readonly Rect[] | undefined): 'top' | 'bottom' {
+  const bandTop = anchor.y - TOOLBAR_GAP_PX - TOOLBAR_HEIGHT_CAP_PX;
+  return keepClear?.some((widget) => widget.y < anchor.y && widget.y + widget.height > bandTop) ? 'bottom' : 'top';
+}
 
 export function SelectionToolbar(
   props: SelectionToolbarProps,
@@ -65,14 +77,15 @@ export function SelectionToolbar(
       anchor
         ? {
             kind: 'rect' as const,
-            // The selection's start: the toolbar rises from the top-left of its first line.
-            rect: { left: anchor.x, top: anchor.y, width: 1, height: 1 },
+            // The selection's start and its height: above, the toolbar rises from the top-left of the first
+            // line; below, it hangs under the last line rather than over the selection.
+            rect: { left: anchor.x, top: anchor.y, width: 1, height: Math.max(1, anchor.height) },
             coordinateSpace: 'window' as const,
           }
         : null,
-    [anchor?.x, anchor?.y],
+    [anchor?.x, anchor?.y, anchor?.height],
   );
-  if (!popoverAnchor) return null;
+  if (!anchor || !popoverAnchor) return null;
   const askMenuItems = props.askMenuItems ?? [];
   const glyph = (name: IconName) => (
     <Icon
@@ -94,11 +107,11 @@ export function SelectionToolbar(
         anchorAlign: 'start',
         sizeToContent: true,
       }}
-      placement="top"
+      placement={placeToolbar(anchor, props.keepClear)}
       flip
       maxHeightCap={TOOLBAR_HEIGHT_CAP_PX}
       placementMinSpace={TOOLBAR_HEIGHT_CAP_PX}
-      gap={6}
+      gap={TOOLBAR_GAP_PX}
       minWidth={0}
     >
       {() => (
