@@ -5,8 +5,6 @@ import { StringDecoder } from 'node:string_decoder';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { acquireLock } from './fileLock.mjs';
-import { boardVersion, boardWriterLockPath, publishBoardPrepend, transientBoardPath } from './boardPublication.mjs';
 
 /** The one coordination board (owner ruling 2026-11-18, "Board hygiene"). */
 export const BOARD_PATH = '.project/plans/2026-10-26-implementation/BOARD.md';
@@ -460,10 +458,6 @@ async function savePreviousBoard(board, current, mode) {
   }
 }
 
-/** Every writer holds the board lock, so identity, size and change times observed when the board
- * was read detect an outside writer without reading the board again. */
-const sameBoardVersion = (a, b) => boardVersion(a) === boardVersion(b);
-
 async function readBoardUnderLock(board) {
   const handle = await fs.open(board, 'r');
   try {
@@ -477,6 +471,7 @@ async function readBoardUnderLock(board) {
 }
 
 async function replaceBoard(board, { current, observed }, candidate, mode, minimumBytes, prepended) {
+  const { boardVersion, publishBoardPrepend, transientBoardPath } = await import('./boardPublication.mjs');
   const temporary = `${transientBoardPath(board)}.${randomUUID()}.tmp`;
   try {
     await fs.writeFile(temporary, candidate, { flag: 'wx', mode });
@@ -488,7 +483,8 @@ async function replaceBoard(board, { current, observed }, candidate, mode, minim
     if (!verified.equals(candidate)) throw new Error('Board byte verification failed; board was not replaced');
     await fs.chmod(temporary, mode);
     await savePreviousBoard(board, current, mode);
-    if (!sameBoardVersion(await fs.stat(board, { bigint: true }), observed)) {
+    // Detect an outside writer without reading the board again under the lock.
+    if (boardVersion(await fs.stat(board, { bigint: true })) !== boardVersion(observed)) {
       throw new Error('Board changed outside the lock; refusing a stale replacement');
     }
     await fs.rename(temporary, board);
@@ -582,6 +578,9 @@ export async function postBoardEntry(board, entryFile, { rotateBefore, repo = re
       throw new Error('Rotation cutoff must be a valid YYYY-MM-DD date or UTC ISO timestamp');
     }
   }
+  // Already-running compiler controllers ship only this module to read commit lanes.
+  const { boardWriterLockPath } = await import('./boardPublication.mjs');
+  const { acquireLock } = await import('./fileLock.mjs');
   const lockPath = boardWriterLockPath(boardPath);
   await fs.mkdir(path.dirname(lockPath), { recursive: true });
   const { release } = await acquireLock(lockPath);

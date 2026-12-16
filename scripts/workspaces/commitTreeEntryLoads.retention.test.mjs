@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
@@ -102,9 +102,13 @@ printf "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/mock 671
         P03_COMMIT_TREE_WORK_DIR: scratch, P03_TEST_DF_AVAILABLE_KIB: String(availableKiB) },
     });
   // df reports whole KiB. These are the closest readings on either side of 8,619,510,272 bytes.
+  const started = Date.now();
   const below = run(8_417_490);
   assert.equal(below.status, 75, below.stderr);
   assert.match(below.stderr, /COMMIT_GATE_DISK_LOW/u);
+  assert.ok(below.stderr.includes(`host=${hostname()} `), below.stderr);
+  const sampled = Date.parse(/sampledAt=(\S+)/u.exec(below.stderr)?.[1]);
+  assert.ok(sampled >= started && sampled <= Date.now(), below.stderr);
   assert.equal(existsSync(cache), false);
   const above = run(8_417_491);
   assert.equal(above.status, 0, above.stderr);

@@ -1,12 +1,12 @@
 // @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
-import { execFile, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { watch } from 'node:fs';
 import fs from 'node:fs/promises';
 import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import { DEV_TARGET_MUTAGEN_IGNORE_PATHS } from '../../apps/stack/scripts/utils/dev_targets/mutagen_ignore_paths.mjs';
@@ -14,6 +14,17 @@ import { postBoardEntry } from './postBoardEntry.mjs';
 
 const writer = fileURLToPath(new URL('./postBoardEntry.mjs', import.meta.url));
 const run = promisify(execFile);
+
+test('a running compiler with only the board entry module can read the commit lane', async t => {
+  const directory = await fs.mkdtemp(path.join(tmpdir(), 'rolling-board-reader-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const entry = path.join(directory, 'postBoardEntry.mjs');
+  await fs.copyFile(writer, entry);
+  const { commitMessageLane } = await import(pathToFileURL(entry).href);
+  const git = (args, options) => execFileSync('git', args, { ...options, cwd: directory, encoding: 'utf8' });
+  assert.equal(commitMessageLane(git, 'fix: example\n\nLane: FIXTURE\n'), 'FIXTURE');
+});
+
 const header = '# Coordination board\r\n\r\n';
 const oldPost = '### 2026-10-30 12:00 UTC — Lane A → Lane B — RESULT — old\r\nOlder café.\r\n';
 const newPost = '### 2026-10-31 12:00 UTC — recent\r\nRecent body.\r\n';

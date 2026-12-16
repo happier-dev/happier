@@ -1,6 +1,6 @@
 import { removeHappierTempDir } from '../../packages/cli-common/tempDirOwnership.mjs';
 import { resolve } from 'node:path';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { observeWorkerFilesystem } from '../../apps/stack/scripts/utils/dev_targets/worker_disk_budget.mjs';
 
 import { CONTROLLER_DISK_FLOOR_BYTES } from './commitGateDiskFloor.mjs';
@@ -16,7 +16,8 @@ export function assertCommitGateDisk(env, ...paths) {
     const { availableBytes } = observeWorkerFilesystem(path);
     if (availableBytes < CONTROLLER_DISK_FLOOR_BYTES) {
       throw Object.assign(
-        new Error(`${COMMIT_GATE_DISK_LOW}: ${path} has ${availableBytes} bytes available; requires ${CONTROLLER_DISK_FLOOR_BYTES}`),
+        new Error(`${COMMIT_GATE_DISK_LOW}: ${path} has ${availableBytes} bytes available; requires ${CONTROLLER_DISK_FLOOR_BYTES}`
+          + ` host=${hostname()} sampledAt=${new Date().toISOString()}`),
         { code: COMMIT_GATE_DISK_LOW },
       );
     }
