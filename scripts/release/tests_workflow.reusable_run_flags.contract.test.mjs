@@ -7,6 +7,7 @@ import YAML from 'yaml';
 
 import { withoutV03GateSkip } from './testsWorkflowTestkit.mjs';
 import { evaluate } from './releaseConditionsTestkit.mjs';
+import { jobsForSelectedInputs } from './ciSummaryCollector.mjs';
 
 const root = new URL('../../', import.meta.url);
 
@@ -291,4 +292,25 @@ test('performance and release workflows preserve in-progress work', async () => 
     const release = YAML.parse(await readWorkflow(`.github/workflows/${name}`));
     assert.equal(release.concurrency['cancel-in-progress'], false);
   }
+});
+
+test('direct source CI selects the exact release-contracts proof for alpha', async () => {
+  const workflow = YAML.parse(await readWorkflow('.github/workflows/tests.yml'));
+  assert.ok(workflow.on.workflow_dispatch, 'the canonical CI workflow must accept a direct dispatch');
+  assert.ok(!workflow.on.push.branches.includes('v0.3'), 'direct proof must not restore push CI');
+  const inputs = Object.fromEntries(Object.entries(workflow.on.workflow_dispatch.inputs)
+    .map(([name, spec]) => [name, spec.default]));
+  const github = { event_name: 'workflow_dispatch', ref_name: 'v0.3', sha: 'a'.repeat(40) };
+  assert.deepEqual([...jobsForSelectedInputs({ inputs })], ['trusted_ref_guard', 'release-contracts']);
+  const gate = workflow.jobs['release-contracts'];
+  assert.equal(evaluate(gate.if.replaceAll('needs.gate-prepare', "needs['gate-prepare']"), inputs, { 'gate-prepare': { result: 'skipped' } }, github), true);
+  assert.deepEqual(gate.outputs, {
+    source_suite: 'release-contracts',
+    source_profile: 'stable',
+    source_policy: 'production',
+    source_sha: '${{ github.sha }}',
+  });
+  const summary = workflow.jobs.ci_summary;
+  assert.ok(summary.needs.includes('release-contracts'));
+  assert.equal(evaluate(summary.if, inputs, {}, github), true);
 });

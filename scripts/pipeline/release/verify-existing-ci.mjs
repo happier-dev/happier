@@ -7,9 +7,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
-import { projectSourceSuiteReuse } from './source-suite-evidence.mjs';
+import { projectSourceSuiteReuse, resolveSourceSuiteReuse } from './source-suite-evidence.mjs';
 
-const TRUSTED_CI_EVENTS = new Set(['push', 'workflow_dispatch', 'merge_group']);
+const CANONICAL_CI_WORKFLOW = 'tests.yml';
+
+/** @param {{sourceBranch: string; sourceProfile?: string}} expected */
+function releaseCiEvent(expected) {
+  return expected.sourceBranch === 'v0.3' && expected.sourceProfile !== 'hotfix'
+    ? 'workflow_dispatch'
+    : 'push';
+}
 
 function isAdmittedCiBranch(runBranch, expected) {
   return runBranch === expected.sourceBranch
@@ -20,15 +27,16 @@ function isAdmittedCiBranch(runBranch, expected) {
 /**
  * @param {unknown[]} runs
  * @param {{ repository: string; sourceSha: string; sourceBranch: string; sourceProfile?: string }} expected
+ * @param {string} event
  */
-export function selectExactCanonicalCiRun(runs, expected) {
+export function selectExactCanonicalCiRun(runs, expected, event = releaseCiEvent(expected)) {
   const matches = runs.filter((value) => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
     const run = /** @type {Record<string, any>} */ (value);
     return run.head_sha === expected.sourceSha
       && isAdmittedCiBranch(run.head_branch, expected)
-      && (expected.sourceProfile !== 'hotfix' || (run.path === '.github/workflows/tests.yml' && run.event === 'push'))
-      && TRUSTED_CI_EVENTS.has(run.event)
+      && run.path === `.github/workflows/${CANONICAL_CI_WORKFLOW}`
+      && run.event === event
       && run.head_repository?.full_name === expected.repository;
   }).sort((left, right) => Number(/** @type {any} */ (right).id) - Number(/** @type {any} */ (left).id));
   if (matches.length === 0) {
@@ -37,8 +45,8 @@ export function selectExactCanonicalCiRun(runs, expected) {
   return /** @type {Record<string, any>} */ (matches[0]);
 }
 
-export function selectExactSuccessfulCiRun(runs, expected) {
-  const run = selectExactCanonicalCiRun(runs, expected);
+export function selectExactSuccessfulCiRun(runs, expected, event = releaseCiEvent(expected)) {
+  const run = selectExactCanonicalCiRun(runs, expected, event);
   if (run.status !== 'completed' || run.conclusion !== 'success') {
     throw new Error(`Exact-SHA canonical CI ${run.id} is ${run.status}/${run.conclusion ?? 'pending'}, not completed/success`);
   }
@@ -67,33 +75,46 @@ function fetchWorkflowRuns(repository, workflow, sourceBranch, sourceSha, source
   return parsed.workflow_runs;
 }
 
-/** @param {{ repository: string; sourceSha: string; sourceBranch: string; runId: string; sourceProfile?: string }} expected */
-function verifyCanonicalPushCiRun(expected) {
+/**
+ * @param {{ repository: string; sourceSha: string; sourceBranch: string; runId: string; sourceProfile?: string }} expected
+ * @param {string} event
+ */
+function verifyCanonicalCiRun(expected, event = releaseCiEvent(expected)) {
   const run = fetchWorkflowRun(expected.repository, expected.runId);
-  const refusal = `CI run ${expected.runId} is not a successful canonical push CI for the requested source`;
-  try { selectExactSuccessfulCiRun([run], expected); }
+  const refusal = `CI run ${expected.runId} is not a successful canonical ${event} CI for the requested source`;
+  if (String(run.id) !== expected.runId) throw new Error(refusal);
+  try { return selectExactSuccessfulCiRun([run], expected, event); }
   catch (cause) { throw new Error(refusal, { cause }); }
-  if (String(run.id) !== expected.runId || run.path !== '.github/workflows/tests.yml' || run.event !== 'push') {
-    throw new Error(refusal);
-  }
-  return run;
 }
 
-/** @param {{ repository: string; sourceSha: string; runId: string; sourceProfile: string; requiredGates?: string[] }} expected */
+/** @param {{ repository: string; sourceSha: string; runId: string; sourceProfile: string; requiredGates?: string[]; manualCi?: boolean }} expected */
 async function readCanonicalSourceSuiteEvidence(expected) {
   const root = await mkdtemp(join(tmpdir(), 'happier-source-suites-'));
   try {
     const download = spawnSync('gh', ['run', 'download', expected.runId, '--repo', expected.repository, '--name', 'ci-lane-summary', '--dir', root], { encoding: 'utf8' });
     if (download.error || download.status !== 0) throw new Error('Source suite summary unavailable');
-    return projectSourceSuiteReuse(JSON.parse(await readFile(join(root, 'ci-summary.json'), 'utf8')), {
+    const summary = JSON.parse(await readFile(join(root, 'ci-summary.json'), 'utf8'));
+    if (expected.manualCi) {
+      // tests.yml records this invocation for the release-contracts job.
+      const contract = { ...summary, lanes: Array.isArray(summary?.lanes)
+        ? summary.lanes.filter((lane) => lane?.id === 'release-contracts')
+        : [] };
+      if (!resolveSourceSuiteReuse(contract, {
+        runId: expected.runId, sourceSha: expected.sourceSha,
+        profile: 'stable', policy: 'production', suite: 'release-contracts',
+      })) throw new Error('admitted run lacks a successful stable production release-contracts job');
+    }
+    return projectSourceSuiteReuse(summary, {
       runId: expected.runId, sourceSha: expected.sourceSha, profile: expected.sourceProfile, requiredGates: expected.requiredGates,
     });
   } finally { await rm(root, { recursive: true, force: true }); }
 }
 
-/** @param {{ repository: string; sourceSha: string; sourceBranch: string; runId: string; sourceProfile: string }} expected */
+/** Source-contract reuse for a metadata child consumes historical push CI.
+ * @param {{ repository: string; sourceSha: string; sourceBranch: string; runId: string; sourceProfile: string }} expected
+ */
 export async function verifyCanonicalSourceSuiteEvidence(expected) {
-  verifyCanonicalPushCiRun(expected);
+  verifyCanonicalCiRun(expected, 'push');
   return readCanonicalSourceSuiteEvidence(expected);
 }
 
@@ -101,7 +122,7 @@ export async function verifyCanonicalSourceSuiteEvidence(expected) {
  * @param {{repository: string; sourceSha: string; sourceBranch: string; runId: string}} expected
  */
 export async function verifyCanonicalGateBaseline(expected) {
-  const run = verifyCanonicalPushCiRun(expected);
+  const run = verifyCanonicalCiRun(expected, 'push');
   const root = await mkdtemp(join(tmpdir(), 'happier-gate-baseline-'));
   try {
     const download = spawnSync('gh', ['run', 'download', expected.runId, '--repo', expected.repository, '--name', 'ci-lane-summary', '--dir', root], { encoding: 'utf8' });
@@ -130,7 +151,7 @@ export async function main(argv = process.argv.slice(2)) {
   const { values } = parseArgs({
     args: argv,
     options: {
-      repository: { type: 'string' }, workflow: { type: 'string', default: 'tests.yml' },
+      repository: { type: 'string' }, workflow: { type: 'string', default: CANONICAL_CI_WORKFLOW },
       'source-sha': { type: 'string' }, 'source-branch': { type: 'string' },
       'run-id': { type: 'string', default: '' },
       'github-output': { type: 'string', default: '' },
@@ -151,19 +172,13 @@ export async function main(argv = process.argv.slice(2)) {
   if (!/^[^/\s]+\/[^/\s]+$/u.test(repository)) throw new Error('--repository must be owner/repo');
   if (!/^[0-9a-f]{40}$/u.test(sourceSha)) throw new Error('--source-sha must be a full lowercase commit ID');
   if (!['v0.3', 'dev', 'preview', 'main'].includes(sourceBranch)) throw new Error('--source-branch must be v0.3, dev, preview, or main');
-  if (!/^[A-Za-z0-9_.-]+\.ya?ml$/u.test(workflow)) throw new Error('--workflow must be a workflow filename');
-  if (sourceProfile === 'hotfix' && workflow !== 'tests.yml') throw new Error('Hotfix source evidence requires canonical tests.yml');
+  if (workflow !== CANONICAL_CI_WORKFLOW) throw new Error('Release source evidence requires canonical tests.yml');
   const expected = { repository, sourceSha, sourceBranch, sourceProfile };
   const requestedRunId = String(values['run-id'] ?? '').trim();
   let run;
   if (requestedRunId) {
     if (!/^[1-9][0-9]*$/u.test(requestedRunId)) throw new Error('--run-id must be a positive integer');
-    run = workflow === 'tests.yml'
-      ? verifyCanonicalPushCiRun({ ...expected, runId: requestedRunId })
-      : fetchWorkflowRun(repository, requestedRunId);
-    if (workflow !== 'tests.yml' && (run.path !== '.github/workflows/' + workflow || run.head_sha !== sourceSha || !isAdmittedCiBranch(run.head_branch, expected) || run.event !== 'push' || run.head_repository?.full_name !== repository || run.status !== 'completed' || run.conclusion !== 'success')) {
-      throw new Error('CI run ' + requestedRunId + ' is not a successful canonical push CI for the requested source');
-    }
+    run = verifyCanonicalCiRun({ ...expected, runId: requestedRunId });
   } else {
     let runs = fetchWorkflowRuns(repository, workflow, sourceBranch, sourceSha, sourceProfile);
     const observed = selectExactCanonicalCiRun(runs, expected);
@@ -178,10 +193,16 @@ export async function main(argv = process.argv.slice(2)) {
     run = selectExactSuccessfulCiRun(runs, expected);
   }
   let sourceSuiteReuse = {};
-  if (sourceProfile) {
+  const manualCi = run.event === 'workflow_dispatch';
+  if (sourceProfile || manualCi) {
     try {
-      sourceSuiteReuse = await readCanonicalSourceSuiteEvidence({ repository, runId: String(run.id), sourceSha, sourceProfile, requiredGates });
+      sourceSuiteReuse = await readCanonicalSourceSuiteEvidence({
+        repository, runId: String(run.id), sourceSha, sourceProfile, requiredGates, manualCi,
+      });
     } catch (error) {
+      if (manualCi) {
+        throw new Error('Manual CI release-contracts proof unavailable for the requested source', { cause: error });
+      }
       if (sourceProfile === 'hotfix') {
         throw new Error(`Hotfix source evidence unavailable: ${error instanceof Error ? error.message : String(error)}`);
       }

@@ -14,6 +14,16 @@ on:
       - hotfix/**
   schedule:
     - cron: "43 3 * * *"
+  workflow_dispatch:
+    inputs:
+      select_jobs_explicitly:
+        description: "Use the explicit CI selection"
+        default: true
+        type: boolean
+      run_release_contracts:
+        description: "Run the canonical release contracts on this exact source"
+        default: true
+        type: boolean
   workflow_call:
     inputs:
       artifact_namespace:
