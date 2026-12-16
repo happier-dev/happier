@@ -1181,6 +1181,18 @@ describe('keyed machine offline Account consent', () => {
     });
 });
 
+it('changes the expression skin tone for a person in the app through the Account key the picker reads', async () => {
+    const anchor = 'transcript.expressionSkinTone';
+    const owner = createOwner();
+    const executor = throughActionExecutor(owner.action);
+    const context = { surface: 'ui', authority: 'present_user' } as const;
+    expect(await executor.execute('settings.get', { anchor }, context)).toMatchObject({ ok: true, result: { anchor, value: 'default' } });
+    expect(await executor.execute('settings.set', { anchor, value: 'medium' }, context)).toMatchObject({ ok: true, result: { anchor, value: 'medium' } });
+    expect(owner.account().expressionSkinTone).toBe('medium');
+    expect(await executor.execute('settings.set', { anchor, value: 'purple' }, context)).toMatchObject({ ok: false, errorCode: 'invalid_setting_value' });
+    expect(owner.account().expressionSkinTone).toBe('medium');
+});
+
 describe('Agent HTML network Account setting', () => {
     const anchor = 'transcript.agentHtmlNetworkPolicy';
 

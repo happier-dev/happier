@@ -74,6 +74,7 @@ export const ACCOUNT_SETTING_DECLARATIONS_V1 = {
   memoryUpkeepInNewBots: canonicalDeclaration('prompts.context.memoryUpkeepInNewBots'),
   transcriptToolCalls: canonicalDeclaration('transcript.showToolCalls'),
   askBeforeLoadingExternalGifs: canonicalDeclaration('transcript.askBeforeLoadingExternalGifs'),
+  expressionSkinTone: canonicalDeclaration('transcript.expressionSkinTone'),
   agentHtmlNetworkPolicy: canonicalDeclaration('transcript.agentHtmlNetworkPolicy'),
 } as const;
 

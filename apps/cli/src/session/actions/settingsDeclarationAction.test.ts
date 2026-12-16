@@ -6,6 +6,7 @@ import { AccountSettingsV2UpdateRequestSchema, API_TOKEN_FULL_GRANT_V1, createAc
     type AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol';
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import fastify from 'fastify';
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, buildApprovalProfileArtifactHeaderV1,
     type ApprovalProfileArtifactV1, type ApprovalProfileContentV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
@@ -78,6 +79,42 @@ describe('headless settings conditional writes', () => {
                 ...cli, presentUserConfirmation: { actionId: 'settings.set' },
             })).resolves.toMatchObject({ ok: true, result: voiceSetting });
         }
+    });
+
+    it('lets an agent read and set the expression skin tone the picker writes, on the same Account key', async () => {
+        let version = 1;
+        let content: AccountSettingsStoredContentEnvelope = { t: 'plain', v: { favoriteMachines: ['neighbor'] } };
+        vi.spyOn(axios, 'get').mockImplementation(async url => {
+            if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+            if (url.endsWith('/v1/account/encryption/currentness')) {
+                return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+            }
+            if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content, version } };
+            throw new Error(`Unexpected HTTP read: ${url}`);
+        });
+        vi.spyOn(axios, 'post').mockImplementation(async (url, raw) => {
+            if (!url.endsWith('/v2/account/settings')) throw new Error(`Unexpected HTTP write: ${url}`);
+            const request = AccountSettingsV2UpdateRequestSchema.parse(raw);
+            if (!request.content) throw new Error('Expected stored Account settings');
+            content = request.content;
+            return { status: 200, data: { success: true, version: ++version } };
+        });
+        const token = `test.${Buffer.from(JSON.stringify({ sub: 'skin-tone-test' })).toString('base64url')}.test`;
+        const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), settingsDeclarationAction:
+            createCliSettingsDeclarationAction({ credentials: { token, encryption: null }, serverId: 'skin-home', serverHttpBaseUrl: 'https://skin-home.example.test' }),
+        });
+        const agent = { surface: 'agent', authority: 'account_automation', bypassApprovals: true } as const;
+        const listed = await executor.execute('settings.list', { query: 'skin tone' }, agent);
+        if (!listed.ok) throw new Error(JSON.stringify(listed));
+        const anchor = 'transcript.expressionSkinTone';
+        expect(SettingsDeclarationActionOutputSchemasV1['settings.list'].parse(listed.result).items).toEqual(expect.arrayContaining([
+            expect.objectContaining({ anchor, readable: true, writable: true, allowedValues: expect.arrayContaining(['medium']) }),
+        ]));
+        expect(await executor.execute('settings.get', { anchor }, agent)).toMatchObject({ ok: true, result: { anchor, value: 'default' } });
+        expect(await executor.execute('settings.set', { anchor, value: 'medium' }, agent)).toMatchObject({ ok: true, result: { anchor, value: 'medium' } });
+        expect(await executor.execute('settings.set', { anchor, value: 'purple' }, agent)).toMatchObject({ ok: false, errorCode: 'invalid_setting_value' });
+        // The picker's own writer (useSettingMutable('expressionSkinTone')) reads this exact key.
+        expect(content).toEqual({ t: 'plain', v: { favoriteMachines: ['neighbor'], expressionSkinTone: 'medium' } });
     });
 
     it('finds Account preferences and exposes the operands accepted by their writers', async () => {
