@@ -7374,6 +7374,7 @@ localTailscale: {
         browseNoSearchResults: "この検索に一致する読み込み済みセッションはまだありません。",
     browseLoadMore: "さらにセッションを読み込む",
     browseFailedToLoad: "プロバイダー セッションの読み込みに失敗しました。",
+    browseRequiresDaemonUpgrade: "プロバイダーのセッションを表示するには、このマシンの Happier を更新してください。",
     browseLinkFailed: "選択したプロバイダー セッションのリンクに失敗しました。",
     deleteCandidateActionsAccessibilityLabel: ({ title }: { title: string }) => `${title} のその他の操作`,
     deleteCandidateConfirmTitle: "プロバイダー セッションを削除しますか？",

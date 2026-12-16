@@ -6044,6 +6044,7 @@ export const ru: TranslationStructure = {
         browseNoSearchResults: "Ни одна сессия пока не соответствует этому поиску.",
     browseLoadMore: "Загрузить ещё сессии",
     browseFailedToLoad: "Не удалось загрузить сессии провайдера.",
+    browseRequiresDaemonUpgrade: "Обновите Happier на этом компьютере, чтобы просматривать сессии провайдера.",
     browseLinkFailed: "Не удалось привязать выбранную сессию провайдера.",
     deleteCandidateActionsAccessibilityLabel: ({ title }: { title: string }) => `Другие действия для ${title}`,
     deleteCandidateConfirmTitle: "Удалить сессию провайдера?",

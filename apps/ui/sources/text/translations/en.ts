@@ -6772,6 +6772,7 @@ export const en = {
         browseNoSearchResults: 'No sessions match this search yet.',
         browseLoadMore: 'Load more sessions',
         browseFailedToLoad: 'Failed to load provider sessions.',
+        browseRequiresDaemonUpgrade: 'Update Happier on this machine to browse provider sessions.',
         browseLinkFailed: 'Failed to link the selected provider session.',
         deleteCandidateActionsAccessibilityLabel: ({ title }: { title: string }) => `More actions for ${title}`,
         deleteCandidateConfirmTitle: 'Delete provider session?',

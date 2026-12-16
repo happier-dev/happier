@@ -46,6 +46,7 @@ const routerPushSpy = vi.hoisted(() => vi.fn());
 const routerNavigateSpy = vi.hoisted(() => vi.fn());
 const modalAlertSpy = vi.hoisted(() => vi.fn());
 const modalConfirmSpy = vi.hoisted(() => vi.fn(async () => true));
+const acpSessionListRequiresDaemonUpgrade = vi.hoisted(() => 'acp_session_list_requires_daemon_upgrade');
 const profileMock = vi.hoisted(() => ({
     connectedServicesV2: [
         {
@@ -127,6 +128,7 @@ vi.mock('@/components/ui/status/StatusDot', () => ({
 }));
 
 vi.mock('@/sync/ops/machineDirectSessions', () => ({
+    ACP_SESSION_LIST_REQUIRES_DAEMON_UPGRADE: acpSessionListRequiresDaemonUpgrade,
     machineDirectSessionsCandidatesList: candidatesListSpy,
     machineDirectSessionCandidateDelete: candidateDeleteSpy,
     machineDirectSessionLinkEnsure: linkEnsureSpy,
@@ -728,6 +730,28 @@ describe('DirectSessionsBrowseScreen', () => {
         expect(onPickRemoteSessionId).toHaveBeenCalledWith('codex-session-1');
         expect(routerPushSpy).not.toHaveBeenCalled();
         expect(linkEnsureSpy).not.toHaveBeenCalled();
+    });
+
+    it('shows machine update guidance when the selected daemon cannot list Goose sessions', async () => {
+        candidatesListSpy.mockResolvedValueOnce({
+            ok: false,
+            errorCode: 'provider_unavailable',
+            error: acpSessionListRequiresDaemonUpgrade,
+        });
+        const { DirectSessionsBrowseScreen } = await directSessionsBrowseScreenModulePromise;
+        const screen = await renderScreen(
+            <DirectSessionsBrowseScreen
+                interaction="pickRemoteSessionId"
+                lockScope={{
+                    machineId: 'machine-1',
+                    providerId: 'goose',
+                    source: { kind: 'acpSessionList', cwd: '/work/repo' },
+                }}
+            />,
+        );
+        await flushHookEffects();
+
+        expect(screen.findAllByType('Text').some((node) => node.props.children === 'directSessions.browseRequiresDaemonUpgrade')).toBe(true);
     });
 
     it('hides provider deletion when the candidate listing did not negotiate it', async () => {

@@ -7101,6 +7101,7 @@ export const es: TranslationStructure = {
         browseNoSearchResults: "Ninguna sesión coincide todavía con esta búsqueda.",
     browseLoadMore: "Cargar más sesiones",
     browseFailedToLoad: "No se pudieron cargar las sesiones del proveedor.",
+    browseRequiresDaemonUpgrade: "Actualiza Happier en esta máquina para explorar las sesiones del proveedor.",
     browseLinkFailed: "No se pudo vincular la sesión del proveedor seleccionada.",
     deleteCandidateActionsAccessibilityLabel: ({ title }: { title: string }) => `Más acciones para ${title}`,
     deleteCandidateConfirmTitle: "¿Eliminar la sesión del proveedor?",

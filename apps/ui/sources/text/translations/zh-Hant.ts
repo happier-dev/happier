@@ -6148,6 +6148,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         browseNoSearchResults: "目前沒有工作階段符合此搜尋。",
         browseLoadMore: "載入更多工作階段",
         browseFailedToLoad: "載入提供者工作階段失敗。",
+        browseRequiresDaemonUpgrade: "請更新這部裝置上的 Happier，以瀏覽提供者的工作階段。",
         browseLinkFailed: "連結所選提供者工作階段失敗。",
         deleteCandidateActionsAccessibilityLabel: ({ title }: { title: string }) => `${title} 的更多操作`,
         deleteCandidateConfirmTitle: "刪除提供者工作階段？",

@@ -96,6 +96,30 @@ describe('machine direct sessions ops server-scoped routing', () => {
         expect(machineRpcWithServerScopeMock).toHaveBeenCalledTimes(1);
     });
 
+    it('reports an upgrade for Goose listing on a daemon that only recognizes the ACP source kind', async () => {
+        // cli-v0.2.27 and cli-v0.2.27-preview.1 advertise the source but reject the Goose provider ID.
+        machineRpcWithServerScopeMock
+            .mockResolvedValueOnce({
+                ok: true,
+                capability: 'acp_session_list_v1',
+                protocolVersion: 1,
+                sourceKind: 'acpSessionList',
+                resumeOnly: true,
+            })
+            .mockResolvedValueOnce({ ok: false, errorCode: 'invalid_request', error: 'invalid_request' });
+        const { machineDirectSessionsCandidatesList } = await import('./machineDirectSessions');
+
+        await expect(machineDirectSessionsCandidatesList({
+            machineId: 'machine-1',
+            providerId: 'goose',
+            source: { kind: 'acpSessionList', cwd: '/work/repo' },
+        })).resolves.toEqual({
+            ok: false,
+            errorCode: 'provider_unavailable',
+            error: 'acp_session_list_requires_daemon_upgrade',
+        });
+    });
+
     it('does not reinterpret a capable daemon rejecting a relative ACP directory as compatibility fallback', async () => {
         machineRpcWithServerScopeMock
             .mockResolvedValueOnce({

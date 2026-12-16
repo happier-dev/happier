@@ -6726,6 +6726,7 @@ export const fr: TranslationStructure = {
         browseNoSearchResults: 'Aucune session ne correspond à cette recherche.',
         browseLoadMore: 'Charger plus de sessions',
         browseFailedToLoad: 'Échec du chargement des sessions provider.',
+        browseRequiresDaemonUpgrade: 'Mettez Happier à jour sur cette machine pour parcourir les sessions du fournisseur.',
         browseLinkFailed: 'Échec de la liaison de la session provider sélectionnée.',
         deleteCandidateActionsAccessibilityLabel: ({ title }: { title: string }) => `Plus d’actions pour ${title}`,
         deleteCandidateConfirmTitle: 'Supprimer la session du provider ?',

@@ -6740,6 +6740,7 @@ deps: {
         browseNoSearchResults: "Cap sessió coincideix encara amb aquesta cerca.",
         browseLoadMore: "Carrega més sessions",
         browseFailedToLoad: "No s'han pogut carregar les sessions del proveïdor.",
+        browseRequiresDaemonUpgrade: "Actualitza Happier en aquesta màquina per explorar les sessions del proveïdor.",
         browseLinkFailed: "No s'ha pogut enllaçar la sessió del proveïdor seleccionada.",
         deleteCandidateActionsAccessibilityLabel: ({ title }: { title: string }) => `Més accions per a ${title}`,
         deleteCandidateConfirmTitle: "Vols suprimir la sessió del proveïdor?",

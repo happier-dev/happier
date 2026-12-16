@@ -6739,6 +6739,7 @@ export const de: TranslationStructure = {
         browseNoSearchResults: 'Noch passt keine Session zu dieser Suche.',
         browseLoadMore: 'Mehr Sessions laden',
         browseFailedToLoad: 'Die Provider-Sessions ließen sich nicht laden.',
+        browseRequiresDaemonUpgrade: 'Aktualisiere Happier auf diesem Gerät, um Provider-Sessions zu durchsuchen.',
         browseLinkFailed: 'Die gewählte Provider-Session ließ sich nicht verknüpfen.',
         deleteCandidateActionsAccessibilityLabel: ({ title }: { title: string }) => `Weitere Aktionen für ${title}`,
         deleteCandidateConfirmTitle: 'Provider-Session löschen?',

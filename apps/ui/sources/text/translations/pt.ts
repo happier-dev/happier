@@ -7219,6 +7219,7 @@ export const pt: TranslationStructure = {
         browseNoSearchResults: "Nenhuma sessão corresponde ainda a esta pesquisa.",
     browseLoadMore: "Carregar mais sessões",
     browseFailedToLoad: "Falha ao carregar sessões do provedor.",
+    browseRequiresDaemonUpgrade: "Atualize o Happier nesta máquina para navegar pelas sessões do provedor.",
     browseLinkFailed: "Falha ao vincular a sessão do provedor selecionada.",
     deleteCandidateActionsAccessibilityLabel: ({ title }: { title: string }) => `Mais ações para ${title}`,
     deleteCandidateConfirmTitle: "Excluir sessão do provedor?",

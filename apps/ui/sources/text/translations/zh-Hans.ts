@@ -6901,6 +6901,7 @@ export const zhHans: TranslationStructure = {
         browseNoSearchResults: "当前没有会话匹配此搜索。",
     browseLoadMore: "加载更多会话",
     browseFailedToLoad: "加载提供方会话失败。",
+    browseRequiresDaemonUpgrade: "请更新此设备上的 Happier 以浏览提供方会话。",
     browseLinkFailed: "关联所选提供方会话失败。",
     deleteCandidateActionsAccessibilityLabel: ({ title }: { title: string }) => `${title} 的更多操作`,
     deleteCandidateConfirmTitle: "删除提供方会话？",

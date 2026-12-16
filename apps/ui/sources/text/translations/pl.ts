@@ -7123,6 +7123,7 @@ export const pl: TranslationStructure = {
         browseNoSearchResults: "Żadna sesja nie pasuje jeszcze do tego wyszukiwania.",
     browseLoadMore: "Wczytaj więcej sesji",
     browseFailedToLoad: "Nie udało się wczytać sesji dostawcy.",
+    browseRequiresDaemonUpgrade: "Zaktualizuj Happier na tym komputerze, aby przeglądać sesje dostawcy.",
     browseLinkFailed: "Nie udało się połączyć wybranej sesji dostawcy.",
     deleteCandidateActionsAccessibilityLabel: ({ title }: { title: string }) => `Więcej działań dla ${title}`,
     deleteCandidateConfirmTitle: "Usunąć sesję dostawcy?",

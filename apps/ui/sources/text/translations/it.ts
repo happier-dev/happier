@@ -7454,6 +7454,7 @@ export const it: TranslationStructure = {
         browseNoSearchResults: "Nessuna sessione corrisponde ancora a questa ricerca.",
     browseLoadMore: "Carica altre sessioni",
     browseFailedToLoad: "Impossibile caricare le sessioni del provider.",
+    browseRequiresDaemonUpgrade: "Aggiorna Happier su questa macchina per sfogliare le sessioni del provider.",
     browseLinkFailed: "Impossibile collegare la sessione del provider selezionata.",
     deleteCandidateActionsAccessibilityLabel: ({ title }: { title: string }) => `Altre azioni per ${title}`,
     deleteCandidateConfirmTitle: "Eliminare la sessione del provider?",
