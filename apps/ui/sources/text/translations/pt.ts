@@ -17297,6 +17297,8 @@ settingsSession: {
     invalidConnectionLink: "Link de conexão inválido",
     invalidConnectionLinkDescription:
       "O link de conexão está ausente ou inválido. Verifique a URL e tente novamente.",
+    startAgainOnComputer: "Recomece no seu computador",
+    startAgainOnComputerDescription: "Não foi possível concluir esta conexão aqui. Execute novamente o comando de conexão no seu computador para obter um novo link.",
     connectTerminal: "Conectar terminal",
     connectedStep: {
       restrictedTeamAccessUnavailable: "O terminal está conectado. Para usá-lo em uma equipe que exige um método de login específico, aprove um novo login do terminal em um dispositivo conectado com esse método.",

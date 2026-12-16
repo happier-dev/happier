@@ -16251,6 +16251,8 @@ settingsSession: {
         },
         invalidConnectionLink: 'Enllaç de connexió no vàlid',
         invalidConnectionLinkDescription: 'L\'enllaç de connexió falta o no és vàlid. Comprova l\'URL i torna-ho a provar.',
+        startAgainOnComputer: 'Torna a començar a l\'ordinador',
+        startAgainOnComputerDescription: 'Aquesta connexió no s\'ha pogut completar aquí. Torna a executar l\'ordre de connexió a l\'ordinador per obtenir un enllaç nou.',
         connectTerminal: 'Connecta el terminal',
         connectedStep: {
             restrictedTeamAccessUnavailable: "El terminal està connectat. Per fer-lo servir en un equip que requereix un mètode d’inici de sessió concret, aprova un nou inici de sessió del terminal des d’un dispositiu connectat amb aquest mètode.",

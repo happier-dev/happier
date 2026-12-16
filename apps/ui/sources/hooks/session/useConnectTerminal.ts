@@ -13,6 +13,7 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 import { getActiveServerUrl } from '@/sync/domains/server/serverProfiles';
 import { normalizeServerUrl } from '@/sync/domains/server/activeServerSwitch';
+import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
 import { clearPendingTerminalConnect } from '@/sync/domains/pending/pendingTerminalConnect';
 import {
     buildTerminalConnectAuthRedirectHref,
@@ -145,11 +146,16 @@ export function useConnectTerminal(options?: UseConnectTerminalOptions) {
                 if (auth.credentials) {
                     setIsLoading(false);
                     if (!await confirmTerminalConnectHomeSwitch(target.endpointUrl, currentServerUrl)) return false;
-                    if (parsed.homeConnectionDescriptor) {
-                        const focused = await focusTerminalConnectTarget({ request: parsed, serverUrl: pendingServerUrl, refreshAuth: auth.refreshFromActiveServer });
-                        if (!focused) return false;
+                    // Focus moves the pending approval with the Home, so it is still there after the switch and any sign-in.
+                    const focused = await focusTerminalConnectTarget({ request: parsed, serverUrl: pendingServerUrl, refreshAuth: auth.refreshFromActiveServer });
+                    if (!focused) return false;
+                    if (createServerUrlComparableKey(focused) === createServerUrlComparableKey(currentServerUrl)) {
+                        // The link's address turned out to be the signed-in Home, which cannot approve it from here.
+                        clearPendingTerminalConnect();
+                        await Modal.alertAsync(t('terminal.startAgainOnComputer'), t('terminal.startAgainOnComputerDescription'), [{ text: t('common.ok') }]);
+                        return false;
                     }
-                    router.replace(buildTerminalConnectAuthRedirectHref({ serverUrl: pendingServerUrl }));
+                    router.replace(buildTerminalConnectAuthRedirectHref({ serverUrl: focused }));
                     return false;
                 }
                 setIsLoading(false);

@@ -606,6 +606,21 @@ describe('connectHomeAtAddress', () => {
         expect(profileFacts()).toEqual(before);
     });
 
+    it('refuses an address reporting another Home than the one a link claims, before asking or saving anything', async () => {
+        const { operation, before, profileFacts } = await owner();
+        const confirmCanonicalUrl = vi.fn(async () => true);
+        expect(await operation.connectHomeAtAddress({ ...input({ confirmCanonicalUrl }), expectedServerIdentityId: 'srv_claimed_by_link' }))
+            .toEqual({ kind: 'identity_mismatch', home: expect.any(String) });
+        expect(confirmCanonicalUrl).not.toHaveBeenCalled();
+        expect(profileFacts()).toEqual(before);
+    });
+
+    it('connects an address reporting the Home a link claims', async () => {
+        const { operation } = await owner();
+        expect(await operation.connectHomeAtAddress({ ...input(), expectedServerIdentityId: homeIdentity }))
+            .toMatchObject({ kind: 'connected', profile: { serverIdentityId: homeIdentity } });
+    });
+
     it('starts both public probes before health completes and waits for both before saving', async () => {
         const { operation, before, profileFacts } = await owner();
         const immediateFetch = boundary.fetch.getMockImplementation()!;

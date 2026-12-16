@@ -4,6 +4,7 @@ import { clearPendingTerminalConnect, getPendingTerminalConnect, setPendingTermi
 import { isTerminalPairingExpired } from '@/sync/domains/pending/pendingTerminalConnect.shared';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { getActiveServerUrl, resolveUniqueServerProfileByUrl } from '@/sync/domains/server/serverProfiles';
+import { resolveSavedHomeForTerminalLink } from './resolveTerminalApprovalTarget';
 import { normalizeServerUrl, setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
 import { shouldSwitchToServerUrl } from '@/sync/domains/server/url/serverUrlOverridePolicy';
 import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
@@ -86,8 +87,9 @@ export async function prepareTerminalConnect(
     allowLegacyLoopbackOverride = false,
 ): Promise<TerminalConnectPreAuthTargetDecision | null> {
     captureTerminalConnect(request);
+    // A link naming a Home this device saved goes to that Home's established address, not the one the link carries.
     const target = await resolveTerminalConnectPreAuthTarget({
-        requestedServerUrl: request.serverUrl,
+        requestedServerUrl: resolveSavedHomeForTerminalLink(request)?.serverUrl ?? request.serverUrl,
         activeServerUrl: getActiveServerUrl(),
         ...(request.homeConnectionDescriptor ? { homeConnectionDescriptor: request.homeConnectionDescriptor } : {}),
         allowLegacyLoopbackOverride,
@@ -118,23 +120,33 @@ export async function focusTerminalConnectTarget(params: Readonly<{
     if (alreadyFocused && (!params.request.serverIdentityId || profile?.serverIdentityId)) {
         return params.serverUrl;
     }
+    const reportFailure = (failure: TerminalConnectHomeFailure): null => {
+        // Another Home answers at the link's address: no retry can make this link valid.
+        if (failure.kind === 'identity_mismatch') clearPendingTerminalConnect();
+        if (params.onHomeFailure) {
+            params.onHomeFailure(failure);
+        } else {
+            Modal.alert(t('welcome.serverUnavailableTitle'), homeConnectFailureMessage(failure) ?? t('errors.operationFailed'));
+        }
+        return null;
+    };
+    // The link only claims its Home. The Home it focuses is the one verified at that address.
+    const expectedServerIdentityId = params.request.serverIdentityId?.trim() || undefined;
+    if (profile && !alreadyFocused && expectedServerIdentityId && profile.serverIdentityId
+        && profile.serverIdentityId !== expectedServerIdentityId) {
+        return reportFailure({ kind: 'identity_mismatch', home: profile.name });
+    }
     if (!profile || alreadyFocused) {
         const connected = await connectHomeAtAddress({
             serverUrl: params.serverUrl, source: 'url',
+            ...(expectedServerIdentityId ? { expectedServerIdentityId } : {}),
             confirmInsecureHttp: confirmInsecureHomeHttp, confirmCanonicalUrl: confirmCanonicalHomeUrl,
         });
         if (connected.kind === 'declined') {
             clearPendingTerminalConnect();
             return null;
         }
-        if (connected.kind !== 'connected') {
-            if (params.onHomeFailure) {
-                params.onHomeFailure(connected);
-            } else {
-                Modal.alert(t('welcome.serverUnavailableTitle'), homeConnectFailureMessage(connected) ?? t('errors.operationFailed'));
-            }
-            return null;
-        }
+        if (connected.kind !== 'connected') return reportFailure(connected);
         profile = connected.profile;
     }
     const switched = await setActiveServerAndSwitch({

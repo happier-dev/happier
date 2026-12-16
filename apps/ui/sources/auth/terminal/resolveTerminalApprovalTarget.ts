@@ -2,7 +2,7 @@ import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage'
 import { buildEstablishedHomeTransportDescriptor, resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import {
     buildHomeConnectionDescriptorForProfile, getActiveServerUrl, listServerProfiles,
-    resolveServerProfileForPortableIdentity, type ServerProfile,
+    resolveServerProfileForPortableIdentity, resolveUniqueServerProfileByUrl, type ServerProfile,
 } from '@/sync/domains/server/serverProfiles';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { readActiveHomeTransport } from '@/sync/domains/server/serverRuntime';
@@ -50,6 +50,20 @@ function findSignedInProfileForTerminalLink(params: Readonly<{
     return matches.length === 1 ? matches[0]! : null;
 }
 
+/**
+ * The saved Home a URL-only link names by identity. Over plain HTTP(S) an address only claims an
+ * identity, so this Home is reached at the address this device established for it and the link's
+ * address is left alone. A link whose address this device knows as another Home names none.
+ */
+export function resolveSavedHomeForTerminalLink(parsed: ParsedTerminalConnectUrl): ServerProfile | null {
+    const serverIdentityId = parsed.serverIdentityId?.trim();
+    if (parsed.homeConnectionDescriptor || !serverIdentityId) return null;
+    const resolution = resolveServerProfileForPortableIdentity(serverIdentityId);
+    if (resolution.kind !== 'resolved') return null;
+    const savedAtAddress = parsed.serverUrl ? resolveUniqueServerProfileByUrl(parsed.serverUrl) : null;
+    return savedAtAddress && savedAtAddress.id !== resolution.profile.id ? null : resolution.profile;
+}
+
 export async function resolveTerminalApprovalTarget(params: Readonly<{
     parsed: ParsedTerminalConnectUrl;
     allowLoopbackServerOverride: boolean;
@@ -74,7 +88,7 @@ export async function resolveTerminalApprovalTarget(params: Readonly<{
         endpointUrl: requestedEndpointUrl,
     });
     const establishedEndpointUrl = profile ? profile.canonicalServerUrl ?? profile.serverUrl : requestedEndpointUrl;
-    const endpointUrl = effectiveRequestedEndpointUrl || establishedEndpointUrl;
+    let endpointUrl = effectiveRequestedEndpointUrl || establishedEndpointUrl;
     // A link is discovery advice, not authority to reroute a saved Home's bearer.
     // Known credentials use that profile's published or established transport.
     // Loopback Homes publish no descriptor, so their established connection remains
@@ -102,10 +116,15 @@ export async function resolveTerminalApprovalTarget(params: Readonly<{
             serverIdentityId: profile.serverIdentityId,
             canonicalServerUrl: establishedEndpointUrl,
         });
-        const targetsEstablishedEndpoint = createServerUrlComparableKey(endpointUrl)
+        let targetsEstablishedEndpoint = createServerUrlComparableKey(endpointUrl)
             === createServerUrlComparableKey(establishedEndpointUrl);
         const targetsActiveRuntimeOrigin = Boolean(active?.runtimeOrigin)
             && createServerUrlComparableKey(endpointUrl) === createServerUrlComparableKey(active?.runtimeOrigin ?? '');
+        if (!targetsEstablishedEndpoint && !targetsActiveRuntimeOrigin
+            && resolveSavedHomeForTerminalLink(params.parsed)?.id === profile.id) {
+            endpointUrl = establishedEndpointUrl;
+            targetsEstablishedEndpoint = true;
+        }
         if (active && (targetsActiveRuntimeOrigin || (!publishedDescriptor && targetsEstablishedEndpoint))) {
             // The connection owner has already authenticated this transport. Borrow it
             // for this one approval even when the same Home's saved descriptor names

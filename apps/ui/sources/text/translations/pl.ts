@@ -17019,6 +17019,8 @@ settingsSession: {
     invalidConnectionLink: "Nieprawidłowy link połączenia",
     invalidConnectionLinkDescription:
       "Link połączenia jest nieprawidłowy lub go brakuje. Sprawdź URL i spróbuj ponownie.",
+    startAgainOnComputer: "Zacznij od nowa na komputerze",
+    startAgainOnComputerDescription: "Nie udało się tutaj dokończyć tego połączenia. Uruchom ponownie polecenie połączenia na komputerze, aby uzyskać nowy link.",
     connectTerminal: "Połącz terminal",
     connectedStep: {
       restrictedTeamAccessUnavailable: "Terminal jest połączony. Aby użyć go w zespole wymagającym określonej metody logowania, zatwierdź nowe logowanie terminala z urządzenia, na którym użyto tej metody.",

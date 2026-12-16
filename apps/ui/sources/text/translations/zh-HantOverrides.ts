@@ -14121,6 +14121,8 @@ settingsSession: {
         },
         invalidConnectionLink: '無效的連線連結',
         invalidConnectionLinkDescription: '連線連結缺失或無效。請檢查 URL 並重試。',
+        startAgainOnComputer: '請在電腦上重新開始',
+        startAgainOnComputerDescription: '無法在此完成此連線。請在電腦上重新執行連線命令以取得新連結。',
         connectTerminal: '連線終端',
         connectedStep: {
             restrictedTeamAccessUnavailable: "終端已連線。若要在要求使用特定登入方式的團隊中使用終端，請在已用該方式登入的裝置上核准新的終端登入。",

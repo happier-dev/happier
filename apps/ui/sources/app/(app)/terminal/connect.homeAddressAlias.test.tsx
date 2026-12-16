@@ -1,0 +1,304 @@
+// @vitest-environment jsdom
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { MMKV } from 'react-native-mmkv';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { buildTerminalConnectLinks } from '@happier-dev/cli-common/links';
+import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
+import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
+import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storageScope';
+
+installTokenStorageWebPlatformMocks();
+vi.mock('socket.io-client', async importOriginal => (await import('@/dev/testkit/harness/serverAccountConnectionHarness'))
+    .createSocketIoClientBoundary(importOriginal));
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+// Expo Router is the navigation boundary: it writes the browser address and renders the matching route.
+const navigation = vi.hoisted(() => ({ listeners: new Set<() => void>(), log: [] as string[] }));
+const confirmSpy = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => true));
+vi.mock('expo-router', async () => {
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    const go = (href: unknown) => {
+        navigation.log.push(String(href));
+        window.history.replaceState(null, '', String(href));
+        for (const listener of navigation.listeners) listener();
+    };
+    return createExpoRouterMock({
+        pathname: () => window.location.pathname,
+        params: () => Object.fromEntries(new URLSearchParams(window.location.search)),
+        segments: () => window.location.pathname.split('/').filter(Boolean),
+        router: { replace: go, push: go },
+    }).module;
+});
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
+vi.mock('@/text/i18n', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/text/i18n')>(),
+    ...(await import('@/dev/testkit/mocks/text')).createTextModuleMock(), setPreferredLanguageFromSettings: vi.fn(),
+}));
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: { confirm: confirmSpy } }).module);
+
+await initializeAuthRouteRuntimeForTests();
+const { default: TerminalConnectScreen } = await import('./connect');
+const { WebServerOverrideGate } = await import('@/components/navigation/root/RootLayoutRedirectGate');
+const { AuthProvider, useAuth } = await import('@/auth/context/AuthContext');
+const { useActiveServerSnapshot } = await import('@/hooks/server/useActiveServerSnapshot');
+const { resolveTerminalConnectPostAuthResume } = await import('@/auth/terminal/terminalConnectContinuation');
+const { clearPendingTerminalConnect, getPendingTerminalConnect } = await import('@/sync/domains/pending/pendingTerminalConnect');
+const profiles = await import('@/sync/domains/server/serverProfiles');
+const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+const { router } = await import('expo-router');
+const { Modal } = await import('@/modal');
+
+const TRUSTED = 'http://app-home.localhost:3026';
+const LINK = 'http://127.0.0.1:3029';
+const OWN = 'srv_own_home';
+const OTHER = 'srv_other_home';
+const credentials = { token: createAccountTokenForTests('account-a') };
+const otherCredentials = { token: createAccountTokenForTests('account-b') };
+
+type Sent = Readonly<{ origin: string; path: string; bearer: string | null }>;
+let sent: Sent[] = [];
+let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
+let restoreBrowser: (() => void)[] = [];
+
+/** The two addresses answer like one Home server process would; `identities` is what each claims on `/v1/features`. */
+async function startApp(identities: Readonly<Record<string, string>>) {
+    connection = await restoreServerAccountForTest({
+        serverUrl: TRUSTED,
+        credentials,
+        additionalRequestOrigins: [LINK],
+        prepareHome: async home => { await profiles.setServerProfileIdentityForUrl(home.serverUrl, OWN); },
+        request: async (input, init) => {
+            const url = new URL(String(input));
+            const bearer = new Headers(init?.headers as HeadersInit | undefined).get('authorization');
+            sent.push({ origin: url.origin, path: url.pathname, bearer });
+            if (url.pathname === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({
+                features: { encryption: { plaintextStorage: { enabled: true } } } as never,
+                capabilities: { serverIdentity: { serverIdentityId: identities[url.origin]! } },
+            }));
+            if (url.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (url.pathname === '/v1/auth/request/status') return Response.json({ status: 'pending', supportsV2: true });
+            if (url.pathname === '/v1/auth/response') return Response.json({ success: true });
+            return null;
+        },
+    });
+}
+
+/** The link the computer prints: the CLI's own builder, for a loopback Home that publishes no descriptor. */
+// Valid X25519 keys: the approval really seals its answer to them. Each printed link carries its own.
+const FIRST_KEY = `CQ${'A'.repeat(41)}`;
+const SECOND_KEY = 'LRcmrLlhkst-5yBND-OErGrqvnimUeCs3CMR64LdpCY';
+function printedLink(serverUrl: string, serverIdentityId: string, publicKeyB64Url = FIRST_KEY): string {
+    const now = Date.now();
+    return new URL(buildTerminalConnectLinks({
+        webappUrl: window.location.origin, serverUrl, serverIdentityId, supportsTokenOnly: true,
+        publicKeyB64Url,
+        pairing: { secretB64Url: `${'AQEB'.repeat(10)}AQE`, createdAtMs: now, expiresAtMs: now + 600_000 },
+    }).webUrl).href;
+}
+
+let signIn: ReturnType<typeof useAuth>['loginWithCredentials'] | undefined;
+/** `/` asks the same owner the Home route asks before it reveals Home. */
+function HomeEntry() {
+    const auth = useAuth();
+    useActiveServerSnapshot();
+    const resume = auth.isAuthenticated ? resolveTerminalConnectPostAuthResume() : null;
+    const href = resume?.kind === 'ready' ? resume.href : null;
+    React.useEffect(() => { if (href) router.replace(href); }, [href]);
+    return React.createElement('View', { testID: auth.isAuthenticated ? 'home' : 'signed-out' });
+}
+function Routes() {
+    signIn = useAuth().loginWithCredentials;
+    const [, rerender] = React.useReducer((value: number) => value + 1, 0);
+    React.useEffect(() => { navigation.listeners.add(rerender); return () => { navigation.listeners.delete(rerender); }; }, []);
+    return window.location.pathname === '/terminal/connect' ? <TerminalConnectScreen /> : <HomeEntry />;
+}
+async function openApp(href: string, saved: typeof credentials | null = credentials) {
+    window.history.replaceState(null, '', new URL(href, window.location.href).href);
+    return await renderScreen(<AuthProvider initialCredentials={saved}><WebServerOverrideGate><Routes /></WebServerOverrideGate></AuthProvider>);
+}
+const settle = async () => { for (let i = 0; i < 12; i += 1) await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)); }); };
+
+/** What the person and the app hold, so a failure names the step rather than a timeout. */
+function state(screen: Awaited<ReturnType<typeof openApp>>) {
+    const storage = new MMKV({ id: scopedStorageId('pending-terminal-connect', readStorageScopeFromEnv()) });
+    const raw = storage.getString('record:pre-auth:v1');
+    const active = profiles.getActiveServerSnapshot();
+    return {
+        path: `${window.location.pathname}${window.location.search}`,
+        shown: ['home', 'signed-out', 'terminal-connect-approve', 'terminal-connect-surface-title'].filter(id => screen.findByTestId(id)),
+        title: screen.findByTestId('terminal-connect-surface-title')?.props.children,
+        active: active.serverUrl, activeIdentity: profiles.getServerProfileById(active.serverId)?.serverIdentityId,
+        heldFor: raw ? JSON.parse(raw).record?.serverUrl : null,
+        readable: getPendingTerminalConnect()?.serverUrl ?? null,
+        questions: confirmSpy.mock.calls.length, navigations: navigation.log,
+        sent: sent.filter(request => request.path.startsWith('/v1/auth/') || request.origin === LINK).map(request => `${request.bearer ? 'bearer ' : ''}${request.origin}${request.path}`),
+    };
+}
+const approvals = () => sent.filter(request => request.path === '/v1/auth/response');
+const bearerTo = (origin: string, token: string) => sent.filter(request => request.origin === origin && request.bearer?.includes(token));
+
+describe('a computer link that carries another address', () => {
+    beforeEach(() => {
+        sent = [];
+        navigation.log.length = 0;
+        confirmSpy.mockReset();
+        confirmSpy.mockResolvedValue(true);
+        const locks = installWebLockManagerMock();
+        const storage = installLocalStorageMock();
+        restoreBrowser = [storage.restore, locks.restore];
+        profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
+        window.sessionStorage.clear();
+        // Each case starts on a plain page, as a person opening the link would.
+        window.history.replaceState(null, '', '/');
+    });
+    afterEach(async () => {
+        await standardCleanup();
+        clearPendingTerminalConnect();
+        await connection?.dispose();
+        connection = undefined;
+        for (const restore of restoreBrowser) restore();
+        vi.mocked(Modal.alertAsync).mockClear();
+    });
+
+    /** The person presses Approve whenever the app offers it, as they would, until this link's approval is sent. */
+    async function approveWhileOffered(screen: Awaited<ReturnType<typeof openApp>>, sentBefore = 0) {
+        for (let press = 0; press < 2 && approvals().length === sentBefore && screen.findByTestId('terminal-connect-approve'); press += 1) {
+            await screen.pressByTestIdAsync('terminal-connect-approve');
+            await settle();
+        }
+    }
+
+    it('control: approves a link that carries the address the app already uses', async () => {
+        await startApp({ [TRUSTED]: OWN, [LINK]: OWN });
+        const screen = await openApp(printedLink(TRUSTED, OWN));
+        await settle();
+        await approveWhileOffered(screen);
+        expect(approvals(), JSON.stringify(state(screen))).toEqual([expect.objectContaining({ origin: TRUSTED })]);
+        expect(confirmSpy).not.toHaveBeenCalled();
+        await screen.unmount();
+    });
+
+    // The link's address is the signed-in Home's: the approval finishes there, through the address the app trusts.
+    it.each(['in the running app', 'after a page load'] as const)('finishes the approval of the own Home\'s other address (%s)', async entry => {
+        await startApp({ [TRUSTED]: OWN, [LINK]: OWN });
+        let screen = await openApp(printedLink(LINK, OWN));
+        await settle();
+        if (entry === 'after a page load') {
+            await screen.pressByTestIdAsync('terminal-connect-approve');
+            await settle();
+            const href = window.location.href;
+            await screen.unmount();
+            screen = await openApp(href);
+            await settle();
+        }
+        await approveWhileOffered(screen);
+        expect(approvals(), JSON.stringify(state(screen))).toEqual([expect.objectContaining({ origin: TRUSTED })]);
+        // The link's address only claims this identity, so it may receive nothing of the person's.
+        expect(bearerTo(LINK, credentials.token)).toEqual([]);
+        await screen.unmount();
+    });
+
+    // Part 2: it is not another Home, so nothing is asked and the link's address is not contacted.
+    it('does not ask to switch to another address of the signed-in Home, and leaves that address alone', async () => {
+        await startApp({ [TRUSTED]: OWN, [LINK]: OWN });
+        const screen = await openApp(printedLink(LINK, OWN));
+        await settle();
+        await approveWhileOffered(screen);
+        expect(confirmSpy, JSON.stringify(state(screen))).not.toHaveBeenCalled();
+        expect(sent.filter(request => request.origin === LINK)).toEqual([]);
+        await screen.unmount();
+    });
+
+    it('approves a second link for the own Home\'s other address after the first one', async () => {
+        await startApp({ [TRUSTED]: OWN, [LINK]: OWN });
+        let screen = await openApp(printedLink(LINK, OWN));
+        await settle();
+        await approveWhileOffered(screen);
+        await screen.unmount();
+        screen = await openApp(printedLink(LINK, OWN, SECOND_KEY));
+        await settle();
+        await approveWhileOffered(screen, 1);
+        expect(approvals().map(request => request.origin), JSON.stringify(state(screen))).toEqual([TRUSTED, TRUSTED]);
+        expect(confirmSpy).not.toHaveBeenCalled();
+        expect(sent.filter(request => request.origin === LINK)).toEqual([]);
+        await screen.unmount();
+    });
+
+    it('sends nothing of the person\'s to an address that does not carry the identity the link claims', async () => {
+        await startApp({ [TRUSTED]: OWN, [LINK]: OTHER });
+        const screen = await openApp(printedLink(LINK, OWN));
+        await settle();
+        await approveWhileOffered(screen);
+        expect(approvals().filter(request => request.origin === LINK), JSON.stringify(state(screen))).toEqual([]);
+        expect(bearerTo(LINK, credentials.token)).toEqual([]);
+        // Not a silent landing on Home: the approval, its result or a reason is still on screen.
+        expect(window.location.pathname, JSON.stringify(state(screen))).toBe('/terminal/connect');
+        await screen.unmount();
+    });
+
+    it.each([
+        ['already signed in there', 'in the running app'], ['already signed in there', 'after a page load'],
+        ['signed out there', 'in the running app'], ['signed out there', 'after a page load'],
+    ] as const)('carries the approval to another Home (%s, %s)', async (account, entry) => {
+        const signedInThere = account === 'already signed in there';
+        await startApp({ [TRUSTED]: OWN, [LINK]: OTHER });
+        if (signedInThere) {
+            const { upsertServerProfileOnly } = await import('@/sync/domains/server/serverRuntime');
+            const other = await upsertServerProfileOnly({ serverUrl: LINK, name: 'Other Home' });
+            await profiles.setServerProfileIdentityForUrl(other.serverUrl, OTHER);
+            await TokenStorage.setCredentialsForServerUrl(other.serverUrl, { serverId: OTHER }, otherCredentials);
+        }
+        let screen = await openApp(printedLink(LINK, OTHER));
+        await settle();
+        if (entry === 'after a page load') {
+            if (screen.findByTestId('terminal-connect-approve')) {
+                await screen.pressByTestIdAsync('terminal-connect-approve');
+                await settle();
+            }
+            const href = window.location.href;
+            await screen.unmount();
+            screen = await openApp(href, signedInThere ? otherCredentials : credentials);
+            await settle();
+        }
+        await approveWhileOffered(screen);
+        if (!signedInThere) {
+            await act(async () => { await signIn!(otherCredentials); });
+            await settle();
+            await approveWhileOffered(screen);
+        }
+        expect(approvals(), JSON.stringify(state(screen))).toEqual([expect.objectContaining({ origin: LINK })]);
+        expect(bearerTo(LINK, credentials.token)).toEqual([]);
+        await screen.unmount();
+    });
+
+    it('approves a second link for another Home after the first approval carried there', async () => {
+        await startApp({ [TRUSTED]: OWN, [LINK]: OTHER });
+        const { upsertServerProfileOnly } = await import('@/sync/domains/server/serverRuntime');
+        const other = await upsertServerProfileOnly({ serverUrl: LINK, name: 'Other Home' });
+        await profiles.setServerProfileIdentityForUrl(other.serverUrl, OTHER);
+        await TokenStorage.setCredentialsForServerUrl(other.serverUrl, { serverId: OTHER }, otherCredentials);
+        let screen = await openApp(printedLink(LINK, OTHER));
+        await settle();
+        await approveWhileOffered(screen);
+        const questionsForFirst = confirmSpy.mock.calls.length;
+        await screen.unmount();
+        // The next link opens the app as it was left: the device's credential owner restores whichever Home is active.
+        screen = await openApp(printedLink(LINK, OTHER, SECOND_KEY), profiles.getActiveServerSnapshot().serverUrl === LINK ? otherCredentials : credentials);
+        await settle();
+        await approveWhileOffered(screen, 1);
+        expect(approvals().map(request => request.origin), JSON.stringify(state(screen))).toEqual([LINK, LINK]);
+        expect(confirmSpy.mock.calls.length).toBe(questionsForFirst);
+        expect(bearerTo(LINK, credentials.token)).toEqual([]);
+        await screen.unmount();
+    });
+});

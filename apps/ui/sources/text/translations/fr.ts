@@ -17061,6 +17061,8 @@ settingsSession: {
     invalidConnectionLink: "Lien de connexion invalide",
     invalidConnectionLinkDescription:
       "Le lien de connexion est manquant ou invalide. Vérifie l’URL et réessaie.",
+    startAgainOnComputer: "Recommence sur ton ordinateur",
+    startAgainOnComputerDescription: "Cette connexion n’a pas pu aboutir ici. Relance la commande de connexion sur ton ordinateur pour obtenir un nouveau lien.",
     connectTerminal: "Connecter le terminal",
     connectedStep: {
       restrictedTeamAccessUnavailable: "Le terminal est connecté. Pour l’utiliser dans une équipe qui exige un mode de connexion précis, approuvez une nouvelle connexion du terminal depuis un appareil sur lequel vous avez utilisé ce mode.",

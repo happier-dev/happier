@@ -16691,6 +16691,8 @@ settingsSession: {
     },
     invalidConnectionLink: "无效的连接链接",
     invalidConnectionLinkDescription: "连接链接缺失或无效。请检查 URL 并重试。",
+    startAgainOnComputer: "请在电脑上重新开始",
+    startAgainOnComputerDescription: "无法在此完成此连接。请在电脑上重新运行连接命令以获取新链接。",
     connectTerminal: "连接终端",
     connectedStep: {
       restrictedTeamAccessUnavailable: "终端已连接。若要在要求使用特定登录方式的团队中使用终端，请在已用该方式登录的设备上批准新的终端登录。",

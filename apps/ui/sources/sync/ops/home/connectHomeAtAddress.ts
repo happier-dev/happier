@@ -29,6 +29,8 @@ export type ConnectHomeAtAddressInput = Readonly<{
     serverUrl: string;
     displayName?: string;
     source?: 'manual' | 'url' | 'notification';
+    /** A supplied link's claimed Home: an address reporting another identity is refused before anything is saved. */
+    expectedServerIdentityId?: string;
     signal?: AbortSignal;
     confirmInsecureHttp: () => Promise<boolean>;
     confirmCanonicalUrl: (addressChange?: HomeAddressChangeConfirmation, choice?: CanonicalAddressChoice) => Promise<boolean>;
@@ -121,6 +123,10 @@ export async function connectHomeAtAddress(input: ConnectHomeAtAddressInput): Pr
 
     const resolution = learnedIdentity ? resolveServerProfileForPortableIdentity(learnedIdentity) : null;
     const existing = resolution?.kind === 'resolved' ? resolution.profile : null;
+    const expectedIdentity = input.expectedServerIdentityId?.trim();
+    if (expectedIdentity && learnedIdentity?.trim() !== expectedIdentity) {
+        return { kind: 'identity_mismatch', home: existing?.name ?? defaultHomeNameForAddress(enteredUrl) };
+    }
     const previousSelection = existing ? readHomeAddressSelection(existing) : undefined;
     let useCanonical = true;
     if (advertisedUrl && advertisedUrl !== enteredUrl) {

@@ -17468,6 +17468,8 @@ settingsSession: {
     invalidConnectionLink: "無効な接続リンク",
     invalidConnectionLinkDescription:
       "接続リンクが見つからないか無効です。URLを確認して再試行してください。",
+    startAgainOnComputer: "コンピューターでやり直してください",
+    startAgainOnComputerDescription: "この接続はここでは完了できませんでした。コンピューターで接続コマンドをもう一度実行して、新しいリンクを取得してください。",
     connectTerminal: "ターミナルを接続",
     connectedStep: {
       restrictedTeamAccessUnavailable: "ターミナルが接続されました。特定のサインイン方法が必要なチームで使うには、その方法でサインインしたデバイスから新しいターミナルログインを承認してください。",

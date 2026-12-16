@@ -662,7 +662,7 @@ describe('useConnectTerminal unauthenticated flow', () => {
         expect(opened).not.toEqual({ type: 'dataKey', key: new Uint8Array(32).fill(7) });
     });
 
-    it('keeps an unverified explicit loopback target pending without approving the saved Home at another host', async () => {
+    it('refuses a link that claims the saved Home at an address this device knows as another Home', async () => {
         const home = await addHome({ url: 'https://stack-host.example.test:53288', identity: 'srv_stack_home',
             credentials: keyedCredentials('stack-account', 11) });
         const target = await addHome({ url: 'http://localhost:53288', identity: 'srv_other_saved_target', publishDescriptor: false });
@@ -670,11 +670,11 @@ describe('useConnectTerminal unauthenticated flow', () => {
         const before = await authority();
         expect(await hook.approveLink(identityLink(pairing(4), target.url, home.identity))).toBe(false);
         expect(posts()).toHaveLength(0);
-        // URL-only sign-in advice does not adopt or focus a Home. The explicit next
-        // user focus below verifies that the retained intent still names that URL.
+        // The address is not the Home the link claims: nothing is adopted, focused or kept pending.
         expect(await authority()).toEqual(before);
-        expect(navigation.destination).toEqual(buildTerminalConnectAuthRedirectHref({ serverUrl: target.url }));
-        expect(await pendingAt(target)).toMatchObject({ serverUrl: target.url, serverIdentityId: home.identity });
+        expect(navigation.destination).toBeNull();
+        expect(modalAlertSpy).toHaveBeenCalledWith('welcome.serverUnavailableTitle', expect.anything());
+        expect(pending.getPendingTerminalConnect()).toBeNull();
     });
 
     it('approves an identity-bearing URL-only link for an applied Home that publishes no descriptor', async () => {

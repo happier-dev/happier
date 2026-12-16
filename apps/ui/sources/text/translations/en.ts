@@ -19679,6 +19679,8 @@ const enTerminal = {
   invalidConnectionLink: 'Invalid connection link',
   invalidConnectionLinkDescription:
     'The connection link is missing or invalid. Please check the URL and try again.',
+  startAgainOnComputer: 'Start again on your computer',
+  startAgainOnComputerDescription: 'This connection couldn\'t be finished here. Run the connect command on your computer again to get a new link.',
   connectTerminal: 'Connect terminal',
   connectedStep: {
     restrictedTeamAccessUnavailable: "Terminal connected. To use it in a Team that requires a specific sign-in method, approve a new terminal login from a device signed in with that method.",

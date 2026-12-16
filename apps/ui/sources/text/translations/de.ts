@@ -17277,6 +17277,8 @@ settingsSession: {
         },
         invalidConnectionLink: 'Ungültiger Verbindungslink',
         invalidConnectionLinkDescription: 'Der Verbindungslink fehlt oder ist ungültig. Prüf die URL und versuch es noch einmal.',
+        startAgainOnComputer: 'Auf deinem Computer neu starten',
+        startAgainOnComputerDescription: 'Diese Verbindung konnte hier nicht abgeschlossen werden. Führ den Verbindungsbefehl auf deinem Computer noch einmal aus, um einen neuen Link zu bekommen.',
         connectTerminal: 'Terminal verbinden',
         connectedStep: {
             restrictedTeamAccessUnavailable: "Das Terminal ist verbunden. Für Teams, die eine bestimmte Anmeldemethode verlangen, bestätige eine neue Terminal-Anmeldung auf einem Gerät, auf dem du dich mit dieser Methode angemeldet hast.",

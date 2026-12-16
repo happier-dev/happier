@@ -17405,6 +17405,8 @@ settingsSession: {
     invalidConnectionLink: "Link di connessione non valido",
     invalidConnectionLinkDescription:
       "Il link di connessione è mancante o non valido. Controlla l'URL e riprova.",
+    startAgainOnComputer: "Ricomincia dal tuo computer",
+    startAgainOnComputerDescription: "Non è stato possibile completare qui questa connessione. Esegui di nuovo il comando di connessione sul tuo computer per ottenere un nuovo link.",
     connectTerminal: "Connetti terminale",
     connectedStep: {
       restrictedTeamAccessUnavailable: "Il terminale è connesso. Per usarlo in un team che richiede un metodo di accesso specifico, approva un nuovo accesso del terminale da un dispositivo su cui hai usato quel metodo.",

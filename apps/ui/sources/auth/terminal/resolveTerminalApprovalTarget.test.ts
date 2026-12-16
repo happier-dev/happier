@@ -69,14 +69,15 @@ describe('terminal approval destination', () => {
             .toEqual(descriptor);
     });
 
-    it('keeps an unverified explicit destination for sign-in without forwarding saved credentials', async () => {
+    it('approves a link naming a saved Home through its established address, never the link\'s', async () => {
         await establishHome();
         const target = await resolveTerminalApprovalTarget({
             parsed: { publicKeyB64Url: 'test-key', serverUrl: 'https://unverified.example.test',
                 serverIdentityId: descriptor.homeServerIdentityId },
             allowLoopbackServerOverride: true,
         });
-        expect(target).toMatchObject({ endpointUrl: 'https://unverified.example.test', credentials: null });
+        // The link's address only claims the identity: credentials travel with the saved Home's own descriptor.
+        expect(target).toMatchObject({ endpointUrl: descriptor.canonicalServerUrl, descriptor, credentials });
         expect(target.transportOptions).toBeUndefined();
     });
 
@@ -108,7 +109,7 @@ describe('terminal approval destination', () => {
                 serverIdentityId: descriptor.homeServerIdentityId },
             allowLoopbackServerOverride: true,
         });
-        expect(target).toMatchObject({ endpointUrl: qaOrigin, credentials: null });
+        expect(target).toMatchObject({ endpointUrl: descriptor.canonicalServerUrl, descriptor, credentials });
         expect(target.transportOptions).toBeUndefined();
     });
 
