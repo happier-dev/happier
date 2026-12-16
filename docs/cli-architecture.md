@@ -2562,6 +2562,10 @@ member. The daemon projects that pool wait even when its profile is null.
 Codex app-server's accepted terminal failure owns the report; account-change and
 temporary-capacity presentation retain prompt-loop handling without a second
 report, and provider-owned intra-turn retries remain nonterminal.
+When Codex app-server reports a retry for the active turn, the runtime publishes
+its sanitized reconnect message and available details through the standard
+informational transcript event. The provider owns the retry policy and terminal
+turn result.
 
 After a successful Codex continuation, the runtime re-reads a previously
 usage-limited native goal and uses the existing status-only goal setter to

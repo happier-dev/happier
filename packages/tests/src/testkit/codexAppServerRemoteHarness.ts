@@ -16,6 +16,11 @@ import { spawnLoggedProcess, type SpawnedProcess } from './process/spawnProcess'
 import { yarnCommand } from './process/commands';
 import { createSessionWithCiphertexts, fetchSessionV2, type SessionV2 } from './sessions';
 
+export const fakeCodexReconnectTurn = {
+  prompt: 'bridge-streams-reconnect',
+  reply: 'Codex resumed the stream after reconnecting.',
+};
+
 export type FakeCodexAppServerRequest = Readonly<{
   method?: string;
   params?: Record<string, unknown> | null;
@@ -416,15 +421,22 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '      }, turnDelayMs + 10);',
     '      continue;',
     '    }',
+    `    const reconnectTurn = promptText.includes(${JSON.stringify(fakeCodexReconnectTurn.prompt)});`,
+    `    const reply = reconnectTurn ? ${JSON.stringify(fakeCodexReconnectTurn.reply)} : \`reply:\${promptText}:done\`;`,
     '    setTimeout(() => {',
     '      process.stdout.write(JSON.stringify({ method: "turn/started", params: { threadId, turn: { id: turnId } } }) + "\\n");',
+    '      if (reconnectTurn) {',
+    '        process.stdout.write(JSON.stringify({ method: "error", params: { threadId, turnId, willRetry: true, error: { message: "Reconnecting... 2/5", codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } }, additionalDetails: "stream disconnected before completion: idle timeout waiting for websocket" } } }) + "\\n");',
+    '      }',
     '    }, turnDelayMs + 5);',
     '    setTimeout(() => {',
-    '      process.stdout.write(JSON.stringify({ method: "item/agentMessage/delta", params: { itemId: messageId, delta: `reply:${promptText}:` } }) + "\\n");',
+    '      const delta = reconnectTurn ? reply : `reply:${promptText}:`;',
+    '      process.stdout.write(JSON.stringify({ method: "item/agentMessage/delta", params: { threadId, turnId, itemId: messageId, delta } }) + "\\n");',
     '    }, turnDelayMs + 6);',
     '    setTimeout(() => {',
-    '      if (activeTurn?.id === turnId) activeTurn.items.push({ id: messageId, type: "agentMessage", text: `reply:${promptText}:done` });',
-    '      process.stdout.write(JSON.stringify({ method: "item/completed", params: { item: { id: messageId, type: "agentMessage", text: `reply:${promptText}:done` } } }) + "\\n");',
+    '      const item = { id: messageId, type: "agentMessage", text: reply };',
+    '      if (activeTurn?.id === turnId) activeTurn.items.push(item);',
+    '      process.stdout.write(JSON.stringify({ method: "item/completed", params: { threadId, turnId, item } }) + "\\n");',
     '    }, turnDelayMs + 7);',
     '    const completeTurn = async () => {',
     '      if (nativeGoalSuccessorEnabled && !nativeGoalSuccessorLaunched && nativeGoalActivationAt === 0) {',
@@ -436,7 +448,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '        return;',
     '      }',
     '      await appendHarnessEvent("happier/test/turn/completed", { threadId, turnId, promptText, status: "completed" });',
-    '      process.stdout.write(JSON.stringify({ method: "turn/completed", params: { threadId, turn: { id: turnId } } }) + "\\n");',
+    '      process.stdout.write(JSON.stringify({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed", error: null } } }) + "\\n");',
     '      if (activeTurn?.id === turnId) { completedTurns.push(activeTurn); activeTurn = null; }',
     '      if (activeTurnId === turnId) activeTurnId = null;',
     '      if (nativeGoalSuccessorEnabled && !nativeGoalSuccessorLaunched && currentGoal?.status === "active") {',

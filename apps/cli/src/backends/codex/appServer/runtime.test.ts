@@ -1315,7 +1315,7 @@ async function writeFakeCodexAppServerScript(params: Readonly<{
         '        }',
         '        if (text === "retry-then-failed-turn") {',
         '            setTimeout(() => {',
-        '                process.stdout.write(JSON.stringify({ method: "error", params: { threadId: msg.params?.threadId ?? null, turnId, willRetry: true, error: { message: "temporary upstream overload", codexErrorInfo: "other", additionalDetails: null } } }) + "\\n");',
+        '                process.stdout.write(JSON.stringify({ method: "error", params: { threadId: msg.params?.threadId ?? null, turnId, willRetry: true, error: { message: "Reconnecting... 2/5", codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } }, additionalDetails: "stream disconnected before completion: idle timeout waiting for websocket (Authorization: Bearer retry-secret-value)" } } }) + "\\n");',
         '            }, 8);',
         '            setTimeout(() => {',
         '                process.stdout.write(JSON.stringify({ method: "error", params: { threadId: msg.params?.threadId ?? null, turnId, willRetry: false, error: { message: "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header", codexErrorInfo: "other", additionalDetails: null } } }) + "\\n");',
@@ -12276,7 +12276,7 @@ describe('createCodexAppServerRuntime', () => {
         expect(requestLog.filter((entry: { method: string }) => entry.method === 'thread/resume')).toHaveLength(0);
     });
 
-    it('suppresses retryable Codex errors until a later hard failure aborts the pending turn', async () => {
+    it('publishes a redacted reconnect notice and settles the turn on the later hard failure', async () => {
         const { root } = await createRuntimeFixture('happier-codex-app-server-runtime-retry-then-failed-turn-');
 
         const sendCodexMessage = vi.fn();
@@ -12302,13 +12302,14 @@ describe('createCodexAppServerRuntime', () => {
         expect(surfacedMessages[0]).toEqual(expect.objectContaining({
             message: expect.stringContaining('401 Unauthorized'),
         }));
-        expect(surfacedMessages[0]).toEqual(expect.not.objectContaining({
-            message: expect.stringContaining('temporary upstream overload'),
-        }));
         expect(sendCodexMessage).toHaveBeenCalledWith(expect.objectContaining({
             type: 'turn_aborted',
         }));
-        expect(sendSessionEvent).not.toHaveBeenCalled();
+        expect(sendSessionEvent).toHaveBeenCalledOnce();
+        const [notice] = sendSessionEvent.mock.calls[0]!;
+        expect(notice).toEqual({ type: 'message', message: expect.stringContaining('Reconnecting... 2/5') });
+        expect(notice.message).toContain('idle timeout waiting for websocket');
+        expect(notice.message).not.toContain('retry-secret-value');
     });
 
     it('rolls back the latest conversation turn through the app-server thread API and records its transcript seq range', async () => {
