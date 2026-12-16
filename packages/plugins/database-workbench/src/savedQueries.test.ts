@@ -8,7 +8,7 @@ import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage'
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { pluginActionRequiresPresentUserIntent } from '@happier-dev/protocol/plugins/actions/invocation';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '@happier-dev/plugin-sdk/manifest';
-import { resolvePluginCollectionMigrationChainV1 } from '@happier-dev/protocol/plugins/data/collectionContributionV1';
+import { PluginAccountCollectionContributionV1Schema, resolvePluginCollectionMigrationChainV1 } from '@happier-dev/protocol/plugins/data/collectionContributionV1';
 import { decodePluginCollectionLogicalRowV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
 import { normalizePluginAccountCollectionContractV1, resolvePluginCollectionContractReadPlanV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
@@ -44,6 +44,12 @@ const plugin = definePlugin({
 
 type QueryCollection = PluginAccountCollectionForDefinition<typeof savedDatabaseQueries>;
 
+function readSavedQueryCollectionDeclaration() {
+    return PluginAccountCollectionContributionV1Schema.parse(
+        workbenchPlugin.manifest.contributes.accountCollections?.find(collection => collection.id === savedDatabaseQueries.id),
+    );
+}
+
 async function storeRevision(collection: QueryCollection, value: SavedDatabaseQueryV1) {
     const { certification, deprecatedAtMs, ...body } = value;
     const { connectionRef, sql, parameters } = body;
@@ -56,10 +62,7 @@ async function storeRevision(collection: QueryCollection, value: SavedDatabaseQu
 }
 
 it('migrates a retained saved-query revision without changing certification or execution content', async () => {
-    const declaration = workbenchPlugin.manifest.contributes.accountCollections.find(
-        collection => collection.id === savedDatabaseQueries.id,
-    );
-    if (!declaration) throw new Error('Missing saved-query Collection declaration');
+    const declaration = readSavedQueryCollectionDeclaration();
     const chain = resolvePluginCollectionMigrationChainV1({ sourceSchemaVersion: 1,
         targetSchemaVersion: declaration.schemaVersion, readableSchemaVersions: declaration.readableSchemaVersions ?? [],
         migrations: declaration.migrations ?? [] });
@@ -371,10 +374,7 @@ it('returns only revisions for the requested connection while keeping account-wi
 });
 
 it('reads retained v1 Team revisions through the scoped list and exact Action', async () => {
-    const declaration = workbenchPlugin.manifest.contributes.accountCollections.find(
-        collection => collection.id === savedDatabaseQueries.id,
-    );
-    if (!declaration) throw new Error('Missing saved-query Collection declaration');
+    const declaration = readSavedQueryCollectionDeclaration();
     const pluginId = plugin.manifest.id;
     const requested = normalizePluginAccountCollectionContractV1({ pluginId, contribution: declaration });
     const retained = normalizePluginAccountCollectionContractV1({ pluginId, contribution: {
@@ -413,7 +413,7 @@ it('reads retained v1 Team revisions through the scoped list and exact Action', 
     const { collection } = createWorkbenchAccountCollectionFixture({ definition: savedDatabaseQueries, pluginId });
     const shared: QueryCollection = { ...collection, sharing: { ...collection.sharing,
         async get() { return openRetainedRevision(body); },
-        async sharedWithMe({ query, sharedWithTeamId } = {}) {
+        async sharedWithMe({ query, sharedWithTeamId }: Parameters<QueryCollection['sharing']['sharedWithMe']>[0] = {}) {
             // Home only returns admitted rows with ready entries in their writer's requested index.
             if (sharedWithTeamId !== 'analytics' || !retained.indexes.some(index => index.id === query?.index)) {
                 return { rows: [] };
