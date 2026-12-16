@@ -9703,14 +9703,31 @@ describe("external Action execution authorization", () => {
             encryptionMode: 'plain', metadata: '{}' } });
         const hosted = await db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(),
             encryptionMode: 'plain', metadata: '{}' } });
+        await db.accessKey.create({ data: { accountId: fixture.account.id, machineId: fixture.machine.id,
+            sessionId: hosted.id, data: 'opaque-requester-key' } });
         // Session presence is the socket boundary: only `hosted` runs on the custodian's Machine.
         const { app } = await createApp(fixture.team.id, false, async ({ accountId, sessionId }) =>
             accountId === fixture.account.id && sessionId === hosted.id ? fixture.machine.id : null);
         try {
             const terminal = await auth.createToken(fixture.account.id, undefined, { signIn: { none: 'readiness' }, kind: 'terminal', authority: 'account_automation' });
-            const root = await mint(app, fixture, 'action.invoke', { ...fixture.envelope,
+            const actionId = 'action.invoke';
+            const requestId = fixture.envelope.requestId;
+            const source = { machineId: fixture.machine.id, installationId: fixture.machine.installationId! };
+            const origin = SessionActionRpcOriginV1Schema.parse({ v: 1, requestId, sourceTurnId: 'hosted-session-turn',
+                callerPermissionMode: 'default', caller: { kind: 'session', sessionId: hosted.id, starterDepth: 0, turnDepth: 0 } });
+            const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ ...fixture.envelope,
                 input: { action: { pluginId: 'happier.channels', localId: 'session-pull-request-binding-v1' },
-                    input: { kind: 'list', sessionId: hosted.id } } }, terminal);
+                    input: { kind: 'list', sessionId: hosted.id } } });
+            const installationProof = signMachineInstallationProof({ privateKey: fixture.keyPair.secretKey,
+                payload: { version: 1, accountId: fixture.account.id, ...source,
+                    externalActionOrigin: { homeId: await getOrCreateServerIdentityId(), actionId, requestId,
+                        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin } } });
+            const minted = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                headers: { authorization: `Bearer ${terminal}` }, payload: { v: 1, machineId: fixture.machine.id, envelope,
+                    sessionActionOrigin: origin, sessionActionSource: source, installationProof } });
+            expect(minted.statusCode, minted.body).toBe(200);
+            const root = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+            authorizationRequests.set(root.token, { target: root.binding.target, installationId: source.installationId, requestId });
             expect(root.binding).toMatchObject({ accountId: fixture.account.id, custodianAccountId: custodian.id,
                 target: { kind: 'machine', machineId: fixture.machine.id } });
             const read = (sessionId: string) => {
