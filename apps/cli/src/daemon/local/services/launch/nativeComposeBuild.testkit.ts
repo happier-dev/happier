@@ -37,6 +37,17 @@ type NativeBuildRuntimeSelection = Partial<Pick<NativeComposeEnvironmentProjectI
     & Readonly<{ machineId?: string }>;
 
 export const nativeBuildFixtureDigest = (value: string | Buffer) => `sha256:${createHash('sha256').update(value).digest('hex')}`;
+
+// Each Docker save or Bake output has its own manifest, including parallel exports.
+export async function writeNativeBuildFixtureArchive(
+    root: string, file: string, config: string, reference: string, corrupt = false,
+) {
+    const cwd = await mkdtemp(join(root, 'image-'));
+    const configName = `${nativeBuildFixtureDigest(config).slice(7)}.json`;
+    await writeFile(join(cwd, configName), corrupt ? '{}' : config);
+    await writeFile(join(cwd, 'manifest.json'), JSON.stringify([{ Config: configName, RepoTags: [reference], Layers: [] }]));
+    await createTar({ cwd, file }, [configName, 'manifest.json']);
+}
 const buildSecret = 'buildkit-only-fixture-secret';
 const runtimeSecret = 'runtime-only-fixture-secret';
 
@@ -155,10 +166,7 @@ export async function withNativeComposeBuildFixture(run: (fixture: Readonly<{
         const writeArchive = async (service: string, platform: string, path: string, reference: string) => {
             const data = imageData(service, platform);
             expected.set(`${service}/${platform}`, { configDigest: data.configDigest, manifestDigest: data.manifestDigest });
-            const configName = `${data.configDigest.slice(7)}.json`;
-            await writeFile(join(executionDirectory, configName), options?.corruptArchive ? '{}' : data.config);
-            await writeFile(join(executionDirectory, 'manifest.json'), JSON.stringify([{ Config: configName, RepoTags: [reference], Layers: [] }]));
-            await createTar({ cwd: executionDirectory, file: path }, [configName, 'manifest.json']);
+            await writeNativeBuildFixtureArchive(root, path, data.config, reference, options?.corruptArchive);
             archiveAliases.set(path, { image: { service, platform, configDigest: data.configDigest, manifestDigest: data.manifestDigest }, reference });
             return data;
         };

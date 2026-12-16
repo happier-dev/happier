@@ -5,7 +5,6 @@ import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { create as createTar } from 'tar';
 import nacl from 'tweetnacl';
 import axios from 'axios';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
@@ -34,7 +33,7 @@ import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/se
 import { createDaemonDeploymentActionDeps } from '@/deployments/createDaemonDeploymentActionDeps';
 import { prepareEnvironmentSecretBindings } from '@/deployments/secrets/environmentSecretBindingService';
 import { createSavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCatalog';
-import { withNativeComposeBuildFixture, withNativeComposeBuildAdmission } from '@/daemon/local/services/launch/nativeComposeBuild.testkit';
+import { withNativeComposeBuildFixture, withNativeComposeBuildAdmission, writeNativeBuildFixtureArchive } from '@/daemon/local/services/launch/nativeComposeBuild.testkit';
 import { resolveEnvironmentComposeProjectName } from '@/workspaces/projectSetup/projectNativeResolution';
 import type { ProjectNativeToolchainIo } from '@/workspaces/toolchain/prepareProjectNativeToolchain';
 import { createDeploymentSourceMaterializationPort, resolveDeploymentSourcePathForHost } from './exactCommitRelease';
@@ -487,10 +486,7 @@ export async function withOwnServerBuildFixture(run: (value: Readonly<{
                 if (request.args[1] === 'tag') { tags.set(request.args[3], selected); return { exitCode: 0, stdout: '' }; }
                 if (request.args[1] === 'save') {
                     const value = prebuilt.get(JSON.stringify([selected.service, selected.platform]))!;
-                    const configName = `${selected.configDigest.slice(7)}.json`;
-                    await writeFile(join(root, configName), value.config);
-                    await writeFile(join(root, 'manifest.json'), JSON.stringify([{ Config: configName, RepoTags: [request.args.at(-1)], Layers: [] }]));
-                    await createTar({ cwd: root, file: request.args[request.args.indexOf('--output') + 1] }, [configName, 'manifest.json']);
+                    await writeNativeBuildFixtureArchive(root, request.args[request.args.indexOf('--output') + 1], value.config, request.args.at(-1)!);
                     return { exitCode: 0, stdout: '' };
                 }
             }
@@ -521,10 +517,7 @@ export async function withOwnServerBuildFixture(run: (value: Readonly<{
                     const config = JSON.stringify({ os, architecture, config: { Labels: { service } }, rootfs: { type: 'layers', diff_ids: [] } });
                     const configDigest = digest(config);
                     const manifestDigest = digest(`${service}/${platform}`);
-                    const configName = `${configDigest.slice(7)}.json`;
-                    await writeFile(join(root, configName), config);
-                    await writeFile(join(root, 'manifest.json'), JSON.stringify([{ Config: configName, RepoTags: [projected.services[service].image], Layers: [] }]));
-                    await createTar({ cwd: root, file: path }, [configName, 'manifest.json']);
+                    await writeNativeBuildFixtureArchive(root, path, config, projected.services[service].image);
                     metadata[service] = { 'containerimage.config.digest': configDigest, 'containerimage.digest': manifestDigest,
                         'containerimage.descriptor': { digest: manifestDigest, mediaType: 'application/vnd.oci.image.manifest.v1+json' } };
                 }

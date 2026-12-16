@@ -251,7 +251,15 @@ describe('phase-correct native platform image production', () => {
             expect(readDeploymentSystemToolFailure('docker_buildx_not_installed', new Error('refused', { cause: child }))).toEqual(diagnostic);
             expect(JSON.stringify(diagnostic)).not.toContain('private-registry-sentinel');
             expect(JSON.stringify(failure)).not.toContain('private-registry-sentinel');
-            expect(requests.filter(request => request.args[0] === 'buildx')).toHaveLength(1);
+            const attempts = requests.filter(request => request.args[0] === 'buildx');
+            if (phase === 'image inspection') {
+                // Both services start inspection concurrently. Neither should retry.
+                expect(attempts.map(request => request.args.at(-1)).sort()).toEqual([
+                    'registry.example.test/web:mutable', 'registry.example.test/worker:mutable',
+                ]);
+            } else {
+                expect(attempts).toHaveLength(1);
+            }
             expect(requests.some(request => request.args.includes('pull') || request.args.includes('load') || request.args.includes('up'))).toBe(false);
         }, { ...(phase === 'image inspection' ? { prebuiltIndex: true, preapprovalIndex: true } : {}), missingBuildx: true });
     });
