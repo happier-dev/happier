@@ -14,11 +14,14 @@ import {
 
 import { createDeferred, invokeTestInstanceHandler, renderScreen } from '@/dev/testkit';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
+import { refreshStoredCredentialsForServer } from '@/auth/storage/refreshStoredCredentials';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { createArtifactListHttpResponse, createArtifactReadBatchHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
-import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { getActiveServerAccountScope, retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getStorage } from '@/sync/domains/state/storage';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { renderMountedCurrentUiContext } from '@/dev/testkit/harness/mountedCurrentUiContext';
@@ -76,6 +79,7 @@ afterEach(async () => {
 });
 
 const ACCOUNT = 'owner';
+const STORAGE_HOME_URL = 'https://account-storage-view.test';
 const LARGE = '22222222-2222-4222-8222-00000000000a';
 const SMALL = '22222222-2222-4222-8222-00000000000b';
 const UNKNOWN = '22222222-2222-4222-8222-00000000000c';
@@ -278,6 +282,11 @@ async function serve(limit: number | null, options: Readonly<{
   refuseHeadersOnce?: boolean;
   refuseHeaderBatchOnceFor?: string;
   headerRetry?: Promise<void>;
+  renewal?: Readonly<{
+    initial: { token: string; refreshCredential: string };
+    renewed: { token: string; refreshCredential: string };
+    headerAuthorizations: Array<'initial' | 'renewed' | 'unexpected'>;
+  }>;
   trimLastHistory?: boolean;
 }> = {}) {
   let refuseFirst = options.refuseFirstOnce === true;
@@ -302,11 +311,17 @@ async function serve(limit: number | null, options: Readonly<{
     homes: [
       {
         key: 'owner',
-        serverUrl: 'https://account-storage-view.test',
+        serverUrl: STORAGE_HOME_URL,
         accountId: ACCOUNT,
+        credentials: options.renewal?.initial,
       },
     ],
     route: (request) => {
+      const renewal = options.renewal;
+      if (renewal && request.method === 'POST' && request.path === ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1) {
+        expect(request.body).toEqual({ refreshCredential: renewal.initial.refreshCredential });
+        return Response.json(renewal.renewed);
+      }
       // The Home offers Discussions, so their Actions (a file's removal) are admitted to run.
       if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
         const features = createRootLayoutFeaturesResponse();
@@ -367,6 +382,11 @@ async function serve(limit: number | null, options: Readonly<{
         const input = ArtifactReadBatchHttpInputV1Schema.parse(request.body);
         if ('projection' in input) {
           headerReads.push(input.artifactIds);
+          if (renewal) {
+            const authorization = request.headers.get('authorization');
+            renewal.headerAuthorizations.push(authorization === `Bearer ${renewal.renewed.token}` ? 'renewed'
+              : authorization === `Bearer ${renewal.initial.token}` ? 'initial' : 'unexpected');
+          }
           if (refuseHeaders || (refuseHeaderBatchFor && input.artifactIds.includes(refuseHeaderBatchFor))) {
             refuseHeaders = false;
             refuseHeaderBatchFor = undefined;
@@ -895,9 +915,19 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
     } finally { headerRetry.resolve(undefined); retireActiveServerAccountScopeLifetime(); await screen.unmount(); await disconnect(); }
   });
 
-  it('recovers a refused Artifact title batch with an exact header read and keeps the inventory', async () => {
-    const headerRetry = createDeferred<void>();
-    const disconnect = await serve(null, { refuseHeadersOnce: true, headerRetry: headerRetry.promise });
+  it('recovers exact Artifact names through Retry after the same sign-in renews its bearer', async () => {
+    const bearer = (jti: string) => `e30.${Buffer.from(JSON.stringify({
+      sub: ACCOUNT, sid: 'storage-sign-in', jti, tokenEpoch: 0, exp: 4_102_444_800,
+      provenance: { v: 1, kind: 'account', authority: 'present_user' },
+    })).toString('base64url')}.signature`;
+    const initial = { token: bearer('first'), refreshCredential: `hpr1.storage-sign-in.${'a'.repeat(43)}` };
+    const renewed = { token: bearer('renewed'), refreshCredential: `hpr1.storage-sign-in.${'b'.repeat(43)}` };
+    const headerAuthorizations: Array<'initial' | 'renewed' | 'unexpected'> = [];
+    const disconnect = await serve(null, {
+      refuseHeadersOnce: true, renewal: { initial, renewed, headerAuthorizations },
+    });
+    const scope = getActiveServerAccountScope();
+    if (!scope) throw new Error('Storage test did not restore its Account');
     const { sync } = await import('@/sync/sync');
     const headerRefresh = vi.spyOn(sync, 'refreshArtifactsByIds');
     const screen = await renderScreen(<AppPaneProvider><StorageSettingsRoute /></AppPaneProvider>);
@@ -917,16 +947,37 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
       expect(refusedRow).not.toContain('artifacts.untitled');
       await screen.pressByTestIdAsync('storage:items:names-failed:details');
       expect(JSON.stringify(vi.mocked(Modal.alert).mock.calls.at(-1))).toContain('database_connection_unavailable');
+      expect(headerAuthorizations).toEqual(['initial']);
+      await act(async () => {
+        const refreshed = await refreshStoredCredentialsForServer({
+          serverUrl: STORAGE_HOME_URL, serverId: scope.serverId, credentials: initial, force: true,
+        });
+        expect(refreshed?.token === renewed.token, 'the credential store accepted the renewed bearer').toBe(true);
+      });
+      const readsBeforeRetry = headerRefresh.mock.results.length;
       await screen.pressByTestIdAsync('storage:items:names-failed:retry');
-      await vi.waitFor(() => expect(headerReads).toHaveLength(2));
-      expect(screen.findHostByTestId(pendingTitle), 'The title loads again during Retry').not.toBeNull();
-      headerRetry.resolve(undefined);
+      await vi.waitFor(() => expect(headerRefresh.mock.results.length).toBeGreaterThan(readsBeforeRetry));
+      await act(async () => {
+        // A local authority refusal settles the read without reaching HTTP.
+        await headerRefresh.mock.results[readsBeforeRetry].value.catch(() => undefined);
+      });
+      expect(headerAuthorizations, 'the retried exact-header request carries the renewed bearer').toEqual(['initial', 'renewed']);
       await vi.waitFor(() => expect(textOf(screen.findHostByTestId(`storage:item:${LARGE}`))).toContain('Q4 launch plan'));
       expect(screen.findHostByTestId('storage:items:names-failed:retry')).toBeNull();
       expect(screen.findHostByTestId(pendingTitle)).toBeNull();
       expect(headerReads).toEqual([[LARGE, SMALL], [LARGE, SMALL]]);
       expect(inventoryReads).toHaveLength(1);
-    } finally { headerRetry.resolve(undefined); retireActiveServerAccountScopeLifetime(); await screen.unmount(); await disconnect(); }
+    } finally {
+      headerRefresh.mockRestore();
+      retireActiveServerAccountScopeLifetime();
+      await screen.unmount();
+      try {
+        await TokenStorage.setCredentialsForServerUrl(STORAGE_HOME_URL,
+          { serverId: scope.serverId, expectedCredentials: renewed }, initial);
+      } finally {
+        await disconnect();
+      }
+    }
   });
 
   it.each(['press', 'agent'] as const)('retries file names through the mounted Storage view (%s)', async (via) => {
