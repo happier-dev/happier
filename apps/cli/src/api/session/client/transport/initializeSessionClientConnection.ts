@@ -9,7 +9,8 @@ import {
     type ManagedConnectionSupervisor,
 } from '@happier-dev/connection-supervisor';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
-import { createLoopbackReadinessProbe } from '@/api/connection/createLoopbackReadinessProbe';
+import { createLoopbackReadinessProbe, isInstalledAccountAuthRefusal } from '@/api/connection/createLoopbackReadinessProbe';
+import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 import { connectionState } from '@/api/offline/serverConnectionErrors';
 import type { AccountUpdatesSocket, SessionClientTransport } from './sessionClientTransport';
 import type { ClientToServerEvents, ServerToClientEvents, Update } from '../../../types';
@@ -89,6 +90,7 @@ export function initializeSessionClientConnection(
     sessionConnectionSupervisor: ManagedConnectionSupervisor;
     getServerFeaturesSnapshot: ReturnType<typeof createSessionSyncPendingInputServerContractController>['getServerFeaturesSnapshot'];
 }> {
+    const onInstalledAccountAuthRefusal = readHostedSessionScope()?.onInstalledAccountAuthRefusal;
     const userSocket = params.userScopedAccountUpdates
         ? params.transport.createAccountUpdatesSocket?.() ?? null
         : null;
@@ -302,7 +304,10 @@ export function initializeSessionClientConnection(
             logger.debug('[API] Socket disconnected:', event.reason ?? 'unknown');
             await invalidateSessionConnection();
         },
-        onAuthFailed: invalidateSessionConnection,
+        onAuthFailed: ({ probe }) => {
+            if (isInstalledAccountAuthRefusal(probe)) onInstalledAccountAuthRefusal?.(probe, params.token);
+            return invalidateSessionConnection();
+        },
     });
 
     return {

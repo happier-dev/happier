@@ -16,7 +16,8 @@ import { shareAccountUpdatesInThisProcess } from '@/api/session/accountUpdatesSo
 import { createHostedSessionHttpTransport } from '@/utils/proxy/agents';
 
 import { readHostedSessionScope, runAddedHostedSession, saveHostedSessionForHandover, type HostedSessionScope } from './hostedSessionScope';
-import { registerRunnerTerminationHandlers, requestHostedSessionTermination } from './runnerTerminationHandlers';
+import { registerRunnerTerminationHandlers, requestHostedSessionTermination, type RunnerTerminationHandlerRegistration } from './runnerTerminationHandlers';
+import { computeRunnerTerminationOutcome, type RunnerTerminationEvent } from './runnerTerminationOutcome';
 import type { ProcessBirthWitness } from '@/daemon/processIdentity';
 
 export { SESSION_HOST_READY_LINE } from '@/session/transport/rpc/localSessionRpcChannel';
@@ -32,7 +33,7 @@ export type SessionHost = Readonly<{
   /** Keep the host for a Session about to be created (see `LocalSessionHostAdmission.hold`). */
   hold(): () => void;
   /** Settles after idle retirement or process termination. */
-  whenEnded: Promise<void>;
+  whenEnded: RunnerTerminationHandlerRegistration['whenTerminated'];
 }>;
 
 /**
@@ -48,7 +49,11 @@ export async function startSessionHost(params: Readonly<{
    * Runs one Session's runner command line (the CLI dispatch in production) with the launch facts
    * its daemon admitted, inside that Session's scope.
    */
-  runSessionCommand: (argv: readonly string[], launch: SessionHostLaunchRecordV1) => Promise<void>;
+  runSessionCommand: (
+    argv: readonly string[],
+    launch: SessionHostLaunchRecordV1,
+    bindInstalledAccountContact: (token: string) => boolean,
+  ) => Promise<void>;
   /** The daemon that launched this host: the only caller admitted on its endpoint. */
   readTrustedCaller: () => Promise<ProcessBirthWitness | null>;
   holdAccountCurrentness?: LocalSessionHostAdmission['holdAccountCurrentness'];
@@ -58,7 +63,23 @@ export async function startSessionHost(params: Readonly<{
   process?: Pick<EventEmitter, 'on' | 'removeListener'>;
   exit?: (code: number) => void;
 }>): Promise<SessionHost> {
-  const sessions = new Map<string, { scope: HostedSessionScope | null; ended: Promise<SessionHostCommandEnd> }>();
+  type InstalledAccount = NonNullable<SessionHostLaunchRecordV1['account']>;
+  type HostedCommand = {
+    scope: HostedSessionScope | null;
+    ended: Promise<SessionHostCommandEnd>;
+    installedAccount?: InstalledAccount;
+  };
+  const sessions = new Map<string, HostedCommand>();
+  type Revocation = Extract<RunnerTerminationEvent, { kind: 'account_access_revoked' }>;
+  let accountRevocation: Readonly<{ account: InstalledAccount; event: Revocation; exitCode: number }> | undefined;
+  const matchesAccount = (candidate: InstalledAccount | undefined, account: InstalledAccount): boolean =>
+    candidate?.accountId === account.accountId && candidate.credentialEpoch === account.credentialEpoch;
+  const retainAccountRevocation = (scope: HostedSessionScope, event: Revocation): void => {
+    scope.failureCause = {
+      phase: 'authentication', failureReason: 'authentication_required', code: event.kind,
+      httpStatus: event.statusCode, retryable: false,
+    };
+  };
   // Every hosted Session of one Account shares one Account update connection.
   shareAccountUpdatesInThisProcess();
   let closing = false;
@@ -77,10 +98,17 @@ export async function startSessionHost(params: Readonly<{
   const termination = registerRunnerTerminationHandlers({
     process: params.process ?? process,
     exit,
-    onTerminate: async () => {
+    onTerminate: async (event) => {
       closing = true;
       disconnectIdleReclaim();
-      await retireEndpoint?.();
+      try {
+        if (event.kind === 'account_access_revoked') {
+          logger.infoFile('[session-host] Exiting after Account authentication refusal', { terminationKind: event.kind, statusCode: event.statusCode });
+          logger.flushSync();
+        }
+      } finally {
+        await retireEndpoint?.();
+      }
     },
   });
   const isIdle = (): boolean => sessions.size === 0 && holds === 0 && !closing;
@@ -119,13 +147,16 @@ export async function startSessionHost(params: Readonly<{
     return true;
   };
 
+  const finishAccountRetirement = (): void => {
+    if (accountRevocation && sessions.size === 0) termination.requestTermination(accountRevocation.event);
+  };
   const addSession = (request: SessionHostAddRequest): Promise<SessionHostCommandEnd> => {
     if (closing) throw new SessionHostClosingError('The session host is ending');
     if (sessions.has(request.trackingKey)) throw new Error('This Session is already hosted');
     disconnectIdleReclaim();
     let resolveEnded!: (end: SessionHostCommandEnd) => void;
-    const session = {
-      scope: null as HostedSessionScope | null,
+    const session: HostedCommand = {
+      scope: null,
       ended: new Promise<SessionHostCommandEnd>((resolve) => { resolveEnded = resolve; }),
     };
     const httpTransport = createHostedSessionHttpTransport();
@@ -140,7 +171,10 @@ export async function startSessionHost(params: Readonly<{
       if (session.scope) session.scope.termination = null;
       const reportEnd = (): void => {
         sessions.delete(request.trackingKey);
-        resolveEnded({ exitCode, ...(failureCause ? { failureCause } : {}) });
+        const settledExitCode = accountRevocation && failureCause?.code === accountRevocation.event.kind
+          ? accountRevocation.exitCode : exitCode;
+        resolveEnded({ exitCode: settledExitCode, ...(failureCause ? { failureCause } : {}) });
+        finishAccountRetirement();
         reclaimIdleMemory();
       };
       // The daemon can launch a replacement as soon as it receives this exit. A shared host
@@ -161,8 +195,30 @@ export async function startSessionHost(params: Readonly<{
       await runAddedHostedSession({ environment: { ...request.env }, workingDirectory: request.cwd, end, httpTransport,
         ...(launch.runnerBootstrap ? { runnerBootstrap: launch.runnerBootstrap } : {}),
         ...(request.accountChangesCheckpoint ? { accountChangesCheckpoint: request.accountChangesCheckpoint } : {}) }, async () => {
-        session.scope = readHostedSessionScope() ?? null;
-        await params.runSessionCommand(request.argv, launch);
+        const scope = readHostedSessionScope();
+        session.scope = scope ?? null;
+        await params.runSessionCommand(request.argv, launch, (token) => {
+          const account = launch.account;
+          if (!scope || !account) return true;
+          if (accountRevocation && matchesAccount(account, accountRevocation.account)) {
+            retainAccountRevocation(scope, accountRevocation.event);
+            return false;
+          }
+          session.installedAccount = account;
+          scope.onInstalledAccountAuthRefusal = (refusal, observedToken) => {
+            if (closing || ended || observedToken !== token) return;
+            closing = true;
+            const event = { kind: refusal.reasonCode, statusCode: refusal.statusCode } satisfies Revocation;
+            accountRevocation = { account, event, exitCode: computeRunnerTerminationOutcome(event).exitCode };
+            for (const command of sessions.values()) {
+              if (command.scope && matchesAccount(command.installedAccount, account)) {
+                retainAccountRevocation(command.scope, event);
+                requestHostedSessionTermination(command.scope, event);
+              }
+            }
+          };
+          return true;
+        });
       });
     })().then(() => end(0), (error: unknown) => {
       logger.warn('[session-host] Session command failed', {
@@ -244,6 +300,6 @@ export async function startSessionHost(params: Readonly<{
     watchSession,
     handOver,
     hold: () => hold('intent'),
-    whenEnded: termination.whenTerminated.then(() => undefined),
+    whenEnded: termination.whenTerminated,
   };
 }

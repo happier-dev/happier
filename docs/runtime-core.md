@@ -1960,7 +1960,12 @@ connection and joins its local socket pumps. Native UI adapters project a retain
 disconnected lease as `degraded`, continue their existing observation, and report
 terminal `closed` only when native status confirms the lease no longer exists.
 
-Session runners can survive daemon restart. The incumbent services proxy may
+Session runners can survive daemon restart. A Session host retires when its
+installed Account's existing authenticated reconnect probe returns a terminal
+401. It stops Sessions on that credential, lets Sessions admitted under a
+different credential settle, and exits with `account_access_revoked`. An idle
+host with no live Session connection has no contact to trigger retirement.
+The incumbent services proxy may
 reprepare an invocation only after a proven pre-effect refusal, and does not
 replay an ambiguous in-flight command across authority replacement. Missing
 invocation custody context, unsupported daemon operations and unavailable

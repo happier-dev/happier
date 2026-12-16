@@ -75,6 +75,17 @@ export function createLoopbackHomeIdentityProbe(params: Readonly<{
   };
 }
 
+export type InstalledAccountAuthRefusal = Readonly<{
+  status: 'auth_failed';
+  statusCode: 401;
+  reasonCode: 'account_access_revoked';
+}>;
+
+export function isInstalledAccountAuthRefusal(probe: ReadinessProbeResult): probe is InstalledAccountAuthRefusal {
+  return probe.status === 'auth_failed' && probe.statusCode === 401
+    && 'reasonCode' in probe && probe.reasonCode === 'account_access_revoked';
+}
+
 const exactMachineResponse = z.object({ machine: z.object({ id: z.string() }) });
 
 export function createLoopbackReadinessProbe(params: Readonly<{
@@ -109,6 +120,13 @@ export function createLoopbackReadinessProbe(params: Readonly<{
           ...(restrictedScope ? { Accept: 'application/json;happier-machine-projection=host-facts' } : {}),
         },
       });
+
+      if (!restrictedScope && authResponse.status === 401) {
+        const refusal: InstalledAccountAuthRefusal = {
+          status: 'auth_failed', statusCode: 401, reasonCode: 'account_access_revoked',
+        };
+        return { ...refusal, errorMessage: 'Authenticated probe returned 401' };
+      }
 
       if (isAuthenticationStatus(authResponse.status)) {
         return {

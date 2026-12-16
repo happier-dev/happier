@@ -57,7 +57,7 @@ export interface ManagedConnectionTransport {
 export type ReadinessProbeResult =
   | Readonly<{ status: 'ready' }>
   | Readonly<{ status: 'server_unreachable'; errorMessage?: string; failure?: ManagedConnectionFailure }>
-  | Readonly<{ status: 'auth_failed'; statusCode?: number; errorMessage?: string }>
+  | Readonly<{ status: 'auth_failed'; statusCode?: number; reasonCode?: string; errorMessage?: string }>
   | Readonly<{ status: 'retry_later'; retryAfterMs?: number; errorMessage?: string; reason?: ReadinessRetryLaterReason }>;
 
 export type ManagedProbeReportScope = Readonly<{

@@ -5,6 +5,7 @@ export type RunnerTerminationReason =
   /** A host's own Stop may name why; the runner's exit write carries it. */
   | Readonly<{ kind: 'signal'; signal: NodeJS.Signals; lifecycleStateReason?: SessionLifecycleStateReason }>
   | Readonly<{ kind: 'killSession' }>
+  | Readonly<{ kind: 'account_access_revoked'; statusCode: 401 }>
   | Readonly<{ kind: 'unhandledRejection'; reason?: unknown }>
   | Readonly<{ kind: 'uncaughtException'; error?: unknown }>;
 
@@ -29,6 +30,10 @@ export function computeRunnerTerminationOutcome(reason: RunnerTerminationReason)
 
   if (reason.kind === 'uncaughtException') {
     return { exitCode: 1, terminationReason: 'Uncaught exception' };
+  }
+
+  if (reason.kind === 'account_access_revoked') {
+    return { exitCode: 1, terminationReason: 'Account access revoked' };
   }
 
   if (reason.kind === 'killSession') {

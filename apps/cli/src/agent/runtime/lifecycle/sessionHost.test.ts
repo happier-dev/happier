@@ -227,6 +227,56 @@ describe('session host', () => {
     expect(running.watchSession('healthy-policy')).toBeNull();
   });
 
+  it('carries Account revocation through a pending add and leaves another credential running', async () => {
+    const allowLateBinding = deferred();
+    const holdSibling = deferred();
+    const installedReady = deferred();
+    const token = 'admitted-fixture-bearer';
+    const refusal = { status: 'auth_failed', reasonCode: 'account_access_revoked', statusCode: 401 } as const;
+    const failureCause = { code: refusal.reasonCode, phase: 'authentication', failureReason: 'authentication_required',
+      httpStatus: 401, retryable: false };
+    let reportRefusal: NonNullable<ReturnType<typeof readHostedSessionScope>>['onInstalledAccountAuthRefusal'];
+    const host = await startHost(async (argv, _launch, bindInstalledAccountContact) => {
+      if (argv[0] === 'sibling') return await holdSibling.promise;
+      if (argv[0] === 'pending') {
+        await allowLateBinding.promise;
+        expect(bindInstalledAccountContact(token)).toBe(false);
+        return;
+      }
+      expect(bindInstalledAccountContact(token)).toBe(true);
+      reportRefusal = readHostedSessionScope()?.onInstalledAccountAuthRefusal;
+      const termination = registerRunnerTerminationHandlers({ process: hostProcess, exit: hostExit, onTerminate: () => undefined });
+      installedReady.resolve();
+      await termination.whenTerminated;
+    });
+    const addAccountSession = (trackingKey: string, credentialEpoch: number) => host.addSession({
+      trackingKey, argv: [trackingKey], env: {}, cwd: testHome,
+      launch: { account: { accountId: 'fixture-account', credentialEpoch, machineId: 'fixture-machine' } },
+    });
+    const installed = addAccountSession('installed', 1);
+    const pending = addAccountSession('pending', 1);
+    const sibling = addAccountSession('sibling', 2);
+    try {
+      await installedReady.promise;
+      expect(reportRefusal).toBeTypeOf('function');
+      reportRefusal?.(refusal, 'different-credential');
+      expect(host.watchSession('installed')).toBe(installed);
+      reportRefusal?.(refusal, token);
+      await installed;
+      allowLateBinding.resolve();
+      expect(await pending).toEqual({ exitCode: 1, failureCause });
+      expect(host.watchSession('sibling')).toBe(sibling);
+      expect(hostExit).not.toHaveBeenCalled();
+    } finally {
+      allowLateBinding.resolve();
+      holdSibling.resolve();
+      await Promise.all([installed, pending, sibling]);
+    }
+    await expect(host.whenEnded).resolves.toMatchObject({ event: { kind: refusal.reasonCode, statusCode: 401 },
+      outcome: { exitCode: 1 } });
+    expect(hostExit).toHaveBeenCalledExactlyOnceWith(1);
+  });
+
   it.each(['command', 'background', 'before registration'] as const)('preserves a %s failure cause without ending the sibling Session', async delivery => {
     const failureCause = { code: 'ACCOUNT_SETTINGS_SCOPE_CHANGED', phase: 'client_start' as const,
       failureReason: 'account_changed' as const };

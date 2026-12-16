@@ -51,6 +51,8 @@ export type HostedSessionScope = {
    * when it adds the Session). Absent in a one-Session runner: its command ends the process.
    */
   readonly end?: (exitCode: number) => void;
+  /** Installed Account contact is bound only on the ordinary, daemon-admitted credential path. */
+  onInstalledAccountAuthRefusal?: (refusal: import('@/api/connection/createLoopbackReadinessProbe').InstalledAccountAuthRefusal, token: string) => void;
   /** The primary runner binds its lock release before the host can report that it ended. */
   releaseRunnerOwnership?: () => Promise<void>;
   readonly httpTransport?: HostedSessionHttpTransport;

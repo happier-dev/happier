@@ -31,7 +31,7 @@ export const handleSessionHostCliCommand: CommandHandler = async (context) => {
     const host = await startSessionHost({
       holdAccountCurrentness: accountCurrentness.hold,
       holdHomeFeatures: homeFeatures.hold,
-      runSessionCommand: async (argv, launch) => {
+      runSessionCommand: async (argv, launch, bindInstalledAccountContact) => {
         // An unbound host parks without the Session's diagnostic sampling timer.
         stopFreezeWatch ??= startEventLoopFreezeWatch('session-host', (fields) => {
           logger.warnLocalFile('[Event loop] Freeze detected', fields);
@@ -66,16 +66,19 @@ export const handleSessionHostCliCommand: CommandHandler = async (context) => {
           ? { credentials, machineId: launch.account.machineId, daemonAdmitted: true as const,
               ...(launch.account.settingsVersion === undefined ? {} : { accountSettingsVersionFloor: launch.account.settingsVersion }) }
           : undefined;
+        const dispatchInstalledAccount = async () => {
+          if (!sessionStart || bindInstalledAccountContact(sessionStart.credentials.token)) await dispatch(sessionStart);
+        };
         const release = launch.account && credentials ? accountCurrentness.attach(launch.account, credentials) : undefined;
         try {
           await homeFeatures.run(configuration.activeServerId, resolveServerHttpBaseUrl(), () =>
             accountCurrentness.withProtectedCustody(async () => {
               const settings = launch.requesterSettings;
               const isolated = launch.runnerBootstrap?.bootstrap.launch?.agentIsolationRuntimeHome;
-              if (!settings && !isolated) return await dispatch(sessionStart);
+              if (!settings && !isolated) return await dispatchInstalledAccount();
               const { REQUESTER_SESSION_CREDENTIAL_FILE_ENV } = await import('@/daemon/sessionEncryption/requesterSessionCustody');
               const hasRequesterCredential = sessionProcessEnvironment()[REQUESTER_SESSION_CREDENTIAL_FILE_ENV] !== undefined;
-              if (!settings && !hasRequesterCredential) return await dispatch(sessionStart);
+              if (!settings && !hasRequesterCredential) return await dispatchInstalledAccount();
 
               const { createSessionLaunchSettingsStaleError, projectProtectedSessionLiveSettings, readSessionHostRequesterSettingsContext } =
                 await import('@/agent/runtime/lifecycle/sessionHostRequesterSettings');
