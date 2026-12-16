@@ -75,7 +75,7 @@ export function showDocumentShareSheet(params: Omit<DocumentShareSheetProps, 'on
 }
 
 function RepoDocumentShareModal(props: CustomModalInjectedProps & Readonly<{ scope: ServerAccountScope; repo: DesignRepoShareIntent }>) {
-    return <DocumentShareSheet scope={props.scope} repo={props.repo} />;
+    return <DocumentShareSheet scope={props.scope} repo={props.repo} onRequestClose={props.onClose} />;
 }
 
 export function showDesignRepoShareSheet(scope: ServerAccountScope, repo: DesignRepoShareIntent, anchor?: ShareSheetAnchor): void {

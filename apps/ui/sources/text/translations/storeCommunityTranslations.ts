@@ -14,6 +14,7 @@ export type StoreCommunityTranslation = Readonly<{
   publish: Readonly<{
     /** The share sheet's hand-off row. */
     entry: string;
+    connectCloud: string;
     title: string;
     subtitle: (params: Name) => string;
     titleLabel: string;
@@ -154,6 +155,7 @@ export type StoreCommunityTranslation = Readonly<{
 const en: StoreCommunityTranslation = {
   publish: {
     entry: 'Publish to Store',
+    connectCloud: 'Connect Happier Cloud to publish',
     title: 'Publish to the Store',
     subtitle: ({ name }) =>
       `A public copy anyone can find, use and remix. “${name}” stays private.`,
@@ -314,6 +316,7 @@ const en: StoreCommunityTranslation = {
 const ca: StoreCommunityTranslation = {
   publish: {
     entry: 'Publica a la Store',
+    connectCloud: 'Connecta Happier Cloud per publicar',
     title: 'Publica a la Store',
     subtitle: ({ name }) =>
       `Una còpia pública que tothom pot trobar, fer servir i remesclar. «${name}» continua sent privat.`,
@@ -473,6 +476,7 @@ const ca: StoreCommunityTranslation = {
 const de: StoreCommunityTranslation = {
   publish: {
     entry: 'Im Store veröffentlichen',
+    connectCloud: 'Happier Cloud verbinden, um zu veröffentlichen',
     title: 'Im Store veröffentlichen',
     subtitle: ({ name }) =>
       `Eine öffentliche Kopie, die jeder finden, nutzen und remixen kann. „${name}“ bleibt privat.`,
@@ -632,6 +636,7 @@ const de: StoreCommunityTranslation = {
 const es: StoreCommunityTranslation = {
   publish: {
     entry: 'Publicar en la Store',
+    connectCloud: 'Conecta Happier Cloud para publicar',
     title: 'Publicar en la Store',
     subtitle: ({ name }) =>
       `Una copia pública que cualquiera puede encontrar, usar y remezclar. «${name}» sigue siendo privado.`,
@@ -791,6 +796,7 @@ const es: StoreCommunityTranslation = {
 const fr: StoreCommunityTranslation = {
   publish: {
     entry: 'Publier dans le Store',
+    connectCloud: 'Connecter Happier Cloud pour publier',
     title: 'Publier dans le Store',
     subtitle: ({ name }) =>
       `Une copie publique que tout le monde peut trouver, utiliser et remixer. « ${name} » reste privé.`,
@@ -950,6 +956,7 @@ const fr: StoreCommunityTranslation = {
 const it: StoreCommunityTranslation = {
   publish: {
     entry: 'Pubblica nello Store',
+    connectCloud: 'Collega Happier Cloud per pubblicare',
     title: 'Pubblica nello Store',
     subtitle: ({ name }) =>
       `Una copia pubblica che chiunque può trovare, usare e remixare. «${name}» resta privato.`,
@@ -1109,6 +1116,7 @@ const it: StoreCommunityTranslation = {
 const ja: StoreCommunityTranslation = {
   publish: {
     entry: 'Store に公開',
+    connectCloud: 'Happier Cloud を接続して公開',
     title: 'Store に公開',
     subtitle: ({ name }) =>
       `誰でも見つけて、使って、リミックスできる公開コピーです。「${name}」は非公開のままです。`,
@@ -1268,6 +1276,7 @@ const ja: StoreCommunityTranslation = {
 const pl: StoreCommunityTranslation = {
   publish: {
     entry: 'Opublikuj w Store',
+    connectCloud: 'Połącz Happier Cloud, aby publikować',
     title: 'Opublikuj w Store',
     subtitle: ({ name }) =>
       `Publiczna kopia, którą każdy może znaleźć, używać i remiksować. „${name}” pozostaje prywatne.`,
@@ -1455,6 +1464,7 @@ const pl: StoreCommunityTranslation = {
 const pt: StoreCommunityTranslation = {
   publish: {
     entry: 'Publicar na Store',
+    connectCloud: 'Ligar o Happier Cloud para publicar',
     title: 'Publicar na Store',
     subtitle: ({ name }) =>
       `Uma cópia pública que qualquer pessoa pode encontrar, usar e remixar. “${name}” continua privado.`,
@@ -1614,6 +1624,7 @@ const pt: StoreCommunityTranslation = {
 const ru: StoreCommunityTranslation = {
   publish: {
     entry: 'Опубликовать в Store',
+    connectCloud: 'Подключите Happier Cloud, чтобы публиковать',
     title: 'Публикация в Store',
     subtitle: ({ name }) =>
       `Публичная копия, которую каждый может найти, использовать и ремиксовать. «${name}» остаётся приватным.`,
@@ -1797,6 +1808,7 @@ const ru: StoreCommunityTranslation = {
 const zhHans: StoreCommunityTranslation = {
   publish: {
     entry: '发布到 Store',
+    connectCloud: '连接 Happier Cloud 以发布',
     title: '发布到 Store',
     subtitle: ({ name }) =>
       `一份公开副本，任何人都能找到、使用和二次创作。「${name}」仍保持私密。`,
@@ -1946,6 +1958,7 @@ const zhHans: StoreCommunityTranslation = {
 const zhHant: StoreCommunityTranslation = {
   publish: {
     entry: '發佈到 Store',
+    connectCloud: '連結 Happier Cloud 以發佈',
     title: '發佈到 Store',
     subtitle: ({ name }) =>
       `一份公開副本，任何人都能找到、使用和二次創作。「${name}」仍保持私密。`,

@@ -27,6 +27,8 @@ import { UNSPLASH_PHOTO_IMAGE_ORIGIN_V1 } from '@happier-dev/protocol/plugins/co
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { DEFAULT_PUBLIC_SHARE_COMMENT_VISIBILITY_V1, type PublicShareCommentSettingsV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
+import { Item } from '@/components/ui/lists/Item';
+import { Icon } from '@/components/ui/icons/Icon';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 
 type PublicShareCommentModeV1 = NonNullable<PublicShareCommentSettingsV1['commentMode']>;
@@ -45,6 +47,8 @@ export function DocumentPublicLinkSection(props: Readonly<{
     link: ReturnType<typeof useDocumentPublicLinkController>; idPrefix: string; kind?: DocumentShareKind;
     updatePreview?: (isCurrent: () => boolean, photoDelivery: DesignPreviewPhotoDeliveryV1) => Promise<PluginSurfaceActionDispatchOutcome>;
     destination?: Readonly<{ selection: LinkDestination; select: (value: LinkDestination) => void }>;
+    /** Set when Happier Cloud could also host this link once the person connects it. */
+    onConnectCloud?: () => void;
 }>): React.ReactElement {
     const { link, idPrefix } = props;
     const visual = props.kind === 'html' || props.kind === 'widget-definition.v1';
@@ -128,6 +132,8 @@ export function DocumentPublicLinkSection(props: Readonly<{
                 { id: 'cloud', label: t('setupOnboarding.relayCloudTitle') },
             ]}
             value={props.destination.selection} onChange={props.destination.select} /> : null}
+        {props.onConnectCloud ? <Item testID={`${idPrefix}document-share-link-connect-cloud`} icon={<Icon name="cloud" />}
+            title={t('shareSheet.publicLink.connectCloud')} onPress={props.onConnectCloud} /> : null}
         <SessionPublicLinkCard key={link.scopeKey} testID={`${idPrefix}document-share-public-link-card`}
             presentation="inline"
             configurationScope={link.configurationScope}

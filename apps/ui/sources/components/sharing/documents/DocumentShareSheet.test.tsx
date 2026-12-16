@@ -48,6 +48,9 @@ import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/arti
 import { ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { accountDirectoryAuthCredentials } from '@/auth/storage/tokenStorage';
 import { resolveSelectedAccountServiceEndpoint, setAccountServiceEndpoint } from '@/sync/domains/server/serverProfiles';
+import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
+import { useRouter } from 'expo-router';
+import { storage } from '@/sync/domains/state/storage';
 import { createDesignCloudPreviewPublicLink } from '@/sync/api/accountDirectory/designCloudPreviewPublicLink';
 import { createAccountServiceDesignPreviewPublicationClient } from '@/sync/api/accountDirectory/accountServiceDesignPreviewPublicationClient';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -1600,6 +1603,54 @@ describe('DocumentShareSheet', () => {
         }
     });
 
+    it('offers to connect Happier Cloud where it would let a person publish or host a link, until the Home or the Account turns suggestions off', async () => {
+        const previous = resolveSelectedAccountServiceEndpoint();
+        await setAccountServiceEndpoint({ url: HAPPIER_CLOUD_ORIGIN, source: 'user' });
+        const serve = async (suggest: boolean) => {
+            const features = createRootLayoutFeaturesResponse();
+            for (const id of ['sharing.public', 'happierCloud.publishToCommunity', 'happierCloud.hostLinks'] as const) {
+                expect(tryWriteServerEnabledBitInPlace(features, id, true)).toBe(true);
+            }
+            expect(tryWriteServerEnabledBitInPlace(features, 'communityIndex', false)).toBe(true);
+            expect(tryWriteServerEnabledBitInPlace(features, 'happierCloud.suggest', suggest)).toBe(true);
+            await act(async () => primeServerFeaturesSnapshot({ serverId: host.serverId, snapshot: { status: 'ready', features } }));
+        };
+        const onRequestClose = vi.fn();
+        const push = vi.mocked(useRouter().push);
+        push.mockClear();
+        await serve(true);
+        const publish = 'document-share-publish-to-store';
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" onRequestClose={onRequestClose} />);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId(publish)).not.toBeNull());
+            await screen.pressByTestIdAsync(publish);
+            expect(onRequestClose).toHaveBeenCalledTimes(1);
+            expect(push).toHaveBeenCalledWith('/settings/account');
+            await serve(false);
+            await waitForHomeGovernance(() => expect(screen.findByTestId(publish)).toBeNull());
+            await serve(true);
+            await waitForHomeGovernance(() => expect(screen.findByTestId(publish)).not.toBeNull());
+            await act(async () => storage.getState().applySettingsLocal({ featureToggles: { 'happierCloud.suggest': false } }));
+            await waitForHomeGovernance(() => expect(screen.findByTestId(publish)).toBeNull());
+            await act(async () => storage.getState().applySettingsLocal({ featureToggles: {} }));
+
+            host.document = { header: { kind: 'design_work.v1', title: 'Garden' }, body: '{}' };
+            await screen.update(<DocumentShareSheet key="work" artifactId="wf-1" kind="design_work.v1" onRequestClose={onRequestClose} />);
+            await settle();
+            await screen.pressByTestIdAsync('document-share-public-link');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('document-share-link-connect-cloud')).not.toBeNull());
+            const disconnect = await connectCloudAccount();
+            try {
+                await waitForHomeGovernance(() => expect(screen.findByTestId('document-share-link-destination:cloud')).not.toBeNull());
+                expect(screen.findByTestId('document-share-link-connect-cloud')).toBeNull();
+            } finally { await disconnect(); }
+        } finally {
+            await act(async () => storage.getState().applySettingsLocal({ featureToggles: {} }));
+            await screen.unmount();
+            await setAccountServiceEndpoint(previous);
+        }
+    });
+
     it('does not offer a second link destination for the source Home', async () => {
         host.document = { header: { kind: 'design_work.v1', title: 'Garden' }, body: '{}' };
         // The Account Service knows its portable identity before this older saved Home profile does.
@@ -1722,6 +1773,58 @@ describe('DocumentShareSheet', () => {
         } finally {
             built.dispose?.();
             await screen.unmount();
+        }
+    });
+
+    it('offers the same Cloud connection on the repository Design share entry, until suggestions are off or Cloud hosts the link', async () => {
+        const { createPluginSurfaceHostApi } = await import('@/components/plugins/surfaces/createPluginSurfaceHostApi');
+        const { createPluginSurfaceLocalHostHandlers } = await import('@/components/plugins/surfaces/pluginSurfaceLocalHostHandlers');
+        const { DESIGN_PLUGIN_ID } = await import('@happier-dev/plugins-design/render-actions');
+        const previous = resolveSelectedAccountServiceEndpoint();
+        await setAccountServiceEndpoint({ url: HAPPIER_CLOUD_ORIGIN, source: 'user' });
+        const features = createRootLayoutFeaturesResponse();
+        for (const id of ['sharing.public', 'happierCloud.hostLinks', 'happierCloud.suggest'] as const) {
+            expect(tryWriteServerEnabledBitInPlace(features, id, true)).toBe(true);
+        }
+        await act(async () => primeServerFeaturesSnapshot({ serverId: host.serverId, snapshot: { status: 'ready', features } }));
+        const push = vi.mocked(useRouter().push);
+        push.mockClear();
+        const scope = { serverId: host.serverId, accountId: 'owner' };
+        const surfaceContext = {
+            pluginId: DESIGN_PLUGIN_ID, contributionId: 'design-studio', surfaceId: 'checkout-work',
+            placement: 'appSurface' as const, platform: 'web' as const, channel: 'internal' as const,
+            resourceScope: [], diagnostics: [],
+        };
+        const built = createPluginSurfaceHostApi({ surfaceContext,
+            handlers: createPluginSurfaceLocalHostHandlers({ surfaceContext, deviceScope: scope }) });
+        const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
+        const repo = { kind: 'design_repo_work', presentation: 'share', name: 'Checkout pricing',
+            ref: { kind: 'repo', workspaceId: 'pricing', machineId: 'desktop', path: '.happier/designs/pricing/work.json' },
+            repoSaveBasis: { files: {}, manifestHash: 'a'.repeat(64) } } as const;
+        const connect = 'document-share-link-connect-cloud';
+        try {
+            await act(async () => {
+                await expect(built.handleRequest({ version: 1, requestId: 'share-checkout', method: 'openResource',
+                    payload: repo, surface: surfaceContext })).resolves.toBeNull();
+            });
+            await waitForHomeGovernance(() => expect(screen.findByTestId(connect)).not.toBeNull());
+            await act(async () => storage.getState().applySettingsLocal({ featureToggles: { 'happierCloud.suggest': false } }));
+            await waitForHomeGovernance(() => expect(screen.findByTestId(connect)).toBeNull());
+            await act(async () => storage.getState().applySettingsLocal({ featureToggles: {} }));
+            await waitForHomeGovernance(() => expect(screen.findByTestId(connect)).not.toBeNull());
+            const disconnect = await connectCloudAccount();
+            try {
+                await waitForHomeGovernance(() => expect(screen.findByTestId('document-share-link-destination:cloud')).not.toBeNull());
+                expect(screen.findByTestId(connect)).toBeNull();
+            } finally { await disconnect(); }
+            await waitForHomeGovernance(() => expect(screen.findByTestId(connect)).not.toBeNull());
+            await screen.pressByTestIdAsync(connect);
+            expect(push).toHaveBeenCalledWith('/settings/account');
+        } finally {
+            await act(async () => storage.getState().applySettingsLocal({ featureToggles: {} }));
+            built.dispose?.();
+            await screen.unmount();
+            await setAccountServiceEndpoint(previous);
         }
     });
 

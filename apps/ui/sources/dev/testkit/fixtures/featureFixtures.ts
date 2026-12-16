@@ -86,6 +86,8 @@ type RootLayoutFeaturesOverrides = Omit<Partial<RootLayoutFeatures>, 'features' 
 const BASE_ROOT_LAYOUT_FEATURES: RootLayoutFeatures = {
     features: {
         usage: { compactBatch: { enabled: true } },
+        communityIndex: FeatureGatesSchema.shape.communityIndex.parse(undefined),
+        happierCloud: FeatureGatesSchema.shape.happierCloud.parse({}),
         artifacts: FeatureGatesSchema.shape.artifacts.parse(undefined),
         account: FeatureGatesSchema.shape.account.parse(undefined),
         // Current Homes advertise deployments by default; schema omission models an older Home.

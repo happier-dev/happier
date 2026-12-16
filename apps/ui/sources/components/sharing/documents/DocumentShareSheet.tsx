@@ -26,6 +26,7 @@ import { useStorePublishDestinations } from '@/components/store/publish/useStore
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { useDesignCloudLinkDestination } from './useDesignCloudLinkDestination';
+import { useConnectHappierCloud, useHappierCloudSuggestion } from '@/components/account/auth/useHappierCloudSuggestion';
 
 export type DocumentShareSheetProps = Readonly<{
     artifactId: string;
@@ -64,6 +65,9 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
         && !controller.loading && !controller.issue && !controller.model.stale;
     React.useEffect(() => () => freezeRequest.current?.abort(),
         [canPublishToStore, props.artifactId, props.kind, props.scope.accountId, props.scope.serverId]);
+    const suggestCloudPublish = useHappierCloudSuggestion(props.scope, 'happierCloud.publishToCommunity');
+    const suggestCloudLinks = useHappierCloudSuggestion(props.scope, 'happierCloud.hostLinks');
+    const connectCloud = useConnectHappierCloud(props.onRequestClose);
     const publishToStore = canPublishToStore ? {
             label: t('capabilities.store.community.publish.entry'),
             description: t('shareSheet.documents.publishDescription'),
@@ -104,6 +108,10 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
                     freezeRequest.current = null;
                 }
             },
+        // Nowhere to publish yet: the same row says what would make it work.
+        } : suggestCloudPublish && sharingPolicy.storePublishAllowed && publishDestinations.length === 0 && controller.model.owner !== null ? {
+            label: t('capabilities.store.community.publish.connectCloud'),
+            onOpen: connectCloud,
         } : undefined;
     const workPreview = props.kind === DESIGN_WORK_ARTIFACT_KIND_V1;
     const anonymousKind = workPreview ? DESIGN_PREVIEW_ARTIFACT_KIND_V1 : props.kind;
@@ -213,7 +221,8 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
             renderContent: (context: Parameters<NonNullable<typeof baseAdapter.sections>>[0]) => <DocumentPublicLinkSection
                     key={`${publicLink.scopeKey}:${publicLink.publication?.id ?? 'off'}:${publicLink.publication?.updatedAt ?? ''}`}
                     link={publicLink} idPrefix={context.idPrefix} kind={anonymousKind} updatePreview={updatePreview}
-                    destination={cloud ? linkDestination : undefined} />,
+                    destination={cloud ? linkDestination : undefined}
+                    onConnectCloud={workPreview && suggestCloudLinks && !cloud ? connectCloud : undefined} />,
         } } : {}),
     };
     return <>
@@ -234,14 +243,16 @@ const UNSCOPED_MODEL: ShareSheetModel = {
     revision: 0, editable: false, stale: false, owner: null, grants: [], directory: { query: '', sections: [] },
 };
 
-type RepoDocumentShareSheetProps = Readonly<{ scope: ServerAccountScope; repo: DesignRepoShareIntent }>;
+type RepoDocumentShareSheetProps = Readonly<{ scope: ServerAccountScope; repo: DesignRepoShareIntent; onRequestClose?: () => void }>;
 
-function RepoDocumentLink({ scope, repo }: RepoDocumentShareSheetProps): React.ReactElement {
+function RepoDocumentLink({ scope, repo, onRequestClose }: RepoDocumentShareSheetProps): React.ReactElement {
     const enabled = useFeatureEnabled('sharing.public', { scopeKind: 'spawn', serverId: scope.serverId });
     const subject = React.useMemo(() => designRepoPreviewShareSubject(scope, repo), [scope, repo]);
     const kind = DESIGN_PREVIEW_ARTIFACT_KIND_V1;
     const homeLink = useDocumentPublicLinkController({ scope, kind, subject, enabled, canManage: enabled });
     const linkDestination = useDesignCloudLinkDestination(scope, enabled);
+    const suggestCloudLinks = useHappierCloudSuggestion(scope, 'happierCloud.hostLinks');
+    const connectCloud = useConnectHappierCloud(onRequestClose);
     const cloud = linkDestination.cloud;
     const cloudSubject = React.useMemo(() => designRepoPreviewShareSubject(scope, repo, cloud?.destination), [scope, repo, cloud]);
     const cloudSelected = linkDestination.selection === 'cloud';
@@ -255,7 +266,7 @@ function RepoDocumentLink({ scope, repo }: RepoDocumentShareSheetProps): React.R
     if (!enabled) return <Text>{t('shareSheet.documents.errors.unavailable')}</Text>;
     return <DocumentPublicLinkSection key={`${link.scopeKey}:${link.publication?.id ?? 'off'}:${link.publication?.updatedAt ?? ''}`}
         link={link} kind={kind} idPrefix="" updatePreview={updatePreview}
-        destination={cloud ? linkDestination : undefined} />;
+        destination={cloud ? linkDestination : undefined} onConnectCloud={suggestCloudLinks && !cloud ? connectCloud : undefined} />;
 }
 
 function ArtifactDocumentShareSheet(props: DocumentShareSheetProps): React.ReactElement {
