@@ -40,6 +40,17 @@ lanes from direct inheritance. Dev release admission verifies the ancestor's
 evidence and the complete Git range. If evidence is unavailable, re-run **all
 jobs** on the exact-SHA push run for full ordinary coverage.
 
+Ordinary dev pushes run selected packaged CLI checks on Linux and Windows.
+The release graph executes the signed Darwin archives before publication,
+including x64 via Rosetta. CLI-only hotfix CI also runs the x64 archive on
+an Intel Mac. Dev source CI runs the unsigned iOS simulator compile when
+iOS or shared native inputs change. The release device build and macOS
+installer smoke cover different paths.
+
+Successful dev push jobs seed the shared Yarn downloads on Linux and the
+native download caches for the platforms they compile. Release jobs
+restore those caches before running their own installs or builds.
+
 Preview, production and hotfix admission require fresh ordinary lane evidence.
 Release notes and version materialization runs full ordinary CI unless the
 existing metadata-child check proves a fully tested base and the child passes

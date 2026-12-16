@@ -638,10 +638,6 @@ export async function admitHostedNodes(input, { repoRoot, output }) {
       const digest = nativeBuildCacheDigest(repoRoot, admitted.sourceSha, placement.slice('mobile-'.length));
       await appendFile(process.env.GITHUB_OUTPUT, `digest=${digest}\n`);
     }
-    if (selected.some(({ id }) => id.startsWith('desktop:build-'))) {
-      const cargoLockBlob = git(repoRoot, 'rev-parse', `${admitted.sourceSha}:apps/ui/src-tauri/Cargo.lock`);
-      await appendFile(process.env.GITHUB_OUTPUT, `cargo_lock_blob=${cargoLockBlob}\n`);
-    }
     const runner = selected.find((node) => node.runner)?.runner;
     if (runner) await appendFile(process.env.GITHUB_OUTPUT, `runner=${runner}\n`);
     if (placement === 'npm-oidc') await appendFile(process.env.GITHUB_OUTPUT,
@@ -705,9 +701,5 @@ export async function runHostedNodes({ repoRoot, requestFile, operationDir }) {
       available.set(node.id, result);
       remaining.delete(node);
     }));
-  }
-  // An unchanged fingerprint can skip the native build and still succeed.
-  if (process.env.GITHUB_OUTPUT && nodes.some((node) => node.placement === 'mobile-android' && available.get(node.id)?.artifact)) {
-    await appendFile(process.env.GITHUB_OUTPUT, 'android_native_built=true\n');
   }
 }

@@ -28,23 +28,15 @@ test('release history jobs omit historical blobs while retaining full trusted hi
   }
 });
 
-test('desktop build workers cache Cargo downloads in separate host namespaces', () => {
-  const { jobs } = workflow('release');
-  const steps = jobs.release_node_linux_untrusted.steps;
-  const index = steps.findIndex(({ with: inputs }) => inputs?.path?.includes('~/.cargo/registry'));
-  assert.ok(index > steps.findIndex(({ uses }) => uses?.startsWith('dtolnay/rust-toolchain@')));
-  assert.ok(index < steps.findIndex(({ name }) => name === 'Run admitted placement nodes'));
-  const step = steps[index];
-  assert.match(step.uses, /^actions\/cache@/u);
-  assert.match(step.with.path, /~\/\.cargo\/git/u);
-  for (const token of ['runner.os', 'runner.arch', 'inputs.placement']) {
-    assert.ok(step.with.key.includes(token), token);
-    assert.ok(step.with['restore-keys'].includes(token), token);
+test('desktop release and manual builds install Cargo dependencies without writing Actions caches', () => {
+  for (const [name, jobs] of [
+    ['release', [workflow('release').jobs.release_node_linux_untrusted]],
+    ['build-tauri', Object.values(workflow('build-tauri').jobs)],
+  ]) {
+    const cargoCaches = jobs.flatMap((job) => job.steps ?? []).filter(({ uses, with: inputs }) =>
+      /^actions\/cache(?:@|\/save@)/u.test(uses ?? '') && /\/\.cargo\/|src-tauri\/target/u.test(inputs?.path ?? ''));
+    assert.deepEqual(cargoCaches, [], name);
   }
-  for (const host of ['darwin', 'linux', 'windows']) {
-    assert.equal(evaluate(step.if, { placement: `desktop-${host}-build` }, {}), true);
-  }
-  assert.equal(evaluate(step.if, { placement: 'linux-untrusted' }, {}), false);
 });
 
 test('F2 hosted placements dispatch independently and rolling readback stays in the read-only coordinator', () => {
@@ -168,7 +160,8 @@ test('hotfix analysis runs on a read-only runner and the coordinator receives on
     assert.equal(Boolean(evaluate(jobs.coordinator.if, inputs, env(result), { event_name: event })), coordinates);
     assert.equal(evaluate(run.env.HOTFIX_ANALYSIS, inputs, env(result)), result === 'success' ? output : '');
   }
-  assert.ok(job.steps.some((step) => step.uses?.startsWith('actions/cache/restore@')));
+  assert.ok(job.steps.some((step) => step.uses === './.github/actions/install-yarn-dependencies'
+    && step.with['restore-only'] === 'true'));
   assert.ok(!jobs.coordinator.steps.some((step) => step.uses?.startsWith('actions/cache/restore@')));
   for (const key of [id, 'coordinator']) {
     const steps = jobs[key].steps;
@@ -312,11 +305,9 @@ test('parallel CLI, desktop, APK and OTA chains keep their active release runner
 
 test('the dev iOS dispatcher and shared workers restore Yarn downloads for candidate installs', () => {
   const { steps } = workflow('release').jobs.release_node_linux_release_shared;
-  for (const name of ['Locate Yarn dependency downloads', 'Restore Yarn dependency downloads']) {
-    const step = steps.find((entry) => entry.name === name);
-    assert.ok(step);
-    for (const placement of ['dev-ios', 'linux-release-shared']) {
-      assert.equal(evaluate(step.if ?? '${{ true }}', { placement }), true);
-    }
+  const restore = steps.find((step) => step.uses === './.github/actions/install-yarn-dependencies');
+  assert.equal(restore?.with['restore-only'], 'true');
+  for (const placement of ['dev-ios', 'linux-release-shared']) {
+    assert.equal(evaluate(restore.if ?? '${{ true }}', { placement }), true);
   }
 });

@@ -7,37 +7,56 @@ inputs:
     required: false
     default: --frozen-lockfile --ignore-engines
 
+  restore-only:
+    description: Restore downloads for a caller that owns its install
+    required: false
+    default: 'false'
+
 runs:
   using: composite
   steps:
     - name: Locate Yarn downloads
       id: downloads
       shell: bash
-      run: echo "path=$(yarn cache dir)" >> "$GITHUB_OUTPUT"
+      run: |
+        set -euo pipefail
+        printf 'YARN_CACHE_FOLDER=%s/.yarn-cache\n' "$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+        # Git uses the same blob IDs on every runner, including CRLF checkouts.
+        inputs_digest=$(git ls-files -s -z -- yarn.lock '.yarnrc*' | git hash-object --stdin)
+        printf 'key=yarn-downloads-v3-%s\n' "$inputs_digest" >> "$GITHUB_OUTPUT"
     - name: Restore dependency downloads
       id: dependencies
       uses: actions/cache/restore@v4
       with:
-        path: ${{ steps.downloads.outputs.path }}
+        path: .yarn-cache
         # Downloaded packages contain no runner-built native addons or workspace outputs.
         # Version-only workspace manifest changes do not change these downloads.
-        key: yarn-downloads-v2-${{ runner.os }}-${{ hashFiles('yarn.lock', '.yarnrc*') }}
+        enableCrossOsArchive: true
+        key: ${{ steps.downloads.outputs.key }}
+        # Read-only consumers can use the latest snapshot while the Linux writer seeds an updated one.
+        restore-keys: ${{ (inputs.restore-only == 'true' || runner.os != 'Linux') && 'yarn-downloads-v3-' || '' }}
     - name: Install dependencies with retry
+      if: inputs.restore-only != 'true'
       shell: bash
       run: |
         set -euo pipefail
         bash scripts/ci/yarn-install-with-retry.sh ${{ inputs.args }} --network-timeout 600000 --prefer-offline --non-interactive
     - name: Drop duplicate package tarballs
       # Yarn installs from the extracted copy; the original tarballs only double the saved cache.
-      if: ${{ steps.dependencies.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && env.HAPPIER_INSTALL_SCOPE == '' }}
+      if: >-
+        ${{ inputs.restore-only != 'true' && steps.dependencies.outputs.cache-hit != 'true'
+        && github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        && runner.os == 'Linux' && env.HAPPIER_INSTALL_SCOPE == '' }}
       shell: bash
-      env:
-        YARN_DOWNLOADS: ${{ steps.downloads.outputs.path }}
-      run: find "$YARN_DOWNLOADS" -type f -name .yarn-tarball.tgz -delete
+      run: find "$YARN_CACHE_FOLDER" -type f -name .yarn-tarball.tgz -delete
     - name: Save dependency downloads
       # Scoped tooling installs consume the shared downloads without creating more entries.
-      if: ${{ steps.dependencies.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && env.HAPPIER_INSTALL_SCOPE == '' }}
+      if: >-
+        ${{ inputs.restore-only != 'true' && steps.dependencies.outputs.cache-hit != 'true'
+        && github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        && runner.os == 'Linux' && env.HAPPIER_INSTALL_SCOPE == '' }}
       uses: actions/cache/save@v4
       with:
-        path: ${{ steps.downloads.outputs.path }}
+        path: .yarn-cache
+        enableCrossOsArchive: true
         key: ${{ steps.dependencies.outputs.cache-primary-key }}

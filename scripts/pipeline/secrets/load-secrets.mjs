@@ -118,7 +118,7 @@ export function loadSecrets({ baseEnv, secretsSource, keychainService, keychainA
 // Release build/install/test nodes get an explicit set of toolchain and platform
 // settings. Add variables here only when an actual build input needs them.
 const releaseBuildEnvKeys = new Set([
-  'CI', 'GITHUB_ACTIONS', 'PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'COMSPEC',
+  'CI', 'GITHUB_ACTIONS', 'YARN_CACHE_FOLDER', 'PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'COMSPEC',
   'HOME', 'USERPROFILE', 'TMPDIR', 'TMP', 'TEMP',
   'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ', 'TERM', 'NO_COLOR',
   'DEVELOPER_DIR', 'SDKROOT', 'POSTHOG_API_KEY', 'SENTRY_DSN',

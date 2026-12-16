@@ -237,6 +237,7 @@ jobs:
       run_packaged_cli: ${{ steps.pre_release.outputs.run_packaged_cli }}
       packaged_cli_matrix: ${{ steps.pre_release.outputs.packaged_cli_matrix }}
       run_mobile_native: ${{ steps.pre_release.outputs.run_mobile_native }}
+      mobile_native_matrix: ${{ steps.pre_release.outputs.mobile_native_matrix }}
       # The planner alone admits notes/version deltas against an exact full-source
       # baseline. The child still validates note projections and production builds.
       notes_only: ${{ steps.notes.outputs.notes_only }}
@@ -523,6 +524,7 @@ jobs:
         id: pre_release
         if: ${{ !inputs.select_jobs_explicitly }}
         env:
+          DEV_PUSH: ${{ github.event_name == 'push' && github.ref_name == 'dev' }}
           CLI_ONLY_HOTFIX: ${{ github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/') && steps.unmatched.outputs.cli_only == 'true' }}
           CHANGED_PATHS_JSON: ${{ steps.changes.outputs.changed_files || '[]' }}
           WORKSPACE_UI_CHANGED: ${{ steps.unmatched.outputs.ui }}
@@ -616,6 +618,7 @@ jobs:
         if: ${{ env.BUILD_INSTALLER_BINARIES == 'true' || env.BUILD_SMOKE_BINARIES == 'true' }}
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' }}
           bun-version: 1.4.4
       - name: Enable Corepack
         uses: ./.github/actions/enable-corepack-yarn
@@ -1094,6 +1097,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' }}
           bun-version: 1.4.4
 
       # Discovery-only source trees for website availability claims. These moving branch refs do
@@ -1430,6 +1434,7 @@ jobs:
       - name: Setup Bun for the Codex transport regression
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' }}
           bun-version: 1.4.4
 
       - *cli_install_system_dependencies
@@ -1606,6 +1611,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' }}
           bun-version: 1.4.4
 
       - name: Enable Corepack
@@ -1668,6 +1674,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' }}
           bun-version: 1.4.4
 
       - name: Enable Corepack
@@ -1730,6 +1737,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' }}
           bun-version: 1.4.4
 
       - name: Enable Corepack
@@ -1818,6 +1826,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' }}
           bun-version: 1.4.4
 
       - name: Enable Corepack
@@ -1880,6 +1889,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' }}
           bun-version: 1.4.4
 
       - name: Enable Corepack
@@ -2157,6 +2167,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' }}
           bun-version: 1.4.4
 
       - name: Enable Corepack
@@ -2216,6 +2227,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' }}
           bun-version: 1.4.4
 
       - name: Enable Corepack
@@ -2264,6 +2276,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' }}
           bun-version: 1.4.4
 
       - name: Enable Corepack
@@ -2320,6 +2333,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' }}
           bun-version: 1.4.4
 
       - name: Enable Corepack
@@ -2381,6 +2395,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' }}
           bun-version: 1.4.4
 
       - name: Enable Corepack
@@ -3254,6 +3269,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' }}
           bun-version: 1.4.4
       - name: Enable Corepack
         uses: ./.github/actions/enable-corepack-yarn
@@ -3292,12 +3308,7 @@ jobs:
       contents: read
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - platform: android
-            runner: ubuntu-24.04
-          - platform: ios
-            runner: xcode-27
+      matrix: ${{ fromJSON(needs.ci_plan.outputs.mobile_native_matrix) }}
     env:
       CI: "1"
       EXPO_NO_TELEMETRY: "1"
@@ -3371,7 +3382,6 @@ jobs:
         uses: ./.github/actions/cache-android-native-inputs
         with:
           digest: ${{ steps.native_cache_inputs.outputs.digest }}
-          variant: debug
 
       - name: Compile Android Debug
         if: ${{ matrix.platform == 'android' }}
@@ -3385,6 +3395,7 @@ jobs:
           save-key: ${{ steps.android_native_cache.outputs.save-key }}
 
       - name: Restore iOS native build inputs
+        id: ios_native_cache
         if: ${{ matrix.platform == 'ios' }}
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
@@ -3411,6 +3422,16 @@ jobs:
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath "$RUNNER_TEMP/native-derived-data" \
             build CODE_SIGNING_ALLOWED=NO
+
+      - name: Save iOS native build inputs
+        id: ios_native_cache_save
+        if: >-
+          success() && matrix.platform == 'ios' && steps.ios_native_cache.outputs['cache-hit'] != 'true'
+          && github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/Library/Caches/CocoaPods
+          key: ${{ steps.ios_native_cache.outputs.cache-primary-key }}
 
   ci_summary:
     name: CI result summary (all lanes)

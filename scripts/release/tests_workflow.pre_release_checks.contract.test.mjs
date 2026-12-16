@@ -246,7 +246,7 @@ test('hotfix planning skips redundant CLI-only work and keeps other selected evi
   assert.ok(needsCiSmoke.length < allTargets.length, 'the signing runner must execute the native archive');
   const sha = 'a'.repeat(40);
   const plans = [
-    ['push', 'dev', [cli], allTargets],
+    ['push', 'dev', [cli], allTargets.filter((target) => !target.startsWith('darwin-'))],
     ['push', 'main', [cli], allTargets],
     ['pull_request', 'hotfix/test', [cli], allTargets],
     ['push', 'hotfix/test', [cli], needsCiSmoke],
@@ -289,10 +289,16 @@ test('hotfix planning skips redundant CLI-only work and keeps other selected evi
     }
     assert.equal(admitted(workflow.jobs['ui-e2e'], outputs, event), true, `${event} ${ref} ${paths}`);
 
-    if (event !== 'push' || !ref.startsWith('hotfix/')) continue;
+    if (event !== 'push' || (ref !== 'dev' && !ref.startsWith('hotfix/'))) continue;
     const collector = workflow.jobs.ci_summary;
     const needs = Object.fromEntries(dependencies(collector).map((id) => [id, { result: 'success', outputs: {} }]));
     needs.ci_plan.outputs = outputs;
+    for (const [lane, selector] of [
+      ['pre-release-mobile-native', 'run_mobile_native'],
+      ['self-host-schtasks-e2e', 'run_self_host_schtasks'],
+    ]) {
+      if (outputs[selector] !== 'true') needs[lane].result = 'skipped';
+    }
     const scratch = mkdtempSync(join(tmpdir(), 'hotfix-ci-verdict-'));
     try {
       const collected = spawnSync('bash', ['-e', '-c', collector.steps.find(({ id }) => id === 'summary').run], {
@@ -301,12 +307,25 @@ test('hotfix planning skips redundant CLI-only work and keeps other selected evi
       });
       assert.equal(collected.status, 0, collected.stderr);
       const summary = JSON.parse(readFileSync(join(scratch, 'ci-summary.json'), 'utf8'));
-      const expected = { runId: '42', sourceSha: sha, requiredLanes: requiredReleaseCiLanes('hotfix') };
+      const expected = { runId: '42', sourceSha: sha, requiredLanes: requiredReleaseCiLanes(ref === 'dev' ? 'integrated' : 'hotfix') };
       assert.doesNotThrow(() => validateCiLaneSummary(summary, expected));
-      for (const id of ['cli-unit', 'release-contracts', 'pre-release-packaged-cli', 'ui-e2e']) {
+      for (const id of ['cli-unit', ...(ref === 'dev' ? [] : ['release-contracts']), 'pre-release-packaged-cli', 'ui-e2e']) {
         const incomplete = { ...summary, lanes: summary.lanes.filter((lane) => lane.id !== id) };
         assert.throws(() => validateCiLaneSummary(incomplete, expected), new RegExp(id));
       }
     } finally { rmSync(scratch, { recursive: true, force: true }); }
+  }
+});
+
+test('ordinary dev pushes select only the affected native platform, retaining shared-input coverage', () => {
+  for (const [path, platforms] of [
+    ['apps/ui/modules/happier-crypto-worker/android/build.gradle', ['android']],
+    ['apps/ui/modules/happier-crypto-worker/ios/HappierCryptoWorker.swift', ['ios']],
+    ['yarn.lock', ['android', 'ios']],
+    ['apps/cli/src/index.ts', []],
+  ]) {
+    const plan = resolvePreReleaseCheckPlan({ changedPaths: [path], devPush: true });
+    assert.equal(plan.run_mobile_native, platforms.length > 0, path);
+    assert.deepEqual(JSON.parse(plan.mobile_native_matrix).include.map(({ platform }) => platform), platforms, path);
   }
 });

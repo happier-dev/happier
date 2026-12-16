@@ -606,56 +606,6 @@ writeFileSync(join(dir, 'node-result.json'), JSON.stringify({ version: '1.2.3', 
   assert.deepEqual(result, { sourceSha: request.sourceSha });
 });
 
-test('only a hosted Android placement that built a native artifact can seed the release cache', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'android-cache-placement-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  const root = join(dir, 'control');
-  await mkdir(join(root, 'scripts/pipeline/expo'), { recursive: true });
-  // Substitute the native build subprocess while running the real hosted placement owner.
-  await writeFile(join(root, 'scripts/pipeline/expo/native-build.mjs'), `
-    import { writeFileSync } from 'node:fs';
-    const args = process.argv.slice(2);
-    const outcome = process.env.FIXTURE_ANDROID_OUTCOME;
-    if (outcome === 'failed') process.exit(1);
-    if (outcome === 'built') writeFileSync(args[args.indexOf('--artifact-out') + 1], 'native artifact');
-    writeFileSync(args[args.indexOf('--out') + 1], JSON.stringify({ skipped: outcome === 'skipped' }));
-  `);
-  const git = (...args) => execFileSync('git', ['-c', 'gc.auto=0', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
-    '-c', 'commit.gpgsign=false', ...args], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  git('init', '-b', 'dev');
-  git('add', 'scripts/pipeline/expo/native-build.mjs');
-  git('commit', '-m', 'fixture');
-  const sha = git('rev-parse', 'HEAD');
-  await writeFile(join(dir, 'corepack'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  const originalEnv = process.env;
-  t.after(() => { process.env = originalEnv; });
-
-  for (const [node, outcome] of [
-    ['mobile:build-apk', 'built'],
-    ['mobile:build-android', 'built'],
-    ['mobile:build-apk', 'skipped'],
-    ['mobile:build-apk', 'failed'],
-  ]) {
-    await t.test(`${node} ${outcome}`, async () => {
-      const operationDir = await mkdtemp(join(dir, 'placement-'));
-      const requestFile = join(operationDir, 'admitted-node.json');
-      const githubOutput = join(operationDir, 'outputs');
-      await writeFile(githubOutput, '');
-      await writeFile(requestFile, JSON.stringify({
-        controlSha: sha, sourceSha: sha, repository: 'happier-dev/happier', environment: 'dev',
-        versions: { mobile: '1.2.3' }, nodes: [node], upstream: {},
-      }));
-      process.env = {
-        ...originalEnv, PATH: `${dir}:${originalEnv.PATH}`, GITHUB_OUTPUT: githubOutput, FIXTURE_ANDROID_OUTCOME: outcome,
-      };
-      const run = runHostedNodes({ repoRoot: root, requestFile, operationDir });
-      if (outcome === 'failed') await assert.rejects(run, { exitCode: 1 });
-      else await run;
-      assert.equal(await readFile(githubOutput, 'utf8'), outcome === 'built' ? 'android_native_built=true\n' : '');
-    });
-  }
-});
-
 test('hosted node ingress admits exact source and supplies the placement contract', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'admitted-node-npm-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -667,18 +617,9 @@ test('hosted node ingress admits exact source and supplies the placement contrac
     await writeFile(join(root, 'apps', app, 'package.json'), '{"version":"1.2.3"}');
     git('add', `apps/${app}/package.json`);
   }
-  await writeFile(join(root, 'apps/ui/eas.json'), '{"fixture":"admitted"}');
-  git('add', 'apps/ui/eas.json');
-  const cargoLock = 'apps/ui/src-tauri/Cargo.lock';
-  await mkdir(join(root, 'apps/ui/src-tauri'));
-  await writeFile(join(root, cargoLock), 'version = 3\n');
-  git('add', cargoLock);
-  git('commit', '-m', 'control fixture');
-  const controlSha = git('rev-parse', 'HEAD');
-  git('branch', 'workflow-control');
-  await writeFile(join(root, cargoLock), 'version = 4\n');
   await writeFile(join(root, 'apps/ui/eas.json'), '{"fixture":"candidate"}');
-  git('commit', '-am', 'candidate fixture');
+  git('add', 'apps/ui/eas.json');
+  git('commit', '-m', 'candidate fixture');
   git('remote', 'add', 'origin', root);
   const sha = git('rev-parse', 'HEAD');
   const repository = 'happier-dev/happier';
@@ -722,10 +663,10 @@ else writeFileSync(join(process.argv.at(-1), 'ci-summary.json'), JSON.stringify(
   });
 
   const workflow = parse(await readFile(join(repoRoot, '.github/workflows/release.yml'), 'utf8'));
-  async function admitPlacement(inputs, checkout = root) {
+  async function admitPlacement(inputs) {
     await writeFile(githubOutput, '');
     const request = await nodeRequestFromWorkflow(workflow, inputs, repository);
-    await admitHostedNodes(request, { repoRoot: checkout, output });
+    await admitHostedNodes(request, { repoRoot: root, output });
     const steps = { admit: { outputs: await readOutputs() } };
     return steps;
   }
@@ -744,39 +685,6 @@ else writeFileSync(join(process.argv.at(-1), 'ci-summary.json'), JSON.stringify(
     const steps = await admitPlacement(inputs);
     const output = workflow.jobs.admit_release_node.outputs.native_cache_digest;
     assert.equal(evaluate(output ?? '${{ undefined }}', inputs, {}, {}, steps), digest);
-  });
-  await t.test('desktop Cargo cache keys use the admitted candidate lockfile', async () => {
-    const expectedBlob = git('rev-parse', `${sha}:${cargoLock}`);
-    assert.notEqual(expectedBlob, git('rev-parse', `${controlSha}:${cargoLock}`));
-    const controlCheckout = join(root, 'control-checkout');
-    git('clone', '--branch', 'workflow-control', root, controlCheckout);
-    assert.equal(execFileSync('git', ['rev-parse', 'HEAD'], { cwd: controlCheckout, encoding: 'utf8' }).trim(), controlSha);
-    const job = workflow.jobs.release_node_linux_untrusted;
-    const cache = job.steps.find(({ with: inputs }) => inputs?.path?.includes('~/.cargo/registry'));
-    assert.equal(job.steps.find(({ name }) => name === 'Checkout workflow control').with.ref,
-      '${{ needs.admit_release_node.outputs.control_sha }}');
-
-    for (const [platform, os, arch] of [
-      ['darwin-aarch64', 'macOS', 'ARM64'],
-      ['linux-x86_64', 'Linux', 'X64'],
-      ['windows-x86_64', 'Windows', 'X64'],
-    ]) {
-      const inputs = projectHostedReleaseNodeInputs([RELEASE_NODES.find(({ id }) => id === `desktop:build-${platform}`)], {
-        repository, environment: 'production', profile: 'hotfix', sourceSha: sha, controlSha,
-        ciRunId: '21', operationId: 'rel_cargo_cache_fixture', versions: { desktop: '1.2.3' },
-      }, () => undefined);
-      const steps = await admitPlacement(inputs, controlCheckout);
-      const cacheOutput = workflow.jobs.admit_release_node.outputs.cargo_lock_blob;
-      const blob = evaluate(cacheOutput ?? '${{ undefined }}', inputs, {}, {}, steps);
-      assert.equal(blob, expectedBlob);
-      const needs = { admit_release_node: { outputs: { cargo_lock_blob: blob } } };
-      const key = cache.with.key.replace(/\$\{\{.*?\}\}/gu, (expression) => {
-        if (expression === '${{ runner.os }}') return os;
-        if (expression === '${{ runner.arch }}') return arch;
-        return evaluate(expression, inputs, needs);
-      });
-      assert.equal(key, `tauri-cargo-downloads-${os}-${arch}-${inputs.placement}-${expectedBlob}`);
-    }
   });
   await t.test('Docker dispatch and ingress carry only the selected binary version', async () => {
     const admitted = {

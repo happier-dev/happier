@@ -196,18 +196,11 @@ jobs:
           INPUT_CHANNEL: ${{ inputs.channel }}
         run: node scripts/pipeline/release/prepare-hosted-release.mjs --check-control
       - uses: ./.github/actions/enable-corepack-yarn
-      - &locate_yarn_downloads
-        name: Locate Yarn dependency downloads
-        shell: bash
-        id: downloads
-        run: echo "path=$(yarn cache dir)" >> "$GITHUB_OUTPUT"
       - &restore_yarn_downloads
         name: Restore Yarn dependency downloads
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        uses: ./.github/actions/install-yarn-dependencies
         with:
-          path: ${{ steps.downloads.outputs.path }}
-          key: yarn-downloads-v2-${{ runner.os }}-${{ hashFiles('yarn.lock', '.yarnrc*') }}
-          restore-keys: yarn-downloads-v2-${{ runner.os }}-
+          restore-only: 'true'
       - name: Analyze the exact hotfix candidate
         id: analyze
         env:
@@ -302,7 +295,6 @@ jobs:
       apple_store: ${{ steps.admit.outputs.apple_store }}
       google_play: ${{ steps.admit.outputs.google_play }}
       native_cache_digest: ${{ steps.admit.outputs.digest }}
-      cargo_lock_blob: ${{ steps.admit.outputs.cargo_lock_blob }}
       desktop_darwin: ${{ steps.admit.outputs.desktop_darwin }}
     steps:
       - &node_control
@@ -367,10 +359,10 @@ jobs:
           name: admitted-release-node
           path: ${{ runner.temp }}
       - uses: ./.github/actions/enable-corepack-yarn
-      - *locate_yarn_downloads
       - *restore_yarn_downloads
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' }}
           bun-version: 1.4.4
       - uses: ./.github/actions/setup-xcode
         if: runner.os == 'macOS'
@@ -380,16 +372,6 @@ jobs:
         if: startsWith(inputs.placement, 'desktop-')
         with:
           targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
-      - name: Cache desktop Cargo downloads
-        if: startsWith(inputs.placement, 'desktop-')
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          # Compiled output belongs to the isolated candidate tree.
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: tauri-cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ inputs.placement }}-${{ needs.admit_release_node.outputs.cargo_lock_blob }}
-          restore-keys: tauri-cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ inputs.placement }}-
       - uses: ./.github/actions/install-tauri-linux-dependencies
         if: inputs.placement == 'desktop-linux-build'
       - name: Run admitted placement nodes
@@ -431,7 +413,6 @@ jobs:
           persist-credentials: false
           fetch-depth: 1
       - uses: ./.github/actions/enable-corepack-yarn
-      - *locate_yarn_downloads
       - *restore_yarn_downloads
       - uses: ./.github/actions/setup-xcode
         if: steps.admit.outputs.desktop_darwin == 'true'
@@ -444,6 +425,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         if: steps.admit.outputs.desktop_darwin == 'true'
         with:
+          no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' }}
           bun-version: 1.4.4
       - name: Setup Apple code signing identity
         id: apple_id
@@ -547,7 +529,6 @@ jobs:
       - *node_admit
       - *admitted_node_control
       - uses: ./.github/actions/enable-corepack-yarn
-      - *locate_yarn_downloads
       - *restore_yarn_downloads
       - uses: ./.github/actions/bootstrap-minisign
       - name: Create scoped release token
@@ -617,7 +598,6 @@ jobs:
           name: admitted-release-node
           path: ${{ runner.temp }}
       - uses: ./.github/actions/enable-corepack-yarn
-      - *locate_yarn_downloads
       - *restore_yarn_downloads
       - uses: ./.github/actions/setup-xcode
         if: inputs.placement == 'mobile-ios'
@@ -625,7 +605,7 @@ jobs:
           xcode_version: "27.1"
       - uses: ./.github/actions/reclaim-ios-runner-disk
         if: inputs.placement == 'mobile-ios'
-      - name: Select hosted Android toolchain and compiler cache
+      - name: Select hosted Android toolchain
         if: inputs.placement == 'mobile-android'
         run: |
           set -euo pipefail
@@ -633,25 +613,12 @@ jobs:
           test -d "$ANDROID_HOME"
           echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
           echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
-          echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
-          if ! command -v ccache >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y ccache
-          fi
-          ccache_executable="$(command -v ccache)"
-          echo "CCACHE_EXECUTABLE=$ccache_executable" >> "$GITHUB_ENV"
-          echo "CMAKE_C_COMPILER_LAUNCHER=$ccache_executable" >> "$GITHUB_ENV"
-          echo "CMAKE_CXX_COMPILER_LAUNCHER=$ccache_executable" >> "$GITHUB_ENV"
-          ccache --version
       - name: Restore Android native build inputs
-        id: android_native_cache
         if: inputs.placement == 'mobile-android'
         uses: ./.github/actions/cache-android-native-inputs
         with:
           digest: ${{ needs.admit_release_node.outputs.native_cache_digest }}
-          variant: release
       - name: Restore iOS native build inputs
-        id: ios_native_cache
         if: inputs.placement == 'mobile-ios'
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
@@ -663,6 +630,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         if: startsWith(inputs.placement, 'desktop-')
         with:
+          no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' }}
           bun-version: 1.4.4
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
         if: startsWith(inputs.placement, 'desktop-')
@@ -671,7 +639,6 @@ jobs:
         with:
           bundled-webkit: 'true'
       - name: Run admitted placement nodes
-        id: run_ui_nodes
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -692,17 +659,6 @@ jobs:
           APP_STORE_CONNECT_PRODUCTION_WAIT_PROCESSING: ${{ vars.APP_STORE_CONNECT_PRODUCTION_WAIT_PROCESSING }}
           APP_STORE_CONNECT_PRODUCTION_PROCESSING_TIMEOUT_SECONDS: ${{ vars.APP_STORE_CONNECT_PRODUCTION_PROCESSING_TIMEOUT_SECONDS }}
         run: node scripts/pipeline/run.mjs release-node --request "$RUNNER_TEMP/admitted-node.json" --out "$RUNNER_TEMP/release-node"
-      - name: Save Android native build inputs
-        if: success() && steps.android_native_cache.outputs.save-key != '' && steps.run_ui_nodes.outputs.android_native_built == 'true'
-        uses: ./.github/actions/cache-android-native-inputs
-        with:
-          save-key: ${{ steps.android_native_cache.outputs.save-key }}
-      - name: Save iOS native build inputs
-        if: always() && inputs.placement == 'mobile-ios' && steps.ios_native_cache.outcome == 'success' && steps.ios_native_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          path: ~/Library/Caches/CocoaPods
-          key: ${{ steps.ios_native_cache.outputs.cache-primary-key }}
       - name: Upload placement results
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -767,7 +723,6 @@ jobs:
           name: admitted-release-node
           path: ${{ runner.temp }}
       - uses: ./.github/actions/enable-corepack-yarn
-      - *locate_yarn_downloads
       - *restore_yarn_downloads
       - name: Run admitted placement nodes
         env:
