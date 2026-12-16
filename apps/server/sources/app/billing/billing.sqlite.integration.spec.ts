@@ -324,7 +324,7 @@ describe("Polar billing end to end on a real database", () => {
             expect(openedCheckout).toMatchObject({ products: [productId], external_customer_id: account.id,
                 metadata: { reference_id: account.id } });
             if (!openedCheckout) throw new Error("Polar did not receive the signed checkout");
-            const paid = { ...order(account.id, "supporter_once", "paid"), product_id: openedCheckout.products[0],
+            const paid = { ...order(account.id, "supporter_once", "paid"), id: `ord_${randomUUID()}`, product_id: openedCheckout.products[0],
                 paid: true, net_amount: 1000, currency: "usd",
                 checkout_id: checkoutId, customer_id: customerId, customer: { external_id: other.id },
                 metadata: openedCheckout.metadata };
@@ -1103,7 +1103,9 @@ describe("Polar billing end to end on a real database", () => {
 
         const plan = await readPlan();
         expect(plan.plan).toMatchObject({ id: "plus", source: "polar", renews: true, graceEndsAt: null, overdue: false });
-        expect(plan.supporter).toMatchObject({ active: true, number: 1 });
+        // Supporter numbers are a Home-wide sequence; earlier tests in this file take lower ones.
+        const own = await db.supporterRecord.findUniqueOrThrow({ where: { accountId }, select: { number: true } });
+        expect(plan.supporter).toMatchObject({ active: true, number: own.number });
         expect(plan.supporterRing).toBe(false);
         expect(await pin(sessionIds[2]!)).toHaveProperty("pin");
 
@@ -1429,8 +1431,11 @@ describe("Polar billing end to end on a real database", () => {
         const headers = { "x-test-user-id": victim.accountId };
         expect((await app.inject({ method: "PUT", url: "/v1/account/supporter", headers, payload: { code } })).statusCode).toBe(403);
 
+        // Polar owns the customer: the portal asks it once and a gift created none.
+        const portal = await app.inject({ method: "POST", url: "/v1/billing/portal", headers });
+        expect(portal.statusCode).toBe(404);
+        expect(portal.json()).toEqual({ error: "customer_not_found" });
         const providerCalls = polar.state.calls;
-        expect((await app.inject({ method: "POST", url: "/v1/billing/portal", headers })).statusCode).toBe(404);
         const plan = AccountPlanResponseV1Schema.parse((await app.inject({ method: "GET", url: "/v1/account/plan", headers })).json());
         expect(plan.offers?.portalUrl).toBe(PUBLIC_PORTAL_URL);
         expect(polar.state.calls).toBe(providerCalls);
