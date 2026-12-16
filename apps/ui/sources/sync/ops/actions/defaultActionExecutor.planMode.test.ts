@@ -1035,6 +1035,10 @@ describe('default Action executor mode and catalog contracts', () => {
       ? vi.spyOn(await import('@happier-dev/protocol/actions/actionInputJsonSchemaValidation'), 'supportsSessionMessageInputJsonSchema')
       : undefined;
     const surface = client === 'voice' ? 'voice' : triage ? 'plugin' : 'ui';
+    if (surface === 'voice') {
+      await installRevocableVoiceSettings();
+      installSession('origin-session', { path: '/repo', machineId: 'machine-a', flavor: 'claude' });
+    }
     const triageCaller = { kind: 'plugin' as const, pluginId: 'happier.triage', contributionLocalId: 'sessions/run-configured-v1',
       occurrenceId: '["@happier-dev/plugins-triage","happier.triage","0.0.0"]',
       sourceCustody: { kind: 'development' as const, registeredRootId: 'triage-test-root' } };
