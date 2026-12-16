@@ -6,7 +6,7 @@ import net, { createConnection, createServer, Socket } from 'node:net';
 import { syncBuiltinESMExports } from 'node:module';
 import childProcessForDisk, { spawn, spawnSync } from 'node:child_process';
 import fs, { closeSync, openSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
@@ -17,7 +17,7 @@ import { slotAddress } from './admission_socket.mjs';
 import { tryWorkspaceBuildResources } from './workspace_build_admission.mjs';
 import { createWorkspaceBundleLockPriorityScope } from '../../../../../packages/cli-common/workspaceBundleLock.mjs';
 import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
-import { admitWorkerDiskBudget, inspectWorkerDiskBudget } from '../dev_targets/worker_disk_budget.mjs';
+import { admitWorkerDiskBudget, inspectWorkerDiskBudget, workerDiskAdditionalBytes } from '../dev_targets/worker_disk_budget.mjs';
 import { HEAVYWEIGHT_COMMAND_RESOURCES, resolveAdmissionCpuCost, resolveColdAdmissionCpuCost } from '../dev_targets/command_resources.mjs';
 import { createLoadSentinel } from '../../perf/load-sentinel.mjs';
 import { postBoardEntry } from '../../../../../scripts/board/postBoardEntry.mjs';
@@ -5018,6 +5018,143 @@ test('capacity subscribers receive only wake frames while legacy subscribers rec
   await holder.release();
 });
 
+for (const stage of ['rejoining', 'offered', 'ready']) {
+  test(`a job blocked by physical disk while ${stage} keeps its original turn`, { ...linux, timeout: 5000 }, async t => {
+    const clock = captureRecoveryClock(t);
+    const minimumFreeBytes = 20_000_000_000;
+    const enoughForOne = minimumFreeBytes + workerDiskAdditionalBytes('validation');
+    let availableBytes = stage === 'rejoining' ? enoughForOne - 1 : enoughForOne;
+    const arrivedAt = Date.now() - 10_000;
+    const shortageObserved = Promise.withResolvers();
+    const inspectDisk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+      observeFilesystem: () => {
+        if (request.arrivedAt === arrivedAt && availableBytes < enoughForOne) shortageObserved.resolve();
+        return { device: 'worker-scratch', totalBytes: 40_000_000_000, availableBytes };
+      } });
+    const { root } = await fixture(t, { admitDisk: inspectDisk, checkDisk: inspectDisk });
+    const options = { minimumFreeBytes };
+    const acquireOlder = () => acquire(root, 10, t, { ...options, arrivedAt });
+    const sample = () => requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
+
+    let older;
+    if (stage === 'offered') {
+      const holder = await (await acquire(root, 95, t)).admit();
+      older = await acquireOlder();
+      assert.equal((await sample()).waitingCount, 1, 'the disk initially fits while memory holds the job');
+      availableBytes = enoughForOne - 1;
+      await holder.release();
+    } else {
+      older = await acquireOlder();
+      if (stage === 'ready') {
+        assert.equal((await older.next()).kind, 'reserved');
+        availableBytes = enoughForOne - 1;
+        older.socket.write(JSON.stringify({ kind: 'ready' }) + '\n');
+      }
+    }
+
+    await shortageObserved.promise;
+    const refused = await (await acquire(root, 10, t, { ...options, noWait: true })).next();
+    assert.equal(refused.reason, 'HSTACK_DISK_UNAVAILABLE');
+    assert.equal(refused.preGrant, true);
+    const queued = await sample();
+    assert.deepEqual(queued.queue.waiting.map(({ arrivedAt, waitCheck }) => ({ arrivedAt, waitCheck })),
+      [{ arrivedAt, waitCheck: 'disk' }], 'the original acquire survives the physical disk shortfall');
+    assert.equal(queued.reservedMemoryKiB, 0, 'a disk waiter does not retain a provisional slot');
+
+    const younger = await acquire(root, 10, t, { ...options, arrivedAt: arrivedAt + 1 });
+    assert.equal((await sample()).waitingCount, 2);
+    availableBytes = enoughForOne;
+    await clock.tick();
+    const oldestGrant = await older.admit();
+    assert.deepEqual((await sample()).queue.waiting.map(row => row.arrivedAt), [arrivedAt + 1]);
+    await oldestGrant.release();
+    await (await younger.admit()).release();
+  });
+}
+
+test('an overdue physical disk waiter lets an independent write device start', { ...linux, timeout: 5000 }, async t => {
+  const clock = captureRecoveryClock(t);
+  const minimumFreeBytes = 20_000_000_000;
+  const additionalBytes = workerDiskAdditionalBytes('validation');
+  const enoughForOne = minimumFreeBytes + additionalBytes;
+  const independentRepoName = 'independent-repo';
+  let sharedFreeBytes = enoughForOne - 1;
+  const inspectDisk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+    observeFilesystem: path => basename(path) === independentRepoName
+      ? { device: 'independent-device', totalBytes: 40_000_000_000, availableBytes: enoughForOne }
+      : { device: 'shared-device', totalBytes: 40_000_000_000, availableBytes: sharedFreeBytes },
+  });
+  const { root } = await fixture(t, { admitDisk: inspectDisk, checkDisk: inspectDisk, readCpuPressure: () => 0 });
+  const independentRepo = join(root, independentRepoName);
+  await mkdir(independentRepo);
+  const arrivedAt = Date.now() - headReservationDelayMs - 1000;
+  const sample = () => requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
+  // Only 40 remain. A simultaneous shortage on the first device
+  // must not turn its waiter into a global memory head.
+  const holder = await (await acquire(root, 60, t)).admit();
+  assert.deepEqual(holder.reserved.diskReservations, [{ device: 'shared-device', bytes: additionalBytes }]);
+  const oldest = await acquire(root, 50, t, { minimumFreeBytes, arrivedAt });
+  const laterOnShared = await acquire(root, 10, t, { minimumFreeBytes, arrivedAt: arrivedAt + 1 });
+  assert.deepEqual((await sample()).queue.waiting.map(row => row.arrivedAt), [arrivedAt, arrivedAt + 1]);
+
+  const independent = await (await acquire(root, 10, t, { minimumFreeBytes,
+    repoDir: independentRepo, noWait: true })).admit();
+  assert.deepEqual((await sample()).queue.waiting.map(row => row.arrivedAt), [arrivedAt, arrivedAt + 1]);
+
+  const independentWaiter = await acquire(root, 10, t, { minimumFreeBytes, repoDir: independentRepo,
+    arrivedAt: arrivedAt + 2 });
+  const youngerOnIndependent = await acquire(root, 10, t, { minimumFreeBytes: minimumFreeBytes - additionalBytes,
+    repoDir: independentRepo, noWait: true });
+  assert.equal((await youngerOnIndependent.next()).kind, 'refused',
+    'the second device also protects its own older waiter even if a smaller job would fit');
+  await independent.release();
+  const secondDeviceGrant = await independentWaiter.admit();
+
+  await holder.release();
+  sharedFreeBytes = enoughForOne;
+  await clock.tick();
+  const first = await oldest.admit();
+  assert.deepEqual((await sample()).queue.waiting.map(row => row.arrivedAt), [arrivedAt + 1]);
+  await first.release();
+  await (await laterOnShared.admit()).release();
+  await secondDeviceGrant.release();
+});
+
+test('physical disk capacity refuses an impossible request and keeps a recoverable one queued',
+  { ...linux, timeout: 5000 }, async t => {
+    const clock = captureRecoveryClock(t);
+    const totalBytes = 40_000_000_000;
+    const minimumFreeBytes = totalBytes - workerDiskAdditionalBytes('validation');
+    let availableBytes = totalBytes - 1;
+    const inspectDisk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+      observeFilesystem: () => ({ device: 'worker-scratch', totalBytes, availableBytes }) });
+    const { root } = await fixture(t, { admitDisk: inspectDisk, checkDisk: inspectDisk, readCpuPressure: () => 0 });
+    const arrivedAt = Date.now() - 10_000;
+    const recoverable = await acquire(root, 10, t, { minimumFreeBytes, arrivedAt });
+    const impossible = await acquire(root, 10, t, { minimumFreeBytes: minimumFreeBytes + 1, arrivedAt: arrivedAt + 1 });
+    const queued = await requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
+    assert.deepEqual(queued.queue.waiting.map(row => row.arrivedAt), [arrivedAt],
+      'reclamation can satisfy only the request whose floor plus demand fits the known total');
+    const refusal = await impossible.next();
+    assert.equal(refusal.kind, 'refused');
+    assert.equal(refusal.reason, 'HSTACK_DISK_UNAVAILABLE');
+    assert.match(refusal.cause, /total capacity/u);
+
+    const watch = await request(root, { kind: 'watch', capacity: true });
+    t.after(() => watch.socket.destroy());
+    const { capacityWatchId } = await watch.next();
+    const probe = await acquire(root, 10, t, { minimumFreeBytes: minimumFreeBytes + 1,
+      noWait: true, capacityWatchId });
+    const declined = await probe.next();
+    assert.equal(declined.reason, 'HSTACK_DISK_UNAVAILABLE');
+    assert.equal(declined.preGrant, true);
+    assert.equal(declined.capacityWatchArmed, undefined, 'an impossible request has no recovery edge');
+
+    availableBytes = totalBytes;
+    await clock.tick();
+    await (await recoverable.admit()).release();
+  });
+
 test('a no-wait disk reservation refusal wakes when its holder idles without exiting', { ...linux, timeout: 5000 }, async t => {
   const totalBytes = 40_000_000_000;
   let availableBytes = 22_500_000_000;
@@ -5397,7 +5534,7 @@ test('a Git-dispatched gate without its ranked disk floor is refused', linux, as
   assert.equal(result.reason, 'HSTACK_INVALID_ADMISSION');
 });
 
-test('a queued worker request must still fit the disk at grant', linux, async t => {
+test('a no-wait request refuses if its write filesystem becomes exhausted at ready', linux, async t => {
   const totalBytes = 2 * 1024 ** 3;
   let availableBytes = totalBytes;
   const diskOptions = request => ({ ...request, commandClass: request.className,
@@ -5406,10 +5543,7 @@ test('a queued worker request must still fit the disk at grant', linux, async t 
     admitDisk: request => admitWorkerDiskBudget(diskOptions(request)),
     checkDisk: request => inspectWorkerDiskBudget(diskOptions(request)),
   });
-  const holder = await (await acquire(root, 70, t)).admit();
-  const waiter = await acquire(root, 60, t);
-  assert.equal((await requestAdmissionSample(root)).waitingCount, 1);
-  await holder.release();
+  const waiter = await acquire(root, 60, t, { noWait: true });
   const refused = await waiter.admit(() => { availableBytes = 0; }, 'refused');
   assert.equal(refused.admitted.reason, 'HSTACK_DISK_UNAVAILABLE');
   assert.equal((await requestAdmissionSample(root)).activeCount, 0);

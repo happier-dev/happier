@@ -85,10 +85,10 @@ test('cold Yarn admission measures matching copies and warns without refusing an
   }
   await adoptDependencyInstallation({ installDir: reference, componentDir: join(reference, 'apps/stack') });
   const setFreeKiB = async free => {
-    await writeFile(join(bin, 'df'), `#!/bin/sh\nprintf x >> "$DF_CALLS"\nprintf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\nfixture 1000000 999999 ${free} 100%% /\\n'\n`, { mode: 0o700 });
+    await writeFile(join(bin, 'df'), `#!/bin/sh\nprintf x >> "$DF_CALLS"\nprintf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\nfixture 4000000 999999 ${free} 100%% /\\n'\n`, { mode: 0o700 });
   };
   const run = () => spawnSync(process.execPath, [fileURLToPath(new URL('./worker_disk_budget.mjs', import.meta.url)),
-    '--admit', '--cold-dependencies', '--class=dependency-install', `--repo=${repoDir}`, `--cache=${cacheBaseDir}`], {
+    '--admit', '--cold-dependencies', '--minimum-free-bytes=0', '--class=dependency-install', `--repo=${repoDir}`, `--cache=${cacheBaseDir}`], {
     encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, DF_CALLS: diskReads },
   });
   await setFreeKiB(1);
@@ -165,7 +165,7 @@ test('read-only disk checks refuse exhausted filesystems without running reclama
   const owner = fileURLToPath(new URL('./worker_disk_budget.mjs', import.meta.url));
   for (const free of [0, 1, 1_886_445]) {
     await writeFile(reads, '');
-    await writeFile(join(bin, 'df'), `#!/bin/sh\nprintf x >> "$DISK_READS"\nprintf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\nfixture 1000000 999999 ${free} 100%% /\\n'\n`, { mode: 0o700 });
+    await writeFile(join(bin, 'df'), `#!/bin/sh\nprintf '%s\\n' "$2" >> "$DISK_READS"\nprintf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\nfixture 4000000 999999 ${free} 100%% /\\n'\n`, { mode: 0o700 });
     const result = spawnSync(process.execPath, [owner, '--check', '--class=validation',
       `--repo=${root}`, `--cache=${root}`, '--minimum-free-bytes=0'], {
       encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, DISK_READS: reads },
@@ -178,7 +178,10 @@ test('read-only disk checks refuse exhausted filesystems without running reclama
       assert.match(result.stderr, new RegExp(
         `^HSTACK_WORKER_DISK_REFUSED filesystem=/ freeBytes=${free * 1024} floorBytes=0 requiredAdditionalBytes=1931718656$`, 'm'));
     }
-    assert.equal(await readFile(reads, 'utf8'), 'x', 'one filesystem observation, no reclaim/reobservation at placement');
+    // WSL also probes the Windows volume that holds its virtual disk.
+    const probes = (await readFile(reads, 'utf8')).trim().split('\n');
+    assert.ok(probes.includes(root));
+    assert.equal(probes.length, new Set(probes).size, 'one observation per filesystem, no reclamation');
   }
 });
 
@@ -258,7 +261,7 @@ test('native source tests retain validation disk admission including exhausted f
   const { inspectWorkerDiskBudget } = await import('./worker_disk_budget.mjs');
   for (const availableBytes of [1_931_718_657, 0]) {
     const options = { repoDir: '/fixture/repo', cacheBaseDir: '/fixture/cache',
-      observeFilesystem: path => ({ device: path, availableBytes, totalBytes: 1e9 }) };
+      observeFilesystem: path => ({ device: path, availableBytes, totalBytes: 2e9 }) };
     const expected = await inspectWorkerDiskBudget({ ...options, commandClass: 'validation' });
     assert.deepEqual(await inspectWorkerDiskBudget({ ...options, commandClass: 'native-source-test' }), expected);
     assert.equal(expected.admitted, availableBytes > 0);

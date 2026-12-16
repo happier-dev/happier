@@ -205,17 +205,21 @@ export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandCl
     && fs.availableBytes - reservedBytes - requiredAdditionalBytes >= minimumFreeBytes;
   const filesystems = [...observations.values()].map(fs => ({ ...fs, fitsWithoutReservations: fits(fs, 0) }));
   const belowFloor = filesystems.some(fs => fs.availableBytes < minimumFreeBytes);
-  const fitsAlone = filesystems.every(fs => fs.fitsWithoutReservations);
+  const capacityExceeded = filesystems.some(fs => Number.isSafeInteger(fs.totalBytes) && fs.totalBytes > 0
+    && fs.totalBytes - requiredAdditionalBytes < minimumFreeBytes);
+  const fitsAlone = !capacityExceeded && filesystems.every(fs => fs.fitsWithoutReservations);
   const blockingFilesystem = fitsAlone && requiredAdditionalBytes > 0
     ? filesystems.find(fs => !fits(fs, reservations.get(fs.device) ?? 0)) : undefined;
   const admitted = fitsAlone && !blockingFilesystem;
   return { admitted, waitingForReservations: fitsAlone && !admitted, commandClass, filesystems,
     requiredAdditionalBytes,
+    ...(capacityExceeded ? { capacityExceeded: true } : {}),
     ...(blockingFilesystem ? { reservedCapacity: { device: blockingFilesystem.device,
       requiredBytes: minimumFreeBytes + requiredAdditionalBytes,
       availableBytes: Math.max(0, blockingFilesystem.availableBytes - (reservations.get(blockingFilesystem.device) ?? 0)) } } : {}),
     ...(belowFloor ? { code: 'WORKER_DISK_FLOOR_NOT_MET', minimumFreeBytes } : {}),
     reason: admitted ? 'ready'
+    : capacityExceeded ? 'worker disk floor plus additional writes exceeds filesystem total capacity'
     : fitsAlone ? 'worker disk headroom reserved by live grants'
     : filesystems.some(fs => fs.availableBytes === 0) ? 'worker write filesystem exhausted'
       : belowFloor ? `worker disk headroom below configured host floor (${minimumFreeBytes} bytes free required)`
@@ -232,7 +236,7 @@ export async function admitWorkerDiskBudget({ repoDir, cacheBaseDir, commandClas
   // A command-replica marker, age and process absence do not establish that
   // the controller-owned Mutagen session is inactive. This worker therefore
   // has no authority to reclaim command replicas, including in maintenance.
-  if ((!initial.admitted || maintenance) && process.platform === 'linux') {
+  if ((maintenance || (!initial.admitted && !initial.capacityExceeded)) && process.platform === 'linux') {
     const steps = [
       ['runtime-build', () => reapRuntimeBuildStaging(cacheBaseDir, scratchRoot, procRoot, ownerUid)],
       ['scratch', () => {
@@ -252,7 +256,7 @@ export async function admitWorkerDiskBudget({ repoDir, cacheBaseDir, commandClas
       reclamation.push({ kind, ...await run() });
       // Reobserve the same write filesystems after custody-safe reclamation.
       current = await inspectWorkerDiskBudget(options);
-      if (current.admitted && !maintenance) break;
+      if (!maintenance && (current.admitted || current.capacityExceeded)) break;
     }
   }
   return { ...current,
