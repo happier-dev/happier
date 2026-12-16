@@ -1370,9 +1370,9 @@ async function openArtifactWithRecipientKeyPreparation(params: Readonly<{
 }
 
 /**
- * The owner's later-member Artifact key repair on the Team-change wake: page the server's owed census, then
- * seal and fence-commit only what each census owes (`prepareOwedArtifactRecipientKeysV1`). Nothing owed costs
- * one request. Keys open through the same cache as every other Artifact read; content is never opened.
+ * On the Team-change wake the owner's app follows the owed census cursor, including across empty pages.
+ * `prepareOwedArtifactRecipientKeysV1` seals and fence-commits the returned keys. The app opens the keys
+ * through the ordinary Artifact key cache without opening Artifact content.
  */
 export async function prepareOwedArtifactRecipientKeys(params: Readonly<{
     credentials: AuthCredentials; request?: ArtifactApiOptions['request'];

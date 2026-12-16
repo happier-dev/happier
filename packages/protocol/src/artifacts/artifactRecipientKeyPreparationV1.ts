@@ -108,9 +108,9 @@ export async function runArtifactRecipientKeyPreparationV1(params: Readonly<{
 /**
  * The owner's later-member Artifact repair on the Team-change wake. A Team or Group grant follows live
  * membership, so a member who joins later is owed an envelope only a keyholder can write. The server's
- * owed census pages only Artifacts that owe one; each runs the census → seal → fenced commit above on
- * that census, so nothing owed costs one request. The server query decides ownership; the commit's
- * expected-key fence stays the currentness check. Content is never opened.
+ * owed census returns only Artifacts that owe an envelope. Follow the cursor even when the current
+ * page has no items. The server query decides ownership and the commit's expected-key fence checks
+ * currentness. The app seals the keys from each returned census without opening Artifact content.
  */
 export async function prepareOwedArtifactRecipientKeysV1(params: Readonly<{
   homeId?: string;

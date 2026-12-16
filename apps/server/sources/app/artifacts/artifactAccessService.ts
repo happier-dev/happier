@@ -1363,21 +1363,16 @@ async function readOwedArtifactRecipientCensusPageInTx(tx: Tx, actorAccountId: s
 }
 
 /**
- * The owner's owed census (`GET /v1/artifacts/access/recipients/owed`), read on the Team-change wake. Walks the
- * caller's candidate Artifacts in id order, one read snapshot per candidate page, and answers with the first
- * page that owes something. Nothing owed walks every candidate in one request and returns no cursor. Owed is
- * computed from grants and envelope rows; nothing is stored, and the server never sees a data key.
+ * The owner's owed census reads one page of candidate Artifacts per Team-change request.
+ * An empty page can still have a continuation cursor. The census resolves live grants
+ * and current recipient envelopes inside the page snapshot.
  */
 export async function listOwedArtifactRecipientCensusesForCaller(input: Readonly<{
     actorAccountId: string; cursor?: string;
 }>): Promise<ArtifactOwedRecipientCensusPageV1> {
-    let cursor = input.cursor ?? null;
-    for (;;) {
-        const page = await captureReadSnapshot(tx => readOwedArtifactRecipientCensusPageInTx(tx, input.actorAccountId, cursor));
-        if (page.exhausted) return { items: page.items, nextCursor: null };
-        if (page.items.length) return { items: page.items, nextCursor: page.lastCandidateId };
-        cursor = page.lastCandidateId;
-    }
+    const page = await captureReadSnapshot(tx =>
+        readOwedArtifactRecipientCensusPageInTx(tx, input.actorAccountId, input.cursor ?? null));
+    return { items: page.items, nextCursor: page.exhausted ? null : page.lastCandidateId };
 }
 
 /** Retain the grant admission facts for both read responses and mutation projection. */

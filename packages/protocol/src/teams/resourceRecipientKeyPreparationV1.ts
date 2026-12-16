@@ -178,7 +178,8 @@ export function listOwedResourceRecipientsV1<Recipient extends ResourceRecipient
 
 /**
  * The one later-member repair loop for every resource owner: page the censuses the server says are owed,
- * then run that resource's seal and fenced commit for each. Nothing owed costs one page request.
+ * then run that resource's seal and fenced commit for each. The resource owner decides page
+ * boundaries, so an empty page can carry a continuation cursor.
  * One resource's refusal does not hold back the others; the first failure still reaches the caller.
  */
 export async function prepareOwedResourceRecipientKeysV1<Census>(params: Readonly<{

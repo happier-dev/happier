@@ -13,10 +13,15 @@ import {
   sealEncryptedDataKeyEnvelopeV1,
   sealSessionDataKeyBundleV0,
 } from '@happier-dev/protocol';
+import { ArtifactOwedRecipientCensusPageV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListPageV1';
 import { prepareOwedArtifactRecipientKeysV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { captureSqliteTransactionModes } from '@/testkit/observeSqliteRequests';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
@@ -59,6 +64,10 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
     } });
     return { id: artifact.id, dataKey };
   }
+  async function currentRecipientAccount() {
+    const { accountId, currentRecipient } = await createRotatedE2eeAccount();
+    return { id: accountId, currentRecipient };
+  }
   type App = Parameters<Parameters<typeof withAuthenticatedTestApp>[1]>[0];
   /** The wake as the app runs it, counting each HTTP request it makes. */
   function createWake(app: App, owner: Readonly<{ id: string; secretKey: Uint8Array }>) {
@@ -70,6 +79,7 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
       return response.json();
     };
     const run = () => prepareOwedArtifactRecipientKeysV1({
+      homeId: serverId,
       randomBytes: tweetnacl.randomBytes,
       readOwedPage: cursor => request('GET', `/v1/artifacts/access/recipients/owed${cursor === null ? '' : `?cursor=${encodeURIComponent(cursor)}`}`),
       openKeys: async census => {
@@ -84,11 +94,11 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
 
   it('seals an existing shared Artifact key for a later Team or Group member, never for an outsider or a removed member', async () => {
     const owner = await e2eeAccount();
-    const early = await e2eeAccount();
-    const removed = await e2eeAccount();
-    const later = await e2eeAccount();
-    const groupLater = await e2eeAccount();
-    const outsider = await e2eeAccount();
+    const early = await currentRecipientAccount();
+    const removed = await currentRecipientAccount();
+    const later = await currentRecipientAccount();
+    const groupLater = await currentRecipientAccount();
+    const outsider = await currentRecipientAccount();
     const team = await db.team.create({ data: { name: 'Artifact audience' } });
     const groupTeam = await db.team.create({ data: { name: 'Artifact group audience' } });
     await db.teamMembership.createMany({ data: [
@@ -106,10 +116,11 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
     await db.artifactGrant.create({ data: { principalKind: 'group', artifactId: groupShared.id, teamGroupId: group.id, accessLevel: 'view', createdByAccountId: owner.id } });
 
     await withAuthenticatedTestApp(artifactsRoutes, async (app) => {
-      const opens = async (account: Readonly<{ id: string; secretKey: Uint8Array }>, artifact: Readonly<{ id: string; dataKey: Uint8Array }>) => {
+      const opens = async (account: Awaited<ReturnType<typeof currentRecipientAccount>>, artifact: Readonly<{ id: string; dataKey: Uint8Array }>) => {
         const response = await app.inject({ method: 'GET', url: `/v1/artifacts/${artifact.id}`, headers: { 'x-test-user-id': account.id, ...protocolHeaders } });
         if (response.statusCode !== 200) return response.statusCode;
-        const opened = openEncryptedDataKeyEnvelopeV1({ envelope: privacyKit.decodeBase64(response.json().dataEncryptionKey), recipientSecretKeyOrSeed: account.secretKey });
+        const opened = openEncryptedDataKeyEnvelopeV1({ envelope: privacyKit.decodeBase64(response.json().dataEncryptionKey),
+          recipient: account.currentRecipient, purpose: 'artifact', kem: await loadXWingDraft11() });
         return opened !== null && Buffer.from(opened).equals(Buffer.from(artifact.dataKey)) ? 'opened' : 'unopenable';
       };
 
@@ -155,6 +166,57 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
       const memberWake = createWake(app, later);
       await memberWake.run();
       expect(memberWake.requests).toEqual(['GET /v1/artifacts/access/recipients/owed']);
+    });
+  });
+
+  it('bounds a no-owed request to one existing cursor page', async () => {
+    const owner = await e2eeAccount();
+    const team = await db.team.create({ data: { name: 'Owner-only Artifact Team' } });
+    await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
+    const { id } = await e2eeArtifact(owner);
+    const { header, body, dataEncryptionKey, headerVersion, bodyVersion } = await db.artifact.findUniqueOrThrow({
+      where: { id }, select: { header: true, body: true, dataEncryptionKey: true, headerVersion: true, bodyVersion: true },
+    });
+    const ids = Array.from({ length: ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 }, () => crypto.randomUUID());
+    await db.artifact.createMany({ data: ids.map(id => ({
+      id, accountId: owner.id, header, body, dataEncryptionKey, headerVersion, bodyVersion,
+    })) });
+    await db.artifactGrant.createMany({ data: [id, ...ids].map(artifactId => ({
+      artifactId, principalKind: 'team', teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id,
+    })) });
+
+    await withAuthenticatedTestApp(artifactsRoutes, async app => {
+      const page = async (cursor?: string) => {
+        const response = await app.inject({ method: 'GET',
+          url: `/v1/artifacts/access/recipients/owed${cursor === undefined ? '' : `?cursor=${encodeURIComponent(cursor)}`}`,
+          headers: { 'x-test-user-id': owner.id, ...protocolHeaders },
+        });
+        expect(response.statusCode).toBe(200);
+        return ArtifactOwedRecipientCensusPageV1Schema.parse(response.json());
+      };
+      const first = await captureSqliteTransactionModes('Artifact', () => page());
+      expect(first.readSnapshots).toBe(1);
+      expect(first.result.items).toEqual([]);
+      const cursor = first.result.nextCursor;
+      assert(cursor !== null);
+      const last = await captureSqliteTransactionModes('Artifact', () => page(cursor));
+      expect(last.readSnapshots).toBe(1);
+      expect(last.result).toEqual({ items: [], nextCursor: null });
+      const recipient = await currentRecipientAccount();
+      const lastArtifactId = [id, ...ids].sort().at(-1)!;
+      await db.artifactGrant.create({ data: {
+        artifactId: lastArtifactId, principalKind: 'account', accountId: recipient.id,
+        accessLevel: 'view', createdByAccountId: owner.id,
+      } });
+      const wake = createWake(app, owner);
+      await wake.run();
+      expect(wake.requests).toEqual([
+        'GET /v1/artifacts/access/recipients/owed', 'GET /v1/artifacts/access/recipients/owed',
+        `POST /v1/artifacts/${lastArtifactId}/access/key-envelopes`,
+      ]);
+      expect(await db.artifactKeyEnvelope.findMany({
+        where: { recipientAccountId: recipient.id }, select: { artifactId: true },
+      })).toEqual([{ artifactId: lastArtifactId }]);
     });
   });
 

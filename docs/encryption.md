@@ -7814,13 +7814,13 @@ Source readers admitted as Accounts or Team members can open the full Deployment
 Group Guests can open receipts for a Link whose Artifact grants them access and for its successors after a relink or Move.
 These Source scopes include receipts created before the grant. A Group share on an Environment Artifact also grants direct access to receipt Artifacts published for all of its Links.
 A receipt outside the Guest’s scope returns 404. Revoking a Link grant ends inherited access on the next request and the next repair wake. Previously delivered keys cannot be retracted.
-It uses one read snapshot per candidate page and returns the first page that owes
-envelopes. Each item is the ordinary owner census narrowed to the recipients still
-owed envelopes, using the live membership, actual Source attachment and custody,
-and stored envelope rows. The server computes the owed result on demand. Nothing
-owed is one request with no cursor. The app seals and fence-commits only those
-Artifacts, never opens content, and a Plain Account asks nothing. Until the
-owner's app is online, the member sees the Artifact as locked.
+Home reads one candidate page per request and returns the continuation cursor
+even when the page owes no envelopes. Each item is the owner census narrowed to
+the recipients still owed envelopes, using live membership, Source attachment
+and custody, and the stored envelope rows. The owner's app follows the cursor
+and seals and fence-commits only the keys from returned censuses. A Plain Account
+skips this repair. Until the owner's app is online, the member sees the Artifact
+as locked.
 The 0.3 development startup selected-detail batch returns exact authorized
 content and the recipient census under one read-only capture. Its opener shares
 the exact-read key-preparation owner: a changed caller envelope still fails
