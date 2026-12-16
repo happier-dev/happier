@@ -190,10 +190,13 @@ export function setProviderExperimentalConfirmationV1(
   const parsed = assertProviderSettingsV1WithinLimits(settings);
   if (!input.connectedAccountTarget && !input.catalogSourceKey) requireProviderConnection(parsed, input.connectionId);
   const confirmation = ProviderExperimentalBindingConfirmationV1Schema.parse({ v: 1, ...input });
+  const sourceKey = getProviderExperimentalConfirmationSourceKeyV1(confirmation);
+  // A connection-wide offer can cover a different set of models for each fingerprint.
   const remaining = parsed.experimentalBindingConfirmations.filter((candidate) => !(
-    getProviderExperimentalConfirmationSourceKeyV1(candidate) === getProviderExperimentalConfirmationSourceKeyV1(confirmation)
+    candidate.modelId === confirmation.modelId
     && candidate.agentTargetKey === confirmation.agentTargetKey
-    && candidate.modelId === confirmation.modelId
+    && getProviderExperimentalConfirmationSourceKeyV1(candidate) === sourceKey
+    && (confirmation.modelId !== null || candidate.compatibilityFingerprint === confirmation.compatibilityFingerprint)
   ));
   return assertProviderSettingsV1WithinLimits({
     ...parsed,

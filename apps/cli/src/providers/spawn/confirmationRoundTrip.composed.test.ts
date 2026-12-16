@@ -6,12 +6,21 @@ import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { accountSettingsParse, ProviderConnectionIdSchema, formatSharedSavedSecretRefV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ProviderConnectionsRowMutationV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 import { parseProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 import { projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
+import { prepareDaemonProviderLaunch } from '@/daemon/spawn/prepareDaemonProviderLaunch';
+import { requestInactiveSessionResume } from '@/session/services/requestInactiveSessionResume';
+import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { writeExecutableShim } from '@/testkit/fs/executableShim';
+import { createProviderLaunchResourceScope } from '../lifecycle/resourceScope';
+import { readPersistedProviderResumeState } from '../lifecycle/readPersistedResumeSelection';
 import { withRealForegroundAdmissionFixture } from '@/daemon/agentRuntime/foregroundAdmission.testkit';
 import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
+import { readBundledPluginAvailabilityHttpFixture } from '@/plugins/testkit/bundledPluginAvailabilityHttpFixture';
 import * as persistence from '@/persistence';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -23,9 +32,13 @@ import { createRuntimeProviderSpawnAuthorizationAttempt } from './authorize';
 
 afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
 
-it.each(['pi', 'codex'] as const)(
-  'launches the normally confirmed %s probe model from a cold requester Home', async agentId => {
-    const modelId = agentId === 'pi' ? 'meta/llama-3.3-70b' : 'openai/gpt-4.1-mini';
+it.each([
+  { agentId: 'pi', provider: 'vercel-ai-gateway', modelId: 'meta/llama-3.3-70b' },
+  { agentId: 'codex', provider: 'vercel-ai-gateway', modelId: 'openai/gpt-4.1-mini' },
+  { agentId: 'codex', provider: 'openrouter', modelId: 'liquid/lfm-3-1.7b:free' },
+] as const)(
+  'launches a confirmed $provider model for $agentId from a cold requester Home', async ({ agentId, provider, modelId }) => {
+    const alternateModelId = 'recursive/flint-v1.1:free';
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`, encryption: null };
     const secretContent = sealSavedSecretResourceStoredContentV1({ resourceId: 'confirmation-fixture', mode: 'plain', content: { v: 1, name: 'Test', kind: 'apiKey', value: 'test-only-secret' } });
     const readCredentials = vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(null);
@@ -41,8 +54,11 @@ it.each(['pi', 'codex'] as const)(
           const reply = projectAccountRowsReadHttpResponse([], request.url, JSON.parse(body));
           response.statusCode = reply.status;
           response.end(JSON.stringify(reply.data));
-        } else if (request.url === '/v1/plugins/availability/intents/list') {
-          response.statusCode = 403; response.end(JSON.stringify({ error: 'forbidden' }));
+        } else if (request.url === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']
+          || request.url === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read']) {
+          let body = '';
+          for await (const chunk of request) body += String(chunk);
+          response.end(JSON.stringify(readBundledPluginAvailabilityHttpFixture(request.url, JSON.parse(body))));
         } else if (request.url === '/v1/account/saved-secrets/resources') {
           response.end(JSON.stringify({ resources: [{ ref: formatSharedSavedSecretRefV1('confirmation-fixture'), source: 'shared_resource', relationship: 'owner', name: 'Test', kind: 'apiKey', ownerAccountId: 'owner', revision: 1, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } }] }));
         } else if (request.url?.startsWith('/v1/account/saved-secrets/resources/materials')) {
@@ -90,7 +106,7 @@ it.each(['pi', 'codex'] as const)(
     if (!address || typeof address === 'string') throw new Error('Expected loopback catalog boundary');
     const base = `http://127.0.0.1:${address.port}`;
     try {
-      await withRealForegroundAdmissionFixture({ runtimeOptions: { pluginIds: ['happier.agent.' + agentId, 'happier.provider.vercel-ai-gateway'] } }, async foreground => {
+      await withRealForegroundAdmissionFixture({ runtimeOptions: { pluginIds: ['happier.agent.' + agentId, 'happier.provider.' + provider] } }, async foreground => {
         const runtime = foreground.runtime;
         let attempt: Awaited<ReturnType<typeof createRuntimeProviderSpawnAuthorizationAttempt>> | undefined;
         try {
@@ -102,12 +118,12 @@ it.each(['pi', 'codex'] as const)(
               settingsVersion: 1, loadedAtMs: 1, scopeKey, settingsSecretsReadKeys: [],
               providerConnectionsCatalog: { status: 'ready', revision, catalog }, savedSecretCatalogState: 'ready', savedSecretResources: [{ resourceId: 'confirmation-fixture', ownerAccountId: 'owner', displayName: 'Test', kind: 'apiKey', encryptionMode: 'plain', revision: 1, materialStatus: 'ready', storedContent: secretContent }] });
             const execute = createCliAccountProviderActionExecuteV1({ credentials, serverHttpBaseUrl: base });
-            const connectionId = ProviderConnectionIdSchema.parse('pc_vercel_confirmation');
+            const connectionId = ProviderConnectionIdSchema.parse('pc_round_trip_confirmation');
             const agentTargetKey = `agent:happier.agent.${agentId}/${agentId}`;
             const model = { id: modelId, name: modelId };
             catalog = { ...catalog, connections: [{ v: 1, id: connectionId,
-              source: { kind: 'contribution', contributionKey: 'happier.provider.vercel-ai-gateway/vercel-ai-gateway' },
-              role: 'named', displayName: 'Vercel', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
+              source: { kind: 'contribution', contributionKey: `happier.provider.${provider}/${provider}` },
+              role: 'named', displayName: provider, displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
               secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: formatSharedSavedSecretRefV1('confirmation-fixture') } } } };
             revision++;
             const initial = getActiveAccountSettingsSnapshot()!;
@@ -117,8 +133,8 @@ it.each(['pi', 'codex'] as const)(
             const providerSettings = readProviderSettingsForCli(snapshot).settings;
             const registry = runtime.registry.contributes;
             const resolved = resolveProviderConnectionForMachine({ connectionId, machineId: 'machine-a', providerSettings,
-              registry, dnsEvidenceByEndpointUrl: new Map(['https://ai-gateway.vercel.sh/claude-code', 'https://ai-gateway.vercel.sh/codex/v1', 'https://ai-gateway.vercel.sh/coding-agent/v1'].map(url => [url, ['1.1.1.1']])) });
-            if (resolved.status !== 'resolved') throw new Error(`Authored Vercel connection: ${resolved.status}`);
+              registry, dnsEvidenceByEndpointUrl: new Map(['https://ai-gateway.vercel.sh/claude-code', 'https://ai-gateway.vercel.sh/codex/v1', 'https://ai-gateway.vercel.sh/coding-agent/v1', 'https://openrouter.ai/api/v1', 'https://openrouter.ai/api'].map(url => [url, ['1.1.1.1']])) });
+            if (resolved.status !== 'resolved') throw new Error(`Authored Provider connection: ${resolved.status}`);
             revision++;
             catalog = { ...catalog, accountGrants: [{ v: 1, connectionId, connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint, confirmedAt: 1 }] };
             setActiveAccountSettingsSnapshot({ ...initial, settingsVersion: initial.settingsVersion + revision, providerConnectionsCatalog: { status: 'ready', revision, catalog } });
@@ -129,10 +145,13 @@ it.each(['pi', 'codex'] as const)(
             const services = createRuntimeProviderModelManagementServices({ machineId: 'machine-a', runtimeStore,
               acquireRuntimeLease: async () => runtime.lease, featureGate: { isEnabled: () => true },
               getAccountSettingsSnapshot: getActiveAccountSettingsSnapshot, resolveAddresses: async () => ['1.1.1.1'],
-              client: createProviderProbeHttpClient({ resolveAddresses: async () => ['1.1.1.1'], transport: async () => ({
-                status: 200, headers: { 'content-type': 'application/json' },
-                body: Buffer.from(JSON.stringify({ data: [{ ...model, type: 'language', tags: ['tool-use'] }] })),
-              }) }), modelSettingsMutation: async () => { throw new Error('Use Account mutation'); } });
+              client: createProviderProbeHttpClient({ resolveAddresses: async () => ['1.1.1.1'], transport: async ({ url }) => {
+                const data = provider === 'openrouter'
+                  ? [modelId, alternateModelId].map(id => ({ id, name: id, supported_parameters: ['tools'] }))
+                  : [{ ...model, type: 'language', tags: ['tool-use'] }];
+                const payload = new URL(url).pathname === '/api/v1/presets' ? { data: [], total_count: 0 } : { data };
+                return { status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify(payload)) };
+              } }), modelSettingsMutation: async () => { throw new Error('Use Account mutation'); } });
             const projection = await services.projectModels({ machineId: 'machine-a', agentTargetKey, sourceConnectionId: connectionId, mode: 'management' });
             if (boundaryError) throw boundaryError;
             if (projection.status !== 'success') throw new Error(JSON.stringify(projection));
@@ -161,7 +180,9 @@ it.each(['pi', 'codex'] as const)(
             if (!confirmation.ok) throw new Error(JSON.stringify({ confirmation, boundaryError: boundaryError instanceof Error ? boundaryError.message : boundaryError }));
             expect(confirmation).toMatchObject({ ok: true });
             const confirmedProjection = await services.projectModels({ machineId: 'machine-a', agentTargetKey, sourceConnectionId: connectionId, mode: 'management' });
-            expect(confirmedProjection).toMatchObject({ status: 'success', groups: [expect.objectContaining({ rows: [expect.objectContaining({ compatibility: expect.objectContaining({ confirmed: true }) })] })] });
+            expect(confirmedProjection.status).toBe('success');
+            if (confirmedProjection.status !== 'success') throw new Error('Expected confirmed Provider projection');
+            expect(confirmedProjection.groups.flatMap(group => group.rows).find(candidate => candidate.descriptor.id === modelId)?.compatibility.confirmed).toBe(true);
             attempt = await admit('confirmed-session');
             if (!attempt.ok) throw new Error(JSON.stringify(attempt.error));
             expect(attempt).toMatchObject({ ok: true });
@@ -169,6 +190,93 @@ it.each(['pi', 'codex'] as const)(
             const materialized = await attempt.attempt.materializeAfterHooks();
             expect(materialized.ok ? null : materialized.error).toBeNull();
             expect(materialized).toMatchObject({ ok: true, sessionBindingMetadata: { connectionId, model: { id: model.id } } });
+            if (provider === 'openrouter') {
+              if (!materialized.ok) throw new Error('Expected first Provider materialization');
+              const alternate = projection.groups.flatMap(group => group.rows).find(candidate => candidate.descriptor.id === alternateModelId);
+              expect(compatibility.result.confirmationScope.kind).toBe('connection');
+              expect(alternate?.compatibility.result).toMatchObject({ status: 'experimental', confirmationScope: { kind: 'connection' } });
+              if (!alternate) throw new Error('Expected alternate OpenRouter model');
+              expect(alternate.compatibility.compatibilityFingerprint).not.toBe(compatibility.compatibilityFingerprint);
+
+              const executable = await writeExecutableShim({
+                dir: foreground.directory, fileName: process.platform === 'win32' ? 'resume-codex.cmd' : 'resume-codex',
+                contents: process.platform === 'win32' ? '@echo off\r\necho 1.0.0\r\n' : '#!/bin/sh\necho 1.0.0\n',
+              });
+              const sessionId = 'confirmed-session';
+              const backendTarget = { kind: 'backend', backendId: agentId, sourceKind: 'built_in' } as const;
+              const metadata = {
+                machineId: 'machine-a', path: foreground.directory, codexSessionId: 'native-confirmed-session',
+                runtimeDescriptorV1: { v: 1, agentId, agent: {} },
+                modelSelectionIntentV1: { v: 1, updatedAt: 1, selection: row.ref },
+                providerBindingV1: materialized.sessionBindingMetadata,
+                sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'stop', requestedAtMs: 2 },
+              };
+              const resume = (localId: string) => requestInactiveSessionResume({
+                sessionId, credentials, metadata, localId, executionAuthority: 'present_user',
+                rawSession: createSessionRecordFixture({ id: sessionId }),
+                spawnSession: async options => {
+                  const launchResourceScope = createProviderLaunchResourceScope();
+                  try {
+                    const launch = await prepareDaemonProviderLaunch({
+                      options, modelSelection: options.modelSelection, effectiveBackendTarget: backendTarget,
+                      catalogAgentId: agentId, profileEnvironmentVariables: {}, daemonSpawnHooks: null,
+                      persistedProviderBinding: readPersistedProviderResumeState(metadata).binding,
+                      normalizedExistingSessionId: options.existingSessionId ?? '',
+                      pluginRuntimeLease: { currentRegistry: runtime.registry, acquire: async () => runtime.lease, release: async () => {} },
+                      launchResourceScope, resolveProvidersFeatureEnabled: () => true,
+                      providerRuntimeHomeDir: foreground.home,
+                      processEnv: { [resolveAgentCliOverrideEnvKey(agentId)]: executable },
+                      signal: cancellation.signal, readModelProjection: (request, signal) => services.projectModels(request, signal),
+                    });
+                    if (!launch.ok) return launch.result;
+                    expect(launch.attempt?.authorization.sessionBindingMetadata.model.id).toBe(modelId);
+                    expect(launch.providerSessionId).toBe(sessionId);
+                    return { type: 'success', sessionId };
+                  } finally {
+                    await launchResourceScope.release();
+                  }
+                },
+              });
+              await expect(resume('reopen-before-alternate-confirmation')).resolves.toEqual({ ok: true });
+              expect(await execute(parseProviderActionRequestV1('providers.models.experimental.confirm', {
+                action: 'confirmExperimental', connectionId, expectedConnectionRevision: resolved.record.connection.revision,
+                agentTargetKey, modelId: null, compatibilityFingerprint: alternate.compatibility.compatibilityFingerprint,
+              }), { surface: 'cli' })).toMatchObject({ ok: true });
+              await expect(resume('reopen-after-alternate-confirmation')).resolves.toEqual({ ok: true });
+              const refreshedProjection = await services.projectModels({
+                machineId: 'machine-a', agentTargetKey, sourceConnectionId: connectionId, mode: 'management',
+              });
+              if (refreshedProjection.status !== 'success') throw new Error('Expected both confirmed OpenRouter models');
+              const confirmedModels = refreshedProjection.groups.flatMap(group => group.rows)
+                .filter(candidate => candidate.compatibility.confirmed)
+                .map(candidate => candidate.descriptor.id);
+              expect(confirmedModels).toEqual(expect.arrayContaining([modelId, alternateModelId]));
+
+              // Authorize the new endpoint on the Account so the existing Session
+              // binding continuity check decides whether reopening can proceed.
+              const current = getActiveAccountSettingsSnapshot()!;
+              catalog = { ...catalog, connections: catalog.connections.map(connection => ({
+                ...connection, revision: connection.revision + 1,
+                endpointOverrides: [{ endpointTemplateId: 'openrouter-openai-responses', publicHeaders: { 'x-openrouter-cache': 'false' } }],
+              })) };
+              const changedSnapshot = { ...current, settingsVersion: current.settingsVersion + 1, providerConnectionsCatalog: { status: 'ready' as const, revision: ++revision, catalog } };
+              const changedConnection = resolveProviderConnectionForMachine({
+                connectionId, machineId: 'machine-a', registry,
+                providerSettings: readProviderSettingsForCli(changedSnapshot).settings,
+                dnsEvidenceByEndpointUrl: new Map([['https://openrouter.ai/api/v1', ['1.1.1.1']], ['https://openrouter.ai/api', ['1.1.1.1']]]),
+              });
+              if (changedConnection.status !== 'resolved') throw new Error('Expected edited OpenRouter connection');
+              expect(changedConnection.record.connectionSecurityFingerprint).not.toBe(resolved.record.connectionSecurityFingerprint);
+              catalog = { ...catalog, accountGrants: [{ v: 1, connectionId,
+                connectionSecurityFingerprint: changedConnection.record.connectionSecurityFingerprint, confirmedAt: 2 }] };
+              setActiveAccountSettingsSnapshot({ ...changedSnapshot, providerConnectionsCatalog: { status: 'ready', revision, catalog } });
+              await services.projectModels({ machineId: 'machine-a', agentTargetKey, sourceConnectionId: connectionId, mode: 'management' });
+              await expect(resume('edited-connection-reopen')).resolves.toMatchObject({
+                ok: false, code: 'provider_binding_changed',
+              });
+              expect(boundaryError).toBeUndefined();
+              return;
+            }
             const foregroundAdmission = await foreground.prepare({
               machineId: 'machine-a', agentId, sessionId: 'foreground-confirmed-session',
               backendTarget: { kind: 'backend', backendId: agentId, sourceKind: 'built_in' },
