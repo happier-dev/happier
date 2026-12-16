@@ -506,11 +506,24 @@ export function createBundledRealtimeProviderRuntime(
     });
   };
 
-  const getInterruptionPolicy = (capabilities = config.resolveSurfaceCapabilities(host.getSettings())) => {
+  const resolveInterruptionPolicy = (capabilities: ReturnType<typeof config.resolveSurfaceCapabilities>) => {
     if (capabilities?.interruptionPolicy === 'provider_immediate') return 'provider_immediate';
     return capabilities?.bargeInEnabled === true
       ? capabilities.interruptionPolicy ?? 'client_two_stage'
       : 'disabled';
+  };
+  let interruptionPolicyProjection: {
+    settings: ReturnType<typeof host.getSettings>;
+    policy: ReturnType<typeof resolveInterruptionPolicy>;
+  } | undefined;
+  const getInterruptionPolicy = () => {
+    const settings = host.getSettings();
+    if (interruptionPolicyProjection && interruptionPolicyProjection.settings === settings) {
+      return interruptionPolicyProjection.policy;
+    }
+    const policy = resolveInterruptionPolicy(config.resolveSurfaceCapabilities(settings));
+    interruptionPolicyProjection = { settings, policy };
+    return policy;
   };
   const isClientBargeInEnabled = () => getInterruptionPolicy() === 'client_two_stage';
   const endLocalSpeechCandidate = ({ sessionId }: { sessionId: string }): void => {
@@ -699,7 +712,7 @@ export function createBundledRealtimeProviderRuntime(
         }
         if (usesHostPcmCapture && readRequest(input.request).textOnly !== true) {
           const capabilities = config.resolveSurfaceCapabilities(host.getSettings());
-          if (capabilities?.localSpeechDetector === 'web_vad' && getInterruptionPolicy(capabilities) === 'client_two_stage') {
+          if (capabilities?.localSpeechDetector === 'web_vad' && resolveInterruptionPolicy(capabilities) === 'client_two_stage') {
             const { confirmMs, silenceMs } = VOICE_RUNTIME_CONFIG_DEFAULTS.turnTaking.endpointHysteresis;
             fireAndForget(getWebVad().startSession({
               sessionId: String(input.attemptId),

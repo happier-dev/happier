@@ -508,6 +508,16 @@ describe('createBundledRealtimeProviderRuntime', () => {
     };
     const openLevelWriter = vi.fn(() => providerManagedInputWriter);
     let selectedProviderId = 'realtime_sdk';
+    let settings: { voice: { interruptionPolicy: 'provider_immediate' | 'client_two_stage' } } = {
+      voice: { interruptionPolicy: 'provider_immediate' },
+    };
+    const resolveSurfaceCapabilities = vi.fn(() => ({
+      allowsGlobalStart: true,
+      controlSessionScope: 'global' as const,
+      requiresVoiceAgentFeature: false,
+      bargeInEnabled: true,
+      interruptionPolicy: settings.voice.interruptionPolicy,
+    }));
     let providerConfig: Readonly<Record<string, unknown>> = {
       authentication: { source: 'voice_saved_secret' },
     };
@@ -538,7 +548,7 @@ describe('createBundledRealtimeProviderRuntime', () => {
       runCurrentGenerationEffect,
       getPlatform: () => 'web' as const,
       getRealtimeClientToolDefinitions: () => [],
-      getSettings: () => ({ voice: { providerId: selectedProviderId } }),
+      getSettings: () => settings,
       projectVoiceSettings: () => ({ providerId: selectedProviderId, providerConfig }),
       machine: {
         transitionToAcquiringMic: vi.fn(), transitionToConnecting: vi.fn(), transitionToConnected: vi.fn(),
@@ -606,7 +616,7 @@ describe('createBundledRealtimeProviderRuntime', () => {
       encodeContextUpdate: vi.fn(() => []),
       encodeTextTurn: vi.fn(() => []),
       resolveConversationBinding,
-      resolveSurfaceCapabilities: vi.fn(() => null),
+      resolveSurfaceCapabilities,
     });
     await runtime.adapter.start({ sessionId: 'voice-global', requestedTargetSessionAddress: null });
     expect(openLevelWriter).toHaveBeenCalledWith({
@@ -626,6 +636,25 @@ describe('createBundledRealtimeProviderRuntime', () => {
       targetSessionAddress: { serverId: 'server-a', sessionId: 'target-session' },
     });
     expect(resolveConversationBinding).toHaveBeenCalledTimes(1);
+
+    const eventSignal = new AbortController().signal;
+    const onCanonicalEvent = controllerInput!.onCanonicalEvent;
+    await onCanonicalEvent({ type: 'assistant_output_started', itemId: 'reply-1' }, eventSignal);
+    resolveSurfaceCapabilities.mockClear();
+    await onCanonicalEvent({ type: 'input_speech_started' }, eventSignal);
+    const firstSpeechProjections = resolveSurfaceCapabilities.mock.calls.length;
+    await onCanonicalEvent({ type: 'input_speech_started' }, eventSignal);
+    await onCanonicalEvent({ type: 'input_speech_started' }, eventSignal);
+    expect(resolveSurfaceCapabilities).toHaveBeenCalledTimes(firstSpeechProjections);
+    expect(controller.beginOutputInterruptionCandidate).toHaveBeenCalledTimes(0);
+
+    settings = { voice: { interruptionPolicy: 'client_two_stage' } };
+    resolveSurfaceCapabilities.mockClear();
+    await onCanonicalEvent({ type: 'input_speech_started' }, eventSignal);
+    await onCanonicalEvent({ type: 'input_speech_started' }, eventSignal);
+    expect(resolveSurfaceCapabilities).toHaveBeenCalledTimes(1);
+    expect(controller.beginOutputInterruptionCandidate).toHaveBeenCalledTimes(1);
+    await onCanonicalEvent({ type: 'assistant_output_stopped' }, eventSignal);
 
     const resources = controllerInput!.resources;
     if (!resources) throw new Error('expected runtime resources');
