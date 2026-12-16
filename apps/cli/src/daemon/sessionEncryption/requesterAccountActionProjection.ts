@@ -4,6 +4,7 @@ import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol
 import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isAuthenticationError } from '@/api/client/httpStatusError';
 import type { RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import axios from '@/api/client/credentialAxios';
 import { AccountApiTokenEncryptionAccessResponseV1Schema, AccountApiTokensServerErrorV1Schema,
   ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
@@ -1235,6 +1236,22 @@ export function isOriginalAccountActionCustody(binding: ExternalActionExecutionA
 /** Original own custody additionally requires the Machine's Account. */
 export function isOriginalOwnAccountActionCustody(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
   return isOriginalAccountActionCustody(binding) && binding.accountId === binding.custodianAccountId;
+}
+
+/**
+ * A Session the person starts from a full sign-in on their own computer runs on that computer's
+ * stored sign-in, which the computer renews, instead of the app's token, which nothing renews.
+ * Only when the stored sign-in is the same Account and holds the keys Home currently publishes;
+ * otherwise the start keeps the custody it was admitted with. Admission already bound the start
+ * to this computer's Home and installation.
+ */
+export async function startsOnComputerSignIn(
+  requester: Pick<RequesterAccountActionContext, 'authorization' | 'accountEncryptionCurrentness'>,
+  stored: StoredCredentials, signal?: AbortSignal,
+): Promise<boolean> {
+  const { binding } = requester.authorization;
+  if (!isOriginalOwnAccountActionCustody(binding) || readAccountIdFromToken(stored.token) !== binding.accountId) return false;
+  return await admitRotatedAccountContent(requester.accountEncryptionCurrentness, stored, 'exclude', signal) !== null;
 }
 
 /** An admitted Session-origin enrollment child consumes the enrolled guest's own Account custody.

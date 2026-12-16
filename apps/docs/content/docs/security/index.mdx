@@ -119,6 +119,13 @@ settings**, then select **Sign out everywhere**. You can also choose
 Signing out a device also stops Sessions, Workflows and wakes it started on
 other people's Machines the next time they contact Home.
 
+In unreleased 0.3, a Session you start in the app on your own Machine uses
+the Machine's sign-in when you're signed in to the same Account on both.
+For an encrypted Account, the Machine also needs the current Account keys.
+Closing or signing out of the app leaves that Session running. Signing out
+on the Machine stops its daemon. Revoking the Machine's sign-in from
+another device disconnects it from Home.
+
 ## Connected services when deleting an Account
 
 In unreleased 0.3 source, Account deletion asks an available Machine to revoke

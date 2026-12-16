@@ -111,9 +111,11 @@ export async function startTeamSetupFFixture(params: Readonly<{
       /** The real vendor process reaches its native MCP host; the test supplies no caller authority. */
       async executeSessionMcpAction(account: Awaited<ReturnType<typeof createAccount>>,
         session: Readonly<{ sessionId: string; logPath: string }>, actionId: ActionId, input: unknown,
-        options?: Readonly<{ actionRequestId?: string; waitForTerminal?: boolean }>) {
+        options?: Readonly<{ actionRequestId?: string; waitForTerminal?: boolean;
+          sendPrompt?: typeof account.executeAsPerson }>) {
         const requestId = options?.actionRequestId ?? randomUUID();
         const resolveSendPrompt = async () => {
+          if (options?.sendPrompt) return options.sendPrompt;
           const { machineId } = await account.readSessionMetadata(session.sessionId);
           return typeof machineId === 'string' && machineId.length > 0
             ? core.resolveSessionControlExecute(account, { target: { serverId, machineId } })

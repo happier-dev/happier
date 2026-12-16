@@ -52,7 +52,7 @@ import { configuration } from "@/configuration";
 import { runWithServerHttpBaseUrl } from "@/api/client/serverHttpBaseUrl";
 import { fetchChangesAccountId } from "@/api/changes";
 import type { RequesterSessionRuntimeContext } from "@/daemon/sessionEncryption/requesterSessionCredentials";
-import { projectInstalledCredentialsForCall, readRequesterDeploymentArtifactStore } from "@/daemon/sessionEncryption/requesterAccountActionProjection";
+import { projectInstalledCredentialsForCall, readRequesterDeploymentArtifactStore, startsOnComputerSignIn } from "@/daemon/sessionEncryption/requesterAccountActionProjection";
 import { readRequesterAccountActionContext, rebindRequesterAccountActionContext, type RequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 import { withAgentPreflightCatalog } from '@/capabilities/probes/withAgentPreflightCatalog';
 import { modelCatalogUnavailable, readNativeExecutionRunOfferedModel } from '@/agent/runtime/bridges/executionRun/structuredOutputAdmission';
@@ -538,6 +538,11 @@ resolveServerFeaturesSnapshot?: () =>
           ...(signal ? { signal } : {}),
         }), signal);
       };
+      // Decided once per start: the person's own full sign-in on this computer runs on the computer's
+      // stored sign-in, which it renews, and needs no private copy of the app's token.
+      let computerSignInStart: Promise<boolean> | undefined;
+      const startsOnThisComputerSignIn = (signal?: AbortSignal) => computerSignInStart ??= !requesterRuntime && requesterAccountContext
+        ? startsOnComputerSignIn(requesterAccountContext, params.credentials, signal) : Promise.resolve(false);
       let poolRequesterLaunch: ReturnType<typeof prepareRequesterLaunch> | undefined;
       let poolLaunchTransferred = false;
       const sessionSpawnDirectTargetTransport =
@@ -546,6 +551,9 @@ resolveServerFeaturesSnapshot?: () =>
               ...resolvedSessionSpawnDirectTargetTransport,
               ...(resolvedSessionSpawnDirectTargetTransport.admitMultiProviderPoolLaunchRoute ? {
                 admitMultiProviderPoolLaunchRoute: async (candidate: Parameters<NonNullable<SessionSpawnDirectTargetTransport['admitMultiProviderPoolLaunchRoute']>>[0]) => {
+                  if (await startsOnThisComputerSignIn(candidate.signal)) {
+                    return await resolvedSessionSpawnDirectTargetTransport.admitMultiProviderPoolLaunchRoute!(candidate);
+                  }
                   poolRequesterLaunch ??= prepareRequesterLaunch(candidate.signal);
                   const prepared = await poolRequesterLaunch;
                   if (!prepared) throw new Error('requester_session_custody_runtime_unavailable');
@@ -559,6 +567,9 @@ resolveServerFeaturesSnapshot?: () =>
                     typeof resolvedSessionSpawnDirectTargetTransport.spawnedSession.spawn
                   >
                 ) => {
+                  if (await startsOnThisComputerSignIn(args[1]?.signal)) {
+                    return await resolvedSessionSpawnDirectTargetTransport.spawnedSession.spawn(...args);
+                  }
                   const prepared = await (poolRequesterLaunch ?? prepareRequesterLaunch(args[1]?.signal));
                   if (!prepared)
                     return {
