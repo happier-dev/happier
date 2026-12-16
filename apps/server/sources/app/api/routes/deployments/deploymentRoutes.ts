@@ -41,7 +41,12 @@ import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentTargetHostedChec
     DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, DeploymentBrokerCredentialResultV1Schema,
     DeploymentBrokerInspectionInputV1Schema, DeploymentBrokerOptionsInputV1Schema, SignedPrivateBrokerOperationV1Schema,
     DeploymentTargetHostedOptionsInputV1Schema, DeploymentTargetHostedOptionsResultV1Schema,
-    DeploymentTargetCheckResultV1Schema, DEPLOYMENT_STOP_ACCEPTED_HEADER_V1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+    DeploymentTargetCheckResultV1Schema, DEPLOYMENT_STOP_ACCEPTED_HEADER_V1, DeploymentEnvironmentListHttpResultV1Schema,
+    selectDeploymentEnvironmentListPreviewHeadsV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import type { DeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
+import { readArtifactHeadersForCallerInTx } from '@/app/artifacts/artifactAccessService';
+import { sealDeploymentPreviewArtifactRead } from '@/app/deployments/deploymentPreviewArtifactAdmission';
 import { createDeploymentInTx, transitionDeploymentInTx } from '@/app/deployments/deploymentService';
 import { DeploymentTelemetryAssignmentConflictError } from '@/app/deployments/deploymentPublication';
 import { cancelDeploymentPendingInTx, cancelDeploymentPendingOperationInTx } from '@/app/deployments/deploymentPendingService';
@@ -377,11 +382,26 @@ export function registerDeploymentRoutes(app: Fastify): void {
             previewRepository: z.optional(z.pipe(z.string(), z.transform(value => {
                 try { return JSON.parse(value) as unknown; } catch { return null; }
             }))),
-        }), inputs['deployments.environments.list']), response: responses(outputs['deployments.environments.list']) },
+        }), inputs['deployments.environments.list']), response: responses(DeploymentEnvironmentListHttpResultV1Schema) },
     }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send(invalid);
-        const result = await inReadSnapshot(tx => listDeploymentEnvironmentsInTx(tx, request.userId, request.query,
-            readTeamOperationAuthenticationFromRequest(request)));
+        const result = await inReadSnapshot(async tx => {
+            const page = await listDeploymentEnvironmentsInTx(tx, request.userId, request.query,
+                readTeamOperationAuthenticationFromRequest(request));
+            const binding = request.externalActionExecutionAuthorizationBinding;
+            if (!page.ok || request.query.projection !== 'previewHead' || binding?.actionId !== DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1) {
+                return page;
+            }
+            const selected = selectDeploymentEnvironmentListPreviewHeadsV1(page);
+            const receiptIds = [...new Set(selected.map(({ serving }) => serving.contentArtifactId))];
+            const receiptReads = receiptIds.length === 0 ? [] : await readArtifactHeadersForCallerInTx(tx, {
+                actorAccountId: request.userId, artifactIds: receiptIds,
+            });
+            const readableReceipts = new Set(receiptReads.filter(({ read }) => read.ok).map(({ artifactId }) => artifactId));
+            const refs = new Map<string, DeploymentArtifactContentReferenceV1>(selected.flatMap(({ child, serving }) => readableReceipts.has(serving.contentArtifactId)
+                ? [[child.contentArtifactId, child] as const, [serving.contentArtifactId, serving] as const] : []));
+            return { ...page, previewArtifactReadAdmissions: [...refs.values()].map(ref => sealDeploymentPreviewArtifactRead(binding, ref)) };
+        });
         return reply.code(status(result)).send(result);
     });
     app.get('/v1/deployments/environments/:environmentId', { onSend: httpEntityTagOnSend, preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,

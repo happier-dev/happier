@@ -14,6 +14,7 @@ import { TEAM_LEGACY_CREDENTIAL_REFUSAL_DETAILS_V1 } from '@happier-dev/protocol
 import { parseAccountApiTokenBearerV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { type AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
 import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { DEPLOYMENT_PREVIEW_ARTIFACT_READ_HEADER_V1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { redactHttpRequestUrlForLog } from "@/utils/logging/redactHttpRequestUrlForLog";
 import {
     isLegacyHomeCredentialDeniedForRoute,
@@ -349,6 +350,7 @@ export function enableAuthentication(app: Fastify) {
                 method: request.method,
                 path: request.url,
                 body: request.body,
+                deploymentPreviewArtifactAdmission: readScalarHeader(request.headers[DEPLOYMENT_PREVIEW_ARTIFACT_READ_HEADER_V1]) ?? undefined,
                 ...(deploymentChildExecution ? { deploymentChildExecution } : {}),
                 ...(reviewedChild ? { reviewedChild } : {}),
                 ...(readScalarHeader(request.headers['idempotency-key']) === null ? {}

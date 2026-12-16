@@ -112,6 +112,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import type { StoredCredentials } from '@/persistence';
 import { createCliDeploymentActionDeps } from './createCliDeploymentActionDeps';
+import { DEPLOYMENT_PREVIEW_ARTIFACT_READ_HEADER_V1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { isDeploymentNativeReadActionIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createOwnServerDeploymentReads } from './targets/ownServer/ownServerDeploymentReads';
 import { createPrivateServicePublicationSettlementForHost } from './targets/ownServer/privateServicePublicationHost';
@@ -129,6 +130,7 @@ import { previewDeploymentFolderOnHost } from './readDeploymentSourceIntentForHo
 import { isDeploymentPromoteActionIdV1, isDeploymentMembershipActionIdV1,
     DEPLOYMENT_TEARDOWN_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1,
     DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
+    DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1,
     DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1,
     DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, isDeploymentRolloutActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -2345,18 +2347,30 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 const selected = DeploymentBackupConfigureInputV1Schema.safeParse(input);
                 return selected.success ? deploymentBackupConfigure(selected.data, context) : failure('invalid_parameters');
             }
-            if (actionId === 'deployments.environments.list' && 'projection' in input && input.projection === 'previewHead') {
+            if (actionId === DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 && 'projection' in input && input.projection === 'previewHead') {
                 const selected = DeploymentActionInputSchemasV1[actionId].safeParse(input);
                 if (!selected.success) return failure('invalid_parameters');
                 if (selected.data.serverId !== host.serverId) return failure('server_scope_mismatch');
                 const { projection: _projection, ...requested } = selected.data;
                 try {
-                    const result = await storage(actionId, requested, context);
+                    const signedPage = context.externalActionExecutionAuthorization?.binding.actionId === actionId
+                        ? await storageDeps.readSignedPreviewPage(selected.data, context) : undefined;
+                    const result = signedPage?.result ?? await storage(actionId, requested, context);
                     if ('ok' in result && !result.ok && 'errorCode' in result) return result;
                     const page = DeploymentActionOutputSchemasV1['deployments.environments.list'].parse(result);
                     if (!page.ok) return page;
+                    const admissions = signedPage?.admissions && new Map(signedPage.admissions.map(row => [row.artifactId, row.admission]));
                     return await readDeploymentEnvironmentListPreviewHeadsForHost(page, context, {
-                        open,
+                        open: admissions === undefined ? open : (id, current) => {
+                            const admission = admissions.get(id);
+                            if (!admission) return Promise.resolve(null);
+                            const authorize = artifactAuthorization(current, actionId);
+                            return open(id, current, async request => {
+                                const signed = await authorize(request);
+                                return signed && request.method === 'GET' && request.path === `/v1/artifacts/${encodeURIComponent(id)}`
+                                    ? { ...signed, [DEPLOYMENT_PREVIEW_ARTIFACT_READ_HEADER_V1]: admission } : signed;
+                            });
+                        },
                         ...(context.externalActionExecutionAuthorization ? {} : { openMany }),
                         assertCurrent,
                     });

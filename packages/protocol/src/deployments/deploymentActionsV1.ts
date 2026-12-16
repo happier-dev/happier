@@ -875,7 +875,7 @@ export const DeploymentEnvironmentListInputV1Schema = lazyZodSchema(() => z.stri
   includeDeleted: z.optional(z.literal(true)),
   /** Explicit full-selection header census; ordinary pages do not request it. */
   includeTotal: z.optional(z.literal(true)),
-  /** Metadata-only Account/Source summary ('activity'), or Account-host opened serving preview heads ('previewHead', never forwarded to metadata storage). */
+  /** Metadata-only Account/Source summary ('activity'), or serving preview heads opened on the Account host ('previewHead'). */
   projection: z.optional(z.enum(['activity', 'previewHead'])),
   /** Move destination choice: the page's live data links this requester may read, admitted like the exact reader. */
   dataTargetLinks: z.optional(z.literal(true)),
@@ -972,6 +972,34 @@ export const DeploymentEnvironmentListResultV1Schema: z.ZodMiniUnion<readonly [
     coverage: z.optional(z.enum(['complete', 'partial'])) }),
   DeploymentActionFailureV1Schema,
 ]));
+export const DEPLOYMENT_PREVIEW_ARTIFACT_READ_HEADER_V1 = 'x-happier-deployment-preview-artifact-read';
+export const DeploymentPreviewArtifactReadAdmissionsV1Schema = lazyZodSchema(() => z.array(z.strictObject({
+  artifactId: DeploymentIdentifierV1Schema,
+  admission: z.string().check(z.minLength(1)),
+})));
+export const DeploymentEnvironmentListHttpResultV1Schema = lazyZodSchema(() => z.union([
+  z.extend(DeploymentEnvironmentListResultV1Schema.def.options[0], {
+    previewArtifactReadAdmissions: z.optional(DeploymentPreviewArtifactReadAdmissionsV1Schema),
+  }),
+  DeploymentActionFailureV1Schema,
+]));
+
+/** Select the same live Environment and serving receipt for admission and Account-host projection. */
+export function selectDeploymentEnvironmentListPreviewHeadsV1(
+  page: Extract<z.infer<typeof DeploymentEnvironmentListResultV1Schema>, { ok: true }>,
+) {
+  const environments = new Map(page.items.map(row => [row.id, row]));
+  const links = new Map(page.runtimeTargetLinks?.map(row => [row.id, row]));
+  return (page.servingDeployments ?? []).flatMap((serving, servingIndex) => {
+    const child = environments.get(serving.environmentId);
+    const link = links.get(serving.targetLinkId);
+    if (!child || child.contentRedacted || child.purpose !== 'preview' || child.deletedAtMs !== undefined
+      || !child.capabilities.read || child.runtimeTargetLinkId !== serving.targetLinkId
+      || !link || link.environmentId !== child.id || link.activeDeploymentId !== serving.id
+      || serving.operation === 'teardown' || !serving.contentArtifactId) return [];
+    return [{ servingIndex, child, serving: { ...serving, contentArtifactId: serving.contentArtifactId } }];
+  });
+}
 export const DeploymentReceiptListResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), items: z.array(z.union([
     z.extend(DeploymentReceiptHeaderV1Schema, DeploymentFailureRecoveryV1Schema.shape),

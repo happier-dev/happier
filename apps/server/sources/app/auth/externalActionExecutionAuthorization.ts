@@ -76,6 +76,7 @@ import { ArtifactSignedInLinkCreateRequestV1Schema } from '@happier-dev/protocol
 import { MachineReadBatchRequestV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { isBotTemplateCopyOrUpdateActionIdV1, isBotTemplateRestrictedPatHttpPurposeRootActionIdV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionIdsV1';
 import { hasDeploymentReceiptContentV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { openDeploymentPreviewArtifactRead } from '@/app/deployments/deploymentPreviewArtifactAdmission';
 import { readDeploymentDatabaseReadAccessBindingChildV1, readDeploymentDatabaseReadAccessSetupV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { isDeploymentReadActionIdV1, isDeploymentPreparationActionIdV1,
     deploymentPreparationOperationForActionV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -1688,6 +1689,7 @@ type ExternalActionExecutionRequestProof = Readonly<{
     body: unknown;
     deploymentChildExecution?: DeploymentChildExecutionProofV1;
     reviewedChild?: ReviewedActionChildHttpProofV1;
+    deploymentPreviewArtifactAdmission?: string;
     idempotencyKey?: string;
     /** Recognized transport. The HTTP route owner admits its scope after proof verification. */
     restrictedMachineSessionRoute?: true;
@@ -5856,7 +5858,15 @@ export async function verifyExternalActionDomainExecutionRequest(
         ? { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' } : undefined);
     const workflowTrust = readWorkflowProjectTrustHttpPurpose(proof);
     if (proof.path === PROJECT_TRUST_MIGRATION_LIST_PATH_V1) return refuse('verification_purpose');
-    if (workflowTrust) {
+    if (proof.deploymentPreviewArtifactAdmission !== undefined) {
+        const { binding, effectActionId } = verified;
+        const artifactId = readArtifactGetHttpPurpose(proof);
+        if (binding.actionId !== DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 || effectActionId !== binding.actionId || !artifactId)
+            return refuse('verification_purpose');
+        const content = openDeploymentPreviewArtifactRead(binding, artifactId, proof.deploymentPreviewArtifactAdmission);
+        if (!content) return refuse('verification_purpose');
+        deploymentChildArtifactRead = { content, requesterAccountId: binding.accountId };
+    } else if (workflowTrust) {
         const { actionId, serverIdentityId } = verified.binding;
         if (actionId !== verified.effectActionId || !verified.boundMachineSigned || verified.target.kind !== 'machine'
             || workflowTrust.projectHomeId !== serverIdentityId) return refuse('workflow_run_purpose');

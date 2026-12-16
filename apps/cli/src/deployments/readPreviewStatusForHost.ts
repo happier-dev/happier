@@ -4,6 +4,7 @@ import {
     DeploymentEnvironmentListResultV1Schema,
     DeploymentReceiptGetResultV1Schema,
     hasDeploymentReceiptContentV1,
+    selectDeploymentEnvironmentListPreviewHeadsV1,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import {
     readDeploymentEnvironmentArtifactV1,
@@ -115,23 +116,7 @@ export async function readDeploymentEnvironmentListPreviewHeadsForHost(
     }>,
 ) {
     if (!page.servingDeployments?.length) return page;
-    const environmentsById = new Map(page.items.map(item => [item.id, item]));
-    const runtimeLinksById = new Map(page.runtimeTargetLinks?.map(link => [link.id, link]));
-    const eligible: Array<Readonly<{
-        servingIndex: number;
-        child: EnvironmentListPage['items'][number];
-        serving: Omit<NonNullable<EnvironmentListPage['servingDeployments']>[number], 'contentArtifactId'> & { contentArtifactId: string };
-    }>> = [];
-    for (const [servingIndex, serving] of page.servingDeployments.entries()) {
-        if (serving.operation === 'teardown' || !hasDeploymentReceiptContentV1(serving)) continue;
-        const child = environmentsById.get(serving.environmentId);
-        if (!child || child.purpose !== 'preview' || child.deletedAtMs !== undefined || !child.capabilities.read
-            || child.runtimeTargetLinkId !== serving.targetLinkId) continue;
-        const runtimeLink = runtimeLinksById.get(serving.targetLinkId);
-        if (!runtimeLink || runtimeLink.environmentId !== child.id || runtimeLink.activeDeploymentId !== serving.id
-            || !serving.contentArtifactId) continue;
-        eligible.push({ servingIndex, child, serving: { ...serving, contentArtifactId: serving.contentArtifactId } });
-    }
+    const eligible = selectDeploymentEnvironmentListPreviewHeadsV1(page);
     if (!eligible.length) return page;
     const artifactIds = [...new Set(eligible.flatMap(({ child, serving }) => [child.contentArtifactId, serving.contentArtifactId]))];
     const opened = host.openMany
