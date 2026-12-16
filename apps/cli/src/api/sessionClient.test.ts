@@ -5,6 +5,7 @@ import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1, SessionTranscriptObservationV1Schema } from '@happier-dev/protocol';
 import { ApiSessionClient } from './session/sessionClient';
 import type { RawJSONLines } from '@/backends/claude/types';
+import { buildClaudeJsonlLocalId } from '@/backends/claude/utils/claudeJsonlMessageKey';
 import { decodeBase64, decrypt, encodeBase64, encrypt } from './encryption';
 import { __resetToolTraceForTests } from '@/agent/tools/trace/toolTrace';
 import {
@@ -2427,9 +2428,11 @@ describe('ApiSessionClient connection handling', () => {
 
         await flushClientQueue(client);
 
+        const localId = buildClaudeJsonlLocalId(payload);
         const observation = await vi.waitFor(() => {
             const call = mockSocket.emitWithAck.mock.calls.find(
-                ([event]: readonly unknown[]) => event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1,
+                ([event, request]: readonly unknown[]) => event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1
+                    && SessionTranscriptObservationV1Schema.parse(request).localId === localId,
             );
             return SessionTranscriptObservationV1Schema.parse(call?.[1]);
         });

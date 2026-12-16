@@ -148,6 +148,7 @@ export function createApiSessionSocketStub(options: {
             if (event === 'ping' && typeof callback === 'function') {
                 callback(resolveApiSessionSocketDefaultAck(event, args[0]));
             }
+            return undefined;
         }),
         timeout: vi.fn(() => socket),
         emitWithAck: vi.fn(async (event: string, payload: unknown) => {
