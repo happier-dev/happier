@@ -242,9 +242,10 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
             { accountId: admin.id, teamId: team.id, role: 'member' },
         ] });
         const plain = (value: unknown) => privacyKit.decodeBase64(encodePlainArtifactStoredContent(value));
+        const widgetHeader = { kind: WIDGET_DEFINITION_ARTIFACT_KIND_V1, v: 1, title: 'Folder widget' };
         const widget = await db.artifact.create({ data: {
-            id: randomUUID(), accountId: owner.id, kind: deriveArtifactStoredKindV1({ kind: WIDGET_DEFINITION_ARTIFACT_KIND_V1 }),
-            header: plain({ kind: WIDGET_DEFINITION_ARTIFACT_KIND_V1, v: 1, title: 'Folder widget' }),
+            id: randomUUID(), accountId: owner.id, kind: deriveArtifactStoredKindV1(widgetHeader),
+            header: plain(widgetHeader),
             body: plain({ body: 'Widget contents' }), writtenByOthers: false,
             dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER), headerVersion: 1, bodyVersion: 1,
         } });
@@ -266,7 +267,7 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
                 return ArtifactAccessGrantsListResponseV1Schema.parse(response.json());
             };
             const widgetAudience = () => readArtifactAudienceFactsV1({
-                current: { artifactId: widget.id, ownerAccountId: owner.id, access: 'owner', publicAudience: 'none' },
+                current: { artifactId: widget.id, header: widgetHeader, ownerAccountId: owner.id, access: 'owner', publicAudience: 'none' },
                 readGrants: roster,
             });
             const cursor = async (accountId: string) => (await db.accountChange.findUnique({
