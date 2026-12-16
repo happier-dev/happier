@@ -1,4 +1,4 @@
-import { createWorkBoardArtifactPortV1, buildWorkBoardArtifactHeaderV1, readWorkBoardArtifactSummaryV1, type WorkBoardArtifactTransportV1, type WorkBoardArtifactSummaryV1, type WorkBoardArtifactRevisionV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
+import { createWorkBoardArtifactPortV1, buildWorkBoardArtifactHeaderV1, readWorkBoardArtifactSummaryV1, type WorkBoardArtifactTransportV1, type WorkBoardArtifactSummaryV1, type WorkBoardArtifactRevisionV1, type WorkBoardArtifactV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { DEFAULT_WORK_BOARDS_V1, type WorkBoardIntentV1, type WorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import { createWorkBoardSaveQueue, projectDisplayedWorkBoards } from './workBoardSaveQueue';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -97,7 +97,9 @@ export function createWorkBoardAccountStore(transport: WorkBoardArtifactTranspor
             return item;
         }) };
     } };
-    const port = createWorkBoardArtifactPortV1(inventoryTransport, { shouldContinue, onBoard: acceptBoard });
+    // One save basis for this Account's readers and its save queue: an edit leaves without a pre-read.
+    const held = new Map<string, WorkBoardArtifactV1>();
+    const port = createWorkBoardArtifactPortV1(inventoryTransport, { shouldContinue, onBoard: acceptBoard, held });
     const queue = createWorkBoardSaveQueue({ port: { readBoard: port.readBoard, apply: async (intent, signal) => {
         const id = intent.kind === 'create' ? intent.board.id : intent.boardId;
         const write = port.apply(intent, signal);
@@ -229,7 +231,7 @@ export function createWorkBoardAccountStore(transport: WorkBoardArtifactTranspor
                     setBodyReadState(id, { status: 'loading', hasSnapshot: readBodies.has(id) });
                     const beforeRevision = revisions.get(id);
                     const beforeSummary = summaries.find(item => item.id === id);
-                    const reader = createWorkBoardArtifactPortV1(transport, { shouldContinue, onBoard: (boardId, board, revision, access) => {
+                    const reader = createWorkBoardArtifactPortV1(transport, { shouldContinue, held, onBoard: (boardId, board, revision, access) => {
                         // A write to another Board does not retire this exact read. The revision
                         // owner still prevents a delayed body from replacing its own newer write.
                         if (beforeRevision === revisions.get(boardId)

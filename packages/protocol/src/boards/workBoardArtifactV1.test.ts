@@ -337,4 +337,36 @@ describe('one Artifact per Board', () => {
         const row = b.rows.get('one')!;
         expect(() => readWorkBoardArtifactV1({ ...row, header: { kind: 'role.v1' } })).toThrowError('invalid_board_record');
     });
+
+    it('saves from the Board its readers hold, without a pre-read, and still re-reads when the held copy is behind', async () => {
+        const b = createWorkBoardArtifactBoundary([createWorkBoardV1({ id: 'one', name: 'One' })]);
+        const held = new Map();
+        await createWorkBoardArtifactPortV1(b.transport, { held }).readBoard('one');
+        const saves = createWorkBoardArtifactPortV1(b.transport, { held });
+        b.reads.length = 0;
+        await saves.apply({ kind: 'update', boardId: 'one', patch: { name: 'Two' } });
+        // The update is the first request; its acknowledged write is the next basis.
+        await saves.apply({ kind: 'update', boardId: 'one', patch: { name: 'Three' } });
+        expect(b.reads).toEqual([]);
+        expect(b.updates).toEqual(['one', 'one']);
+        // Another device wrote meanwhile: the expected revision refuses the held copy and one re-read decides.
+        const row = b.rows.get('one')!;
+        b.rows.set('one', { ...row, revision: { headerVersion: row.revision.headerVersion + 1, bodyVersion: row.revision.bodyVersion + 1 } });
+        await saves.apply({ kind: 'update', boardId: 'one', patch: { name: 'Four' } });
+        expect(b.reads).toEqual(['one']);
+        expect(readWorkBoardArtifactV1(b.rows.get('one')!)?.name).toBe('Four');
+    });
+
+    it('decides a private connection on a fresh read when the held Board was shared since', async () => {
+        const b = createWorkBoardArtifactBoundary([createWorkBoardV1({ id: 'one', name: 'One' })]);
+        const held = new Map();
+        await createWorkBoardArtifactPortV1(b.transport, { held }).readBoard('one');
+        // Shared from another device after this Account read it unshared.
+        b.rows.set('one', { ...b.rows.get('one')!, shared: true });
+        const selection = { service: { pluginId: 'com.acme.test', localId: 'cloud' }, accountId: 'private-author-account' };
+        await expect(createWorkBoardArtifactPortV1(b.transport, { held })
+            .apply({ kind: 'board_inputs', boardId: 'one', bindings: { cloud: { kind: 'value', value: selection } } }))
+            .rejects.toMatchObject({ code: 'widget_private_connection_selection' });
+        expect(b.updates).toEqual([]);
+    });
 });

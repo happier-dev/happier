@@ -174,7 +174,19 @@ export function createWorkBoardArtifactPortV1(transport: WorkBoardArtifactTransp
     /** `access` is the read's own grant fact, delivered with the body it describes. */
     onBoard?: (boardId: string, board: WorkBoardV1 | null, revision?: WorkBoardArtifactRevisionV1,
         access?: Readonly<{ canEdit: boolean; isShared: boolean; othersCanWrite: boolean }>) => void;
+    /**
+     * The newest Artifact this Account's ports read or wrote, shared by its readers and its save queue. An edit
+     * starts from it, so the save leaves as soon as it is issued instead of after a pre-read a closing page cancels;
+     * the update's expected revision still decides, and a mismatch re-reads.
+     */
+    held?: Map<string, WorkBoardArtifactV1>;
 }> = {}): WorkBoardArtifactPortV1 {
+    const hold = (artifact: WorkBoardArtifactV1) => {
+        const current = options.held?.get(artifact.artifactId);
+        if (current && (current.revision.headerVersion > artifact.revision.headerVersion
+            || current.revision.bodyVersion > artifact.revision.bodyVersion)) return;
+        options.held?.set(artifact.artifactId, artifact);
+    };
     const check = (signal?: AbortSignal) => {
         signal?.throwIfAborted();
         if (options.shouldContinue && !options.shouldContinue()) throw new WorkBoardMutationErrorV1('board_scope_retired');
@@ -184,6 +196,7 @@ export function createWorkBoardArtifactPortV1(transport: WorkBoardArtifactTransp
         try {
             const artifact = await transport.read(id, { signal });
             check(signal);
+            if (artifact) hold(artifact); else options.held?.delete(id);
             return artifact;
         } catch (error) {
             check(signal);
@@ -248,16 +261,24 @@ export function createWorkBoardArtifactPortV1(transport: WorkBoardArtifactTransp
         async apply(intent, signal, context) {
             const savedBy = artifactSavedByFromActionContextV1(context);
             const id = intent.kind === 'create' ? intent.board.id.trim() : intent.boardId;
+            let held = options.held?.get(id);
             for (;;) {
-                const artifact = await fetch(id, signal);
+                const fromHeld = held !== undefined;
+                const artifact = held ?? await fetch(id, signal);
+                held = undefined;
                 if (artifact === undefined) throw new WorkBoardMutationErrorV1('invalid_board_record');
                 const board = artifact ? readWorkBoardArtifactV1(artifact) : null;
                 if (artifact && !board) throw new WorkBoardMutationErrorV1('invalid_board_record');
                 if (artifact?.ownerAccountId && 'ref' in intent && 'surface' in intent.ref
                     && intent.ref.surface.accountId !== artifact.ownerAccountId) throw new WorkBoardMutationErrorV1('account_target_mismatch');
                 if (artifact && !boardAccess(artifact).canEdit) throw new WorkBoardMutationErrorV1('artifact_access_denied');
-                const applied = applyWorkBoardIntentV1(board ? { v: 1, boards: [board] } : DEFAULT_WORK_BOARDS_V1, intent,
-                    { shared: artifact ? boardAccess(artifact).isShared : false });
+                const basis = board ? { v: 1 as const, boards: [board] } : DEFAULT_WORK_BOARDS_V1;
+                const shared = artifact ? boardAccess(artifact).isShared : false;
+                if (fromHeld && !shared) {
+                    // A held basis can predate a share. An edit a shared Board would refuse is decided on a fresh read.
+                    try { applyWorkBoardIntentV1(basis, intent, { shared: true }); } catch { continue; }
+                }
+                const applied = applyWorkBoardIntentV1(basis, intent, { shared });
                 if (applied.status !== 'applied') throw new WorkBoardMutationErrorV1('board_not_found');
                 const next = applied.boards.boards[0] ?? null;
                 check(signal);
@@ -278,6 +299,9 @@ export function createWorkBoardArtifactPortV1(transport: WorkBoardArtifactTransp
                     : await transport.delete(id, { expectedRevision: artifact.revision, signal });
                 check(signal);
                 if (result.ok) {
+                    if (next && result.revision) hold({ ...artifact, header: { ...artifact.header, ...buildWorkBoardArtifactHeaderV1(next) },
+                        body: JSON.stringify(next), revision: result.revision });
+                    else options.held?.delete(id);
                     options.onBoard?.(id, next, result.revision, boardAccess(artifact));
                     return applied.boards;
                 }

@@ -924,6 +924,14 @@ export async function createArtifact(
 }
 
 /**
+ * Browsers cancel an ordinary request when its page closes. A keepalive update outlives the page, but the
+ * platform admits at most 64 KiB of keepalive bodies in flight per page and rejects any request past that, so an
+ * update rides keepalive only while it fits beside the ones already leaving.
+ */
+const KEEPALIVE_BODY_QUOTA_BYTES = 64 * 1024;
+let keepaliveBodyBytesInFlight = 0;
+
+/**
  * Update an existing artifact
  */
 type ArtifactWriteAuthorityOptions = Readonly<{ authorityCeiling?: 'account_automation' }>;
@@ -960,16 +968,27 @@ export async function updateArtifact(
                 body: request.body, expectedBodyVersion: request.expectedBodyVersion,
                 provenance: request.provenance, provenanceDataEncryptionKey: request.provenanceDataEncryptionKey,
                 expectedOwnerContentPublicKeyFingerprint: request.expectedOwnerContentPublicKeyFingerprint }, request.blob.content, scopedOptions)
-            : await artifactRequest(path, {
-            method: 'POST',
-            ...(opts.signal ? { signal: opts.signal } : {}),
-            headers: {
-                'Authorization': `Bearer ${credentials.token}`,
-                'Content-Type': 'application/json',
-                ...(opts.authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: opts.authorityCeiling } : {}),
-            },
-            body: JSON.stringify(request)
-        }, { includeAuth: false, retry: 'none' });
+            : await (async () => {
+                const body = JSON.stringify(request);
+                const bytes = new TextEncoder().encode(body).byteLength;
+                const keepalive = keepaliveBodyBytesInFlight + bytes <= KEEPALIVE_BODY_QUOTA_BYTES;
+                if (keepalive) keepaliveBodyBytesInFlight += bytes;
+                try {
+                    return await artifactRequest(path, {
+                        method: 'POST',
+                        ...(opts.signal ? { signal: opts.signal } : {}),
+                        ...(keepalive ? { keepalive: true } : {}),
+                        headers: {
+                            'Authorization': `Bearer ${credentials.token}`,
+                            'Content-Type': 'application/json',
+                            ...(opts.authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: opts.authorityCeiling } : {}),
+                        },
+                        body,
+                    }, { includeAuth: false, retry: 'none' });
+                } finally {
+                    if (keepalive) keepaliveBodyBytesInFlight -= bytes;
+                }
+            })();
 
         if (!response.ok) {
             if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {

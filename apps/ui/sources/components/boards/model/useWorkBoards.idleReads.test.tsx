@@ -183,7 +183,7 @@ describe('Board body reads', () => {
         } finally { await hook.unmount(); }
     });
 
-    it('switches an open Board layout with one validated read and one write, and reads nothing back', async () => {
+    it('switches an open Board layout with one write from the Board it holds, and reads nothing back', async () => {
         const id = '22222222-2222-4222-8222-222222222224';
         const executor = createDefaultActionExecutor();
         const context = { serverId: runtime.serverId, surface: 'ui', bypassApprovals: true } as const;
@@ -205,10 +205,10 @@ describe('Board body reads', () => {
             const reads = requests.filter(request => request === `GET ${exact}` || request === 'POST /v1/artifacts/read');
             const grants = requests.filter(request => request === `GET ${exact}/access/grants`);
             const writes = requests.filter(request => request === `POST ${exact}`);
-            // The CAS write is validated against exactly one read of the Board (with its audience);
-            // its own acknowledged revision is not read back.
+            // The CAS write starts from the Board the open view already read, so it leaves at once; its expected
+            // revision still decides, and its own acknowledged revision is not read back.
             expect({ reads: reads.length, grants: grants.length, writes: writes.length }, requests.join(' | '))
-                .toEqual({ reads: 1, grants: 1, writes: 1 });
+                .toEqual({ reads: 0, grants: 0, writes: 1 });
         } finally { await hook.unmount(); }
     });
 
