@@ -216,7 +216,7 @@ export function enableContentTypeParsers(
 
 export function registerApiRoutes(typed: Fastify, params: Readonly<{
     voiceBridgeCallbacksReady?: ServerRoleVoiceMint['voiceBridgeCallbacksReady'];
-    onHostedVoiceLeaseCommitted?: () => void;
+    onHostedVoiceLeaseCommitted?: ServerRoleVoiceMint['onHostedVoiceLeaseCommitted'];
     resolveHomeSearchCapability?: () => ReturnType<HomeSearchLifecycle['capability']> | undefined;
     homeConnectionDescriptorContinuityStore?: HomeConnectionDescriptorContinuityStore | null;
     authEmailDelivery?: AuthEmailDelivery;

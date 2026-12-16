@@ -40,6 +40,48 @@ it('publishes the retained due-work kinds when only the API publisher reconnects
     expect(redis.publish.mock.calls).toEqual([['test-deployment#due-work', 'schedule,reply,voice']]);
 });
 
+it('carries the earliest committed Voice mint deadline through Redis and reconciles on subscriber catch-up', async () => {
+    vi.useFakeTimers();
+    const redis = startPublisher();
+    const earlierDeadline = Date.now() + 30_000;
+    const laterDeadline = earlierDeadline + 30_000;
+    redis.status = 'reconnecting';
+    emitHostedVoiceMintWake(laterDeadline);
+    emitHostedVoiceMintWake(earlierDeadline);
+    emitHostedVoiceMintWake(laterDeadline);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(redis.publish.mock.calls).toEqual([]);
+
+    redis.status = 'ready';
+    redis.emit('ready');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(redis.publish.mock.calls).toHaveLength(1);
+    const [channel, message] = redis.publish.mock.calls[0]!;
+    stop?.();
+
+    const connection = Object.assign(new EventEmitter(), {
+        status: 'ready',
+        subscribe: vi.fn<(channel: string) => Promise<number>>().mockResolvedValue(1),
+        disconnect: vi.fn(),
+    });
+    getRedisClient.mockReturnValue({ duplicate: () => connection });
+    const committedDeadlines: Array<number | undefined> = [];
+    const worker = startSplitRoleWakes('test-deployment', (deadlineMs?: number) => committedDeadlines.push(deadlineMs));
+    stop = worker.stop;
+    await worker.ready;
+    connection.emit('message', channel, message);
+    // The undated token also reaches any worker still running the preceding decoder.
+    expect(message.split(',')).toContain('voice');
+    expect(committedDeadlines).toEqual([earlierDeadline]);
+
+    connection.emit('message', channel, 'voice');
+    expect(committedDeadlines).toEqual([earlierDeadline, undefined]);
+    connection.emit('close');
+    connection.emit('ready');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(committedDeadlines).toEqual([earlierDeadline, undefined, undefined]);
+});
+
 it('retries rejected publishes with backoff while the Redis connection stays ready', async () => {
     vi.useFakeTimers();
     const redis = startPublisher();

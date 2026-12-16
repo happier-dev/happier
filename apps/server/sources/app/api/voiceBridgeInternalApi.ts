@@ -7,7 +7,7 @@ import { registerVoiceBridgeLeaseRoutes } from "./routes/voice/registerVoiceBrid
 import { log } from "@/utils/logging/log";
 
 /** Callback ingress has its own explicit bind and is never registered on public HTTP/Iroh. */
-export async function startVoiceBridgeInternalApi(env: NodeJS.ProcessEnv = process.env, onLeaseCommitted?: () => void) {
+export async function startVoiceBridgeInternalApi(env: NodeJS.ProcessEnv = process.env, onLeaseCommitted?: (deadlineMs: number) => void) {
     const rawPort = env.VOICE_BRIDGE_INTERNAL_PORT?.trim();
     if (!rawPort) return null;
     const port = Number(rawPort);

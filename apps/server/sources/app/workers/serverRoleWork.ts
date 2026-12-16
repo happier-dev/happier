@@ -23,7 +23,7 @@ async function listenPrivately(start: () => Promise<Stop>, module: string): Prom
 
 export type ServerRoleVoiceMint = Readonly<{
     voiceBridgeCallbacksReady: (signal: AbortSignal) => boolean | Promise<boolean>;
-    onHostedVoiceLeaseCommitted: () => void;
+    onHostedVoiceLeaseCommitted: (deadlineMs: number) => void;
 }>;
 
 export function prepareServerRoleWork({ env, role, roles, redisChannelPrefix }: Readonly<{
@@ -39,14 +39,14 @@ export function prepareServerRoleWork({ env, role, roles, redisChannelPrefix }: 
     let sweeper: ReturnType<typeof startHostedVoiceLeaseSweeper> | undefined;
     let callbacks: Awaited<ReturnType<typeof startVoiceBridgeInternalApi>> = null;
     const voiceReady = () => callbacks?.server.listening === true;
-    const onHostedVoiceLeaseCommitted = () => {
-        if (role === 'api') emitHostedVoiceMintWake();
-        else sweeper?.wake();
+    const onHostedVoiceLeaseCommitted = (deadlineMs: number) => {
+        if (role === 'api') emitHostedVoiceMintWake(deadlineMs);
+        else sweeper?.wake(deadlineMs);
     };
 
     const wakes = redisChannelPrefix && (role === 'api' ||
         (role === 'worker' && (roles.has('runtime_worker') || roles.has('connection_worker'))))
-        ? startSplitRoleWakes(redisChannelPrefix, role === 'worker' ? () => sweeper?.wake() : undefined)
+        ? startSplitRoleWakes(redisChannelPrefix, role === 'worker' ? (deadlineMs) => sweeper?.wake(deadlineMs) : undefined)
         : undefined;
 
     return {

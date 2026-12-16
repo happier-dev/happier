@@ -5,32 +5,12 @@ import { getDbProviderFromEnv } from "@/storage/prisma";
 import { storageSql } from "@/storage/storageSql";
 import { log } from "@/utils/logging/log";
 import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
-import { hostedVoiceLeaseHeartbeatWhere, voiceReconnectWindowMs } from "./hostedVoiceLeaseLifecycle";
+import { getHostedVoiceLeaseRecoveryDeadlineMs, hostedVoiceLeaseHeartbeatWhere, voiceReconnectWindowMs } from "./hostedVoiceLeaseLifecycle";
 import { inHostedVoiceWrite } from "./inHostedVoiceWrite";
 
 /** Bounded sweep batch size so stale/expired lease storms never hold Serializable locks across unbounded sets. */
 export const HOSTED_VOICE_LEASE_SWEEP_BATCH_SIZE = 100;
 const MAX_TIMEOUT_MS = 2_147_483_647;
-
-function computeLeaseNextDeadlineMs(
-    lease: Readonly<{
-        expiresAt?: Date | null;
-        claimedAt?: Date | null;
-        lastHeartbeatAt?: Date | null;
-        endedAt?: Date | null;
-    }>,
-    fallbackMs: number,
-): number {
-    let deadlineMs = lease.expiresAt instanceof Date ? lease.expiresAt.getTime() : Number.POSITIVE_INFINITY;
-    if (lease.endedAt instanceof Date) {
-        deadlineMs = Math.min(deadlineMs, lease.endedAt.getTime() + voiceReconnectWindowMs);
-    } else if (lease.claimedAt instanceof Date) {
-        const heartbeatAt = lease.lastHeartbeatAt instanceof Date ? lease.lastHeartbeatAt : lease.claimedAt;
-        // A live bridge can report its final duration just after the hard deadline.
-        deadlineMs = heartbeatAt.getTime() + voiceHeartbeatGraceMs;
-    }
-    return Number.isFinite(deadlineMs) ? deadlineMs : fallbackMs;
-}
 
 export type HostedVoiceLeaseSweepResult = Readonly<{
     hasRemaining: boolean;
@@ -117,7 +97,7 @@ export async function sweepHostedVoiceLeasesWithNextDeadline(now = new Date()): 
     if (earliestByExpiry === null) {
         return { hasRemaining: false, nextSweepAt: null };
     }
-    let nextDeadlineMs = computeLeaseNextDeadlineMs(earliestByExpiry, retryAtMs);
+    let nextDeadlineMs = getHostedVoiceLeaseRecoveryDeadlineMs(earliestByExpiry, retryAtMs);
     const [earliestEnded, earliestHeartbeated, earliestClaimedOnly, earliestRelevantExpiry] = await Promise.all([
         db.voiceSessionLease.findFirst({
             where: { ...unsettled, ...claimed, endedAt: { not: null } },
@@ -143,7 +123,7 @@ export async function sweepHostedVoiceLeasesWithNextDeadline(now = new Date()): 
     ]);
     for (const candidate of [earliestEnded, earliestHeartbeated, earliestClaimedOnly, earliestRelevantExpiry]) {
         if (candidate) {
-            nextDeadlineMs = Math.min(nextDeadlineMs, computeLeaseNextDeadlineMs(candidate, retryAtMs));
+            nextDeadlineMs = Math.min(nextDeadlineMs, getHostedVoiceLeaseRecoveryDeadlineMs(candidate, retryAtMs));
         }
     }
     if (hadSettlementRefusal && nextDeadlineMs <= now.getTime()) {
@@ -158,12 +138,12 @@ export async function sweepHostedVoiceLeases(now = new Date()): Promise<boolean>
 }
 
 /** Recover missed bridge callbacks at each lease's exact earliest deadline, independently of private ingress. */
-export function startHostedVoiceLeaseSweeper(): { wake: () => void; stop: () => Promise<void> } {
+export function startHostedVoiceLeaseSweeper(): { wake: (deadlineMs?: number) => void; stop: () => Promise<void> } {
     let active: Promise<void> | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let scheduledAtMs = Number.POSITIVE_INFINITY;
     let stopped = false;
-    let wakeRequested = false;
+    let wakeRequestedAtMs = Number.POSITIVE_INFINITY;
 
     const clearTimer = () => {
         if (timer !== undefined) {
@@ -190,11 +170,11 @@ export function startHostedVoiceLeaseSweeper(): { wake: () => void; stop: () => 
     const run = () => {
         if (stopped || active) return;
         clearTimer();
-        wakeRequested = false;
-        let nextSweepAtMs: number | null = null;
+        wakeRequestedAtMs = Number.POSITIVE_INFINITY;
+        let nextSweepAtMs = Number.POSITIVE_INFINITY;
         active = sweepHostedVoiceLeasesWithNextDeadline()
             .then(result => {
-                nextSweepAtMs = result.nextSweepAt ? result.nextSweepAt.getTime() : null;
+                nextSweepAtMs = result.nextSweepAt?.getTime() ?? Number.POSITIVE_INFINITY;
             })
             .catch(() => {
                 nextSweepAtMs = Date.now() + voiceHeartbeatIntervalMs;
@@ -202,22 +182,17 @@ export function startHostedVoiceLeaseSweeper(): { wake: () => void; stop: () => 
             })
             .finally(() => {
                 active = null;
-                if (stopped) return;
-                if (wakeRequested) {
-                    scheduleAt(Date.now());
-                } else if (nextSweepAtMs !== null) {
-                    scheduleAt(nextSweepAtMs);
-                }
+                const targetAtMs = Math.min(nextSweepAtMs, wakeRequestedAtMs);
+                if (Number.isFinite(targetAtMs)) scheduleAt(targetAtMs);
             });
     };
     run();
     return {
-        wake() {
+        wake(deadlineMs = Date.now()) {
             if (stopped) return;
-            // A commit can land after the active sweep has read its last lease,
-            // or introduce a deadline earlier than the currently armed timer.
-            wakeRequested = true;
-            if (!active) scheduleAt(Date.now());
+            // A commit after the active pass's snapshot must survive until it rearms.
+            wakeRequestedAtMs = Math.min(wakeRequestedAtMs, deadlineMs);
+            scheduleAt(wakeRequestedAtMs);
         },
         async stop() {
             stopped = true;

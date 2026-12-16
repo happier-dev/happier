@@ -62,7 +62,7 @@ async function lockAccountForMint(tx: Tx, accountId: string): Promise<void> {
 export function registerVoiceMintRoute(
     app: Fastify,
     voiceBridgeCallbacksReady: ServerRoleVoiceMint["voiceBridgeCallbacksReady"],
-    onLeaseCommitted?: () => void,
+    onLeaseCommitted?: (deadlineMs: number) => void,
 ): void {
     app.post("/v1/voice/token", {
         preHandler: app.authenticate,
@@ -222,7 +222,7 @@ export function registerVoiceMintRoute(
                     },
                     select: { id: true },
                 });
-                if (onLeaseCommitted) afterTx(tx, onLeaseCommitted);
+                if (onLeaseCommitted) afterTx(tx, () => onLeaseCommitted(expiresAt.getTime()));
                 return { ok: true as const, leaseId, bindingNonce, expiresAt, reservedSeconds, deadlineCause };
             }, { accountId: userId, globalMintCap: Number.isFinite(globalCapSeconds) });
 

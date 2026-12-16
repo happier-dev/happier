@@ -142,24 +142,29 @@ type DueWake = 'schedule' | 'reply' | 'voice';
 let dueWake: Readonly<{
     channel: string;
     publisher?: ReturnType<typeof startDueWakePublisher>;
-    worker?: { wakeVoice: () => void; initial: (subscribed: boolean) => boolean };
+    worker?: { wakeVoice: (deadlineMs?: number) => void; initial: (subscribed: boolean) => boolean };
 }> | undefined;
 
-function deliverDueWake(kind: DueWake): void {
+function deliverDueWake(kind: DueWake, deadlineMs?: number): void {
     if (kind === 'voice') {
-        dueWake?.worker?.wakeVoice();
+        dueWake?.worker?.wakeVoice(deadlineMs);
         return;
     }
     for (const listener of kind === 'schedule' ? listeners : replyHandoffListeners) listener();
 }
 
 function startDueWakePublisher(channel: string) {
-    const pending = new Set<DueWake>();
+    const pending = new Map<DueWake, number | null>();
     let client: ReturnType<typeof getRedisClient> | undefined;
     let flushing = false;
     let consecutiveFailures = 0;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let stopped = false;
+
+    function mergePending(kind: DueWake, deadlineMs: number | null): void {
+        const previous = pending.get(kind);
+        pending.set(kind, previous === null || deadlineMs === null ? null : Math.min(previous ?? deadlineMs, deadlineMs));
+    }
 
     function scheduleFlush(): void {
         if (stopped || flushing || retryTimer || pending.size === 0) return;
@@ -171,21 +176,23 @@ function startDueWakePublisher(channel: string) {
                 client.on('ready', scheduleFlush);
             }
             const redis = client;
-            // Hold one set of wake kinds across a publisher-only outage.
+            // Retain one pending wake per kind across a publisher-only outage.
             if (redis.status !== 'ready') {
                 flushing = false;
                 return;
             }
             const batch = [...pending];
             pending.clear();
-            void redis.publish(channel, batch.join(',')).then(() => {
+            // Keep the bare kind so old subscribers still reconcile the committed work.
+            const message = batch.map(([kind, deadlineMs]) => deadlineMs === null ? kind : `${kind},${kind}:${deadlineMs}`).join(',');
+            void redis.publish(channel, message).then(() => {
                 flushing = false;
                 consecutiveFailures = 0;
                 scheduleFlush();
             }, () => {
                 flushing = false;
                 if (stopped) return;
-                for (const kind of batch) pending.add(kind);
+                for (const [kind, deadlineMs] of batch) mergePending(kind, deadlineMs);
                 consecutiveFailures += 1;
                 if (consecutiveFailures === 1) {
                     warn({ module: 'due-work-wake' }, 'Could not publish committed due-work wake');
@@ -205,8 +212,8 @@ function startDueWakePublisher(channel: string) {
     }
 
     return {
-        publish(kind: DueWake) {
-            pending.add(kind);
+        publish(kind: DueWake, deadlineMs: number | null = null) {
+            mergePending(kind, deadlineMs);
             scheduleFlush();
         },
         stop() {
@@ -222,8 +229,8 @@ function publishDueWake(kind: DueWake): void {
     dueWake?.publisher?.publish(kind);
 }
 
-export function emitHostedVoiceMintWake(): void {
-    publishDueWake('voice');
+export function emitHostedVoiceMintWake(deadlineMs?: number): void {
+    dueWake?.publisher?.publish('voice', deadlineMs);
 }
 
 function subscribeDueWakeChannel(connection: NonNullable<typeof hostedPresetSubscriber>): void {
@@ -266,8 +273,15 @@ function ensureWakeSubscriber(redisClient?: HostedPresetRedisClient): NonNullabl
     });
     connection.on('message', (channel, message) => {
         if (channel === dueWake?.channel) {
-            for (const kind of message.split(',')) {
-                if (kind === 'schedule' || kind === 'reply' || kind === 'voice') deliverDueWake(kind);
+            const kinds = message.split(',');
+            for (const kind of kinds) {
+                if (kind === 'schedule' || kind === 'reply') deliverDueWake(kind);
+            }
+            if (kinds.includes('voice')) {
+                const token = kinds.find(kind => kind.startsWith('voice:'));
+                const deadlineMs = token && Number(token.slice('voice:'.length));
+                deliverDueWake('voice', typeof deadlineMs === 'number' && Number.isSafeInteger(deadlineMs) && deadlineMs > 0
+                    ? deadlineMs : undefined);
             }
             return;
         }
@@ -311,7 +325,7 @@ function closeWakeSubscriberIfIdle(): void {
 }
 
 /** One split-role connection owner. API processes publish and the singleton worker subscribes. */
-export function startSplitRoleWakes(channelPrefix: string, voiceWake?: () => void) {
+export function startSplitRoleWakes(channelPrefix: string, voiceWake?: (deadlineMs?: number) => void) {
     let resolve!: () => void;
     const ready = new Promise<void>((complete) => { resolve = complete; });
     let initializing = true;

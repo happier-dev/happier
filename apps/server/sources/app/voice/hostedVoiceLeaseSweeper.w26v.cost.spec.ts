@@ -149,4 +149,39 @@ describe("hostedVoiceLeaseSweeper W26-V exact-deadline arming cost contract", ()
             await sweeper.stop();
         }
     });
+
+    it("keeps the earliest committed deadline from a wake during a sweep and replaces it with an earlier one", async () => {
+        const { startHostedVoiceLeaseSweeper } = await import("./hostedVoiceLeaseSweeper");
+        const startedAt = Date.now();
+        const firstRead = Promise.withResolvers<null>();
+        dbMocks.db.voiceSessionLease.findMany.mockResolvedValue([]);
+        dbMocks.db.voiceSessionLease.findFirst.mockReturnValueOnce(firstRead.promise).mockResolvedValue(null);
+
+        const sweeper = startHostedVoiceLeaseSweeper();
+        try {
+            await vi.advanceTimersByTimeAsync(0);
+            expect(dbMocks.db.voiceSessionLease.findFirst).toHaveBeenCalledTimes(1);
+
+            // The active pass has already taken its snapshot when these commits arrive.
+            sweeper.wake(startedAt + 120_000);
+            sweeper.wake(startedAt + 90_000);
+            firstRead.resolve(null);
+            await vi.advanceTimersByTimeAsync(89_999);
+            expect(dbMocks.db.voiceSessionLease.findFirst).toHaveBeenCalledTimes(1);
+            await vi.advanceTimersByTimeAsync(1);
+            expect(dbMocks.db.voiceSessionLease.findFirst).toHaveBeenCalledTimes(2);
+
+            sweeper.wake(startedAt + 210_000);
+            sweeper.wake(startedAt + 150_000);
+            await vi.advanceTimersByTimeAsync(59_999);
+            expect(dbMocks.db.voiceSessionLease.findFirst).toHaveBeenCalledTimes(2);
+            await vi.advanceTimersByTimeAsync(1);
+            expect(dbMocks.db.voiceSessionLease.findFirst).toHaveBeenCalledTimes(3);
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(dbMocks.db.voiceSessionLease.findFirst).toHaveBeenCalledTimes(3);
+        } finally {
+            firstRead.resolve(null);
+            await sweeper.stop();
+        }
+    });
 });

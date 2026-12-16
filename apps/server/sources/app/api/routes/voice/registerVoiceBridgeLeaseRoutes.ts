@@ -3,7 +3,7 @@ import { z } from "zod/mini";
 import { emptyHostedVoiceProviderUsage, hostedVoiceProviderUsageSchema } from "@happier-dev/protocol/voice/hostedVoice";
 import { afterTx, inTx } from "@/storage/inTx";
 import { inHostedVoiceLeaseWrite } from "@/app/voice/inHostedVoiceWrite";
-import { hostedVoiceHeartbeatCutoff, mergeHostedVoiceProviderUsage, voiceReconnectWindowMs } from "@/app/voice/hostedVoiceLeaseLifecycle";
+import { getHostedVoiceLeaseRecoveryDeadlineMs, hostedVoiceHeartbeatCutoff, mergeHostedVoiceProviderUsage, voiceReconnectWindowMs } from "@/app/voice/hostedVoiceLeaseLifecycle";
 import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { Fastify } from "../../types";
@@ -22,7 +22,7 @@ const notFound = { ok: false, reason: "not_found" } as const;
 
 export function registerVoiceBridgeLeaseRoutes(
     app: Fastify,
-    onLeaseCommitted?: () => void,
+    onLeaseCommitted?: (deadlineMs: number) => void,
     secret = process.env.VOICE_BRIDGE_INTERNAL_SECRET?.trim(),
 ): void {
     const authorize = async (request: FastifyRequest, reply: FastifyReply) => {
@@ -72,20 +72,23 @@ export function registerVoiceBridgeLeaseRoutes(
 
             // The observed expiry also makes a concurrent unclaimed release win if it writes first.
             // The previous socket id fences late reports and simultaneous reconnects.
+            const claimedAt = lease.claimedAt ?? now;
             const claim = await tx.voiceSessionLease.updateMany({
                 where: {
                     ...available, expiresAt: lease.expiresAt,
                     providerConversationId: lease.providerConversationId, endedAt: lease.endedAt,
                 },
                 data: {
-                    providerConversationId: sessionId, claimedAt: lease.claimedAt ?? now,
+                    providerConversationId: sessionId, claimedAt,
                     attestedDurationSeconds, endedAt: null, lastHeartbeatAt: now,
                 },
             });
             if (claim.count === 0) return conflict;
             const providerUsage = lease.providerUsage === null ? emptyHostedVoiceProviderUsage
                 : hostedVoiceProviderUsageSchema.parse(lease.providerUsage);
-            if (onLeaseCommitted) afterTx(tx, onLeaseCommitted);
+            if (onLeaseCommitted) {
+                afterTx(tx, () => onLeaseCommitted(getHostedVoiceLeaseRecoveryDeadlineMs({ claimedAt, lastHeartbeatAt: now })));
+            }
             return { ok: true, reservedSeconds: lease.reservedSeconds, attestedDurationSeconds, providerUsage } as const;
         });
         if (result.ok) return reply.send(result);
@@ -129,15 +132,18 @@ export function registerVoiceBridgeLeaseRoutes(
         const found = await inHostedVoiceLeaseWrite(leaseId, "close", async (tx, lease) => {
             if (!matchesSocket(lease, sessionId) || !lease.claimedAt) return false;
             if (lease.endedAt) return true;
+            const endedAt = new Date(Math.max(lease.claimedAt.getTime(), Math.min(endedAtMs, Date.now(), lease.expiresAt.getTime())));
             const close = await tx.voiceSessionLease.updateMany({
                 where: admitted(leaseId, sessionId),
                 data: {
                     attestedDurationSeconds: Math.min(lease.reservedSeconds, Math.max(lease.attestedDurationSeconds ?? 0, durationSeconds)),
                     providerUsage: mergeHostedVoiceProviderUsage(lease.providerUsage, providerUsage),
-                    endedAt: new Date(Math.max(lease.claimedAt.getTime(), Math.min(endedAtMs, Date.now(), lease.expiresAt.getTime()))),
+                    endedAt,
                 },
             });
-            if (close.count > 0 && onLeaseCommitted) afterTx(tx, onLeaseCommitted);
+            if (close.count > 0 && onLeaseCommitted) {
+                afterTx(tx, () => onLeaseCommitted(getHostedVoiceLeaseRecoveryDeadlineMs({ expiresAt: lease.expiresAt, endedAt })));
+            }
             return true;
         });
         return found ? reply.send({ ok: true as const }) : reply.code(404).send(notFound);

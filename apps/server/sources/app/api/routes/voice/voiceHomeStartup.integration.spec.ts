@@ -160,7 +160,7 @@ it("starts recovery of expired attested leases even with the private listener di
     })).toEqual([{ leaseId: expired.id, durationSeconds: 20 }]);
 });
 
-it("sweeps once on startup, stays idle with no leases, and wakes for committed mint and claim", async () => {
+it("keeps committed mint, claim and close off the lease scan until the due deadline", async () => {
     const { account, mint } = await createMintAccount();
     const bindProbe = createServer();
     const listening = once(bindProbe, "listening");
@@ -192,15 +192,14 @@ it("sweeps once on startup, stays idle with no leases, and wakes for committed m
         const granted = await admitted.json() as { leaseId: string; expiresAtMs: number };
         expect(granted).toMatchObject({ allowed: true, leaseId: expect.any(String), expiresAtMs: expect.any(Number) });
         await vi.advanceTimersByTimeAsync(0);
-        await vi.waitFor(() => expect(leaseReads).toBe(2));
         await vi.advanceTimersByTimeAsync(granted.expiresAtMs - Date.now() - 1);
-        expect(leaseReads).toBe(2);
+        expect(leaseReads, "mint does not scan before the committed expiry").toBe(1);
 
         // An unclaimed mint stops needing recovery at its reservation deadline.
         await vi.advanceTimersByTimeAsync(1);
-        await vi.waitFor(() => expect(leaseReads).toBe(3));
+        await vi.waitFor(() => expect(leaseReads).toBe(2));
         await vi.advanceTimersByTimeAsync(4 * voiceHeartbeatIntervalMs);
-        expect(leaseReads).toBe(3);
+        expect(leaseReads).toBe(2);
 
         // A callback can reach this Home for a lease minted by a different replica.
         const now = new Date();
@@ -209,8 +208,8 @@ it("sweeps once on startup, stays idle with no leases, and wakes for committed m
             providerBindingNonce: "fixture-remote-mint", grantedBy: "free", reservedSeconds: 30,
             expiresAt: new Date(now.getTime() + 2 * voiceHeartbeatIntervalMs),
         } });
-        const post = (action: string, payload: object) => fetch(
-            `http://127.0.0.1:${address.port}/internal/voice/leases/${lease.id}/${action}`,
+        const post = (action: string, payload: object, leaseId = lease.id) => fetch(
+            `http://127.0.0.1:${address.port}/internal/voice/leases/${leaseId}/${action}`,
             { method: "POST", headers: {
                 authorization: `Bearer ${hostedVoiceBridgeTestEnv.VOICE_BRIDGE_INTERNAL_SECRET}`,
                 "content-type": "application/json",
@@ -223,7 +222,7 @@ it("sweeps once on startup, stays idle with no leases, and wakes for committed m
         expect(await claimed.json()).toMatchObject({ ok: true, reservedSeconds: 30, attestedDurationSeconds: 0 });
         // Keep the heartbeat live beyond signed expiry to exercise the final report's ownership.
         await vi.advanceTimersByTimeAsync(1000);
-        await vi.waitFor(() => expect(leaseReads).toBe(4));
+        expect(leaseReads, "claim does not scan before the committed heartbeat grace").toBe(2);
         const heartbeat = await post("heartbeat", { sessionId, durationSeconds: 9 });
         expect(heartbeat.status).toBe(200);
         expect(await heartbeat.json()).toEqual({ ok: true });
@@ -245,6 +244,19 @@ it("sweeps once on startup, stays idle with no leases, and wakes for committed m
 
         const finalMint = await mint(app.listeningOrigin);
         expect(finalMint.status).toBe(200);
+        const finalLease = await finalMint.json() as { leaseId: string; expiresAtMs: number };
+        const finalStartedAt = Date.now();
+        expect((await post("claim", { sessionId: "early-close" }, finalLease.leaseId)).status).toBe(200);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect((await post("close", { sessionId: "early-close", startedAtMs: finalStartedAt,
+            endedAtMs: Date.now(), durationSeconds: 1 }, finalLease.leaseId)).status).toBe(200);
+        await vi.advanceTimersByTimeAsync(finalLease.expiresAtMs - Date.now() - 1);
+        expect(leaseReads, "close does not scan before the committed recovery deadline").toBe(readsAfterSettlement);
+        await vi.advanceTimersByTimeAsync(1);
+        await vi.waitFor(async () => expect(await db.voiceConversation.findUnique({ where: { leaseId: finalLease.leaseId } }))
+            .toMatchObject({ durationSeconds: 1, providerConversationId: "early-close" }));
+        expect(leaseReads).toBe(readsAfterSettlement + 1);
+
         await stopApi();
         const readsOnClose = leaseReads;
         await vi.advanceTimersByTimeAsync(4 * voiceHeartbeatIntervalMs);
