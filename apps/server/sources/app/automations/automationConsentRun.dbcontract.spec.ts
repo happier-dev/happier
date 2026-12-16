@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER,
     encodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER, AutomationDefinitionCreateRequestSchema,
-    sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol';
+    AutomationTriggerIdSchema, sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol';
 import { AutomationActionAdmitRequestV1Schema } from '@happier-dev/protocol/automations/automationActionOccurrenceV1';
 import { PROJECT_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { decodeBase64 } from 'privacy-kit';
@@ -111,7 +111,7 @@ describe('Consent Run admission (real database)', () => {
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } });
         const workflow = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '/check-author-workspace', prompt: 'Check' });
         const sourceId = randomUUID();
-        const sourceTriggerId = randomUUID();
+        const sourceTriggerId = AutomationTriggerIdSchema.parse(randomUUID());
         const sourceTrigger = { kind: 'action', actionIds: ['plugins.install'], phase: 'before', mode: 'wait' } as const;
         const definitionEnvelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
             binding: { v: 1, automationId: sourceId, triggerId: sourceTriggerId, triggerRevision: 1, triggerKind: 'action' },
