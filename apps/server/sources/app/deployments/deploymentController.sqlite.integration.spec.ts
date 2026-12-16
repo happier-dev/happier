@@ -281,11 +281,26 @@ describe('storage-only Environment controller assignment', () => {
             protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', controllerMachineId: machine.id,
         }));
         if (!created.ok) throw new Error(created.error);
+        const retiringSource = await createSource(creator.id, 'Account Source to erase');
+        if (!retiringSource.ok) throw new Error(retiringSource.error);
+        const retiringMachine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: successor.id,
+            ...publishedMachine, installationId: crypto.randomUUID(), active: false } });
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: successor.id,
+            machineId: retiringMachine.id, principal: { kind: 'account', accountId: creator.id }, level: 'admin' })))
+            .toMatchObject({ kind: 'saved' });
+        const retiringContent = await createReference(creator.id, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, environmentContent.v, false);
+        const retiring = await inTx(tx => createDeploymentEnvironmentInTx(tx, creator.id, {
+            ...retiringContent, serverId, projectSourceId: retiringSource.source.id, requestKey: crypto.randomUUID(),
+            protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', controllerMachineId: retiringMachine.id,
+        }));
+        if (!retiring.ok) throw new Error(retiring.error);
+        await expect(inTx(tx => hasActiveDeploymentControllerAssignment(tx, retiringMachine.id))).resolves.toBe(true);
         expect(await inTx(tx => deleteProjectSourceInTx(tx, creator.id, {
             serverId, sourceId: source.source.id, expectedRevision: source.source.revision,
         }))).toMatchObject({ ok: true });
         const installedController = () => inTx(tx => hasActiveDeploymentControllerAssignment(tx, machine.id));
         await expect(installedController()).resolves.toBe(true);
+        const custodianCursor = (await db.account.findUniqueOrThrow({ where: { id: successor.id }, select: { seq: true } })).seq;
 
         await expect(deleteAccountForErasure({ accountId: creator.id })).resolves.toEqual({ status: 'deleted' });
         await expect(db.account.findUnique({ where: { id: creator.id } })).resolves.toBeNull();
@@ -299,6 +314,15 @@ describe('storage-only Environment controller assignment', () => {
             ...environment, controllerMachineId: machine.id, createdByAccountId: successor.id, deletedAt: null,
         });
         await expect(installedController()).resolves.toBe(true);
+        await expect(db.deploymentEnvironment.findUnique({ where: { id: retiring.environmentId } })).resolves.toBeNull();
+        await expect(inTx(tx => hasActiveDeploymentControllerAssignment(tx, retiringMachine.id))).resolves.toBe(false);
+        const changedControllerIds = [machine.id, retiringMachine.id].map(buildMachineAutomationAssignmentResidencyChangeEntityIdV1);
+        const controllerWakes = await db.accountChange.findMany({
+            where: { accountId: successor.id, kind: 'account', cursor: { gt: custodianCursor }, entityId: { in: changedControllerIds } },
+            select: { entityId: true },
+        });
+        expect(controllerWakes, 'only a Machine whose controller retired wakes its custodian')
+            .toEqual([{ entityId: buildMachineAutomationAssignmentResidencyChangeEntityIdV1(retiringMachine.id) }]);
     });
 
     it('requires the current Source Team grant rather than the manager personal Machine ownership', async () => {

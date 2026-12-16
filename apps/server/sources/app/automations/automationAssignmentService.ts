@@ -430,7 +430,7 @@ export async function hasAdmittedAdditionalAutomationAssignmentInTx(
 
 /** Read only the installed-worker publication audience for an Account's retained assignments. */
 export async function readAccountAssignmentResidencyChangesInTx(tx: Tx, accountId: string,
-    options: Readonly<{ includeTransferred?: boolean }> = {},
+    options: Readonly<{ environmentControllerIds?: readonly string[] }> = {},
 ) {
     const [watcherMachineIds, schedules, environmentControllers] = await Promise.all([
         listAssignedAutomationSourceMachinesForAccount(tx, accountId),
@@ -441,7 +441,7 @@ export async function readAccountAssignmentResidencyChangesInTx(tx: Tx, accountI
             select: { machineId: true },
             distinct: ["machineId"],
         }),
-        listAccountEnvironmentControllersInTx(tx, accountId, options),
+        options.environmentControllerIds ?? listAccountEnvironmentControllersInTx(tx, accountId),
     ]);
     return readAutomationAssignmentResidencyChangesInTx(
         tx,

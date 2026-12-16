@@ -27,12 +27,12 @@ export async function acquireAccountLifecycleAdmissionInTx(
     tx: Tx,
     input: Readonly<{ accountId: string; additionalAccountIds?: readonly string[];
         additionalSessionIds?: readonly string[]; includeLifecyclePublications?: boolean;
-        accountErasure?: true }>,
+        accountErasure?: true; environmentControllerIds?: readonly string[] }>,
 ): Promise<ReadonlySet<string>> {
     const [homeAudience, teamAudience, residencyChanges] = await Promise.all([
         readHomeGovernanceChangeAccountIdsInTx(tx),
         readAccountTeamMembershipsChangeAudienceInTx(tx, { accountId: input.accountId }),
-        readAccountAssignmentResidencyChangesInTx(tx, input.accountId, { includeTransferred: input.accountErasure }),
+        readAccountAssignmentResidencyChangesInTx(tx, input.accountId, { environmentControllerIds: input.environmentControllerIds }),
     ]);
     const residencyAudience = residencyChanges.flatMap(change => change.accountIds);
     const admittedSessionIds = await acquireSessionAccountStatusCursorLocksInTx(tx, {

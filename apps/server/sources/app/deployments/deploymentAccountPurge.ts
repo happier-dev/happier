@@ -52,6 +52,7 @@ const refused = (reason: AccountErasureDeploymentBlockerV1['reason'], scope: Omi
 type PurgeDecision = ReturnType<typeof refused> | Readonly<{
     status: 'ok';
     retiringEnvironments: readonly Readonly<{ projectSourceId: string; id: string }>[];
+    retiringEnvironmentControllerIds: readonly string[];
 }>;
 
 async function forIds(values: readonly string[], mutate: (ids: string[]) => Promise<unknown>, fixedBindings = 0): Promise<void> {
@@ -271,7 +272,10 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
     for (const row of receipts) {
         if (!linkSet.has(row.targetLinkId)) return refuseGraph('graph_dependencies', { deploymentId: row.id });
     }
-    const admitted = { status: 'ok' as const, retiringEnvironments: environments.map(({ id, projectSourceId }) => ({ id, projectSourceId })) };
+    const retiringEnvironmentControllerIds = [...new Set(environments.flatMap(({ deletedAt, controllerMachineId }) =>
+        deletedAt === null && controllerMachineId ? [controllerMachineId] : []))];
+    const admitted = { status: 'ok' as const, retiringEnvironmentControllerIds,
+        retiringEnvironments: environments.map(({ id, projectSourceId }) => ({ id, projectSourceId })) };
     if (input.preflight) return admitted;
     // All references are admitted as one graph. Break cycles, then remove
     // leaves before owners. No external side effects occur inside this Tx.
@@ -292,9 +296,8 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
     await forIds(linkIds, ids => tx.deploymentTargetLink.deleteMany({ where: { id: { in: ids } } }));
     await forIds(environmentIds, ids => tx.deploymentEnvironmentDeployer.deleteMany({ where: { environmentId: { in: ids } } }));
     await forIds(environmentIds, ids => tx.deploymentEnvironment.deleteMany({ where: { id: { in: ids } } }));
-    await publishAutomationAssignmentResidencyChangesInTx(tx, environments.flatMap(environment =>
-        environment.deletedAt === null && environment.controllerMachineId
-            ? [{ machineId: environment.controllerMachineId, excludingAccountId: accountId }] : []));
+    await publishAutomationAssignmentResidencyChangesInTx(tx, retiringEnvironmentControllerIds.map(machineId =>
+        ({ machineId, excludingAccountId: accountId })));
     await forIds([...authoredDefaultsSourceIds], ids => tx.projectDeploymentDefaults.deleteMany({ where: { projectSourceId: { in: ids } } }));
     await forIds(ownedSources.map(row => row.id), ids => tx.projectSource.deleteMany({ where: { id: { in: ids } } }));
     return admitted;

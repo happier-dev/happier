@@ -847,14 +847,18 @@ export async function readAccountErasureBlockingPreconditionInTx(tx: Tx, account
         hasPendingAccountPrivateFileUploadInTx(tx, accountId),
     ]);
     return { status: "ok" as const, soleOwnerTeams: teamOwnership.soleOwnerTeams ?? [],
-        transitionActive: activeTransitionId !== null, uploadPending, retiringEnvironments: deploymentCleanup.retiringEnvironments };
+        transitionActive: activeTransitionId !== null, uploadPending,
+        retiringEnvironments: deploymentCleanup.retiringEnvironments,
+        retiringEnvironmentControllerIds: deploymentCleanup.retiringEnvironmentControllerIds };
 }
 
 async function eraseAccount(input: AccountErasureRequest, invocation: "request" | "resume"): Promise<DeleteAccountForErasureResult> {
     const actor: AccountErasureActor = input.actor ?? { kind: "self" };
     const pendingKey = pendingErasureKey(input.accountId, actor);
     const pendingKeys = [pendingSelfErasurePrefix + input.accountId, pendingAdminErasurePrefix + input.accountId];
-    const fenceAccounts = async (tx: Tx, admittingActorAccountId: string | null) => {
+    const fenceAccounts = async (tx: Tx, admittingActorAccountId: string | null,
+        environmentControllerIds?: readonly string[],
+    ) => {
         const captured = await readAccountErasureScopeInTx(tx, input.accountId);
         await acquireAccountLifecycleAdmissionInTx(tx, {
             accountId: input.accountId,
@@ -863,6 +867,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             additionalSessionIds: captured.sessionIds,
             includeLifecyclePublications: true,
             accountErasure: true,
+            environmentControllerIds,
         });
         // A wait may expose a newly authored/received grant or cleanup resource.
         // Replay complete admission; never extend its sorted cohort afterward.
@@ -993,6 +998,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             status: "captured" as const,
             dispositions,
             retiringEnvironments: precondition.retiringEnvironments,
+            retiringEnvironmentControllerIds: precondition.retiringEnvironmentControllerIds,
             soleOwnerTeamIds: new Set(precondition.soleOwnerTeams.map(team => team.id)),
             locators: await captureAccountErasureBlobLocatorsInTx(tx, input.accountId),
         };
@@ -1036,7 +1042,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         // Retirement already removed this Account from active ownership and
         // prevents new ownership/admission. Its existing Account fence also
         // serializes Session, content and managed-resource publication.
-        const erasureScope = await fenceAccounts(tx, null);
+        const erasureScope = await fenceAccounts(tx, null, preflight.retiringEnvironmentControllerIds);
         const fence = await acquireAccountEncryptionTransitionFenceInTx(
             tx,
             input.accountId,
@@ -1186,7 +1192,8 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         // exception: allocate queued invalidations before the Account and its
         // retained rows disappear through their existing FK cascades/SET NULL.
         const deletedAccountId = input.accountId;
-        await markAccountChangesBatch(tx, await readAccountAssignmentResidencyChangesInTx(tx, deletedAccountId, { includeTransferred: true }));
+        // Deployment purge already queued the retiring Environment controllers.
+        await markAccountChangesBatch(tx, await readAccountAssignmentResidencyChangesInTx(tx, deletedAccountId, { environmentControllerIds: [] }));
         enqueueAccountChangePublication(tx, [deletedAccountId], async publicationTx => {
             const usageResources = await publicationTx.usageEvent.groupBy({
                 by: ['teamCredentialResourceId'], _min: { observedAt: true }, _max: { observedAt: true },
