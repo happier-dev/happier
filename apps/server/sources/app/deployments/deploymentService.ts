@@ -22,6 +22,9 @@ import { disableDeploymentEnvironmentAutomationsInTx } from '@/app/automations/a
 import { getActivePrismaRuntime } from '@/storage/prisma';
 import { storageSql } from '@/storage/storageSql';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
+import {
+    isDeploymentBrokerGrantResourceIdV1, type DeploymentBrokerGrantEffectV1,
+} from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 import { admitDeploymentMachinesInTx, deploymentFailure, canAdmitHostedDeployment, canDeployDeploymentEnvironment, canTeardownDeploymentEnvironment, isAutomatedDeploymentOperation, type DeploymentAuthentication } from './deploymentAdmission';
 import { deploymentIntentDigest, loadDeploymentEnvironmentInTx, loadDeploymentEnvironmentCustodyInTx, lockDeploymentEnvironmentInTx, lockDeploymentEnvironmentsInTx, updateDeploymentEnvironmentInTx,
     type AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
@@ -269,13 +272,27 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     const hosted = loaded.row.controllerMachineId === null;
     const hostedCredential = 'hostedCredential' in input ? input.hostedCredential : undefined;
     const brokerEffect = 'brokerEffect' in input ? input.brokerEffect : undefined;
+    const grantDeploy = hosted && hostedCredential !== undefined && isDeploymentBrokerGrantResourceIdV1(hostedCredential.resourceId);
+    if (grantDeploy && (operation !== 'deploy' || brokerEffect || 'contentArtifactId' in input
+        || ('branch' in input && input.branch !== undefined) || ('commitSha' in input && input.commitSha !== undefined))) {
+        return deploymentFailure('deployment_conflict');
+    }
     if (hosted) {
         const owner = loaded.admission.owner;
         if (owner.kind !== 'account' || owner.accountId !== actorAccountId) {
             return deploymentFailure('deployment_access_denied');
         }
         if (!hostedCredential) return deploymentFailure('unsupported_action');
-        if (isPrivateBrokerCredentialResourceId(hostedCredential.resourceId)) {
+        const admittedHostedCaller = executionBinding
+            ? 'authentication' in executionBinding && executionBinding.authentication.kind === 'account'
+                && executionBinding.sessionActionOrigin
+                && executionBinding.accountId === actorAccountId && executionBinding.serverIdentityId === input.serverId
+                && executionBinding.environmentId === input.environmentId
+                && deploymentOperationForRootActionV1(executionBinding.actionId, executionBinding.deploymentPreparationAdmission) === operation
+            : canAdmitHostedDeployment(owner, actorAccountId, authentication);
+        if (grantDeploy) {
+            if (!admittedHostedCaller) return deploymentFailure('deployment_access_denied');
+        } else if (isPrivateBrokerCredentialResourceId(hostedCredential.resourceId)) {
             if (!brokerEffect || executionBinding || !canAdmitHostedDeployment(owner, actorAccountId, authentication)
                 || brokerEffect.request.accountId !== actorAccountId) {
                 return { ok: false as const, error: 'broker_signer_unavailable' as const, errorCode: 'broker_signer_unavailable' as const };
@@ -296,14 +313,7 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
                 return { ok: false as const, error: 'broker_operation_unavailable' as const, errorCode: 'broker_operation_unavailable' as const };
             }
             if (brokerEffect) return deploymentFailure('deployment_conflict');
-            const admittedSession = executionBinding && 'authentication' in executionBinding
-                && executionBinding.authentication.kind === 'account' && executionBinding.sessionActionOrigin
-                && executionBinding.accountId === actorAccountId && executionBinding.serverIdentityId === input.serverId
-                && executionBinding.environmentId === input.environmentId
-                && deploymentOperationForRootActionV1(executionBinding.actionId, executionBinding.deploymentPreparationAdmission) === operation;
-            if (!(executionBinding ? admittedSession : canAdmitHostedDeployment(owner, actorAccountId, authentication))) {
-                return deploymentFailure('deployment_access_denied');
-            }
+            if (!admittedHostedCaller) return deploymentFailure('deployment_access_denied');
         }
     } else if (hostedCredential || brokerEffect) {
         return deploymentFailure('unsupported_action');
@@ -424,9 +434,14 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
         }
         rollbackSource = source;
     }
+    const brokerGrantEffect: DeploymentBrokerGrantEffectV1 | undefined = grantDeploy && hostedCredential ? {
+        homeId: input.serverId, accountId: actorAccountId, projectSourceId: loaded.admission.source.id,
+        environmentId: loaded.row.id, targetLinkId: link.id, operationId: randomUUID(), role: 'deploy',
+        resourceId: hostedCredential.resourceId, resourceRevision: hostedCredential.resourceRevision,
+    } : undefined;
     const hostedAdmission = hosted && 'hostedCredential' in input && input.hostedCredential
         ? await admitHostedDeploymentInTx(tx, actorAccountId, { ...input, actionOperationId, hostedCredential: input.hostedCredential },
-            loaded, link, rollbackSource, authoredIntentDigest, brokerEffect) : null;
+            loaded, link, rollbackSource, authoredIntentDigest, brokerEffect ?? brokerGrantEffect) : null;
     if (hostedAdmission && !hostedAdmission.ok) return hostedAdmission;
     const admittedMachines = await admitDeploymentMachinesInTx(tx, loaded.admission.owner, [
         ...(loaded.row.controllerMachineId ? [{ machineId: loaded.row.controllerMachineId,
@@ -521,7 +536,7 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     const acceptedExecution = accepted ? createDeploymentAcceptedExecution({ controller: accepted.controller,
         ...(builder ? { builder } : {}) }) : null;
     const row = await tx.deployment.create({ data: {
-        ...(brokerEffect ? { id: brokerEffect.request.operationId } : {}),
+        ...(brokerGrantEffect ? { id: brokerGrantEffect.operationId } : brokerEffect ? { id: brokerEffect.request.operationId } : {}),
         environmentId: loaded.row.id, targetLinkId: link.id, operation, state: 'queued', requestKey,
         requestedByAccountId: actorAccountId, actionOperationId,
         ...(acceptedExecution ? deploymentAcceptedExecutionColumns(acceptedExecution) : {}),
@@ -912,7 +927,12 @@ export async function claimHostedDeploymentInTx(tx: Tx, input: Readonly<{ deploy
     if (!receipt || receipt.outcome || row.acceptedControllerMachineId
         || receipt.operation.role !== row.operation || receipt.operation.operands.environmentId !== row.environmentId
         || receipt.operation.operands.actionOperationId !== row.actionOperationId
-        || receipt.operation.operands.targetLinkId !== row.targetLinkId) return null;
+        || receipt.operation.operands.targetLinkId !== row.targetLinkId
+        || (receipt.brokerGrantEffect && (receipt.brokerGrantEffect.operationId !== row.id
+            || receipt.brokerGrantEffect.accountId !== row.requestedByAccountId
+            || receipt.brokerGrantEffect.homeId !== receipt.operation.operands.serverId
+            || receipt.brokerGrantEffect.environmentId !== row.environmentId
+            || receipt.brokerGrantEffect.targetLinkId !== row.targetLinkId))) return null;
     const result = await transitionAdmittedDeploymentInTx(tx, row.requestedByAccountId, row, {
         kind: 'stage', state: 'running', ...input, serverId: receipt.operation.operands.serverId,
         expectedRevision: row.revision, actionOperationId: row.actionOperationId,
@@ -1042,7 +1062,8 @@ export async function claimHostedProviderObservationInTx(tx: Tx, input: Readonly
     await tx.deployment.update({ where: { id: row.id }, data: { acceptedHostedOperation: { ...receipt, pendingAtProvider } },
         select: { id: true } });
     return { execution: authorizeHostedExecution({ ...row, requestedByAccountId: row.requestedByAccountId }, row.revision, receipt),
-        proof: receipt.brokerEffect, providerDeploymentId: pendingAtProvider.providerDeploymentId };
+        brokerRequest: receipt.brokerEffect?.request ?? receipt.brokerGrantEffect,
+        providerDeploymentId: pendingAtProvider.providerDeploymentId };
 }
 
 /** Extend the current observation's existing deadline only while its claim still owns that deadline. */
@@ -1099,7 +1120,7 @@ export async function recoverStaleHostedDeploymentInTx(tx: Tx,
     // A provider write may already have taken effect. Restore the Environment's
     // ability to admit a new operation without resubmitting this one.
     await settleAdmittedHostedDeploymentInTx(tx, row.requestedByAccountId, row, receipt,
-        { error: receipt.brokerEffect ? 'broker_operation_outcome_uncertain' : 'provider_outcome_unknown' }, 'outcome_unknown');
+        { error: receipt.brokerEffect || receipt.brokerGrantEffect ? 'broker_operation_outcome_uncertain' : 'provider_outcome_unknown' }, 'outcome_unknown');
 }
 
 async function settleAdmittedHostedDeploymentInTx(tx: Tx, requesterAccountId: string, row: DeploymentTransitionRow,

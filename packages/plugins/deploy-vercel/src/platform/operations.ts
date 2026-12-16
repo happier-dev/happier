@@ -317,6 +317,8 @@ export async function prepareVercelProject(input: Selection, context: VercelPlat
       && repo.provider === input.repository.kind && text(repo.namespace) && text(repo.slug)
       && `${repo.namespace}/${repo.slug}`.toLowerCase() === input.repository.repository);
   }
+  const gitBranch = (environment.kind === 'preview' ? environment.gitBranch : undefined)
+    ?? (record(link) && text(link.productionBranch) ? link.productionBranch : undefined);
   return { providerIdentity: identity,
     providerEnvironment: { kind: 'native', selection: environment }, projectName: project.name,
     ...(reviewNotice ? { reviewNotice } : {}),
@@ -325,7 +327,7 @@ export async function prepareVercelProject(input: Selection, context: VercelPlat
       : { status: 'needsGitAccess', repository: input.repository,
         grantUrl: vercelGitGrantUrl(input.repository.kind) },
     ...(ready && linked ? { gitSource: linked.gitSource,
-      ...(record(link) && text(link.productionBranch) ? { gitBranch: link.productionBranch } : {}) } : {}),
+      ...(gitBranch ? { gitBranch } : {}) } : {}),
   };
 }
 

@@ -3,7 +3,7 @@ import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { isPrivateBrokerCredentialResourceId } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { DeploymentTargetRoleResultV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import {
-    DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1, PrivateBrokerEffectResultV1Schema, isPrivateBrokerEffectPendingV1,
+    DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1, DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1, PrivateBrokerEffectResultV1Schema, isPrivateBrokerEffectPendingV1,
 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 import { DeploymentTimestampV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { VERCEL_DEPLOYMENT_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
@@ -50,10 +50,13 @@ async function runClaimedDeployment(job: HostedDeploymentExecution, signal: Abor
     let outcome: Parameters<typeof settleHostedDeploymentInTx>[2];
     let state: Parameters<typeof settleHostedDeploymentInTx>[3];
     const proof = job.receipt.brokerEffect;
-    if (!proof && (readDeploymentCredentialCustody() === 'broker' || isPrivateBrokerCredentialResourceId(job.receipt.credential.resourceId))) {
+    const grant = job.receipt.brokerGrantEffect;
+    const brokerAuthority = proof ?? grant;
+    if (!brokerAuthority && (readDeploymentCredentialCustody() === 'broker'
+        || isPrivateBrokerCredentialResourceId(job.receipt.credential.resourceId))) {
         outcome = { error: 'broker_operation_unavailable' };
         state = 'failed';
-    } else if (!proof) {
+    } else if (!brokerAuthority) {
         try {
             const { runHostedApiDeployment } = await import('./hostedWorkerExecution');
             const run = await runHostedApiDeployment(job, AbortSignal.any([signal, deadline]));
@@ -85,7 +88,10 @@ async function runClaimedDeployment(job: HostedDeploymentExecution, signal: Abor
             state = 'outcome_unknown';
         }
     } else {
-        const run = await submitPrivateBrokerOperation(proof, PrivateBrokerEffectResultV1Schema, AbortSignal.any([signal, deadline]));
+        const effectSignal = AbortSignal.any([signal, deadline]);
+        const run = 'request' in brokerAuthority
+            ? await submitPrivateBrokerOperation(brokerAuthority, PrivateBrokerEffectResultV1Schema, effectSignal)
+            : await submitPrivateBrokerRequest(DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1, brokerAuthority, PrivateBrokerEffectResultV1Schema, effectSignal);
         if (run.ok) {
             if (isPrivateBrokerEffectPendingV1(run.result.state)) {
                 if (run.result.providerDeploymentId) {
@@ -120,9 +126,9 @@ async function runClaimedObservation(
     executionTimeoutMs: number,
 ) {
     const observeSignal = AbortSignal.any([signal, AbortSignal.timeout(executionTimeoutMs)]);
-    if (claimed.proof) {
+    if (claimed.brokerRequest) {
         const observed = await submitPrivateBrokerRequest(DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1,
-            { effect: claimed.proof.request, providerDeploymentId: claimed.providerDeploymentId },
+            { effect: claimed.brokerRequest, providerDeploymentId: claimed.providerDeploymentId },
             PrivateBrokerEffectResultV1Schema,
             observeSignal);
         if (signal.aborted) return;

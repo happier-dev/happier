@@ -1215,6 +1215,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/deployments/deploymentBindingPatchV1': () => import('../../deployments/deploymentBindingPatchV1.js'),
     '@happier-dev/protocol/deployments/deploymentBindingSelectionNarrowing': () => import('../../deployments/deploymentBindingSelectionNarrowing.js'),
     '@happier-dev/protocol/deployments/deploymentBrokerEffectV1': () => import('../../deployments/deploymentBrokerEffectV1.js'),
+    '@happier-dev/protocol/deployments/deploymentBrokerGrantV1': () => import('../../deployments/deploymentBrokerGrantV1.js'),
     '@happier-dev/protocol/deployments/deploymentBrokerScopeV1': () => import('../../deployments/deploymentBrokerScopeV1.js'),
     '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1': () => import('../../deployments/deploymentCandidatePublicationV1.js'),
     '@happier-dev/protocol/deployments/deploymentChildExecutionProofV1': () => import('../../deployments/deploymentChildExecutionProofV1.js'),

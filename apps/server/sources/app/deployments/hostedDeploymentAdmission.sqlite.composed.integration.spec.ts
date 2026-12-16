@@ -1,15 +1,21 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { DeploymentBrokerCredentialResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { prepareHostedDeploymentTargetRead } from '@/app/workers/hostedDeploymentTargetRead';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent, DeploymentEnvironmentCreateResultV1Schema,
     buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
     DeploymentReceiptResultV1Schema, signMachineInstallationProof, createActionExecutor, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, sealEncryptedDataKeyEnvelopeV1, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
 import { DeploymentContentV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptContentV1';
-import { projectDeploymentReceiptUrlFactsV1 } from '@happier-dev/deployments';
+import { projectDeploymentReceiptUrlFactsV1, readDeploymentTargetInspectionV1 } from '@happier-dev/deployments';
 import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, DEPLOYMENT_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1,
     DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1, DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentTargetCheckResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
+import { DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1, DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 import type { DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import {
@@ -18,7 +24,7 @@ import {
     computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1,
     signExternalActionApprovalInputV1, type ActionExecutorContext,
 } from '@happier-dev/protocol/actions';
-import { sealPrivateBrokerCredentialV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { sealPrivateBrokerCredentialV1, sealXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -1114,6 +1120,292 @@ describe('hosted deployment admission', () => {
             }, mode);
         },
     );
+
+    it.each(['plain', 'e2ee'] as const)('deploys the provider-reviewed branch under an Environment grant on a %s Account', async mode => {
+        await withHostedDeploymentFixture(async ({ source, account, stranger, other, app, post, linkTarget }) => {
+            const { createPrivateDeploymentBroker } = await import('./privateBroker/privateDeploymentBroker');
+            const binding = { brokerId: 'private-broker', homeId: serverId, accountId: account.id,
+                tenantId: 'tenant', projectId: 'project', resourceId: `broker:grant:${randomUUID()}`, resourceRevision: 1 };
+            const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(randomBytes(32));
+            const key = { keyId: 'isolated-broker-test-key', publicKey, privateKey };
+            const preview = mode === 'plain';
+            const selectedBranch = preview ? 'reviewed-preview' : 'reviewed-branch';
+            let providerBranch = 'reviewed-branch';
+            let projectReadsDenied = false;
+            let deploymentReady = false;
+            let providerDeploys = 0;
+            const statusReads: string[] = [];
+            const providerToken = 'fixture-environment-grant-provider-token';
+            const provider = vi.fn<typeof fetch>(async (url, init) => {
+                expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${providerToken}`);
+                const target = new URL(String(url));
+                expect(target.origin).toBe('https://api.vercel.com');
+                expect(target.searchParams.get('teamId')).toBe('team_exact');
+                if (target.pathname === '/v9/projects/prj_exact' && init?.method === 'GET') {
+                    if (projectReadsDenied) return Response.json({ error: { code: 'forbidden' } }, { status: 403 });
+                    return Response.json({ id: 'prj_exact', accountId: 'team_exact', name: 'backend',
+                        link: { type: 'github', org: 'example', repo: 'backend', repoId: 123, productionBranch: providerBranch } });
+                }
+                if (target.pathname === '/v7/deployments' && init?.method === 'GET') {
+                    expect(preview).toBe(true);
+                    return Response.json({ deployments: [{ uid: 'dpl_production', target: 'production' }] });
+                }
+                if (target.pathname === '/v1/integrations/search-repo' && init?.method === 'GET') {
+                    return Response.json({ repos: [{ id: 123, provider: 'github', namespace: 'example', slug: 'backend' }] });
+                }
+                if (target.pathname === '/v13/deployments' && init?.method === 'POST') {
+                    const payload = JSON.parse(new TextDecoder().decode(init.body as Uint8Array));
+                    expect(payload).toMatchObject({ project: 'prj_exact', gitSource: { repoId: '123', ref: selectedBranch } });
+                    expect(payload.target).toBe(preview ? undefined : 'production');
+                    providerDeploys += 1;
+                    return Response.json({ id: 'dpl_grant', projectId: 'prj_exact', name: 'backend', target: preview ? null : 'production',
+                        readyState: 'QUEUED', aliasAssigned: false, alias: ['backend.vercel.app'] });
+                }
+                if (target.pathname.startsWith('/v13/deployments/') && init?.method === 'GET') {
+                    const deploymentId = target.pathname.split('/').at(-1)!;
+                    statusReads.push(deploymentId);
+                    return Response.json({ id: deploymentId, projectId: 'prj_exact', name: 'backend', target: preview ? null : 'production',
+                        readyState: deploymentReady ? 'READY' : 'BUILDING', aliasAssigned: deploymentReady && !preview,
+                        alias: ['backend.vercel.app'] });
+                }
+                throw new Error(`Unexpected provider path ${target.pathname}`);
+            });
+            const targetKey = 'happier.deploy.vercel/vercel';
+            const hostedCredential = { resourceId: binding.resourceId, resourceRevision: binding.resourceRevision };
+            const repository = { ...gitRepository, kind: 'github' } as const;
+            const providerEnvironment = { kind: 'native', selection: preview
+                ? { kind: 'preview', gitBranch: selectedBranch } : { kind: 'production' } } as const;
+            const inspect = prepareHostedDeploymentTargetRead(targetKey, providerToken, { kind: 'inspect', input: {
+                v: 1, serverId, repository, sourceMethod: 'gitIntegration', providerAccountId: 'team_exact',
+                projectId: 'prj_exact', providerEnvironment, credentialPrincipal: { kind: 'account', accountId: account.id,
+                    purpose: { consumer: { pluginId, localId: 'targets-inspect-v1' }, purpose: 'deploy.manage' },
+                    target: { kind: 'hosted', hostedCredential } },
+            } }, new AbortController().signal, provider);
+            const reviewed = readDeploymentTargetInspectionV1(await inspect());
+            if ('errorCode' in reviewed || reviewed.kind !== 'ready') throw new Error('Provider inspection did not establish the target');
+            const { provider: reviewedProvider } = reviewed;
+            const branch = reviewedProvider.preparedNative?.gitBranch;
+            if (!branch || !reviewedProvider.repositoryAccess || !reviewedProvider.providerIdentity || !reviewedProvider.providerEnvironment) {
+                throw new Error('Provider did not report all grant pins');
+            }
+            const { env, path, linked } = await linkTarget({ pluginId, sourceMethod: 'gitIntegration', prepared: reviewedProvider });
+            expect(linked.statusCode, linked.body).toBe(200);
+            const { targetLinkId } = linked.json<{ targetLinkId: string }>();
+            const grant = { projectSourceId: source.source.id, environmentId: env.environmentId,
+                targetLinkId, targetKey, providerIdentity: reviewedProvider.providerIdentity,
+                providerEnvironment: reviewedProvider.providerEnvironment, repository: reviewedProvider.repositoryAccess.repository,
+                gitSource: reviewedProvider.preparedNative?.gitSource, branch, operations: ['deploy'] };
+            // RED wire fixture. The installed enrollment producer will supply these signed bytes in the completed journey.
+            const seed = randomBytes(32);
+            const signingPublicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url');
+            const encoder = new TextEncoder();
+            const kem = await loadXWingDraft11();
+            async function sign<T extends object>(request: T, signingSeed: Uint8Array = seed) {
+                const signature = encodeBase64(await signAccountMlDsa65(encoder.encode(
+                    `happier:private-deployment-broker:grant:v1\0${createCanonicalJsonSigningInput(request)}`), signingSeed, randomBytes), 'base64url');
+                return { request, signature };
+            }
+            function seal(resourceRevision: number) {
+                return { keyId: key.keyId, ciphertext: encodeBase64(sealXWingBoxV1({
+                    plaintext: encoder.encode(providerToken), recipientPublicKey: key.publicKey,
+                    purpose: 'private-deployment-broker',
+                    context: encoder.encode(`happier:private-deployment-broker:grant-seal:v1\0${createCanonicalJsonSigningInput({
+                        keyId: key.keyId, binding: { ...binding, resourceRevision }, grant, signingPublicKey,
+                    })}`),
+                    kem, randomBytes,
+                }), 'base64url') };
+            }
+            const request = { operation: 'grant.enroll', ...binding, grant, signingPublicKey, envelope: seal(1) };
+            const submissionToken = randomBytes(32).toString('base64url');
+            const privateOrigin = 'https://private-broker.invalid';
+            vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', privateOrigin);
+            vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', submissionToken);
+            const storage = await createBrokerTestDatabase();
+            try {
+                const broker = await createPrivateDeploymentBroker({ databaseUrl: storage.url, brokerId: binding.brokerId,
+                    submissionTokens: [{ homeId: binding.homeId, token: submissionToken }], key, fetchProvider: provider });
+                try {
+                    // Route injection drives the real Broker; provider calls are the only fabricated results.
+                    let admittedBrokerEffect: string | undefined;
+                    const brokerEffect = (payload: string) => broker.app.inject({
+                        method: 'POST', url: DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1,
+                        headers: { authorization: `Bearer ${submissionToken}`, 'content-type': 'application/json' }, payload,
+                    });
+                    vi.stubGlobal('fetch', async (url: string | URL, init: RequestInit) => {
+                        const destination = new URL(url);
+                        expect(destination.origin).toBe(privateOrigin);
+                        expect(String(init.body)).not.toContain(providerToken);
+                        if (destination.pathname === DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1) {
+                            admittedBrokerEffect = String(init.body);
+                        }
+                        const response = await broker.app.inject({ method: 'POST', url: destination.pathname,
+                            headers: Object.fromEntries(new Headers(init.headers)), payload: String(init.body) });
+                        return new Response(response.body, { status: response.statusCode });
+                    });
+                    const enrollment = await sign(request);
+                    const enrolled = await post(DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, enrollment);
+                    expect(enrolled.statusCode, enrolled.body).toBe(200);
+                    expect(branch).toBe(selectedBranch);
+                    expect(DeploymentBrokerCredentialResultV1Schema.parse(enrolled.json())).toEqual({ ok: true, resourceRevision: 1 });
+                    expect((await post(DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, enrollment, other)).statusCode).toBe(403);
+                    const intent = { serverId, environmentId: env.environmentId, targetLinkId, hostedCredential, requestKey: randomUUID() };
+                    const url = `${path}/deploy`;
+                    const refused = await post(url, intent, other);
+                    expect([403, 404], refused.body).toContain(refused.statusCode);
+                    expect(await db.deployment.count({ where: { environmentId: env.environmentId } })).toBe(0);
+                    const deploy = async (send: () => ReturnType<typeof post>) => {
+                        const admitted = await send();
+                        expect(admitted.statusCode, admitted.body).toBe(200);
+                        const { deploymentId } = admitted.json<{ deploymentId: string }>();
+                        const readReceipt = () => db.deployment.findUniqueOrThrow({ where: { id: deploymentId } });
+                        const worker = startDeploymentWorker();
+                        try {
+                            await worker.settled();
+                            await expect(readReceipt()).resolves.toMatchObject({
+                                requestedByAccountId: account.id, state: 'running', settledAt: null, acceptedControllerMachineId: null,
+                                acceptedHostedOperation: { pendingAtProvider: { providerDeploymentId: 'dpl_grant' } },
+                            });
+                        } finally { await worker.stop(); }
+                        if (!admittedBrokerEffect) throw new Error('Home did not relay an admitted effect');
+                        const effect = JSON.parse(admittedBrokerEffect);
+                        const observe = (effect: unknown, providerDeploymentId: string) => broker.app.inject({
+                            method: 'POST', url: DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1,
+                            headers: { authorization: `Bearer ${submissionToken}` }, payload: { effect, providerDeploymentId },
+                        });
+                        const observedBeforeRestart = [...statusReads];
+                        expect((await observe(effect, 'dpl_wrong')).statusCode).toBe(403);
+                        expect((await observe({ ...effect, targetLinkId: randomUUID() }, 'dpl_grant')).statusCode).toBe(403);
+                        expect(statusReads).toEqual(observedBeforeRestart);
+                        deploymentReady = true;
+                        const restartedWorker = startDeploymentWorker();
+                        try {
+                            await vi.waitFor(async () => {
+                                expect(await readReceipt()).toMatchObject({ requestedByAccountId: account.id, state: 'succeeded' });
+                            }, { timeout: 15000 });
+                            await restartedWorker.settled();
+                        } finally { await restartedWorker.stop(); }
+                        expect(statusReads).toEqual([...observedBeforeRestart, 'dpl_grant']);
+                        expect(providerDeploys).toBe(1);
+                    };
+                    async function confirmWithdrawal() {
+                        if (!admittedBrokerEffect) throw new Error('Home did not relay an admitted effect');
+                        const reads = provider.mock.calls.length;
+                        expect((await brokerEffect(admittedBrokerEffect)).statusCode).toBe(200);
+                        expect(provider.mock.calls).toHaveLength(reads);
+                        const currentEnvironment = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: env.environmentId } });
+                        const currentLink = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: targetLinkId } });
+                        const unlinked = await post(`${path}/targets/${targetLinkId}/unlink`, {
+                            serverId, environmentId: env.environmentId, targetLinkId, expectedRevision: currentEnvironment.revision,
+                            expectedTargetLinkRevision: currentLink.revision, requestKey: randomUUID(), detachKeepRunning: true,
+                        });
+                        expect(unlinked.statusCode, unlinked.body).toBe(200);
+                        const nextLink = await post(`${path}/targets`, {
+                            serverId, environmentId: env.environmentId, expectedRevision: unlinked.json<{ revision: number }>().revision,
+                            requestKey: randomUUID(), role: 'runtime', targetId: 'runtime', targetKind: 'vercel', machines: [],
+                            source: { kind: 'plugin', contribution: { pluginId, localId: 'runtime' } },
+                            hostedProvider: { t: 'plain', v: {
+                                ...reviewedProvider, providerIdentity: { ...reviewedProvider.providerIdentity, providerResourceId: 'prj_replacement' },
+                            } },
+                        });
+                        expect(nextLink.statusCode, nextLink.body).toBe(200);
+                        expect(nextLink.json<{ targetLinkId: string }>().targetLinkId).not.toBe(targetLinkId);
+                        const closed = await post(DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, {
+                            ...binding, projectSourceId: source.source.id, environmentId: env.environmentId, targetLinkId,
+                            operation: 'grant.close', resourceRevision: 2,
+                        });
+                        expect(closed.statusCode, closed.body).toBe(200);
+                        expect((await brokerEffect(admittedBrokerEffect)).statusCode).toBe(409);
+                        expect((await brokerEffect(JSON.stringify({ ...JSON.parse(admittedBrokerEffect), operationId: randomUUID() }))).statusCode).toBe(409);
+                        expect(provider.mock.calls).toHaveLength(reads);
+                    }
+                    if (mode === 'e2ee') {
+                        await deploy(() => post(url, intent));
+                        if (!admittedBrokerEffect) throw new Error('Home did not relay an admitted effect');
+                        const requests = JSON.parse(admittedBrokerEffect);
+                        const before = provider.mock.calls.filter(([, init]) => init?.method === 'POST').length;
+                        projectReadsDenied = true;
+                        const denied = await brokerEffect(JSON.stringify({ ...requests, operationId: randomUUID() }));
+                        expect(denied.json()).toMatchObject({ ok: false, errorCode: 'deployment_access_denied' });
+                        projectReadsDenied = false;
+                        providerBranch = 'changed-after-enrollment';
+                        const changed = await brokerEffect(JSON.stringify({ ...requests, operationId: randomUUID() }));
+                        expect(changed.json()).toMatchObject({ ok: false, errorCode: 'deployment_conflict' });
+                        expect(provider.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(before);
+                        const rotation = { ...request, operation: 'grant.rotate', resourceRevision: 2, envelope: seal(2) };
+                        const substitutedSeed = randomBytes(32);
+                        const substitutedKey = encodeBase64(await deriveAccountMlDsa65PublicKey(substitutedSeed), 'base64url');
+                        expect((await post(DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1,
+                            await sign({ ...rotation, signingPublicKey: substitutedKey }, substitutedSeed))).statusCode).toBe(403);
+                        expect((await post(DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1,
+                            await sign({ ...rotation, envelope: request.envelope }))).statusCode).toBe(409);
+                        const rotated = await post(DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, await sign(rotation));
+                        expect(rotated.statusCode, rotated.body).toBe(200);
+                        expect((await brokerEffect(admittedBrokerEffect)).statusCode).toBe(409);
+                        const currentEnvironment = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: env.environmentId } });
+                        const removed = await post(`${path}/delete`, { serverId, environmentId: env.environmentId,
+                            expectedRevision: currentEnvironment.revision, requestKey: randomUUID(), detachKeepRunning: true });
+                        expect(removed.statusCode, removed.body).toBe(200);
+                        const withdrawn = await post(DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, await sign({
+                            ...binding, projectSourceId: source.source.id, environmentId: env.environmentId, targetLinkId,
+                            operation: 'grant.withdraw', resourceRevision: 3,
+                        }));
+                        expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+                        expect((await brokerEffect(JSON.stringify({ ...requests, operationId: randomUUID(), resourceRevision: 2 }))).statusCode).toBe(409);
+                        expect(provider.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(before);
+                        return;
+                    }
+                    const installationId = randomUUID();
+                    const keys = nacl.sign.keyPair();
+                    const machine = await db.machine.create({ data: {
+                        id: randomUUID(), accountId: stranger.id, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+                        metadata: encodePlainMachineStoredContent({ host: 'session-host', platform: 'linux', happyCliVersion: 'test',
+                            homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' }),
+                        dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+                    } });
+                    const sessionId = randomUUID();
+                    try {
+                        const session = await db.session.create({ data: { id: sessionId, accountId: account.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+                        await db.accessKey.create({ data: { accountId: account.id, machineId: machine.id, sessionId: session.id, data: 'source' } });
+                        await expect(inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+                            actorAccountId: stranger.id, machineId: machine.id, principal: { kind: 'account', accountId: account.id }, level: 'admin',
+                        }))).resolves.toMatchObject({ kind: 'saved' });
+                        // Fixture for the live Session publisher lookup. Mint and effect verification are real.
+                        app.resolveCurrentSessionMachine = async source =>
+                            source.sessionId === session.id && source.accountId === account.id ? machine.id : null;
+                        const actionId = DEPLOYMENT_DEPLOY_ACTION_ID_V1;
+                        const target = { kind: 'machine', machineId: machine.id } as const;
+                        const requestId = intent.requestKey;
+                        const body = projectNativeJsonValueForTransport(intent);
+                        const authorization = await auth.mintExternalActionExecutionAuthorization({
+                            accountId: account.id, serverIdentityId: serverId,
+                            authentication: { kind: 'account', tokenEpoch: account.tokenEpoch }, actionId,
+                            machineId: machine.id, target, requestId,
+                            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, target, requestId, input: body }),
+                            sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 },
+                                sourceTurnId: 'approved-turn', callerPermissionMode: null, requestId },
+                            sessionActionSource: { machineId: machine.id, installationId },
+                        }, { input: body, resolveCurrentSessionMachine: app.resolveCurrentSessionMachine });
+                        expect(authorization.binding).toMatchObject({ accountId: account.id, custodianAccountId: stranger.id });
+                        const signature = signExternalActionMachineRequestV1({
+                            authorizationToken: authorization.token, effectActionId: actionId, target, requestId, installationId,
+                            method: 'POST', path: url, body, privateKey: keys.secretKey,
+                        });
+                        await deploy(() => app.inject({ method: 'POST', url, payload: intent, headers: {
+                            [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+                            [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                            [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                            [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signature,
+                        } }));
+                        await confirmWithdrawal();
+                    } finally {
+                        await db.accessKey.deleteMany({ where: { machineId: machine.id } });
+                        await db.session.deleteMany({ where: { id: sessionId } });
+                        await db.machine.delete({ where: { id: machine.id } });
+                    }
+                } finally { await broker.close(); }
+            } finally { await storage.close(); }
+        }, mode);
+    });
 
     it.each(['withdrawal', 'Project deletion'] as const)(
         'relays signed inspection, deploy and rollback through Home and settles pending %s', async retirement => {

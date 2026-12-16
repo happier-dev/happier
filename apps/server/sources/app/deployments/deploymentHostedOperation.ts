@@ -6,7 +6,12 @@ import {
     type DeploymentTargetLinkProviderContentV1,
 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { DeploymentHostedCredentialPinV1Schema,
-    type DeploymentHostedDeployAdmissionInputV1, type DeploymentHostedRollbackAdmissionInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+    PRIVATE_VERCEL_BROKER_PLUGIN_ID, type DeploymentHostedDeployAdmissionInputV1, type DeploymentHostedRollbackAdmissionInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import {
+    DeploymentBrokerGrantEffectV1Schema, type DeploymentBrokerGrantEffectV1,
+    type DeploymentBrokerGrantMutationV1,
+    sameDeploymentBrokerGrantNativeSourceV1,
+} from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 import { requiresPrivateBrokerDeploymentCustodyV1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
 import { DeploymentIdentifierV1Schema, DeploymentTimestampV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { SignedPrivateBrokerEffectV1Schema, type SignedPrivateBrokerEffectV1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
@@ -33,6 +38,7 @@ const hostedReceipt = z.strictObject({
     operation: storedOperation,
     credential: DeploymentHostedCredentialPinV1Schema,
     brokerEffect: z.optional(SignedPrivateBrokerEffectV1Schema),
+    brokerGrantEffect: z.optional(DeploymentBrokerGrantEffectV1Schema),
     authoredIntentDigest: z.optional(z.string()),
     pendingAtProvider: z.optional(z.strictObject({
         providerDeploymentId: DeploymentIdentifierV1Schema,
@@ -48,7 +54,7 @@ export type HostedDeploymentOutcome = NonNullable<HostedDeploymentReceipt['outco
 
 export function readHostedDeploymentReceipt(value: unknown): HostedDeploymentReceipt | null {
     const result = hostedReceipt.safeParse(value);
-    return result.success ? result.data : null;
+    return result.success && !(result.data.brokerEffect && result.data.brokerGrantEffect) ? result.data : null;
 }
 
 type HostedTarget = Readonly<{
@@ -88,6 +94,36 @@ export async function readHostedDeploymentGitTargetInTx(tx: Tx, requesterAccount
     return { ok: true as const, target, claim, principal: { ...principal, target: principal.target } };
 }
 
+export async function admitHostedDeploymentGrantMutationInTx(tx: Tx, requesterAccountId: string,
+    request: Extract<DeploymentBrokerGrantMutationV1['request'], { grant: unknown }>,
+    loaded: AdmittedDeploymentEnvironment,
+) {
+    const { grant } = request;
+    if (!loaded.admission.canManage || loaded.admission.owner.kind !== 'account'
+        || loaded.admission.owner.accountId !== requesterAccountId) return deploymentFailure('deployment_access_denied');
+    if (loaded.row.deletedAt || loaded.row.controllerMachineId !== null
+        || loaded.admission.source.id !== grant.projectSourceId || loaded.row.runtimeTargetLinkId !== grant.targetLinkId) {
+        return deploymentFailure('deployment_conflict');
+    }
+    const link = await tx.deploymentTargetLink.findFirst({
+        where: { id: grant.targetLinkId, environmentId: grant.environmentId, deletedAt: null, detachedAt: null },
+        include: { machines: true },
+    });
+    if (!link || link.sourceKind !== 'plugin') return deploymentFailure('deployment_conflict');
+    const target = await readHostedDeploymentGitTargetInTx(tx, requesterAccountId, loaded, link);
+    if (!target.ok) return target;
+    if (target.principal.target.kind !== 'hosted'
+        || target.principal.target.hostedCredential.resourceId !== request.resourceId) return deploymentFailure('deployment_access_denied');
+    const { claim } = target;
+    return target.target === grant.targetKey
+        && isDeepStrictEqual(grant.providerIdentity, claim.providerIdentity)
+        && isDeepStrictEqual(grant.providerEnvironment, claim.providerEnvironment)
+        && sameScmHostingRepositoryIdentity(grant.repository, claim.repositoryAccess?.repository)
+        && sameDeploymentBrokerGrantNativeSourceV1(grant, {
+            branch: claim.preparedNative?.gitBranch, gitSource: claim.preparedNative?.gitSource,
+        }) ? { ok: true as const } : deploymentFailure('deployment_conflict');
+}
+
 type HostedRequest = (DeploymentDeployAdmissionInputV1 | DeploymentRollbackAdmissionInputV1
     | DeploymentHostedDeployAdmissionInputV1 | DeploymentHostedRollbackAdmissionInputV1)
     & { actionOperationId: string; hostedCredential: z.output<typeof DeploymentHostedCredentialPinV1Schema> };
@@ -105,8 +141,11 @@ type HostedRollbackSource = Readonly<{
 
 export async function admitHostedDeploymentInTx(tx: Tx, requesterAccountId: string, input: HostedRequest,
     loaded: AdmittedDeploymentEnvironment, link: HostedTarget & DeploymentContentReference & Readonly<{ id: string; revision: number; sourceKind: string; detachedAt: Date | null }>,
-    prior: HostedRollbackSource | null, authoredIntentDigest?: string, brokerEffect?: SignedPrivateBrokerEffectV1,
+    prior: HostedRollbackSource | null, authoredIntentDigest?: string,
+    brokerAuthority?: SignedPrivateBrokerEffectV1 | DeploymentBrokerGrantEffectV1,
 ) {
+    const brokerEffect = brokerAuthority && 'request' in brokerAuthority ? brokerAuthority : undefined;
+    const brokerGrantEffect = brokerAuthority && 'role' in brokerAuthority ? brokerAuthority : undefined;
     const request = brokerEffect?.request;
     const credential = input.hostedCredential;
     if (link.sourceKind !== 'plugin' || link.detachedAt) return deploymentFailure('unsupported_action');
@@ -124,6 +163,12 @@ export async function admitHostedDeploymentInTx(tx: Tx, requesterAccountId: stri
         return deploymentFailure('deployment_access_denied');
     }
     const source = loaded.admission.source;
+    if (brokerGrantEffect && (principal.target.kind !== 'hosted'
+        || principal.target.hostedCredential.resourceRevision !== credential.resourceRevision
+        || !claim.preparedNative?.gitBranch
+        || target !== readPlatformDeploymentTargetKey(PRIVATE_VERCEL_BROKER_PLUGIN_ID, 'vercel'))) {
+        return deploymentFailure('deployment_conflict');
+    }
     if (request) {
         if (!requiresPrivateBrokerDeploymentCustodyV1(link.pluginId, link.targetKind) || principal.target.kind !== 'hosted') {
             return deploymentFailure('deployment_access_denied');
@@ -136,7 +181,7 @@ export async function admitHostedDeploymentInTx(tx: Tx, requesterAccountId: stri
             || !sameScmHostingRepositoryIdentity(request.repository, claim.repositoryAccess?.repository)) {
             return deploymentFailure('deployment_conflict');
         }
-    } else if (!(await admitHostedDeploymentCredentialPinInTx(tx, requesterAccountId, credential))) {
+    } else if (!brokerGrantEffect && !(await admitHostedDeploymentCredentialPinInTx(tx, requesterAccountId, credential))) {
         return deploymentFailure('deployment_access_denied');
     }
 
@@ -150,8 +195,9 @@ export async function admitHostedDeploymentInTx(tx: Tx, requesterAccountId: stri
         sourceMethod: 'gitIntegration' as const,
         sourceIntent: rollback ? candidate?.content?.sourceIntent
             : { kind: 'repositoryRef' as const, projectSourceId: source.id, sourceRevision: source.revision,
-                branch: input.branch ?? (target === 'happier.deploy.cloudflare/cloudflare-workers' && !input.commitSha
-                    ? claim.preparedNative?.gitBranch ?? source.repository?.repository.defaultBranch : undefined),
+                branch: input.branch ?? (brokerGrantEffect ? claim.preparedNative?.gitBranch
+                    : target === 'happier.deploy.cloudflare/cloudflare-workers' && !input.commitSha
+                        ? claim.preparedNative?.gitBranch ?? source.repository?.repository.defaultBranch : undefined),
                 commitSha: input.commitSha },
         ...(!rollback && input.reason !== undefined ? { reason: input.reason } : {}),
         machines: [], images: [], machineResults: [], steps: [],
@@ -202,7 +248,7 @@ export async function admitHostedDeploymentInTx(tx: Tx, requesterAccountId: stri
             ...operands, sourceIntent: reviewed.sourceIntent, sourceMethod: 'gitIntegration',
         } };
     }
-    const admitted = hostedReceipt.safeParse({ target, operation, credential, brokerEffect, authoredIntentDigest });
+    const admitted = hostedReceipt.safeParse({ target, operation, credential, brokerEffect, brokerGrantEffect, authoredIntentDigest });
     if (!admitted.success) return deploymentFailure('deployment_invalid');
     return { ok: true as const, receipt: admitted.data, authoredContent };
 }

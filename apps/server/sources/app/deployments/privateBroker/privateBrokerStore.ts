@@ -1,5 +1,7 @@
 import { Pool } from 'pg';
 
+import { isDeploymentBrokerGrantResourceIdV1, type DeploymentBrokerGrantV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
+
 import { log } from '@/utils/logging/log';
 
 import type { PrivateBrokerCredentialBindingV1, PrivateBrokerCredentialEnvelopeV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
@@ -17,6 +19,7 @@ const install = `
         envelope jsonb,
         withdrawn boolean NOT NULL DEFAULT false
     );
+    ALTER TABLE broker_credential_binding ALTER COLUMN proof_lifetime_ms DROP NOT NULL;
     CREATE TABLE IF NOT EXISTS broker_operation (
         operation_id uuid PRIMARY KEY,
         resource_id text NOT NULL REFERENCES broker_credential_binding(resource_id),
@@ -44,6 +47,10 @@ type BindingRow = {
     proof_lifetime_ms: string;
 };
 
+type GrantBinding = Omit<BindingRow, 'target' | 'proof_lifetime_ms'> & {
+    target: { kind: 'deploymentGrant'; grant: DeploymentBrokerGrantV1 };
+};
+
 type CredentialMutation = Extract<PrivateBrokerOperationRequestV1, { operation: 'enroll' | 'rotate' | 'withdraw' }>;
 type StandingMutation = Extract<PrivateBrokerDataViewRequestV1, { operation: 'dataView.arm' | 'dataView.disarm' }>;
 type StandingAddress = Pick<StandingMutation, 'homeId' | 'accountId' | 'triggerId'>;
@@ -62,10 +69,12 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
         close: () => pool.end(),
         async pin(binding: PrivateBrokerCredentialBindingV1, target: BrokerTargetPin, publicKey: string, proofLifetimeMs: number) {
             const { resourceRevision, ...scope } = binding;
+            if (isDeploymentBrokerGrantResourceIdV1(scope.resourceId)) throw new Error('Grant binding requires authenticated enrollment');
             await pool.query(`INSERT INTO broker_credential_binding (resource_id, revision, scope, target, signing_public_key, proof_lifetime_ms)
                 VALUES ($1, $2, $3, $4, $5, $6)`, [scope.resourceId, resourceRevision, scope, target, publicKey, proofLifetimeMs]);
         },
         async read(resourceId: string): Promise<BindingRow | undefined> {
+            if (isDeploymentBrokerGrantResourceIdV1(resourceId)) return undefined;
             const { rows } = await pool.query<BindingRow>(`SELECT scope, target, signing_public_key, proof_lifetime_ms
                 FROM broker_credential_binding WHERE resource_id = $1`, [resourceId]);
             return rows[0];
@@ -88,6 +97,29 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                 AND revision = $2 AND withdrawn = $3 AND envelope IS NOT DISTINCT FROM $4::jsonb`,
             [request.resourceId, request.resourceRevision, withdrawn, envelope]);
             return committed.rowCount === 1;
+        },
+        async readGrant(resourceId: string): Promise<GrantBinding | undefined> {
+            const { rows } = await pool.query<GrantBinding>(`SELECT scope, target, signing_public_key
+                FROM broker_credential_binding WHERE resource_id = $1 AND target->>'kind' = 'deploymentGrant'`, [resourceId]);
+            return rows[0];
+        },
+        async writeGrant(input: PrivateBrokerCredentialBindingV1, target: GrantBinding['target'], publicKey: string,
+            envelope: PrivateBrokerCredentialEnvelopeV1 | null, enroll: boolean): Promise<boolean> {
+            const { resourceRevision, ...scope } = input;
+            const args = [scope.resourceId, resourceRevision, scope, target, publicKey, envelope, envelope === null];
+            const changed = enroll
+                ? await pool.query(`INSERT INTO broker_credential_binding
+                    (resource_id, revision, scope, target, signing_public_key, envelope, withdrawn)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (resource_id) DO NOTHING`, args)
+                : await pool.query(`UPDATE broker_credential_binding
+                    SET revision = $2, target = $4, envelope = $6, withdrawn = $7
+                    WHERE resource_id = $1 AND revision = $2::bigint - 1 AND NOT withdrawn
+                        AND scope = $3 AND signing_public_key = $5 AND target->>'kind' = 'deploymentGrant'`, args);
+            if (changed.rowCount === 1) return true;
+            const replay = await pool.query(`SELECT 1 FROM broker_credential_binding WHERE resource_id = $1
+                AND revision = $2 AND scope = $3 AND target = $4 AND signing_public_key = $5
+                AND envelope IS NOT DISTINCT FROM $6::jsonb AND withdrawn = $7`, args);
+            return replay.rowCount === 1;
         },
         async writeStandingDataView(request: StandingMutation, digest: string): Promise<boolean> {
             const address = [request.homeId, request.accountId, request.triggerId, request.automationId, request.triggerRevision, digest];
@@ -153,17 +185,25 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
         /** Read the same custody pin at the next provider access, scoped to a consumed effect. */
         async readConsumedEffectCustody(request: Pick<PrivateBrokerCredentialBindingV1, 'resourceId' | 'resourceRevision'> & { operationId: string },
             digest: string) {
-            const { rows } = await pool.query<{ result: unknown; withdrawn: boolean; envelope: PrivateBrokerCredentialEnvelopeV1 | null }>(`
+            const { rows } = await pool.query<{ result: unknown; withdrawn: boolean;
+                envelope: PrivateBrokerCredentialEnvelopeV1 | null; grant_binding: GrantBinding | null }>(`
                 SELECT o.result, b.withdrawn,
-                    CASE WHEN NOT b.withdrawn AND b.revision = o.credential_revision THEN b.envelope END AS envelope
+                    CASE WHEN NOT b.withdrawn AND b.revision = o.credential_revision THEN b.envelope END AS envelope,
+                    CASE WHEN b.target->>'kind' = 'deploymentGrant' THEN json_build_object(
+                        'scope', b.scope, 'target', b.target, 'signing_public_key', b.signing_public_key
+                    ) END AS grant_binding
                 FROM broker_operation o JOIN broker_credential_binding b USING (resource_id)
                 WHERE o.operation_id = $1 AND o.resource_id = $2 AND o.credential_revision = $3 AND o.digest = $4`,
             [request.operationId, request.resourceId, request.resourceRevision, digest]);
             return rows[0];
         },
-        async readOutcome(operationId: string) {
+        async readOutcome(operationId: string, activeGrant?: Pick<PrivateBrokerCredentialBindingV1, 'resourceId' | 'resourceRevision'>) {
             const { rows } = await pool.query<{ digest: string; result: unknown; resource_id: string }>(
-                'SELECT digest, result, resource_id FROM broker_operation WHERE operation_id = $1', [operationId]);
+                `SELECT o.digest, o.result, o.resource_id FROM broker_operation o WHERE o.operation_id = $1
+                    ${activeGrant ? `AND o.resource_id = $2 AND o.credential_revision = $3 AND EXISTS (
+                        SELECT 1 FROM broker_credential_binding b WHERE b.resource_id = o.resource_id
+                            AND b.revision = o.credential_revision AND NOT b.withdrawn
+                    )` : ''}`, [operationId, ...(activeGrant ? [activeGrant.resourceId, activeGrant.resourceRevision] : [])]);
             return rows[0];
         },
         async settle(operationId: string, result: object) {

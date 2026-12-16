@@ -42,6 +42,7 @@ export async function runPrivateBrokerOperation<T extends z.ZodMiniType<object>>
     digest: string;
     success: T;
     standing?: Parameters<BrokerStore['consume']>[2];
+    requireActiveBindingForReplay?: boolean;
     signal: AbortSignal;
     run: (envelope: PrivateBrokerCredentialEnvelopeV1 | null) => Promise<unknown>;
 }>): Promise<z.output<T> | z.output<typeof ActionExecuteFailureSchema>> {
@@ -52,7 +53,7 @@ export async function runPrivateBrokerOperation<T extends z.ZodMiniType<object>>
     try {
         consumed = await store.consume(request, digest, input.standing);
         if (!consumed) {
-            const previous = await store.readOutcome(request.operationId);
+            const previous = await store.readOutcome(request.operationId, input.requireActiveBindingForReplay ? request : undefined);
             if (previous?.digest !== digest) return brokerUnavailable();
             const result = settlement.safeParse(previous.result);
             return result.success ? result.data : brokerUncertain();

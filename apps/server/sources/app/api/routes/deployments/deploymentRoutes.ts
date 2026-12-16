@@ -29,7 +29,7 @@ import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
 import { createDeploymentEnvironmentInTx, updateDeploymentEnvironmentInTx,
     setDeploymentEnvironmentBindingsInTx, setDeploymentEnvironmentTemplateInTx, setDeploymentEnvironmentBackupInTx, setDeploymentHostedTelemetryInTx,
-    DeploymentEnvironmentCreationError, deploymentWriteIsolationLevel } from '@/app/deployments/deploymentEnvironmentService';
+    DeploymentEnvironmentCreationError, deploymentWriteIsolationLevel, loadDeploymentEnvironmentInTx } from '@/app/deployments/deploymentEnvironmentService';
 import { linkDeploymentTargetInTx } from '@/app/deployments/deploymentTargetLinkService';
 import { unlinkDeploymentTargetInTx, deleteDeploymentEnvironmentInTx } from '@/app/deployments/deploymentDispositionService';
 import { setDeploymentEnvironmentControllerInTx } from '@/app/deployments/deploymentControllerService';
@@ -64,7 +64,10 @@ import { AccountRouteAuthenticationForbiddenResponseSchema } from '../../utils/e
 import { deploymentLinkValidationFailure } from './deploymentValidation';
 import { PluginInstallationPublisherProofError, verifyPluginInstallationPublisherHeader } from '@/app/plugins/installations/publisherProof';
 import { deploymentFailure } from '@/app/deployments/deploymentAdmission';
-import { submitPrivateBrokerOperation } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
+import { DeploymentBrokerGrantCloseV1Schema, SignedDeploymentBrokerGrantMutationV1Schema } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
+import { DEPLOYMENT_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { admitHostedDeploymentGrantMutationInTx } from '@/app/deployments/deploymentHostedOperation';
+import { submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { finishHostedAnalyticsEnvironmentErasure } from '@/app/deployments/hostedAnalyticsService';
 
 const environmentParams = z.strictObject({ environmentId: z.string().check(z.minLength(1)) });
@@ -134,22 +137,35 @@ export function registerDeploymentRoutes(app: Fastify): void {
     });
     app.post(DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, {
         preHandler: app.authenticate, attachValidation: true,
-        schema: { body: SignedPrivateBrokerOperationV1Schema,
+        schema: { body: z.union([SignedDeploymentBrokerGrantMutationV1Schema, DeploymentBrokerGrantCloseV1Schema, SignedPrivateBrokerOperationV1Schema]),
             response: { 200: DeploymentBrokerCredentialResultV1Schema, 400: ActionExecuteFailureSchema,
                 403: z.union([ActionExecuteFailureSchema, AccountRouteAuthenticationForbiddenResponseSchema]),
-                409: ActionExecuteFailureSchema } },
+                404: ActionExecuteFailureSchema, 409: ActionExecuteFailureSchema, 503: ActionExecuteFailureSchema } },
     }, async (request, reply) => {
-        if (request.validationError || request.body.request.operation === 'vercel.inspect') {
+        if (request.validationError) {
             return reply.code(400).send({ ok: false, errorCode: 'broker_operation_unavailable', error: 'broker_operation_unavailable' });
         }
-        if (request.userId !== request.body.request.accountId || request.authAuthority !== 'present_user') {
+        const input = 'request' in request.body ? request.body.request : request.body;
+        if (input.operation === 'vercel.inspect') return reply.code(400).send({
+            ok: false, errorCode: 'broker_operation_unavailable', error: 'broker_operation_unavailable',
+        });
+        if (request.userId !== input.accountId || request.authAuthority !== 'present_user') {
             return reply.code(403).send({ ok: false, errorCode: 'broker_signer_unavailable', error: 'broker_signer_unavailable' });
         }
         const controller = new AbortController();
         const abort = () => controller.abort();
         reply.raw.once('close', abort);
         try {
-            const result = await submitPrivateBrokerOperation(request.body, DeploymentBrokerCredentialResultV1Schema, controller.signal);
+            if ('grant' in input) {
+                const authentication = readTeamOperationAuthenticationFromRequest(request);
+                const admission = await inReadSnapshot(async tx => {
+                    const loaded = await loadDeploymentEnvironmentInTx(tx, request.userId, input.homeId, input.grant.environmentId, authentication);
+                    return loaded.ok ? await admitHostedDeploymentGrantMutationInTx(tx, request.userId, input, loaded) : loaded;
+                });
+                if (!admission.ok) return reply.code(status(admission)).send({ ...admission, errorCode: admission.error });
+            }
+            const result = await submitPrivateBrokerRequest(DEPLOYMENT_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1, request.body,
+                DeploymentBrokerCredentialResultV1Schema, controller.signal);
             if (!result.ok) return reply.code(result.errorCode === 'broker_signer_unavailable' ? 403 : 409).send(result);
             return reply.code(200).send(result);
         } finally {

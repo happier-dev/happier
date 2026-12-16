@@ -5,6 +5,10 @@ import { bindPlatformDeploymentReceipt, readPlatformDeploymentEffectFailure, rea
 import { projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PRIVATE_VERCEL_BROKER_PLUGIN_ID, type PrivateBrokerInspectionRequestV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { PrivateBrokerEffectResultV1Schema, type PrivateBrokerEffectRequestV1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
+import {
+    type DeploymentBrokerGrantV1, sameDeploymentBrokerGrantNativeSourceV1,
+} from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
+import { sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { readPlatformDeploymentTarget, runPlatformTargetRole } from './platformTargetRole';
@@ -17,7 +21,15 @@ function failure(errorCode: string): ActionExecuteFailure {
     return { ok: false, errorCode, error: errorCode };
 }
 
-export function projectPrivateBrokerVercelInspection(input: PrivateBrokerInspectionRequestV1 | PrivateBrokerEffectRequestV1) {
+type VercelInspection = Pick<PrivateBrokerInspectionRequestV1,
+    'homeId' | 'accountId' | 'repository' | 'providerAccountId' | 'providerProjectId' | 'providerEnvironment' | 'resourceId' | 'resourceRevision'>;
+type VercelEffect = VercelInspection & Pick<PrivateBrokerEffectRequestV1,
+    'sourceRevision' | 'projectSourceId' | 'environmentId' | 'targetLinkId' | 'expectedTargetLinkRevision' | 'operationId'> & (
+    | Pick<Extract<PrivateBrokerEffectRequestV1, { operation: 'vercel.deploy' }>, 'operation' | 'branch' | 'commitSha'>
+    | Pick<Extract<PrivateBrokerEffectRequestV1, { operation: 'vercel.rollback' }>, 'operation' | 'priorDeploymentId'>
+);
+
+export function projectPrivateBrokerVercelInspection(input: VercelInspection) {
     return {
         v: 1 as const, serverId: input.homeId, repository: input.repository, sourceMethod: 'gitIntegration' as const,
         providerAccountId: input.providerAccountId, projectId: input.providerProjectId, providerEnvironment: input.providerEnvironment,
@@ -27,7 +39,7 @@ export function projectPrivateBrokerVercelInspection(input: PrivateBrokerInspect
     };
 }
 
-function bindBrokerReceipt(input: PrivateBrokerEffectRequestV1, inspection = projectPrivateBrokerVercelInspection(input)) {
+function bindBrokerReceipt(input: VercelEffect, inspection = projectPrivateBrokerVercelInspection(input)) {
     return bindPlatformDeploymentReceipt({
         v: 1 as const, serverId: input.homeId, environmentId: input.environmentId, expectedRevision: input.expectedTargetLinkRevision,
         targetLinkId: input.targetLinkId, expectedTargetLinkRevision: input.expectedTargetLinkRevision,
@@ -36,8 +48,8 @@ function bindBrokerReceipt(input: PrivateBrokerEffectRequestV1, inspection = pro
 }
 
 /** Execute an admitted native effect from broker-owned pins and the installed review. */
-export async function runPrivateBrokerDeploymentEffect(input: PrivateBrokerEffectRequestV1, io: PlatformEffectIo,
-    priorProviderDeploymentId?: string) {
+export async function runPrivateBrokerDeploymentEffect(input: VercelEffect, io: PlatformEffectIo,
+    priorProviderDeploymentId?: string, grant?: DeploymentBrokerGrantV1) {
     const inspection = projectPrivateBrokerVercelInspection(input);
     const common = bindBrokerReceipt(input, inspection);
     try {
@@ -49,6 +61,11 @@ export async function runPrivateBrokerDeploymentEffect(input: PrivateBrokerEffec
             if (inspected.kind !== 'ready') return failure('needsGitAccess');
             const { provider } = inspected;
             if (!sameStrictJsonValue(provider.providerEnvironment, input.providerEnvironment)) return failure('deployment_conflict');
+            if (grant && (!sameStrictJsonValue(grant.providerIdentity, provider.providerIdentity)
+                || !sameScmHostingRepositoryIdentity(grant.repository, provider.repositoryAccess?.repository)
+                || !sameDeploymentBrokerGrantNativeSourceV1(grant, {
+                    branch: provider.preparedNative?.gitBranch, gitSource: provider.preparedNative?.gitSource,
+                }))) return failure('deployment_conflict');
             output = await runPlatformTargetRole(key, 'deploy', { ...common, providerIdentity: provider.providerIdentity,
                 repositoryAccess: provider.repositoryAccess, preparedNative: provider.preparedNative,
                 sourceMethod: 'gitIntegration', sourceIntent: {
@@ -71,7 +88,7 @@ export async function runPrivateBrokerDeploymentEffect(input: PrivateBrokerEffec
     }
 }
 
-export async function observePrivateBrokerDeploymentEffect(input: PrivateBrokerEffectRequestV1, providerDeploymentId: string, io: PlatformEffectIo) {
+export async function observePrivateBrokerDeploymentEffect(input: VercelEffect, providerDeploymentId: string, io: PlatformEffectIo) {
     try {
         return projectBrokerResult(input, await runPlatformTargetRole(key, 'observe', {
             ...bindBrokerReceipt(input), providerDeploymentId,
@@ -84,7 +101,7 @@ export async function observePrivateBrokerDeploymentEffect(input: PrivateBrokerE
     }
 }
 
-function projectBrokerResult(input: PrivateBrokerEffectRequestV1, output: unknown) {
+function projectBrokerResult(input: Pick<VercelEffect, 'environmentId'>, output: unknown) {
     const result = readPlatformDeploymentProgress(output);
     if (result.success) return PrivateBrokerEffectResultV1Schema.parse({ ok: true, environmentId: input.environmentId, result: result.data });
     const refused = readPlatformDeploymentEffectFailure(output);
