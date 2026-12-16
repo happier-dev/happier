@@ -56,18 +56,14 @@ const { createEmptyAccountBootstrapHttpResponse } = await import('@/dev/testkit/
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
 let pendingSessionPage: Promise<void> | null = null;
 let answerLatestMessages: ((ids: string[]) => Response) | null = null;
-let answerPreviewSessionSnapshot: ((id: string) => Response | undefined) | null = null;
+let answerPreviewSessionSnapshots: ((ids: string[]) => Response) | null = null;
 const request: typeof home.request = async (url, init) => {
     const parsed = new URL(String(url));
     if (parsed.pathname === '/v2/sessions') await pendingSessionPage;
     if (parsed.pathname === '/v2/sessions/read-batch' && typeof init?.body === 'string') {
         const body = JSON.parse(init.body);
         if (body.latestMessageOnly === true && answerLatestMessages) return answerLatestMessages(body.sessionIds);
-    }
-    const snapshotId = /^\/v2\/sessions\/(preview-row-\d+)$/u.exec(parsed.pathname)?.[1];
-    if (snapshotId) {
-        const fixture = answerPreviewSessionSnapshot?.(snapshotId);
-        if (fixture) return fixture;
+        if (body.includeSnapshot === true && answerPreviewSessionSnapshots) return answerPreviewSessionSnapshots(body.sessionIds);
     }
     if (parsed.pathname === '/v2/session-organization') return Response.json({
         snapshot: buildSessionOrganizationSnapshotFromLegacyTestSettings({ serverId: 'srv_server_a', pinnedSessionKeysV1, sessionTagsV1 }),
@@ -535,7 +531,7 @@ describe('SessionsList (native virtualization)', () => {
         refreshSessionsMock.mockClear();
         pendingSessionPage = null;
         answerLatestMessages = null;
-        answerPreviewSessionSnapshot = null;
+        answerPreviewSessionSnapshots = null;
         preloadEnrichedMarkdownRuntimeSpy.mockClear();
         keyboardRegistration = null;
         clearSessionListViewFilterRetentionForTests();
@@ -784,11 +780,19 @@ describe('SessionsList (native virtualization)', () => {
         const content = await seal(raw(text));
         const metadata = encodeBase64((await cipher.encrypt([sessionB.metadata]))[0]!, 'base64');
         const dataEncryptionKey = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }), 'base64');
-        answerPreviewSessionSnapshot = id => Response.json({ session: {
-            id, seq: 2, createdAt: 1, updatedAt: 2, active: false, activeAt: 1,
-            encryptionMode: 'e2ee', metadataVersion: 1, metadata, dataEncryptionKey,
-            agentStateVersion: 0, agentState: null, share: null,
-        } });
+        const snapshots: string[] = [];
+        const { ownerMetadata: _unneededOwnerMetadata, metadataLayoutVersion: _legacyLayout,
+            ...projection } = createPlainSessionCurrentProjectionRecordFixture();
+        answerPreviewSessionSnapshots = ids => {
+            snapshots.push(...ids);
+            return Response.json({ results: ids.map(id => ({
+                sessionId: id, detail: { status: 200, body: { session: {
+                    ...projection, id, seq: 2, createdAt: 1, updatedAt: 2, active: false, activeAt: 1,
+                    encryptionMode: 'e2ee', metadataVersion: 1, metadata, dataEncryptionKey,
+                    agentStateVersion: 0, agentState: null, share: null,
+                } } },
+            })) });
+        };
         const toolOutput = Array.from({ length: 2048 }, (_, index) =>
             `src/compiler/fixtures/chunk-${index}.ts: processed ${index * 47 + 9} nodes in ${index % 43 + 4}ms\n`
         ).join('');
@@ -809,8 +813,13 @@ describe('SessionsList (native virtualization)', () => {
             return new Response(body, { headers: { 'content-type': 'application/json' } });
         };
         realStorage.getState().applyServerScopedSessionListRows(serverId, rows, { source: 'ordinary', mode: 'append' });
-        realStorage.getState().applySettingsLocal({ sessionListDensity: 'detailed' });
-        const screen = await renderSessionsList();
+        layoutFixture = 'detailed';
+        const hidden = SESSION_ROW_LAYOUT_SLOTS.filter(slot => slot !== 'title' && slot !== 'latestMessage' && slot !== 'spacer');
+        const topOnly = { preset: 'custom' as const,
+            custom: { top: ['title', 'latestMessage'] as ('title' | 'latestMessage')[], middle: [], bottom: [], hidden, keepLines: false } };
+        const multiline = { preset: 'custom' as const,
+            custom: { top: ['title'] as 'title'[], middle: ['latestMessage'] as 'latestMessage'[], bottom: [], hidden, keepLines: false } };
+        const screen = await renderSessionsList({ surfaceOwnership: { ownerKey: 'sidebar' } });
         const open = SessionEncryption.prototype.decryptMessages;
         const times: Array<{ start: number; end: number }> = [];
         const decrypt = vi.spyOn(SessionEncryption.prototype, 'decryptMessages').mockImplementation(async function (this: InstanceType<typeof SessionEncryption>, messages) {
@@ -829,20 +838,69 @@ describe('SessionsList (native virtualization)', () => {
             await act(async () => list.onViewableItemsChanged({ changed: [] as unknown[],
                 viewableItems: nodes.map((item: { id: string }, index: number) => ({ item, key: item.id, index, isViewable: true })),
             }));
+            await act(async () => { await hydrateSessionListRowsMock.mock.results[0]?.value; });
             await flushHookEffects();
+            expect(hydrateSessionListRowsMock.mock.calls.map(([addresses]) => addresses.map(({ sessionId }) => sessionId).sort()))
+                .toEqual([ids.slice().sort()]);
+            expect(snapshots.slice().sort()).toEqual(ids.slice().sort());
             expect(batches).toEqual([]);
+            expect(screen.findByTestId('happier-list-row-rule')).toBeNull();
             expect(decrypt).not.toHaveBeenCalled();
             await act(async () => {
                 realStorage.getState().applySettingsLocal({
-                    collectionDisplayPreferencesV1: { sessionWork: { details: { latestMessage: true } } },
+                    collectionDisplayPreferencesV1: { sessionWork: { rowLayout: topOnly } },
                 });
             });
+            await flushHookEffects();
+            expect(findSessionItem(screen, ids[0]!)?.props.rowLayout?.top).toEqual(['title', 'latestMessage']);
+            expect(batches).toEqual([]);
+            const beforeReflowSnapshots = snapshots.slice();
+            const beforeReflowAdmissions = hydrateSessionListRowsMock.mock.calls.length;
+            // A shorter row can expose one more cell without the reader scrolling.
+            await act(async () => list.onViewableItemsChanged({ changed: [], viewableItems:
+                allNodes.slice(0, 21).map((item: { id: string }, index: number) => ({ item, key: item.id, index, isViewable: true })) }));
+            await flushHookEffects();
+            expect(batches).toEqual([]);
+            expect(hydrateSessionListRowsMock).toHaveBeenCalledTimes(beforeReflowAdmissions);
+            expect(snapshots).toEqual(beforeReflowSnapshots);
+            const currentList = expectPresent(virtualizedListState.current?.props, 'missing edited virtualized list');
+            await act(async () => {
+                currentList.onScrollBeginDrag();
+                currentList.onScroll({ nativeEvent: {
+                    contentOffset: { y: 32 }, contentSize: { height: 24_800 }, layoutMeasurement: { height: 640 },
+                } });
+                expect(getSessionListScrollActive()).toBe(true);
+            });
+            await act(async () => currentList.onViewableItemsChanged({ changed: [],
+                viewableItems: nodes.map((item: { id: string }, index: number) => ({ item, key: item.id, index, isViewable: true })),
+            }));
+            await act(async () => currentList.onScrollEndDrag());
+            await act(async () => { await vi.waitFor(() => expect(getSessionListScrollActive()).toBe(false)); });
             await waitForHomeGovernance(() => {
                 expect(batches).toHaveLength(1);
                 expect(decrypt).toHaveBeenCalledTimes(20);
                 expect(findSessionItem(screen, ids[0]!)?.props.rowViewModel.latestMessage).toContain('Assistant completed the check');
                 expect(screen.getTextContent().includes('Assistant completed the check')).toBe(true);
             });
+            expect(screen.tree.root.findAll(node => typeof node.props.accessibilityLabel === 'string'
+                && node.props.accessibilityLabel.includes('Assistant completed the check')).length).toBeGreaterThan(0);
+            for (const rowLayout of [multiline, { preset: 'detailed' } as const, topOnly]) {
+                await act(async () => realStorage.getState().applySettingsLocal({
+                    collectionDisplayPreferencesV1: { sessionWork: { rowLayout } },
+                }));
+                await flushHookEffects();
+                expect(batches).toHaveLength(1);
+                expect(screen.findByTestId('happier-list-row-rule')).toBeNull();
+                if (rowLayout === multiline) {
+                    expect(screen.getTextContent()).toContain('Assistant completed the check');
+                    await act(async () => list.onViewableItemsChanged({ changed: [], viewableItems:
+                        allNodes.slice(0, 21).map((item: { id: string }, index: number) => ({ item, key: item.id, index, isViewable: true })) }));
+                    await flushHookEffects();
+                    expect(batches).toHaveLength(1);
+                    await act(async () => list.onViewableItemsChanged({ changed: [], viewableItems:
+                        nodes.map((item: { id: string }, index: number) => ({ item, key: item.id, index, isViewable: true })) }));
+                }
+            }
             expect(batches[0]?.slice().sort()).toEqual(ids.slice().sort());
             expect(decrypt).toHaveBeenCalledTimes(20);
             vi.useFakeTimers();
@@ -853,6 +911,20 @@ describe('SessionsList (native virtualization)', () => {
                 await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
                 expect(batches).toHaveLength(1);
             } finally { vi.useRealTimers(); }
+            const { readLatestMessageSessionIds } = await import('@/sync/runtime/sessionListLatestMessage');
+            await act(async () => realStorage.getState().applySettingsLocal({
+                collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'detailed' } } },
+            }));
+            await flushHookEffects();
+            expect(readLatestMessageSessionIds(serverId)).toEqual([]);
+            expect(batches).toHaveLength(1);
+            // The next scroll adopts the layout and restores demand only when latest is visible again.
+            await act(async () => realStorage.getState().applySettingsLocal({
+                collectionDisplayPreferencesV1: { sessionWork: { rowLayout: topOnly } },
+            }));
+            await act(async () => list.onScrollBeginDrag());
+            await act(async () => list.onScrollEndDrag());
+            await act(async () => { await vi.waitFor(() => expect(getSessionListScrollActive()).toBe(false)); });
             const decryptWallMs = Math.max(...times.map(time => time.end)) - Math.min(...times.map(time => time.start));
             const beforeListCommits = virtualizedListCommits.count;
             const inlineDrag = await import('./useSessionInlineDrag');
