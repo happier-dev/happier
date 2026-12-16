@@ -6,6 +6,7 @@ import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol
 import { encodeBase64 } from '@/encryption/base64';
 
 import { renderScreen } from '@/dev/testkit';
+import { closeCustomModal } from '@/dev/testkit/harness/closeCustomModal';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
@@ -32,6 +33,8 @@ vi.mock('socket.io-client', async (importOriginal) =>
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+// These renderer tests mount a real CustomModal without a DOM ownerDocument.
+vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true, renderCustomModals: true }).module);
 
 const homes = createHomeGovernanceHarness();
@@ -183,15 +186,18 @@ it('changes the E2EE password with a locally entered recovery key and sends only
     expect(await TokenStorage.getCredentials()).not.toHaveProperty('secret');
 });
 
-it('mutates nothing when the recovery-key ceremony is dismissed', async () => {
+it('mutates nothing when the recovery-key card is closed, and asks again on the next submit', async () => {
+    const recoveryCards = () => vi.mocked(Modal.show).mock.calls.map(([config]) => config)
+        .filter(config => 'onEntered' in (config.props ?? {}));
     await openChangeForm();
     await requestChange();
-    const config = vi.mocked(Modal.show).mock.calls.at(-1)?.[0];
-    await act(async () => { config?.onHostUnmount?.(); });
+    await closeCustomModal(recoveryCards()[0]!);
 
     expect(homes.requestsFor(ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1)).toHaveLength(0);
     expect(homes.requestsFor(ACCOUNT_PASSWORD_CHANGE_PATH_V1)).toHaveLength(0);
     expect(screen?.findByTestId('settings-account-change-password-form')).not.toBeNull();
+    await act(async () => { screen!.pressByTestId('settings-account-change-password-submit'); });
+    expect(recoveryCards()).toHaveLength(2);
 });
 
 it('asks for the recovery key only once for consecutive mutations in the same mounted ceremony', async () => {

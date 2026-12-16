@@ -2,6 +2,8 @@ import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks }
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred, renderSettingsView, standardCleanup } from '@/dev/testkit';
+import { closeCustomModal } from '@/dev/testkit/harness/closeCustomModal';
+import { AccountPqEnrollmentMutationResponseV1Schema } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { getCurrentAuth } from '@/auth/context/currentAuth';
 import { AuthProvider } from '@/auth/context/AuthContext';
@@ -105,6 +107,8 @@ vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
+// These renderer tests mount a real CustomModal without a DOM ownerDocument.
+vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true, renderCustomModals: true }).module);
 // The native Markdown package is a rendering boundary, not part of Account custody.
 vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({ splitStreamingRevealTextParts: () => [] }));
@@ -203,6 +207,10 @@ async function mount(params: Readonly<{
             if (target.pathname === '/health') return json({});
             if (target.pathname === '/v1/features' || target.pathname === '/v1/features/authenticated') return json(createRootLayoutFeaturesResponse({
                 features: { encryption: { accountOptOut: { enabled: true }, plaintextStorage: { enabled: true } } },
+            }));
+            if (target.pathname === '/v1/account/encryption' && init?.method === 'PATCH') return json(AccountPqEnrollmentMutationResponseV1Schema.parse({
+                status: 'ready', homeId: 'srv_retained_material', accountId: 'account-a', predecessorInstallations: [],
+                ed25519Pk: encodeBase64(deriveAccountSigningPublicKey(seed), 'base64url'),
             }));
             if (target.pathname === '/v1/account/encryption') return (await params.modeReadResponse?.(mode)) ?? json(AccountEncryptionModeResponseSchema.parse({ mode, updatedAt: 1 }));
             if (target.pathname === '/v1/account/encryption/currentness') {
@@ -1150,6 +1158,39 @@ describe('Account encryption historical material custody', () => {
                 'settingsAccount.restoreRequiredBody',
                 [{ text: 'navigation.restoreWithSecretKey', onPress: expect.any(Function) }],
             );
+            await h.expectCredentialsUnchanged();
+        } finally { await h.screen.unmount(); await h.restored.dispose(); }
+    });
+
+    it('offers only Recovery Key restore, with the switch usable again, after the person closes the recovery key card', async () => {
+        // The Account keeps another Recovery Key's fingerprints, so this device cannot turn encryption on by itself.
+        const accountSeed = new Uint8Array(32).fill(9);
+        const { contentPublicKey } = await buildContentKeyBinding(accountSeed);
+        const h = await mount({ currentnessOverride: () => ({ ...createPlainAccountEncryptionCurrentnessFixture(),
+            signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(deriveAccountSigningPublicKey(accountSeed)),
+            contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(decodeBase64(contentPublicKey)),
+        }) });
+        const usableSwitch = () => h.screen.findAll(node => node.props.testID === 'settings-account-encryption-mode-switch'
+            && typeof node.props.onValueChange === 'function' && node.props.value === false && node.props.disabled === false);
+        const recoveryCard = () => vi.mocked(Modal.show).mock.calls.map(([config]) => config)
+            .find(config => 'onEntered' in (config.props ?? {}));
+        try {
+            vi.mocked(Modal.show).mockClear();
+            await act(async () => { void usableSwitch()[0]!.props.onValueChange(true); });
+            await vi.waitFor(() => expect(h.screen.findByTestId('actions.confirmation-review.decision-approve')).not.toBeNull(), { timeout: 5000 });
+            await h.screen.pressByTestIdAsync('actions.confirmation-review.decision-approve');
+            await vi.waitFor(() => expect(recoveryCard()).toBeDefined(), { timeout: 5000 });
+            expect(usableSwitch()).toHaveLength(0);
+
+            await closeCustomModal(recoveryCard()!);
+
+            await vi.waitFor(() => expect(vi.mocked(Modal.alertAsync).mock.calls).toEqual([[
+                'settingsAccount.restoreRequiredTitle',
+                'settingsAccount.restoreRequiredBody',
+                [{ text: 'navigation.restoreWithSecretKey', onPress: expect.any(Function) }],
+            ]]));
+            await vi.waitFor(() => expect(usableSwitch().length).toBeGreaterThan(0));
+            expect(h.migrations).toEqual([]);
             await h.expectCredentialsUnchanged();
         } finally { await h.screen.unmount(); await h.restored.dispose(); }
     });

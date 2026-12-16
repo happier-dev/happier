@@ -42,8 +42,9 @@ function AccountRecoveryKeyEntryModal(props: AccountRecoveryKeyEntryModalProps) 
 }
 
 /**
- * Ask for the existing recovery key so an E2EE Account can mutate its password
- * on a device that holds no recovery secret.
+ * Ask for the existing recovery key on a device that holds no recovery secret:
+ * to change an E2EE Account's password, or to turn its encryption back on.
+ * Resolves to `null` when the person closes the card without entering one.
  *
  * The key never leaves this process: the caller uses it only through the
  * existing purpose-bound Key Challenge proof and envelope writers.
@@ -68,6 +69,8 @@ export function presentAccountRecoveryKeyEntry(
                 },
             },
             closeOnBackdrop: true,
+            // Closing the card is an answer too: the person gave no key, and the caller goes on without one.
+            onRequestClose: () => settle(null),
             onHostUnmount: () => settle(null),
         });
     });
