@@ -4812,10 +4812,11 @@ function isTokenArtifactHttpPurpose(verified: VerifiedSignedChildRequest, proof:
     const ownCreate = binding.actionId === 'artifact.create' && effectActionId === 'artifact.create'
         && isApiTokenGrantRestrictedV1(binding.grant);
     if (!invokedChild && !ownCreate) return null;
-    if (isTargetRestrictedTokenBinding(binding)) return refuseScopedTokenGrant(proof, 'target_not_granted');
-    // Mint already evaluated this root's grant, so no second grant check. Home holds only the
-    // envelope digest (E2EE bodies are ciphertext): the installed daemon executes the create it admitted.
+    // Admission decided this root's grant and target scope (a target-restricted token's create never mints),
+    // so no second check. Home holds only the envelope digest (E2EE bodies are ciphertext): the installed
+    // daemon executes the create it admitted.
     if (ownCreate) return isOrdinaryArtifactCreateHttpPurpose(proof);
+    if (isTargetRestrictedTokenBinding(binding)) return refuseScopedTokenGrant(proof, 'target_not_granted');
     const admission = evaluateApiTokenGrantV1({ grant: binding.grant, actionId: effectActionId });
     if (!admission.ok) return refuseScopedTokenGrant(proof, admission.reason);
     if (effectActionId === 'artifact.get') return isReadOnlyArtifactHttpPurpose(proof);
@@ -5403,9 +5404,10 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
         }
         return false;
     }
-    // An unrestricted PAT carries the same Account route rights on its signed
-    // original effect; the route still checks the concrete resource and bytes.
-    if (!('authentication' in verified.binding) && !isApiTokenGrantRestrictedV1(verified.binding.grant)
+    // An unrestricted token (a remote assistant's full OAuth grant included) carries the same Account route
+    // rights on its signed original effect; the route still checks the concrete resource and bytes. A token
+    // restricted by Action, target or another grant field keeps its specialized roots only.
+    if (!('authentication' in verified.binding) && !isApiTokenGrantRestrictedV1({ ...verified.binding.grant, oauth: undefined })
         && isRequesterOwnMachineRequest(verified)
         && verified.effectActionId === root && !proof.reviewedChild) return true;
     // No specialized root claimed this request. Only an admitted operation

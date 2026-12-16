@@ -447,16 +447,80 @@ describe('signed Account Action transport purpose', () => {
       expect((await post(unadmitted, signedHeaders(readRoot, 'artifact.get', unadmitted))).statusCode).toBe(401);
       const forgedAsk = { ...document(), approvalState: 'open' };
       expect((await post(forgedAsk, signedHeaders(createRoot, 'artifact.create', forgedAsk))).statusCode).toBe(401);
-      // A Machine-scoped token keeps its target scope: no Account-wide Artifact.
-      const scoped = document();
-      const scopedRefusal = await post(scoped, signedHeaders(await mintMachineScoped('artifact.create', createInput), 'artifact.create', scoped));
-      expect(scopedRefusal.statusCode, scopedRefusal.body).toBe(403);
-      expect(scopedRefusal.json()).toMatchObject({ error: 'credential_scope_denied', details: { reason: 'target_not_granted' } });
+      // A Machine-scoped token keeps its target scope: admission never mints an Account-wide Artifact create.
+      await expect(mintMachineScoped('artifact.create', createInput))
+        .rejects.toMatchObject({ code: 'credential_scope_denied', grantReason: 'target_not_granted' });
       // Another person's Machine cannot release this person's admitted write.
       const foreignSigned = document();
       expect((await post(foreignSigned, signedHeaders(createRoot, 'artifact.create', foreignSigned, foreign))).statusCode).toBe(401);
-      expect(await db.artifact.count({ where: { id: { in: [unadmitted.id, forgedAsk.id, scoped.id, foreignSigned.id] } } })).toBe(0);
+      expect(await db.artifact.count({ where: { id: { in: [unadmitted.id, forgedAsk.id, foreignSigned.id] } } })).toBe(0);
     } finally { await app.close(); }
+  });
+
+  // Admission decides a target-restricted token's Account-wide writes once; Home's own-Machine arm then
+  // serves untargeted tokens (a remote assistant's OAuth grant included) on their signed original effect.
+  it('refuses a target-restricted token Account-wide writes at admission and serves untargeted roots on their own Machine', async () => {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const installMachine = async (accountId: string) => {
+      const keys = tweetnacl.sign.keyPair();
+      const installationId = crypto.randomUUID();
+      const machine = await db.machine.create({ data: {
+        id: crypto.randomUUID(), accountId, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+        metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
+          homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
+        dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+      } });
+      return { keys, installationId, machineId: machine.id };
+    };
+    const own = await installMachine(account.id);
+    const foreign = await installMachine(other.id);
+    const target = { kind: 'machine', machineId: own.machineId } as const;
+    const oauth = { resource: 'https://home.happier.example/mcp', scope: 'mcp:tools' };
+    const minter = async (grant: typeof API_TOKEN_FULL_GRANT_V1) => {
+      const token = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(),
+        label: plainPrivateLabel('Remote assistant'), grant });
+      const principal = await auth.verifyPat(token.token);
+      if (!principal.ok) throw new Error('Expected admitted OAuth token');
+      return async (actionId: string) => auth.mintExternalActionExecutionAuthorization({
+        accountId: account.id, serverIdentityId: await getOrCreateServerIdentityId(),
+        principalId: principal.principalId, credentialId: principal.credentialId, grant: principal.grant,
+        actionId, machineId: own.machineId, target, requestId: crypto.randomUUID(), requestEnvelopeDigest: 'a'.repeat(43),
+      }, {});
+    };
+    const mintUntargeted = await minter({ ...API_TOKEN_FULL_GRANT_V1, oauth });
+    const mintMachineScoped = await minter({ ...API_TOKEN_FULL_GRANT_V1, oauth, targets: { sessions: [], machines: [own.machineId] } });
+    const verify = (root: Awaited<ReturnType<typeof mintUntargeted>>, effectActionId: string, method: string, path: string,
+      signer = own) => verifyExternalActionDomainExecutionRequest({
+      authorizationToken: root.token, effectActionId, encodedTarget: encodeExternalActionResolvedTargetV1(target),
+      machineSignature: signExternalActionMachineRequestV1({ authorizationToken: root.token, effectActionId, target,
+        installationId: signer.installationId, requestId: root.binding.requestId, method, path, body: undefined,
+        privateKey: signer.keys.secretKey }),
+      method, path,
+    });
+
+    // Account-wide writes of a Machine-scoped token, with the reason passed through unchanged.
+    for (const actionId of ['artifact.update', 'artifact.public_link.create', 'workflow.run.cancel', 'projects.workspace.update',
+      'connectedServices.quota.refresh', 'usage.sources.dismiss', 'growth.social.post.delete', 'widgets.item.add',
+      'providers.connections.delete']) {
+      await expect(mintMachineScoped(actionId), actionId)
+        .rejects.toMatchObject({ code: 'credential_scope_denied', grantReason: 'target_not_granted' });
+    }
+    // The Machine-keyed template copy and Actions with a Machine placement keep their Machine scope.
+    for (const actionId of ['template.instantiate', 'providers.connections.enabled.set', 'workflow.definition.update']) {
+      await expect(mintMachineScoped(actionId), actionId).resolves.toMatchObject({ binding: { actionId } });
+    }
+
+    // An untargeted root spends its own effect on its own Machine; not another effect, not another person's Machine.
+    const deletePath = `/v1/growth/social/scheduled-posts/${crypto.randomUUID()}`;
+    const untargeted = await mintUntargeted('growth.social.post.delete');
+    expect(await verify(untargeted, 'growth.social.post.delete', 'DELETE', deletePath))
+      .toMatchObject({ effectActionId: 'growth.social.post.delete', principal: { accountId: account.id } });
+    expect(await verify(untargeted, 'growth.social.post.delete', 'DELETE', deletePath, foreign)).toBeNull();
+    expect(await verify(untargeted, 'artifact.delete', 'DELETE', `/v1/artifacts/${crypto.randomUUID()}`)).toBeNull();
+    // A Machine-scoped Account-wide read keeps today's refusal.
+    const scopedRead = await mintMachineScoped('mcp.servers.list');
+    expect(await verify(scopedRead, 'mcp.servers.list', 'GET', '/v1/account/entity-rows/mcp')).toBeNull();
   });
 
   it('settles the approved Hosted Remove effect under its original scoped Action credential', async () => {

@@ -2372,6 +2372,7 @@ export { requiresExplicitScmMachineTarget, isScmDiffSummaryRunAction } from './s
 export { isExecutionRunStartRpcPurpose } from './executionRunStartRpcPurpose.js';
 
 registerLoadedActionSpecsModule({
+  findActionSpec,
   getActionSpec,
   listVoiceActionBlockSpecs,
   resolveVoiceClientToolNameAlias,

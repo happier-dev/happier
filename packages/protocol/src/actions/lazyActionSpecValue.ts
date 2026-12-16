@@ -122,6 +122,13 @@ function lazyActionSpecValue<T extends object>(target: T, create: () => T): T {
 
 let cachedActionSpecsNodeModule: unknown;
 
+type ActionSpecLookup = typeof import("./actionSpecs.js").findActionSpec;
+
+/** A synchronous grant check reads an evaluated catalog without triggering a module load. */
+export function readLoadedActionSpecLookup(): ActionSpecLookup | undefined {
+  return (cachedActionSpecsNodeModule as { findActionSpec?: ActionSpecLookup } | undefined)?.findActionSpec;
+}
+
 /** Register the already-evaluated `actionSpecs` module so synchronous lazy readers reuse it without a duplicate load. */
 export function registerLoadedActionSpecsModule(mod: unknown): void {
   if (cachedActionSpecsNodeModule === undefined) {

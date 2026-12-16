@@ -1,5 +1,8 @@
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { projectSessionSpawnNewApiRequest } from '../actions/actionSpecs.js';
+import { listActionSpecs, projectSessionSpawnNewApiRequest } from '../actions/actionSpecs.js';
+import { DECISION_ACTION_IDS } from '../actions/actionIds.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../bots/templates/botTemplateActionIdsV1.js';
 import { projectSessionSpawnNewActionInputV2, SessionSpawnNewInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import {
@@ -30,6 +33,37 @@ const spawn = {
 const grant = (patch: Partial<ApiTokenGrantV1> = {}): ApiTokenGrantV1 => ApiTokenGrantV1Schema.parse({ ...full, ...patch });
 
 describe('API token grant admission', () => {
+  it('refuses a matched target until its Action catalog has loaded', () => {
+    const grantEntry = new URL('./apiTokenGrant.ts', import.meta.url).href;
+    const catalogEntry = new URL('../actions/actionSpecs.ts', import.meta.url).href;
+    const actionIdsEntry = new URL('../actions/actionIds.ts', import.meta.url).href;
+    const code = `
+      const { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, evaluateApiTokenGrantV1 } =
+        await import(${JSON.stringify(grantEntry)});
+      const { SESSION_MESSAGE_SEND_ACTION_ID_V1 } = await import(${JSON.stringify(actionIdsEntry)});
+      const request = {
+        grant: ApiTokenGrantV1Schema.parse({
+          ...API_TOKEN_FULL_GRANT_V1,
+          targets: { sessions: ['s1'], machines: [] },
+        }),
+        actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
+        target: { kind: 'session', sessionId: 's1' },
+      };
+      const before = evaluateApiTokenGrantV1(request);
+      await import(${JSON.stringify(catalogEntry)});
+      const after = evaluateApiTokenGrantV1(request);
+      console.log(JSON.stringify({ before, after }));
+    `;
+    const output = execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', code], {
+      cwd: fileURLToPath(new URL('../../../../', import.meta.url)),
+      encoding: 'utf8',
+    });
+    expect(JSON.parse(output)).toEqual({
+      before: { ok: false, reason: 'target_not_granted' },
+      after: { ok: true },
+    });
+  }, 120_000);
+
   it('projects only an exact preset/controller pair and excludes acquisition custody', () => {
     const acquisition = { selection: { kind: 'preset' as const, homeId: 'home', id: 'preset', revision: 3 },
       controller: { machineId: 'm1', installationId: 'install' }, requestId: 'acquire' };
@@ -303,6 +337,34 @@ describe('API token grant admission', () => {
     expect(evaluate({ grant: { ...g, approve: false }, actionId: 'approval.request.decide', target: session }).ok).toBe(false);
     expect(evaluate({ grant: { ...g, approve: false }, actionId: 'approval.request.list', target: session }).ok).toBe(false);
     expect(evaluate({ grant: g, actionId: 'session.permission.respond', target: { kind: 'session', sessionId: 's2' } }).ok).toBe(false);
+  });
+
+  it('keeps a target-restricted token’s Account writes to the Actions whose effect Home keys to that target', () => {
+    // Session state fields and Session board roots (Session arms); template copy/update (Machine arm) and the
+    // Actions whose input can place them on the named Machine.
+    const reviewed = {
+      session: ['session.approval_profile.set', 'session.bot.face.set', 'session.bot.set', 'session.context.update',
+        'session.instructions.set', 'session.memory.set', 'session.status.clear', 'session.status.set_progress',
+        'session.status.set_reason', 'session.title.set', 'session.view.toolCalls.set', 'session.voice.preference.set',
+        'widgets.definition.saveFromSession', 'widgets.snapshot.post'],
+      machine: ['connectedServices.configuration.replace', 'providers.connections.create_contribution',
+        'providers.connections.enabled.set', 'providers.connections.endpoint.set', 'providers.connections.secrets.bind',
+        'template.instantiate', 'template.updates.apply', 'workflow.definition.update'],
+    };
+    const accountWrites = listActionSpecs().filter(spec => spec.executionPlacement === 'account'
+      && spec.sideEffectClass === 'write' && !spec.serverTransport && !(DECISION_ACTION_IDS as readonly string[]).includes(spec.id));
+    const scoped = grant({ targets: { sessions: ['s1'], machines: ['m1'] } });
+    const admitted = (target: typeof session | typeof machine) => accountWrites
+      .filter(spec => evaluate({ grant: scoped, actionId: spec.id, target }).ok).map(spec => spec.id).sort();
+    expect(admitted(session)).toEqual(reviewed.session);
+    expect(admitted(machine)).toEqual(reviewed.machine);
+    // An Account-wide effect: the target is granted but the write would reach every Artifact.
+    expect(evaluate({ grant: scoped, actionId: 'artifact.update', target: machine })).toEqual({ ok: false, reason: 'target_not_granted' });
+    expect(evaluate({ grant: scoped, actionId: 'workflow.run.cancel', target: machine })).toEqual({ ok: false, reason: 'target_not_granted' });
+    // Untargeted grants (OAuth included) keep their Account writes; Machine-placed Actions stay target members.
+    const oauth = grant({ oauth: { resource: 'https://home.happier.example/mcp', scope: 'mcp:tools' } });
+    expect(evaluate({ grant: oauth, actionId: 'artifact.update', target: machine })).toEqual({ ok: true });
+    expect(evaluate({ grant: scoped, actionId: 'session.message.send', target: session })).toEqual({ ok: true });
   });
 
   it('admits exact agent-question answers and answers implied by Send without granting Send in return', () => {

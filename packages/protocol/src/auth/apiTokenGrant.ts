@@ -25,7 +25,10 @@ import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedAction
 import { SessionSpawnNewInputV2BaseSchema, SessionSpawnNewTargetedAuthoringInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import { ConnectedServiceBindingsV2Schema, type ConnectedServiceBindingsV2 } from '../connect/connectedServiceBindings.js';
 import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifiersV1.js';
-import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../bots/templates/botTemplateActionIdsV1.js';
+import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, isBotTemplateCopyOrUpdateActionIdV1 } from '../bots/templates/botTemplateActionIdsV1.js';
+import { readLoadedActionSpecLookup } from '../actions/lazyActionSpecValue.js';
+import { isSessionStateFieldActionId } from '../actions/sessionStateFieldActions.js';
+import { isWidgetSessionBoardRootActionIdV1 } from '../widgets/instanceIdsV1.js';
 import { ManagedPresetSelectionV1Schema } from '../machines/managed/managedConfigurationV1.js';
 import { ManagedControllerV1Schema } from '../machines/managed/managedMachineV1.js';
 import type { ManagedAcquireInputV1 } from '../machines/managed/actionsV1.js';
@@ -364,6 +367,7 @@ export function evaluateApiTokenGrantV1(input: Readonly<{
     return { ok: true };
   }
   if (grant.targets !== null && !target) return { ok: false, reason: 'target_required' };
+  if (target && grant.targets !== null && !isApiTokenActionEffectWithinTargetV1(actionId, target)) return { ok: false, reason: 'target_not_granted' };
   return isApiTokenGrantTargetMemberV1(grant, target, input.targetMachineId) ? { ok: true } : { ok: false, reason: 'target_not_granted' };
 }
 
@@ -371,6 +375,28 @@ export function evaluateApiTokenGrantV1(input: Readonly<{
  * keys only after it also verifies the person's proof (`verifyRemoteAssistantConsentProofV1`). */
 export function hasApiTokenEncryptedContentConsentV1(grant: ApiTokenGrantV1): boolean {
   return grant.oauth?.encryptedContent === 'via_home' || grant.oauth?.encryptedContentProof !== undefined;
+}
+
+/**
+ * Whether a target-restricted token's Action keeps its effect inside the target it names. An Account write
+ * without a server transport runs on a Machine with Account-wide effect, so it stays inside only where its Home
+ * arm keys the effect to that target (derived from those arms' owner predicates; anything else fails closed).
+ * An Action whose input can place it on a Machine may name that Machine: admission sees sealed input, so the
+ * declared variant decides and the Machine that opens the input resolves the placement.
+ * Session- and Machine-placed Actions run inside their target, and server transports are target-checked per
+ * request at Home. Decisions keep their own target membership through the decision authority.
+ */
+export function isApiTokenActionEffectWithinTargetV1(actionId: string, target: ExternalActionTargetV1): boolean {
+  const findSpec = readLoadedActionSpecLookup();
+  // Without the loaded catalog the effect is unknown, so the target-restricted token is refused.
+  if (!findSpec) return false;
+  const spec = findSpec(actionId);
+  if (!spec || spec.executionPlacement !== 'account' || spec.sideEffectClass !== 'write' || spec.serverTransport
+    || (DECISION_ACTION_IDS as readonly string[]).includes(actionId)) return true;
+  return target.kind === 'session'
+    ? isSessionStateFieldActionId(actionId) || isWidgetSessionBoardRootActionIdV1(actionId)
+    : isBotTemplateCopyOrUpdateActionIdV1(actionId)
+      || (spec.executionPlacements?.includes('machine') ?? spec.executionPlacementForInput !== undefined);
 }
 
 export function isApiTokenGrantWithinV1(child: ApiTokenGrantV1, parent: ApiTokenGrantV1): boolean {
