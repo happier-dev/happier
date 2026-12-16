@@ -1693,6 +1693,13 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         webSubscriptionActive: '請在 Happier 網頁帳單頁面管理目前的訂閱。',
         checkoutOpenFailed: '無法開啟購買頁面。',
         manageOpenFailed: '無法開啟帳單頁面。',
+        cancelPlanTitle: ({ plan }: { plan: string }) => `取消 Happier ${plan}？`,
+        cancelPlanBody: "在已付費的週期結束前仍可使用，之後不會續訂。此處無法查看發票。",
+        cancelPlan: "取消方案",
+        keepPlan: "保留方案",
+        cancelPlanFailed: "無法取消你的方案，請稍後再試。",
+        cancelPlanUnavailable: "此帳戶沒有可取消的方案。",
+        cancelPlanNeedsSupport: "無法在此處取消此方案。請聯絡 Happier 支援團隊取消。",
         checkFailed: '暫時無法檢查。請稍後再試一次。',
         passA11y: ({ edition, number, name, since }: { edition: string; number: string; name: string; since: string }) =>
             `Happier ${edition} 通行證，編號 ${number}，${name}，自 ${since} 起`,

@@ -2,11 +2,11 @@ import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import { APP_ICON_LIST_ACTION_ID_V1, APP_ICON_SET_ACTION_ID_V1, MACHINE_REPAIR_BROKER_REBOOT_ACTION_ID_V1, MACHINE_REPAIR_BROKER_WITHDRAW_ACTION_ID_V1, SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
-import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, BILLING_PLAN_CHANGE_ACTION_ID_V1, BILLING_REFRESH_ACTION_ID_V1, BILLING_RESTORE_ACTION_ID_V1, SUPPORTER_CODE_APPLY_ACTION_ID_V1, SUPPORTER_GITHUB_LINK_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
+import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, BILLING_PLAN_CANCEL_ACTION_ID_V1, BILLING_PLAN_CHANGE_ACTION_ID_V1, BILLING_REFRESH_ACTION_ID_V1, BILLING_RESTORE_ACTION_ID_V1, SUPPORTER_CODE_APPLY_ACTION_ID_V1, SUPPORTER_GITHUB_LINK_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1, TEAM_BILLING_PORTAL_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/teams';
 import { HOSTED_VOICE_PACK_OFFER_PREFIX_V1 } from '@happier-dev/protocol/voice/hostedVoice';
 
-import { fetchAccountSupporter, patchSupporterProfile, PlanSurfaceRequestError, postBillingPlanChange, postBillingRefresh, postSupporterAskClose, postSupporterLookup, postTeamBillingCheckout, postTeamBillingPortal } from '@/sync/api/account/apiAccountPlan';
+import { fetchAccountSupporter, patchSupporterProfile, PlanSurfaceRequestError, postBillingPlanCancel, postBillingPlanChange, postBillingRefresh, postSupporterAskClose, postSupporterLookup, postTeamBillingCheckout, postTeamBillingPortal } from '@/sync/api/account/apiAccountPlan';
 import { listLeavingSessions } from '@/sync/api/session/apiSessionLeaving';
 import { fetchSupportersWall } from '@/sync/api/supporters/fetchSupportersWall';
 import { getAccountPlanEntry, refreshAccountPlan } from '@/sync/domains/plans/accountPlanResource';
@@ -188,12 +188,22 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
                 throw error;
             }
         }),
+        [BILLING_PLAN_CANCEL_ACTION_ID_V1]: ({ context }) => withActionAccountRequestSignal(account, context.signal, async (signal) => {
+            try {
+                return await postBillingPlanCancel(account.request, signal);
+            } catch (error) {
+                if (error instanceof PlanSurfaceRequestError && error.code) return refusal(error.code);
+                throw error;
+            }
+        }),
         [BILLING_MANAGE_OPEN_ACTION_ID_V1]: async () => {
             const plan = await readFocusedPlan();
             if (!plan) return refusal('plans_unavailable');
-            return await openBillingManage(plan.offers?.portalUrl ?? null, {
+            const result = await openBillingManage(plan.offers?.portalUrl ?? null, {
                 accountId: account.accountId, source: plan.plan?.source ?? null,
-            }) ? opened : refusal('billing_manage_open_failed');
+            });
+            if (result === 'opened') return opened;
+            return refusal(result === 'customer_not_found' ? 'billing_portal_customer_not_found' : 'billing_manage_open_failed');
         },
         [BILLING_RESTORE_ACTION_ID_V1]: ({ context }) => withActionAccountRequestSignal(account, context.signal, async (signal) => {
             if (!await readFocusedPlan()) return refusal('plans_unavailable');

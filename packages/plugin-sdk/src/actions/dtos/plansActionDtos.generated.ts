@@ -152,6 +152,7 @@ export type PlansActionInputById = {
     } & {
         clientId?: string | undefined;
     };
+    readonly "billing.plan.cancel": ActionDtoShape_68e32215229391a8;
     readonly "billing.manage.open": {
         target?: string | undefined;
     } & {
@@ -436,6 +437,9 @@ export type PlansActionResultById = {
     };
     readonly "billing.plan.change": {
         status: 'changed' | 'unchanged';
+    };
+    readonly "billing.plan.cancel": {
+        status: 'scheduled';
     };
     readonly "billing.manage.open": {
         opened: true;

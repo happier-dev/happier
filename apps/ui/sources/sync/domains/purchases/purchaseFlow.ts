@@ -377,28 +377,34 @@ export async function completeSupporterGitHubClaim(accountId: string, completion
     return completed?.response.ok ?? false;
 }
 
+export type BillingManageOpenResult = 'opened' | 'failed'
+    /** The provider has no signed-in portal for this Account and the Home names no public one. */
+    | 'customer_not_found';
+
 /** Opens the billing provider's portal: a signed-in session where the server issues one, else the public email-code portal. */
-export async function openBillingManage(portalUrl: string | null, native?: { accountId: string; source: string | null }): Promise<boolean> {
+export async function openBillingManage(portalUrl: string | null, native?: { accountId: string; source: string | null }): Promise<BillingManageOpenResult> {
+    const opened = (done: boolean) => done ? 'opened' as const : 'failed' as const;
     try {
         if (native?.source === 'app_store' || native?.source === 'play') {
             if (supportsHostedCheckout()) {
                 const url = native.source === 'app_store'
                     ? 'https://apps.apple.com/account/subscriptions'
                     : 'https://play.google.com/store/account/subscriptions';
-                return await openExternalUrl(url);
+                return opened(await openExternalUrl(url));
             }
             const scope = getNativeStoreBillingReference() === 'account' ? storeScope(native.accountId) : null;
             const url = scope ? await getManagementURL(scope) : null;
-            return Boolean(url && scope?.shouldContinue() && await openExternalUrl(url));
+            return opened(Boolean(url && scope?.shouldContinue() && await openExternalUrl(url)));
         }
         // A signed-in portal session belongs to the Account that asked for it.
         const currentness = captureActiveServerAccountScopeCurrentness();
         const signedIn = await postBillingPortal().catch(() => null);
-        if (!currentness.isCurrent()) return false;
-        const url = signedIn ?? portalUrl;
-        return url ? await openExternalUrl(url) : false;
+        if (!currentness.isCurrent()) return 'failed';
+        const url = typeof signedIn === 'object' && signedIn ? signedIn.url : portalUrl;
+        if (url) return opened(await openExternalUrl(url));
+        return signedIn === 'customer_not_found' ? 'customer_not_found' : 'failed';
     } catch {
-        return false;
+        return 'failed';
     }
 }
 

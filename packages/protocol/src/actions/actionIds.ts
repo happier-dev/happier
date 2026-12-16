@@ -63,6 +63,7 @@ export {
 } from '../machines/maintenanceWindowV1.js';
 export const BILLING_CHECKOUT_OPEN_ACTION_ID_V1 = 'billing.checkout.open' as const;
 export const BILLING_PLAN_CHANGE_ACTION_ID_V1 = 'billing.plan.change' as const;
+export const BILLING_PLAN_CANCEL_ACTION_ID_V1 = 'billing.plan.cancel' as const;
 export const BILLING_MANAGE_OPEN_ACTION_ID_V1 = 'billing.manage.open' as const;
 export const BILLING_RESTORE_ACTION_ID_V1 = 'billing.restore' as const;
 export const BILLING_REFRESH_ACTION_ID_V1 = 'billing.refresh' as const;
@@ -667,6 +668,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1,
     BILLING_CHECKOUT_OPEN_ACTION_ID_V1,
     BILLING_PLAN_CHANGE_ACTION_ID_V1,
+    BILLING_PLAN_CANCEL_ACTION_ID_V1,
     BILLING_MANAGE_OPEN_ACTION_ID_V1,
     BILLING_RESTORE_ACTION_ID_V1,
     BILLING_REFRESH_ACTION_ID_V1,

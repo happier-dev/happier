@@ -163,7 +163,8 @@ export async function cancelPolarAccountPlanSubscription(
     if (found.status !== 'single') return found;
     const { id: subscriptionId, customer_id: customerId = null } = found.subscription;
     if (timing === 'period_end') {
-        await polar.cancelSubscriptionAtPeriodEnd(subscriptionId);
+        // Polar refuses to schedule the same cancellation twice, so a repeat reports the one it holds.
+        if (!found.subscription.cancel_at_period_end) await polar.cancelSubscriptionAtPeriodEnd(subscriptionId);
         return { status: 'scheduled', subscriptionId, customerId };
     }
     await polar.revokeSubscription(subscriptionId);

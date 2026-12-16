@@ -36,6 +36,15 @@ export function formatPlanCheckoutActionError(errorCode: string | undefined): st
     return formatPlanCheckoutError(planCheckoutActionFailure(errorCode));
 }
 
+/** What the page says for a `billing.plan.cancel` refusal: each Home refusal as its own cause. */
+export function formatPlanCancelActionError(errorCode: string | undefined): string {
+    switch (errorCode) {
+        case 'plan_cancel_unavailable': return t('planSurface.cancelPlanUnavailable');
+        case 'polar_subscription_active': return t('planSurface.cancelPlanNeedsSupport');
+        default: return t('planSurface.cancelPlanFailed');
+    }
+}
+
 /** What the Restore purchases control says for a `billing.restore` refusal: the store's own outcome, else a check failure. */
 export function formatPlanRestoreActionError(errorCode: string | undefined): string {
     return errorCode === 'billing_restore_unavailable' ? t('planSurface.restoreUnavailable') : t('planSurface.checkFailed');

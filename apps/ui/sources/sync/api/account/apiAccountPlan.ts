@@ -5,8 +5,10 @@ import {
     type DeploymentCredentialCustodyV1,
     AccountPlanSwitchEstimateV1Schema,
     BACKUP_VAULT_CHECKOUT_EMAIL_PATH,
+    BILLING_PLAN_CANCEL_PATH_V1,
     BILLING_PLAN_CHANGE_PATH_V1,
     BillingCheckoutSessionV1Schema,
+    BillingPlanCancelResultV1Schema,
     BillingRefreshResultV1Schema,
     type BillingRefreshInputV1,
     BillingPlanChangeResultV1Schema,
@@ -136,16 +138,28 @@ export async function postNativeReferralOffer(input: NativeReferralOfferInputV1)
 }
 
 /**
- * A signed-in billing portal for the account (`POST /v1/billing/portal`). Null where the server has
- * none (older servers, no billing customer yet); the caller then opens the public portal.
+ * A signed-in billing portal for the account (`POST /v1/billing/portal`). `customer_not_found` when the
+ * provider keeps no customer under this Account (it paid with an email another Account already holds);
+ * null where the server has none for another reason (older servers, provider down).
  */
-export async function postBillingPortal(): Promise<string | null> {
+export async function postBillingPortal(): Promise<Readonly<{ url: string }> | 'customer_not_found' | null> {
     const response = await serverFetch('/v1/billing/portal', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
     });
+    if (response.status === 404 && await readErrorCode(response) === 'customer_not_found') return 'customer_not_found';
     if (!response.ok) return null;
     const body = z.object({ url: z.url({ protocol: /^https$/ }) }).safeParse(await response.json());
-    return body.success ? body.data.url : null;
+    return body.success ? { url: body.data.url } : null;
+}
+
+/** Ends the Account's own web plan at the end of its paid period; refusals keep the server's code. */
+export async function postBillingPlanCancel(request: ServerFetch, signal?: AbortSignal) {
+    const path = BILLING_PLAN_CANCEL_PATH_V1;
+    const response = await request(path, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', signal,
+    });
+    if (!response.ok) throw new PlanSurfaceRequestError(path, response.status, await readErrorCode(response));
+    return BillingPlanCancelResultV1Schema.parse(await response.json());
 }
 
 /** Behind Check again on Cloud: re-reads the provider and writes only a real change. */

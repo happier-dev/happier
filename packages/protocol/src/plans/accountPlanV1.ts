@@ -48,6 +48,13 @@ export const BillingPlanChangeResultV1Schema = lazyZodSchema(() => z.strictObjec
   status: z.enum(['changed', 'unchanged']),
 }));
 
+/** Ends the signed-in Account's own web plan at the end of its paid period. */
+export const BILLING_PLAN_CANCEL_PATH_V1 = '/v1/billing/plan-cancel';
+
+export const BillingPlanCancelResultV1Schema = lazyZodSchema(() => z.strictObject({
+  status: z.literal('scheduled'),
+}));
+
 export const CUSTOMER_REFERRAL_LINK_PATH = '/v1/account/referral-link';
 export const CUSTOMER_REFERRAL_CLAIM_PATH = '/v1/account/referral-code';
 export const CUSTOMER_REFERRAL_LINK_PARAM = 'via';

@@ -24,6 +24,7 @@ import { eraseAccountSupporterProfileInTx } from "@/app/supporter/supporterPerks
 import { readVoicePackBalanceInTx } from "@/app/voice/voicePackLedger";
 import { readHostedAccountLimitsInTx } from "@/app/plans/accountPlanEntitlement";
 import { HAPPIER_CLOUD_TERMS_VERSION } from "@happier-dev/protocol/auth/hostedTermsAcceptance";
+import { BILLING_PLAN_CANCEL_PATH_V1, BillingPlanCancelResultV1Schema } from "@happier-dev/protocol/plans/accountPlanV1";
 
 const { emitUpdate } = vi.hoisted(() => ({ emitUpdate: vi.fn() }));
 vi.mock("@/app/events/eventRouter", async (importOriginal) => {
@@ -65,20 +66,39 @@ const CLOUD_ENV = { ...BASE_ENV, POLAR_ACCESS_TOKEN: "polar_oat_test", POLAR_WEB
 
 type FakeItem = Record<string, unknown> & { metadata: { reference_id: string } };
 
-/** Polar's REST API at the HTTP boundary: list filters by `metadata[reference_id]`, one page. */
+/**
+ * Polar's REST API at the HTTP boundary: list filters by `metadata[reference_id]`, one page. Polar keeps one
+ * customer per email, so a signed-in portal opens only for the external ID that customer kept.
+ */
 function createFakePolar() {
     const state = { subscriptions: [] as FakeItem[], orders: [] as FakeItem[], failing: false, calls: 0,
+        customers: [] as Array<{ externalId: string }>, failAfterCancel: false,
         unitMutations: [] as Array<{ method: string; id: string; body: unknown }> };
     const fetchImpl: typeof fetch = async (input, init) => {
         state.calls += 1;
         const url = new URL(String(input));
         if (state.failing) return new Response(JSON.stringify({ error: "boom" }), { status: 500 });
+        if (url.pathname === "/v1/customer-sessions/" && init?.method === "POST") {
+            const externalId = JSON.parse(String(init.body)).external_customer_id;
+            return state.customers.some(customer => customer.externalId === externalId)
+                ? Response.json({ customer_portal_url: `https://polar.sh/portal/${encodeURIComponent(externalId)}` })
+                : Response.json({ detail: [{ loc: ["body", "external_customer_id"], msg: "Customer does not exist.", type: "value_error" }] },
+                    { status: 422 });
+        }
         if (init?.method === "PATCH" || init?.method === "DELETE") {
             const item = state.subscriptions.find(item => url.pathname === `/v1/subscriptions/${item.id}`);
             if (!item || new Headers(init.headers).get("Polar-Version") !== "2026-10") return new Response("{}", { status: 404 });
             const body = typeof init.body === "string" ? JSON.parse(init.body) : null;
             state.unitMutations.push({ method: init.method, id: String(item.id), body });
             if (init.method === "DELETE") item.status = "canceled";
+            else if (body && "cancel_at_period_end" in body) {
+                // Polar refuses to schedule a cancellation it already holds.
+                if (item.cancel_at_period_end === true && body.cancel_at_period_end === true) {
+                    return Response.json({ error: "AlreadyCanceledSubscription" }, { status: 403 });
+                }
+                item.cancel_at_period_end = body.cancel_at_period_end;
+                if (state.failAfterCancel) state.failing = true;
+            }
             else item.units = body.units;
             return Response.json(item);
         }
@@ -1126,6 +1146,114 @@ describe("Polar billing end to end on a real database", () => {
             Object.assign(paid, { status: "canceled", ended_at: ended, current_period_end: ended });
             await refresh();
             expect((await readPlan()).plan).toBeNull();
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("lets each Account cancel only its own plan when Polar keeps one customer per payer email", async () => {
+        const first = await db.account.create({ data: { encryptionMode: "plain" } });
+        const second = await db.account.create({ data: { encryptionMode: "plain" } });
+        const returning = await db.account.create({ data: { encryptionMode: "plain" } });
+        const stranger = await db.account.create({ data: { encryptionMode: "plain" } });
+        const erasedAccountId = `erased-${randomUUID()}`;
+        const fake = createFakePolar();
+        const productId = randomUUID();
+        // The first Account to pay kept the email's customer; the second paid with the same email later.
+        const shared = { product_id: productId, customer_id: "cus_shared", customer: { external_id: first.id } };
+        const firstPlan = subscription(first.id, PLUS.id, shared);
+        const secondPlan = subscription(second.id, PLUS.id, shared);
+        // An erased Account kept this customer; its person came back on a new Account and bought again.
+        const returnedPlan = subscription(returning.id, PLUS.id, {
+            product_id: productId, customer_id: "cus_returned", customer: { external_id: erasedAccountId },
+        });
+        fake.state.subscriptions.push(firstPlan, secondPlan, returnedPlan);
+        fake.state.customers.push({ externalId: first.id }, { externalId: erasedAccountId });
+        const app = await buildApp({
+            ...CLOUD_ENV,
+            HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 0, supporter: null, teams: null, plans: [
+                { ...PLUS, prices: [{ ...PLUS.prices[0], polarProductId: productId }] },
+            ] }),
+        }, fake.fetchImpl);
+        const post = (accountId: string, url: string, payload: object = {}) =>
+            app.inject({ method: "POST", url, headers: { "x-test-user-id": accountId }, payload });
+        const readPlan = async (accountId: string) => AccountPlanResponseV1Schema.parse((await app.inject({
+            method: "GET", url: "/v1/account/plan", headers: { "x-test-user-id": accountId },
+        })).json()).plan;
+        try {
+            for (const { id } of [first, second, returning]) {
+                const refresh = await post(id, "/v1/billing/refresh");
+                expect(refresh.statusCode, refresh.body).toBe(200);
+            }
+            expect((await post(first.id, "/v1/billing/portal")).statusCode).toBe(200);
+            const portal = await post(second.id, "/v1/billing/portal");
+            expect(portal.statusCode).toBe(404);
+            expect(portal.json()).toEqual({ error: "customer_not_found" });
+
+            // No input can name another Account's subscription or Account.
+            for (const payload of [{ subscriptionId: firstPlan.id }, { accountId: first.id }]) {
+                expect((await post(second.id, BILLING_PLAN_CANCEL_PATH_V1, payload)).statusCode).toBe(400);
+            }
+            expect(fake.state.unitMutations).toEqual([]);
+
+            const cancel = await post(second.id, BILLING_PLAN_CANCEL_PATH_V1);
+            expect(cancel.statusCode, cancel.body).toBe(200);
+            expect(BillingPlanCancelResultV1Schema.parse(cancel.json())).toEqual({ status: "scheduled" });
+            expect(fake.state.unitMutations).toEqual([{ method: "PATCH", id: secondPlan.id, body: { cancel_at_period_end: true } }]);
+            expect(secondPlan).toMatchObject({ status: "active", cancel_at_period_end: true });
+            expect(firstPlan).toMatchObject({ status: "active", cancel_at_period_end: false });
+            expect(await readPlan(second.id)).toMatchObject({ id: PLUS.id, source: "polar", renews: false });
+            expect(await readPlan(first.id)).toMatchObject({ id: PLUS.id, source: "polar", renews: true });
+
+            expect((await post(returning.id, "/v1/billing/portal")).statusCode).toBe(404);
+            const returned = await post(returning.id, BILLING_PLAN_CANCEL_PATH_V1);
+            expect(returned.statusCode, returned.body).toBe(200);
+            expect(returnedPlan).toMatchObject({ status: "active", cancel_at_period_end: true });
+            expect(await readPlan(returning.id)).toMatchObject({ id: PLUS.id, renews: false });
+
+            const none = await post(stranger.id, BILLING_PLAN_CANCEL_PATH_V1);
+            expect(none.statusCode).toBe(404);
+            expect(none.json()).toEqual({ error: "plan_cancel_unavailable" });
+            expect(fake.state.unitMutations.map(({ id }) => id)).toEqual([secondPlan.id, returnedPlan.id]);
+            expect(firstPlan.cancel_at_period_end).toBe(false);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("reports an accepted plan cancellation when the plan cannot be re-read, and a second press settles it without asking Polar again", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const fake = createFakePolar();
+        const productId = randomUUID();
+        const paid = subscription(account.id, PLUS.id, { product_id: productId });
+        fake.state.subscriptions.push(paid);
+        const app = await buildApp({
+            ...CLOUD_ENV,
+            HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 0, supporter: null, teams: null, plans: [
+                { ...PLUS, prices: [{ ...PLUS.prices[0], polarProductId: productId }] },
+            ] }),
+        }, fake.fetchImpl);
+        const post = (url: string) => app.inject({ method: "POST", url, headers: { "x-test-user-id": account.id }, payload: {} });
+        const readPlan = async () => AccountPlanResponseV1Schema.parse((await app.inject({
+            method: "GET", url: "/v1/account/plan", headers: { "x-test-user-id": account.id },
+        })).json()).plan;
+        try {
+            expect((await post("/v1/billing/refresh")).statusCode).toBe(200);
+
+            fake.state.failAfterCancel = true;
+            const accepted = await post(BILLING_PLAN_CANCEL_PATH_V1);
+            expect(accepted.statusCode, accepted.body).toBe(200);
+            expect(accepted.json()).toEqual({ status: "scheduled" });
+            expect(paid.cancel_at_period_end).toBe(true);
+            expect(await readPlan()).toMatchObject({ id: PLUS.id, renews: true });
+
+            fake.state.failAfterCancel = false;
+            fake.state.failing = false;
+            const repeated = await post(BILLING_PLAN_CANCEL_PATH_V1);
+            expect(repeated.statusCode, repeated.body).toBe(200);
+            expect(repeated.json()).toEqual({ status: "scheduled" });
+            expect(fake.state.unitMutations).toEqual([{ method: "PATCH", id: paid.id, body: { cancel_at_period_end: true } }]);
+            expect(await readPlan()).toMatchObject({ id: PLUS.id, renews: false });
         } finally {
             await app.close();
         }

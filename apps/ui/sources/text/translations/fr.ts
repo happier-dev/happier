@@ -1750,6 +1750,13 @@ export const fr: TranslationStructure = {
         webSubscriptionActive: 'Gère ton abonnement actif dans la facturation web de Happier.',
         checkoutOpenFailed: 'Impossible d’ouvrir la page d’achat.',
         manageOpenFailed: 'Impossible d’ouvrir la page de facturation.',
+        cancelPlanTitle: ({ plan }: { plan: string }) => `Résilier Happier ${plan} ?`,
+        cancelPlanBody: "Il reste actif jusqu’à la fin de la période payée, puis ne sera pas renouvelé. Les factures ne sont pas disponibles ici.",
+        cancelPlan: "Résilier le forfait",
+        keepPlan: "Garder le forfait",
+        cancelPlanFailed: "Impossible de résilier ton forfait. Réessaie dans un instant.",
+        cancelPlanUnavailable: "Ce compte n’a aucun forfait à résilier.",
+        cancelPlanNeedsSupport: "Ce forfait ne peut pas être résilié ici. Contacte le support Happier pour le résilier.",
         checkFailed: 'Vérification impossible pour le moment. Réessaie dans un instant.',
         passA11y: ({ edition, number, name, since }: { edition: string; number: string; name: string; since: string }) =>
             `Pass Happier ${edition}, numéro ${number}, ${name}, depuis ${since}`,

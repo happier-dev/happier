@@ -1819,6 +1819,13 @@ export const ru: TranslationStructure = {
         webSubscriptionActive: 'Управляйте активной подпиской на странице оплаты Happier в браузере.',
         checkoutOpenFailed: 'Не удалось открыть страницу оформления.',
         manageOpenFailed: 'Не удалось открыть страницу оплаты.',
+        cancelPlanTitle: ({ plan }: { plan: string }) => `Отменить Happier ${plan}?`,
+        cancelPlanBody: "План работает до конца оплаченного периода, а затем не продлится. Счета здесь недоступны.",
+        cancelPlan: "Отменить план",
+        keepPlan: "Оставить план",
+        cancelPlanFailed: "Не удалось отменить план. Попробуйте ещё раз через минуту.",
+        cancelPlanUnavailable: "У этого аккаунта нет плана для отмены.",
+        cancelPlanNeedsSupport: "Этот план нельзя отменить здесь. Чтобы отменить его, обратитесь в поддержку Happier.",
         checkFailed: 'Сейчас не удалось проверить. Попробуйте ещё раз через минуту.',
         passA11y: ({ edition, number, name, since }: { edition: string; number: string; name: string; since: string }) =>
             `Пропуск Happier ${edition}, номер ${number}, ${name}, с ${since}`,

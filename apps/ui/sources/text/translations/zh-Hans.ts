@@ -1800,6 +1800,13 @@ export const zhHans: TranslationStructure = {
         webSubscriptionActive: '请在 Happier 网页账单页面管理当前订阅。',
         checkoutOpenFailed: '无法打开购买页面。',
         manageOpenFailed: '无法打开账单页面。',
+        cancelPlanTitle: ({ plan }: { plan: string }) => `取消 Happier ${plan}？`,
+        cancelPlanBody: "在已付费的周期结束前仍可使用，之后不会续订。此处无法查看发票。",
+        cancelPlan: "取消方案",
+        keepPlan: "保留方案",
+        cancelPlanFailed: "无法取消你的方案，请稍后再试。",
+        cancelPlanUnavailable: "此账户没有可取消的方案。",
+        cancelPlanNeedsSupport: "无法在此处取消此方案。请联系 Happier 支持团队取消。",
         checkFailed: '暂时无法检查。请稍后重试。',
         passA11y: ({ edition, number, name, since }: { edition: string; number: string; name: string; since: string }) =>
             `Happier ${edition} 通行证，编号 ${number}，${name}，自 ${since} 起`,

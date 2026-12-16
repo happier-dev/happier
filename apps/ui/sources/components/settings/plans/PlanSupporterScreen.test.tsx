@@ -5,6 +5,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { BACKUP_VAULT_CHECKOUT_EMAIL_PATH, type AccountPlanResponseV1, type PlanDefinitionV1 } from '@happier-dev/protocol';
+import { BILLING_PLAN_CANCEL_PATH_V1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
@@ -45,12 +46,14 @@ vi.mock('@legendapp/list/react-native', async () => {
 });
 // The modal host and the system browser are the boundaries: the thank-you opens as a modal, and a
 // plan checkout opens in the browser.
-const modal = vi.hoisted(() => ({ show: null as null | { mock: { calls: Array<[{ props?: Record<string, unknown> }]> } }, hide: null as null | import('vitest').Mock }));
+const modal = vi.hoisted(() => ({ show: null as null | { mock: { calls: Array<[{ props?: Record<string, unknown> }]> } }, hide: null as null | import('vitest').Mock,
+    confirm: null as null | import('vitest').Mock }));
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
     const mock = createModalModuleMock();
     modal.show = mock.spies.show as never;
     modal.hide = mock.spies.hide as never;
+    modal.confirm = mock.spies.confirm as never;
     return mock.module;
 });
 const openBrowser = vi.hoisted(() => vi.fn(async (_url: string) => true));
@@ -1415,6 +1418,65 @@ describe('PlanSupporterScreen', () => {
             openBrowser.mockClear();
             await screen.pressByTestIdAsync('plan-manage');
             await vi.waitFor(() => expect(openBrowser).toHaveBeenCalledExactlyOnceWith('https://polar.sh/happier/portal'));
+            await screen.unmount();
+        } finally {
+            binding.dispose();
+            await homes.reset();
+        }
+    });
+
+    it("offers to end the Account's own web plan when the signed-in portal has no customer for it, and nothing else", async () => {
+        const member: AccountPlanResponseV1 = {
+            ...freeOnCloud([{ id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] }]),
+            plan: { id: 'plus', name: 'Plus', via: 'account', source: 'polar', endsAt: Date.UTC(2027, 0, 12), renews: true, graceEndsAt: null, overdue: false },
+        };
+        let cancelled = false;
+        const accountId = 'second-payer-account';
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        const serverId = await homes.addHome({
+            name: 'Billing Home', serverUrl: HAPPIER_CLOUD_SERVER_URL, accountId,
+            accountEncryptionMode: 'plain', currentAccount: true, active: true,
+        });
+        const binding = await activateStorageAccountScope({ accountId, serverId });
+        const features = publishPlansFeatures(serverId, true);
+        homes.answer(serverId, '/v1/features', { body: features });
+        homes.answer(serverId, '/v1/features/authenticated', { body: features });
+        homes.answer(serverId, '/v1/account/plan', { select: () => ({
+            body: cancelled ? { ...member, plan: { ...member.plan!, renews: false } } : member,
+        }) });
+        homes.answer(serverId, `POST ${BILLING_PLAN_CANCEL_PATH_V1}`, { select: () => {
+            cancelled = true;
+            return { body: { status: 'scheduled' } };
+        } });
+        const cancels = () => homes.requestsFor(BILLING_PLAN_CANCEL_PATH_V1);
+        try {
+            const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
+            await vi.waitFor(() => expect(texts(screen.root)).toContain('Happier Plus'));
+            openBrowser.mockClear();
+            modal.confirm!.mockClear();
+
+            // Any other portal failure keeps the billing-page line and offers no cancellation.
+            homes.answer(serverId, 'POST /v1/billing/portal', { status: 503, body: { error: 'provider_unavailable' } });
+            await screen.pressByTestIdAsync('plan-manage');
+            await vi.waitFor(() => expect(texts(screen.root)).toContain(t('planSurface.manageOpenFailed')));
+            expect(modal.confirm).not.toHaveBeenCalled();
+
+            homes.answer(serverId, 'POST /v1/billing/portal', { status: 404, body: { error: 'customer_not_found' } });
+            modal.confirm!.mockResolvedValueOnce(false);
+            await screen.pressByTestIdAsync('plan-manage');
+            await vi.waitFor(() => expect(modal.confirm).toHaveBeenCalledTimes(1));
+            expect(modal.confirm).toHaveBeenCalledWith(t('planSurface.cancelPlanTitle', { plan: 'Plus' }), t('planSurface.cancelPlanBody'),
+                expect.objectContaining({ confirmText: t('planSurface.cancelPlan'), destructive: true }));
+            await flush();
+            expect(cancels()).toHaveLength(0);
+
+            modal.confirm!.mockResolvedValueOnce(true);
+            await screen.pressByTestIdAsync('plan-manage');
+            await vi.waitFor(() => expect(getAccountPlanEntry().data?.plan?.renews).toBe(false));
+            expect(cancels()).toEqual([expect.objectContaining({ serverId, method: 'POST', input: {} })]);
+            expect(texts(screen.root)).not.toContain(t('planSurface.manageOpenFailed'));
+            expect(openBrowser).not.toHaveBeenCalled();
             await screen.unmount();
         } finally {
             binding.dispose();

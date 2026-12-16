@@ -26475,6 +26475,13 @@ const enPlanSurface = {
         webSubscriptionActive: 'Manage your active subscription in Happier web billing.',
         checkoutOpenFailed: 'Couldn’t open the checkout page.',
         manageOpenFailed: 'Couldn’t open the billing page.',
+        cancelPlanTitle: ({ plan }: { plan: string }) => `Cancel Happier ${plan}?`,
+        cancelPlanBody: "It stays on until the end of the period you’ve paid for, then won’t renew. Invoices aren’t available here.",
+        cancelPlan: "Cancel plan",
+        keepPlan: "Keep plan",
+        cancelPlanFailed: "Couldn’t cancel your plan. Try again in a moment.",
+        cancelPlanUnavailable: "This Account has no plan to cancel.",
+        cancelPlanNeedsSupport: "This plan can’t be cancelled here. Contact Happier support to cancel it.",
         checkFailed: 'Couldn’t check right now. Try again in a moment.',
         passA11y: ({ edition, number, name, since }: { edition: string; number: string; name: string; since: string }) =>
             `Happier ${edition} pass, number ${number}, ${name}, since ${since}`,

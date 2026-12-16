@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { USAGE_COACH_ACTION_IDS } from '../usage/usageActionIdsV1.js';
-import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_PLAN_CHANGE_ACTION_ID_V1, BILLING_RESTORE_ACTION_ID_V1, SUPPORTER_CODE_APPLY_ACTION_ID_V1 } from './actionIds.js';
+import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_PLAN_CANCEL_ACTION_ID_V1, BILLING_PLAN_CHANGE_ACTION_ID_V1, BILLING_RESTORE_ACTION_ID_V1, SUPPORTER_CODE_APPLY_ACTION_ID_V1 } from './actionIds.js';
 
 describe('Usage and visual Action approval parity', () => {
   it('keeps retained mutations discoverable and approval-default with explicit user waivers', async () => {
@@ -83,7 +83,9 @@ describe('Plans and Support checkout', () => {
     ]);
     const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: {} });
     for (const surface of ['agent', 'cli', 'mcp'] as const) {
-      expect(isApprovalRequiredByActionsSettings(BILLING_PLAN_CHANGE_ACTION_ID_V1, settings, { surface })).toBe(true);
+      for (const id of [BILLING_PLAN_CHANGE_ACTION_ID_V1, BILLING_PLAN_CANCEL_ACTION_ID_V1]) {
+        expect(isApprovalRequiredByActionsSettings(id, settings, { surface }), id).toBe(true);
+      }
     }
   }, 60_000);
 });

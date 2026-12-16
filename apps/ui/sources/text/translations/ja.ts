@@ -1784,6 +1784,13 @@ export const ja: TranslationStructure = {
         webSubscriptionActive: '有効なサブスクリプションは Happier のウェブ決済ページで管理してください。',
         checkoutOpenFailed: '購入ページを開けませんでした。',
         manageOpenFailed: '請求ページを開けませんでした。',
+        cancelPlanTitle: ({ plan }: { plan: string }) => `Happier ${plan} を解約しますか？`,
+        cancelPlanBody: "お支払い済みの期間の終わりまで利用でき、その後は更新されません。ここでは請求書を表示できません。",
+        cancelPlan: "プランを解約",
+        keepPlan: "プランを続ける",
+        cancelPlanFailed: "プランを解約できませんでした。しばらくしてからもう一度お試しください。",
+        cancelPlanUnavailable: "このアカウントには解約できるプランがありません。",
+        cancelPlanNeedsSupport: "このプランはここでは解約できません。解約するには Happier サポートにお問い合わせください。",
         checkFailed: '現在確認できません。少し待ってからもう一度お試しください。',
         passA11y: ({ edition, number, name, since }: { edition: string; number: string; name: string; since: string }) =>
             `Happier ${edition} パス、番号 ${number}、${name}、${since} から`,

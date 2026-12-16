@@ -1580,6 +1580,13 @@ export const de: TranslationStructure = {
         webSubscriptionActive: 'Verwalte dein aktives Abo in der Web-Abrechnung von Happier.',
         checkoutOpenFailed: 'Die Kaufseite konnte nicht geöffnet werden.',
         manageOpenFailed: 'Die Abrechnungsseite konnte nicht geöffnet werden.',
+        cancelPlanTitle: ({ plan }: { plan: string }) => `Happier ${plan} kündigen?`,
+        cancelPlanBody: "Er bleibt bis zum Ende des bezahlten Zeitraums aktiv und verlängert sich danach nicht. Rechnungen sind hier nicht verfügbar.",
+        cancelPlan: "Plan kündigen",
+        keepPlan: "Plan behalten",
+        cancelPlanFailed: "Dein Plan konnte nicht gekündigt werden. Versuche es gleich noch einmal.",
+        cancelPlanUnavailable: "Dieses Konto hat keinen Plan, der gekündigt werden kann.",
+        cancelPlanNeedsSupport: "Dieser Plan kann hier nicht gekündigt werden. Wende dich zur Kündigung an den Happier-Support.",
         checkFailed: 'Die Prüfung ist gerade nicht möglich. Versuch es gleich noch einmal.',
         passA11y: ({ edition, number, name, since }: { edition: string; number: string; name: string; since: string }) =>
             `Happier ${edition}-Pass, Nummer ${number}, ${name}, seit ${since}`,

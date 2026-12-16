@@ -264,7 +264,7 @@ describe('purchaseFlow', () => {
             second.dispose();
             second = await activateStorageAccountScope({ serverId: 'billing-home', accountId: 'acct-1' });
             answer(Response.json({ url: 'https://polar.sh/happier/portal/acct-2-session' }));
-            await expect(pendingPortal).resolves.toBe(false);
+            await expect(pendingPortal).resolves.toBe('failed');
 
             // Neither the old Account's checkout nor its portal, nor a fallback link, opened.
             expect(browserOpen).not.toHaveBeenCalled();
@@ -328,13 +328,13 @@ describe('purchaseFlow', () => {
         await upsertAndActivateServer({ serverUrl: HAPPIER_CLOUD_SERVER_URL });
         const portalUrl = 'https://polar.sh/happier/portal';
 
-        await expect(openBillingManage(portalUrl)).resolves.toBe(true);
+        await expect(openBillingManage(portalUrl)).resolves.toBe('opened');
         expect(calls.map((call) => `${call.method} ${new URL(call.url).pathname}`)).toEqual(['POST /v1/billing/portal']);
         expect(browserOpen).toHaveBeenCalledExactlyOnceWith(portalUrl);
 
         portal = () => Response.json({ url: 'https://polar.sh/happier/portal/session-1' });
         browserOpen.mockClear();
-        await expect(openBillingManage(portalUrl)).resolves.toBe(true);
+        await expect(openBillingManage(portalUrl)).resolves.toBe('opened');
         expect(browserOpen).toHaveBeenCalledExactlyOnceWith('https://polar.sh/happier/portal/session-1');
     });
 
@@ -398,8 +398,8 @@ describe('purchaseFlow', () => {
 
     it('sends a store subscriber on the web to the store that sold the subscription', async () => {
         const polarPortal = 'https://polar.sh/happier/portal';
-        await expect(openBillingManage(polarPortal, { accountId: 'acct-1', source: 'app_store' })).resolves.toBe(true);
-        await expect(openBillingManage(polarPortal, { accountId: 'acct-1', source: 'play' })).resolves.toBe(true);
+        await expect(openBillingManage(polarPortal, { accountId: 'acct-1', source: 'app_store' })).resolves.toBe('opened');
+        await expect(openBillingManage(polarPortal, { accountId: 'acct-1', source: 'play' })).resolves.toBe('opened');
         expect(browserOpen.mock.calls.map(([url]) => url)).toEqual([
             'https://apps.apple.com/account/subscriptions',
             'https://play.google.com/store/account/subscriptions',

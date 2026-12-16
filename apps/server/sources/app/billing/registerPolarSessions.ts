@@ -4,7 +4,9 @@ import { normalizeVerifiedEmail } from "@happier-dev/protocol/auth/verifiedEmail
 import {
     ACCOUNT_PLAN_SWITCH_ESTIMATE_PATH,
     AccountPlanSwitchEstimateV1Schema,
+    BILLING_PLAN_CANCEL_PATH_V1,
     BILLING_PLAN_CHANGE_PATH_V1,
+    BillingPlanCancelResultV1Schema,
     BillingPlanChangeInputV1Schema,
     BillingPlanChangeResultV1Schema,
     BACKUP_VAULT_CHECKOUT_EMAIL_PATH,
@@ -32,7 +34,7 @@ import { isServerFeatureEnabledForRequest, readHomeEffectiveEnv } from "@/app/fe
 
 import { type createPolarClient, PolarRequestError, readPolarConfig } from "./polarClient";
 import { readPolarCheckoutForCustomer } from "./polarCheckoutReceipt";
-import { changePolarAccountPlanSubscription, estimatePolarAccountPlanSwitch, readPolarAccountPlanSubscription } from "./accountPlanSubscription";
+import { cancelPolarAccountPlanSubscription, changePolarAccountPlanSubscription, estimatePolarAccountPlanSwitch, readPolarAccountPlanSubscription } from "./accountPlanSubscription";
 import { readProviderPlanCandidatesInTx } from "./providerPlanCandidates";
 import { isIdentifiedLiveBackupVaultSubscription, isPossibleActiveBackupVaultSubscription, readLiveBackupVaultTier } from "./polarProductFacts";
 import { resolvePolarSupporterProduct } from "./supporterCheckout";
@@ -275,6 +277,45 @@ export function registerPolarSessions(
         } catch (error) {
             if (!(error instanceof PolarRequestError)) throw error;
             log({ module: "billing", level: "warn" }, "Polar plan change failed");
+            return reply.code(503).send({ error: "provider_unavailable" });
+        }
+    });
+
+    // Ends only the signed-in Account's own plan, found by its own reference: the signed-in portal
+    // cannot open for a second Account that paid with an email Polar already binds to another one.
+    app.post(BILLING_PLAN_CANCEL_PATH_V1, {
+        preHandler: app.authenticate,
+        schema: {
+            body: z.strictObject({}),
+            response: {
+                200: BillingPlanCancelResultV1Schema,
+                404: z.object({ error: z.literal("plan_cancel_unavailable") }),
+                409: z.object({ error: z.literal("polar_subscription_active") }),
+                503: billingSessionResponse[503],
+            },
+        },
+    }, async (request, reply) => {
+        reply.header("cache-control", "no-store");
+        if (!polar) return reply.code(503).send({ error: "provider_unavailable" });
+        const requestEnv = env ?? await readRequestHomeEnv(request);
+        const config = readPlansConfig(requestEnv);
+        if (!config.ok) return reply.code(503).send({ error: "provider_unavailable" });
+        if (!config.config) return reply.code(404).send({ error: "plan_cancel_unavailable" });
+        try {
+            const result = await cancelPolarAccountPlanSubscription(polar, request.userId, config.config, "period_end", requestEnv);
+            switch (result.status) {
+                case "none": return reply.code(404).send({ error: "plan_cancel_unavailable" });
+                case "ambiguous":
+                case "unrecognized": return reply.code(409).send({ error: "polar_subscription_active" });
+                case "revoked":
+                case "scheduled":
+                    // Polar holds the cancellation; a failed re-read is logged there and never undoes it.
+                    await reconcilePlanChange(request.userId, request);
+                    return reply.send({ status: "scheduled" });
+            }
+        } catch (error) {
+            if (!(error instanceof PolarRequestError)) throw error;
+            log({ module: "billing", level: "warn" }, "Polar plan cancellation failed");
             return reply.code(503).send({ error: "provider_unavailable" });
         }
     });

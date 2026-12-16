@@ -7,11 +7,11 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
-import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, BILLING_PLAN_CHANGE_ACTION_ID_V1, BILLING_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
+import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, BILLING_PLAN_CANCEL_ACTION_ID_V1, BILLING_PLAN_CHANGE_ACTION_ID_V1, BILLING_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 import { withoutHostedVoiceAllowance, type AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { SUPPORTER_RING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
-import { buildPlanLadder, buildPlanLadderTeam, formatMinorAmount, formatPlanCheckoutActionError, formatPlanCheckoutError, formatPlanDate, formatPlanPeriod, formatPlanRestoreActionError, formatRetentionPeriod, formatStorageBytes, formatSupporterNumber, formatSupporterTenure, billedByLabel, HOSTED_CHECKOUT_SELLER, includesHostedCustody, planCheckoutActionFailure, planColumnInterval, shownHostedAmount, type PlanInterval } from '@/components/plans/planSurfaceCopy';
+import { buildPlanLadder, buildPlanLadderTeam, formatMinorAmount, formatPlanCancelActionError, formatPlanCheckoutActionError, formatPlanCheckoutError, formatPlanDate, formatPlanPeriod, formatPlanRestoreActionError, formatRetentionPeriod, formatStorageBytes, formatSupporterNumber, formatSupporterTenure, billedByLabel, HOSTED_CHECKOUT_SELLER, includesHostedCustody, planCheckoutActionFailure, planColumnInterval, shownHostedAmount, type PlanInterval } from '@/components/plans/planSurfaceCopy';
 import { canPurchaseSupporterOffer, showSupporterOfferSheet } from '@/components/plans/offer/showSupporterOfferSheet';
 import { checkCheckoutReceipt } from '@/components/plans/offer/checkCheckoutReceipt';
 import { showSupporterThanks } from '@/components/plans/offer/SupporterThanks';
@@ -259,10 +259,33 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const checkAgainFromSheet = useEventCallback(checkAgain);
     const sheetCheckout = React.useMemo(() => ({ checkAgain: checkAgainFromSheet, cancel: clearPendingCheckout }), [checkAgainFromSheet, clearPendingCheckout]);
 
+    // A live web plan whose signed-in portal cannot open for this Account (it paid with an email Polar keeps
+    // for another Account) can still end here, through its own Account's reference.
+    const cancellablePlan = projectedPlan?.source === 'polar' && projectedPlan.via === 'account'
+        && projectedPlan.renews && projectedPlan.graceEndsAt === null ? projectedPlan : null;
     const manage = React.useCallback(async () => {
+        const scope = captureActiveServerAccountScopeLifetime();
+        setInlineError(null);
         const result = await actions.execute(BILLING_MANAGE_OPEN_ACTION_ID_V1, {}, { surface: 'ui' });
-        if (!result.ok) setInlineError(t('planSurface.manageOpenFailed'));
-    }, [actions]);
+        if (result.ok) return;
+        if (result.errorCode !== 'billing_portal_customer_not_found' || !cancellablePlan || !scope?.isCurrent()) {
+            setInlineError(t('planSurface.manageOpenFailed'));
+            return;
+        }
+        const confirmed = await Modal.confirm(t('planSurface.cancelPlanTitle', { plan: cancellablePlan.name }), t('planSurface.cancelPlanBody'), {
+            confirmText: t('planSurface.cancelPlan'), cancelText: t('planSurface.keepPlan'), destructive: true,
+        });
+        if (!confirmed || !scope.isCurrent()) return;
+        const cancelled = await actions.executeConfirmed(BILLING_PLAN_CANCEL_ACTION_ID_V1, {}, {
+            surface: 'ui', serverId: scope.scope.serverId, expectedAccountId: scope.scope.accountId,
+        });
+        if (!scope.isCurrent()) return;
+        if (!cancelled.ok) {
+            setInlineError(formatPlanCancelActionError(cancelled.errorCode));
+            return;
+        }
+        await refreshAccountPlan();
+    }, [actions, cancellablePlan]);
 
     // Restore is the `billing.restore` Action, so the control says the same typed outcome the CLI and agents get.
     const restore = React.useCallback(async () => {
