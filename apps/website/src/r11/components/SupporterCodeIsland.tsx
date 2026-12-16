@@ -51,7 +51,7 @@ function SupporterCode({ code }: { code: string }) {
           </button>
         </div>
         <p className="tcode__hint">
-          Keep this code private. It lets Happier find and apply your purchase.
+          Keep this code private. Anyone who has it can apply your purchase.
         </p>
       </div>
       <div className="actions">
@@ -73,9 +73,11 @@ export function SupporterCodeIsland() {
   if (codes.length === 0) {
     return (
       <p className="lede tcode__none">
-        If you bought from inside the app, it’s already on its way to your
-        account. Otherwise open Plans &amp; Supporter in the app and choose
-        Check again.
+        If you bought in the Happier app, your purchase is on its way to your
+        account. If you bought on this website, your code is saved only in the
+        browser tab where you started checkout. Can’t find it? Write to{' '}
+        <a className="ul" href="mailto:hello@happier.dev">hello@happier.dev</a>{' '}
+        from the email address on your receipt.
       </p>
     );
   }
@@ -92,6 +94,14 @@ export function SupporterCodeIsland() {
       {codes.map((code) => (
         <SupporterCode key={code} code={code} />
       ))}
+      <p className="tcode__hint">
+        Apply it in the Happier web or desktop app on your self-hosted Home:
+        open Settings → Plans and paste the code. Open Happier does this for
+        you in the desktop app. The iPhone and Android apps can’t apply codes,
+        and neither can Happier Cloud. If that’s where you meant to add it,
+        write to{' '}
+        <a className="ul" href="mailto:hello@happier.dev">hello@happier.dev</a>.
+      </p>
     </div>
   );
 }

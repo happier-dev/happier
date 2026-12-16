@@ -80,7 +80,7 @@ function renderWall(file, entry) {
     const rows = (open || term) ? list : list.slice(0, LIMIT);
     const me = entry?.number;
     $('[data-rows]').innerHTML = rows.map((e) => supporterRowHtml(e, { me: e.number === me, mark: TINY.smile(16) })).join('');
-    $('[data-more]').innerHTML = !rows.length ? `<p class="w-none">No name or number matches that.</p>` : (!term && !open && list.length > LIMIT) ? `<div class="w-more"><button class="btn btn--ghost" type="button" data-show-all>Show all ${list.length.toLocaleString('en-US')}</button></div>` : '';
+    $('[data-more]').innerHTML = !rows.length ? `<p class="w-none">${term ? 'No name or number matches that.' : 'No supporter has added a name yet.'}</p>` : (!term && !open && list.length > LIMIT) ? `<div class="w-more"><button class="btn btn--ghost" type="button" data-show-all>Show all ${list.length.toLocaleString('en-US')}</button></div>` : '';
     $('[data-show-all]')?.addEventListener('click', () => { open = true; paint(); });
   };
   $('[data-find]').addEventListener('input', (e) => { term = e.target.value.trim().toLowerCase(); paint(); });

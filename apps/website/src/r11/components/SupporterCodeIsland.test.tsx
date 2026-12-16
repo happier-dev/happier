@@ -51,7 +51,7 @@ describe('/thanks supporter code', () => {
   it('shows the stored code and hands it to the app only through the happier:// link', async () => {
     const { container, unmount } = await mountWith(VALID);
     expect(container.querySelector('code')?.textContent).toBe(VALID);
-    const links = [...container.querySelectorAll('a')].map(
+    const links = [...container.querySelectorAll('a[href^="happier:"]')].map(
       (a) => a.getAttribute('href') ?? '',
     );
     expect(links).toEqual([`happier://settings/plan?supporterCode=${VALID}`]);
@@ -63,7 +63,7 @@ describe('/thanks supporter code', () => {
     async (search) => {
       const { container, unmount } = await mountWith(VALID, search);
       expect(container.querySelector('code')).toBeNull();
-      expect(container.querySelector('a')).toBeNull();
+      expect(container.querySelector('a[href^="happier:"]')).toBeNull();
       await unmount();
     },
   );
@@ -72,7 +72,7 @@ describe('/thanks supporter code', () => {
     window.localStorage.setItem(SUPPORTER_CODE_STORAGE_KEY, VALID);
     const { container, unmount } = await mountWith(null);
     expect(container.querySelector('code')).toBeNull();
-    expect(container.querySelector('a')).toBeNull();
+    expect(container.querySelector('a[href^="happier:"]')).toBeNull();
     await unmount();
   });
 
@@ -122,18 +122,18 @@ describe('/thanks supporter code', () => {
     for (const checkoutId of [checkoutIds[firstReturn]!, checkoutIds[1 - firstReturn]!]) {
       const page = await mountWith(undefined, `?checkout_id=${checkoutId}`);
       expect([...page.container.querySelectorAll('code')].map((code) => code.textContent)).toEqual([codes[1], codes[0]]);
-      expect([...page.container.querySelectorAll('a')].map((a) => a.getAttribute('href'))).toEqual(
+      expect([...page.container.querySelectorAll('a[href^="happier:"]')].map((a) => a.getAttribute('href'))).toEqual(
         [codes[1]!, codes[0]!].map((code) => `happier://settings/plan?supporterCode=${code}`),
       );
       await page.unmount();
     }
   });
 
-  it('never shows a stored value the app would reject, and says where the purchase went', async () => {
+  it('never shows a stored value the app would reject, and offers the support inbox instead of an app link', async () => {
     const { container, unmount } = await mountWith('not-a-supporter-code');
     expect(container.querySelector('code')).toBeNull();
-    expect(container.querySelector('a')).toBeNull();
-    expect(container.textContent).toContain('Plans & Supporter');
+    const links = [...container.querySelectorAll('a')].map((a) => a.getAttribute('href'));
+    expect(links).toEqual(['mailto:hello@happier.dev']);
     await unmount();
   });
 });

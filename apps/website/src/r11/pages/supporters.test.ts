@@ -40,6 +40,14 @@ it('lists names from the published wall even when the address contains an old sa
     expect(rows?.innerHTML).toContain('Published Supporter');
 });
 
+it('says no one has added a name yet when supporters exist but none chose to show one', async () => {
+    const { rows, wall } = await renderWall(Response.json({ schemaVersion: 1, total: 2, entries: [] }));
+    expect(rows?.innerHTML).toBe('');
+    const more = (wall as unknown as { querySelector: (s: string) => { innerHTML: string } }).querySelector('[data-more]');
+    expect(more.innerHTML).toContain('No supporter has added a name yet.');
+    expect(more.innerHTML).not.toContain('matches');
+});
+
 it('leaves the list unavailable when the public wall cannot be fetched', async () => {
     const { wall, rows, tools } = await renderWall(new Response(null, { status: 503 }));
     expect(wall?.innerHTML).toContain('unavailable');

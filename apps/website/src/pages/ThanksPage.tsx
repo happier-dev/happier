@@ -15,7 +15,7 @@ export function ThanksPage() {
             <div id="main">
                 <section className="wrap plainhero thanks-page" data-sky="ember" aria-labelledby="th-h">
                     <h1 className="h1" id="th-h">Thank you for supporting Happier.</h1>
-                    <p className="lede">Open Happier on this device to add the Supporter Pack to your account.</p>
+                    <p className="lede">Here’s how to add the Supporter Pack to your account.</p>
                     <Island name="supporter-code" component={SupporterCodeIsland} />
                 </section>
             </div>

@@ -11,6 +11,19 @@ const { PLANET_PALETTES, gradient, BAYER } = PLANET_SAMPLER;
 const SMILE = [0, 0.6, -0.8];
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 
+/**
+ * The numbers to light, of the first `capacity`. `total` counts active supporters, and numbers are permanent, so a refund
+ * leaves a gap: a named supporter can hold a number above `total`. Their dot is lit first; the remaining lit dots are the
+ * lowest numbers, so `total` dots are lit (unnamed holders aren't published, so which of them is active is unknown).
+ */
+export function litSupporterNumbers(file, capacity) {
+  const want = Math.min(file.total, capacity);
+  const lit = new Set();
+  for (const e of file.entries) if (e.name && e.number <= capacity && lit.size < want) lit.add(e.number);
+  for (let n = 1; lit.size < want; n++) lit.add(n);
+  return lit;
+}
+
 /** The figure: the square art (canvas and hover tip) and its caption. `id` names the caption for aria-labelledby. */
 export function supporterPlanetHTML({ id = 'wp-cap', className = '', label = 'A planet of dots. Each supporter number lights one dot, starting at the lower edge, so the lit edge widens with every person.' } = {}) {
   return `<figure class="wp${className ? ` ${className}` : ''}" data-supporter-planet aria-labelledby="${id}">
@@ -86,8 +99,10 @@ export function mountSupporterPlanet(
     const names = new Map(
       file.entries.filter((e) => e.name).map((e) => [e.number, e]),
     );
+    const lit = litSupporterNumbers(file, lat.length);
     lat.forEach((d, k) => {
       d.number = k + 1;
+      d.lit = lit.has(d.number);
       d.entry = names.get(d.number) || null;
       d.rgb = gradient(
         PLANET_PALETTES.dark.body,
@@ -97,25 +112,25 @@ export function mountSupporterPlanet(
     });
     baseBuilt = false;
     cvRectDirty = true;
-    wp = { S, r, pitch, lat, cx: S / 2, cy: S / 2 };
+    wp = { S, r, pitch, lat, litDots: lat.filter((d) => d.lit), cx: S / 2, cy: S / 2 };
   }
 
   function paintBase(c, progress) {
-    const { r, pitch, lat, cx, cy } = wp;
+    const { r, pitch, lat, litDots, cx, cy } = wp;
     disc(c, cx, cy, r + pitch * 0.5, 'night');
     // night dots: everyone who could still come
     c.fillStyle = 'rgba(92,106,186,.26)';
     c.beginPath();
-    for (let k = file.total; k < lat.length; k++) {
-      const d = lat[k];
+    for (const d of lat) {
+      if (d.lit) continue;
       c.moveTo(cx + d.x + pitch * 0.2, cy + d.y);
       c.arc(cx + d.x, cy + d.y, pitch * 0.2, 0, 7);
     }
     c.fill();
-    const upto = Math.floor(Math.min(file.total, lat.length) * progress);
+    const upto = Math.floor(litDots.length * progress);
     const byFill = new Map();
     for (let k = 0; k < upto; k++) {
-      const d = lat[k];
+      const d = litDots[k];
       let bucket = byFill.get(d.fill);
       if (!bucket) {
         bucket = [];
@@ -220,9 +235,7 @@ export function mountSupporterPlanet(
       y = e.clientY - b.top - wp.cy;
     let best = null,
       bd2 = (wp.pitch * 0.9) ** 2;
-    const limit = Math.min(file.total, wp.lat.length);
-    for (let k = 0; k < limit; k++) {
-      const d = wp.lat[k];
+    for (const d of wp.litDots) {
       const dx = d.x - x,
         dy = d.y - y;
       const d2 = dx * dx + dy * dy;
