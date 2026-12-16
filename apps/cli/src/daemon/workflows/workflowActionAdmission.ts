@@ -38,9 +38,13 @@ export type WorkflowStepAdmissionWitness =
     ancestorRowsById?: ReadonlyMap<string, WorkflowInvocationBindingRowV1 | undefined>;
   }>;
 
+export type WorkflowStepAdmissionWitnessSource =
+  | WorkflowStepAdmissionWitness
+  | (() => WorkflowStepAdmissionWitness | undefined);
+
 export function withWorkflowStepAdmissionWitness<T extends ActionExecutorContext>(
   context: T,
-  witness: WorkflowStepAdmissionWitness,
+  witness: WorkflowStepAdmissionWitnessSource,
 ): T {
   return { ...context, [workflowStepAdmissionWitness]: witness };
 }
@@ -49,7 +53,76 @@ export function readWorkflowStepAdmissionWitness(
   context: ActionExecutorContext | undefined,
 ): WorkflowStepAdmissionWitness | undefined {
   if (!context || typeof context !== 'object') return undefined;
-  return (context as ActionExecutorContext & { [workflowStepAdmissionWitness]?: WorkflowStepAdmissionWitness })[workflowStepAdmissionWitness];
+  const witness = (context as ActionExecutorContext & { [workflowStepAdmissionWitness]?: WorkflowStepAdmissionWitnessSource })[workflowStepAdmissionWitness];
+  return typeof witness === 'function' ? witness() : witness;
+}
+
+function parseWorkflowActionRequestId(
+  runId: string,
+  requestId: string | undefined,
+): Readonly<{ logicalInvocationId: string; attempt: string }> | null {
+  if (!requestId || !requestId.startsWith(`${runId}/`)) return null;
+  const identity = requestId.slice(runId.length + 1);
+  const separator = identity.lastIndexOf('/');
+  const logicalInvocationId = identity.slice(0, separator);
+  const attempt = identity.slice(separator + 1);
+  if (separator <= 0 || !/^(0|[1-9][0-9]*)$/.test(attempt)) return null;
+  return { logicalInvocationId, attempt };
+}
+
+/** Builds the existing in-process `step_witness` from the coordinator's already-committed Run and `admitting` row. */
+export function createWorkflowStepAdmissionWitness(params: Readonly<{
+  run: WorkflowRunSummaryV1;
+  accepted: WorkflowAcceptedSnapshotV1;
+  nativeAccountId?: string;
+  context: ActionExecutorContext;
+  actionInvocation: WorkflowInvocationBindingRowV1;
+  openInvocation: WorkflowActionAdmission['openInvocation'];
+  readInvocation: WorkflowActionAdmission['readInvocation'];
+  ancestorRowsById?: ReadonlyMap<string, WorkflowInvocationBindingRowV1 | undefined>;
+}>): Extract<WorkflowStepAdmissionWitness, { kind: 'step_witness' }> | undefined {
+  const runId = params.run.id;
+  const requestId = params.context.actionRequestId;
+  const externalOrigin = params.context.externalActionExecutionAuthorization?.binding.workflowActionOrigin;
+  const externalRun = externalOrigin?.runId === runId && externalOrigin.requestId === requestId;
+  const localCaller = params.context.actionCaller;
+  const localRun = localCaller?.kind === 'workflowRun' && localCaller.runId === runId
+    && params.context.executionRunWorkflowRunId === runId;
+  if (!requestId || !(externalRun || localRun)) return undefined;
+  const parsed = parseWorkflowActionRequestId(runId, requestId);
+  if (!parsed) return undefined;
+  if (!(params.run.state === 'claimed' || params.run.state === 'running')
+    || params.run.workflowCustodyState !== 'pending'
+    || (params.nativeAccountId !== undefined && params.run.ownerAccountId !== params.nativeAccountId)
+    || !params.accepted.approvedOperation) return undefined;
+  if (!externalRun && params.context.externalActionExecutionAuthorization
+    && (!localRun || !sameStrictJsonValue(params.accepted.authorization.externalActionExecutionAuthorization,
+      { v: params.context.externalActionExecutionAuthorization.v, token: params.context.externalActionExecutionAuthorization.token,
+        binding: params.context.externalActionExecutionAuthorization.binding }))) return undefined;
+  const { index, progress } = params.actionInvocation;
+  if (index.runId !== runId || index.attempt !== parsed.attempt || index.lifecycle !== 'admitting'
+    || progress.logicalInvocationRecordId !== parsed.logicalInvocationId
+    || progress.blockKind !== 'action') return undefined;
+  const admission: WorkflowActionAdmission = {
+    run: params.run,
+    accepted: params.accepted,
+    logicalInvocationId: parsed.logicalInvocationId,
+    attempt: parsed.attempt,
+    openInvocation: params.openInvocation,
+    readInvocation: params.readInvocation,
+    readActionInvocation: async invocationPhase => invocationPhase === 'dispatch' ? params.actionInvocation : undefined,
+  };
+  return {
+    kind: 'step_witness',
+    runId,
+    actionRequestId: requestId,
+    ...(params.nativeAccountId !== undefined ? { nativeAccountId: params.nativeAccountId } : {}),
+    externalAuthorization: params.context.externalActionExecutionAuthorization,
+    actionCaller: params.context.actionCaller,
+    admission,
+    actionInvocation: params.actionInvocation,
+    ...(params.ancestorRowsById ? { ancestorRowsById: params.ancestorRowsById } : {}),
+  };
 }
 
 /** A qualified leaf and action.invoke retain the same contributed effect. */
@@ -129,12 +202,9 @@ export function createWorkflowActionAdmissionReader(params: WorkflowActionAdmiss
       && (!localRun || !context.externalActionExecutionAuthorization && !params.nativeAccountId)) return null;
     if (!requestId || !(externalRun
       || localRun)) return null;
-    if (!requestId.startsWith(`${runId}/`)) return null;
-    const identity = requestId.slice(runId.length + 1);
-    const separator = identity.lastIndexOf('/');
-    const logicalInvocationId = identity.slice(0, separator);
-    const attempt = identity.slice(separator + 1);
-    if (separator <= 0 || !/^(0|[1-9][0-9]*)$/.test(attempt)) return null;
+    const parsedRequestId = parseWorkflowActionRequestId(runId, requestId);
+    if (!parsedRequestId) return null;
+    const { logicalInvocationId, attempt } = parsedRequestId;
     context.signal?.throwIfAborted();
     const options = context.signal ? { signal: context.signal } : {};
     const [rawStored, material] = await Promise.all([

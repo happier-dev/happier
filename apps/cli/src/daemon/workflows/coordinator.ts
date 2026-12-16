@@ -28,7 +28,7 @@ import { projectTargetActionApprovalInput } from '@happier-dev/protocol/actions/
 import { isSessionAttentionResponseActionId, matchesSessionAttentionTriggerTarget } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { resolveSessionIdFromInput } from '@happier-dev/protocol/actions/executor/sessionScope';
 import { ActionDefinitionV1Schema, type ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
-import { withWorkflowStepAdmissionWitness } from './workflowActionAdmission';
+import { withWorkflowStepAdmissionWitness, type WorkflowStepAdmissionWitness } from './workflowActionAdmission';
 import type { createActionExecutor, ActionExecuteResult, ActionExecutorContext, ActionCompletionRun, ActionCompletionOperation, ActionCompletionStateV1, ExecutionRunTerminalObservation } from '@happier-dev/protocol/actions';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionIdSchema, REVIEW_SETTLE_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -1006,6 +1006,11 @@ type WorkflowCoordinatorDependencies = Readonly<{
   executeStep: WorkflowStepExecutor;
   prepareStep?: WorkflowStepPreparer;
   action?: WorkflowActionExecutor;
+  /** Resolves the existing in-frame `step_witness` from the coordinator's just-committed `admitting` row before dispatch. */
+  resolveActionStepWitness?: (params: Readonly<{
+    recordId: string;
+    context: ActionExecutorContext;
+  }>) => WorkflowStepAdmissionWitness | undefined;
   /** Canonical Action & MCP broker connection used by `kind: 'code'` steps on Machine/Sandbox. */
   codeModeConnection?: ScriptToolConnection;
   /** Execution placement for `kind: 'code'` steps (`shared_server` is refused). */
@@ -3028,6 +3033,7 @@ async function executeActionBlock(
   }
   let completed: Awaited<ReturnType<typeof resumeActionCompletionV1>> | undefined;
   let captureResult: ((output: WorkflowJsonValue) => WorkflowJsonValue | undefined) | undefined;
+  let targetPrepared = false;
   const readTarget = (input: Record<string, WorkflowJsonValue>) => {
     const wrapped = actionId === 'action.invoke' ? PluginContributionIdentityV1Schema.safeParse(input.action) : null;
     return contributedAction ?? (wrapped?.success ? wrapped.data : undefined);
@@ -3038,6 +3044,7 @@ async function executeActionBlock(
   if (completionState && row.execution?.kind === 'action') {
     const target = readTarget(row.execution.input);
     captureResult = await readCaptureResult(target ? formatQualifiedPluginActionId(target) : actionId);
+    targetPrepared = true;
   }
   let noRunsLaunched = false;
   let refusalBeforeEffect: WorkflowJsonValue | undefined;
@@ -3175,11 +3182,14 @@ async function executeActionBlock(
       ...(machineSetupAppBlockIds ? { machineSetupAppBlockIds } : {}),
       ...(admittedStartDepth === undefined ? {} : { agentStartWorkDepth: admittedStartDepth,
         ...(selected.role ? { agentStartWorkspaceWrites: selected.role.workspaceWrites } : {}) }) };
-    const actionContext: WorkflowActionApprovalContext = context.hasApprovedOperation === false
-      ? withWorkflowStepAdmissionWitness(builtActionContext, { kind: 'absent_approved_operation', runId: context.runId })
+    let stepAdmissionWitness: WorkflowStepAdmissionWitness | undefined = context.hasApprovedOperation === false
+      ? { kind: 'absent_approved_operation', runId: context.runId }
       : !persisted
-        ? withWorkflowStepAdmissionWitness(builtActionContext, { kind: 'unpersisted_prepare', runId: context.runId })
-        : builtActionContext;
+        ? { kind: 'unpersisted_prepare', runId: context.runId }
+        : undefined;
+    const actionContext: WorkflowActionApprovalContext = context.hasApprovedOperation === false
+      ? withWorkflowStepAdmissionWitness(builtActionContext, stepAdmissionWitness!)
+      : withWorkflowStepAdmissionWitness(builtActionContext, () => stepAdmissionWitness);
     const cause = context.automationCause;
     if (isSessionAttentionResponseActionId(actionId) && cause?.kind === 'trigger'
       && cause.triggerKind === 'sessionLifecycle' && cause.evidence.event === 'userActionRequired') {
@@ -3214,6 +3224,7 @@ async function executeActionBlock(
     } else {
       captureResult = await context.deps.action.prepareResultCapture?.(targetId);
     }
+    targetPrepared = true;
     if (target && (targetDefinition === undefined || targetDefinition === null)) {
       const preparedDescription = await context.holds.track(() => context.deps.action!.executor.prepare('action.spec.get',
         { id: targetId }, actionContext));
@@ -3274,11 +3285,18 @@ async function executeActionBlock(
     }
     await context.deps.waitForNewWorkAdmission?.(context.signal);
     assertWorkflowAbortSignal(context);
+    if (context.hasApprovedOperation !== false) {
+      stepAdmissionWitness = !context.cancelCleanup && row.lifecycle === 'admitting'
+        ? context.deps.resolveActionStepWitness?.({ recordId: row.recordId, context: actionContext })
+        : undefined;
+    }
     const invoked = await context.holds.track(async () => {
       try { return prepared.kind === 'ready' ? await prepared.invocation.run() : prepared.result; }
       catch (error) {
         return parseActionExecuteFailure(error) ?? { ok: false as const, errorCode: 'action_failed', error: 'action_failed',
           failureCause: projectActionFailureCauseV1(error, actionId) };
+      } finally {
+        if (context.hasApprovedOperation !== false) stepAdmissionWitness = undefined;
       }
     });
     if (!invoked.ok && invoked.errorCode === 'action_failed') {
@@ -3318,7 +3336,10 @@ async function executeActionBlock(
   }
   if (approvalHold && pendingApproval?.success && row.execution?.kind === 'action') {
     const target = readTarget(row.execution.input);
-    captureResult = await readCaptureResult(target ? formatQualifiedPluginActionId(target) : actionId);
+    if (!targetPrepared) {
+      captureResult = await readCaptureResult(target ? formatQualifiedPluginActionId(target) : actionId);
+      targetPrepared = true;
+    }
     if (!workspace) return await fail('outcome_uncertain', 'outcome_uncertain');
     const approvalExecution = row.execution;
     const observeApproval = context.deps.action.observeApproval;

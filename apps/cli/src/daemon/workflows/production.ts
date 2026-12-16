@@ -119,6 +119,7 @@ import { createWorkflowDiscussionResultPublisher, WorkflowDiscussionPublicationU
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { createDiscussionReplyReturnPublisher } from '@/discussions/discussionReplyReturnPublisher';
 import { buildWorkflowActionContext } from './workflowActionContext';
+import { createWorkflowStepAdmissionWitness } from './workflowActionAdmission';
 import { deriveWorkflowDiscussionReplyLocalIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import {
@@ -539,6 +540,26 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
   readInvocationBindingRow = async (id: string): Promise<WorkflowInvocationBindingRow | undefined> => {
     const record = await this.readByLogicalInvocation(id);
     return record ? this.persisted.get(record.key) : undefined;
+  };
+  readCommittedBindingRow = (id: string): WorkflowInvocationBindingRow | undefined => {
+    const record = this.recordsById.get(id);
+    return record ? this.persisted.get(record.key) : undefined;
+  };
+  openInvocationBindingRow = (value: unknown): WorkflowInvocationBindingRow | undefined => {
+    const detail = asRecord(value);
+    const index = WorkflowRunInvocationIndexV1Schema.safeParse(detail.index);
+    if (!index.success || index.data.runId !== this.params.runId || typeof detail.contentEnvelope !== 'string') return undefined;
+    const opened = openWorkflowProgressStoredEnvelopeV1({
+      ...openMode(this.params.encryption),
+      binding: {
+        v: 1, purpose: 'invocation_progress', accountId: this.params.accountId, runId: this.params.runId,
+        recordId: index.data.id, sequence: index.data.sequence, parentRecordId: index.data.parentRecordId,
+        memberOrdinal: index.data.memberOrdinal, attempt: index.data.attempt,
+      },
+      envelope: parseWorkflowStoredContentEnvelopeV1(detail.contentEnvelope),
+    });
+    return opened.kind === 'available' && opened.content.attempt === index.data.attempt
+      ? { index: index.data, progress: opened.content } : undefined;
   };
   readCurrent = async ({ runId, blockId, parentKey, memberOrdinal }: Parameters<WorkflowCoordinatorStore['readCurrent']>[0]) => {
     const parent = parentKey ? this.records.get(parentKey) : undefined;
@@ -2840,6 +2861,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       materializedLeaves: accepted.materializedLeaves, originSessionId: accepted.origin?.originSessionId }).leaves;
     let checkpoint: WorkflowCheckpointEnvelopeV1;
     let rootRecordId: string;
+    let currentRun: WorkflowRunSummaryV1 = initial.run;
     let revision = initial.run.revision;
     let createdRoot: ConstructorParameters<typeof DurableWorkflowCoordinatorStore>[0]['createdRoot'];
     // A fresh start that will run at once prepares recipients first and opens
@@ -2885,6 +2907,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         startsRunning: startsOnInitialize, priorAlertConditionStates });
       checkpoint = initialized.checkpoint;
       rootRecordId = initialized.rootRecordId;
+      currentRun = initialized.run;
       revision = initialized.run.revision;
       createdRoot = initialized.createdRoot;
     } else {
@@ -2956,6 +2979,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           invocationTransitions: [{ id: rootAtStart.id, expectedLifecycle: 'pending', expectedContentRevision: rootAtStart.contentRevision, lifecycle: 'running' }],
         } : {}),
       }));
+      currentRun = started;
       durableStore.applyParentTransition(started, rootAtStart.lifecycle === 'pending' ? 'running' : rootAtStart.lifecycle);
     }
     const resolveSharedSessionConversation = async ({ conversationBinding }: Readonly<{ conversationBinding?: WorkflowConversationBinding }>) => {
@@ -3122,6 +3146,31 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       ...(params.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: params.requesterWorkAttributionV1 } : {}),
       ...(params.waitForNewWorkAdmission ? { waitForNewWorkAdmission: params.waitForNewWorkAdmission } : {}),
       ...(params.execution.action ? { action: params.execution.action } : {}),
+      ...(accepted.approvedOperation === undefined ? {} : {
+        resolveActionStepWitness: ({ recordId, context: actionContext }) => {
+          if (runCancelCleanup) return undefined;
+          const actionInvocation = durableStore.readCommittedBindingRow(recordId);
+          if (!actionInvocation) return undefined;
+          const ancestorRowsById = new Map<string, WorkflowInvocationBindingRow>();
+          let parentId = actionInvocation.index.parentRecordId;
+          while (parentId && !ancestorRowsById.has(parentId)) {
+            const parentRow = durableStore.readCommittedBindingRow(parentId);
+            if (!parentRow) break;
+            ancestorRowsById.set(parentId, parentRow);
+            parentId = parentRow.index.parentRecordId;
+          }
+          return createWorkflowStepAdmissionWitness({
+            run: currentRun,
+            accepted,
+            nativeAccountId: params.accountId,
+            context: actionContext,
+            actionInvocation,
+            openInvocation: durableStore.openInvocationBindingRow,
+            readInvocation: durableStore.readInvocationBindingRow,
+            ...(ancestorRowsById.size > 0 ? { ancestorRowsById } : {}),
+          });
+        },
+      }),
       codeModePlacement: placement?.kind === 'in_place' ? 'sandbox' : 'machine',
       ...(workspaceSource ? { codeModeWorkspaceSource: workspaceSource } : {}),
       onReviewEntered: async ({ runId }) => await onReviewEntered({ runId }),
