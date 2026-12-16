@@ -14,7 +14,7 @@ import { readBundledPluginPublicationFailures } from './bundledPluginPublication
 import { BUNDLED_MANIFEST_ASSET, selectBundledManifestChecks } from './commitPluginManifests.mjs';
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
 import { projectionInspectionConcurrency } from './commitWriterLock.mjs';
-import { COMMIT_SOURCE_PATH, createRevisionViewReader, rootsDependingOnSources } from './commitProducerClosure.mjs';
+import { COMMIT_SOURCE_PATH, commitChangedPaths, createRevisionViewReader, rootsDependingOnSources } from './commitProducerClosure.mjs';
 import { parsePnpmWorkspacePackages } from '../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs';
 import { SERVER_GENERATED_CLIENT_INPUTS, SERVER_SCHEMA_SYNC, serverGeneratedClientPaths } from '../../apps/stack/scripts/build/server_generated_clients.mjs';
 import { BUNDLED_MANIFEST_GRAPH, ENTRY_GRAPHS } from '../../apps/stack/scripts/perf/entry-graphs.mjs';
@@ -681,6 +681,14 @@ async function bundledPluginsReadingSharedSource({ repo, git, base, tree, paths,
   return new Set([...bundled].filter(([, { root }]) => result.has(root)).map(([name]) => name));
 }
 
+async function bundledWorkspaceEntries(workspaces) {
+  const { bundledPluginPackageName } = await import(new URL('apps/cli/scripts/build-owned/bundledPluginMembership.ts', tooling).href);
+  return new Map([...workspaces].filter(([, { root, manifest }]) => {
+    const id = /^packages\/plugins\/([a-z0-9-]+)$/u.exec(root)?.[1];
+    return id && bundledPluginPackageName(id, manifest);
+  }));
+}
+
 export async function planBundledManifestCheck({ repo, git = gitAt(repo), base, tree, paths, includeOutputChanges }) {
   const { selected, sharedRoots, generatorChanged } = selectBundledManifestChecks(paths, { includeOutputChanges });
   if (!selected.size && !sharedRoots.size && !generatorChanged) return;
@@ -688,11 +696,7 @@ export async function planBundledManifestCheck({ repo, git = gitAt(repo), base, 
   const { workspaceSourcePackageClosure } = await import(new URL('packages/cli-common/sourceRuntimeEntries.mjs', tooling).href);
   const workspaces = treeWorkspacePackages(git, tree);
   if (generatorChanged || sharedRoots.size) {
-    const { bundledPluginPackageName } = await import(new URL('apps/cli/scripts/build-owned/bundledPluginMembership.ts', tooling).href);
-    const bundled = new Map([...workspaces].filter(([, { root, manifest }]) => {
-      const id = /^packages\/plugins\/([a-z0-9-]+)$/u.exec(root)?.[1];
-      return id && bundledPluginPackageName(id, manifest);
-    }));
+    const bundled = await bundledWorkspaceEntries(workspaces);
     if (bundled.size) {
       // A package export map can redirect an import without touching either
       // resolved source file, so keep the workspace dependency check for it.
@@ -1436,8 +1440,28 @@ export async function publicationRenderScope({ repo, base, tree, paths }) {
   return dto || protocolExports ? 'full' : runtimeInputScope({ repo, base, tree, paths, git });
 }
 
-export async function renderBundledProductOutputs({ repo, base, tree, paths, env, scopedOnly }) {
+// A retry may have captured entire apps just to resolve imports. Compare the
+// actual merged trees so imports added by the packet participate in replay.
+async function canReuseBundledProducts({ repo, git, tree, paths, previous }) {
+  if (!previous?.sourceTree || previous.sourcePaths.symmetricDifference(new Set(paths)).size) return false;
+  const moved = commitChangedPaths({ repo, base: previous.sourceTree, tree })
+    .map(({ path }) => path).filter(path => recordedGeneratedInputsChanged(previous.inputs, [path]));
+  if (!moved.length) return true;
+  const direct = previous.inputs.filter(input => !['apps/cli', 'apps/ui', 'apps/stack/scripts', 'scripts'].includes(input));
+  if (recordedGeneratedInputsChanged(direct, moved) || selectBundledManifestChecks(moved).generatorChanged
+    || moved.some(path => !COMMIT_SOURCE_PATH.test(path) || isPluginProductOutput(path)
+      || !/^(?:apps\/(?:cli\/src|ui\/sources|stack\/scripts)|scripts\/(?:release|pipeline))\//u.test(path))) return false;
+  const bundled = await bundledWorkspaceEntries(treeWorkspacePackages(git, tree));
+  if (!bundled.size) return false;
+  const affected = await bundledPluginsReadingSharedSource({
+    repo, git, base: previous.sourceTree, tree, paths: moved, bundled,
+  });
+  return !affected.size;
+}
+
+export async function renderBundledProductOutputs({ repo, base, tree, paths, env, scopedOnly, previous }) {
   const git = gitAt(repo);
+  if (await canReuseBundledProducts({ repo, git, tree, paths, previous })) return previous;
   const has = path => git(['ls-tree', '--name-only', tree, '--', path]).length > 0;
   if (!has(BUNDLED_MANIFEST_GRAPH.entry)) return;
   const entryPacket = paths.some(isBundledProductEntry);
@@ -1507,7 +1531,8 @@ export async function renderBundledProductOutputs({ repo, base, tree, paths, env
       if (before.get(path)?.stamp === after.get(path)?.stamp) return [];
       return [[path, after.has(path) ? readFileSync(join(dir, path)).toString('base64') : null]];
     });
-    return { files, inputs: [...new Set([...inputs, ...(plan?.inputs ?? []), ...productPaths])],
+    return { files, sourceTree: tree, sourcePaths: new Set(paths),
+      inputs: [...new Set([...inputs, ...(plan?.inputs ?? []), ...productPaths])],
       translations: productPaths.has(PLUGIN_TRANSLATION_KEYS),
       verified: path => productPaths.has(path) };
   });

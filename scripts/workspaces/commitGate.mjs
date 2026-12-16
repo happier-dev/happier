@@ -428,7 +428,7 @@ async function finalizeAdmittedCommit({
         try {
           const options = { repo, base: head, tree, paths: changedPaths, env: process.env };
           const bundled = preparedBundle ?? (defersSharedBundledPluginRender(changedPaths)
-            ? undefined : await renderBundledProductOutputs({ ...options, scopedOnly }));
+            ? undefined : await renderBundledProductOutputs({ ...options, scopedOnly, previous: previousRuntime?.bundled }));
           if (bundled?.requiresFullPreparation) return bundled;
           if (bundled?.findings?.length) return { gate: refusal('bundled manifest generation', bundled.findings) };
           const bundleEntries = (bundled?.files ?? []).map(([path, content]) => [path,

@@ -759,14 +759,19 @@ test('only a single bundled plugin source change can share quick preparation cap
 });
 
 for (const scenario of ['source only', 'stale copies', 'reuse bundle', 'rerender bundle', 'membership changed',
-  'same viewer input', 'changed viewer input', 'expanded viewer input', 'verified manifest', 'changed decoder']) {
+  'same viewer input', 'changed viewer input', 'expanded viewer input', 'verified manifest', 'changed decoder',
+  'unrelated CLI source', 'unrelated Stack source', 'imported CLI source', 'packet-imported CLI source']) {
   test('a source packet must publish or name an outdated product declaration and plugin entry (' + scenario + ')', async t => {
     const staleCopy = scenario === 'stale copies';
     const viewerReplay = scenario.endsWith('viewer input');
     const changedViewer = scenario === 'changed viewer input';
     const expandedViewer = scenario === 'expanded viewer input';
     const suppliedManifest = scenario === 'verified manifest' || scenario === 'changed decoder';
-    const retry = suppliedManifest || viewerReplay || scenario === 'reuse bundle' || scenario === 'rerender bundle' || scenario === 'membership changed';
+    const appSourceReplay = scenario.endsWith(' source');
+    const packetImportsCli = scenario === 'packet-imported CLI source';
+    const importedCliSource = scenario === 'imported CLI source' || packetImportsCli;
+    const retry = suppliedManifest || viewerReplay || appSourceReplay
+      || scenario === 'reuse bundle' || scenario === 'rerender bundle' || scenario === 'membership changed';
     allowFixtureCapture(t);
     const input = 'packages/plugins/design/src/manifest.ts';
     const asset = 'apps/cli/assets/bundled-plugin-manifests/design.json';
@@ -779,6 +784,10 @@ for (const scenario of ['source only', 'stale copies', 'reuse bundle', 'rerender
     });
     const schema = 'apps/server/prisma/schema.prisma';
     const pluginMetadata = 'packages/plugins/design/src/metadata.mjs';
+    const unrelatedCli = 'apps/cli/src/unrelated/command.mjs';
+    const unrelatedStack = 'apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs';
+    const importedCli = 'apps/cli/src/unrelated/generatorInput.mjs';
+    const packetInput = 'apps/cli/src/unrelated/packetInput.mjs';
     const renderLog = join(mkdtempSync(join(tmpdir(), 'happier-bundle-replay-')), 'runs');
     t.after(() => rmSync(dirname(renderLog), { recursive: true, force: true }));
     const source = title => 'export const title = ' + JSON.stringify(title) + ';';
@@ -789,6 +798,10 @@ for (const scenario of ['source only', 'stale copies', 'reuse bundle', 'rerender
       [input]: source('before'),
       [schema]: 'original',
       [pluginMetadata]: 'export const label = "initial";',
+      [unrelatedCli]: 'export const unrelated = 0;',
+      [unrelatedStack]: 'export const unrelated = 0;',
+      [importedCli]: 'export const suffix = "";',
+      [packetInput]: 'export const suffix = "";',
       'apps/server/scripts/schemaSync.ts': 'export {};',
 
       ...(viewerReplay && {
@@ -823,6 +836,7 @@ for (const scenario of ['source only', 'stale copies', 'reuse bundle', 'rerender
       'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': `
         import { appendFileSync, writeFileSync } from 'node:fs';
         import { pathToFileURL } from 'node:url';
+        import { suffix } from '../../src/unrelated/generatorInput.mjs';
         const { renderIndexedBundledDeclaration } = await import(pathToFileURL(${JSON.stringify(codec)}).href);
         if (${scenario === 'membership changed'} && !process.argv.includes('--workspace')) {
           const { readdirSync, readFileSync } = await import('node:fs');
@@ -835,19 +849,22 @@ for (const scenario of ['source only', 'stale copies', 'reuse bundle', 'rerender
         }
         appendFileSync(${JSON.stringify(renderLog)}, 'render\\n');
         const { label } = await import(pathToFileURL(${JSON.stringify(pluginMetadata)}).href);
-        const { title: sourceTitle } = await import(pathToFileURL(${JSON.stringify(input)}).href);
-        const title = ${changedViewer} && label !== 'initial' ? sourceTitle + label : sourceTitle;
+        const { title: sourceTitle, packetSuffix = '' } = await import(pathToFileURL(${JSON.stringify(input)}).href);
+        const title = (${changedViewer} && label !== 'initial' ? sourceTitle + label : sourceTitle) + suffix + packetSuffix;
         writeFileSync(${JSON.stringify(asset)}, renderIndexedBundledDeclaration({
           summary: { v: 1, manifest: { title }, inputHintsByActionId: {},
             declarationDigest: title, canonicalDeclarationDigest: title },
           inputSchema: { valuesByActionId: {} }, resultSchema: { valuesByActionId: {} },
         }));
-        writeFileSync(${JSON.stringify(entry)}, 'export const bundledTitle = ' + JSON.stringify(label === 'initial' ? sourceTitle : sourceTitle + label) + ';');
+        writeFileSync(${JSON.stringify(entry)}, 'export const bundledTitle = ' + JSON.stringify((label === 'initial' ? sourceTitle : sourceTitle + label) + suffix + packetSuffix) + ';');
       `,
     });
     const ref = 'refs/heads/v0.3';
     git('update-ref', ref, base);
-    let candidate = commit(input, source('after'));
+    const contribution = packetImportsCli
+      ? 'export { suffix as packetSuffix } from "../../../../' + packetInput + '";\n' + source('after')
+      : source('after');
+    let candidate = commit(input, contribution);
     if (suppliedManifest) candidate = commit(asset, encoded('after'));
     if (scenario === 'same viewer input') candidate = commit(viewerOutputs[0], entrySource('after'));
     if (expandedViewer) candidate = commit(schema, 'new schema');
@@ -864,6 +881,10 @@ for (const scenario of ['source only', 'stale copies', 'reuse bundle', 'rerender
         const decoder = git('show', base + ':' + codec).replace('function decodeIndexedBundledDeclarationManifest(bytes) {',
           'function decodeIndexedBundledDeclarationManifest(bytes) { throw new Error("new decoder rejects the asset");');
         parent = commit(codec, decoder);
+      } else if (appSourceReplay) {
+        const path = packetImportsCli ? packetInput : importedCliSource ? importedCli
+          : scenario === 'unrelated CLI source' ? unrelatedCli : unrelatedStack;
+        parent = commit(path, importedCliSource ? 'export const suffix = " latest";' : 'export const unrelated = 1;');
       } else if (!viewerReplay) parent = commit(schema, 'new parent');
       // The bundle repairs the parent's manifest back to the exact previous
       // bytes. Its presence in the output delta newly selects the viewer.
@@ -899,18 +920,19 @@ for (const scenario of ['source only', 'stale copies', 'reuse bundle', 'rerender
         assert.equal(turns, 1, 'a verified manifest should publish at the first ref lock');
         assert.equal(git('show', result.commit + ':shared.txt'), 'unrelated parent change');
       }
-      const manifestTitle = changedViewer ? 'after latest' : 'after';
+      const manifestTitle = changedViewer || importedCliSource ? 'after latest' : 'after';
       assert.equal(git('show', result.commit + ':' + asset), encoded(manifestTitle).trim());
       if (viewerReplay) {
         for (const output of viewerOutputs) assert.equal(git('show', result.commit + ':' + output), entrySource(manifestTitle));
         assert.equal(readFileSync(renderLog + '.viewer', 'utf8').trim().split('\n').length, changedViewer ? 2 : 1);
       }
       assert.equal(git('show', result.commit + ':' + entry), entrySource(
-        viewerReplay || scenario === 'rerender bundle' ? 'after latest' : 'after'));
+        viewerReplay || importedCliSource || scenario === 'rerender bundle' ? 'after latest' : 'after'));
       if (retry) {
         assert.equal(result.head, parent);
         const runs = readFileSync(renderLog, 'utf8').trim().split('\n');
-        assert.equal(runs.length, suppliedManifest || scenario === 'reuse bundle' ? 1 : 2);
+        assert.equal(runs.length, suppliedManifest || scenario === 'reuse bundle' || (appSourceReplay && !importedCliSource) ? 1 : 2,
+          'a parent move only reruns the bundle when it changes an input');
       }
     }
   });

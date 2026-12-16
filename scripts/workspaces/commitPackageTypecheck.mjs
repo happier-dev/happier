@@ -3850,6 +3850,7 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
   const { reconcileExactTreeCheckout } = await import('../git/commitFromPrivateIndex.mjs');
   let attempted;
   const run = async () => {
+    let previousBundle;
     for (;;) {
       const revision = attempted = head();
       const recorded = existsSync(checkpoint) ? readFileSync(checkpoint, 'utf8').trim() : '';
@@ -3875,8 +3876,10 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
         if (hasBaseline) {
           const sharedPaths = paths.filter(path => path.startsWith('packages/') && !path.startsWith('packages/plugins/'));
           if (sharedPaths.length) try {
-            const bundled = await renderBundledProductOutputs({ repo, base: recorded, tree, paths: sharedPaths, env });
+            const bundled = await renderBundledProductOutputs({ repo, base: recorded, tree, paths: sharedPaths, env,
+              previous: previousBundle });
             if (bundled?.findings?.length) throw new Error(bundled.findings.join('\n'));
+            previousBundle = bundled;
             if (bundled) {
               recordInputs(bundled.inputs);
               tree = treeWithGeneratedOutputs(git, tree, bundled.files.map(([path, content]) => [path,
@@ -3927,6 +3930,7 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
         }
         writeFileSync(`${checkpoint}.tmp`, landed ?? revision);
         renameSync(`${checkpoint}.tmp`, checkpoint);
+        previousBundle = undefined;
         const status = landed ? `LANDED head=${revision} commit=${landed}` : `GREEN head=${revision}`;
         if (sdk || catalog || repairedPlugins) appendFileSync(ledger, `${new Date().toISOString()} ROLLING-GENERATED-${status}\n`);
         else if (lastGeneratedVerdict()?.includes(' ROLLING-GENERATED-RED ')) {
