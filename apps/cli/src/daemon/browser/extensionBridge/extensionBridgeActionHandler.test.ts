@@ -214,7 +214,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
     const controlServer = await startDaemonControlServer({
       getChildren: () => [],
       machineId: 'machine-bridge-actions',
-      stopSession: async () => false,
+      stopSession: async () => ({ status: 'not_found' }),
       spawnSession: async () => ({ type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'unused' }),
       requestShutdown: () => {},
       onHappySessionWebhook: () => {},
@@ -635,7 +635,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
     const unboundServer = await startDaemonControlServer({
       getChildren: () => [],
       machineId: 'machine-unbound-capture',
-      stopSession: async () => false,
+      stopSession: async () => ({ status: 'not_found' }),
       spawnSession: async () => ({ type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'unused' }),
       requestShutdown: () => {},
       onHappySessionWebhook: () => {},
@@ -751,7 +751,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
     const boundServer = await startDaemonControlServer({
       getChildren: () => [],
       machineId: 'machine-bound-capture',
-      stopSession: async () => false,
+      stopSession: async () => ({ status: 'not_found' }),
       spawnSession: async () => ({ type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'unused' }),
       requestShutdown: () => {},
       onHappySessionWebhook: () => {},
