@@ -191,6 +191,23 @@ describe("W35-C automationTriggerCauseChain SQL & CPU cost contract (SQLite)", (
         return { accountId: account.id, automationId, rootRunIds, allRunIds, triggerIds, expectedTriggersByRoot };
     }
 
+    it("keeps cause reads independent of ancestor depth while preserving every ancestor", async () => {
+        const samples: Array<{ depth: number; readQueries: number; sqlCount: number }> = [];
+        for (const depth of [1, 10]) {
+            const fixture = await seedChainFixtures(2, depth);
+            const measured = await captureSqlTelemetry(() => inReadSnapshot((tx) =>
+                readAutomationRunCauseChainTx(tx, fixture.rootRunIds)));
+            expect(measured.result.runIds).toEqual(new Set(fixture.allRunIds));
+            expect(measured.result.triggerIds).toEqual(new Set(fixture.triggerIds));
+            const summary = measured.summary!;
+            samples.push({ depth, readQueries: countAllSelectOrWith(summary), sqlCount: summary.sqlCount });
+        }
+        // The resource owner batches roots into a recursive query. Deeper ancestry
+        // changes returned data, not the number of database round trips.
+        expect(samples[0]!.readQueries).toBeGreaterThan(0);
+        expect(samples[1]!.readQueries).toBe(samples[0]!.readQueries);
+    });
+
     it("walks 20 roots x depth 10 (200 runs) in O(1) SQL via recursive CTE with zero giant Zod parse", async () => {
         const fixture = await seedChainFixtures(20, 10);
 

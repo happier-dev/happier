@@ -1,0 +1,276 @@
+import { buildLifecycleCause, buildSessionUserActionRequiredLifecycleOccurrence } from '../../../../server/sources/app/automations/automationSessionLifecycleCause';
+import axios from 'axios';
+import nacl from 'tweetnacl';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { accountSettingsParse, ApprovalProfileV1Schema, createActionExecutor } from '@happier-dev/protocol';
+import { deriveAccountMachineKeyFromRecoverySecret, sealEncryptedDataKeyEnvelopeV1, createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol';
+import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { encodeBase64 } from '@/api/encryption';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
+import { setWorkflowStepExecutionField } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
+import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
+import { ServerBoundPermissionRpcHandlerManager } from '@/agent/permissions/testkit/serverBoundPermissionRpcHandlerManager';
+import { createMutableApiSessionClientFixture, createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createDeferred } from '@/testkit/async/deferred';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import type { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
+import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { deriveActivitySummaryFromAgentState } from '@/api/session/deriveActivitySummaryFromAgentState';
+import { buildSessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from './workflowCoordinator.testkit';
+import { buildWorkflowActionContext } from './workflowActionContext';
+import { createWorkflowDetachedExecutionRunStepExecutor } from './executionRunStepExecutor';
+import { readExecutionRunWorkflowObservationSink, type ExecutionRunWorkflowObservationSink } from '@/agent/runtime/bridges/executionRun/executionRunWorkflowObservation';
+
+const boundary = vi.hoisted(() => ({ rpc: vi.fn() }));
+vi.mock('@/session/transport/rpc/sessionRpc', () => ({ callSessionRpc: boundary.rpc }));
+vi.mock('socket.io-client', () => ({ io: () => { throw new Error('Offline socket: use the HTTP snapshot'); } }));
+
+const sessionId = 'c123456789012345678901234';
+const turnId = 'native-turn';
+const questionId = 'native-question';
+const yesId = 'native-yes';
+const noId = 'native-no';
+const credentials = { token: 'native-owner', encryption: null } as const;
+const machineKey = deriveAccountMachineKeyFromRecoverySecret(new Uint8Array(32).fill(7));
+const publicKey = nacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+const e2eeCredentials = { token: credentials.token, encryption: { type: 'dataKey', machineKey, publicKey } } as const;
+const sessionKey = new Uint8Array(32).fill(19);
+const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy',
+  dataKey: sessionKey, recipientPublicKey: publicKey, randomBytes: length => new Uint8Array(length).fill(11) }));
+const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } } as const;
+
+beforeEach(() => {
+  setActiveAccountSettingsSnapshot({ scopeKey: 'native-attention', source: 'network', settingsVersion: 1,
+    settings: accountSettingsParse({}), rawSettings: {}, settingsSecretsReadKeys: [], loadedAtMs: 1,
+    promptLibraryCatalog: { status: 'ready', rows: [], tombstones: [], diagnostics: [] } });
+});
+afterEach(() => { vi.restoreAllMocks(); boundary.rpc.mockReset(); resetActiveAccountSettingsSnapshotForTests(); });
+
+async function createPendingNativeRequest(kind: 'user_action' | 'permission', mode: 'plain' | 'e2ee' = 'plain') {
+  const selectedCredentials = mode === 'plain' ? credentials : e2eeCredentials;
+  const published = createDeferred<void>();
+  const manager = new ServerBoundPermissionRpcHandlerManager(sessionId);
+  const session = createMutableApiSessionClientFixture({ sessionId, metadata: { path: '/repo', host: 'native-host' },
+    agentState: { requests: {}, completedRequests: {} } });
+  const update = session.updateAgentState.bind(session);
+  session.updateAgentState = updater => {
+    update(updater);
+    if (session.getAgentStateSnapshot()?.requests?.['native-request']) published.resolve();
+  };
+  // Substitute only the authenticated RPC transport. Registered permission
+  // parsing, request publication, coordination and settlement remain real.
+  const nativeSession = createMutableApiSessionClientFixture({ sessionId, overrides: {
+    rpcHandlerManager: manager as unknown as typeof session.rpcHandlerManager,
+    getAgentStateSnapshot: () => session.getAgentStateSnapshot(),
+    updateAgentState: updater => session.updateAgentState(updater),
+    updateAgentStateRequestSettlement: async updater => { session.updateAgentState(updater); },
+    getMetadataSnapshot: () => session.getMetadataSnapshot(),
+    getAuthenticatedAccountId: async () => 'native-owner',
+  } });
+  const handler = new ProviderEnforcedPermissionHandler(nativeSession, { logPrefix: '[native attention]' });
+  const toolInput = kind === 'user_action'
+    ? { questions: [{ id: questionId, question: 'Continue?', required: true, selection: 'single', allowCustom: false,
+      options: [{ id: yesId, label: 'Yes' }, { id: noId, label: 'No' }] }] }
+    : { file_path: '/repo/a.txt', old_string: 'before', new_string: 'after' };
+  const nativeResult = handler.handleToolCall('native-request', kind === 'user_action' ? 'AskUserQuestion' : 'Edit', toolInput,
+    { turnId, requireExplicitApproval: true });
+  void nativeResult.then(() => published.reject(new Error('Native request settled before publication')), error => published.reject(error));
+  await published.promise;
+  const state = session.getAgentStateSnapshot()!;
+  const occurrence = deriveActivitySummaryFromAgentState(state).newUserActionRequiredOccurrences[0]!;
+  expect(occurrence).toMatchObject({ requestId: 'native-request', sourceTurnId: turnId, requestKind: kind });
+  expect(occurrence.followEvent).toMatchObject({ kind: 'needs_you', type: kind === 'user_action' ? 'decision' : 'approval' });
+  const evidence = buildSessionUserActionRequiredLifecycleOccurrence({ sessionId, occurrence });
+  const cause = buildLifecycleCause({ triggerId: 'native-attention', triggerRevision: 1,
+    definition: { kind: 'sessionLifecycle', events: ['userActionRequired'], policy: { kind: 'everyMatch' } },
+    occurrence: evidence });
+  const personContext = () => ({ signal: new AbortController().signal,
+    authorization: { kind: 'session.permission.respond' as const, sessionId,
+      actor: { kind: 'accountUser' as const, accountId: 'native-owner', relationship: 'owner' as const } } });
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture(mode === 'plain' ? {} : { mode: 'e2ee',
+      recipientEnvelopeReadiness: { status: 'available' },
+      contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
+        createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'dataKey', machineKey },
+          dataKeyPublicKey: publicKey }).contentPublicKeyFingerprint) }) };
+    if (path === `/v1/sessions/${sessionId}/turns`) return { status: 200, data: buildSessionTurnsProjectionV1({ sessionId,
+      updatedAt: Date.now(), turns: [{ turnId, status: 'in_progress', startedAt: 1, updatedAt: Date.now() }] }) };
+    if (path === `/v2/sessions/${sessionId}`) {
+      const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
+        credentials: selectedCredentials, accountEncryptionMode: mode, storedContentMode: mode,
+        ...(mode === 'e2ee' ? { encryptionKey: sessionKey, encryptionVariant: 'dataKey' as const } : {}),
+        metadata: { path: '/repo', host: 'native-host' }, agentState: session.getAgentStateSnapshot() });
+      return { status: 200, data: { session: createSessionRecordFixture({ id: sessionId, share: null, active: true,
+        encryptionMode: mode, ...(mode === 'e2ee' ? { dataEncryptionKey } : {}),
+        metadataLayoutVersion: 1, metadata: fields.sharedMetadata.ciphertext,
+        ownerMetadata: fields.ownerMetadata, agentState: fields.agentState, latestTurnId: turnId, latestTurnStatus: 'in_progress' }) } };
+    }
+    throw new Error(`Unexpected HTTP request ${path}`);
+  });
+  vi.spyOn(axios, 'patch').mockResolvedValue({ status: 200, data: { success: true, metadataLayoutVersion: 1,
+    sharedMetadata: { version: 1 }, agentState: { version: 1 } } });
+  boundary.rpc.mockImplementation(async ({ method, request, signal, localActionContext, authorityCeiling }: Parameters<typeof callSessionRpc>[0]) => {
+    const localMethod = method.slice(`${sessionId}:`.length);
+    const registered = manager.handlers.get(localMethod);
+    if (!registered) throw new Error(`Missing native handler ${localMethod}`);
+    // The authenticated server supplies the Session actor; the genuine CLI
+    // adapter supplies the Workflow caller. Retain both at this RPC boundary.
+    return await registered(request, { ...personContext(), ...(signal ? { signal } : {}),
+      ...(localActionContext ? { localActionContext } : {}),
+      ...(authorityCeiling ? { callerAuthority: authorityCeiling } : {}),
+    });
+  });
+  const cli = createCliActionDeps({ credentials: selectedCredentials, token: selectedCredentials.token, sessionId, mode,
+    ctx: mode === 'plain' ? null : { encryptionKey: sessionKey, encryptionVariant: 'dataKey' } });
+  return { session, handler, nativeResult, cause, cli, manager,
+    humanAnswer: async (request: unknown) => await manager.handlers.get('session.user_action.answer')!(request, personContext()),
+    close: async () => { await handler.abortPendingRequestsAndFlush('test cleanup'); await nativeSession.close(); await session.close(); } };
+}
+
+const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(example => example.key === 'triage-session-questions')!;
+const questionDefinition = setWorkflowStepExecutionField({ ...starter.definition,
+  defaults: { ...starter.definition.defaults, agentTarget } }, 'triage', 'roleId', undefined);
+
+function createCoordinator(native: Awaited<ReturnType<typeof createPendingNativeRequest>>,
+  executeStep: Parameters<typeof createTestWorkflowCoordinator>[0]['executeStep']) {
+  const profile = ApprovalProfileV1Schema.parse({ id: 'native-safe', name: 'Native safe', actions: {
+    'session.user_action.answer': { sessionAttention: { allowedAttentionKinds: ['decision'], allowDanger: false } },
+    'session.permission.respond': { sessionAttention: { allowedAttentionKinds: ['approval'], allowDanger: false } },
+  } });
+  const store = createInMemoryWorkflowCoordinatorStore();
+  const coordinator = createTestWorkflowCoordinator({ store, executeStep,
+    resolveWorkspace: async () => ({ ok: true, workspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } }),
+    action: { executor: createActionExecutor({ ...createUnavailableActionTransportDeps(),
+      sessionStatusGet: native.cli.sessionStatusGet, sessionUserActionAnswer: native.cli.sessionUserActionAnswer,
+      sessionPermissionRespond: native.cli.sessionPermissionRespond,
+      notificationsNotifyMe: async () => ({ attemptedChannels: 1, deliveredChannels: 1 }) }),
+      observeRun: async () => { throw new Error('Unexpected child Run'); },
+      buildContext: async execution => ({ ...buildWorkflowActionContext(execution),
+        runtimeAccountId: 'native-owner', expectedAccountId: 'native-owner', defaultSessionId: sessionId,
+        approvalProfileId: profile.id, approvalProfile: { profile, resolution: { status: 'available', requestedId: profile.id } } }),
+    },
+  });
+  return { store, run: (definition: WorkflowDefinitionV1 = questionDefinition) => coordinator.run({ runId: 'native-attention-run',
+    definition, inputs: { sourceSessionId: sessionId }, automationCause: native.cause, executionTarget: { kind: 'detached_run' },
+    authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } }) };
+}
+
+function createClassifierTransport(decision: 'answer' | 'abstain' | 'error' | 'timeout') {
+  let localInputId = '';
+  let sink: ExecutionRunWorkflowObservationSink | null = null;
+  const observing = createDeferred<void>();
+  const executeStep = createWorkflowDetachedExecutionRunStepExecutor({ workDepth: 0,
+    resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
+    buildActionContext: execution => buildWorkflowActionContext(execution),
+    actionExecutor: createActionExecutor({
+      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
+      // These ports are daemon RPC boundaries. The detached step executor,
+      // Action admission, result decoder and observation deadline remain real.
+      executionRunStart: async (_sessionId, request, options) => {
+        localInputId = String(request.localInputId);
+        sink = readExecutionRunWorkflowObservationSink(options?.workflowObservationSink);
+        expect(request.instructions).toContain('native-request');
+        return { runId: 'classifier-native', callId: 'classifier-call', sidechainId: 'classifier-side' };
+      },
+      executionRunGet: async (_sessionId, _request, options) => {
+        observing.resolve();
+        if (decision === 'error') throw new Error('Model transport failed');
+        if (decision === 'timeout') return await new Promise<never>((_resolve, reject) => {
+          const abort = () => reject(options?.signal?.reason);
+          if (options?.signal?.aborted) abort();
+          else options?.signal?.addEventListener('abort', abort, { once: true });
+        });
+        return { run: { runId: 'classifier-native', callId: 'classifier-call', sidechainId: 'classifier-side',
+          intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'opencode' }, permissionMode: 'default', retentionPolicy: 'resumable',
+          runClass: 'long_lived', ioMode: 'request_response', status: 'running', startedAtMs: 1,
+          inputTurns: { occurrenceId: 'classifier-occurrence', last: { turnId: 'classifier-turn', inputIds: [localInputId],
+            state: 'completed', result: { kind: 'json', value: { decision, reason: 'Reviewed',
+              answers: [{ question: questionId, values: [yesId] }] } } } } } };
+      },
+    }),
+  });
+  return { executeStep, observing: observing.promise, accept: async () => {
+    if (!sink) throw new Error('Missing native input acceptance sink');
+    await sink.commit({ kind: 'input_accepted', runId: 'classifier-native', localInputId, acceptedAtMs: Date.now() });
+  } };
+}
+
+describe('D3 native request producer → Workflow → registered permission owner', () => {
+  describe.each(['plain', 'e2ee'] as const)('%s stored Session content', mode => {
+  it.each(['answer', 'abstain', 'error', 'timeout'] as const)('keeps the native waiter and human fallback correct for %s', async decision => {
+    const native = await createPendingNativeRequest('user_action', mode);
+    try {
+      const classifier = createClassifierTransport(decision);
+      const workflow = createCoordinator(native, classifier.executeStep);
+      if (decision === 'timeout') vi.useFakeTimers();
+      const definition = decision === 'timeout' ? { ...questionDefinition, blocks: questionDefinition.blocks.map(block =>
+        block.kind === 'step' ? { ...block, timeoutMs: 500 } : block) } : questionDefinition;
+      const running = workflow.run(definition);
+      if (decision === 'timeout') {
+        await classifier.observing;
+        await classifier.accept();
+        await vi.advanceTimersByTimeAsync(500);
+      }
+      if (decision === 'error') await expect(running).resolves.toMatchObject({ state: 'interrupted' });
+      else await expect(running).resolves.toMatchObject(decision === 'answer' ? { state: 'succeeded' }
+        : decision === 'abstain' ? { state: 'skipped', reason: 'abstain' }
+        : { state: 'interrupted', reason: 'workflow_step_timeout' });
+      if (decision !== 'answer') {
+        expect(native.session.getAgentStateSnapshot()?.requests?.['native-request']).toBeDefined();
+        expect(native.session.getAgentStateSnapshot()?.completedRequests?.['native-request']).toBeUndefined();
+        await native.humanAnswer({ id: 'native-request', turnId, approved: true, answers: { [questionId]: [noId] } });
+      }
+      await expect(native.nativeResult).resolves.toMatchObject({ decision: 'approved', answers: { [questionId]: [decision === 'answer' ? yesId : noId] } });
+      expect(native.session.getAgentStateSnapshot()?.requests?.['native-request']).toBeUndefined();
+      expect(native.session.getAgentStateSnapshot()?.completedRequests?.['native-request']).toMatchObject({ status: 'approved',
+        answeredBy: decision === 'answer' ? { kind: 'automation', workflowRunId: 'native-attention-run' } : { kind: 'person' } });
+    } finally { vi.useRealTimers(); await native.close(); }
+  });
+
+  });
+
+  it('applies a profile-authorized safe deny to the real native permission waiter', async () => {
+    const native = await createPendingNativeRequest('permission');
+    try {
+      const workflow = createCoordinator(native, createClassifierTransport('error').executeStep);
+      await expect(workflow.run({ version: 1, inputs: [{ name: 'sourceSessionId', valueType: 'string', required: true }],
+        defaults: { agentTarget }, blocks: [{ kind: 'action', id: 'deny', actionId: 'session.permission.respond', input: {
+          sessionId: { kind: 'input', name: 'sourceSessionId' }, requestId: { kind: 'literal', value: 'native-request' },
+          turnId: { kind: 'literal', value: turnId }, decision: { kind: 'literal', value: 'deny' },
+        } }] })).resolves.toMatchObject({ state: 'succeeded' });
+      await expect(native.nativeResult).resolves.toMatchObject({ decision: 'denied' });
+      expect(native.session.getAgentStateSnapshot()?.completedRequests?.['native-request']).toMatchObject({ status: 'denied' });
+    } finally { await native.close(); }
+  });
+
+  it.each(['native-request', 'unrelated-missing'] as const)('distinguishes stale trigger settlement from unrelated response admission for %s', async requestId => {
+    const native = await createPendingNativeRequest('user_action');
+    try {
+      await native.humanAnswer({ id: 'native-request', turnId, approved: true,
+        answers: { [questionId]: [noId] } });
+      const workflow = createCoordinator(native, createClassifierTransport('error').executeStep);
+      await expect(workflow.run({ version: 1, inputs: [{ name: 'sourceSessionId', valueType: 'string', required: true }],
+        defaults: { agentTarget }, blocks: [{ kind: 'action', id: 'answer',
+        actionId: 'session.user_action.answer', input: { sessionId: { kind: 'input', name: 'sourceSessionId' },
+          requestId: { kind: 'literal', value: requestId }, turnId: { kind: 'literal', value: turnId },
+          answers: { kind: 'literal', value: [{ question: questionId, values: [yesId] }] } } }] })).resolves.toMatchObject(
+        requestId === 'native-request' ? { state: 'skipped', reason: 'stale' } : { state: 'failed', reason: 'approvals_not_supported' });
+      if (requestId === 'unrelated-missing') {
+        // The scoped attention opt-in does not admit a different request. The
+        // Workflow stops at approval admission; exercise the native transport
+        // separately to prove the registered owner retains its typed refusal.
+        await expect(native.cli.sessionUserActionAnswer!({ sessionId, requestId, turnId,
+          answers: [{ question: questionId, values: [yesId] }] })).resolves.toMatchObject({
+          ok: false, errorCode: 'permission_request_not_found',
+        });
+      }
+      await expect(native.nativeResult).resolves.toMatchObject({ answers: { [questionId]: [noId] } });
+    } finally { await native.close(); }
+  });
+});

@@ -1,9 +1,9 @@
+import { buildLifecycleCause } from './automationSessionLifecycleCause';
 import { resolveSessionAccessForOperation } from '@/app/session/access/sessionAccess';
 import { backgroundDeliveryAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { readAutomationSessionLifecycleCandidatesInTx, selectsLifecycleEvent, type AutomationSessionLifecycleSourceFacts, type SessionLifecycleCandidateRow } from './automationSessionLifecycleSubjects';
-import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
-import { AutomationSessionLifecycleOccurrenceEvidenceV1Schema, deriveAutomationOccurrenceKeyV1, type AutomationSessionLifecycleOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
-import { matchesAutomationSessionLifecycleFilter, snapshotAutomationSessionLifecyclePolicy } from '@happier-dev/protocol/automations/automationSessionLifecycle';
+import { AutomationSessionLifecycleOccurrenceEvidenceV1Schema, type AutomationSessionLifecycleOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { matchesAutomationSessionLifecycleFilter } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { type SessionTurnFactsV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
@@ -27,6 +27,8 @@ import { portableQueryChunks as automationPortableQueryChunks } from "@/storage/
 import { readAutomationLifecycleOriginRunIdTx, readAutomationRunCauseChainTx } from "./automationTriggerCauseChain";
 import { resolveAutomationPresetPoolSelections, type AutomationPresetPoolSelection } from './automationPresetPoolSelection';
 import type { SessionInitialTriggerAdmissionV1 } from '@happier-dev/protocol/sessions/creation/sessionInitialTriggerAdmissionV1';
+
+export { buildLifecycleCause } from './automationSessionLifecycleCause';
 
 export type SessionLifecyclePoolTransport = MachineDaemonPresenceSource;
 export type SessionLifecyclePoolSelections = ReadonlyMap<string, ReadonlyMap<string, AutomationPresetPoolSelection>>;
@@ -103,55 +105,6 @@ type ParentTurnOccurrence = Extract<SessionLifecycleOccurrence, {
 type SessionLifecycleAdmissionSource =
     | { occurrence: ParentTurnOccurrence; sourceTurnFacts: SessionTurnFactsV1 }
     | { occurrence: Exclude<SessionLifecycleOccurrence, ParentTurnOccurrence>; sourceTurnFacts?: never };
-
-export function buildLifecycleCause(params: Readonly<{
-    triggerId: string;
-    triggerRevision: number;
-    definition: ReturnType<typeof decodeAutomationSessionLifecycleConfiguration>["definition"];
-    occurrence: SessionLifecycleOccurrence;
-    sourceProjectId?: string | null;
-}>) {
-    const { occurrence } = params;
-    const normalizedSourceProjectId = typeof params.sourceProjectId === "string" && params.sourceProjectId.trim().length > 0
-        ? params.sourceProjectId.trim()
-        : undefined;
-    const cause = AutomationRunCauseSchema.parse({
-        kind: "trigger",
-        triggerId: params.triggerId,
-        triggerRevision: params.triggerRevision,
-        triggerKind: "sessionLifecycle",
-        occurrenceKey: deriveAutomationOccurrenceKeyV1({
-            triggerId: params.triggerId,
-            evidence: occurrence,
-        }),
-        occurredAt: occurrence.occurredAt,
-        evidence: {
-            event: occurrence.event,
-            sourceSessionId: occurrence.sourceSessionId,
-            ...(occurrence.event === "sessionArchived" && occurrence.originRunId !== undefined
-                ? { originRunId: occurrence.originRunId } : {}),
-            ...("sourceTurnId" in occurrence && occurrence.sourceTurnId !== undefined
-                ? { sourceTurnId: occurrence.sourceTurnId } : {}),
-            ...(occurrence.event === "userActionRequired"
-                ? {
-                    requestId: occurrence.requestId,
-                    requestKind: occurrence.requestKind,
-                    ...(occurrence.facts?.attentionKind !== undefined
-                        ? { attentionKind: occurrence.facts.attentionKind }
-                        : {}),
-                    ...(normalizedSourceProjectId !== undefined
-                        ? { sourceProjectId: normalizedSourceProjectId }
-                        : {}),
-                }
-                : {}),
-            policy: snapshotAutomationSessionLifecyclePolicy(params.definition.policy),
-        },
-    });
-    if (cause.kind !== "trigger" || cause.triggerKind !== "sessionLifecycle") {
-        throw new Error("Session lifecycle cause codec returned the wrong cause arm");
-    }
-    return cause;
-}
 
 function isTerminalLifecycleEvent(event: SessionLifecycleOccurrence["event"]): boolean {
     return event === "parentTurnCompleted" || event === "parentTurnFailed" || event === "parentTurnCancelled";

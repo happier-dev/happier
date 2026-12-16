@@ -1,0 +1,74 @@
+import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
+import { deriveAutomationOccurrenceKeyV1, type AutomationSessionLifecycleOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { snapshotAutomationSessionLifecyclePolicy } from '@happier-dev/protocol/automations/automationSessionLifecycle';
+import type { AutomationSessionLifecycleStructuralTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import { resolveRequestFollowEventV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
+import type { SessionUserActionRequiredOccurrenceV1 } from '@happier-dev/protocol/sessions/userActionRequiredOccurrenceV1';
+
+type SessionLifecycleOccurrence = AutomationSessionLifecycleOccurrenceEvidenceV1;
+
+/** Project the committed request owner's delivery intent into lifecycle admission facts. */
+export function buildSessionUserActionRequiredLifecycleOccurrence(params: Readonly<{
+    sessionId: string;
+    occurrence: SessionUserActionRequiredOccurrenceV1;
+}>): Extract<SessionLifecycleOccurrence, { event: 'userActionRequired' }> {
+    const { occurrence } = params;
+    const attentionKind = occurrence.followEvent?.kind === 'needs_you'
+        ? occurrence.followEvent.type
+        : resolveRequestFollowEventV1({ requestKind: occurrence.requestKind }).type;
+    return {
+        v: 1, kind: 'sessionLifecycle', event: 'userActionRequired', sourceSessionId: params.sessionId,
+        sourceTurnId: occurrence.sourceTurnId, requestId: occurrence.requestId,
+        requestKind: occurrence.requestKind, occurredAt: occurrence.occurredAt,
+        facts: { attentionKind },
+    };
+}
+
+export function buildLifecycleCause(params: Readonly<{
+    triggerId: string;
+    triggerRevision: number;
+    definition: AutomationSessionLifecycleStructuralTrigger;
+    occurrence: SessionLifecycleOccurrence;
+    sourceProjectId?: string | null;
+}>) {
+    const { occurrence } = params;
+    const normalizedSourceProjectId = typeof params.sourceProjectId === "string" && params.sourceProjectId.trim().length > 0
+        ? params.sourceProjectId.trim()
+        : undefined;
+    const cause = AutomationRunCauseSchema.parse({
+        kind: "trigger",
+        triggerId: params.triggerId,
+        triggerRevision: params.triggerRevision,
+        triggerKind: "sessionLifecycle",
+        occurrenceKey: deriveAutomationOccurrenceKeyV1({
+            triggerId: params.triggerId,
+            evidence: occurrence,
+        }),
+        occurredAt: occurrence.occurredAt,
+        evidence: {
+            event: occurrence.event,
+            sourceSessionId: occurrence.sourceSessionId,
+            ...(occurrence.event === "sessionArchived" && occurrence.originRunId !== undefined
+                ? { originRunId: occurrence.originRunId } : {}),
+            ...("sourceTurnId" in occurrence && occurrence.sourceTurnId !== undefined
+                ? { sourceTurnId: occurrence.sourceTurnId } : {}),
+            ...(occurrence.event === "userActionRequired"
+                ? {
+                    requestId: occurrence.requestId,
+                    requestKind: occurrence.requestKind,
+                    ...(occurrence.facts?.attentionKind !== undefined
+                        ? { attentionKind: occurrence.facts.attentionKind }
+                        : {}),
+                    ...(normalizedSourceProjectId !== undefined
+                        ? { sourceProjectId: normalizedSourceProjectId }
+                        : {}),
+                }
+                : {}),
+            policy: snapshotAutomationSessionLifecyclePolicy(params.definition.policy),
+        },
+    });
+    if (cause.kind !== "trigger" || cause.triggerKind !== "sessionLifecycle") {
+        throw new Error("Session lifecycle cause codec returned the wrong cause arm");
+    }
+    return cause;
+}

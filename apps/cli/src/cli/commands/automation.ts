@@ -13,7 +13,7 @@ import type { createCliActionExecutorFromCredentials } from '@/session/actions/c
 import { fail } from '@happier-dev/cli-common/output';
 
 type AutomationCommandDeps = Readonly<{
-  readCredentialsFn: (serverId?: string) => Promise<StoredCredentials | null>;
+  readCredentialsFn: (serverId: string) => Promise<StoredCredentials | null>;
   listAutomationDefinitionsFn: (params: Readonly<{
     token: string;
     limit?: number;
@@ -29,7 +29,7 @@ type AutomationCommandDeps = Readonly<{
 const DEFAULT_DEPS: AutomationCommandDeps = {
   readCredentialsFn: async (serverId) => {
     const persistence = await import('@/persistence');
-    return serverId ? await persistence.readStoredCredentialsForServerId(serverId) : await persistence.readCredentials();
+    return persistence.readStoredCredentialsForServerId(serverId);
   },
   listAutomationDefinitionsFn: async (params) => (
     await import('@/api/automations')

@@ -627,6 +627,55 @@ describe("Session lifecycle Automation admission on SQLite", () => {
             .resolves.toMatchObject({ remainingOccurrences: 0 });
     });
 
+    it("suppresses produced usage-limit recursion and preserves match policies on a later user turn", async () => {
+        const current = await source();
+        const first = await trigger({ ...current, workflow: true, events: ["usageLimitOrAuthFailed"], policy: { kind: "firstMatch" } });
+        const every = await trigger({ ...current, workflow: true, events: ["usageLimitOrAuthFailed"], policy: { kind: "everyMatch" } });
+        const observedAt = Date.now();
+        const fail = async (turnId: string, offset: number) => {
+            const mutation = { v: 1, sessionId: current.sessionId, turnId, action: "fail",
+                mutationId: `usage-failure-${turnId}`, observedAt: observedAt + offset,
+                issue: { v: 1, scope: "primary_session", status: "failed", code: "provider_rate_limit",
+                    source: "agent_session_error", occurredAt: observedAt + offset,
+                    failureCause: { phase: "turn", failureReason: "rate_limit" } } } as const;
+            await expect(applySessionTurnMutation({ actorUserId: current.accountId, mutation }))
+                .resolves.toMatchObject({ ok: true, didApply: true });
+            await expect(applySessionTurnMutation({ actorUserId: current.accountId, mutation }))
+                .resolves.toMatchObject({ ok: true, didApply: false });
+        };
+        await fail(current.turnId, 0);
+        const rootRun = await db.automationRun.findFirstOrThrow({ where: { triggerId: every.id } });
+        const childTurnId = `usage-child-${current.suffix}`;
+        await expect(applySessionTurnMutation({ actorUserId: current.accountId, mutation: {
+            v: 1, sessionId: current.sessionId, turnId: childTurnId, action: "begin",
+            mutationId: `begin-${childTurnId}`, observedAt: observedAt + 10,
+            initiator: "workflow", workDepth: 2,
+            workflowInvocation: { runId: rootRun.id, invocationRecordId: `usage-invocation-${current.suffix}` },
+        } })).resolves.toMatchObject({ ok: true, didApply: true });
+        await fail(childTurnId, 20);
+        // The real failed-turn producer follows its parent Run's cause. It must
+        // not recursively admit the same everyMatch trigger or spend a budget.
+        expect(await db.automationRun.count({ where: { triggerId: every.id } })).toBe(1);
+        expect(await db.automationRun.count({ where: { triggerId: first.id } })).toBe(1);
+        const laterTurnId = `usage-later-user-${current.suffix}`;
+        await expect(applySessionTurnMutation({ actorUserId: current.accountId, mutation: {
+            v: 1, sessionId: current.sessionId, turnId: laterTurnId, action: "begin",
+            mutationId: `begin-${laterTurnId}`, observedAt: observedAt + 30,
+            initiator: "user", workDepth: 2,
+        } })).resolves.toMatchObject({ ok: true, didApply: true });
+        await fail(laterTurnId, 40);
+        expect(await db.automationRun.findMany({ where: { triggerId: every.id },
+            orderBy: { causeOccurredAt: "asc" }, select: { causeSourceTurnId: true, causeSessionLifecycleEvent: true } }))
+            .toEqual([current.turnId, laterTurnId].map(causeSourceTurnId => ({
+                causeSourceTurnId, causeSessionLifecycleEvent: "usageLimitOrAuthFailed",
+            })));
+        expect(await db.automationRun.count({ where: { triggerId: first.id } })).toBe(1);
+        expect(await db.automationTrigger.findUniqueOrThrow({ where: { id: first.id } }))
+            .toMatchObject({ remainingOccurrences: 0 });
+        expect(await db.automationTrigger.findUniqueOrThrow({ where: { id: every.id } }))
+            .toMatchObject({ remainingOccurrences: null });
+    });
+
     it("creates one Run per trigger and replay creates none additional", async () => {
         const current = await source();
         const first = await trigger(current);
@@ -2010,6 +2059,78 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         })).resolves.toEqual({ remainingOccurrences: 0 });
         await expect(db.automationRun.count({ where: { triggerId: decisionTrigger.id } })).resolves.toBe(0);
         await expect(db.automationRun.count({ where: { triggerId: anyTrigger.id } })).resolves.toBe(2);
+    });
+
+    it("keeps filtered attention quiet and refreshes the admitted trigger without writes", async () => {
+        const current = await source();
+        const attached = await trigger({ ...current, events: ["userActionRequired"],
+            policy: { kind: "nextMatches", count: 1 },
+            filter: { v: 1, all: [{ field: "/attentionKind", op: "eq", value: "blocked" }] },
+        });
+        // The socket publication boundary observes the real admission publisher.
+        const publication = vi.spyOn(eventRouter, "emitUpdate").mockImplementation(() => {});
+        const machineWakes = () => publication.mock.calls.filter(([update]) =>
+            update.recipientFilter?.type === "machine-only"
+            && update.payload.body.t === "automation-run-updated");
+        try {
+            await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+                const headers = { "x-test-user-id": current.accountId };
+                const refresh = async () => {
+                    const writes: string[] = [];
+                    const stop = observeSqliteRequests({ before(request) {
+                        if (/^(create|update|delete|upsert|executeRaw)/.test(request.action)) {
+                            writes.push(`${request.model ?? "raw"}:${request.action}`);
+                        }
+                    } });
+                    const before = publication.mock.calls.length;
+                    try {
+                        const detail = await app.inject({ method: "GET", url: `/v3/automations/${attached.automationId}`, headers });
+                        expect(detail.statusCode, detail.body).toBe(200);
+                        const list = await app.inject({ method: "GET", url: "/v3/automations", headers });
+                        expect(list.statusCode, list.body).toBe(200);
+                        const saved = detail.json().triggers.find((item: { id: string }) => item.id === attached.id);
+                        const listed = list.json().automations.find((item: { id: string }) => item.id === attached.automationId);
+                        expect(listed.triggers.find((item: { id: string }) => item.id === attached.id).status).toEqual(saved.status);
+                        expect(writes).toEqual([]);
+                        expect(publication.mock.calls.length).toBe(before);
+                        return saved.status;
+                    } finally { stop(); }
+                };
+                const waiting = await refresh();
+                expect(await refresh()).toEqual(waiting);
+                const before = await db.session.findUniqueOrThrow({ where: { id: current.sessionId } });
+                const approval = await updateSessionAgentState({ actorUserId: current.accountId,
+                    sessionId: current.sessionId, expectedVersion: before.agentStateVersion,
+                    agentStateCiphertext: "{}", userActionRequiredOccurrences: [{
+                        requestId: `approval-${current.suffix}`, sourceTurnId: current.turnId,
+                        requestKind: "permission", occurredAt: Date.now(),
+                        followEvent: { kind: "needs_you", type: "approval" },
+                    }],
+                });
+                expect(approval).toMatchObject({ ok: true });
+                if (!approval.ok) throw new Error("Expected permission occurrence publication");
+                expect(await db.automationRun.count({ where: { triggerId: attached.id } })).toBe(0);
+                expect((await db.automationTrigger.findUniqueOrThrow({ where: { id: attached.id } })).remainingOccurrences).toBe(1);
+                expect(machineWakes()).toHaveLength(0);
+                expect(await refresh()).toEqual(waiting);
+
+                const blocked = await updateSessionAgentState({ actorUserId: current.accountId,
+                    sessionId: current.sessionId, expectedVersion: approval.version,
+                    agentStateCiphertext: '{"blocked":true}', userActionRequiredOccurrences: [{
+                        requestId: `blocked-${current.suffix}`, sourceTurnId: current.turnId,
+                        requestKind: "user_action", occurredAt: Date.now() + 1,
+                        followEvent: { kind: "needs_you", type: "blocked" },
+                    }],
+                });
+                expect(blocked).toMatchObject({ ok: true });
+                const run = await db.automationRun.findFirstOrThrow({ where: { triggerId: attached.id } });
+                expect(await db.automationRun.count({ where: { triggerId: attached.id } })).toBe(1);
+                expect(machineWakes()).toHaveLength(1);
+                expect((await db.automationTrigger.findUniqueOrThrow({ where: { id: attached.id } })).remainingOccurrences).toBe(0);
+                expect(await refresh()).toEqual({ state: "triggered", runId: run.id });
+                expect(await refresh()).toEqual({ state: "triggered", runId: run.id });
+            });
+        } finally { publication.mockRestore(); }
     });
 
     it("suppresses transitive userActionRequired cascades across different triggers (OD-D3-1)", async () => {
