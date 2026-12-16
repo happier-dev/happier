@@ -10,6 +10,8 @@ import { projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import { assertAccountContentKeysAvailable } from '@/api/encryption/resourceDataKey';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { readCliAccountPredecessorHistory } from '@/api/client/accountKvJsonTransport';
+import { createRecoverySelectedResealHistoryReader } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import type {
@@ -175,6 +177,40 @@ export async function resolveSessionTransportContext(params: Readonly<{
     if (scopedSeed) {
         scopedSeed.consumed = true;
     }
+    // The reader retains the transport cause. Translate it once at this shared adapter so CLI, signed
+    // Actions and direct Session operations expose the established control codes before generic
+    // normalization. Both Home reads this resolver makes (currentness, recovery history) go through it.
+    const refuseHomeRead = (error: unknown, stage: string, subject: string): never => {
+        if (params.signal?.aborted) throw error;
+        // Home's typed refusal of this signed request is its own result; only
+        // the admitted request id is added so the caller can correlate it.
+        if (error instanceof SignedHomeAuthorizationHttpError) {
+            throw params.actionRequestId ? Object.assign(error, { requestId: params.actionRequestId }) : error;
+        }
+        const { kind, statusCode } = classifyServerEndpointError(error);
+        const authenticationFailed = kind === 'auth_failed';
+        if (authenticationFailed || kind === 'network' || kind === 'timeout' || kind === 'server_error'
+            || kind === 'dependency_unavailable' || kind === 'rate_limited') {
+            const code = authenticationFailed ? 'not_authenticated' : 'server_unreachable';
+            const message = authenticationFailed ? `${subject} authentication failed` : `${subject} Home is unavailable`;
+            const refusal = Object.assign(new Error(message, { cause: error }), { code });
+            if (!params.actionRequestId) throw refusal;
+            const failure = {
+                ok: false,
+                errorCode: code,
+                error: message,
+                requestId: params.actionRequestId,
+                failureCause: projectActionFailureCauseV1(error, stage),
+            } satisfies ActionExecuteFailure;
+            logger.warnLocalFile('[SessionTransport] Action refused', JSON.stringify({
+                requestId: failure.requestId, code, stage, kind, httpStatus: statusCode,
+            }));
+            throw Object.assign(refusal, failure);
+        }
+        // Invalid successful responses and domain refusals retain their own
+        // evidence; they do not establish Home unreachability or missing keys.
+        throw error;
+    };
     const accountEncryptionCurrentnessRead = scopedSeed?.accountEncryptionCurrentness
         ? Promise.resolve(scopedSeed.accountEncryptionCurrentness).then(currentness => {
             phase('account_currentness', resolutionStartedAt);
@@ -191,43 +227,8 @@ export async function resolveSessionTransportContext(params: Readonly<{
                 ? { authorizationHeaders: currentnessAuthorizationHeaders }
                 : {}),
             ...(params.signal ? { signal: params.signal } : {}),
-        })).catch(error => {
-        if (params.signal?.aborted) throw error;
-        // Home's typed refusal of this signed request is its own result; only
-        // the admitted request id is added so the caller can correlate it.
-        if (error instanceof SignedHomeAuthorizationHttpError) {
-            throw params.actionRequestId ? Object.assign(error, { requestId: params.actionRequestId }) : error;
-        }
-        // The reader retains the transport cause. Translate it once at this
-        // shared adapter so CLI, signed Actions and direct Session operations
-        // expose the established control codes before generic normalization.
-        const { kind, statusCode } = classifyServerEndpointError(error);
-        const authenticationFailed = kind === 'auth_failed';
-        if (authenticationFailed || kind === 'network' || kind === 'timeout' || kind === 'server_error'
-            || kind === 'dependency_unavailable' || kind === 'rate_limited') {
-            const code = authenticationFailed ? 'not_authenticated' : 'server_unreachable';
-            const message = authenticationFailed
-                ? 'Account encryption currentness authentication failed'
-                : 'Account encryption currentness Home is unavailable';
-            const refusal = Object.assign(new Error(message, { cause: error }), { code });
-            if (!params.actionRequestId) throw refusal;
-            const phase = 'session_transport.account_currentness';
-            const failure = {
-                ok: false,
-                errorCode: code,
-                error: message,
-                requestId: params.actionRequestId,
-                failureCause: projectActionFailureCauseV1(error, phase),
-            } satisfies ActionExecuteFailure;
-            logger.warnLocalFile('[SessionTransport] Action refused', JSON.stringify({
-                requestId: failure.requestId, code, stage: phase, kind, httpStatus: statusCode,
-            }));
-            throw Object.assign(refusal, failure);
-        }
-        // Invalid successful responses and domain refusals retain their own
-        // evidence; they do not establish Home unreachability or missing keys.
-        throw error;
-    }).then(currentness => { phase('account_currentness', resolutionStartedAt); return currentness; });
+        })).catch(error => refuseHomeRead(error, 'session_transport.account_currentness', 'Account encryption currentness'))
+        .then(currentness => { phase('account_currentness', resolutionStartedAt); return currentness; });
     const lookupStartedAt = performance.now();
     const knownSession = !params.resolveAuthorizationHeaders
         ? (params.session && params.session.id === params.idOrPrefix
@@ -309,10 +310,20 @@ export async function resolveSessionTransportContext(params: Readonly<{
             mode,
         };
     }
-    const ctx = await openSessionEncryptionContextFromCredentials(
-        params.credentials,
-        rawSession,
-    );
+    // A read may open a Session written before a recovery-key replacement with the Account's signed
+    // history, fetched at most once and only when current custody cannot open the key. The history owner
+    // decides eligibility against the currentness this resolution already admitted.
+    const history = params.usage === 'read' ? createRecoverySelectedResealHistoryReader(async () => readCliAccountPredecessorHistory({
+        credentials: params.credentials, admittedCurrentness: accountEncryptionCurrentness,
+        ...(currentnessAuthorizationHeaders ? { authorizationHeaders: currentnessAuthorizationHeaders } : {}),
+        ...(params.signal ? { signal: params.signal } : {}),
+    }).catch(error => refuseHomeRead(error, 'session_transport.recovery_history', 'Account recovery history'))) : undefined;
+    let ctx: Awaited<ReturnType<typeof openSessionEncryptionContextFromCredentials>>;
+    try {
+        ctx = await openSessionEncryptionContextFromCredentials(params.credentials, rawSession, undefined, history);
+    } finally {
+        history?.dispose();
+    }
     phase('encryption_material');
     if (!ctx) {
         return {

@@ -64,8 +64,8 @@ export async function createTwiceReplacedRecoveryAccount(input: Readonly<{ homeI
 type ReplacedAccount = Awaited<ReturnType<typeof createTwiceReplacedRecoveryAccount>>;
 
 /**
- * The Home of that Account as a real HTTP server: sign-in challenge and redemption, currentness, the signed recovery
- * history (counted), Machine registration and content-key transition, Account Settings, and Artifacts. Records are
+ * The Home of that Account as a real HTTP server: sign-in challenge and redemption, currentness and the signed recovery
+ * history (both counted), Machine registration and content-key transition, Account Settings, and Artifacts. Records are
  * stored as the real writers send them. `phase` selects what the Home served before or after the replacements.
  * Proofs are not verified; the Account's records are the inputs under test.
  */
@@ -76,6 +76,7 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     servedHome: homeId,
     historyStatus: 200,
     historyReads: 0,
+    currentnessReads: 0,
     signIns: 0,
     machines: new Map<string, Record<string, unknown>>(),
     machineFingerprints: new Map<string, string>(),
@@ -112,12 +113,11 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
   app.post('/v1/account/sign-ins/logout', async () => ({ status: 'signed_out' }));
   app.get('/v1/account/encryption', async () => ({ mode: 'e2ee', updatedAt: 1 }));
   const currentness = () => state.phase === 'replaced' ? account.currentness : account.originalCurrentness;
-  app.get('/v1/account/encryption/currentness', async () => currentness());
+  app.get('/v1/account/encryption/currentness', async () => { state.currentnessReads += 1; return currentness(); });
   app.post(ACCOUNT_RECOVERY_HISTORY_PATH_V1, async (request, reply) => {
     state.historyReads += 1;
-    if (state.phase !== 'replaced' || state.historyStatus !== 200 || (request.body as { homeId?: string }).homeId !== homeId) {
-      return reply.code(404).send({});
-    }
+    if (state.phase !== 'replaced' || (request.body as { homeId?: string }).homeId !== homeId) return reply.code(404).send({});
+    if (state.historyStatus !== 200) return reply.code(state.historyStatus).send({});
     return account.history;
   });
   app.post('/v1/machines', async (request, reply) => {

@@ -6,7 +6,8 @@ import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryp
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { readSessionKeyBoundSharedMetadataV1, type SessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { decodeBase64, decrypt } from '../encryption';
-import { openOwnResourceDataKeyEnvelope, openResourceDataKeyEnvelope } from '../encryption/resourceDataKey';
+import { openOwnResourceDataKeyEnvelope, openPredecessorResourceDataKeyEnvelope, openResourceDataKeyEnvelope,
+  type ResourceDataKeyHistory } from '../encryption/resourceDataKey';
 
 export function openSessionDataEncryptionKey(params: {
   credential: StoredCredentials;
@@ -49,6 +50,8 @@ export async function openServedSessionDataEncryptionKey(params: Readonly<{
   credential: StoredCredentials;
   session?: ServedSessionKeyRow;
   admittedSessionDataKey?: AdmittedSessionDataKey;
+  /** Only a read passes the Account's recovery history; a key it opens is never used to write. */
+  history?: ResourceDataKeyHistory;
 }>): Promise<Uint8Array | null> {
   const dataEncryptionKey = params.session?.dataEncryptionKey;
   const protectedSessionId = readProtectedSessionDataKeyScope(params.credential)?.requesterSession?.sessionId;
@@ -67,11 +70,14 @@ export async function openServedSessionDataEncryptionKey(params: Readonly<{
     if (admittedSessionDataKey?.sessionId !== protectedSessionId || tag === null) return null;
     return proveServedSessionDataKey(session, admittedSessionDataKey.dataKey)?.dataKey ?? null;
   }
-  if (typeof dataEncryptionKey === 'string'
-    && readEncryptedDataKeyEnvelopeV1Base64Tag(dataEncryptionKey) === ENCRYPTED_DATA_KEY_OTHER_TAG) {
-    return openResourceDataKeyEnvelope({ credentials: params.credential, dataEncryptionKey, purpose: 'session' });
-  }
-  return openSessionDataEncryptionKey({ credential: params.credential, encryptedDataEncryptionKeyBase64: dataEncryptionKey });
+  const current = typeof dataEncryptionKey === 'string'
+    && readEncryptedDataKeyEnvelopeV1Base64Tag(dataEncryptionKey) === ENCRYPTED_DATA_KEY_OTHER_TAG
+    ? await openResourceDataKeyEnvelope({ credentials: params.credential, dataEncryptionKey, purpose: 'session' })
+    : openSessionDataEncryptionKey({ credential: params.credential, encryptedDataEncryptionKeyBase64: dataEncryptionKey });
+  if (current || !params.history || typeof dataEncryptionKey !== 'string') return current;
+  return await openPredecessorResourceDataKeyEnvelope({
+    credentials: params.credential, dataEncryptionKey, purpose: 'session', history: params.history,
+  });
 }
 
 type ProvenSessionDataKey = Readonly<{ dataKey: Uint8Array; sharedMetadata: SessionSharedMetadataV1 }>;

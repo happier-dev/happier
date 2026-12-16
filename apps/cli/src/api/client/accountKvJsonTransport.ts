@@ -63,10 +63,18 @@ export async function resolveCliAccountContentStorageContext(params: Readonly<{
 
 /** The signed recovery history this sign-in may borrow, or null where it has none; reads lease it once per operation. */
 export async function readCliAccountPredecessorHistory(
-  params: Omit<Parameters<typeof resolveCliAccountContentStorageContext>[0], 'predecessor' | 'usage'>,
+  params: Omit<Parameters<typeof resolveCliAccountContentStorageContext>[0], 'predecessor' | 'usage'> & Readonly<{
+    /** The Account identity this operation already admitted; the history then needs no second currentness read. */
+    admittedCurrentness?: AccountEncryptionIdentity;
+  }>,
 ): Promise<RecoverySelectedResealHistory | null> {
+  const { admittedCurrentness, ...read } = params;
   try {
-    const storage = await resolveCliAccountContentStorageContext({ ...params, predecessor: 'read', usage: 'identity' });
+    const storage = admittedCurrentness
+      ? await resolveCliAccountContentStorageForIdentity({ ...read, currentness: admittedCurrentness, predecessor: 'read',
+        predecessorHistoryHome: { serverBaseUrl: read.serverBaseUrl ?? resolveServerHttpBaseUrl(),
+          authorizationHeaders: read.authorizationHeaders } })
+      : await resolveCliAccountContentStorageContext({ ...read, predecessor: 'read', usage: 'identity' });
     return await storage.readPredecessorHistory?.() ?? null;
   } catch (error) {
     // Custody that doesn't match this Account has no history to borrow; transport and sign-in failures keep their cause.

@@ -18,7 +18,7 @@ import {
   encrypt,
 } from '../../../api/encryption';
 import { openServedSessionDataEncryptionKey, openSessionDataEncryptionKey, readProtectedSessionDataKeyScope, type AdmittedSessionDataKey } from '../../../api/client/openSessionDataEncryptionKey';
-import { assertAccountContentKeysAvailable } from '../../../api/encryption/resourceDataKey';
+import { assertAccountContentKeysAvailable, type ResourceDataKeyHistory } from '../../../api/encryption/resourceDataKey';
 import { tryParseJsonRecord } from '../../../utils/tryParseJsonRecord';
 import { resolveSessionOwnerContentReadScope, withSessionOwnerContentMaterial } from '../../metadata/sessionOwnerContentMaterial';
 import {
@@ -216,11 +216,14 @@ export async function openSessionEncryptionContextFromCredentials(
   credentials: StoredCredentials,
   rawSession?: SessionEncryptionContextSource,
   admittedSessionDataKey?: AdmittedSessionDataKey,
+  /** Only a read passes the Account's recovery history. */
+  history?: ResourceDataKeyHistory,
 ): Promise<SessionEncryptionContext | null> {
   assertAccountContentKeysAvailable(credentials);
   const dataEncryptionKey = rawSession?.dataEncryptionKey;
   if (dataEncryptionKey != null || readProtectedSessionDataKeyScope(credentials)) {
-    const key = await openServedSessionDataEncryptionKey({ credential: credentials, session: rawSession, admittedSessionDataKey });
+    const key = await openServedSessionDataEncryptionKey({ credential: credentials, session: rawSession, admittedSessionDataKey,
+      ...(history ? { history } : {}) });
     return key ? createSessionDataKeyEncryptionContext(key) : null;
   }
   return resolveSessionEncryptionContextFromCredentials(credentials, rawSession);
