@@ -89,7 +89,7 @@ for (const [product, file, job, legacy] of [
 
 test('release publishers consume the admitted plan source instead of re-deciding the branch', () => {
   const jobs = workflow('release-channel.yml').jobs;
-  for (const name of ['publish_npm', 'publish_docker']) {
+  for (const name of ['publish_docker']) {
     const publisher = workflow(name === 'publish_npm' ? 'release-npm.yml' : 'publish-docker.yml');
     assert.equal(publisher.on.workflow_dispatch?.inputs?.promotion_source_ref, undefined, 'standalone dispatch cannot forge preflight admission');
     assert.equal(publisher.on.workflow_call.inputs.promotion_source_ref.default, '');

@@ -23,7 +23,8 @@ function productNodes(product) {
   return [build, ...sign, publish, verify, promote];
 }
 
-export const RELEASE_NODES = Object.freeze(Object.keys(RELEASE_PRODUCTS).flatMap(productNodes));
+const npm = { id: 'npm:publish', product: 'npm', phase: 'publish', placement: 'npm-oidc', deps: [] };
+export const RELEASE_NODES = Object.freeze([...Object.keys(RELEASE_PRODUCTS).flatMap(productNodes), npm]);
 
 export function getReleaseNode(id) {
   const match = RELEASE_NODES.find((node) => node.id === id);

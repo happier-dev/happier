@@ -98,8 +98,10 @@ test('trusted channel control admits the top-level OIDC caller and rejects a lea
   assert.equal(admitted({ CALLER_REPOSITORY: 'fork/happier' }), false);
   assert.equal(root.permissions['id-token'], 'write');
   assert.equal(root.jobs.release_channels.permissions['id-token'], 'write');
-  assert.equal(channel.jobs.publish_npm.permissions['id-token'], 'write');
-  assert.equal(channel.jobs.publish_npm.uses, './.github/workflows/release-npm.yml');
+  assert.equal(root.jobs.release_node_npm.permissions['id-token'], 'write');
+  assert.equal(root.jobs.release_node_npm.uses, './.github/workflows/release-npm.yml');
+  assert.ok(root.jobs.release_node_npm.needs.includes('admit_cli_graph_node'));
+  assert.equal(channel.jobs.publish_npm.uses, './.github/workflows/release-product.yml');
   assert.ok(Object.values(npm.jobs).some(job => job.permissions?.['id-token'] === 'write'));
   // Characterized GitHub limit: https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onworkflow_dispatchinputs
   assert.ok(Object.keys(root.on.workflow_dispatch.inputs).length <= 25);

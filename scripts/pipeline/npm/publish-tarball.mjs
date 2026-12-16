@@ -313,6 +313,8 @@ function main() {
       'npm-version': { type: 'string', default: '11.5.1' },
       'github-output': { type: 'string', default: '' },
       'authorized-sha': { type: 'string', default: '' },
+      'expected-package': { type: 'string', default: '' },
+      'expected-version': { type: 'string', default: '' },
       'dry-run': { type: 'boolean', default: false },
     },
     allowPositionals: false,
@@ -343,6 +345,10 @@ function main() {
   const authorizedSha = String(values['authorized-sha'] ?? '').trim();
   const metadata = dryRun ? null : readTarballPackageMetadata(tarballPath);
   if (metadata) {
+    if ((values['expected-package'] && metadata.name !== values['expected-package'])
+        || (values['expected-version'] && metadata.version !== values['expected-version'])) {
+      fail('Tarball package and version do not match the admitted npm candidate');
+    }
     if (metadata.name === CLI_PACKAGE_NAME) {
       assertCliManagedRuntimeTarballPublication(tarballPath);
     }

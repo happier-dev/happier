@@ -35,7 +35,7 @@ test('HStack transports the exact source launcher with a product-specific artifa
   assert.ok(testsLauncher(jobs.build_windows_service_launcher.steps));
   const upload = jobs.build_windows_service_launcher.steps.find((step) => step.uses?.startsWith('actions/upload-artifact@'));
   const download = jobs.build_candidate.steps.find((step) => step.uses?.startsWith('actions/download-artifact@') && step.with?.name?.includes('windows-service-launcher'));
-  assert.ok(upload.with.name.startsWith('hstack-windows-service-launcher-'));
+  assert.ok(upload.with.name.startsWith('windows-service-launcher-'));
   assert.equal(download?.with.name, upload.with.name);
   assert.ok(jobs.build_candidate.needs.includes('build_windows_service_launcher'));
 });

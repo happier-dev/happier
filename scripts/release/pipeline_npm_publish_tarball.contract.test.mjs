@@ -202,6 +202,7 @@ function runNpmPublication(tmpDir, mode, initialState, {
   tarball = null,
   npmToken = false,
   cancelOnWait = false,
+  expectedVersion = undefined,
 } = {}) {
   const { tarballPath, integrity } = tarball ?? createTarball(tmpDir, packageName);
   const statePath = path.join(tmpDir, 'state.json');
@@ -247,6 +248,7 @@ Atomics.wait = (_array, _index, _value, milliseconds) => {
         '',
         ...(authorizedSha ? ['--authorized-sha', authorizedSha] : []),
         ...(githubOutput ? ['--github-output', githubOutputPath] : []),
+        ...(expectedVersion ? ['--expected-version', expectedVersion] : []),
       ],
       { cwd: repoRoot, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 },
     );
@@ -555,4 +557,13 @@ test('pipeline npm publish emits the verified immutable package identity only af
   assert.match(result.githubOutput, /^package=@happier\/npm-contract-fixture$/m);
   assert.match(result.githubOutput, /^version=1\.2\.3$/m);
   assert.match(result.githubOutput, /^integrity=sha512-/m);
+});
+
+
+test('npm publisher refuses a tarball from another candidate version before registry calls', (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-npm-candidate-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const result = runNpmPublication(tmpDir, 'exact', {}, { expectedVersion: '1.2.4' });
+  assert.match(result.error?.stderr ?? '', /do not match the admitted npm candidate/u);
+  assert.deepEqual(result.calls, []);
 });

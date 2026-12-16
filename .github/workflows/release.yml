@@ -1206,6 +1206,14 @@ jobs:
             src/workspaces/sync/workspaceSyncNativeConfinedFileSystem.test.ts \
             -t 'uses the staged native helper for read, abort preservation, and committed deletion'
 
+      - name: Upload exact Windows service launcher
+        if: matrix.platform_key == 'windows-x64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-service-launcher-${{ fromJSON(needs.admit_cli_graph_node.outputs.request).sourceSha }}
+          path: packages/cli-common/native/windows/bin/windows-x64/happier-service-launcher.exe
+          if-no-files-found: error
+
       - name: Upload exact unsigned native archive and provenance
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4.6.2
         with:
@@ -1805,7 +1813,7 @@ jobs:
 
   product_node_publish_or_promote:
     needs: [admit_cli_graph_node]
-    if: ${{ needs.admit_cli_graph_node.result == 'success' && fromJSON(needs.admit_cli_graph_node.outputs.request).product != 'cli' && (endsWith(fromJSON(needs.admit_cli_graph_node.outputs.request).node, ':publish') || endsWith(fromJSON(needs.admit_cli_graph_node.outputs.request).node, ':promote')) }}
+    if: ${{ needs.admit_cli_graph_node.result == 'success' && fromJSON(needs.admit_cli_graph_node.outputs.request).binaryProduct == true && fromJSON(needs.admit_cli_graph_node.outputs.request).product != 'cli' && (endsWith(fromJSON(needs.admit_cli_graph_node.outputs.request).node, ':publish') || endsWith(fromJSON(needs.admit_cli_graph_node.outputs.request).node, ':promote')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     environment: release-shared
@@ -1878,3 +1886,51 @@ jobs:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
           MINISIGN_PASSPHRASE: ${{ secrets.MINISIGN_PASSPHRASE }}
         run: node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/release-node.mjs
+
+  release_node_npm:
+    needs: [admit_cli_graph_node]
+    if: ${{ needs.admit_cli_graph_node.result == 'success' && fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'npm:publish' }}
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    uses: ./.github/workflows/release-npm.yml
+    secrets: inherit
+    with:
+      channel: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).npm.channel }}
+      source_ref: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).npm.sourceRef }}
+      promotion_source_ref: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).npm.promotionSourceRef || '' }}
+      authorized_sha: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).npm.authorizedSha }}
+      approve_public_sdk_release: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).npm.approvePublicSdkRelease }}
+      source_contracts_result: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).npm.sourceContractsResult }}
+      npm_tag: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).npm.npmTag }}
+      launcher_run_id: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).npm.launcherRunId }}
+      publish_cli: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).npm.publishCli }}
+      publish_stack: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).npm.publishStack }}
+      publish_server: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).npm.publishServer }}
+      cli_version: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).npm.cliVersion || '' }}
+      stack_version: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).npm.stackVersion || '' }}
+      server_version: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).npm.serverVersion || '' }}
+      publish_plugin_sdk: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).npm.publishPluginSdk }}
+      publish_sdk: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).npm.publishSdk }}
+      publish_channels_protocol: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).npm.publishChannelsProtocol }}
+      plugin_sdk_version: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).npm.pluginSdkVersion }}
+      sdk_version: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).npm.sdkVersion }}
+      publish_plugins: ${{ toJSON(fromJSON(needs.admit_cli_graph_node.outputs.request).npm.publishPlugins) }}
+      plugin_versions: ${{ toJSON(fromJSON(needs.admit_cli_graph_node.outputs.request).npm.pluginVersions) }}
+
+  release_node_npm_result:
+    needs: [release_node_npm]
+    if: ${{ !cancelled() && (needs.release_node_npm.result == 'success' || needs.release_node_npm.result == 'failure') }}
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: Record npm publication results
+        env:
+          NPM_RESULT_JSON: ${{ toJSON(needs.release_node_npm.outputs) }}
+        run: printf '%s\n' "$NPM_RESULT_JSON" > "$RUNNER_TEMP/npm.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-npm-results
+          path: ${{ runner.temp }}/npm.json
+          if-no-files-found: error

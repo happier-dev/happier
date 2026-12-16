@@ -53,7 +53,7 @@ only when the workflow is present on the repository's default branch, so landing
 these edits on another branch alone does not activate its nightly schedule.
 
 The shared dev release workflow publishes the promoted CLI candidate to npm with the same `-dev.N`
-version used by the GitHub release and the explicit `dev` dist-tag. Stable npm publication remains owned by `release-channel.yml` (`latest`); preview `next` stays frozen while retired.
+version used by the GitHub release and the explicit `dev` dist-tag. The admitted npm graph node publishes stable packages with `latest`. Preview `next` stays frozen while retired.
 
 ## Opt-in plugin packages (0.3 development source)
 
@@ -148,7 +148,7 @@ appropriate when workflow control has not changed.
 
 Alpha remains a separate 0.3 channel sourced from `v0.3`, with its existing
 cross-ref dispatch trigger, alpha tags/npm/status, and no mobile or desktop
-publication. Changing its top-level trigger for npm trusted publishing belongs
+publication. The npm node uses `release.yml` as its top-level caller. Changing the alpha trigger belongs
 to the hmaint owner. The shared channel executor does not grant environment
 access: the ordered `v0.3` ruleset/environment prerequisites below still apply.
 
@@ -1004,19 +1004,22 @@ procedure; that procedure remains the owner of its external writer/drain facts.
 
 ### npm trusted-publishing identity
 
-npm validates the top-level calling workflow identity when a reusable workflow
-publishes with OIDC. On this release line the top-level public-release caller is
-`release.yml` for scheduled/manual dev and standard operations, which must be
-trusted in the `release-shared` environment. Reusable `release-channel.yml` and
-`release-npm.yml` do not replace that top-level identity. Do not
-document or configure a second caller unless that workflow actually exists and
-invokes the same canonical publisher.
-This follows npm's [calling-workflow validation](https://docs.npmjs.com/trusted-publishers/)
-and GitHub's [caller claims for reusable workflows](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-with-reusable-workflows).
-Register the workflow filename without `.github/workflows/`; do not add a
-long-lived `NPM_TOKEN` fallback. A cluster of otherwise-authorized `ENEEDAUTH`
-publisher failures normally indicates a missing or mismatched top-level caller.
-Verify the package/version in the npm registry after publication.
+The release channel dispatches the admitted `npm:publish` graph node to
+`.github/workflows/release.yml` through the release App. CLI, HStack and relay-server
+publish with npm trusted publishing in the `release-shared` environment. Configure
+`release.yml` as the trusted publisher workflow filename for those three packages.
+They publish tarballs for the exact authorized candidate versions. The npm node
+reports the resulting versions and integrities in the existing release status.
+
+The SDK, Plugin SDK/UI pair, plugins and Channels Protocol retain their existing
+token-backed publication and approval rules. Plugins use the same-run Plugin SDK
+version when the pair is selected and the channel's published SDK version for a
+plugin-only release.
+
+GitHub's top-level caller determines the npm OIDC identity. An `ENEEDAUTH` failure
+on any of the three trusted packages calls for checking its registered workflow
+and environment. Verify the exact version and intended dist-tag in the registry
+after publication. [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/)
 
 ### Desktop artifact isolation and recovery
 

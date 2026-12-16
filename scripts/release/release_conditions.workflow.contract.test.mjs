@@ -52,24 +52,12 @@ test('admission owns failed or skipped CI results instead of its job condition r
   for (const [id, job] of Object.entries(workflow.jobs).filter(([id]) => id.startsWith('publish_'))) assert.equal(evaluate(job.if, inputs, needs), false, id);
 });
 
-test('completed npm and Docker resume work is skipped while unfinished work remains eligible', () => {
+test('completed Docker resume work is skipped while unfinished work remains eligible', () => {
   const { inputs, needs } = context({ resume: true, waive_ci: true });
-  for (const [id, output] of [['publish_npm', 'npm_complete'], ['publish_docker', 'docker_complete']]) {
+  for (const [id, output] of [['publish_docker', 'docker_complete']]) {
     assert.equal(evaluate(workflow.jobs[id].if, inputs, needs), true, id);
     needs.plan.outputs['resume_' + output] = 'true';
     assert.equal(evaluate(workflow.jobs[id].if, inputs, needs), false, id);
-  }
-});
-
-test('resumed npm completion does not suppress requested 0.3 SDK or plugin publications', () => {
-  for (const requested of ['publish_plugin_sdk', 'publish_sdk', 'publish_plugins']) {
-    const { inputs, needs } = context({ resume: true, waive_ci: true });
-    needs.plan.outputs.resume_npm_complete = 'true';
-    needs.plan.outputs.publish_cli = 'false';
-    needs.plan.outputs.publish_stack = 'false';
-    needs.plan.outputs.publish_server = 'false';
-    needs.plan.outputs[requested] = requested === 'publish_plugins' ? '["@happier-dev/plugin-terminal"]' : 'true';
-    assert.equal(evaluate(workflow.jobs.publish_npm.if, inputs, needs), true, requested);
   }
 });
 

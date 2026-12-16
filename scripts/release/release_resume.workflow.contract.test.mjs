@@ -249,9 +249,9 @@ test('full release resume binds the prior run to the same operation and authoriz
     const candidateFallback = jobName === 'publish_ui_web' ? ' || needs.plan.outputs.reuse_ui_web_version' : '';
     assert.ok(parsed.jobs[jobName].with.request.includes(`"resumeVersion": \${{ toJSON(needs.plan.outputs.resume_${output}${candidateFallback}) }}`));
   }
-  assert.equal(parsed.jobs.publish_npm.with.cli_version, '${{ needs.publish_cli_binaries.outputs.version }}');
-  assert.equal(parsed.jobs.publish_npm.with.stack_version, '${{ needs.publish_hstack_binaries.outputs.version }}');
-  assert.equal(parsed.jobs.publish_npm.with.server_version, '${{ needs.publish_server_runtime.outputs.version }}');
+  assert.ok(parsed.jobs.publish_npm.with.request.includes('needs.publish_cli_binaries.outputs.version'));
+  assert.ok(parsed.jobs.publish_npm.with.request.includes('needs.publish_hstack_binaries.outputs.version'));
+  assert.ok(parsed.jobs.publish_npm.with.request.includes('needs.publish_server_runtime.outputs.version'));
   for (const product of ['cli', 'stack', 'server', 'runner', 'ui_web']) {
     assert.equal(parsed.jobs.verify_candidates.with[`verify_${product}_release`], `\${{ needs.publish_${{ cli: 'cli_binaries', stack: 'hstack_binaries', server: 'server_runtime', runner: 'runner_binaries', ui_web: 'ui_web' }[product]}.result == 'success' }}`);
   }

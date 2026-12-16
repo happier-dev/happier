@@ -86,7 +86,7 @@ test('CLI publisher resolves the stable SDK once and rejects a different release
 
 test('CLI optional products survive native upload and attestation selection', async () => {
   const workflow = YAML.parse(await readFile(workflowPath, 'utf8'));
-  const upload = workflow.jobs.cli_node_build_native.steps.find((step) => usesAction(step, 'actions/upload-artifact'));
+  const upload = workflow.jobs.cli_node_build_native.steps.find((step) => usesAction(step, 'actions/upload-artifact') && step.with?.name?.startsWith('cli-native-'));
   const attest = workflow.jobs.cli_node_attest_native.steps.find((step) => usesAction(step, 'actions/attest'));
   for (const product of cliProducts) {
     const archive = `${product}-v\${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}-\${{ matrix.cli_target }}.tar.gz`;
@@ -532,7 +532,7 @@ test('CLI binary publishing builds and validates each released target on its nat
     )),
     'the trusted artifact-only job must attest the exact archive the native builder produced',
   );
-  const upload = build.steps.find((step) => usesPinnedPublishAction(step, 'actions/upload-artifact'));
+  const upload = build.steps.find((step) => usesPinnedPublishAction(step, 'actions/upload-artifact') && step.with?.name?.startsWith('cli-native-'));
   assert.equal(
     upload?.with?.name,
     'cli-native-${{ matrix.platform_key }}-${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}-${{ fromJSON(needs.admit_cli_graph_node.outputs.request).sourceSha }}',

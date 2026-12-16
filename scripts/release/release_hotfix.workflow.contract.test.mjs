@@ -60,9 +60,9 @@ test('CLI and plugin artifact publishers consume admitted hotfix contracts while
   assert.equal(evaluate(contracts.replace(/^toJSON\((.*)\)$/u, '$1'), {environment: 'production', shared_source_contracts_production: forwarded}), 'success');
   for (const id of ['publish_npm']) {
     const job = channel.jobs[id];
-    const result = evaluate(job.with.source_contracts_result, {environment: 'production', shared_source_contracts_production: forwarded});
+    const result = evaluate(job.with.request.match(/"sourceContractsResult": \$\{\{ toJSON\((.+?)\) \}\}/u)[1], {environment: 'production', shared_source_contracts_production: forwarded});
     assert.equal(result, 'success', id);
-    const artifact = await workflow(job.uses.split('/').at(-1));
+    const artifact = await workflow(root.jobs.release_node_npm.uses.split('/').at(-1));
     for (const step of Object.values(artifact.jobs).flatMap(job => job.steps ?? []).filter(step => step.run?.includes('test:release:contracts'))) {
       assert.equal(evaluate(step.if, {source_contracts_result: result}), false, id);
     }

@@ -8,6 +8,10 @@ on:
     outputs:
       version:
         value: ${{ jobs.run.outputs.version }}
+      npm:
+        value: ${{ jobs.run.outputs.npm }}
+      build_run_id:
+        value: ${{ jobs.run.outputs.build_run_id }}
 concurrency:
   group: release-product-${{ github.repository }}-${{ fromJSON(inputs.request).product }}-${{ fromJSON(inputs.request).environment }}
   cancel-in-progress: false
@@ -20,6 +24,8 @@ jobs:
       contents: read
     outputs:
       version: ${{ steps.run.outputs.version }}
+      npm: ${{ steps.run.outputs.npm }}
+      build_run_id: ${{ steps.run.outputs.build_run_id }}
     steps:
       - name: Checkout trusted workflow control
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

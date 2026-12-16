@@ -2,18 +2,21 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { isDeepStrictEqual } from 'node:util';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { awaitHostedRun, createGitHubCommand, dispatchAndAwaitRun } from '../deploy/dispatch-and-await-run.mjs';
+import { awaitHostedRun, createGitHubCommand, dispatchAndAwaitRun, HostedRunFailedError } from '../deploy/dispatch-and-await-run.mjs';
 import { createReleaseAppTokenProvider } from '../github/mint-release-app-token.mjs';
 import { resolveAuthorizedReleaseSource } from '../github/resolve-authorized-release-source.mjs';
 import { admitReleaseProduct } from './admit-release.mjs';
 import { normalizeRollingBaseVersion, resolveRollingPublishVersion, validateExactRollingPublishVersion } from './lib/rolling-version-allocation.mjs';
 import { formatPublicReleaseChannel, normalizePublicReleaseChannel, resolveEmbeddedPolicyForChannel, resolveUiWebBuildEnvForChannel, getPublicReleaseRingEntry } from './lib/public-release-rings.mjs';
 import { getReleaseNode, getReleaseProduct } from './release-graph.mjs';
+import { admitNpmGraphResult, projectNpmGraphInputs } from './release-npm-node.mjs';
 import { runRelease } from './release-runner.mjs';
 
 export const runReleaseOperation = runRelease;
+export { admitNpmGraphResult, projectNpmGraphInputs };
 
 const modePrefix = 'cli-graph/'; // Existing internal node-mode input and checkpoint format.
 const workflow = '.github/workflows/release.yml';
@@ -52,6 +55,15 @@ export function admitNodeDispatch(inputs, env) {
   const node = getReleaseNode(inputs.deploy_targets.slice(modePrefix.length));
   const detail = JSON.parse(inputs.public_sdk_release_approval);
   if (detail.product && detail.product !== node.product) throw new Error('[release] node product does not match');
+  if (node.product === 'npm') {
+    if (!detail.npm || detail.npm.authorizedSha !== inputs.authorized_promotion_source_sha
+        || !shaPattern.test(detail.npm.authorizedSha) || detail.npm.channel !== detail.environment
+        || inputs.hmaint_attempt_id !== 'packages' || detail.version !== 'packages') {
+      throw new Error('[release] npm node requires its admitted source, channel and operation');
+    }
+    return { ...detail, node: node.id, binaryProduct: false, sourceSha: detail.npm.authorizedSha,
+      controlSha: env.CONTROL_SHA, parentRunId: inputs.hmaint_operation_id };
+  }
   const buildRunId = detail.dependencies?.[`${node.product}:build`]?.run?.id;
   if (node.phase === 'publish' && node.product !== 'cli' && !runIdPattern.test(buildRunId)) {
     throw new Error('[release] publication requires the exact native build run');
@@ -70,7 +82,7 @@ export function admitNodeDispatch(inputs, env) {
       || request.verifiedImmutable.version !== request.version)) {
     throw new Error('[release] promotion requires the verified immutable result');
   }
-  return { ...request, node: node.id, channel: formatPublicReleaseChannel(channel),
+  return { ...request, node: node.id, binaryProduct: true, channel: formatPublicReleaseChannel(channel),
     embeddedPolicy: resolveEmbeddedPolicyForChannel(channel),
     ...((node.product === 'ui-web' || node.product === 'server') && { webEnv: resolveUiWebBuildEnvForChannel(channel, {}), appScheme: getPublicReleaseRingEntry(channel).appScheme }),
   };
@@ -153,36 +165,90 @@ export async function executeHostedProduct(input, env = process.env) {
     admitted.existingImmutable = true;
     if (request.resumeVerified) admitted.verifiedImmutable = { sourceSha: request.sourceSha, version };
   }
+  return runHostedGraph(admitted, { env, read, resolveCommand, previous });
+}
+
+function npmPublicationIdentity(npm) {
+  if (!npm) return undefined;
+  const { launcherRunId, sourceContractsResult, promotionSourceRef, ...identity } = npm;
+  return identity;
+}
+
+async function runHostedGraph(request, { env, read, resolveCommand, previous }) {
+  const { version } = request;
   const waitOptions = { repository: request.repository, env, resolveCommand };
-  const execute = async (node, args, onRun) => {
-    const run = await dispatchAndAwaitRun('release.yml', projectNodeDispatch(node, args), {
-      ...waitOptions, ref: request.controlRef, onRun,
-    });
-    return { sourceSha: request.sourceSha, version, run };
-  };
-  const reattach = async (node, run) => {
-    await awaitHostedRun(run, waitOptions);
+  const recover = async (node, run, resumed, { failed = false } = {}) => {
     const dir = await mkdtemp(join(tmpdir(), 'happier-release-node-'));
     try {
-      await read(['run', 'download', String(run.id), '--repo', request.repository, '--name', 'release-node-identity', '--dir', dir]);
-      const recorded = JSON.parse(await readFile(join(dir, 'request.json'), 'utf8'));
-      if (recorded.node !== node.id || recorded.sourceSha !== request.sourceSha
-          || recorded.version !== version || recorded.environment !== request.environment
-          || recorded.controlSha !== run.controlSha || recorded.parentRunId !== request.resumeRunId) {
-        throw new Error('[release] hosted node checkpoint does not match the admitted operation');
+      if (resumed) {
+        await read(['run', 'download', String(run.id), '--repo', request.repository, '--name', 'release-node-identity', '--dir', dir]);
+        const recorded = JSON.parse(await readFile(join(dir, 'request.json'), 'utf8'));
+        if (recorded.node !== node.id || recorded.sourceSha !== request.sourceSha
+            || recorded.version !== version || recorded.environment !== request.environment
+            || recorded.controlSha !== run.controlSha || recorded.parentRunId !== request.resumeRunId
+            || !isDeepStrictEqual(npmPublicationIdentity(recorded.npm), npmPublicationIdentity(request.npm))) {
+          throw new Error('[release] hosted node checkpoint does not match the admitted operation');
+        }
       }
-      return { sourceSha: recorded.sourceSha, version: recorded.version };
+      const result = { sourceSha: request.sourceSha, version };
+      if (node.product === 'npm') {
+        await read(['run', 'download', String(run.id), '--repo', request.repository, '--name', 'release-npm-results', '--dir', dir]);
+        const npm = JSON.parse(await readFile(join(dir, 'npm.json'), 'utf8'));
+        result.npm = failed ? npm : admitNpmGraphResult(request.npm, npm);
+      }
+      return result;
     } finally {
       await rm(dir, { recursive: true, force: true }).catch((error) => console.error(`[release] temporary checkpoint cleanup: ${error.message}`));
     }
   };
-  const results = await runRelease(admitted, {
+  const retainNpmResults = async (node, error, resumed) => {
+    if (node.product === 'npm' && error instanceof HostedRunFailedError) {
+      try {
+        error.npm = (await recover(node, error.run, resumed, { failed: true })).npm;
+      } catch (artifactError) {
+        console.error(`[release] npm result recovery: ${artifactError.message}`);
+      }
+    }
+    throw error;
+  };
+  const execute = async (node, args, onRun) => {
+    const run = await dispatchAndAwaitRun('release.yml', projectNodeDispatch(node, args), {
+      ...waitOptions, ref: request.controlRef, onRun,
+    }).catch((error) => retainNpmResults(node, error, false));
+    if (node.product !== 'npm') return { sourceSha: request.sourceSha, version, run };
+    return { ...await recover(node, run, false), run };
+  };
+  const reattach = async (node, run) => {
+    await awaitHostedRun(run, waitOptions).catch((error) => retainNpmResults(node, error, true));
+    return recover(node, run, true);
+  };
+  return runRelease(request, {
     execute, previous, reattach,
     save: async (id, value) => {
       if (value.run) console.log(`[release] ${id}: ${value.run.url}`);
     },
   });
-  return results;
+}
+
+async function executeHostedNpm(input, env) {
+  if (input.dryRun) return {};
+  const npm = projectNpmGraphInputs(input, input.targets);
+  if (!npm) return {};
+  if (input.sourceSha !== input.plannedSourceSha || !shaPattern.test(input.controlSha)) {
+    throw new Error('[release] npm graph requires the admitted source and workflow control');
+  }
+  const request = { product: 'npm', environment: input.environment, sourceSha: input.sourceSha,
+    controlSha: input.controlSha, controlRef: input.controlRef, repository: input.repository,
+    parentRunId: input.parentRunId, resumeRunId: input.resumeRunId, npm, selected: true, version: 'packages' };
+  const read = createGitHubCommand(env);
+  const token = createReleaseAppTokenProvider(request.repository, () => env, 'hosted');
+  const resolveCommand = async () => createGitHubCommand({ ...env, GH_TOKEN: await token() });
+  // Historical same-run npm has no graph checkpoint. Its completion comes from release status.
+  const prior = (await listPriorNodes(read, request)).find((run) =>
+    run.display_title === `RELEASE node (${request.resumeRunId}, cli-graph/npm:publish, ${request.sourceSha}, packages)`
+    && (run.status !== 'completed' || run.conclusion === 'success'));
+  const previous = prior ? { 'npm:publish': { run: { ...resumeRun(request.repository, prior), controlSha: prior.head_sha } } } : {};
+  return runHostedGraph(request, { env, read, resolveCommand, previous });
 }
 
 function fromEnvironment(env) {
@@ -210,11 +276,19 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     output({ request: JSON.stringify(request), node: request.node });
     if (env.CLI_REQUEST_FILE) {
       const { node, sourceSha, version, environment, controlSha, parentRunId } = request;
-      writeFileSync(env.CLI_REQUEST_FILE, JSON.stringify({ node, sourceSha, version, environment, controlSha, parentRunId }));
+      writeFileSync(env.CLI_REQUEST_FILE, JSON.stringify({ node, sourceSha, version, environment, controlSha, parentRunId, npm: request.npm }));
     }
     return;
   }
   const input = fromEnvironment(env);
+  if (input.product === 'npm') {
+    const result = await executeHostedNpm(input, env).catch((error) => {
+      if (error.npm) output({ npm: JSON.stringify(error.npm) });
+      throw error;
+    });
+    output({ npm: JSON.stringify(result['npm:publish']?.npm ?? {}) });
+    return;
+  }
   const result = await executeHostedProduct(input, env);
   console.log(JSON.stringify(result, null, 2));
   const product = input.product ?? 'cli';
@@ -222,6 +296,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   if (verified) {
     output({
       version: verified.version,
+      build_run_id: result[`${product}:build`]?.run?.id ?? '',
       cli_build_run_id: result['cli:build']?.run?.id ?? '',
       cli_publication_run_id: result['cli:publish']?.run?.id ?? '',
       rolling: Boolean(result[`${product}:promote`]),

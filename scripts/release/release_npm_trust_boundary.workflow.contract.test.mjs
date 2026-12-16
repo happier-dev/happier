@@ -54,7 +54,8 @@ test('explicit plugin versions reach every release channel and the generic plugi
       { release_preflight: { outputs: { plugin_versions: approved } } }, {}, {}, {}, { channel: environment }), approved);
   }
   assert.ok(publication.needs.includes('release_preflight'));
-  assert.equal(channel.jobs.publish_npm.with.plugin_versions, '${{ inputs.plugin_versions }}');
+  assert.ok(channel.jobs.publish_npm.with.request.includes('inputs.plugin_versions'));
+  assert.match(release.jobs.release_node_npm.with.plugin_versions, /npm\.pluginVersions/u);
   const selection = npm.jobs.release.steps.find(({ id }) => id === 'select_plugins');
   assert.equal(selection.env.INPUT_PLUGIN_VERSIONS, '${{ inputs.plugin_versions }}');
   assert.match(selection.run, /--versions "\$INPUT_PLUGIN_VERSIONS"/u);
@@ -83,7 +84,7 @@ test('npm candidate packing is permission-minimized and secret-free', async () =
   const candidate = workflow.jobs?.release;
   assert.ok(candidate);
   assert.equal(workflow.permissions?.contents, 'read');
-  assert.deepEqual(candidate.permissions, { contents: 'read' });
+  assert.deepEqual(candidate.permissions, { contents: 'read', actions: 'read' });
   assert.equal(candidate.environment, undefined);
   const candidateWithoutTestIsolation = structuredClone(candidate);
   const contractTests = candidateWithoutTestIsolation.steps.find((step) => step.name === 'Run release contract tests');
@@ -187,11 +188,12 @@ process.stdout.write(JSON.stringify({
 
 test('every npm credential-bearing job executes workflow-SHA control and only publishes opaque tarballs', async () => {
   const workflow = await loadWorkflow();
-  assertTrustedControlCheckout(workflow.jobs?.release_actor_guard, 'release_actor_guard');
+  assert.equal(workflow.jobs?.release_actor_guard, undefined);
 
   for (const jobName of ['publish-cli', 'publish-stack', 'publish-server-runner', 'publish-plugin-sdk-pair', 'publish-sdk', 'publish-channels-protocol']) {
     const setupNode = workflow.jobs?.[jobName]?.steps.find((step) => step.name === 'Setup Node (npm publish)');
-    assert.equal(setupNode?.with?.['registry-url'], 'https://registry.npmjs.org', `${jobName} registry configuration`);
+    const oidc = ['publish-cli', 'publish-stack', 'publish-server-runner'].includes(jobName);
+    assert.equal(setupNode?.with?.['registry-url'], oidc ? undefined : 'https://registry.npmjs.org', `${jobName} registry configuration`);
   }
 
   for (const [jobName, packageKey] of [

@@ -40,9 +40,6 @@ test('release workflow only promotes and publishes the exact prepared candidate 
     assert.equal(evaluate(dispatch.env.CONFIRM, { environment, confirm: 'release dev to main' }, {}), 'release dev to main');
   }
 
-  for (const environment of ['production']) {
-    assert.equal(evaluate(jobs.publish_npm.with.source_ref, { environment }, {}), environment === 'production' ? 'main' : 'preview');
-  }
   const cliRequest = jobs.publish_cli_binaries.steps.find(step => step.id === 'run').env.CLI_RELEASE_REQUEST;
   assert.ok(cliRequest.includes('"plannedSourceSha": ${{ toJSON(needs.plan.outputs.source_sha) }}'));
   assert.match(raw, /deploy_ui:[\s\S]*?bump:\s*none/);
@@ -131,11 +128,8 @@ test('release workflow fans a versioned Stack target through immutable publicati
   assert.match(promoter.with.request, /needs\.publish_hstack_binaries\.outputs\.version/);
 
   assert.ok(npm.needs.includes('verify_candidates'));
-  assert.match(String(npm?.if ?? ''), /needs\.plan\.outputs\.publish_stack == 'true'/);
-  assert.equal(evaluate(npm.if, { dry_run: false }, needs), true, 'npm publication consumes the same verified Stack candidate');
-  needs.verify_candidates.outputs.stack_verified = 'false';
-  assert.equal(evaluate(npm.if, { dry_run: false }, needs), false, 'npm cannot bypass failed Stack verification');
-  assert.match(String(npm?.with?.publish_stack ?? ''), /needs\.plan\.outputs\.publish_stack == 'true'/);
+  assert.match(npm.with.request, /needs\.verify_candidates\.outputs\.stack_verified == 'true'/u);
+  assert.match(npm.with.request, /needs\.publish_hstack_binaries\.outputs\.version/u);
 
   assert.ok(finalVerifier?.needs?.includes('verify_release_candidates'));
   assert.ok(finalVerifier?.needs?.includes('publish_hstack_binaries'));
@@ -353,9 +347,9 @@ test('release-npm reuses caller-bound candidate versions instead of allocating r
   assert.ok(publisher?.needs?.includes('publish_cli_binaries'));
   assert.ok(publisher?.needs?.includes('publish_hstack_binaries'));
   assert.ok(publisher?.needs?.includes('publish_server_runtime'));
-  assert.equal(publisher?.with?.cli_version, '${{ needs.publish_cli_binaries.outputs.version }}');
-  assert.equal(publisher?.with?.stack_version, '${{ needs.publish_hstack_binaries.outputs.version }}');
-  assert.equal(publisher?.with?.server_version, '${{ needs.publish_server_runtime.outputs.version }}');
+  assert.ok(publisher.with.request.includes('needs.publish_cli_binaries.outputs.version'));
+  assert.ok(publisher.with.request.includes('needs.publish_hstack_binaries.outputs.version'));
+  assert.ok(publisher.with.request.includes('needs.publish_server_runtime.outputs.version'));
 });
 
 test('final release workflow does not mutate component versions after candidate approval', async () => {

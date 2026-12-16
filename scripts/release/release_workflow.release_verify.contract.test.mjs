@@ -336,9 +336,9 @@ test('publication admission requires full stable checks and risk-selected server
   assert.equal(root.on.workflow_dispatch.inputs.public_sdk_release_approval.default, '{}');
   assert.equal(admission.steps.find((step) => /risk-selected publication admission/.test(step.name)).env.CI_GATE_RESULT, '${{ inputs.shared_ci_result }}');
   assert.equal(admission.steps.find((step) => /risk-selected publication admission/.test(step.name)).env.VALIDATED_SOURCE_SHA, '${{ inputs.shared_source_validation_sha }}');
-  assert.equal(
-    workflow.jobs.publish_npm.with.approve_public_sdk_release,
-    '${{ inputs.approve_public_sdk_release }}',
+  assert.match(
+    workflow.jobs.publish_npm.with.request,
+    /"approvePublicSdkRelease": .*inputs\.approve_public_sdk_release/u,
     'the exact packed public SDK candidate must consume the reviewed maintainer decision',
   );
   assert.equal(workflow.jobs.trusted_decisions.steps.find((step) => /risk-selected publication admission/.test(step.name)).env.SDK_API_CLASSIFICATION,

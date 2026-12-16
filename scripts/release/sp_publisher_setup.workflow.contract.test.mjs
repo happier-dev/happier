@@ -24,8 +24,9 @@ test('npm launcher admission and its consumer preserve server-only releases', ()
   const jobs = workflow('release-npm.yml').jobs;
   const admitted = { release_actor_guard: { result: 'success' }, trusted_ref_guard: { result: 'success' } };
   for (const [publish_cli, publish_stack] of [[false, false], [true, false], [false, true], [true, true]]) {
-    const inputs = { publish_cli, publish_stack };
+    const inputs = { publish_cli, publish_stack, launcher_run_id: '' };
     assert.equal(Boolean(evaluate(jobs.build_windows_service_launcher.if, inputs, admitted)), publish_cli || publish_stack);
+    assert.equal(Boolean(evaluate(jobs.build_windows_service_launcher.if, { ...inputs, launcher_run_id: '713' }, admitted)), false);
     for (const result of ['success', 'skipped', 'failure', 'cancelled']) {
       assert.equal(Boolean(evaluate(jobs.release.if, inputs, { ...admitted, build_windows_service_launcher: { result } })), result === 'success' || (result === 'skipped' && !publish_cli && !publish_stack), `cli=${publish_cli} stack=${publish_stack} launcher=${result}`);
     }

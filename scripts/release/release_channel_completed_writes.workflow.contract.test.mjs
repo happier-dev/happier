@@ -21,9 +21,9 @@ function evaluate(expression, { inputs, needs }) {
   return Function('inputs', 'needs', 'always', `return (${body});`)(inputs, needs, () => true);
 }
 
-test('accepted completed Docker and generic npm writes are skipped through admitted resume evidence', () => {
+test('accepted completed Docker writes are skipped through admitted resume evidence', () => {
   const source = workflow();
-  for (const [jobName, completion] of [['publish_docker', 'docker_complete'], ['publish_npm', 'npm_complete']]) {
+  for (const [jobName, completion] of [['publish_docker', 'docker_complete']]) {
     const state = context(source);
     state.needs.plan.outputs.publish_cli = 'true';
     state.needs.verify_candidates.outputs.cli_verified = 'true';
@@ -34,20 +34,6 @@ test('accepted completed Docker and generic npm writes are skipped through admit
     state.needs.plan.outputs[`resume_${completion}`] = 'false';
     state.needs.plan.result = 'failure';
     assert.equal(evaluate(source.jobs[jobName].if, state), false, `${jobName} rejects failed resume admission`);
-  }
-});
-
-test('current SDK and plugin integrity requests override generic npm completion from an older origin', () => {
-  const source = workflow();
-  for (const environment of ['preview', 'production']) {
-    for (const [selected, value, forwarded] of [['publish_plugin_sdk', 'true', true], ['publish_sdk', 'true', true], ['publish_plugins', '["asciinema"]', '["asciinema"]']]) {
-      const state = context(source);
-      state.inputs.environment = environment;
-      state.needs.plan.outputs.resume_npm_complete = 'true';
-      state.needs.plan.outputs[selected] = value;
-      assert.equal(evaluate(source.jobs.publish_npm.if, state), true, `${environment}: ${selected}`);
-      assert.equal(evaluate(source.jobs.publish_npm.with[selected], state), forwarded, `${environment}: ${selected} reaches the canonical publisher`);
-    }
   }
 });
 

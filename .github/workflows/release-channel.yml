@@ -274,6 +274,7 @@ jobs:
     permissions:
       contents: read
     outputs:
+      npm_targets: ${{ steps.npm_targets.outputs.targets }}
       release_notes_github_markdown: ${{ (inputs.environment == 'dev' || inputs.environment == 'alpha') && needs.plan.outputs.release_message || (steps.release_notes.outputs.github_markdown) }}
       release_notes_expo_message: ${{ (inputs.environment == 'dev' || inputs.environment == 'alpha') && needs.plan.outputs.release_message || (steps.release_notes.outputs.expo_message) }}
       deploy_ui_needed: ${{ !(inputs.environment == 'dev' || inputs.environment == 'alpha') && (steps.deploy_plan.outputs.deploy_ui_needed) }}
@@ -292,6 +293,12 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
+      - name: Select admitted npm targets
+        id: npm_targets
+        env:
+          CHANNEL: ${{ inputs.environment }}
+          PLAN_JSON: ${{ inputs.shared_plan_json }}
+        run: node scripts/pipeline/release/release-npm-node.mjs
       - name: Checkout inert candidate for notes and deploy comparison
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -1259,7 +1266,7 @@ jobs:
       allow_cross_promote: true
       run_build: true
   publish_npm:
-    if: ${{ needs.trusted_decisions.result == 'success' && inputs.dry_run != true && (((inputs.environment == 'dev' || inputs.environment == 'alpha') && needs.plan.result == 'success' && needs.verify_release_candidates.result == 'success' && needs.plan.outputs.resume_npm_complete != 'true') || (!(inputs.environment == 'dev' || inputs.environment == 'alpha') && (needs.trusted_decisions.result == 'success' && (inputs.dry_run != true && (always() && needs.plan.result == 'success' && (needs.plan.outputs.resume_npm_complete != 'true' || needs.plan.outputs.publish_plugin_sdk == 'true' || needs.plan.outputs.publish_sdk == 'true' || needs.plan.outputs.publish_plugins != '[]') && needs.plan.result == 'success' && inputs.dry_run != true && (needs.plan.outputs.publish_cli == 'true' || needs.plan.outputs.publish_stack == 'true' || needs.plan.outputs.publish_server == 'true' || needs.plan.outputs.publish_plugin_sdk == 'true' || needs.plan.outputs.publish_sdk == 'true' || needs.plan.outputs.publish_plugins != '[]') && (needs.plan.outputs.publish_cli != 'true' || needs.verify_candidates.outputs.cli_verified == 'true') && (needs.plan.outputs.publish_stack != 'true' || needs.verify_candidates.outputs.stack_verified == 'true') && (needs.plan.outputs.publish_server != 'true' || needs.verify_candidates.outputs.server_verified == 'true')))))) }}
+    if: ${{ !cancelled() && needs.trusted_decisions.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && needs.trusted_decisions.outputs.npm_targets != 'null' && ((inputs.environment != 'dev' && inputs.environment != 'alpha') || needs.verify_release_candidates.result == 'success') }}
     needs:
       - plan
       - trusted_decisions
@@ -1269,30 +1276,41 @@ jobs:
       - verify_candidates
       - verify_release_candidates
     permissions:
-      contents: write
-      id-token: write
-    uses: ./.github/workflows/release-npm.yml
+      contents: read
+      actions: read
+    uses: ./.github/workflows/release-product.yml
     secrets: inherit
     with:
-      source_contracts_result: ${{ inputs[format('shared_source_contracts_{0}', (inputs.environment == 'dev' || inputs.environment == 'alpha') && inputs.environment || inputs.environment)] }}
-      publish_cli: ${{ (inputs.environment == 'dev' || inputs.environment == 'alpha') || (needs.plan.outputs.publish_cli == 'true') }}
-      publish_stack: ${{ !(inputs.environment == 'dev' || inputs.environment == 'alpha') && (needs.plan.outputs.publish_stack == 'true') }}
-      publish_server: ${{ !(inputs.environment == 'dev' || inputs.environment == 'alpha') && (needs.plan.outputs.publish_server == 'true') }}
-      cli_version: ${{ needs.publish_cli_binaries.outputs.version }}
-      stack_version: ${{ needs.publish_hstack_binaries.outputs.version }}
-      server_version: ${{ needs.publish_server_runtime.outputs.version }}
-      publish_plugin_sdk: ${{ !(inputs.environment == 'dev' || inputs.environment == 'alpha') && (needs.plan.outputs.publish_plugin_sdk == 'true') }}
-      publish_plugins: ${{ needs.plan.outputs.publish_plugins }}
-      plugin_versions: ${{ inputs.plugin_versions }}
-      publish_sdk: ${{ !(inputs.environment == 'dev' || inputs.environment == 'alpha') && (needs.plan.outputs.publish_sdk == 'true') }}
-      plugin_sdk_version: ${{ needs.plan.outputs.plugin_sdk_version }}
-      sdk_version: ${{ needs.plan.outputs.sdk_version }}
-      channel: ${{ inputs.environment }}
-      source_ref: ${{ (inputs.environment == 'dev' || inputs.environment == 'alpha') && (inputs.environment == 'alpha' && 'v0.3' || 'dev') || 'main' }}
-      promotion_source_ref: ${{ needs.plan.outputs.source_ref }}
-      authorized_sha: ${{ needs.plan.outputs.source_sha }}
-      approve_public_sdk_release: ${{ inputs.approve_public_sdk_release }}
-      npm_tag: ${{ (inputs.environment == 'dev' || inputs.environment == 'alpha') && inputs.environment || inputs.environment == 'production' && 'latest' || 'next' }}
+      request: >-
+        {
+          "product": "npm",
+          "environment": ${{ toJSON(inputs.environment) }},
+          "plannedSourceSha": ${{ toJSON(needs.plan.outputs.source_sha) }},
+          "plan": ${{ inputs.shared_plan_json }},
+          "targets": ${{ needs.trusted_decisions.outputs.npm_targets }},
+          "approvePublicSdkRelease": ${{ toJSON(inputs.approve_public_sdk_release) }},
+          "pluginVersions": ${{ inputs.plugin_versions || '{}' }},
+          "sourceContractsResult": ${{ toJSON(inputs[format('shared_source_contracts_{0}', inputs.environment)]) }},
+          "resumeRunId": ${{ toJSON(inputs.resume_run_id) }},
+          "launcherRunId": ${{ toJSON(needs.publish_cli_binaries.outputs.cli_build_run_id || needs.publish_hstack_binaries.outputs.build_run_id || '') }},
+          "candidates": {
+            "cli": {
+              "sourceSha": ${{ toJSON(needs.plan.outputs.source_sha) }},
+              "version": ${{ toJSON(needs.publish_cli_binaries.outputs.version || needs.plan.outputs.resume_cli_version) }},
+              "verified": ${{ toJSON(needs.verify_candidates.outputs.cli_verified == 'true' || (needs.plan.outputs.resume_cli_version != '' && fromJSON(needs.plan.outputs.resume_verified_versions_json || '{}').cli == needs.plan.outputs.resume_cli_version)) }}
+            },
+            "stack": {
+              "sourceSha": ${{ toJSON(needs.plan.outputs.source_sha) }},
+              "version": ${{ toJSON(needs.publish_hstack_binaries.outputs.version || needs.plan.outputs.resume_stack_version) }},
+              "verified": ${{ toJSON(needs.verify_candidates.outputs.stack_verified == 'true' || (needs.plan.outputs.resume_stack_version != '' && fromJSON(needs.plan.outputs.resume_verified_versions_json || '{}').stack == needs.plan.outputs.resume_stack_version)) }}
+            },
+            "server": {
+              "sourceSha": ${{ toJSON(needs.plan.outputs.source_sha) }},
+              "version": ${{ toJSON(needs.publish_server_runtime.outputs.version || needs.plan.outputs.resume_server_version) }},
+              "verified": ${{ toJSON(needs.verify_candidates.outputs.server_verified == 'true' || (needs.plan.outputs.resume_server_version != '' && fromJSON(needs.plan.outputs.resume_verified_versions_json || '{}').server == needs.plan.outputs.resume_server_version)) }}
+            }
+          }
+        }
   publish_homebrew_tap:
     name: Publish the Homebrew formula to the tap
     needs:
@@ -1715,16 +1733,16 @@ jobs:
           DEPLOY_DOCS_RESULT: ${{ needs.deploy_docs.result }}
           DOCKER_RESULT: ${{ needs.publish_docker.result }}
           NPM_RESULT: ${{ needs.publish_npm.result }}
-          NPM_PLUGIN_SDK_RESULT: ${{ needs.publish_npm.outputs.plugin_sdk_result }}
-          NPM_PLUGINS_JSON: ${{ needs.publish_npm.outputs.plugins_json }}
-          NPM_PLUGIN_SDK_VERSION: ${{ needs.publish_npm.outputs.plugin_sdk_version }}
-          NPM_PLUGIN_SDK_INTEGRITY: ${{ needs.publish_npm.outputs.plugin_sdk_integrity }}
-          NPM_PLUGIN_UI_RESULT: ${{ needs.publish_npm.outputs.plugin_ui_result }}
-          NPM_PLUGIN_UI_VERSION: ${{ needs.publish_npm.outputs.plugin_ui_version }}
-          NPM_PLUGIN_UI_INTEGRITY: ${{ needs.publish_npm.outputs.plugin_ui_integrity }}
-          NPM_SDK_RESULT: ${{ needs.publish_npm.outputs.sdk_result }}
-          NPM_SDK_VERSION: ${{ needs.publish_npm.outputs.sdk_version }}
-          NPM_SDK_INTEGRITY: ${{ needs.publish_npm.outputs.sdk_integrity }}
+          NPM_PLUGIN_SDK_RESULT: ${{ fromJSON(needs.publish_npm.outputs.npm || '{}').plugin_sdk_result }}
+          NPM_PLUGINS_JSON: ${{ fromJSON(needs.publish_npm.outputs.npm || '{}').plugins_json }}
+          NPM_PLUGIN_SDK_VERSION: ${{ fromJSON(needs.publish_npm.outputs.npm || '{}').plugin_sdk_version }}
+          NPM_PLUGIN_SDK_INTEGRITY: ${{ fromJSON(needs.publish_npm.outputs.npm || '{}').plugin_sdk_integrity }}
+          NPM_PLUGIN_UI_RESULT: ${{ fromJSON(needs.publish_npm.outputs.npm || '{}').plugin_ui_result }}
+          NPM_PLUGIN_UI_VERSION: ${{ fromJSON(needs.publish_npm.outputs.npm || '{}').plugin_ui_version }}
+          NPM_PLUGIN_UI_INTEGRITY: ${{ fromJSON(needs.publish_npm.outputs.npm || '{}').plugin_ui_integrity }}
+          NPM_SDK_RESULT: ${{ fromJSON(needs.publish_npm.outputs.npm || '{}').sdk_result }}
+          NPM_SDK_VERSION: ${{ fromJSON(needs.publish_npm.outputs.npm || '{}').sdk_version }}
+          NPM_SDK_INTEGRITY: ${{ fromJSON(needs.publish_npm.outputs.npm || '{}').sdk_integrity }}
           CHANNEL_PROMOTION_RESULT: ${{ (inputs.environment == 'dev' || inputs.environment == 'alpha') && 'skipped' || needs.promote_main.result }}
           GITHUB_LATEST_RESULT: ${{ needs.promote_github_latest.result }}
           REQUEST_HOMEBREW: ${{ needs.plan.outputs.publish_homebrew_tap_needed == 'true' }}

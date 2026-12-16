@@ -104,7 +104,6 @@ test('manually dispatched secret-bearing workflows enforce trusted refs', async 
     'build-ui-mobile-local.yml',
     'publish-docker.yml',
     'publish-github-release.yml',
-    'release-npm.yml',
     'publish-ui-mobile-dev.yml',
     'promote-ui.yml',
     'promote-server.yml',
@@ -174,7 +173,6 @@ test('release actor credentials are unavailable until secret-free workflow-ref a
     'promote-website.yml',
     'publish-docker.yml',
     'publish-ui-mobile-dev.yml',
-    'release-npm.yml',
     'release.yml',
   ];
 
@@ -226,7 +224,6 @@ test('secret-bearing workflows require release-admin actor guard before privileg
   );
 
   const expectedWiring = [
-    ['release-npm.yml', 'release'],
     ['promote-ui.yml', 'promote'],
     ['promote-server.yml', 'promote'],
     ['promote-website.yml', 'promote'],
@@ -311,4 +308,20 @@ test('hosted release refuses changed approved workflow control once before actor
       assert.equal(result.status, status, `${file}: ${result.stderr}`);
     }
   }
+});
+
+
+test('npm publishers consume the root node admission before reaching protected credentials', async () => {
+  const { parsed: root } = await loadWorkflow('release.yml');
+  const { parsed: npm } = await loadWorkflow('release-npm.yml');
+  const admission = root.jobs.admit_cli_graph_node;
+  const publisher = root.jobs.release_node_npm;
+  assert.equal(npm.on.workflow_dispatch, undefined);
+  assert.equal(publisher.uses, './.github/workflows/release-npm.yml');
+  assert.deepEqual(publisher.needs, ['admit_cli_graph_node']);
+  assert.match(publisher.if, /needs\.admit_cli_graph_node\.result == 'success'/u);
+  assert.match(publisher.if, /npm:publish/u);
+  assert.equal(admission.environment, undefined);
+  assert.doesNotMatch(JSON.stringify(admission.steps), /secrets\./u);
+  assert.match(JSON.stringify(admission.steps), /job\.workflow_ref/u);
 });
