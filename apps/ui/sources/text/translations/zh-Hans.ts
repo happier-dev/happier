@@ -20122,7 +20122,7 @@ settingsSession: {
         openScripts: "打开脚本",
         canceled: "已取消打开",
         checkingOutcome: "机器尚未确认发生了什么。",
-        inspectUnknown: "没有可用的操作引用。请在原始机器上检查目标文件夹和项目列表。不会重试或删除任何内容。",
+        inspectUnknown: ({ addProject }: { addProject: string }) => `没有可用的操作引用。请在原始机器上检查目标文件夹和项目列表。如果项目不在那里，请关闭此窗口，然后从“${addProject}”重新开始。不会重试或删除任何内容。`,
         check: "检查",
         opened: ({ machine }: { machine: string }) => `已在 ${machine} 上打开。这里没有运行任何智能体。`,
         newSession: "新会话",

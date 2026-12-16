@@ -20503,7 +20503,7 @@ settingsSession: {
         openScripts: "Abrir Scripts",
         canceled: "Apertura cancelada",
         checkingOutcome: "La máquina no ha confirmado qué pasó.",
-        inspectUnknown: "No hay una referencia de operación disponible. Revisa la carpeta de destino y la lista de proyectos en la máquina original. No se repetirá ni eliminará nada.",
+        inspectUnknown: ({ addProject }: { addProject: string }) => `No hay una referencia de operación disponible. Revisa la carpeta de destino y la lista de proyectos en la máquina original. Si el proyecto no está ahí, cierra esta ventana y empieza de nuevo desde «${addProject}». No se repetirá ni eliminará nada.`,
         check: "Comprobar",
         opened: ({ machine }: { machine: string }) => `Abierto en ${machine}. Aquí no se ejecuta ningún agente.`,
         newSession: "Nueva sesión",

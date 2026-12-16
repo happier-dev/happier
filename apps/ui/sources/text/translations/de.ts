@@ -20606,7 +20606,7 @@ settingsSession: {
             openScripts: "Skripte öffnen",
             canceled: "Öffnen abgebrochen",
             checkingOutcome: "Der Rechner hat nicht bestätigt, was passiert ist.",
-            inspectUnknown: "Keine Vorgangsreferenz verfügbar. Prüfe den Zielordner und die Projektliste auf dem ursprünglichen Rechner. Nichts wird wiederholt oder gelöscht.",
+            inspectUnknown: ({ addProject }: { addProject: string }) => `Keine Vorgangsreferenz verfügbar. Prüfe den Zielordner und die Projektliste auf dem ursprünglichen Rechner. Wenn das Projekt dort nicht ist, schließe dieses Fenster und beginne neu mit „${addProject}“. Nichts wird wiederholt oder gelöscht.`,
             check: "Prüfen",
             opened: ({ machine }: { machine: string }) => `Auf ${machine} geöffnet. Hier läuft kein Agent.`,
             newSession: "Neue Session",

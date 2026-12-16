@@ -10,13 +10,13 @@ import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePres
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { installFileFindAccountBoundaryMocks } from '@/components/appShell/panes/fileFindSeedTestHelpers';
 import { installUiListsCommonModuleMocks } from '@/components/ui/lists/uiListsTestHelpers';
-import { t } from '@/text';
 import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
 import type { SessionDraftRecordV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import type { SessionDraftRepositoryTransport } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 
 installFileFindAccountBoundaryMocks('home', 'account');
-installUiListsCommonModuleMocks();
+// Real copy: the shared default drops a sentence's values, so it can't show which action a sentence names.
+installUiListsCommonModuleMocks({ text: () => vi.importActual('@/text') });
 
 const projectOpenAccountActionBoundary = vi.hoisted(() => ({
     capture: false,
@@ -60,6 +60,7 @@ vi.mock('expo-router', async () => {
 });
 
 // Collect the real screen outside the test timer; cold module loading is not an Open operation.
+const { t } = await import('@/text');
 const { ProjectOpenScreen } = await import('./ProjectOpenScreen');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 
@@ -688,6 +689,20 @@ describe('Project Open rendered choices', () => {
         await screen.pressByTestIdAsync('projects.open.submit');
         await vi.waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(2));
         expect(banner()).toBeDefined();
+    });
+    it.each([{ operationId: undefined }, { operationId: 'operation' }])('says the way on from an unknown Open: start again, or Check where the Home can be asked ($operationId)', async ({ operationId }) => {
+        const draftId = '00000000-0000-4000-8000-000000000081';
+        await seedOpenDraft(draftId);
+        const { writeProjectOpenDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
+        const screen = await renderScreen(<ProjectOpenScreen />);
+        await act(async () => { writeProjectOpenDraft({ scope: { serverId: 'home', accountId: 'account' }, draftId, patch: {
+            uncertainInputs: [{ serverId: 'home', machineId: 'machine', source: { kind: 'folder', path: '/repo' }, materialization: { kind: 'attach' } }],
+            result: { kind: 'outcomeUnknown', ...(operationId ? { operationId } : {}) } } }); });
+        const banner = screen.findAllByType(AttentionBanner).find(node => node.props.testID === 'projects.open.unknown');
+        expect(banner).toBeDefined();
+        expect({ description: banner!.props.description, check: Boolean(banner!.props.action) }).toEqual({
+            description: operationId ? undefined : expect.stringContaining(t('projects.actions.addProject')), check: Boolean(operationId) });
     });
     it('says an unclassified Open failure honestly, with what failed behind Details instead of the Action id', async () => {
         const draftId = '00000000-0000-4000-8000-000000000081';

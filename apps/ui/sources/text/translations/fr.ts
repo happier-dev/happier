@@ -20378,7 +20378,7 @@ settingsSession: {
         openScripts: "Ouvrir Scripts",
         canceled: "Ouverture annulée",
         checkingOutcome: "La machine n’a pas confirmé ce qui s’est passé.",
-        inspectUnknown: "Aucune référence d’opération n’est disponible. Vérifie le dossier de destination et la liste des projets sur la machine d’origine. Rien ne sera relancé ni supprimé.",
+        inspectUnknown: ({ addProject }: { addProject: string }) => `Aucune référence d’opération n’est disponible. Vérifie le dossier de destination et la liste des projets sur la machine d’origine. Si le projet n’y est pas, ferme cette fenêtre et recommence depuis « ${addProject} ». Rien ne sera relancé ni supprimé.`,
         check: "Vérifier",
         opened: ({ machine }: { machine: string }) => `Ouvert sur ${machine}. Aucun agent ne tourne ici.`,
         newSession: "Nouvelle session",

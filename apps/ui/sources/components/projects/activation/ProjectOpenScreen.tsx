@@ -1005,7 +1005,7 @@ function renderProjectOpenOutcome(props: ProjectOpenOutcomeProps): React.ReactEl
             </ItemGroup>;
         case 'outcomeUnknown':
             return <AttentionBanner testID="projects.open.unknown" announce="alert" title={t('projects.open.checkingOutcome')}
-                description={props.open.canCheck ? undefined : t('projects.open.inspectUnknown')}
+                description={props.open.canCheck ? undefined : t('projects.open.inspectUnknown', { addProject: t('projects.actions.addProject') })}
                 details={props.open.uncertainInput ? [props.open.uncertainInput.serverId,
                     props.machineName(props.open.uncertainInput.machineId),
                     ...(props.open.uncertainInput.materialization.kind === 'clone'

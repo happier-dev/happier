@@ -15864,7 +15864,7 @@ settingsSession: {
             openScripts: "開啟指令碼",
             canceled: "已取消開啟",
             checkingOutcome: "機器尚未確認發生了什麼。",
-            inspectUnknown: "沒有可用的操作參照。請在原始機器上檢查目標資料夾和專案清單。不會重試或刪除任何內容。",
+            inspectUnknown: ({ addProject }: { addProject: string }) => `沒有可用的操作參照。請在原始機器上檢查目標資料夾和專案清單。如果專案不在那裡，請關閉此視窗，然後從「${addProject}」重新開始。不會重試或刪除任何內容。`,
             check: "檢查",
             opened: ({ machine }: { machine: string }) => `已在 ${machine} 上開啟。這裡沒有執行任何代理程式。`,
             newSession: "新工作階段",
