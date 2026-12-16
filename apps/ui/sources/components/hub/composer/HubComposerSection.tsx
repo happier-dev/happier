@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
 
 import { AtmosphereBandBoundary, useAtmosphereBandBoundary } from '@/components/atmosphere/atmosphereBandBoundary';
+import { resolveNewSessionOutcomeSlotStyle } from '@/components/sessions/agentInput/components/agentInputChromeStyles';
 import { AgentInputNewSessionRestingBox } from '@/components/sessions/agentInput/components/AgentInputNewSessionRestingBox';
 import { ComposerBannerCollapseProvider } from '@/components/sessions/composerBanners/ComposerBannerCollapseProvider';
 import { NewSessionScreenEntry } from '@/components/sessions/new/NewSessionScreenEntry';
@@ -123,20 +124,23 @@ function HubComposerStack(props: HubComposerSectionProps & Readonly<{ composer: 
 
 /**
  * While the draft is docked, Home's composer holds its place as a quiet line pointing at it: one draft, one
- * editor. Pressing it, or a suggestion, goes to the dock.
+ * editor. Pressing it, or a suggestion, goes to the dock. It leaves the composer's outcome line empty beneath it, so
+ * the suggestions stay where they were.
  */
 function HubComposerHeld(props: HubComposerSectionProps & Readonly<{ height: number | undefined }>) {
     const { theme } = useUnistyles();
     const boundary = useAtmosphereBandBoundary();
     const shell = useNewSessionShellHost()!;
     const { open, host: { setParams } } = shell;
+    const outcomeRoom = resolveNewSessionOutcomeSlotStyle(theme).minHeight;
     const fill = React.useCallback((suggestion: HomeComposerSuggestionFill) => {
         setParams(suggestionParams(suggestion));
         open();
     }, [open, setParams]);
     return <HubComposerStack {...props} onFill={fill} composer={(
-        <Pressable ref={boundary?.ref} onLayout={boundary?.onLayout} testID="hub-composer-held" accessibilityRole="button" onPress={() => open()}>
-            <GlassSurface surfaceGroup="card" finishRole="composer" style={[styles.held, { height: props.height }]}>
+        <Pressable ref={boundary?.ref} onLayout={boundary?.onLayout} testID="hub-composer-held" accessibilityRole="button" onPress={() => open()}
+            style={{ marginBottom: outcomeRoom }}>
+            <GlassSurface surfaceGroup="card" finishRole="composer" style={[styles.held, { height: props.height === undefined ? undefined : props.height - outcomeRoom }]}>
                 <Text variant="body" style={{ color: theme.colors.text.secondary }}>{t('homeComposer.draftOpenBelow')}</Text>
             </GlassSurface>
         </Pressable>
@@ -265,8 +269,8 @@ const styles = StyleSheet.create((theme) => ({
         padding: theme.space.s16,
         borderRadius: theme.parts.composer.radius,
     },
-    // Lab `at-links`: the suggestions sit 12 px under the composer.
+    // The composer already ends with its reserved outcome line: this only keeps that line off the suggestions when it speaks.
     heroStack: {
-        gap: 12,
+        gap: theme.space.s4,
     },
 }));
