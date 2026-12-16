@@ -24,13 +24,11 @@ import { resolveApiHotEndpointRateLimit } from '@/app/api/utils/apiRateLimitCata
 import { logUnexpectedRequestError } from '@/app/api/utils/logUnexpectedRequestError';
 import { readSessionDetails, tryReadSessionBatchPostgresSingleStatement } from './registerSessionListingRoutes';
 import { readSessionMessagePages, type SessionTranscriptAccessWitness } from './readSessionMessagePages';
-import type { readSessionTurnsBatch } from './readSessionTurns';
+import type { SessionTurnsReadResponse } from './readSessionTurns';
 import { inReadSnapshot } from '@/storage/inTx';
 import { loadSessionRuleReadBoundariesInTx, projectSessionRuleReadStates } from '@/app/session/personal/readState';
 import { readAccountFollowRuleProjectionRowsInTx, projectAccountFollowRuleReceiverCounts } from '@/app/session/follow/accountFollowRuleService';
 import { parseProjectedSessionBatchDetail } from './sessionRecordResponse';
-
-type SessionTurnsResult = Awaited<ReturnType<typeof readSessionTurnsBatch>> extends ReadonlyMap<string, PromiseSettledResult<infer V>> ? V : never;
 
 // The page producer already decodes and admits stored content. Keep canonical
 // admission for every other batch field, including the retained row identity.
@@ -43,11 +41,13 @@ const admittedMessagesPageResponse = z.safeExtend(SessionMessagesPageV1Schema, {
 // Only facts parsed by the stored-turn owner bypass their second parse. Retained
 // identities and clocks still use the wire codec's normalization and validation.
 const storedTurnCodec = SessionTurnV1Schema.def;
-const admittedTurn = z.codec(storedTurnCodec.in, z.readonly(z.safeExtend(storedTurnCodec.out.def.innerType, {
-    automationLifecycleFacts: z.optional(z.custom<NonNullable<SessionTurnV1['automationLifecycleFacts']>, unknown>()),
-    workflowInvocation: z.optional(z.custom<NonNullable<SessionTurnV1['workflowInvocation']>, unknown>()),
+const storedTurnOutput = storedTurnCodec.out.def.innerType;
+type StoredTurnInput = z.input<typeof storedTurnOutput>;
+const admittedTurn = z.codec(storedTurnCodec.in, z.readonly(z.safeExtend(storedTurnOutput, {
+    automationLifecycleFacts: z.optional(z.custom<NonNullable<SessionTurnV1['automationLifecycleFacts']>, NonNullable<StoredTurnInput['automationLifecycleFacts']>>()),
+    workflowInvocation: z.optional(z.custom<NonNullable<SessionTurnV1['workflowInvocation']>, NonNullable<StoredTurnInput['workflowInvocation']>>()),
     lastRuntimeIssue: z.optional(z.nullable(z.custom<NonNullable<SessionTurnV1['lastRuntimeIssue']>, unknown>())),
-    transcriptAnchors: z.optional(z.custom<NonNullable<SessionTurnV1['transcriptAnchors']>, unknown>()),
+    transcriptAnchors: z.optional(z.custom<NonNullable<SessionTurnV1['transcriptAnchors']>, NonNullable<StoredTurnInput['transcriptAnchors']>>()),
 })), { decode: storedTurnCodec.transform, encode: value => value });
 const admittedTurnsProjection = z.readonly(z.safeExtend(SessionTurnsProjectionV1Schema.def.innerType, {
     turns: z.readonly(z.array(admittedTurn)),
@@ -78,7 +78,7 @@ export function registerSessionReadBatchRoute(app: Fastify) {
         };
         // Detail and turns share one read of the Session rows; each decides its own permission.
         const sharedTurnResults = request.body.includeSnapshot && request.body.includeTurns !== false
-            ? new Map<string, PromiseSettledResult<SessionTurnsResult>>() : undefined;
+            ? new Map<string, PromiseSettledResult<SessionTurnsReadResponse>>() : undefined;
         // Older Homes ignore this representation preference and return the ordinary snapshot.
         const includeInitialTranscript = sharedTurnResults !== undefined && request.query.initialTranscript === 'main'
             && !request.body.includeMessages && request.body.underSessionId === undefined

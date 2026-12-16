@@ -61,7 +61,7 @@ import { readAccountFollowRuleProjectionRowsInTx, projectAccountFollowRuleReceiv
 import { createV2SessionListServerTiming } from "@/app/session/listing/timing";
 import { registerSessionFilteredListingRoute } from "./registerSessionFilteredListingRoute";
 import { assembleProjectedSessionRecord, parseProjectedSessionByIdResponse } from './sessionRecordResponse';
-import { readSessionTurnsForRowsInTx } from './readSessionTurns';
+import { readSessionTurnsForRowsInTx, type SessionTurnsReadResponse } from './readSessionTurns';
 import type { SessionTranscriptAccessWitness } from '@/app/session/access/readSessionTranscriptRows';
 import {
     createSessionMetadataListRepresentabilityWhere,
@@ -238,7 +238,7 @@ type SessionDetailInput = Readonly<{ userId: string; authentication: SessionAcce
      * Read-batch's turns component, filled from the same Session rows for every admitted
      * detail. The component decides its own `readTranscript` permission from those rows.
      */
-    turnResults?: Map<string, PromiseSettledResult<Awaited<ReturnType<typeof readSessionTurnsForRowsInTx>> extends ReadonlyMap<string, infer R> ? (R extends PromiseSettledResult<infer V> ? V : never) : never>>;
+    turnResults?: Map<string, PromiseSettledResult<SessionTurnsReadResponse>>;
 }>;
 export type SessionDetailResponse =
     | { status: 200; body: z.infer<typeof V2SessionByIdResponseSchema> }
@@ -1139,13 +1139,9 @@ async function tryReadSessionDetailsBatchPostgres(params: Readonly<{
     return { captured: result, ruleReceiverCounts, ruleBoundaries: new Map() };
 }
 
-type SessionBatchTurnsResult = Awaited<ReturnType<typeof readSessionTurnsForRowsInTx>> extends ReadonlyMap<string, infer R>
-    ? (R extends PromiseSettledResult<infer V> ? V : never)
-    : never;
-
 export type SessionBatchPostgresSingleStatementResult = Readonly<{
     details: Map<string, PromiseSettledResult<SessionDetailResponse>>;
-    turnResults?: Map<string, PromiseSettledResult<SessionBatchTurnsResult>>;
+    turnResults?: Map<string, PromiseSettledResult<SessionTurnsReadResponse>>;
     ruleProjection?: Readonly<{
         receiverCounts: ReadonlyMap<string, number> | null;
         boundaries: ReadonlyMap<string, readonly SessionRuleReadBoundary[]>;
@@ -1173,7 +1169,7 @@ export async function tryReadSessionBatchPostgresSingleStatement(input: Readonly
     if (ids.length === 0 || ids.length > SESSION_ACCESS_SESSION_BATCH_SIZE) return null;
     if (input.accessProjectionVersion !== undefined && input.accessProjectionVersion !== 1) return null;
     const turnResults = input.includeTurns
-        ? new Map<string, PromiseSettledResult<SessionBatchTurnsResult>>()
+        ? new Map<string, PromiseSettledResult<SessionTurnsReadResponse>>()
         : undefined;
     const detailInput: SessionDetailInput & Readonly<{ underSessionId?: string }> = {
         userId: input.userId,

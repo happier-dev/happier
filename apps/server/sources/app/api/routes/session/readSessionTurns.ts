@@ -13,7 +13,7 @@ type TurnsInput = Readonly<{
     userId: string;
     authentication: SessionAccessAuthentication;
 }>;
-type TurnsResponse = {
+export type SessionTurnsReadResponse = {
     status: 200;
     body: z.infer<typeof SessionTurnsProjectionV1Schema>;
 } | {
@@ -33,7 +33,7 @@ export async function readSessionTurnsForRowsInTx(tx: Tx, input: TurnsInput & Re
     sessionIds: readonly string[];
     rows: ReadonlyMap<string, TranscriptRow>;
     decisions?: ReadonlyMap<string, SessionAccessOperationDecision>;
-}>): Promise<ReadonlyMap<string, PromiseSettledResult<TurnsResponse>>> {
+}>): Promise<ReadonlyMap<string, PromiseSettledResult<SessionTurnsReadResponse>>> {
     const rows = input.sessionIds.flatMap(id => { const row = input.rows.get(id); return row ? [row] : []; });
     const decisions = input.decisions ?? await resolveSessionAccessForRowsInTx(tx, {
         accountId: input.userId, authentication: input.authentication, capability: 'readTranscript',
@@ -114,7 +114,7 @@ async function readTurnRowsInTx(tx: Tx, input: Readonly<{
 function projectTurns(sessionIds: readonly string[], access: Readonly<{
     rows: TranscriptRows; decisions: ReadonlyMap<string, { status: string }>;
 }>, bySession: Awaited<ReturnType<typeof readTurnRowsInTx>>, recentCommittedTurns?: number) {
-    const results = new Map<string, PromiseSettledResult<TurnsResponse>>();
+    const results = new Map<string, PromiseSettledResult<SessionTurnsReadResponse>>();
     for (const sessionId of sessionIds) {
         try {
             const session = access.rows.get(sessionId);
@@ -143,9 +143,9 @@ function projectTurns(sessionIds: readonly string[], access: Readonly<{
 export async function readSessionTurnsBatch(input: TurnsInput & (
     Readonly<{ sessionIds: readonly string[]; recentCommittedTurns?: undefined; transcriptAccess?: ReadonlyMap<string, SessionTranscriptAccessWitness> }>
     | Readonly<{ sessionIds: readonly [string]; recentCommittedTurns: number; transcriptAccess?: undefined }>
-)): Promise<ReadonlyMap<string, PromiseSettledResult<TurnsResponse>>> {
+)): Promise<ReadonlyMap<string, PromiseSettledResult<SessionTurnsReadResponse>>> {
     const ids = [...new Set(input.sessionIds)];
-    const results = new Map<string, PromiseSettledResult<TurnsResponse>>();
+    const results = new Map<string, PromiseSettledResult<SessionTurnsReadResponse>>();
     if (!ids.length)
         return results;
     for (let offset = 0; offset < ids.length; offset += SESSION_ACCESS_SESSION_BATCH_SIZE) {
@@ -181,7 +181,7 @@ export async function readSessionTurnsBatch(input: TurnsInput & (
 export async function readSessionTurns(input: TurnsInput & Readonly<{
     sessionId: string;
     recentCommittedTurns?: number;
-}>): Promise<TurnsResponse> {
+}>): Promise<SessionTurnsReadResponse> {
     const result = (await readSessionTurnsBatch({ userId: input.userId, authentication: input.authentication,
         ...(input.recentCommittedTurns === undefined ? { sessionIds: [input.sessionId] }
             : { sessionIds: [input.sessionId] as const, recentCommittedTurns: input.recentCommittedTurns }),
