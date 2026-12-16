@@ -1122,10 +1122,40 @@ export function startAutomationWorker(params: {
     try {
       const host = params.requesterWorkAttributionV1;
       if (host) {
-        const scopes = await listWorkflowRequesterCredentialScopes({ happyHomeDir: configuration.happyHomeDir,
-          serverId: host.serverId, machineId: params.machineId, installationId: host.installationId });
-        if (scopes.status === 'unavailable') throw new Error(scopes.reason);
-        const foreignScopes = scopes.bindings.filter(scope => scope.attribution.accountId !== host.accountId);
+        type WorkflowRequesterScopeBinding = Extract<
+          Awaited<ReturnType<typeof listWorkflowRequesterCredentialScopes>>,
+          { status: 'ready' }
+        >['bindings'][number];
+        let foreignScopes: WorkflowRequesterScopeBinding[];
+        if (changedRunIds === undefined) {
+          const scopes = await listWorkflowRequesterCredentialScopes({ happyHomeDir: configuration.happyHomeDir,
+            serverId: host.serverId, machineId: params.machineId, installationId: host.installationId });
+          if (scopes.status === 'unavailable') throw new Error(scopes.reason);
+          foreignScopes = scopes.bindings.filter(scope => scope.attribution.accountId !== host.accountId);
+        } else {
+          const changedRunIdSet = new Set(changedRunIds);
+          const changedAutomationIdSet = new Set(changes?.automationIds ?? []);
+          if (changedAutomationIdSet.size > 0) {
+            const scopes = await listWorkflowRequesterCredentialScopes({ happyHomeDir: configuration.happyHomeDir,
+              serverId: host.serverId, machineId: params.machineId, installationId: host.installationId });
+            if (scopes.status === 'unavailable') throw new Error(scopes.reason);
+            foreignScopes = scopes.bindings.filter(scope => scope.attribution.accountId !== host.accountId
+              && (changedRunIdSet.has(scope.sessionId)
+                || (scope.automationId !== undefined && changedAutomationIdSet.has(scope.automationId))));
+          } else {
+            const matchedById = new Map<string, WorkflowRequesterScopeBinding>();
+            const exactReads = await Promise.all([...changedRunIdSet].map(async (runId) =>
+              await listWorkflowRequesterCredentialScopes({ happyHomeDir: configuration.happyHomeDir,
+                serverId: host.serverId, machineId: params.machineId, installationId: host.installationId, scopeId: runId })));
+            for (const scopes of exactReads) {
+              if (scopes.status === 'unavailable') throw new Error(scopes.reason);
+              for (const scope of scopes.bindings) {
+                if (scope.attribution.accountId !== host.accountId) matchedById.set(scope.sessionId, scope);
+              }
+            }
+            foreignScopes = [...matchedById.values()];
+          }
+        }
         await Promise.all(foreignScopes.map(async (scope) => {
           await reconcileWorkflowRequesterCredentialScope({ happyHomeDir: configuration.happyHomeDir,
             serverId: host.serverId, machineId: params.machineId, installationId: host.installationId,

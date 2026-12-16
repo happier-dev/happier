@@ -2318,15 +2318,19 @@ export async function bootstrapMachineSyncRuntime(
             }
           })).catch(error => logger.warn('[DAEMON RUN] Requester Follow recovery remains pending', serializeAxiosErrorForLog(error)));
           const pendingRecovery = Promise.all([...bindings.values()].map(async binding => {
-            await connectedApiMachine.requestSessionMessageReplyRecoveryForSession(binding.sessionId, { retryFailedPublications: true })
-              .catch(error => logger.warn('[DAEMON RUN] Requester reply recovery remains in original custody', error));
-            await inactiveUsageLimitRecoveryScheduler.reconcilePendingResetStarts(binding.sessionId)
-              .catch(error => logger.warn('[DAEMON RUN] Requester Pending reset demand remains held', error));
-            await machineRpcLifecycleRegistration.restoreSessionAccountUsageLimitRecovery(binding.sessionId)
-              .catch(error => logger.warn('[DAEMON RUN] Requester usage-limit wait remains pending', serializeAxiosErrorForLog(error)));
-            await activateRequesterSession(binding, undefined, retryAfterEndpointPublication, pendingBootstraps.get(binding.sessionId)).catch(error => logger.warn('[DAEMON RUN] Requester pending recovery item failed; custody retained', {
-              sessionId: binding.sessionId, error: serializeAxiosErrorForLog(error),
-            }));
+            await Promise.all([
+              connectedApiMachine.requestSessionMessageReplyRecoveryForSession(binding.sessionId, { retryFailedPublications: true })
+                .catch(error => logger.warn('[DAEMON RUN] Requester reply recovery remains in original custody', error)),
+              (async () => {
+                await inactiveUsageLimitRecoveryScheduler.reconcilePendingResetStarts(binding.sessionId)
+                  .catch(error => logger.warn('[DAEMON RUN] Requester Pending reset demand remains held', error));
+                await machineRpcLifecycleRegistration.restoreSessionAccountUsageLimitRecovery(binding.sessionId)
+                  .catch(error => logger.warn('[DAEMON RUN] Requester usage-limit wait remains pending', serializeAxiosErrorForLog(error)));
+                await activateRequesterSession(binding, undefined, retryAfterEndpointPublication, pendingBootstraps.get(binding.sessionId)).catch(error => logger.warn('[DAEMON RUN] Requester pending recovery item failed; custody retained', {
+                  sessionId: binding.sessionId, error: serializeAxiosErrorForLog(error),
+                }));
+              })(),
+            ]);
           }));
           await Promise.all([followRecovery, pendingRecovery]);
         },

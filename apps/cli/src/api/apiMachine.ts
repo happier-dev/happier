@@ -1163,8 +1163,12 @@ export class ApiMachineClient {
         socket: Socket<ServerToDaemonEvents, DaemonToServerEvents>;
         generation: number;
         controller: AbortController;
-        requested: Map<string | null, boolean>;
-        promise: Promise<void> | null;
+        scopes: Map<string | null, {
+            pending: boolean;
+            retryFailedPublications: boolean;
+            promise: Promise<void> | null;
+        }>;
+        readonly promise: Promise<void> | null;
         isCurrent?: () => Promise<boolean>;
     } | null = null;
     private sessionMessageReplyRecoverySupported = false;
@@ -1518,98 +1522,130 @@ export class ApiMachineClient {
         let recovery = this.sessionMessageReplyRecovery;
         if (!recovery || recovery.socket !== socket || recovery.generation !== generation) {
             recovery?.controller.abort();
-            recovery = { socket, generation, controller: new AbortController(), requested: new Map(), promise: null };
+            const scopes = new Map<string | null, {
+                pending: boolean;
+                retryFailedPublications: boolean;
+                promise: Promise<void> | null;
+            }>();
+            recovery = {
+                socket,
+                generation,
+                controller: new AbortController(),
+                scopes,
+                get promise() {
+                    const activePromises: Promise<void>[] = [];
+                    for (const state of scopes.values()) {
+                        if (state.promise) activePromises.push(state.promise);
+                    }
+                    return activePromises.length > 0 ? Promise.all(activePromises).then(() => undefined) : null;
+                },
+            };
             this.sessionMessageReplyRecovery = recovery;
         }
-        // Coalesce read invalidations, never payloads or delivery custody. Null is
-        // the installed Account; requester scopes must resolve their own lifetime.
-        recovery.requested.set(requesterSessionId, retryFailedPublications || recovery.requested.get(requesterSessionId) === true);
-        if (recovery.promise) return recovery.promise;
+        // Coalesce read invalidations per independent scope, never payloads or
+        // delivery custody. Independent scopes run concurrently so one slow
+        // requester cannot head-of-line block the installed Account or peers.
+        const scope = requesterSessionId;
+        let entry = recovery.scopes.get(scope);
+        if (!entry) {
+            entry = { pending: false, retryFailedPublications: false, promise: null };
+            recovery.scopes.set(scope, entry);
+        }
+        entry.pending = true;
+        entry.retryFailedPublications = entry.retryFailedPublications || retryFailedPublications;
+        if (entry.promise) return entry.promise;
         const active = recovery;
+        const activeEntry = entry;
         const transportCurrent = () => !this.projectionSchedulingClosed && !active.controller.signal.aborted
             && this.sessionMessageReplyRecovery === active && this.socket === socket && socket.connected
             && this.isActiveTransportGeneration(generation);
-        active.promise = (async () => {
-            while (active.requested.size && transportCurrent()) {
-                const next = active.requested.entries().next();
-                if (next.done) break;
-                const [scope, retryFailedPublications] = next.value;
-                active.requested.delete(scope);
-                const requesterPort = this.lifecycleDependencies.requesterSessionRuntime;
-                let requester: Awaited<ReturnType<NonNullable<typeof requesterPort>['resolve']>> = null;
-                try {
-                    if (scope !== null) requester = await requesterPort?.resolve(scope) ?? null;
-                    const requesterCurrent = async () => {
-                        const bootstrap = requester?.bootstrap;
-                        return !!bootstrap && requesterPort?.serverId === this.machineRuntimeServerId
-                            && bootstrap.getBoundSessionId() === scope
-                            && bootstrap.attribution.serverId === this.machineRuntimeServerId
-                            && bootstrap.attribution.machineId === this.machine.id
-                            && bootstrap.attribution.installationId === this.machineRuntimeInstallationId
-                            && bootstrap.serverHttpBaseUrl === this.machineRuntimeServerHttpBaseUrl
-                            && configuration.activeServerId === this.machineRuntimeServerId
-                            && readInstallationIdentityIfExistsSync()?.installationId === this.machineRuntimeInstallationId
-                            && await requester!.isCurrent(active.controller.signal);
-                    };
-                    const runtime = scope === null ? await this.resolveInstalledAccountRuntime(active.controller.signal)
-                        : requester && await requesterCurrent() ? { credentials: requester.bootstrap.credentials,
-                            serverId: requester.bootstrap.attribution.serverId, serverHttpBaseUrl: requester.bootstrap.serverHttpBaseUrl,
-                            isCurrent: requesterCurrent } : null;
-                    if (!runtime || !transportCurrent()) continue;
-                    const isCurrent = async () => transportCurrent() && await runtime.isCurrent() && transportCurrent();
-                    // The advertised installed-Account capability must not retain
-                    // a temporary requester context which release will retire.
-                    if (scope === null) active.isCurrent = isCurrent;
-                    await runWithServerHttpBaseUrl(runtime.serverHttpBaseUrl, () => recoverSessionMessageRepliesForMachine({
-                        machineId: this.machine.id, serverId: runtime.serverId, credentials: runtime.credentials,
-                        retryFailedPublications,
-                        ...(scope === null ? {} : { requesterSessionId: scope }),
-                        signal: active.controller.signal, isCurrent,
-                        onSupported: async () => {
-                            if (scope !== null || this.sessionMessageReplyRecoverySupported || !await isCurrent()) return;
-                            this.sessionMessageReplyRecoverySupported = true;
-                            try { await this.refreshOperationProtocolCapabilitiesAdvertisement(); }
-                            catch {
-                                // The inventory already proved support. A lost/refused
-                                // publication must not erase that fact: reply admission
-                                // cannot create the Pending hint which would retry it.
-                                if (transportCurrent()) this.machineControlReadinessRetry.schedule(async () => {
-                                    if (transportCurrent()) await this.refreshOperationProtocolCapabilitiesAdvertisement();
-                                });
-                                logger.warn('[API MACHINE] Session reply capability publication remains unavailable');
-                            }
-                        },
-                        machineAdmissionTransport: (request, options) => this.enqueueSessionPendingByMachine(request, options),
-                        publishDiscussionReply: createDiscussionReplyReturnPublisher({ credentials: runtime.credentials,
-                            machineId: this.machine.id,
-                            serverId: runtime.serverId, serverHttpBaseUrl: runtime.serverHttpBaseUrl,
-                            ...(requester ? { actionsSettingsProvider: createActionSettingsProvider({
-                                scopeKey: resolveAccountSettingsScopeKeyForToken(runtime.credentials.token),
-                                getAccountSettings: () => {
-                                    const snapshot = requester!.readAccountSettingsSnapshot();
-                                    return snapshot.source === 'none' ? null : snapshot.settings;
-                                },
-                            }) } : {}),
-                            signal: active.controller.signal, isCurrent }),
-                        markReturned: async request => {
-                            if (scope !== null || !await isCurrent()) return { v: 1, ok: false, error: 'unavailable' };
-                            const payload = SessionMessageReplyMachineMutationV1Schema.parse({ v: 1, machineId: this.machine.id,
-                                requestSessionId: request.requestSessionId, requestLocalId: request.requestLocalId,
-                                operation: { kind: 'returned', returnedInputLocalId: request.returnedInputLocalId } });
-                            return SessionMessageReplyMutationResultV1Schema.parse(await emitSocketWithAck({ socket,
-                                event: SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, payload, signal: active.controller.signal }));
-                        },
-                    }));
-                } catch {
-                    if (transportCurrent()) logger.warn('[API MACHINE] Session reply recovery remains pending in original input custody');
-                } finally {
-                    if (requester) await requesterPort!.release(requester);
+        const runScope = async (): Promise<void> => {
+            try {
+                while (activeEntry.pending && transportCurrent()) {
+                    const retryFailed = activeEntry.retryFailedPublications;
+                    activeEntry.pending = false;
+                    activeEntry.retryFailedPublications = false;
+                    const requesterPort = this.lifecycleDependencies.requesterSessionRuntime;
+                    let requester: Awaited<ReturnType<NonNullable<typeof requesterPort>['resolve']>> = null;
+                    try {
+                        if (scope !== null) requester = await requesterPort?.resolve(scope) ?? null;
+                        const requesterCurrent = async () => {
+                            const bootstrap = requester?.bootstrap;
+                            return !!bootstrap && requesterPort?.serverId === this.machineRuntimeServerId
+                                && bootstrap.getBoundSessionId() === scope
+                                && bootstrap.attribution.serverId === this.machineRuntimeServerId
+                                && bootstrap.attribution.machineId === this.machine.id
+                                && bootstrap.attribution.installationId === this.machineRuntimeInstallationId
+                                && bootstrap.serverHttpBaseUrl === this.machineRuntimeServerHttpBaseUrl
+                                && configuration.activeServerId === this.machineRuntimeServerId
+                                && readInstallationIdentityIfExistsSync()?.installationId === this.machineRuntimeInstallationId
+                                && await requester!.isCurrent(active.controller.signal);
+                        };
+                        const runtime = scope === null ? await this.resolveInstalledAccountRuntime(active.controller.signal)
+                            : requester && await requesterCurrent() ? { credentials: requester.bootstrap.credentials,
+                                serverId: requester.bootstrap.attribution.serverId, serverHttpBaseUrl: requester.bootstrap.serverHttpBaseUrl,
+                                isCurrent: requesterCurrent } : null;
+                        if (!runtime || !transportCurrent()) continue;
+                        const isCurrent = async () => transportCurrent() && await runtime.isCurrent() && transportCurrent();
+                        // The advertised installed-Account capability must not retain
+                        // a temporary requester context which release will retire.
+                        if (scope === null) active.isCurrent = isCurrent;
+                        await runWithServerHttpBaseUrl(runtime.serverHttpBaseUrl, () => recoverSessionMessageRepliesForMachine({
+                            machineId: this.machine.id, serverId: runtime.serverId, credentials: runtime.credentials,
+                            retryFailedPublications: retryFailed,
+                            ...(scope === null ? {} : { requesterSessionId: scope }),
+                            signal: active.controller.signal, isCurrent,
+                            onSupported: async () => {
+                                if (scope !== null || this.sessionMessageReplyRecoverySupported || !await isCurrent()) return;
+                                this.sessionMessageReplyRecoverySupported = true;
+                                try { await this.refreshOperationProtocolCapabilitiesAdvertisement(); }
+                                catch {
+                                    // The inventory already proved support. A lost/refused
+                                    // publication must not erase that fact: reply admission
+                                    // cannot create the Pending hint which would retry it.
+                                    if (transportCurrent()) this.machineControlReadinessRetry.schedule(async () => {
+                                        if (transportCurrent()) await this.refreshOperationProtocolCapabilitiesAdvertisement();
+                                    });
+                                    logger.warn('[API MACHINE] Session reply capability publication remains unavailable');
+                                }
+                            },
+                            machineAdmissionTransport: (request, options) => this.enqueueSessionPendingByMachine(request, options),
+                            publishDiscussionReply: createDiscussionReplyReturnPublisher({ credentials: runtime.credentials,
+                                machineId: this.machine.id,
+                                serverId: runtime.serverId, serverHttpBaseUrl: runtime.serverHttpBaseUrl,
+                                ...(requester ? { actionsSettingsProvider: createActionSettingsProvider({
+                                    scopeKey: resolveAccountSettingsScopeKeyForToken(runtime.credentials.token),
+                                    getAccountSettings: () => {
+                                        const snapshot = requester!.readAccountSettingsSnapshot();
+                                        return snapshot.source === 'none' ? null : snapshot.settings;
+                                    },
+                                }) } : {}),
+                                signal: active.controller.signal, isCurrent }),
+                            markReturned: async request => {
+                                if (scope !== null || !await isCurrent()) return { v: 1, ok: false, error: 'unavailable' };
+                                const payload = SessionMessageReplyMachineMutationV1Schema.parse({ v: 1, machineId: this.machine.id,
+                                    requestSessionId: request.requestSessionId, requestLocalId: request.requestLocalId,
+                                    operation: { kind: 'returned', returnedInputLocalId: request.returnedInputLocalId } });
+                                return SessionMessageReplyMutationResultV1Schema.parse(await emitSocketWithAck({ socket,
+                                    event: SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, payload, signal: active.controller.signal }));
+                            },
+                        }));
+                    } catch {
+                        if (transportCurrent()) logger.warn('[API MACHINE] Session reply recovery remains pending in original input custody');
+                    } finally {
+                        if (requester) await requesterPort!.release(requester);
+                    }
                 }
+            } catch {
+                if (transportCurrent()) logger.warn('[API MACHINE] Session reply recovery could not acquire current Account custody');
+            } finally {
+                activeEntry.promise = null;
+                activeEntry.pending = false;
+                if (active.scopes.get(scope) === activeEntry) active.scopes.delete(scope);
             }
-        })().catch(() => {
-            if (transportCurrent()) logger.warn('[API MACHINE] Session reply recovery could not acquire current Account custody');
-        }).finally(() => { active.promise = null; });
-        return active.promise;
+        };
+        activeEntry.promise = runScope();
+        return activeEntry.promise;
     }
 
     private async publishMachineControlReadinessWhenReady(params: Readonly<{

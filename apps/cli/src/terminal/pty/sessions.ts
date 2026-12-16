@@ -483,6 +483,9 @@ export function createTerminalPtySessionManager(params: Readonly<{
 
   const sessionsById = new Map<string, PtySession>();
   const endedSessionsById = new Map<string, PtySession>();
+  const endedBufferedSessionIds = new Set<string>();
+  let endedRetainedBytes = 0;
+  const maxEndedRetainedBytes = Math.max(1, Math.trunc(config.bufferMaxBytes));
   const terminalIdByKey = new Map<string, string>();
   const liveWorkListeners = new Set<() => void>();
   const getSession = (terminalId: string): PtySession | undefined =>
@@ -498,6 +501,18 @@ export function createTerminalPtySessionManager(params: Readonly<{
     }
     session.disposables.length = 0;
   };
+  const releaseEndedSessionBuffer = (session: PtySession): void => {
+    const bounds = session.byteRing.bounds();
+    if (endedBufferedSessionIds.delete(session.terminalId)) {
+      endedRetainedBytes = Math.max(0, endedRetainedBytes - bounds.retainedBytes);
+    }
+    if (bounds.chunkCount > 0) {
+      metrics.recordChunksDropped(bounds.chunkCount);
+    }
+    session.byteRing.clear();
+    session.controlFrames.length = 0;
+    session.rendererAcks.clear();
+  };
   const settleEndedSession = (session: PtySession): void => {
     if (!session.ended || session.finiteHold || session.stopPending || session.stopUnconfirmed) return;
     if (!session.serviceOwned) {
@@ -505,6 +520,26 @@ export function createTerminalPtySessionManager(params: Readonly<{
     }
     if (sessionsById.delete(session.terminalId)) {
       endedSessionsById.set(session.terminalId, session);
+      // The service owner can still read output after exit and releases it on retirement.
+      if (session.serviceOwned) return;
+      const retainedBytes = session.byteRing.bounds().retainedBytes;
+      if (retainedBytes > 0) {
+        endedBufferedSessionIds.add(session.terminalId);
+        endedRetainedBytes += retainedBytes;
+        // Reuse the canonical bufferMaxBytes budget across settled ended sessions so
+        // unique-key exits cannot retain unbounded byteRing buffers. Never evict the
+        // session that just settled; evicted sessions surface an observable
+        // ring_overflow gap while preserving exit metadata.
+        for (const oldestId of endedBufferedSessionIds) {
+          if (endedRetainedBytes <= maxEndedRetainedBytes || oldestId === session.terminalId) break;
+          const oldest = endedSessionsById.get(oldestId);
+          if (oldest) releaseEndedSessionBuffer(oldest);
+          else endedBufferedSessionIds.delete(oldestId);
+        }
+      } else {
+        session.controlFrames.length = 0;
+        session.rendererAcks.clear();
+      }
     }
   };
   let disposed = false;
@@ -600,6 +635,9 @@ export function createTerminalPtySessionManager(params: Readonly<{
     session.pty = null;
     session.urlDetector = undefined;
     session.decoder = undefined;
+    if (endedBufferedSessionIds.delete(session.terminalId)) {
+      endedRetainedBytes = Math.max(0, endedRetainedBytes - session.byteRing.bounds().retainedBytes);
+    }
     session.byteRing.clear();
     sessionsById.delete(session.terminalId);
     endedSessionsById.delete(session.terminalId);

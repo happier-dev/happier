@@ -58,8 +58,12 @@ function holdExecutionScope(input: ScopeBinding, value: ReturnType<typeof bindin
   };
 }
 
-export async function listWorkflowRequesterCredentialScopes(input: Omit<ScopeBinding, 'scopeId'>) {
-  return await listRequesterSessionCredentialBindings({ ...input, scope: 'workflow_trigger' });
+export async function listWorkflowRequesterCredentialScopes(input: Omit<ScopeBinding, 'scopeId'> & Readonly<{ scopeId?: string }>) {
+  return await listRequesterSessionCredentialBindings({
+    ...input,
+    ...(input.scopeId !== undefined ? { sessionId: input.scopeId } : {}),
+    scope: 'workflow_trigger',
+  });
 }
 
 type AutomationScopeBinding = Omit<ScopeBinding, 'scopeId'> & Readonly<{ automationId: string; accountId: string }>;

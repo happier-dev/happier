@@ -250,6 +250,19 @@ describe('TerminalPtySessionManager leak and single-buffer contracts', () => {
       expect(page1.page.text + page2.page.text).toBe('line-1\nhello 世界🚀\n');
 
       pty.emitExit({ exitCode: 0 });
+
+      // A settled interactive terminal can exhaust its own retention budget while the
+      // finished service handle still owns its output.
+      const interactive = await manager.ensure({ terminalKey: 'interactive-after-service', cwd: '/project' });
+      if (!interactive.ok) throw new Error(interactive.errorCode);
+      const terminal = provider.spawned[1]!.pty;
+      const payload = 'x'.repeat(64 * 1024);
+      if (platform === 'win32') terminal.emitString(payload);
+      else terminal.emitBytes(Buffer.from(payload));
+      terminal.emitExit({ exitCode: 0 });
+      expect(manager.readByteStream({ terminalId: interactive.terminalId, byteOffset: 0, maxBytes: 64 * 1024, maxFrames: 256 }))
+        .toMatchObject({ ok: true, done: true });
+
       const result = await service.process.wait();
       expect(Buffer.from(result.stdout).toString('utf8')).toBe('line-1\nhello 世界🚀\n');
       expect(result.termination.observed).toEqual({ kind: 'exit', exitCode: 0 });
