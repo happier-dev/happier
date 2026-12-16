@@ -72,8 +72,8 @@ describe('Claude SDK turn failure diagnostics', () => {
             initialModelId: 'deepseek-v4-flash', providerModel: { id: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash' },
             publishTranscriptMessages: true,
         }), { kind: 'create', sessionId, cwd: '/tmp/claude-diagnostics' }, {
-            services: { exec: exec.service }, session: { services: {
-                activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+            services: { exec: exec.service, logger: ctx.logger }, session: { services: {
+                activeInput: { bind: () => ({ dispose() {} }), publishStatus: vi.fn() }, models: { bind: () => ({ dispose() {} }) },
             } },
         } as unknown as AgentSessionRuntimeContext);
         const terminal: AgentSessionRuntimeEvent[] = [];
@@ -416,8 +416,8 @@ describe('Claude SDK turn failure diagnostics', () => {
         });
         const native = createClaudeNativeSessionRuntimeFromOperations(operations,
             { kind: 'create', sessionId: 'weekly-limit-session', cwd: '/tmp/claude-diagnostics' },
-            { services: { exec: exec.service }, session: { services: {
-                activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+            { services: { exec: exec.service, logger: ctx.logger }, session: { services: {
+                activeInput: { bind: () => ({ dispose() {} }), publishStatus: vi.fn() }, models: { bind: () => ({ dispose() {} }) },
             } } } as unknown as AgentSessionRuntimeContext);
         const events: AgentSessionRuntimeEvent[] = [];
         native.watch(event => events.push(event));
@@ -459,8 +459,8 @@ describe('Claude SDK turn failure diagnostics', () => {
         });
         // External host services are the boundary; both SDK and native event owners remain real.
         const context = {
-            services: { exec: exec.service },
-            session: { services: { activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) } } },
+            services: { exec: exec.service, logger: ctx.logger },
+            session: { services: { activeInput: { bind: () => ({ dispose() {} }), publishStatus: vi.fn() }, models: { bind: () => ({ dispose() {} }) } } },
         } as unknown as AgentSessionRuntimeContext;
         const native = createClaudeNativeSessionRuntimeFromOperations(operations,
             { kind: 'create', sessionId: 'diagnostic-session', cwd: '/tmp/claude-diagnostics',
@@ -588,7 +588,7 @@ it.each(['proven', 'unavailable', 'profile', 'rekey'] as const)('retains the dis
     ? {kind: 'profile', serviceId: 'claude-subscription', profileId: 'launch-profile', credentialRevision: 'csr_abcdefghijklmnopqrstuv'}
     : {kind: 'group', serviceId: 'claude-subscription', groupId: 'pool', activeProfileId: 'launch-profile', fallbackProfileId: 'launch-profile', generation: 3, credentialRevision: 'csr_abcdefghijklmnopqrstuv'}])};
   const operations = createClaudeAgentSdkTurnOperations({ctx, directory: '/tmp/issued-test', launchEnv, happierSessionId: 'issued-session', permissionMode: 'default'});
-  const context = {services: {exec: exec.service}, session: {services: {activeInput: {bind: () => ({dispose() {}})}, models: {bind: () => ({dispose() {}})}}}} as unknown as AgentSessionRuntimeContext;
+  const context = {services: {exec: exec.service, logger: ctx.logger}, session: {services: {activeInput: {bind: () => ({dispose() {}}), publishStatus: vi.fn()}, models: {bind: () => ({dispose() {}})}}}} as unknown as AgentSessionRuntimeContext;
   const native = createClaudeNativeSessionRuntimeFromOperations(operations, {kind: 'create', sessionId: 'issued-session', cwd: '/tmp/issued-test', launchEnvironment: {values: launchEnv, unset: []}}, context);
   const events: AgentSessionRuntimeEvent[] = [];
   native.watch(event => events.push(event));

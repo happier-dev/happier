@@ -1,5 +1,4 @@
 import { isSessionRuntimeRunning } from '@/sync/domains/session/attention/runtimePresentation';
-import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import { isNonSteerablePromptPayload } from '@happier-dev/protocol/sessions/messages/special-commands';
 import type { PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { SessionInactiveResumePolicy } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -11,10 +10,6 @@ import {
 } from '@/utils/system/versionUtils';
 import { isSessionExclusiveLocalControl } from '@/sync/domains/session/control/sessionLocalControl';
 import { deriveSessionInputReadinessState } from '@/sync/domains/session/control/deriveSessionInputReadinessState';
-import {
-    getAgentCore,
-    isBundledAgentId,
-} from '@/agents/registry/registryCore';
 import type { AgentSessionComposerNonSteerableReason } from '@/agents/registry/registryUiBehavior';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 
@@ -65,25 +60,20 @@ type SessionSubmitRuntimeState = Readonly<{
     isRunning: boolean;
 }>;
 
-function getProviderInFlightSteerSupported(session: Session | null): boolean {
-    const agentId = resolveAgentIdFromSessionMetadata(
-        session ? readSessionOwnerMetadataView(session) : null,
-    );
-    if (!agentId || !isBundledAgentId(agentId)) return false;
-    const core = getAgentCore(agentId);
-    return core !== null && core.runtimeInput?.inFlightSteerSupported === true;
+export function readSessionInFlightSteerCapabilities(session: Session | null): Readonly<{
+    inFlightSteerSupported: boolean;
+    inFlightSteerAvailable: boolean;
+}> {
+    const capabilities = session?.agentState?.capabilities;
+    return {
+        inFlightSteerSupported: (capabilities?.inFlightSteerSupported ?? capabilities?.inFlightSteer) === true,
+        inFlightSteerAvailable: (capabilities?.inFlightSteerAvailable ?? capabilities?.inFlightSteer) === true,
+    };
 }
 
 function deriveSubmitRuntimeState(session: Session | null, nowMs: number): SessionSubmitRuntimeState {
     const localControlBlocksDirectSubmit = isSessionExclusiveLocalControl(session);
-    const capabilities = session?.agentState?.capabilities;
-    const providerInFlightSteerSupported = getProviderInFlightSteerSupported(session);
-    const inFlightSteerSupported = capabilities?.inFlightSteerSupported
-        ?? capabilities?.inFlightSteer
-        ?? providerInFlightSteerSupported;
-    const inFlightSteerAvailable = capabilities?.inFlightSteerAvailable
-        ?? capabilities?.inFlightSteer
-        ?? providerInFlightSteerSupported;
+    const { inFlightSteerSupported, inFlightSteerAvailable } = readSessionInFlightSteerCapabilities(session);
     const inputReadiness = deriveSessionInputReadinessState({
         id: session?.id,
         serverId: session?.serverId,
@@ -468,9 +458,8 @@ export function canSteerUserMessageNow(opts: { session: Session | null; nowMs?: 
 
 export function supportsInFlightSteerUserMessage(opts: { session: Session | null }): boolean {
     const { session } = opts;
-    const capabilities = session?.agentState?.capabilities;
     return session !== null && isSessionRuntimeRunning(session) && session.agentState?.controlledByUser !== true
-        && (capabilities?.inFlightSteerSupported ?? capabilities?.inFlightSteer ?? getProviderInFlightSteerSupported(session)) === true;
+        && readSessionInFlightSteerCapabilities(session).inFlightSteerSupported;
 }
 const COMPOSER_SEND_MODES = ['agent_queue', 'server_pending', 'interrupt'] as const;
 const COMPOSER_SEND_MODES_WITHOUT_STEER = ['server_pending', 'interrupt'] as const;

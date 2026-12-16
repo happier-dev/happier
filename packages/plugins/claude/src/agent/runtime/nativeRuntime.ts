@@ -166,6 +166,7 @@ export type ClaudeNativeSessionOperations = ClaudeRuntimeTurnOperations & Readon
   /** Adopts a held Agent once someone watches this runtime (its adopted turn is published then). */
   startHeldAgentAdoption?: () => void;
   canSteerPrompt?: () => boolean;
+  setSteerAvailabilityListener?: (listener: ((available: boolean) => void) | null) => void;
   canInterruptForPendingInput?: () => boolean;
   notifyPromptQueuedDuringTurn?: () => void;
   applyConfigDeltaInFlight?: (
@@ -786,6 +787,23 @@ export function createClaudeNativeSessionRuntimeFromOperations(
           };
     },
   });
+  operations.setSteerAvailabilityListener?.((steerAvailable) => {
+    try {
+      context.session.services.activeInput.publishStatus({
+        steerAvailable,
+        steerUnavailableReason: steerAvailable ? null : 'turn_settling',
+        stateUpdatedAtMs: Date.now(),
+        terminalComposerDraftPresent: false,
+        terminalComposerClearSupported: false,
+        inFlightConfigurationApplySupported: false,
+        pendingInputInterruptAndRunLocalId: null,
+        pendingInputInterruptAndRunStateAt: null,
+      });
+    } catch {
+      // Publication can retire before the SDK finishes its current turn.
+      context.services?.logger.debug('Claude SDK active-input status publication unavailable');
+    }
+  });
   const modelsBinding = context.session.services.models.bind({
     read: readModels,
     subscribe(listener) {
@@ -1172,6 +1190,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
       unsubscribeActivity();
       unsubscribeEffectiveModel();
       unsubscribeUsageObservation();
+      operations.setSteerAvailabilityListener?.(null);
       activeInputBinding?.dispose();
       modelsBinding?.dispose();
       modelListeners.clear();

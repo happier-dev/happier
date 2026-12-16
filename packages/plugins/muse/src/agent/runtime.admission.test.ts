@@ -1,10 +1,14 @@
-import { expect, it } from 'vitest';
-import { readFile } from 'node:fs/promises';
+import { expect, it, vi } from 'vitest';
+import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { createAgentSessionRuntimeHarness } from '@happier-dev/plugin-sdk/testing';
 import { buildWorkflowRunSystemRecordLocalId, SessionWorkflowRunSnapshotV1Schema, SessionWorkflowActivityHeadlineV1Schema,
   SessionAgentActivityHeadlineV1Schema } from '@happier-dev/plugin-sdk/sessions/work-state';
 import { createApiSessionSocketStub, createSessionRuntimeActivityHomeStub, createSessionTranscriptHomeStub, resolveApiSessionSocketDefaultAck } from '@/testkit/backends/apiSessionSocketHarness';
+import { bindNativeSessionSteerClaim } from '@/testkit/backends/nativeSessionSteerClaim.composed.test-support';
+import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { projectRuntimeTranscriptEvent } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
 import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecycle';
 import { resolveSessionRuntimeIssueSignInRecovery, SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -13,6 +17,7 @@ import { createAdmittedMuseSessionFixture, MUSE_SESSION_FIXTURE_MACHINE_ID } fro
 import { readMuseLoginRecording } from './testkit/mspProcess.js';
 import { readMuseRecord } from './events.js';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
+import { PLUGIN_MANIFEST } from '../manifest.js';
 
 // Only the remote Socket.IO boundary is replaced; the Session client remains real.
 const socketObservations = { committed: [] as unknown[], acknowledgments: [] as unknown[],
@@ -130,6 +135,128 @@ it.each([undefined, 'default'])('admits Muse with model %s and streams one nativ
   }
 });
 
+
+it.each(['terminal result', 'disposal', 'host Stop and reopen'] as const)('withdraws live Muse steer readiness on %s', async (settlement) => {
+  const recording = readMuseRecord(await readMuseLoginRecording());
+  const rows = Array.isArray(recording.rows) ? recording.rows.map(readMuseRecord) : [];
+  const start = rows.findIndex(row => row.direction === 'send' && readMuseRecord(row.message).method === 'turn/start');
+  const request = readMuseRecord(rows[start]?.message);
+  const startReply = rows.find(row => row.direction === 'recv' && readMuseRecord(row.message).id === request.id);
+  const result = readMuseRecord(readMuseRecord(startReply?.message).result);
+  const turnStarted = rows.findIndex(row => readMuseRecord(row.message).method === 'turn/started');
+  const terminal = rows.slice(turnStarted + 1).filter(row => {
+    const message = readMuseRecord(row.message);
+    return message.method === 'turn/completed'
+      || (message.method === 'session/statusChanged' && readMuseRecord(message.params).status === 'idle');
+  });
+  const nativeTurnId = result.turnId;
+  expect(typeof nativeTurnId).toBe('string');
+  expect(terminal).toHaveLength(2);
+  // Hold the captured terminal notifications at the process boundary. Model an
+  // accepted MSP steer response with the same native turn as the captured Start.
+  const steerIntents = ['steer_now', 'steer_if_active'] as const;
+  const heldRecording = { ...recording, rows: [
+    ...rows.slice(0, turnStarted + 1),
+    { direction: 'send', message: { ...request, id: 'steer-fixture', method: 'turn/steer',
+      params: { ...readMuseRecord(request.params), commandId: 'steer-fixture-command' } } },
+    { direction: 'recv', message: { jsonrpc: '2.0', id: 'steer-fixture',
+      result: { ...result, commandId: 'steer-fixture-command', startedNewTurn: false, disposition: 'steered' } } },
+  ] };
+  const scratch = await mkdtemp(join(tmpdir(), 'happier-muse-steer-'));
+  const notice = join(scratch, 'native-notifications.json');
+  const events = createAgentSessionRuntimeHarness();
+  const fixture = await createAdmittedMuseSessionFixture({ native: { recording: heldRecording, nativeNotificationPath: notice } });
+  let claim: ReturnType<typeof bindNativeSessionSteerClaim> | undefined;
+  try {
+    const sessionId = 'host-admitted-muse';
+    const cwd = process.cwd();
+    const session = await fixture.open({ kind: 'create', sessionId, cwd });
+    const capabilities = readAgentSessionCapabilities(PLUGIN_MANIFEST.contributes.agents?.find(agent => agent.id === 'muse'));
+    if (!capabilities) throw new Error('Expected the Muse Session declaration');
+    const pendingClaim = bindNativeSessionSteerClaim({ session, sessionId, cwd, capabilities,
+      context: fixture.context, publications: fixture.publications, abortSessionScope: fixture.abortSessionScope,
+      readAgentState: () => fixture.host.getAgentStateSnapshot() });
+    claim = pendingClaim;
+    pendingClaim.host.subscribeRuntimeEvents(events.recordRuntimeEvent);
+    const binding = fixture.publications.readActiveInputBinding();
+    expect(binding?.canSteer()).toBe(false);
+    const turnId = 'muse-incumbent';
+    await fixture.run(() => pendingClaim.host.sendTurnPrompt('Start the incumbent', { localId: 'muse-first', turnId }));
+    const started = await events.until('turn-start');
+    if (started.kind !== 'turn-start' || !started.agentTurnId) throw new Error('Expected the observed native turn ID');
+    expect(started.turnId).toBe(turnId);
+    expect(pendingClaim.host.canSteerPrompt?.()).toBe(true);
+    await vi.waitFor(() => expect(fixture.host.getAgentStateSnapshot()?.capabilities?.inFlightSteerAvailable).toBe(true));
+    for (const kind of steerIntents) {
+      const selected = pendingClaim.select(kind, { v: 1, kind });
+      if (!('providerAction' in selected)) throw new Error(`Pending refused ${kind}`);
+      expect(selected.providerAction).toBe('steer');
+      await fixture.run(() => pendingClaim.host.steerInFlightTurn(kind, { localId: selected.localId }));
+    }
+    const audit = await fixture.waitForAudit(value => value.methods.filter(method => method === 'turn/steer').length === 2);
+    expect(audit.methods.filter(method => method.startsWith('turn/'))).toEqual(['turn/start', 'turn/steer', 'turn/steer']);
+    expect(audit.commandTargets.filter(target => target.method === 'turn/steer').map(target => target.expectedTurnId))
+      .toEqual([started.agentTurnId, started.agentTurnId]);
+    expect(audit.turnInputs.slice(1)).toEqual(steerIntents.map(text => [{ type: 'text', text }]));
+    if (settlement === 'host Stop and reopen') {
+      const providerSessionId = readMuseRecord(readMuseRecord(session.runtimeDescriptorV1).agent).providerSessionId;
+      if (typeof providerSessionId !== 'string') throw new Error('Expected the opened native Muse Session identity');
+      await fixture.run(() => pendingClaim.stop(() => fixture.host.retireUndispatchedProviderInput()));
+      expect(fixture.context.signal.aborted).toBe(true);
+      expect(fixture.publications.readActiveInputBinding()).toBeNull();
+      const storedAgentState = fixture.host.getAgentStateSnapshot();
+      expect(storedAgentState?.capabilities?.inFlightSteerAvailable).toBe(true);
+
+      const readCapture = async (name: string) => readMuseRecord(JSON.parse(await readFile(
+        new URL(`./testkit/fixtures/${name}.json`, import.meta.url), 'utf8')));
+      const resume = await readCapture('isolated-resume-fork-after');
+      const pending = await readCapture('isolated-empty-pending');
+      if (!Array.isArray(resume.rows) || !Array.isArray(pending.rows)) throw new Error('Expected Muse resume recordings');
+      const [initialize, initializedResponse, initialized, resumeRequest, resumeResponse] = resume.rows.map(readMuseRecord);
+      const resumeMessage = readMuseRecord(resumeResponse.message);
+      const resumeResult = readMuseRecord(resumeMessage.result);
+      // Resume the initial process's Session in a new process after its interrupted turn.
+      const reopenedRecording = { rows: [initialize, initializedResponse, initialized, resumeRequest, {
+        ...resumeResponse, message: { ...resumeMessage, result: { ...resumeResult,
+          session: { ...readMuseRecord(resumeResult.session), sessionId: providerSessionId },
+          history: { ...readMuseRecord(resumeResult.history), items: [] }, lastTurn: null,
+        } },
+      }, ...pending.rows] };
+      const reopened = await createAdmittedMuseSessionFixture({ sessionId, cwd, storedAgentState,
+        native: { recording: reopenedRecording } });
+      try {
+        expect(reopened.host.getAgentStateSnapshot()?.capabilities?.inFlightSteerAvailable).toBe(true);
+        const resumed = await reopened.open({ kind: 'resume', sessionId, cwd, providerSessionId, strictNativeResumeIdentity: true });
+        expect(resumed.runtimeDescriptorV1).toMatchObject({ agent: { providerSessionId } });
+        expect(reopened.publications.readActiveInputBinding()?.canSteer()).toBe(false);
+        await vi.waitFor(() => expect(reopened.host.getAgentStateSnapshot()?.capabilities?.inFlightSteerAvailable,
+          'reopened Muse must replace stale persisted Steer readiness').toBe(false));
+        expect((await reopened.readAudit()).methods).not.toContain('turn/start');
+      } finally {
+        await reopened.dispose();
+      }
+      return;
+    }
+    if (settlement === 'disposal') {
+      await session.dispose();
+      expect(fixture.publications.readActiveInputBinding()).toBeNull();
+    } else {
+      await writeFile(`${notice}.tmp`, JSON.stringify(terminal.map(row => row.message)));
+      await rename(`${notice}.tmp`, notice);
+      await events.until('turn-complete');
+      events.expectExactlyOneTerminalEvent({ turnId });
+      expect(pendingClaim.select('idle-input', { v: 1, kind: 'steer_if_active' }))
+        .toEqual({ localId: 'idle-input', providerAction: 'send' });
+    }
+    await vi.waitFor(() => expect(fixture.host.getAgentStateSnapshot()?.capabilities?.inFlightSteerAvailable).toBe(false));
+    expect(binding?.canSteer()).toBe(false);
+  } finally {
+    await claim?.host.resetOrDisposeRuntime('session_closed');
+    events.dispose();
+    await fixture.dispose();
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
 
 it('publishes observed native tool results and inference usage without a foreground terminal', async () => {
   const recording: JsonValue = JSON.parse(await readFile(new URL('./testkit/fixtures/mcp.json', import.meta.url), 'utf8'));

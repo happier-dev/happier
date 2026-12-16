@@ -6,6 +6,7 @@ import { resolve } from 'node:path';
 
 import { configDefaults, defineConfig } from 'vitest/config';
 import { createWorkspaceHostSourceAlias, createWorkspacePackageSourcesPlugin, readHostWorkspacePackageSpecs } from '../../../scripts/testing/vitestWorkspacePackageResolution';
+import { serverWorkspacePackageSourcesPlugin } from '../../../apps/server/vitestWorkspacePackageResolution';
 
 const uiSources = resolve(__dirname, '../../../apps/ui/sources');
 const uiDev = (path: string): string => resolve(uiSources, 'dev', path);
@@ -15,7 +16,7 @@ const workspacePackages = readHostWorkspacePackageSpecs(resolve(__dirname, '../.
 
 export default defineConfig({
   optimizeDeps: { exclude: workspacePackages.map(spec => spec.packageName) },
-  plugins: [createWorkspacePackageSourcesPlugin(workspacePackages)],
+  plugins: [createWorkspacePackageSourcesPlugin(workspacePackages), serverWorkspacePackageSourcesPlugin],
   define: {
     __DEV__: false,
   },

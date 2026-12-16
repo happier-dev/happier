@@ -35,6 +35,7 @@ import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import { loadRetainedAgentRuntimeLeaf } from '@/plugins/runtime/runner/loadRetainedAgentRuntimeLeaf';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import type { PlainSessionFixture } from '@/testkit/backends/sessionFixtures';
 import { createAccountEncryptionCurrentnessFixture, createPlainSessionFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -54,6 +55,7 @@ export async function createAdmittedMuseSessionFixture(options: Readonly<{
   /** Real credential/usage HTTP clients consume this Home response. */
   usageCredential?: QualifiedConnectedAccountCredentialSnapshotV4;
   sessionId?: string;
+  storedAgentState?: PlainSessionFixture['agentState'];
   createSessionSocketTransport?: ApiSessionClientOptions['transport']['createSessionSocketTransport'];
   /** Reuse the actual foreground-admitted registry, retaining its Account owner. */
   admittedRuntime?: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
@@ -87,7 +89,7 @@ export async function createAdmittedMuseSessionFixture(options: Readonly<{
   });
   const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.sig`;
   const credentials = { token, encryption: null };
-  const initialSession = createPlainSessionFixture({ id: sessionId });
+  const initialSession = createPlainSessionFixture({ id: sessionId, agentState: options.storedAgentState ?? null });
   const tuple = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
     metadata: initialSession.metadata, agentState: initialSession.agentState, storedContentMode: 'plain' });
   const row = createSessionRecordFixture({ id: sessionId, metadataLayoutVersion: 1,
@@ -295,7 +297,8 @@ export async function createAdmittedMuseSessionFixture(options: Readonly<{
       }, sessionId, directory: cwd, signal, happyHomeDir: admitted.happyHomeDir,
     });
     publications = createNativeAgentSessionPublications({ agentId, session: host, signal,
-      isCurrent: lease.isCurrent, supportsInFlightSteer: false,
+      isCurrent: lease.isCurrent,
+      supportsInFlightSteer: readAgentSessionCapabilities(resolution.agent.richDefinition?.definition)?.delivery.includes('steer') === true,
     });
     const sessionServices = createNativeAgentSessionHostServices({ owners, agentId, sessionId,
       directory: cwd, signal, isCurrent: lease.isCurrent, session: host,
@@ -339,6 +342,7 @@ export async function createAdmittedMuseSessionFixture(options: Readonly<{
         session = await runWithServerHttpBaseUrl(serverUrl, () => runtime.sessions!.open(request, context));
         return session;
       },
+      abortSessionScope() { controller.abort(); },
       async closeSession() { await session?.dispose(); session = undefined; },
       async readAudit() { return await readMuseMspProcessAudit(auditPath); },
       async waitForAudit(accept: (audit: MuseMspProcessAudit) => boolean, options?: { signal?: AbortSignal }) {

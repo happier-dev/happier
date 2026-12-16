@@ -1,7 +1,7 @@
 import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { createSdkExecFixture, createPluginContextFixture, createTerminalHostFixture, createEventsFixture } from '../../engine.testkit.js';
 import { createClaudeAgentSdkTurnOperations } from './session.js';
 import { createClaudeNativeSessionRuntimeFromOperations } from '../../nativeRuntime.js';
@@ -24,8 +24,8 @@ it('preserves a native managed-policy rejection at the public Session boundary w
   operations.setOnPromptDeliveryOutcome(outcome => { deliveries.push(outcome); });
   const runtime = createClaudeNativeSessionRuntimeFromOperations(operations,
     { kind: 'create', sessionId: 'managed-policy', cwd: root }, {
-      services: { exec: exec.service },
-      session: { services: { activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) } } },
+      services: { exec: exec.service, logger: ctx.logger },
+      session: { services: { activeInput: { bind: () => ({ dispose() {} }), publishStatus: vi.fn() }, models: { bind: () => ({ dispose() {} }) } } },
     } as unknown as AgentSessionRuntimeContext);
   try {
     const terminal = await runtime.prepareTerminalPresentation!();

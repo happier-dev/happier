@@ -11,6 +11,7 @@ import type {
 import type {
   AgentSessionConfigurationSnapshot,
   AgentSessionRuntime,
+  AgentSessionRuntimeContext,
   AgentSessionRuntimeEvent,
   AgentSessionSendRequest,
   AgentSessionModelsSource,
@@ -29,6 +30,10 @@ import { ServerBoundPermissionRpcHandlerManager } from '@/agent/permissions/test
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { createNativeAgentSessionServices } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionInteractions';
+import { createNativeAgentSessionPublications } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications';
+import type { AgentState } from '@/api/types';
+import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
+import { bindNativeSessionSteerClaim } from '@/testkit/backends/nativeSessionSteerClaim.composed.test-support';
 
 import {
   PI_REQUEST_AUTH_CAPABILITY_PATH_ENV,
@@ -38,6 +43,7 @@ import {
 import { buildPiCompletedContextCompactionPayload, type PiRuntimeEvent } from './events.js';
 import { createPiExecutionRunConversation, createPiRuntimeOperations } from './operations.js';
 import { PI_ASSISTANT_USAGE_RECORD_TYPE } from '../../tools/extensionSource.js';
+import { PLUGIN_MANIFEST } from '../../../manifest.js';
 import recordedMcp from '../../transcripts/__fixtures__/pi-rpc-mcp-0.82.1.json';
 import recordedDelivery from '../../transcripts/__fixtures__/pi-rpc-mcp-delivery-0.82.1.json';
 
@@ -1084,6 +1090,88 @@ describe('createPiRuntimeOperations', () => {
     ]);
 
     await runtime.dispose();
+  });
+
+  it('lets the host claim both Steer intents for one Pi turn and send on idle', async () => {
+    const capture: Capture = { specs: [], written: [] };
+    const definition = PLUGIN_MANIFEST.contributes.agents[0];
+    const capabilities = readAgentSessionCapabilities(definition);
+    if (!definition || !capabilities) throw new Error('Expected the Pi Session declaration');
+    const signal = new AbortController().signal;
+    const context = { signal, agent: { id: definition.id } } as AgentSessionRuntimeContext;
+    let agentState: AgentState = {};
+    const publications = createNativeAgentSessionPublications({ agentId: definition.id, signal, isCurrent: () => true,
+      supportsInFlightSteer: capabilities.delivery.includes('steer'),
+      session: { updateAgentState(updater) { agentState = updater(agentState); } } });
+    const runtime = await createRuntime(capture);
+    const claim = bindNativeSessionSteerClaim({ session: runtime, sessionId: 'happier-session-1', cwd: '/tmp/pi-workspace',
+      context, capabilities, publications, readAgentState: () => agentState });
+    const observed: AgentSessionRuntimeEvent[] = [];
+    const unsubscribe = claim.host.subscribeRuntimeEvents(event => observed.push(event));
+    async function ackPrompt(count: number) {
+      await waitForWrittenCount(capture, count);
+      await ackLastCommand(capture);
+    }
+    async function finishPrompt(text: string) {
+      const message = { role: 'assistant', content: [{ type: 'text', text }] };
+      await emit(capture, {
+        type: 'message_update',
+        assistantMessageEvent: { type: 'text_delta', delta: text },
+        message,
+      });
+      await emit(capture, { type: 'message_end', message });
+      await emit(capture, { type: 'agent_end', willRetry: false });
+    }
+    try {
+      const turnId = 'pi-incumbent';
+      await Promise.all([claim.host.sendTurnPrompt('start Pi', { localId: 'pi-first', turnId }), ackPrompt(1)]);
+      await emit(capture, { type: 'agent_start' });
+      expect(claim.host.canSteerPrompt?.()).toBe(true);
+      expect(agentState.capabilities?.inFlightSteerAvailable).toBe(true);
+
+      for (const [index, kind] of (['steer_now', 'steer_if_active'] as const).entries()) {
+        const selected = claim.select(kind, { v: 1, kind });
+        if (!('providerAction' in selected)) throw new Error(`Pending refused ${kind}`);
+        expect(selected.providerAction).toBe('steer');
+        await Promise.all([claim.host.steerInFlightTurn(kind, { localId: selected.localId }), ackPrompt(index + 2)]);
+      }
+      expect(capture.written).toMatchObject([
+        { type: 'prompt', message: 'start Pi' },
+        { type: 'prompt', message: 'steer_now', streamingBehavior: 'steer' },
+        { type: 'prompt', message: 'steer_if_active', streamingBehavior: 'steer' },
+      ]);
+      await finishPrompt('Finished the incumbent.');
+      await vi.waitFor(() => {
+        const lifecycle = observed.filter(event => event.kind === 'turn-start' || event.kind === 'turn-complete'
+          || event.kind === 'turn-cancelled' || event.kind === 'turn-failed');
+        expect(lifecycle).toMatchObject([{ kind: 'turn-start', turnId }, { kind: 'turn-complete', turnId }]);
+      });
+      expect(agentState.capabilities?.inFlightSteerAvailable).toBe(false);
+      const idleInput = claim.select('idle-input', { v: 1, kind: 'steer_if_active' });
+      if (!('providerAction' in idleInput)) throw new Error('Pending refused idle input');
+      expect(idleInput).toEqual({ localId: 'idle-input', providerAction: 'send' });
+      const idleTurnId = 'pi-idle';
+      await Promise.all([
+        claim.host.sendTurnPrompt('Input after the incumbent', { localId: idleInput.localId, turnId: idleTurnId }),
+        ackPrompt(4),
+      ]);
+      expect(capture.written.at(-1)).toMatchObject({ type: 'prompt', message: 'Input after the incumbent' });
+      await emit(capture, { type: 'agent_start' });
+      await finishPrompt('Finished the idle input.');
+      await vi.waitFor(() => {
+        expect(observed.filter(event => event.kind === 'turn-start' || event.kind === 'turn-complete'
+          || event.kind === 'turn-cancelled' || event.kind === 'turn-failed')).toMatchObject([
+          { kind: 'turn-start', turnId },
+          { kind: 'turn-complete', turnId },
+          { kind: 'turn-start', turnId: idleTurnId },
+          { kind: 'turn-complete', turnId: idleTurnId },
+        ]);
+      });
+    } finally {
+      unsubscribe();
+      await claim.host.resetOrDisposeRuntime('session_closed');
+      publications.dispose();
+    }
   });
 
   it.each([

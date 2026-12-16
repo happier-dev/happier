@@ -528,9 +528,9 @@ describe('SDK workflow hook resumption', () => {
       permissionMode: 'default', enableSessionWorkState: true, enableSessionResumability: true,
     });
     const context = {
-      services: { exec: exec.service },
+      services: { exec: exec.service, logger: ctx.logger },
       session: { services: {
-        activeInput: { bind: () => ({ dispose() {} }) },
+        activeInput: { bind: () => ({ dispose() {} }), publishStatus: vi.fn() },
         models: { bind: () => ({ dispose() {} }) },
       } },
     } as unknown as AgentSessionRuntimeContext;
@@ -631,7 +631,7 @@ describe('SDK workflow hook resumption', () => {
     });
     // Host service registration is an external boundary; the native adapter and ledger stay real.
     const context = { session: { services: {
-      activeInput: { bind: () => ({ dispose() {} }) },
+      activeInput: { bind: () => ({ dispose() {} }), publishStatus: vi.fn() },
       models: { bind: () => ({ dispose() {} }) },
     } } } as unknown as AgentSessionRuntimeContext;
     const session = createClaudeNativeSessionRuntimeFromOperations(runtime, {
@@ -706,7 +706,7 @@ describe('SDK workflow hook resumption', () => {
     });
     // Host registration services are genuine boundaries; the SDK operations and adapter stay real.
     const context = { session: { services: {
-      activeInput: { bind: () => ({ dispose() {} }) },
+      activeInput: { bind: () => ({ dispose() {} }), publishStatus: vi.fn() },
       models: { bind: () => ({ dispose() {} }) },
     } } } as unknown as AgentSessionRuntimeContext;
     const session = createClaudeNativeSessionRuntimeFromOperations(runtime, {

@@ -827,6 +827,8 @@ export type ClaudeAgentSdkNativeOperations = ClaudeRuntimeTurnOperations & Reado
     compact: NonNullable<AgentSessionRuntime['compact']>;
     conversationRollback?: AgentSessionConversationRollbackControl;
     isTurnInFlight(): boolean;
+    canSteerPrompt(): boolean;
+    setSteerAvailabilityListener(listener: ((available: boolean) => void) | null): void;
     refreshSkills: NonNullable<AgentSessionRuntime['refreshSkills']>;
     observeSourceTranscript: NonNullable<AgentSessionRuntime['observeSourceTranscript']>;
     subscribeCanonicalAgentSessionEvents: ReturnType<typeof createClaudeRuntimeActivityPublisher>['subscribe'];
@@ -967,6 +969,14 @@ export function createClaudeAgentSdkTurnOperations(
     let preparedLocalHookBinding: LocalTerminalHookBinding | null = null;
 
     let runtimeDisposed = false;
+    let steerAvailabilityListener: ((available: boolean) => void) | null = null;
+    let lastSteerAvailability: boolean | undefined;
+    const readSteerQuery = () => !runtimeDisposed && turnInFlight && activeCompletion ? activeQuery : null;
+    const publishSteerAvailability = (available = readSteerQuery() !== null) => {
+        if (!steerAvailabilityListener || available === lastSteerAvailability) return;
+        lastSteerAvailability = available;
+        steerAvailabilityListener(available);
+    };
     let runtimeDisposePromise: Promise<void> | null = null;
     const pendingNativeStarts: Array<Readonly<{
         providerSessionId: string; payload: Readonly<Record<string, unknown>>; observedAt: number;
@@ -1764,6 +1774,7 @@ export function createClaudeAgentSdkTurnOperations(
             activeCompletion = null;
             turnInFlight = false;
         }
+        publishSteerAvailability();
         publishTerminal(mapSdkRuntimeEvent({
             message: turn.message,
             sessionId: readRuntimeEventSessionId(),
@@ -2003,6 +2014,7 @@ export function createClaudeAgentSdkTurnOperations(
         if (!completion) return;
         activeCompletion = null;
         turnInFlight = false;
+        publishSteerAvailability();
         lastTurnCompletionFailure = null;
         reconcileProviderTaskRuntimeActivityForCurrentQuery('user-cancelled');
         publishCancelledTurnTerminal(completion, 'user_request', currentTurnId);
@@ -2295,6 +2307,7 @@ export function createClaudeAgentSdkTurnOperations(
                         activeCompletion = null;
                         turnInFlight = false;
                     }
+                    publishSteerAvailability();
                     reconcileProviderTaskRuntimeActivityForCurrentQuery('provider-error');
                     publishProviderFailureTerminal(nextProviderFailure);
                     const providerError = createProviderFailureError(nextProviderFailure);
@@ -2417,6 +2430,7 @@ export function createClaudeAgentSdkTurnOperations(
                             activeCompletion = null;
                             turnInFlight = false;
                         }
+                        publishSteerAvailability();
                         reconcileProviderTaskRuntimeActivityForCurrentQuery('result-cancelled');
                         publishCancelledTerminal(cancellationReason);
                         lastTurnCompletionFailure = null;
@@ -2432,6 +2446,7 @@ export function createClaudeAgentSdkTurnOperations(
                         activeCompletion = null;
                         turnInFlight = false;
                     }
+                    publishSteerAvailability();
                     providerActivityLedger.completeQueryObservation(turnQuery);
                     reconcileProviderTaskRuntimeActivityForCurrentQuery('result-error');
                     const failure = buildResultFailureEvidence(message, rejectedAllowance);
@@ -2484,6 +2499,7 @@ export function createClaudeAgentSdkTurnOperations(
                 activeCompletion = null;
                 turnInFlight = false;
             }
+            publishSteerAvailability();
             if (!retainQueryForNextTurn && !backgroundQueries.has(turnQuery)) {
                 await turnQuery.dispose().catch(() => undefined);
             }
@@ -2574,6 +2590,7 @@ export function createClaudeAgentSdkTurnOperations(
         completion.promise.catch(() => undefined);
         activeCompletion = completion;
         activeQuery = query;
+        publishSteerAvailability();
         void consumeTurnMessages(query, completion, currentTurnId, launchEffort);
     }
 
@@ -2806,6 +2823,13 @@ export function createClaudeAgentSdkTurnOperations(
         compact: compactionControl.compact,
         ...(params.enableFileCheckpointing ? { conversationRollback } : {}),
         isTurnInFlight: () => turnInFlight,
+        canSteerPrompt: () => readSteerQuery() !== null,
+        setSteerAvailabilityListener(listener) {
+            if (!listener) publishSteerAvailability(false);
+            steerAvailabilityListener = listener;
+            lastSteerAvailability = undefined;
+            publishSteerAvailability();
+        },
         subscribeCanonicalAgentSessionEvents(listener) {
             compactionListeners.add(listener);
             const unsubscribe = runtimeActivityPublisher.subscribe(listener);
@@ -2988,6 +3012,7 @@ export function createClaudeAgentSdkTurnOperations(
                         if (retainedIdleQuery === retained) retainedIdleQuery = null;
                         activeCompletion = completion;
                         activeQuery = retainedQuery;
+                        publishSteerAvailability();
                         providerActivityLedger.resumeQueryObservation(retainedQuery);
                         if (pendingSubmission === submission) pendingSubmission = null;
                         disposeQuery = retainedQuery;
@@ -3023,6 +3048,7 @@ export function createClaudeAgentSdkTurnOperations(
                 }, () => currentTurnId);
                 activeCompletion = completion;
                 activeQuery = turnQuery;
+                publishSteerAvailability();
                 if (pendingSubmission === submission) pendingSubmission = null;
                 disposeQuery = turnQuery;
                 void consumeTurnMessages(turnQuery, completion, submittedTurnId, launchEffort);
@@ -3032,6 +3058,7 @@ export function createClaudeAgentSdkTurnOperations(
                 return outcome;
             } catch (error) {
                 turnInFlight = false;
+                publishSteerAvailability();
                 if (pendingSubmission === submission) pendingSubmission = null;
                 if (error instanceof AgentInputImageUnavailableError) {
                     return {
@@ -3058,8 +3085,9 @@ export function createClaudeAgentSdkTurnOperations(
                     reason: 'Claude Agent SDK runtime is disposed.',
                 };
             }
-            const turnQuery = activeQuery;
-            if (!turnInFlight || !turnQuery) {
+            const turnQuery = readSteerQuery();
+            const completion = activeCompletion;
+            if (!turnQuery) {
                 return {
                     kind: 'rejected_before_effect',
                     reason: 'Claude Agent SDK has no active turn to steer.',
@@ -3072,7 +3100,7 @@ export function createClaudeAgentSdkTurnOperations(
                 return projectClaudeImageInputRefusal(error);
             }
             const uuid = await reserveHostPromptEcho();
-            if (runtimeDisposed || !turnInFlight || activeQuery !== turnQuery) {
+            if (readSteerQuery() !== turnQuery || activeCompletion !== completion) {
                 return { kind: 'rejected_before_effect', reason: 'Claude Agent SDK turn settled before steer submission.' };
             }
             const outcome = await turnQuery.sendUserMessage(content, uuid);
@@ -3269,6 +3297,7 @@ export function createClaudeAgentSdkTurnOperations(
         async disposeProviderSession() {
             if (runtimeDisposePromise) return await runtimeDisposePromise;
             runtimeDisposed = true;
+            publishSteerAvailability();
             runtimeDisposePromise = (async () => {
                 await compactionControl.dispose();
                 const queriesToDispose = new Set(

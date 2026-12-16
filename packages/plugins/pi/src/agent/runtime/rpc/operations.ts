@@ -2171,6 +2171,7 @@ export async function createPiRuntimeOperations(params: PiRuntimeOperationsParam
   const conversation = await createPiConversationRuntimeOperations(conversationParams, sessionId);
   return {
     ...conversation,
+    inFlightSteerSupported: true,
     runtimeCapabilities: {
       sessionCapabilities: AGENT_DEFINITION.core.sessionCapabilities,
       backend: { session: { media: { acceptsImageInput: {

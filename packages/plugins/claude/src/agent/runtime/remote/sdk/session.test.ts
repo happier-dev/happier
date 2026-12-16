@@ -37,7 +37,12 @@ import {
   computeClaudeSubscriptionAccessTokenFingerprint,
 } from '../../../auth/services/cloud/refreshBridge.js';
 import { createSessionProviderInputOutcomeNormalizer } from '../../../../../../../../apps/cli/src/agent/runtime/session/input/providerInputOutcome.js';
+import { createNativeAgentSessionPublications } from '../../../../../../../../apps/cli/src/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications.js';
+import type { AgentState } from '../../../../../../../../apps/cli/src/api/types.js';
+import { readAgentSessionCapabilities } from '../../../../../../../../apps/cli/src/plugins/projection/registry/agentContributionDefinition.js';
+import { bindNativeSessionSteerClaim } from '../../../../../../../../apps/cli/src/testkit/backends/nativeSessionSteerClaim.composed.test-support.js';
 import { createDeferred } from '../../../../../../../../apps/cli/src/testkit/async/deferred.js';
+import { PLUGIN_MANIFEST } from '../../../../manifest.js';
 import { projectClaudeJsonlLineToDirectMessages } from '../../../transcripts/projection.js';
 import {
   CLAUDE_HANDBACK_REPORT,
@@ -1492,7 +1497,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     }
   });
 
-  it('writes an exact steer into the active Agent SDK query instead of starting a second turn', async () => {
+  it.each(['terminal result', 'disposal', 'host Stop and reopen'] as const)('withdraws live Claude SDK steer readiness on %s', async (settlement) => {
     const terminalHost = createTerminalHostFixture();
     const events = createEventsFixture();
     const exec = createSdkExecFixture();
@@ -1508,16 +1513,43 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       happierSessionId: 'happy-active-steer',
     });
 
-    try {
-      operations.beginProviderTurn();
-      await expect(operations.sendProviderTurnPrompt('initial prompt')).resolves.toEqual({
-        kind: 'accepted',
+    const capabilities = readAgentSessionCapabilities(PLUGIN_MANIFEST.contributes.agents[0]);
+    if (!capabilities) throw new Error('Expected the Claude Session declaration');
+    let agentState: AgentState = {};
+    const sessionId = 'happy-active-steer';
+    const cwd = '/tmp/claude-project';
+    const createHostScope = () => {
+      const controller = new AbortController();
+      const signal = controller.signal;
+      const publications = createNativeAgentSessionPublications({
+        agentId: 'claude', signal, isCurrent: () => true,
+        supportsInFlightSteer: capabilities.delivery.includes('steer'),
+        session: { updateAgentState(updater) { agentState = updater(agentState); } },
       });
+      const context = { signal, agent: { id: 'claude' },
+        session: { services: publications.services } } as unknown as AgentSessionRuntimeContext;
+      return { context, publications, abortSessionScope: () => controller.abort() };
+    };
+    const scope = createHostScope();
+    const { publications } = scope;
+    const runtime = createClaudeNativeSessionRuntimeFromOperations(operations, { kind: 'create', sessionId, cwd }, scope.context);
+    const claim = bindNativeSessionSteerClaim({ ...scope, session: runtime, sessionId, cwd,
+      capabilities, readAgentState: () => agentState });
+    const observed: AgentSessionRuntimeEvent[] = [];
+    const unsubscribe = claim.host.subscribeRuntimeEvents(event => observed.push(event));
+    try {
+      expect(publications.readActiveInputBinding()?.canSteer()).toBe(false);
+      const turnId = 'incumbent';
+      await claim.host.sendTurnPrompt('initial prompt', { localId: 'first', turnId });
       await vi.waitFor(() => expect(exec.spawnClient).toHaveBeenCalledOnce());
-
-      await expect(operations.steerProviderTurn('steer the active turn', {
-        localId: 'pending-active-steer',
-      })).resolves.toEqual({ kind: 'accepted' });
+      expect(claim.host.canSteerPrompt?.()).toBe(true);
+      expect(agentState.capabilities?.inFlightSteerAvailable).toBe(true);
+      for (const kind of ['steer_now', 'steer_if_active'] as const) {
+        const selected = claim.select(kind, { v: 1, kind });
+        if (!('providerAction' in selected)) throw new Error(`Pending refused ${kind}`);
+        expect(selected.providerAction).toBe('steer');
+        await claim.host.steerInFlightTurn(kind, { localId: selected.localId });
+      }
 
       expect(exec.spawnClient).toHaveBeenCalledOnce();
       expect(exec.written).toEqual(expect.arrayContaining([
@@ -1527,11 +1559,64 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         }),
         expect.objectContaining({
           type: 'user',
-          message: { role: 'user', content: 'steer the active turn' },
+          message: { role: 'user', content: 'steer_now' },
+        }),
+        expect.objectContaining({
+          type: 'user',
+          message: { role: 'user', content: 'steer_if_active' },
         }),
       ]));
+      expect(observed.filter(event => event.kind === 'turn-start' || event.kind === 'turn-cancelled'))
+        .toMatchObject([{ kind: 'turn-start', turnId }]);
+      if (settlement === 'host Stop and reopen') {
+        await exec.processes[0]!.emit({ type: 'system', subtype: 'init', session_id: 'native-steer' });
+        const providerSessionId = operations.readProviderIdentity().sessionId;
+        if (!providerSessionId) throw new Error('Expected the Claude process to publish its Session identity');
+        await claim.stop(() => {});
+        expect(scope.context.signal.aborted).toBe(true);
+        expect(publications.readActiveInputBinding()).toBeNull();
+        expect(agentState.capabilities?.inFlightSteerAvailable).toBe(true);
+
+        const reopened = createHostScope();
+        const reopenedOperations = createClaudeAgentSdkProviderOperations({
+          ctx, directory: cwd, launchEnv: {}, permissionMode: 'default',
+          happierSessionId: sessionId, initialProviderSessionId: providerSessionId,
+        });
+        const reopenedRuntime = createClaudeNativeSessionRuntimeFromOperations(reopenedOperations,
+          { kind: 'resume', sessionId, cwd, providerSessionId }, reopened.context);
+        const reopenedClaim = bindNativeSessionSteerClaim({ ...reopened, session: reopenedRuntime,
+          sessionId, cwd, capabilities, readAgentState: () => agentState });
+        try {
+          expect(reopened.publications.readActiveInputBinding()?.canSteer()).toBe(false);
+          expect(agentState.capabilities?.inFlightSteerAvailable,
+            'reopened Claude SDK must replace stale persisted Steer readiness').toBe(false);
+          expect(reopenedClaim.select('reopened-input', { v: 1, kind: 'steer_if_active' }))
+            .toEqual({ localId: 'reopened-input', providerAction: 'send' });
+          await reopenedClaim.host.sendTurnPrompt('First prompt after Stop', { localId: 'reopened-input', turnId: 'reopened-turn' });
+          await vi.waitFor(() => expect(exec.spawnClient).toHaveBeenCalledTimes(2));
+          expect(exec.spawnClient.mock.calls[1]?.[0].launch.args).toEqual(expect.arrayContaining(['--resume', providerSessionId]));
+        } finally {
+          await reopenedClaim.host.resetOrDisposeRuntime('session_closed');
+        }
+        return;
+      }
+      if (settlement === 'disposal') {
+        await runtime.dispose();
+        expect(publications.readActiveInputBinding()).toBeNull();
+      } else {
+        await exec.processes[0]!.emit({ type: 'result', subtype: 'success', is_error: false, session_id: 'native-steer' });
+        await operations.waitForProviderTurnCompletion({ timeoutMs: 1_000 });
+        expect(publications.readActiveInputBinding()?.canSteer()).toBe(false);
+        expect(observed.filter(event => event.kind === 'turn-complete' || event.kind === 'turn-cancelled'))
+          .toMatchObject([{ kind: 'turn-complete', turnId }]);
+        expect(claim.select('idle-input', { v: 1, kind: 'steer_if_active' }))
+          .toEqual({ localId: 'idle-input', providerAction: 'send' });
+      }
+      expect(agentState.capabilities?.inFlightSteerAvailable).toBe(false);
     } finally {
-      await operations.disposeProviderSession();
+      unsubscribe();
+      await claim.host.resetOrDisposeRuntime('session_closed');
+      publications.dispose();
     }
   });
 

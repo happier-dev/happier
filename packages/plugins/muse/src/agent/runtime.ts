@@ -142,6 +142,33 @@ async function openMuseConversation<SessionId extends string | undefined>(
     async writeHeadlines(bundle) { await sessionServices.workflowActivity.publishHeadlines(AgentRuntimeJsonValueSchema.parse(bundle)); },
   }) : undefined;
   let activity: 'active' | 'idle' | 'unknown' = 'unknown';
+  let closing = false;
+  let ended = false;
+  let inputBinding: ReturnType<AgentSessionHostServices['activeInput']['bind']> | undefined;
+  let lastSteerAvailability: boolean | undefined;
+  const readSteerTurn = (hostTurnId?: string) => closing || ended ? undefined : projection.readOwningTurn(hostTurnId);
+  const canSteer = () => readSteerTurn() !== undefined;
+  const publishSteerAvailability = () => {
+    if (!inputBinding || !sessionServices) return;
+    const steerAvailable = canSteer();
+    if (steerAvailable === lastSteerAvailability) return;
+    lastSteerAvailability = steerAvailable;
+    try {
+      sessionServices.activeInput.publishStatus({
+        steerAvailable,
+        steerUnavailableReason: steerAvailable ? null : 'turn_settling',
+        stateUpdatedAtMs: Date.now(),
+        terminalComposerDraftPresent: false,
+        terminalComposerClearSupported: false,
+        inFlightConfigurationApplySupported: false,
+        pendingInputInterruptAndRunLocalId: null,
+        pendingInputInterruptAndRunStateAt: null,
+      });
+    } catch {
+      // Publication can retire before the native process reports its terminal event.
+      context.services.logger.debug('Muse active-input status publication unavailable');
+    }
+  };
   const readiness = new Set<Readonly<{ resolve(): void; reject(error: unknown): void }>>();
   const retireReadiness = () => {
     const error = new PluginError({ code: 'PLUGIN_EXEC_FAILED', message: 'Native Muse input is unavailable because the runtime ended.' });
@@ -157,6 +184,7 @@ async function openMuseConversation<SessionId extends string | undefined>(
     },
     onActivity(state) {
       activity = state;
+      publishSteerAvailability();
       if (state === 'idle') {
         for (const waiter of readiness) waiter.resolve();
         readiness.clear();
@@ -168,11 +196,10 @@ async function openMuseConversation<SessionId extends string | undefined>(
       await workflowPublisher?.publish({ snapshots: workflowSnapshots, changedRunIds: [snapshot.runId] });
     },
   });
-  let closing = false;
-  let ended = false;
   const end = (cause: 'processExited' | 'connectionLost' | 'protocolError') => {
     if (closing || ended) return;
     ended = true;
+    publishSteerAvailability();
     retireReadiness();
     projection.publish({ kind: 'runtime-ended', cause, retryable: true });
   };
@@ -210,7 +237,10 @@ async function openMuseConversation<SessionId extends string | undefined>(
       if (catalogSessionId) await reconcileMuseHistoryNotification(message, {
         msp, nativeSessionId: catalogSessionId, projection, context,
       });
-      if (!interactions.observe(message)) await projection.observe(message);
+      if (!interactions.observe(message)) {
+        await projection.observe(message);
+        if (message.method === 'turn/started' || message.method === 'turn/completed') publishSteerAvailability();
+      }
       if (catalogSessionId) catalogSource?.observeConfiguration(message, catalogSessionId);
       if (message.method === 'session/closed' && catalogSessionId
         && readMuseRecord(message.params).sessionId === catalogSessionId) end('connectionLost');
@@ -218,7 +248,6 @@ async function openMuseConversation<SessionId extends string | undefined>(
   }).catch(error => { interactions.dispose(); projection.dispose(); throw error; });
   const catalog = catalogSource = createMuseCatalog(msp.client);
   let modelsBinding: ReturnType<AgentSessionHostServices['models']['bind']> | undefined;
-  let inputBinding: ReturnType<AgentSessionHostServices['activeInput']['bind']> | undefined;
   void msp.wait().then(() => end('processExited'), () => end('protocolError'));
   try {
     const grantedCapabilities = readMuseRecord(msp.initializeResult).grantedCapabilities;
@@ -408,7 +437,7 @@ async function openMuseConversation<SessionId extends string | undefined>(
         if (activity === 'idle') return Promise.resolve();
         return new Promise<void>((resolve, reject) => readiness.add({ resolve, reject }));
       },
-      canSteer: () => projection.readOwningTurn() !== undefined,
+      canSteer,
       onPromptQueued() {},
       async applyPermissionIntentDuringTurn(intent) {
         const result = await applyInputPermissionIntent(intent);
@@ -424,6 +453,7 @@ async function openMuseConversation<SessionId extends string | undefined>(
             ...(result.diagnostic ? { error: result.diagnostic.code } : {}) };
       },
     });
+    publishSteerAvailability();
     if (typeof native.providerId === 'string' && typeof native.modelId === 'string') {
       catalog.applyCurrentModel({ providerId: native.providerId, modelId: native.modelId });
     }
@@ -544,7 +574,7 @@ async function openMuseConversation<SessionId extends string | undefined>(
         if (!nativeInput) return { status: 'unsupported', retryable: false,
           diagnostic: { code: 'unsupported', severity: 'error', message: 'This native Muse input shape is unavailable.' } };
         const method = input.delivery.kind === 'steer' ? 'turn/steer' : 'turn/start';
-        const expectedTurnId = input.delivery.kind === 'steer' ? projection.readOwningTurn(input.delivery.turnId) : undefined;
+        const expectedTurnId = input.delivery.kind === 'steer' ? readSteerTurn(input.delivery.turnId) : undefined;
         if (input.delivery.kind === 'steer' && !expectedTurnId) return { status: 'rejected', retryable: false,
           diagnostic: { code: 'unsupported', severity: 'error', message: 'The native Muse turn is no longer running.' } };
         let commandId: string | undefined;
@@ -554,7 +584,10 @@ async function openMuseConversation<SessionId extends string | undefined>(
             input: nativeInput }, { signal: options?.signal,
             onCommandId(id) { commandId = id; projection.admit(input, id); },
           });
-          if (commandId) projection.accept(commandId, result);
+          if (commandId) {
+            projection.accept(commandId, result);
+            if (input.delivery.kind === 'newTurn') publishSteerAvailability();
+          }
           return { status: 'admitted' };
         } catch (error) {
           // A correlated native start already established custody, even when
@@ -600,6 +633,7 @@ async function openMuseConversation<SessionId extends string | undefined>(
       async dispose() {
         if (closing) return;
         closing = true;
+        publishSteerAvailability();
         retireReadiness();
         interactions.dispose();
         try { await msp.dispose(); }

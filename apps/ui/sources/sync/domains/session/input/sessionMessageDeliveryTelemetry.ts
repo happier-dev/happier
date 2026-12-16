@@ -8,6 +8,7 @@ import {
 import {
     DEFAULT_BUSY_STEER_SEND_POLICY,
     getPendingQueueSubmitSupportState,
+    readSessionInFlightSteerCapabilities,
     type BusySteerSendPolicy,
     type MessageSendMode,
 } from '../control/submitMode';
@@ -48,7 +49,6 @@ export function recordSessionMessageDeliveryDecision(params: Readonly<{
         lastRuntimeIssue: session?.lastRuntimeIssue ?? null,
         nowMs: params.nowMs ?? Date.now(),
     });
-    const capabilities = session?.agentState?.capabilities;
     const requestedMode = params.explicitMode ?? params.configuredMode;
     const ownerMetadata = session ? readSessionOwnerMetadataView(session) : null;
     const cliVersion = typeof ownerMetadata?.version === 'string'
@@ -79,7 +79,6 @@ export function recordSessionMessageDeliveryDecision(params: Readonly<{
         busy: runtimeStatus.working === true,
         agentReady: session ? isSessionRuntimeRunning(session) : false,
         controlledByUser: session?.agentState?.controlledByUser === true,
-        inFlightSteerSupported: (capabilities?.inFlightSteerSupported ?? capabilities?.inFlightSteer) === true,
-        inFlightSteerAvailable: (capabilities?.inFlightSteerAvailable ?? capabilities?.inFlightSteer) === true,
+        ...readSessionInFlightSteerCapabilities(session),
     });
 }
