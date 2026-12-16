@@ -5942,7 +5942,9 @@ describe('recovered requester cleanup target phase routing', () => {
     production.start();
     await waitForReconcile(1);
 
-    const retainedList = handoffAdapter.listPrivateExecutions();
+    const listPrivateExecutions = handoffAdapter.listPrivateExecutions;
+    if (!listPrivateExecutions) throw new Error('Expected private execution registry');
+    const retainedList = listPrivateExecutions();
     expect(retainedList).toHaveLength(1);
     const retained = retainedList[0]!;
     expect(retained.relationshipId).toBe(relationship.relationshipId);
@@ -5958,7 +5960,7 @@ describe('recovered requester cleanup target phase routing', () => {
     expect(terminateSpy).not.toHaveBeenCalled();
     expect(closeSpy).toHaveBeenCalledTimes(1);
     expect(replaceSnapshotSpy).toHaveBeenCalledWith(currentSnapshot);
-    expect(handoffAdapter.listPrivateExecutions()).toHaveLength(1);
+    expect(listPrivateExecutions()).toHaveLength(1);
 
     // 2. Removing the managed relationship from the Project graph MUST terminate Mutagen and release the registry entry.
     currentSnapshot = makeSnapshot([], 3);
@@ -5967,6 +5969,6 @@ describe('recovered requester cleanup target phase routing', () => {
 
     expect(terminateSpy).toHaveBeenCalledTimes(1);
     expect(terminateSpy).toHaveBeenCalledWith(relationship.relationshipId);
-    expect(handoffAdapter.listPrivateExecutions()).toHaveLength(0);
+    expect(listPrivateExecutions()).toHaveLength(0);
   });
 });
