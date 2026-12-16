@@ -39,6 +39,14 @@ function createReadyQuestionGroup() {
     const questions = new Map<object, Readonly<{ question: GroupedQuestion; ready: boolean }>>();
     const listeners = new Set<() => void>();
     let state: QuestionGroupState = { ready: [], total: 0, sendingCount: 0, results: [] };
+    // A newly settled answer can move on once all registered questions are settled.
+    const settledIds = new Set<string>();
+    function settle(ids: readonly string[], moveOn: (() => void) | undefined) {
+        const previousSize = settledIds.size;
+        ids.forEach(id => settledIds.add(id));
+        if (settledIds.size === previousSize || [...questions.values()].some(({ question }) => !settledIds.has(question.id))) return;
+        moveOn?.();
+    }
     function publish(next: Partial<QuestionGroupState>) {
         state = { ...state, ...next };
         listeners.forEach(listener => listener());
@@ -52,18 +60,19 @@ function createReadyQuestionGroup() {
         async send() {
             const sendingNow = state.ready;
             if (state.sendingCount > 0 || sendingNow.length === 0) return;
-            const wholeSet = sendingNow.length === questions.size;
             publish({ sendingCount: sendingNow.length });
             try {
                 const results = await Promise.all(sendingNow.map(async ({ id, label, asker, send }) => ({ id, label, asker, result: await send() })));
                 publish({ results });
-                // Its answers held their move while the rest were in flight. A set with a question left to answer or
-                // an answer to fix keeps the person here; one that settled whole moves on once.
-                if (wholeSet && results.every(({ result }) => result === 'sent')) sendingNow[sendingNow.length - 1]?.moveOn?.();
+                // Its answers held their move while the rest were in flight. A question left to answer or an answer
+                // to fix keeps the person here.
+                const sent = sendingNow.filter((_, index) => results[index]?.result === 'sent');
+                settle(sent.map(({ id }) => id), sent[0]?.moveOn);
             } finally {
                 publish({ sendingCount: 0 });
             }
         },
+        settle,
         subscribe(listener: () => void) {
             listeners.add(listener);
             return () => { listeners.delete(listener); };
@@ -86,6 +95,11 @@ export const QuestionGroupAsker = React.createContext<string | null>(null);
 
 export function useGroupedQuestion(): boolean {
     return React.useContext(QuestionGroup) !== null;
+}
+
+/** A grouped question settled on its own (dismissed): the set moves on once none of its questions still waits. */
+export function useSettleGroupedQuestion(): ReadyQuestionGroup['settle'] | null {
+    return React.useContext(QuestionGroup)?.settle ?? null;
 }
 
 export function ReadyQuestionEntry({ question, ready }: Readonly<{ question: ReadyQuestion; ready: boolean }>) {

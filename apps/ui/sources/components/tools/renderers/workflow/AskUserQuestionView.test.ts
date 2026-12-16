@@ -2111,7 +2111,7 @@ describe('AskUserQuestionView', () => {
 
     // The tray in Inbox › Needs you's detail pane, fed by the composer's own pending-list producer: each answer the
     // requester accepts leaves the Session's pending list, so the set shrinks while the rest of its Send is in flight.
-    async function renderNeedsYouPaneQuestionSet() {
+    async function renderNeedsYouPaneQuestionSet(options?: Readonly<{ answerAndSend?: boolean }>) {
         const { AgentInputPermissionRequests } = await import('@/components/sessions/agentInput/components/AgentInputPermissionRequests');
         const { registerPendingNavigationRuntime, useNeedsYouPane } = await import('@/activity/source/pendingNavigationRuntime');
         const waiting = (turnId: string) => ({ ...pendingQuestion({}), turnId, arguments: makeFreeformTool().input });
@@ -2141,12 +2141,14 @@ describe('AskUserQuestionView', () => {
         const screen = await renderScreen(React.createElement(NeedsYouPaneTray));
         const fields = () => screen.findAll(node => node.props.testID === 'ask-user-question.freeform:0'
             && typeof node.type === 'string');
-        await act(async () => {
-            changeTextTestInstance(fields()[0], 'first answer', 'first tray question');
-            changeTextTestInstance(fields()[1], 'second answer', 'second tray question');
-        });
-        await screen.pressByTestIdAsync('question-group-send');
-        await act(async () => {});
+        if (options?.answerAndSend !== false) {
+            await act(async () => {
+                changeTextTestInstance(fields()[0], 'first answer', 'first tray question');
+                changeTextTestInstance(fields()[1], 'second answer', 'second tray question');
+            });
+            await screen.pressByTestIdAsync('question-group-send');
+            await act(async () => {});
+        }
         return { screen, fields, nextPending, unregister, settleSecond: (refusal?: Error) => act(async () => { settleSecond(refusal); }) };
     }
 
@@ -2176,6 +2178,27 @@ describe('AskUserQuestionView', () => {
             await settleSecond();
             expect(nextPending).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
                 excluding: { serverId: account.serverId, sessionId: 's1' }, openItem: expect.any(Function) }));
+        } finally {
+            unregister();
+        }
+    });
+
+    it('moves Needs you on once, when a set\'s dismissed question and its sent answer have both settled', async () => {
+        const { screen, fields, nextPending, unregister, settleSecond } = await renderNeedsYouPaneQuestionSet({ answerAndSend: false });
+        try {
+            const dismiss = screen.findAll(node => node.props.testID === 'ask-user-question.dismiss' && typeof node.props.onPress === 'function');
+            await pressTestInstanceAsync(dismiss[0], 'dismiss the first question of the set');
+            await act(async () => {});
+            // The dismissal was accepted and left the list; the set's other question still waits, so Needs you stays.
+            expect(sessionAllowWithAnswers).toHaveBeenCalledWith(expect.objectContaining({ id: 'toolu_1', decision: 'reject' }));
+            expect(fields()).toHaveLength(1);
+            expect(nextPending).not.toHaveBeenCalled();
+            await act(async () => { changeTextTestInstance(fields()[0], 'second answer', 'second tray question'); });
+            await screen.pressByTestIdAsync('question-group-send');
+            await act(async () => {});
+            expect(nextPending).not.toHaveBeenCalled();
+            await settleSecond();
+            expect(nextPending).toHaveBeenCalledOnce();
         } finally {
             unregister();
         }

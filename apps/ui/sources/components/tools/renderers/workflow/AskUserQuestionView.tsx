@@ -27,7 +27,7 @@ import { AGENT_SCOPED_PLUGIN_SETTINGS_SECTIONS } from '@/agents/registry/agentSc
 import type { PluginProjectionEditableSettingField } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { matchesQuestionFormRequest, PresentedQuestionRequest, useQuestionForm } from './useQuestionForm';
-import { ReadyQuestionEntry, useGroupedQuestion, type GroupedQuestionResult } from './QuestionSendGroup';
+import { ReadyQuestionEntry, useGroupedQuestion, useSettleGroupedQuestion, type GroupedQuestionResult } from './QuestionSendGroup';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import { getMachineContributionRegistryProjectionRevision } from '@/sync/ops/machineContributionRegistryProjection';
@@ -828,6 +828,8 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
             : transcriptTurnId === undefined || pendingUserActionRequest.turnId === transcriptTurnId)
         ? pendingUserActionRequest
         : undefined;
+    // This exact request's place in a set's one Send.
+    const groupedQuestionId = request ? JSON.stringify([source.serverId, sessionId, request.id, request.turnId, request.createdAt]) : null;
     const currentFacts = React.useRef({ request, ownerMetadata });
     currentFacts.current = { request, ownerMetadata };
     const inTray = presentation === 'tray';
@@ -856,6 +858,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     );
     const { selections, freeformAnswers, notes, busy: isSubmitting, outcome: submissionOutcome } = form;
     const grouped = useGroupedQuestion() && executionRun === undefined;
+    const settleGroupedQuestion = useSettleGroupedQuestion();
     const canInteract = eligible && canEdit && !submissionOutcome && !isSubmitting && !answerUnconfirmed;
     const primaryAnswerRef = usePendingPromptPrimaryFocus(toolCallId, executionRun === undefined && canInteract, messageId);
     const questionV1 = activeMatchingRequest?.questionV1 ?? completedRequest?.questionV1;
@@ -1161,14 +1164,16 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         updateForm(current => ({ ...current, busy: true }));
         try {
             await respond();
-            if (executionRun === undefined) markTranscriptPromptAnswered(source, toolCallId);
+            if (executionRun === undefined) markTranscriptPromptAnswered(source, toolCallId, grouped ? { moveOn: false } : undefined);
+            // A dismissed question of a set moves on with its set, once none of the set's questions still waits.
+            if (grouped && groupedQuestionId) settleGroupedQuestion?.([groupedQuestionId], () => moveOnFromTranscriptAnswers(source));
             updateForm(current => ({ ...current, outcome: 'dismissed' }));
         } catch (error) {
             reportQuestionResponseFailure(error, answerRequestKey);
         } finally {
             updateForm(current => ({ ...current, busy: false }));
         }
-    }, [sessionId, toolCallId, actions, executionRun, canInteract, source, answerRequestKey, request, isEditor, updateForm]);
+    }, [sessionId, toolCallId, actions, executionRun, canInteract, source, answerRequestKey, request, isEditor, updateForm, grouped, groupedQuestionId, settleGroupedQuestion]);
 
     // The asker withdrew it: the reason replaces the form; nothing is left to answer.
     if (!submissionOutcome && (tool.permission?.status === 'canceled' || withdrawn)) {
@@ -1386,8 +1391,8 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                         ))}
                     </View>
                 ) : null}
-                {grouped && request ? <ReadyQuestionEntry ready={canInteract && allQuestionsAnswered}
-                    question={{ id: JSON.stringify([source.serverId, sessionId, request.id, request.turnId, request.createdAt]),
+                {grouped && groupedQuestionId ? <ReadyQuestionEntry ready={canInteract && allQuestionsAnswered}
+                    question={{ id: groupedQuestionId,
                         label: questions[0]?.question ?? '', send: handleSubmit, moveOn: () => moveOnFromTranscriptAnswers(source) }} /> : null}
                 {questions.map((question, qIndex) => {
                     const selectedOptions = selections.get(qIndex) ?? NO_SELECTION;

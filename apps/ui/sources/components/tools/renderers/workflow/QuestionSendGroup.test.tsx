@@ -80,17 +80,33 @@ describe('QuestionSendGroup', () => {
     expect(text).not.toContain('Release notes · Mention it?');
   });
 
-  it('says every answer was sent when all land', async () => {
-    const screen = await renderScreen(
-      <QuestionSendGroup>
-        <ReadyQuestionEntry question={question('q1')} ready />
-        <ReadyQuestionEntry question={question('q2')} ready />
-      </QuestionSendGroup>,
-    );
+  it('moves on after each settled set while the group remains mounted', async () => {
+    const firstMoveOn = vi.fn();
+    const laterMoveOn = vi.fn();
+    const firstSet = [question('q1'), question('q2')].map(entry => ({ ...entry, moveOn: firstMoveOn }));
+    const laterSet = [question('q3'), question('q4')].map(entry => ({ ...entry, moveOn: laterMoveOn }));
+    function workGroup(questions: ReadonlyArray<(typeof firstSet)[number]>) {
+      return (
+        <QuestionSendGroup>
+          {questions.map(entry => <ReadyQuestionEntry key={entry.id} question={entry} ready />)}
+        </QuestionSendGroup>
+      );
+    }
+
+    const screen = await renderScreen(workGroup(firstSet));
     await screen.pressByTestIdAsync('question-group-send');
     expect(screen.findByTestId('question-group-summary')?.props.children).toBe(
       'sessionWork.questions.sentAll:{"count":2}',
     );
+    expect(firstMoveOn).toHaveBeenCalledOnce();
+
+    // Work keeps this provider mounted when the section is empty, then shows the later questions in it.
+    await screen.update(workGroup([]));
+    await screen.update(workGroup(laterSet));
+    await screen.pressByTestIdAsync('question-group-send');
+    expect(screen.findByTestId('question-group-result:q4')).toBeTruthy();
+    expect(laterMoveOn).toHaveBeenCalledOnce();
+    expect(firstMoveOn).toHaveBeenCalledOnce();
   });
 
   it('shows no send bar while nothing is answered', async () => {
