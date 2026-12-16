@@ -174,6 +174,8 @@ class AnimatedValue {
     }
 }
 
+export type { AnimatedValue };
+
 export function useAnimatedValue(initialValue: number): AnimatedValue {
     return React.useRef(new AnimatedValue(initialValue)).current;
 }
