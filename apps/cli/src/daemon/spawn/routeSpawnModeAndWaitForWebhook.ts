@@ -109,6 +109,7 @@ export async function routeSpawnModeAndWaitForWebhook(input: Readonly<{
   sessionHost?: DaemonSessionHost;
   releaseHostHold?: () => void;
   launchSignal?: AbortSignal;
+  onInFlightHostLaunchCancellation?: Parameters<typeof spawnRegularProcessAndWaitForWebhook>[0]['onInFlightHostLaunchCancellation'];
   launchCorrelation?: Readonly<{ requestId?: string; operationId?: string }>;
   /** The Machine Account this launch was admitted under, for the session host's launch record. */
   sessionHostLaunchAccount?: SessionHostLaunchRecordV1['account'];
@@ -187,6 +188,7 @@ export async function routeSpawnModeAndWaitForWebhook(input: Readonly<{
     args.push(...sessionControlArgs);
     return await spawnRegularProcessAndWaitForWebhook({
       launchSignal: params.launchSignal, launchCorrelation: params.launchCorrelation,
+      onInFlightHostLaunchCancellation: params.onInFlightHostLaunchCancellation,
       ...(params.sessionHost ? { sessionHost: params.sessionHost, releaseHostHold: params.releaseHostHold,
         sessionHostProtectedCurrentness: params.sessionHostProtectedCurrentness,
         sessionHostRequesterSettings: params.sessionHostRequesterSettings } : {}),
@@ -433,6 +435,7 @@ export async function routeSpawnModeAndWaitForWebhook(input: Readonly<{
 
   return await spawnRegularProcessAndWaitForWebhook({
     launchSignal: params.launchSignal, launchCorrelation: params.launchCorrelation,
+    onInFlightHostLaunchCancellation: params.onInFlightHostLaunchCancellation,
     ...(params.sessionHost ? { sessionHost: params.sessionHost, releaseHostHold: params.releaseHostHold,
         sessionHostProtectedCurrentness: params.sessionHostProtectedCurrentness,
         sessionHostRequesterSettings: params.sessionHostRequesterSettings } : {}),

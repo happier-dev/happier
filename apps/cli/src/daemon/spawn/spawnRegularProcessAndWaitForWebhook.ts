@@ -17,7 +17,7 @@ import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionR
 
 import { buildSpawnChildProcessEnv } from './buildSpawnChildProcessEnv';
 import { launchDetachedHappierProcess } from './launchDetachedHappierProcess';
-import type { SessionHostAccountCurrentnessSource, DaemonSessionHost, HostedSessionHandle } from '../sessionHost/daemonSessionHost';
+import type { SessionHostAccountCurrentnessSource, DaemonSessionHost, HostedSessionHandle, NotifyInFlightHostLaunchCancellation } from '../sessionHost/daemonSessionHost';
 import type { SessionAccountChangesCheckpoint } from '../../api/client/accountChangesCheckpoint';
 import type { SessionHostLaunchRecordV1 } from '@/session/transport/rpc/localSessionRpcChannel';
 import { readSessionRunnerStartingModeFromProcessCommand } from '../sessionRunnerRuntime/readSessionRunnerStartingMode';
@@ -31,6 +31,7 @@ import type { ProviderStreamingSanitizer } from '@/providers/spawn/redaction';
 import {
   completeStartupCancellationCleanup,
   resolveSpawnErrorAfterStartupCancellation,
+  requestHostedStop,
   projectRetiredStartupLaunchResult,
   type CancelStartupLaunch,
 } from './startupLaunchCancellation';
@@ -51,15 +52,13 @@ import {
 /** The process side of one spawned Session: its own runner, or its Session in the session host. */
 type StartedSessionProcess = Readonly<{
   pid: number;
-  childProcess?: ChildProcess;
-  hosted?: HostedSessionHandle;
-  linuxLaunchUnit?: string;
   readStderr(): CapturedChildStderr;
   flushDiagnostics(): void;
-  onExit(listener: (code: number | null, signal: NodeJS.Signals | null) => void): void;
-  /** Startup cancellation: end this Session's process side and wait for it. */
-  terminate(): Promise<void>;
-}>;
+  onExit(listener: (code: number | null, signal: NodeJS.Signals | null, hostLost?: boolean) => void): void;
+}> & (
+  | Readonly<{ hosted: HostedSessionHandle; childProcess?: never; linuxLaunchUnit?: never }>
+  | Readonly<{ hosted?: never; childProcess: ChildProcess; linuxLaunchUnit?: string; terminate(): Promise<void> }>
+);
 
 export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
   args: readonly string[];
@@ -98,6 +97,8 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
   sessionHost?: DaemonSessionHost;
   releaseHostHold?: () => void;
   launchSignal?: AbortSignal;
+  /** Releases the caller while a dispatched Add still owes the launch owner its outcome. */
+  onInFlightHostLaunchCancellation?: NotifyInFlightHostLaunchCancellation;
   launchCorrelation?: Readonly<{ requestId?: string; operationId?: string }>;
   /** The Machine Account this launch was admitted under (session host launch record). */
   sessionHostLaunchAccount?: SessionHostLaunchRecordV1['account'];
@@ -114,6 +115,7 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
   let needsUnstartedCleanup = false;
   let runnerStartStatus: SessionLaunchPhaseStatus = 'failed';
   let started: StartedSessionProcess;
+  let lateCancellation: Extract<SpawnSessionResult, { type: 'error' }> | undefined;
   try {
     if (params.sessionHost) {
       launchMode = params.sessionHost.isRunning?.() ? 'warm_host' : 'cold_host';
@@ -146,7 +148,11 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
             bootstrap: params.runnerAgentSessionBootstrapAuthorization.bootstrap,
           } } : {}),
         },
-      }, params.sessionHostProtectedCurrentness, params.launchSignal);
+      }, params.sessionHostProtectedCurrentness, params.launchSignal, result => {
+        lateCancellation = result;
+        finishRunnerStart('cancelled', { launchMode });
+        params.onInFlightHostLaunchCancellation?.(result);
+      });
       try {
         params.releaseHostHold?.();
       } catch {
@@ -167,12 +173,8 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
         flushDiagnostics: () => {},
         onExit: (listener) => { void hosted.ended.then(end => {
           failureCause = end.failureCause;
-          listener(end.exitCode, end.signal);
+          listener(end.exitCode, end.signal, end.hostLost);
         }); },
-        terminate: async () => {
-          await hosted.end();
-          await hosted.ended;
-        },
       };
     } else {
       const launched = await launchDetachedHappierProcess({
@@ -221,7 +223,7 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
     if (params.launchSignal?.aborted && error === params.launchSignal.reason) runnerStartStatus = 'cancelled';
     throw error;
   } finally {
-    finishRunnerStart(runnerStartStatus, { launchMode });
+    if (!lateCancellation) finishRunnerStart(runnerStartStatus, { launchMode });
     if (needsUnstartedCleanup) await cleanupUnstartedLaunch(params);
   }
   const finishWebhookWait = startSessionLaunchPhase('runner_wait_for_webhook', correlation);
@@ -232,6 +234,7 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
   const acceptedSpawnMarkerGate = new Promise<boolean>((resolve) => {
     resolveAcceptedSpawnMarker = resolve;
   });
+  const hosted = started.hosted;
   const trackedSession: TrackedSession = {
     trackingKey,
     startedBy: 'daemon',
@@ -240,9 +243,10 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
     pid,
     ...(started.linuxLaunchUnit ? { linuxLaunchUnit: started.linuxLaunchUnit } : {}),
     ...(started.childProcess ? { childProcess: started.childProcess } : {}),
-    ...(started.hosted ? {
-      hostedSession: { end: started.hosted.end, hasReportedCommandEnd: started.hosted.hasReportedCommandEnd,
-        observed: hostedEndObserved },
+    ...(hosted ? {
+      hostedSession: { end: hosted.end, hasReportedCommandEnd: hosted.hasReportedCommandEnd,
+        waitForCommandEnd: hosted.waitForCommandEnd, observed: hostedEndObserved,
+        readReportedExit: () => terminalObservation?.exit, reportHostMissing: hosted.reportHostMissing },
       sessionRunnerStartingMode: readSessionRunnerStartingModeFromProcessCommand(params.args.join(' ')),
     } : {}),
     spawnOptions: params.trackedSpawnOptions,
@@ -271,9 +275,41 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
       ? `The path '${params.trackedSpawnOptions.directory}' did not exist. We created a new folder and spawned a new session there.`
       : undefined,
   };
-  let startupLaunchCancellation: ReturnType<CancelStartupLaunch> | null =
-    null;
-  const cancelStartupLaunch: CancelStartupLaunch = () => {
+  let startupLaunchCancellation: ReturnType<CancelStartupLaunch> | null = null;
+  let hostedStartupEndRequest: ReturnType<HostedSessionHandle['end']> | undefined;
+  const cancelStartupLaunch: CancelStartupLaunch = async (intent) => {
+    if (started.hosted) {
+      const hosted = started.hosted;
+      if (!hosted.hasReportedCommandEnd()) {
+        let issuedRequest: typeof hostedStartupEndRequest;
+        const request = () => {
+          issuedRequest = hostedStartupEndRequest ??= hosted.end();
+          return issuedRequest;
+        };
+        const releaseRequest = () => {
+          if (hostedStartupEndRequest === issuedRequest) hostedStartupEndRequest = undefined;
+        };
+        try {
+          const outcome = await (intent === 'requested_stop' ? requestHostedStop(trackedSession, request) : request());
+          if (outcome.status !== 'termination_requested') {
+            releaseRequest();
+            if (!hosted.hasReportedCommandEnd()) return { status: 'incomplete', reason: 'process_still_running' };
+          } else if (!await hosted.waitForCommandEnd()) {
+            releaseRequest();
+            return { status: 'incomplete', reason: 'exit_cleanup_incomplete' };
+          }
+        } catch (error) {
+          releaseRequest();
+          throw error;
+        }
+      }
+      // The exact exit observer owns the hosted Session's launch resources.
+      await hostedEndObserved;
+      return hosted.hasReportedCommandEnd() && !isCurrentTrackedSession(params.trackedSessionsByKey, trackedSession)
+        ? { status: 'stopped' }
+        : { status: 'incomplete', reason: 'exit_cleanup_incomplete' };
+    }
+    const detached = started;
     startupLaunchCancellation ??= (async () => {
       try {
         await params.cleanupSpawnResources();
@@ -282,15 +318,6 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
           status: 'incomplete' as const,
           reason: 'exit_cleanup_incomplete' as const,
         };
-      }
-      if (started.hosted) {
-        // Never a signal to the host pid: that would end every Session of the host. The host ends
-        // this Session; its end is observed for this Session only (the host pid stays alive).
-        await started.terminate();
-        await hostedEndObserved;
-        return isCurrentTrackedSession(params.trackedSessionsByKey, trackedSession)
-          ? { status: 'incomplete' as const, reason: 'exit_cleanup_incomplete' as const }
-          : { status: 'stopped' as const };
       }
       if (process.platform === 'win32') {
         if (
@@ -314,7 +341,7 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
           return windowsDisposition;
         }
       } else {
-        await started.terminate();
+        await detached.terminate();
       }
       return await completeStartupCancellationCleanup({
         trackedSession,
@@ -394,7 +421,7 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
     settleProvisionalSpawnResult(failure);
   };
 
-  started.onExit((code, signal) => {
+  started.onExit((code, signal, hostLost) => {
     if (terminalObservation) return;
     started.flushDiagnostics();
     const capturedStderr = started.readStderr();
@@ -403,8 +430,11 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
     if (pid) {
       const failure = buildChildExitBeforeWebhookFailure({ pid, code, signal, stderrTail: capturedStderr.head,
         failureCause: capturedStderr.failureCause }, sanitizeDiagnosticText);
+      const reason = hostLost && code === null && signal === null
+        ? 'process-missing'
+        : spawnRequestSettled ? 'process-exited' : 'process-exited-before-webhook';
       observeTerminalOnce(failure, {
-        reason: spawnRequestSettled ? 'process-exited' : 'process-exited-before-webhook',
+        reason,
         code,
         signal,
         stderrTail,
@@ -499,7 +529,9 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
       spawnRequestSettled = true;
       return pendingTerminalObservation.failure;
     }
-    terminalObservation = null;
+    // A hosted Session has one exact end. Retain its evidence for heartbeat
+    // cleanup retries even if the first observation leaves resources owned.
+    if (!hosted) terminalObservation = null;
     ownsTrackedPidAfterMarker =
       isCurrentTrackedSession(params.trackedSessionsByKey, trackedSession);
   }
@@ -514,22 +546,29 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
       errorMessage: `Spawn custody for PID ${pid} was superseded before marker acceptance completed`,
     };
   }
-  const spawnResult = await spawnResultPromise;
-  finishWebhookWait(spawnResult.type === 'success' ? 'completed' : 'failed');
+  // A late admission still owns its marker and exit cleanup. Cancellation stops
+  // its caller's webhook wait and asks the same startup Stop owner to retire it.
+  if (lateCancellation) spawnResultPromise.settleFailure(lateCancellation);
+  const spawnResult = lateCancellation ?? await spawnResultPromise;
+  finishWebhookWait(lateCancellation ? 'cancelled' : spawnResult.type === 'success' ? 'completed' : 'failed');
   spawnRequestSettled = true;
   if (
     spawnResult.type === 'error'
     && (
-      trackedSession.spawnStartupReadinessFailure
+      lateCancellation
+      || trackedSession.spawnStartupReadinessFailure
       || typeof trackedSession.sessionWebhookTimedOutAtMs === 'number'
     )
   ) {
     custodyDenied = true;
     const incompleteRetirement =
       resolveSpawnErrorAfterStartupCancellation(
-        await cancelStartupLaunch(),
+        await cancelStartupLaunch(lateCancellation ? 'requested_stop' : undefined),
       );
     if (incompleteRetirement) {
+      if (lateCancellation) {
+        params.logDebug('[DAEMON RUN] Cancelled hosted launch still requires retirement', { trackingKey, reason: incompleteRetirement });
+      }
       return {
         type: 'error',
         errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,

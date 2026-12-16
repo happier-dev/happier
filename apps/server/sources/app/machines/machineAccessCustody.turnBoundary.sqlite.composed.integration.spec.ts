@@ -1,3 +1,4 @@
+import { hostedSessionFixture } from '../../../../cli/src/daemon/testkit/hostedSession.testkit';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -114,17 +115,18 @@ async function fixture() {
         machineId: machine.id,
         installationId,
       },
-      hostedSession: {
+      hostedSession: hostedSessionFixture({
         end: async () => {
           tracked.delete(session.trackingKey);
           producer.notifyChanged();
           observe();
-          return true;
+          return { status: 'termination_requested' } as const;
         },
+        hasReportedCommandEnd: () => !tracked.has(session.trackingKey),
         observed: new Promise<void>((resolve) => {
           observe = resolve;
         }),
-      },
+      }),
     };
     tracked.set(session.trackingKey, session);
     activity.set(sessionId, idle);

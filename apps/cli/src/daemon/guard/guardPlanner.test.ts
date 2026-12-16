@@ -1,3 +1,4 @@
+import { hostedSessionFixture } from '@/daemon/testkit/hostedSession.testkit';
 import { createProcessOwnershipReadFixture } from '@/daemon/processes/ownership/processOwnershipFixture.testkit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { evaluateSessionEligibility } from './sessionEligibility';
@@ -218,7 +219,7 @@ describe('memory guard with a session host', () => {
       row(31, 30, 150 * mib, `v1.${scope}.session.s1`), row(32, 30, 300 * mib, `v1.${scope}.session.s2`),
     ] };
     const hosted = (sessionId: string): TrackedSession => ({ trackingKey: mintSessionTrackingKey(), pid: 30, happySessionId: sessionId,
-      startedBy: 'daemon', processStartTimeMs: 300, hostedSession: { end: async () => true, observed: Promise.resolve() } });
+      startedBy: 'daemon', processStartTimeMs: 300, hostedSession: hostedSessionFixture() });
     const sessions = [hosted('s1'), hosted('s2')];
     const hostRoots = listHappierProcessRoots({ snapshot: hostSnapshot, selfPid: 10, daemonScopeKey: scope, platform, bootTimeMs: 0, trackedSessions: sessions });
     const hostOwnership = createProcessOwnershipReadFixture({ snapshot: hostSnapshot, roots: hostRoots, rows: resolveProcessOwnership({ snapshot: hostSnapshot,

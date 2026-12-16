@@ -1,5 +1,6 @@
 import type { ChildExit } from '../sessions/onChildExited';
 import type { TrackedSession } from '../types';
+import type { LocalSessionHostEndResult } from '@/session/transport/rpc/localSessionRpcChannel';
 import { isPidPresent, probeProcessGroupLiveness } from '@happier-dev/cli-common/process';
 import { SessionLaunchRetiredV1Schema } from '@happier-dev/protocol/spawnSession';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
@@ -17,7 +18,44 @@ export type StartupLaunchCancellationResult =
     }>;
 
 export type CancelStartupLaunch =
-  () => Promise<StartupLaunchCancellationResult>;
+  (intent?: 'requested_stop') => Promise<StartupLaunchCancellationResult>;
+
+// The host can report command exit before its End response. Fence the live
+// runner before sending End, and release that fence only when every overlapping
+// Stop for this exact runner was refused before invoking termination.
+const provisionalHostedStopCounts = new WeakMap<TrackedSession, number>();
+
+export async function requestHostedStop(
+  tracked: TrackedSession,
+  request: () => Promise<LocalSessionHostEndResult>,
+): Promise<LocalSessionHostEndResult> {
+  if (tracked.stopRequestedAtMs === undefined) {
+    tracked.stopRequestedAtMs = Date.now();
+    provisionalHostedStopCounts.set(tracked, 0);
+  }
+  const count = provisionalHostedStopCounts.get(tracked);
+  if (count === undefined) return await request();
+  provisionalHostedStopCounts.set(tracked, count + 1);
+  let disposition: LocalSessionHostEndResult['status'] | undefined;
+  try {
+    const end = await request();
+    disposition = end.status;
+    return end;
+  } finally {
+    const pending = provisionalHostedStopCounts.get(tracked);
+    if (pending !== undefined) {
+      const definitivelyRefused = disposition === 'termination_unavailable' || disposition === 'peer_refused';
+      if (!definitivelyRefused || tracked.stopRequestedReason || tracked.hostedSession?.hasReportedCommandEnd()) {
+        provisionalHostedStopCounts.delete(tracked);
+      } else if (pending === 1) {
+        provisionalHostedStopCounts.delete(tracked);
+        delete tracked.stopRequestedAtMs;
+      } else {
+        provisionalHostedStopCounts.set(tracked, pending - 1);
+      }
+    }
+  }
+}
 
 export async function completeStartupCancellationCleanup(params: Readonly<{
   trackedSession: TrackedSession;

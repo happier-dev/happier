@@ -176,7 +176,7 @@ function readBody(stream: IncomingMessage): Promise<string> {
   });
 }
 
-const LOCAL_SESSION_PEER_REFUSED = 'local_session_peer_refused';
+export const LOCAL_SESSION_PEER_REFUSED = 'local_session_peer_refused';
 /** A connection's kernel-proven peer under this OS user, with the process generation holding that pid. */
 type CallerPeer = ProcessCustodyPeerIdentity & Readonly<{ birth: ProcessBirthWitness | null }>;
 const peerIdentities = new WeakMap<Socket, CallerPeer | null>();
@@ -1251,7 +1251,7 @@ export type LocalSessionHostSessionEnd = Readonly<{ exitCode: number | null; clo
 export type LocalSessionHostSession = Readonly<{
   /** True once the host admitted the Session; false when it refused or was unreachable (nothing started). */
   admitted: Promise<boolean>;
-  /** The Session's end: its exit code, or null when the host connection broke (the host is gone). */
+  /** The Session's end: its exit code, or null when the connection broke without an exit report. */
   ended: Promise<LocalSessionHostSessionEnd>;
 }>;
 

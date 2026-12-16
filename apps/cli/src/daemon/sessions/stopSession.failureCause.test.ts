@@ -1,3 +1,4 @@
+import { hostedSessionFixture } from '@/daemon/testkit/hostedSession.testkit';
 import { describe, expect, it } from 'vitest';
 import type { TrackedSession } from '../types';
 import { legacyPidSessionTrackingKey } from './sessionTrackingKey';
@@ -28,10 +29,10 @@ describe('Stop failure causes', () => {
 
   it('retains a failed host end request instead of flattening it to incomplete signaling', async () => {
     const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(472), pid: 472,
-      startedBy: 'daemon', happySessionId: 'hosted-failure', hostedSession: {
+      startedBy: 'daemon', happySessionId: 'hosted-failure', hostedSession: hostedSessionFixture({
         end: async () => { throw Object.assign(new Error('private native details'), { code: 'EACCES' }); },
         observed: Promise.resolve(),
-      } };
+      }) };
     const stop = createStopSession({ trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
       readHostAttachmentState: async () => ({ status: 'absent' }), readTerminalAttachmentInfo: async () => null,
     });

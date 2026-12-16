@@ -1,3 +1,4 @@
+import { hostedSessionFixture } from '@/daemon/testkit/hostedSession.testkit';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -1039,9 +1040,9 @@ describe('requestPlannedRunnerRestart for Sessions of one session host', () => {
   it('ends only the restarted Session through its host handle and keeps restart custody per Session', async () => {
     const hostPid = 4242;
     const hosted = (key: string, sessionId: string) => {
-      const end = vi.fn(async () => true);
+      const end = vi.fn(async () => ({ status: 'termination_requested' } as const));
       const tracked = makeTracked({ trackingKey: key as TrackedSession['trackingKey'], happySessionId: sessionId,
-        hostedSession: { end, observed: new Promise<void>(() => {}) } });
+        hostedSession: hostedSessionFixture({ end, observed: new Promise<void>(() => {}) }) });
       return { tracked, end };
     };
     const a = hosted('session-a', 'sess-a');

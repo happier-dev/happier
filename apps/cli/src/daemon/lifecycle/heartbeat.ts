@@ -12,7 +12,7 @@ import { recoverSessionHandoffPrepareTargetJobsAfterRestart } from '@/session/ha
 
 import type { TrackedSession } from '../types';
 import { cleanupSessionResources, type SessionAttachCleanupByKey, type SpawnResourceCleanupByKey } from '../sessions/cleanupSessionResources';
-import { createOnChildExited } from '../sessions/onChildExited';
+import { createOnChildExited, type ChildExit } from '../sessions/onChildExited';
 import { classifyTrackedSessionProcessPresence } from '../sessions/isSessionRunnerActive';
 import { readProcessRunState } from '../processRunState';
 import { requestDaemonSelfRestart } from './requestDaemonSelfRestart';
@@ -69,7 +69,7 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
   getApiMachineForSessions: () => ApiMachineClient | null;
   onChildExited?: (
     pid: number,
-    exit: Readonly<{ reason: string; code: number | null; signal: string | null }>,
+    exit: ChildExit,
   ) => void | Promise<void>;
   onTrackedSessionHealthy?: (tracked: TrackedSession) => Promise<void>;
   /** Terminal-started foreground owners are not daemon children; their crash is observed here. */
@@ -118,6 +118,23 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
       sessionAttachCleanupByKey,
       getApiMachineForSessions,
     });
+
+  const observeMissing = async (tracked: TrackedSession): Promise<void> => {
+    const { pid, hostedSession: hosted } = tracked;
+    if (hosted) {
+      const exit = hosted.readReportedExit();
+      hosted.reportHostMissing();
+      if (!exit) return;
+      // The first observation can leave resource custody to retry. Join it,
+      // then replay the same Session's evidence while it still owns cleanup.
+      await hosted.observed;
+      if (isShuttingDown?.() !== true && tracked.pid === pid && isCurrentTrackedSession(trackedSessionsByKey, tracked)) {
+        await onChildExitedForPrune(pid, exit);
+      }
+      return;
+    }
+    await onChildExitedForPrune(pid, { reason: 'process-missing', code: null, signal: null });
+  };
 
   const observeHealthySession = async (tracked: TrackedSession): Promise<void> => {
     if (isCurrentTrackedSession(trackedSessionsByKey, tracked)
@@ -233,7 +250,7 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
           if (isShuttingDown?.() === true) return;
           if (!isCurrentTrackedSession(trackedSessionsByKey, tracked)) continue;
           if (presence === 'absent') {
-            await onChildExitedForPrune(pid, { reason: 'process-missing', code: null, signal: null });
+            await observeMissing(tracked);
           } else if (presence === 'present') {
             await observeHealthySession(tracked);
           } else {
@@ -256,7 +273,7 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
         if (!isCurrentTrackedSession(trackedSessionsByKey, tracked)) continue;
         if (runState === 'dead' || runState === 'zombie') {
           logger.debug(`[DAEMON RUN] Removing stale session with PID ${pid} (run state: ${runState})`);
-          await onChildExitedForPrune(pid, { reason: 'process-missing', code: null, signal: null });
+          await observeMissing(tracked);
           continue;
         }
         if (!isPidPresent(pid)) {
@@ -264,7 +281,7 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
             return;
           }
           logger.debug(`[DAEMON RUN] Removing stale session with PID ${pid} (process no longer exists)`);
-          await onChildExitedForPrune(pid, { reason: 'process-missing', code: null, signal: null });
+          await observeMissing(tracked);
           continue;
         }
         const expectedProcessStartTimeMs = tracked.processStartTimeMs;
@@ -290,11 +307,7 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
         if (isShuttingDown?.() === true) {
           return;
         }
-        await onChildExitedForPrune(pid, {
-          reason: 'process-missing',
-          code: null,
-          signal: null,
-        });
+        await observeMissing(tracked);
       }
 
       // Cleanup any spawn resources for Sessions no longer tracked.

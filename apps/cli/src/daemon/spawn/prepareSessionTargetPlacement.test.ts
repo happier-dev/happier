@@ -1,3 +1,4 @@
+import { hostedSessionFixture } from '@/daemon/testkit/hostedSession.testkit';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { execFile as execFileCallback, spawn } from 'node:child_process';
@@ -451,7 +452,7 @@ describe('Session placement on a managed target at spawn', () => {
 
     it('a Session in the session host has no runner process: its target lives until the host ended that Session', async () => {
         let observed!: () => void;
-        const hostedSession = { end: async () => true, observed: new Promise<void>(resolve => { observed = resolve; }) };
+        const hostedSession = hostedSessionFixture({ observed: new Promise<void>(resolve => { observed = resolve; }) });
         let exited = false;
         void observeSessionTargetRunnerExit({ hostedSession }).then(() => { exited = true; });
         await new Promise(resolve => setImmediate(resolve));

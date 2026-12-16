@@ -9135,7 +9135,13 @@ planned-restart respawn, whose add lands back in the host. Restart bookkeeping
 Session's tracking key, so a restart of one hosted Session never reads as, or clears,
 another's.
 
-Host crash: when a host connection breaks, each of its Sessions ends with the host
+If an admitted Add or Watch response breaks while the host is running, the daemon
+rejoins that Session's end through the existing Watch by tracking key. It never
+replays Add. When that Watch is unavailable, Stop reports incomplete and the daemon
+retains custody. A later Stop reopens the Watch. If the host no longer runs the Session, the observation ends without
+an exit code. This is insufficient to confirm a successful Stop.
+
+Host crash: when a host dies, each of its Sessions ends with the host
 process's own exit code or signal (`HostedSessionEnd.hostLost`), so a killed host is
 an unexpected exit of every Session it held. Each one then takes the ordinary
 runner-crash path in `onChildExited`: its adoptable primary holder is spared
@@ -9157,7 +9163,7 @@ adopts every reattached Session whose live process command is `session-host`
 (`adoptReattachedSessions`): it gets its `hostedSession` handle back (Stop goes
 through the host), and its end is re-observed through `/v1/session-host/watch`,
 which returns that Session's exit code like its add. A Session the live host no
-longer runs is observed as ended; a broken connection is the host's death
+longer runs is observed as ended. Loss of the host itself is unexpected
 (`process-missing`, respawn as above). A live host of the daemon's current runtime
 takes new Sessions.
 

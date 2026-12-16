@@ -2,7 +2,7 @@
  * Daemon-specific types (not related to API/server communication)
  */
 
-import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import type { HostedSessionHandle } from './sessionHost/daemonSessionHost';
 import type { SessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import type { SessionHeldAgentV1 } from '@/subprocess/supervision/sessionHolder';
 import { Metadata, type SessionCreationOutcome } from '@/api/types';
@@ -269,20 +269,18 @@ export interface TrackedSession {
   sessionRunnerStartingMode?: SessionRunnerStartingModeV1;
   childProcess?: ChildProcess;
   /**
-   * Set when this Session runs in the daemon's session host (`pid` is the host's): the host ends
-   * it, never a signal to `pid`, which would end every Session of the host.
-   */
-  /**
    * The Provider binding this daemon handed a protected runner reopening this Session. The runner
    * holds only the Session key, so the daemon seals this binding when the runner's Open commits.
    */
   admittedProviderBindingMetadata?: SessionProviderBindingMetadataV1;
-  hostedSession?: Readonly<{
-    /** Ask the host to end this Session; false when the host does not run it (any more). */
-    end(lifecycleStateReason?: SessionLifecycleStateReason): Promise<boolean>;
-    /** True after the host reported this exact Session command's end. */
-    hasReportedCommandEnd?(): boolean;
-    /** Settles once this Session's end has been observed (exit custody settled). */
+  /**
+   * Set when this Session runs in the daemon's session host (`pid` is the host's): the host ends
+   * it, never a signal to `pid`, which would end every Session of the host.
+   */
+  hostedSession?: Pick<HostedSessionHandle, 'end' | 'hasReportedCommandEnd' | 'waitForCommandEnd' | 'reportHostMissing'> & Readonly<{
+    /** Original keyed evidence remains available if exit cleanup needs another attempt. */
+    readReportedExit(): ChildExit | undefined;
+    /** Settles after the first observation, even if cleanup retains the tracked Session. */
     observed: Promise<void>;
   }>;
   error?: string;

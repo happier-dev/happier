@@ -1,3 +1,4 @@
+import { hostedSessionFixture } from '@/daemon/testkit/hostedSession.testkit';
 import { describe, expect, it } from 'vitest';
 
 import type { TrackedSession } from '@/daemon/types';
@@ -31,7 +32,7 @@ describe('resolveSessionRunnerRestartEligibility', () => {
   it('uses each hosted Session launch mode instead of the shared host command', () => {
     const hosted = trackedRunner({
       processCommand: '/runtime/bin/happier session-host',
-      hostedSession: { end: async () => true, observed: Promise.resolve() },
+      hostedSession: hostedSessionFixture(),
     });
     expect(resolveSessionRunnerRestartEligibility({ ...hosted, sessionRunnerStartingMode: 'remote' }))
       .toEqual({ eligible: true, disabledReason: null });

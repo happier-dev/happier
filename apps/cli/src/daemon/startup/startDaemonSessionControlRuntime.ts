@@ -4179,6 +4179,7 @@ export async function startDaemonSessionControlRuntime(
   const stopSessionCore = createStopSession({
     ownerRemainder,
     trackedSessionsByKey: params.trackedSessionsByKey,
+    onChildExited: (pid, exit) => onChildExited(pid, exit),
     retireAbsentTerminalControlServiceability: async ({ sessionId, trackedSession, metadataContext, stoppedAt, lifecycleStateReason }) =>
       await retireStoppedPlainRunnerControlServiceability({ sessionId, trackedSession,
         publishRetirement: expectedRunner => retireTerminalControlServiceabilityForCurrentAccount({
@@ -4297,6 +4298,7 @@ export async function startDaemonSessionControlRuntime(
       freshExplicitResumeAdmission?: ReturnType<SessionRunnerRespawnManager['prepareFreshExplicitResumeAdmission']>;
       managerResume?: Readonly<{ recheck: () => Promise<boolean>; clear: () => Promise<void> }>;
     }>,
+    onInFlightHostLaunchCancellation: (result: SpawnSessionResult) => void,
   ): Promise<SpawnSessionResult> => {
     let acquiredRequesterRuntime: RequesterSessionRuntimeContext | null = null;
     const launchAccountSettingsLifetime = getActiveAccountSettingsSnapshotLifetimeToken();
@@ -4684,6 +4686,7 @@ export async function startDaemonSessionControlRuntime(
               await (await import('./executeSpawnSessionRequest')).executeSpawnSessionRequest({
                 requiredWorkspaceDirectory,
                 sessionHost: sessionHostPlacement.place(),
+                onInFlightHostLaunchCancellation,
                 readAccountChangesCheckpoint: () => spawnParams.getApiMachineForSessions()?.readAccountChangesCheckpoint(),
                 onRestrictedBirthReadiness: (sessionId, listener) =>
                   spawnParams.getApiMachineForSessions()?.onRestrictedSessionBirthReadiness(sessionId, listener) ?? (() => {}),
@@ -4995,7 +4998,10 @@ export async function startDaemonSessionControlRuntime(
       && (automaticResumeAdmission?.() ?? true)
       && (currentResumeAdmission?.isCurrent() ?? true)
       && (freshExplicitResumeAdmission?.isCurrent() ?? true);
-    const result = await runSpawnSession(
+    // Caller cancellation can return before host admission. The spawn slot,
+    // coalesced work, and requester runtime stay with the real settlement.
+    const cancellation = Promise.withResolvers<SpawnSessionResult>();
+    const settlement = runSpawnSession(
       {
         ...options,
         machineId: params.machineId,
@@ -5026,7 +5032,9 @@ export async function startDaemonSessionControlRuntime(
           : {}),
         ...(managerResume ? { managerResume } : {}),
       },
+      cancellation.resolve,
     );
+    const result = await Promise.race([settlement, cancellation.promise]);
     if (result.type === 'success') {
       currentResumeAdmission?.complete();
       void queueHostedWebStaticAssetSync('session_spawned');

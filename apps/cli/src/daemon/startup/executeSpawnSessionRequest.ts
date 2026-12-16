@@ -232,6 +232,7 @@ export type ExecuteSpawnSessionRequestParams = Readonly<{
     readMachineResourcesPolicy?: import('@/processes/toolIdleTimeouts').MachineResourcesPolicyReader;
     /** Present when multi-Session hosting is enabled: headless Sessions join this session host. */
     sessionHost?: import('../sessionHost/daemonSessionHost').DaemonSessionHost;
+    onInFlightHostLaunchCancellation?: import('../sessionHost/daemonSessionHost').NotifyInFlightHostLaunchCancellation;
     readAccountChangesCheckpoint?: () => AccountChangesCheckpoint | undefined;
     freshCallerDemand?: AbortSignal;
     requiredWorkspaceDirectory?: string;
@@ -312,6 +313,7 @@ async function refreshAccountSettingsForSpawn(
 export async function executeSpawnSessionRequest(
     params: ExecuteSpawnSessionRequestParams,
 ): Promise<SpawnSessionResult> {
+    const { onInFlightHostLaunchCancellation } = params;
     const startedAt = performance.now();
     const diagnosticRequestId = readWebLatencyTracePoint()?.requestId;
     let phaseStartedAt = startedAt;
@@ -664,6 +666,9 @@ export async function executeSpawnSessionRequest(
         let managedDirectoryOwner: ReturnType<typeof createManagedSessionDirectories> | null = null;
         let managedAllocation: Readonly<{ allocationId: string; created: boolean }> | null = null;
         let childLaunchSubmitted = false;
+        // The relay reads the current runner pid across wrapper-to-runner promotion.
+        let trackedRunner: TrackedSession | null = null;
+        const hasHostedLaunchResourceCustody = () => trackedRunner?.hostedSession !== undefined;
         const rollbackManagedAllocation = async () => {
             if (!managedDirectoryOwner || !managedAllocation?.created) return;
             try { await managedDirectoryOwner.rollbackFreshSpawn({ ...managedAllocation,
@@ -1248,8 +1253,6 @@ export async function executeSpawnSessionRequest(
                 ));
             }
 
-            // The relay admits only this Session's runner; read live (a wrapper→runner promotion moves the pid).
-            let sessionTargetRunner: Readonly<{ pid: number }> | null = null;
             // The placed Session's runner process exit (its target authority outlives a Stop's resource retirement).
             let settleSessionTargetRunnerExit: () => void = () => undefined;
             const sessionTargetRunnerExit = new Promise<void>(resolve => { settleSessionTargetRunnerExit = resolve; });
@@ -1400,7 +1403,7 @@ export async function executeSpawnSessionRequest(
                     ...(optionsWithProviderIsolation.projectSetupOperation && !optionsWithProviderIsolation.adoptSessionHolder
                         ? { operation: optionsWithProviderIsolation.projectSetupOperation } : {}),
                     holderVersion: configuration.currentCliVersion,
-                    readTrustedCallerPid: () => sessionTargetRunner?.pid ?? null,
+                    readTrustedCallerPid: () => trackedRunner?.pid ?? null,
                     ...(params.openManagedSessionTarget ? { openManagedSessionTarget: params.openManagedSessionTarget } : {}),
                     // A respawn adopting the crashed runner's held Agent keeps that holder as the Session's primary.
                     ...(optionsWithProviderIsolation.adoptSessionHolder ? { primarySocketPath: optionsWithProviderIsolation.adoptSessionHolder.socketPath } : {}),
@@ -2148,7 +2151,7 @@ export async function executeSpawnSessionRequest(
                     } else if (sessionTarget) {
                         trackedSession.sessionProviderTarget = sessionTarget.target;
                     }
-                    sessionTargetRunner = trackedSession;
+                    trackedRunner = trackedSession;
                     void observeSessionTargetRunnerExit(trackedSession).then(settleSessionTargetRunnerExit);
                     childLaunchSubmitted = true;
                     params.onTrackedSessionRegistered?.();
@@ -2268,6 +2271,10 @@ export async function executeSpawnSessionRequest(
                 : preparationSignal ?? params.signal;
             let spawnResult = await routeSpawnModeAndWaitForWebhook({
                 launchSignal,
+                ...(onInFlightHostLaunchCancellation ? { onInFlightHostLaunchCancellation: result => {
+                    requesterRuntime?.bootstrap.transferLaunchCleanup();
+                    onInFlightHostLaunchCancellation(committedBirth ? { ...result, sessionId: committedBirth.sessionId } : result);
+                } } : {}),
                 launchCorrelation: { requestId: diagnosticRequestId, operationId: diagnosticOperationId },
                 ...(requesterSettings ? { sessionHostRequesterSettings: projectSessionHostRequesterSettings(
                     requesterSettings, requesterRuntime?.readAccountSettingsSnapshot(), effectiveBackendTargetV2, protectedBootstrap?.settingsWithheld,
@@ -2366,11 +2373,12 @@ export async function executeSpawnSessionRequest(
                     });
                 }
             }
-            if (spawnResult.type === 'error' && !retainResourcesForUntrackedHostedChild) {
+            if (spawnResult.type === 'error' && !retainResourcesForUntrackedHostedChild && !hasHostedLaunchResourceCustody()) {
                 if (isDefiniteSpawnPreAdmissionRejection(spawnResult.errorCode)) await rollbackManagedAllocation();
                 spawnResult = await retireRefusedSpawnResources(spawnResult);
             }
-            if (!providerBindingAttempt && !retainResourcesForUntrackedHostedChild) {
+            if (!providerBindingAttempt && !retainResourcesForUntrackedHostedChild
+                && (spawnResult.type !== 'error' || !hasHostedLaunchResourceCustody())) {
                 await pluginRuntimeLease.release();
             }
             await reportTemplateAcceptedVersionAfterLaunch({ result: spawnResult,
@@ -2387,7 +2395,7 @@ export async function executeSpawnSessionRequest(
             const rawCauseCode = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
                 ? launchResourceScope.sanitize(error.code) : SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED;
             let incompleteRetirement: string | null = null;
-            if (!retainResourcesForUntrackedHostedChild) {
+            if (!retainResourcesForUntrackedHostedChild && !hasHostedLaunchResourceCustody()) {
                 incompleteRetirement =
                     await retireLaunchResources();
             }

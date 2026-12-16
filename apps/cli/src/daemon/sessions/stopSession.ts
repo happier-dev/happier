@@ -31,6 +31,8 @@ import type { OwnerRemainderPort } from '../processes/endOwnerRemainder';
 import { isPidSafeHappySessionProcess } from '../pidSafety';
 import { resolveTrackedSessionRunnerIdentity, sameTrackedSessionRunnerIdentity } from './sessionReportCorrelation';
 import type { TrackedSession } from '../types';
+import type { ChildExit } from './onChildExited';
+import { requestHostedStop } from '../spawn/startupLaunchCancellation';
 import {
   incompleteStopSession,
   type StopSessionIncompleteReason,
@@ -138,6 +140,7 @@ async function forceKillTrackedRunner(params: Readonly<{
 
 export function createStopSession(params: Readonly<{
   trackedSessionsByKey: TrackedSessionMap;
+  onChildExited?: (pid: number, exit: ChildExit) => Promise<void>;
   ownerRemainder?: OwnerRemainderPort;
   processCensusDependencies?: ProcessCensusDependencies;
   logPidReuseRefusal?: (message: string) => void;
@@ -242,6 +245,7 @@ export function createStopSession(params: Readonly<{
     const pidsToStop: number[] = [];
     const expectedTrackedSessionsByPid = new Map<number, TrackedSession>();
     const expectedRunnerIdentities = new Map<number, StopRunnerIdentity | null>();
+    const reportedHostedExits = new Map<TrackedSession, ChildExit>();
     for (const session of trackedSessionsByKey.values()) {
       const pid = session.pid;
       if (
@@ -255,6 +259,10 @@ export function createStopSession(params: Readonly<{
         pidsToStop.push(pid);
         expectedTrackedSessionsByPid.set(pid, session);
         expectedRunnerIdentities.set(pid, resolveTrackedSessionRunnerIdentity(session));
+        if (session.hostedSession?.hasReportedCommandEnd()) {
+          const exit = session.hostedSession.readReportedExit();
+          if (exit) reportedHostedExits.set(session, exit);
+        }
       }
     }
     const isCapturedTrackedRunnerCurrent = (pid: number): boolean => {
@@ -275,8 +283,17 @@ export function createStopSession(params: Readonly<{
     };
     const hasSettledHostedEnd = (pid: number): boolean => {
       const captured = hostedSessionForPid(pid);
-      return captured?.hosted.hasReportedCommandEnd?.() === true
+      return captured?.hosted.hasReportedCommandEnd() === true
         && !isCurrentTrackedSession(trackedSessionsByKey, captured.tracked);
+    };
+    const retryReportedHostedExit = async (pid: number, session: TrackedSession): Promise<void> => {
+      // Retry an earlier observation. A failure during this Stop stays visible to the caller.
+      const exit = reportedHostedExits.get(session);
+      if (!exit || !session.hostedSession || !params.onChildExited) return;
+      await session.hostedSession.observed;
+      if (!isCapturedTrackedRunnerCurrent(pid)) return;
+      session.stopRequestedAtMs ??= Date.now();
+      await params.onChildExited(pid, exit);
     };
     const resolvePhysicalRunners = (pids: readonly number[]): TrackedStopRunner[] => pids.flatMap(pid => {
       const tracked = expectedTrackedSessionsByPid.get(pid);
@@ -317,16 +334,21 @@ export function createStopSession(params: Readonly<{
 
     // Before readiness the launch owner retains exact process/host custody. Its
     // cancellation also observes exit; terminal metadata need not exist yet.
-    if (!params.expectedTerminalAttachmentId && pidsToStop.length > 0
-      && [...expectedTrackedSessionsByPid.values()].every(session =>
-        session.startedBy === 'daemon' && session.cancelStartupLaunchBeforeAck)) {
-      for (const [pid, session] of expectedTrackedSessionsByPid) {
+    const startupLaunches = params.expectedTerminalAttachmentId ? [] : [...expectedTrackedSessionsByPid].flatMap(([pid, session]) => {
+      const cancel = session.cancelStartupLaunchBeforeAck;
+      return session.startedBy === 'daemon' && cancel ? [{ pid, session, cancel }] : [];
+    });
+    if (startupLaunches.length > 0 && startupLaunches.length === pidsToStop.length) {
+      for (const { pid, session, cancel } of startupLaunches) {
         if (!isCapturedTrackedRunnerCurrent(pid)
           || await options?.beforeSignalExactTrackedRunner?.(session) === false
           || !isCapturedTrackedRunnerCurrent(pid)) return incompleteStopSession('runner_signal_incomplete');
-        session.stopRequestedAtMs ??= Date.now();
+        if (!session.hostedSession) session.stopRequestedAtMs ??= Date.now();
         try {
-          const cancellation = await observeStopPhase('startup_launch_cancellation', () => session.cancelStartupLaunchBeforeAck!());
+          const cancellation = await observeStopPhase('startup_launch_cancellation', async () => {
+            if (reportedHostedExits.has(session)) await retryReportedHostedExit(pid, session);
+            return await cancel('requested_stop');
+          });
           if (cancellation.status !== 'stopped') {
             logWarning('[DAEMON RUN] Startup Stop incomplete', { sessionId: normalizedSessionId, reason: cancellation.reason });
             return incompleteStopSession('runner_signal_incomplete');
@@ -667,7 +689,8 @@ export function createStopSession(params: Readonly<{
     for (const pid of runnersAlreadyExited ? [] : pidsToStop) {
       if (!isCapturedTrackedRunnerCurrent(pid)) continue;
       if (
-        params.retireUpstreamAuthorityBeforeProcessStop
+        !hostedSessionForPid(pid)
+        && params.retireUpstreamAuthorityBeforeProcessStop
         && !await observeStopPhase('upstream_authority_retirement', () =>
           params.retireUpstreamAuthorityBeforeProcessStop!(expectedTrackedSessionsByPid.get(pid)!.trackingKey))
       ) {
@@ -709,14 +732,16 @@ export function createStopSession(params: Readonly<{
         const hosted = session.hostedSession;
         if (hosted) {
           // The session host ends this Session; a signal to its pid would end every hosted Session.
-          session.stopRequestedAtMs ??= Date.now();
-          if (hosted.hasReportedCommandEnd?.()) {
+          if (hosted.hasReportedCommandEnd()) {
+            if (reportedHostedExits.has(session)) await retryReportedHostedExit(pid, session);
             confirmedExitedPids.push(pid);
             continue;
           }
-          if (!await observeStopPhase('signal_request', () => hosted.end(options?.lifecycleStateReason))) {
+          const end = await observeStopPhase('signal_request', () =>
+            requestHostedStop(session, () => hosted.end(options?.lifecycleStateReason)));
+          if (end.status !== 'termination_requested') {
             // The exact end report can arrive before an unavailable endpoint responds to Stop.
-            if (hosted.hasReportedCommandEnd?.()) confirmedExitedPids.push(pid);
+            if (hosted.hasReportedCommandEnd()) confirmedExitedPids.push(pid);
             continue;
           }
           stoppedAny = true;
@@ -798,6 +823,12 @@ export function createStopSession(params: Readonly<{
     for (const pid of confirmedExitedPids) {
       if (isCapturedTrackedRunnerCurrent(pid)) {
         expectedTrackedSessionsByPid.get(pid)!.stopRequestedAtMs ??= Date.now();
+      }
+    }
+    for (const pid of signaledPids) {
+      const hosted = hostedSessionForPid(pid)?.hosted;
+      if (hosted && !await hosted.waitForCommandEnd()) {
+        return incompleteStopSession('runner_exit_observer_unavailable');
       }
     }
     let runnersExited = await waitForStoppedRunnersExit();

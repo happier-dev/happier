@@ -10,6 +10,7 @@ import { resolveSessionAutoResumeAdmissionV1 } from '@happier-dev/protocol/sessi
 import type { SpawnFailureLimitsReader } from '@/processes/spawnFailure/classifySpawnFailure';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import {
+  LOCAL_SESSION_PEER_REFUSED,
   SESSION_HOST_READY_LINE,
   addLocalSessionHostSession,
   endLocalSessionHostSession,
@@ -22,6 +23,7 @@ import {
   removeExitedSessionHostDescriptor,
   stopIdleLocalSessionHost,
   watchLocalSessionHostSession,
+  type LocalSessionHostEndResult,
   type LocalSessionHostSession,
   type SessionHostCommandEnd,
   type SessionHostAddRequest,
@@ -49,17 +51,23 @@ export function isSessionHostProcessCommand(command: string | undefined): boolea
 export type HostedSessionHandle = Readonly<{
   hostPid: number;
   /**
-   * This Session's end: its exit code, or, when the host connection broke, the host process's own
-   * exit (`hostLost`): a crashed host ends each of its Sessions with its exit code or signal.
+   * This Session's end, re-observed by key after an interrupted connection. A crashed host
+   * ends each of its Sessions with its exit code or signal (`hostLost`).
    */
   ended: Promise<HostedSessionEnd>;
+  /** False if Stop lost its observer. The Session itself may still be running. */
+  waitForCommandEnd(): Promise<boolean>;
   /** The exact Session command's end was reported over its host connection. */
   hasReportedCommandEnd(): boolean;
-  /** Ask the host to end this Session; false when the host does not run it. */
-  end(lifecycleStateReason?: SessionLifecycleStateReason): Promise<boolean>;
+  /** Physical host absence observed by the daemon's process census. */
+  reportHostMissing(): void;
+  /** Signal only this command. A request is not an observed exit. */
+  end(lifecycleStateReason?: SessionLifecycleStateReason): Promise<LocalSessionHostEndResult>;
 }>;
 
 export type HostedSessionEnd = Readonly<{ exitCode: number | null; signal: NodeJS.Signals | null; hostLost: boolean; failureCause?: SessionHostCommandEnd['failureCause'] }>;
+
+export type NotifyInFlightHostLaunchCancellation = (result: Extract<SpawnSessionResult, { type: 'error' }>) => void;
 
 export type DaemonSessionHost = Readonly<{
   /** Whether a session host process is already live and accepting Sessions without launching a new process. */
@@ -67,8 +75,14 @@ export type DaemonSessionHost = Readonly<{
   /**
    * Ensure the session host process exists (launched through the daemon's runner launch owner),
    * then add this Session to it. No process is started when the host already runs.
+   * After dispatch, cancellation ends the caller's wait while Add keeps its true admission outcome.
    */
-  addSession(request: SessionHostAddRequest, source?: SessionHostAccountCurrentnessSource, signal?: AbortSignal): Promise<
+  addSession(
+    request: SessionHostAddRequest,
+    source?: SessionHostAccountCurrentnessSource,
+    signal?: AbortSignal,
+    notifyInFlightCancellation?: NotifyInFlightHostLaunchCancellation,
+  ): Promise<
     | Readonly<{ status: 'added'; session: HostedSessionHandle }>
     | Readonly<{ status: 'failed' | 'refused' | 'cancelled'; result: SpawnSessionResult }>
   >;
@@ -120,56 +134,146 @@ type ReadAccountCurrentnessSource = (
 
 type HostExit = Readonly<{ code: number | null; signal: NodeJS.Signals | null }>;
 type HostLaunchResult = RunningHost | Extract<SpawnSessionResult, { type: 'error' }>;
-type HostLaunch = { outcome: Promise<HostLaunchResult>; host: RunningHost | null };
+type HostLaunch = { outcome: Promise<HostLaunchResult>; host: RunningHost | null; shutdown?: AbortController };
 type RunningHost = Readonly<{
   pid: number;
   isRunning(): boolean;
-  /** The host process's exit; null for a host this daemon adopted (not its child). */
+  /** The owned launch's process exit; adopted hosts have no child to reap. */
   exited: Promise<HostExit> | null;
+  subscribeExit(listener: (exit: HostExit | null) => void): () => void;
+  reportMissing(): void;
 }>;
 
+function createRunningHost(pid: number, launch?: Readonly<{ pid: number; exited: Promise<HostExit> }>): RunningHost {
+  let awaitingChild = launch !== undefined;
+  let observedMissing = false;
+  let hostExit: HostExit | null | undefined;
+  const exitListeners = new Set<(exit: HostExit | null) => void>();
+  const finish = (exit: HostExit | null) => {
+    if (hostExit !== undefined) return;
+    hostExit = exit;
+    for (const listener of exitListeners) listener(exit);
+    exitListeners.clear();
+  };
+  if (launch) void launch.exited.then(exit => {
+    awaitingChild = false;
+    // A separate supervisor relays the target's exit as a numeric status.
+    // Its own signal supplies no signal evidence about the READY process.
+    if (launch.pid === pid || exit.signal === null) finish(exit);
+    else if (observedMissing || !isPidPresent(pid)) finish(null);
+  });
+  return {
+    pid,
+    exited: launch?.exited ?? null,
+    isRunning: () => hostExit === undefined && (awaitingChild || isPidPresent(pid)),
+    reportMissing: () => {
+      if (awaitingChild) {
+        observedMissing = true;
+        return;
+      }
+      finish(null);
+    },
+    subscribeExit: (listener) => {
+      if (hostExit === undefined) exitListeners.add(listener);
+      else listener(hostExit);
+      return () => { exitListeners.delete(listener); };
+    },
+  };
+}
+
 /** One Session's handle on its host, whatever daemon launched the host. */
-function createHostedSessionHandle(host: RunningHost, trackingKey: string, session: LocalSessionHostSession): HostedSessionHandle {
+function createHostedSessionHandle(host: RunningHost, trackingKey: string, session: LocalSessionHostSession) {
+  type Observation = { stream: LocalSessionHostSession; completion: Promise<boolean> };
+  const end = Promise.withResolvers<HostedSessionEnd>();
+  let hostExit: HostExit | null | undefined;
   let reportedCommandEnd = false;
+  let active: Observation | undefined;
+  const watch = () => watchLocalSessionHostSession({ hostPid: host.pid, trackingKey });
+  const settleHostLoss = (): boolean => {
+    if (hostExit === undefined) return false;
+    end.resolve({ exitCode: hostExit?.code ?? null, signal: hostExit?.signal ?? null, hostLost: true });
+    return true;
+  };
+
+  function observe(stream: LocalSessionHostSession): Observation {
+    const observation = { stream, completion: observeEnd() };
+    async function observeEnd(): Promise<boolean> {
+      let result = await stream.ended;
+      // A disconnected response does not imply a dead command. Rejoin it once by key,
+      // never replay Add or spin when the replacement stream also breaks.
+      if (result.exitCode === null && !result.notHosted && await stream.admitted && host.isRunning()) {
+        observation.stream = watch();
+        result = await observation.stream.ended;
+      }
+      const { exitCode, failureCause, notHosted } = result;
+      if (exitCode !== null || notHosted) {
+        reportedCommandEnd = exitCode !== null;
+        end.resolve({ exitCode, signal: null, hostLost: false, ...(failureCause ? { failureCause } : {}) });
+        return true;
+      }
+      if (hostExit === undefined && !host.isRunning()) host.reportMissing();
+      if (settleHostLoss()) return true;
+      // The host may still be serving this Session. Release a pending Stop, retaining
+      // custody until the next explicit request or a proven process exit.
+      active = undefined;
+      logger.warn('[DAEMON RUN] Hosted Session observation unavailable; retaining custody', { trackingKey });
+      return false;
+    }
+    return observation;
+  }
+
+  active = observe(session);
+  const unsubscribe = host.subscribeExit(exit => {
+    hostExit = exit;
+    // The peer's socket drains on exit. Give its active response a chance to
+    // deliver the command's exact end before falling back to physical loss.
+    if (!active) settleHostLoss();
+  });
+  void end.promise.then(unsubscribe);
   return {
     hostPid: host.pid,
     hasReportedCommandEnd: () => reportedCommandEnd,
-    ended: session.ended.then(async ({ exitCode, failureCause }): Promise<HostedSessionEnd> => {
-      if (exitCode !== null) {
-        reportedCommandEnd = true;
-        return { exitCode, signal: null, hostLost: false, ...(failureCause ? { failureCause } : {}) };
+    ended: end.promise,
+    reportHostMissing: host.reportMissing,
+    waitForCommandEnd: () => active?.completion ?? Promise.resolve(false),
+    end: async (lifecycleStateReason?: SessionLifecycleStateReason): Promise<LocalSessionHostEndResult> => {
+      if (!active && !host.isRunning()) return { status: 'host_unavailable' };
+      const { stream } = active ??= observe(watch());
+      if (!await stream.admitted) {
+        const refusal = await stream.ended;
+        if (refusal.admissionFailure?.code === LOCAL_SESSION_PEER_REFUSED) return { status: 'peer_refused' };
+        return { status: refusal.notHosted ? 'not_hosted' : 'termination_unavailable' };
       }
-      // The host connection broke: the host process is gone, and its exit is this Session's end.
-      const exit = host.exited ? await host.exited : null;
-      return { exitCode: exit?.code ?? null, signal: exit?.signal ?? null, hostLost: true };
-    }),
-    end: async (lifecycleStateReason) => {
       const result = await endLocalSessionHostSession({ hostPid: host.pid, trackingKey,
         ...(lifecycleStateReason ? { lifecycleStateReason } : {}) });
-      if (result.status === 'termination_requested') return true;
-      logger.warn('[DAEMON STOP] Hosted Session end refused', { hostPid: host.pid, trackingKey, status: result.status });
-      return false;
+      if (result.status !== 'termination_requested') {
+        logger.warn('[DAEMON STOP] Hosted Session end refused', { hostPid: host.pid, trackingKey, status: result.status });
+      }
+      return result;
     },
   };
 }
 
 /**
- * Resolves with the host's own pid once it printed its ready line, null if its process ended first. The
- * launched process may be a launch supervisor (Linux scope exec), so only the host names its pid:
- * its endpoint descriptor, its Sessions' reports and their markers all carry that pid.
+ * The owned launch resolves on READY, child exit, or daemon shutdown. Only READY names the host
+ * pid: the spawned process may be a launch supervisor (Linux scope exec).
  */
-function waitForHostReady(child: ChildProcess, exited: Promise<HostExit>): Promise<number | null> {
+function waitForHostReady(child: ChildProcess, exited: Promise<HostExit>, shutdown: AbortSignal): Promise<number | null | 'shutdown'> {
+  if (shutdown.aborted) return Promise.resolve('shutdown');
   return new Promise((resolve) => {
     let settled = false;
     let rl: ReturnType<typeof createInterface> | null = null;
-    const finish = (pid: number | null) => {
+    const onShutdown = () => finish('shutdown');
+    const finish = (ready: number | null | 'shutdown') => {
       if (settled) return;
       settled = true;
+      shutdown.removeEventListener('abort', onShutdown);
       rl?.close();
       rl = null;
-      if (pid !== null) child.stdout?.resume();
-      resolve(pid);
+      if (typeof ready === 'number') child.stdout?.resume();
+      resolve(ready);
     };
+    shutdown.addEventListener('abort', onShutdown, { once: true });
     if (child.stdout) {
       rl = createInterface({ input: child.stdout });
       rl.on('line', (line) => {
@@ -210,7 +314,7 @@ export function createDaemonSessionHost(params: Readonly<{
   let releaseWarmHold: (() => void) | null = null;
   let descriptorReconciliation = Promise.resolve();
 
-  const launchHost = async (): Promise<HostLaunchResult> => {
+  const launchHost = async (shutdown: AbortSignal): Promise<HostLaunchResult> => {
     const launched = await launchDetachedHappierProcess({
       args: ['session-host'],
       directory: params.directory,
@@ -232,19 +336,46 @@ export function createDaemonSessionHost(params: Readonly<{
     const exited = new Promise<HostExit>((resolve) => {
       child.once('exit', (code, signal) => resolve({ code, signal }));
     });
-    const pid = await waitForHostReady(child, exited);
+    const ready = await waitForHostReady(child, exited, shutdown);
+    const pid = typeof ready === 'number' ? ready : null;
     params.logDebug('[DAEMON RUN] Session host launched', { launchedPid, pid });
     if (pid === null) {
+      if (ready === 'shutdown' && child.exitCode == null && child.signalCode == null) {
+        if (launched.launch.linuxLaunchUnit) {
+          // The detached Linux launch creates its own group. systemd-run execs
+          // scope-exec in that group, and scope-exec's target inherits it. Signal
+          // both even if the target is forked while shutdown reaches the wrapper.
+          const closed = Promise.withResolvers<void>();
+          const onClose = () => closed.resolve();
+          child.once('close', onClose);
+          try {
+            process.kill(-launchedPid, 'SIGKILL');
+            // Both the wrapper and its host inherit the launch pipes.
+            await closed.promise;
+          } catch (error) {
+            if (!(error instanceof Error) || !('code' in error) || error.code !== 'ESRCH') throw error;
+          } finally {
+            child.off('close', onClose);
+          }
+        } else if (!child.kill('SIGKILL') && isPidPresent(launchedPid)) {
+          throw new Error('Unready Session host could not be terminated');
+        }
+      }
       const exit = await exited;
       launched.launch.flushDiagnostics();
       const stderr = launched.launch.readStderr();
       return buildChildExitBeforeWebhookFailure({ pid: launchedPid, ...exit,
         stderrTail: stderr.head, failureCause: stderr.failureCause });
     }
-    void exited.then(() => removeExitedSessionHostDescriptor(pid)).catch((error: unknown) => {
-      params.logDebug('[DAEMON RUN] Exited session host descriptor not removed', { pid, error });
+    const host = createRunningHost(pid, { pid: launchedPid, exited });
+    host.subscribeExit(exit => {
+      // Census can prove the old host exited by finding a reused PID.
+      if (exit === null) return;
+      void removeExitedSessionHostDescriptor(pid).catch((error: unknown) => {
+        params.logDebug('[DAEMON RUN] Exited session host descriptor not removed', { pid, error });
+      });
     });
-    return { pid, isRunning: () => child.exitCode == null && child.signalCode == null, exited };
+    return host;
   };
 
   const ensureHost = async (): Promise<HostLaunchResult> => {
@@ -255,8 +386,9 @@ export function createDaemonSessionHost(params: Readonly<{
       if (currentHost !== pending) return await ensureHost();
       if (existing.isRunning()) return existing;
     }
-    // One launch shared by concurrent adds (assigned before any await); it settles once spawned.
-    const launched: HostLaunch = { outcome: launchHost(), host: null };
+    // Adds, intents and warmth share this launch and its readiness outcome.
+    const shutdown = new AbortController();
+    const launched: HostLaunch = { outcome: launchHost(shutdown.signal), host: null, shutdown };
     currentHost = launched;
     try {
       const outcome = await launched.outcome;
@@ -333,8 +465,8 @@ export function createDaemonSessionHost(params: Readonly<{
     status: 'cancelled', result: { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
       errorMessage: 'Session launch cancelled before admission to the daemon Session host' },
   } as const;
-  const addToHost = async (request: SessionHostAddRequest, protectedSource?: SessionHostAccountCurrentnessSource,
-    signal?: AbortSignal): Promise<AddResult> => {
+  const addToHost = async (request: SessionHostAddRequest, protectedSource: SessionHostAccountCurrentnessSource | undefined,
+    signal: AbortSignal | undefined, onAddSent: () => void): Promise<AddResult> => {
     if (signal?.aborted) return cancelled;
     const host = await ensureHost();
     if ('type' in host) return { status: 'failed', result: host };
@@ -412,6 +544,7 @@ export function createDaemonSessionHost(params: Readonly<{
     }
     usedHosts.add(host);
     const session = addLocalSessionHostSession({ hostPid: host.pid, request });
+    onAddSent();
     if (await session.admitted) {
       const handle = createHostedSessionHandle(host, request.trackingKey, session);
       void handle.ended.then(() => {
@@ -438,12 +571,12 @@ export function createDaemonSessionHost(params: Readonly<{
     } };
   };
 
-  const admitSession = async (request: SessionHostAddRequest, source?: SessionHostAccountCurrentnessSource,
-    signal?: AbortSignal): Promise<Awaited<ReturnType<DaemonSessionHost['addSession']>>> => {
-    const first = await addToHost(request, source, signal);
+  const admitSession = async (request: SessionHostAddRequest, source: SessionHostAccountCurrentnessSource | undefined,
+    signal: AbortSignal | undefined, onAddSent: () => void): Promise<Awaited<ReturnType<DaemonSessionHost['addSession']>>> => {
+    const first = await addToHost(request, source, signal, onAddSent);
     if (first.status !== 'closing') return first;
     // The retiring host did not admit the Session. Use the current host or launch one.
-    const second = await addToHost(request, source, signal);
+    const second = await addToHost(request, source, signal, onAddSent);
     return second.status === 'closing' ? { status: 'refused', result: second.result } : second;
   };
 
@@ -451,8 +584,11 @@ export function createDaemonSessionHost(params: Readonly<{
     isRunning: () => currentHost?.host?.isRunning() === true,
     prestart: async (signal, options) => {
       if (signal.aborted) return;
-      const host = await ensureHost();
-      if ('type' in host || signal.aborted) return;
+      const host = await raceWithAbort(ensureHost(), signal).catch((error: unknown) => {
+        if (!signal.aborted || !(error instanceof Error) || error.name !== 'AbortError') throw error;
+        return undefined;
+      });
+      if (!host || 'type' in host || signal.aborted) return;
       const hold = holdLocalSessionHost({ hostPid: host.pid, preloadRunner: options?.preloadRunner });
       const release = () => hold.release();
       signal.addEventListener('abort', release, { once: true });
@@ -481,43 +617,35 @@ export function createDaemonSessionHost(params: Readonly<{
     stopIdleHost: async () => {
       warmEnabled = false;
       releaseWarmHold?.();
-      await warmthWork;
-      // An intent may have launched a host just before daemon shutdown canceled it.
-      const host = await currentHost?.outcome;
+      const launch = currentHost;
+      // Warmth can itself be waiting on READY, so interrupt that wait before joining it.
+      launch?.shutdown?.abort();
+      const [, host] = await Promise.all([warmthWork, launch?.outcome]);
       if (host && !('type' in host)) await retireIdleHost(host);
     },
-    addSession: async (request, source, signal) => {
-      const admission = admitSession(request, source, signal);
+    addSession: async (request, source, signal, notifyInFlightCancellation) => {
+      let addSent = false;
+      const admission = admitSession(request, source, signal, () => { addSent = true; });
       try {
         return await raceWithAbort(admission, signal);
       } catch (error) {
         if (!signal?.aborted || !(error instanceof Error) || error.name !== 'AbortError') throw error;
-        // The Add request may have reached the host before cancellation. Keep its
-        // reply observable and end only this exact Session if admission wins late.
-        void admission.then(async result => {
-          if (result.status === 'added') await result.session.end();
-        }).catch(() => {
-          params.logDebug('[DAEMON RUN] Cancelled Session host admission cleanup failed', { trackingKey: request.trackingKey });
-        });
-        return cancelled;
+        if (!addSent) return cancelled;
+        notifyInFlightCancellation?.({ ...cancelled.result,
+          errorMessage: 'Session launch cancelled while awaiting admission to the daemon Session host' });
+        return await admission;
       }
     },
     adoptReattachedSessions: ({ trackedSessions, observeExit, readPersistedLifecycle, stopReattachedSession, observeLiveWork, isCurrentRuntime }) => {
-      type AdoptedHost = Readonly<{ host: RunningHost; markLost(): void; current: boolean; reconciled: Array<Promise<boolean>> }>;
+      type AdoptedHost = Readonly<{ host: RunningHost; current: boolean; reconciled: Array<Promise<boolean>> }>;
       const adoptedHosts = new Map<number, AdoptedHost>();
       const adoptHost = (pid: number, processCommand: string): AdoptedHost => {
         const known = adoptedHosts.get(pid);
         if (known) return known;
-        let lost = false;
         const current = isCurrentRuntime?.(processCommand) ?? true;
-        const host: RunningHost = {
-          pid,
-          // A broken Session connection means the host died, even if its pid is reused later.
-          isRunning: () => !lost && isPidPresent(pid),
-          exited: null,
-        };
+        const host = createRunningHost(pid);
         usedHosts.add(host);
-        const adoptedHost = { host, markLost: () => { lost = true; }, current, reconciled: [] };
+        const adoptedHost = { host, current, reconciled: [] };
         adoptedHosts.set(pid, adoptedHost);
         // A live host of the current runtime takes new Sessions (no second host is started).
         if (current) currentHost ??= { outcome: Promise.resolve(host), host };
@@ -526,12 +654,15 @@ export function createDaemonSessionHost(params: Readonly<{
       let adopted = 0;
       for (const tracked of trackedSessions) {
         if (!tracked.reattachedFromDiskMarker || tracked.hostedSession || !isSessionHostProcessCommand(tracked.processCommand)) continue;
-        const { host, markLost, reconciled } = adoptHost(tracked.pid, tracked.processCommand ?? '');
+        const { host, reconciled } = adoptHost(tracked.pid, tracked.processCommand ?? '');
         const watched = watchLocalSessionHostSession({ hostPid: host.pid, trackingKey: tracked.trackingKey });
         const handle = createHostedSessionHandle(host, tracked.trackingKey, watched);
         let resolveObserved!: () => void;
         const observed = new Promise<void>((resolve) => { resolveObserved = resolve; });
-        tracked.hostedSession = { end: handle.end, hasReportedCommandEnd: handle.hasReportedCommandEnd, observed };
+        let observedExit: ChildExit | undefined;
+        tracked.hostedSession = { end: handle.end, hasReportedCommandEnd: handle.hasReportedCommandEnd,
+          waitForCommandEnd: handle.waitForCommandEnd, observed,
+          readReportedExit: () => observedExit, reportHostMissing: handle.reportHostMissing };
         adopted += 1;
         const sessionId = tracked.happySessionId;
         reconciled.push(watched.admitted.then(async (admitted) => {
@@ -573,28 +704,13 @@ export function createDaemonSessionHost(params: Readonly<{
         }));
         void (async () => {
           const trackingKey = tracked.trackingKey;
-          const refusal = await watched.admitted ? null : await watched.ended;
-          if (refusal && !refusal.notHosted && !refusal.closing) {
-            // Refused for another reason (host unreachable or peer check): keep this Session's
-            // custody; the host process's own disappearance is observed as for any tracked pid.
-            logger.warn('[DAEMON RUN] Reattached hosted Session could not be re-observed; retaining custody', { trackingKey });
-            return;
-          }
-          let exit: ChildExit;
-          if (refusal?.notHosted) {
-            // The live host no longer runs it: the Session ended while no daemon observed it.
-            exit = { reason: 'process-exited', code: null, signal: null, trackingKey };
-          } else {
-            const end = await handle.ended;
-            if (end.hostLost) markLost();
-            // A broken connection or a host no longer serving = the host process is gone: an
-            // unexpected end of this Session (its respawn may adopt its held Agent).
-            exit = end.hostLost
-              ? { reason: 'process-missing', code: null, signal: null, trackingKey }
-              : { reason: 'process-exited', code: end.exitCode, signal: null, trackingKey,
-                ...(end.failureCause ? { failureCause: end.failureCause } : {}) };
-          }
-          await observeExit(host.pid, exit);
+          const end = await handle.ended;
+          observedExit = {
+            reason: end.hostLost ? 'process-missing' : 'process-exited',
+            code: end.exitCode, signal: end.signal, trackingKey,
+            ...(end.failureCause ? { failureCause: end.failureCause } : {}),
+          };
+          await observeExit(host.pid, observedExit);
         })().catch((error: unknown) => {
           logger.warn('[DAEMON RUN] Reattached hosted Session exit observation failed', {
             trackingKey: tracked.trackingKey, error: error instanceof Error ? error.message : String(error),

@@ -428,6 +428,8 @@ export type AdmittedRequesterSessionBootstrap = Readonly<{
   isCurrent(signal?: AbortSignal): Promise<boolean>;
   /** Retires this bootstrap's observation when its ordinary runtime lifetime ends. */
   dispose(): Promise<void>;
+  /** A dispatched hosted launch owns cleanup even if its cancelled caller returns first. */
+  transferLaunchCleanup(): void;
   getBoundSessionId(): string | null;
   /** Installed by the ordinary daemon runtime owner, never by transported caller input. */
   bindRuntimeMachineAdmissionCurrentness(verify: (signal?: AbortSignal) => Promise<boolean>,
@@ -574,7 +576,7 @@ async function prepareRequesterSessionBootstrapForAccount(
     const accountObservation = observation;
     bindRequesterSessionCredentialScope(credentials, { serverId: attribution.serverId,
       serverHttpBaseUrl: normalizeServerHttpBaseUrl(input.boundary.serverHttpBaseUrl) });
-    let cleanup: () => Promise<void> = async () => undefined;
+    let cleanup: (() => Promise<void>) | null = async () => undefined;
     // Admission already reads a fresh authority witness. Retain its Settings
     // minimum only until bootstrap; an idle encryption identity has no cursor.
     const initializationSettingsWitness = admittedCurrentness ?? await fetchAccountEncryptionCurrentness({
@@ -676,9 +678,9 @@ async function prepareRequesterSessionBootstrapForAccount(
       const custody = await persistVerifiedCustody(binding, materializationKey, !bound ? birth : undefined);
       if (!custody) return null;
       bound = { sessionId, sessionCreationTag };
-      cleanup = custody.cleanup;
-      if (!await isCurrent()) { await cleanup(); return null; }
-      return { path: custody.path, cleanup };
+      if (cleanup) cleanup = custody.cleanup;
+      if (!await isCurrent()) { await custody.cleanup(); return null; }
+      return { path: custody.path, cleanup: custody.cleanup };
     };
     const bindExistingSession: AdmittedRequesterSessionBootstrap['bindExistingSession'] = async (sessionId, materializationKey) => {
       if (!bound || bound.sessionId !== sessionId || !verifyRuntime || !await isCurrent()) return null;
@@ -686,9 +688,9 @@ async function prepareRequesterSessionBootstrapForAccount(
         verifyMachineAdmissionCurrent: verifyRuntime, signal: currentnessSignal() };
       const custody = await persistVerifiedCustody(binding, materializationKey);
       if (!custody) return null;
-      cleanup = custody.cleanup;
-      if (!await isCurrent()) { await cleanup(); return null; }
-      return { path: custody.path, cleanup };
+      if (cleanup) cleanup = custody.cleanup;
+      if (!await isCurrent()) { await custody.cleanup(); return null; }
+      return { path: custody.path, cleanup: custody.cleanup };
     };
     const projectionBootstrap = { credentials, attribution, serverHttpBaseUrl: input.boundary.serverHttpBaseUrl, isCurrent,
       getBoundSessionId: () => bound?.sessionId ?? null };
@@ -704,6 +706,7 @@ async function prepareRequesterSessionBootstrapForAccount(
       serverHttpBaseUrl: input.boundary.serverHttpBaseUrl, accountEncryptionMode: currentness.mode, accountSettingsContext,
       ...(settingsWithheld ? { settingsWithheld: true as const } : {}),
       savedSecretOperationContext, readLaunchCatalogRevisions, isCurrent, dispose, getBoundSessionId: () => bound?.sessionId ?? null, bindSession, bindExistingSession,
+      transferLaunchCleanup: () => { cleanup = null; },
       ensureAccountSettingsCurrent: async signal => await settingsPublication.ensureCurrent(signal)
         && await approvalProfilePublication.ensureCurrent(signal), subscribeAccountSettings: settingsPublication.subscribe,
       subscribeSessionFollowRules: accountObservation.subscribeSessionFollowRules,
@@ -728,8 +731,10 @@ async function prepareRequesterSessionBootstrapForAccount(
       },
     }),
       cleanupOnFailure: async () => {
+        if (!cleanup) return;
+        const retire = cleanup;
         await dispose();
-        await cleanup();
+        await retire();
       } };
   } catch (error) {
     rethrowRequesterHomeReadFailure(error);

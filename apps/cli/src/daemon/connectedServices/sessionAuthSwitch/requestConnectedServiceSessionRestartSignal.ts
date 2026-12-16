@@ -1,3 +1,5 @@
+import type { HostedSessionHandle } from '../../sessionHost/daemonSessionHost';
+
 export type ConnectedServiceDaemonRestartTrigger =
   | 'manual_switch'
   | 'automatic_group_switch'
@@ -119,7 +121,7 @@ export async function requestConnectedServiceSessionRestartSignal(params: Readon
    * The Session runs in the daemon's session host (`pid` is the host's): the host ends only this
    * Session, the same as a runner receiving SIGTERM. A signal to `pid` would end every hosted Session.
    */
-  hostedSession?: Readonly<{ end(): Promise<boolean> }>;
+  hostedSession?: Pick<HostedSessionHandle, 'end'>;
   shouldSignal?: () => boolean | Promise<boolean>;
   onSignalFailure: (error: unknown) => void;
   onProcessAlreadyMissing?: () => void;
@@ -151,7 +153,7 @@ export async function requestConnectedServiceSessionRestartSignal(params: Readon
     if (hostedSession) {
       try {
         // A refused or unavailable host end does not prove that its Session is gone.
-        if (!await hostedSession.end()) throw new Error('Hosted Session end was not confirmed');
+        if ((await hostedSession.end()).status !== 'termination_requested') throw new Error('Hosted Session end was not confirmed');
       } catch (error) {
         recordDiagnostic('requested');
         recordDiagnostic('signal_failed');

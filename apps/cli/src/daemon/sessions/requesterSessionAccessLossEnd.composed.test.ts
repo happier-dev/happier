@@ -1,3 +1,4 @@
+import { hostedSessionFixture } from '@/daemon/testkit/hostedSession.testkit';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -94,7 +95,7 @@ function fixture() {
             },
           }
         : {}),
-      hostedSession: {
+      hostedSession: hostedSessionFixture({
         // The session host process ends this Session; its runner's single exit write
         // carries the reason the host's Stop named, and it reports its exit.
         end: async (lifecycleStateReason) => {
@@ -104,13 +105,13 @@ function fixture() {
           commandEnded = true;
           producer.notifyChanged();
           observe();
-          return true;
+          return { status: 'termination_requested' } as const;
         },
         hasReportedCommandEnd: () => commandEnded,
         observed: new Promise<void>((resolve) => {
           observe = resolve;
         }),
-      },
+      }),
     };
     tracked.set(session.trackingKey, session);
     activity.set(sessionId, idle);

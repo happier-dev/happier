@@ -1,8 +1,8 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { execFileSync } from 'node:child_process';
 import { captureProcessBirthWitness } from '@/daemon/processIdentity';
-import { EventEmitter, once } from 'node:events';
-import { rm } from 'node:fs/promises';
+import { EventEmitter, getEventListeners, once } from 'node:events';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join, resolve as resolvePath } from 'node:path';
 import { PassThrough } from 'node:stream';
 
@@ -23,6 +23,7 @@ const testHome = vi.hoisted(() => {
  */
 const census = vi.hoisted(() => ({
   hostLaunches: 0,
+  useHostSupervisor: false,
   runnerLaunches: 0,
   /** Runner-code preloads the hosts performed (a prestarted host loads the runner before its first Session). */
   runnerPreloads: 0,
@@ -61,9 +62,9 @@ async function mockChildProcess(importOriginal: () => Promise<typeof import('nod
       census.hostLaunchEnvironments.push({ ...((args[2] as { env?: Record<string, string | undefined> } | undefined)?.env ?? {}) });
       const child = new EventEmitter() as EventEmitter & Record<string, unknown>;
       const stdout = new PassThrough();
-      // The launched process is a launch supervisor (Linux scope exec): its pid is not the host's.
-      // The host names its own pid on its ready line.
-      Object.assign(child, { pid: SUPERVISOR_PID, exitCode: null, signalCode: null, stdout, stderr: new PassThrough(), kill: () => true });
+      // A scoped launch uses a separate supervisor. READY still names the actual host.
+      const pid = census.useHostSupervisor ? SUPERVISOR_PID : process.pid;
+      Object.assign(child, { pid, exitCode: null, signalCode: null, stdout, stderr: new PassThrough(), kill: () => true });
       census.hostChildren.push(child);
       void census.startHost!().then(() => stdout.write(`happier-session-host-ready ${process.pid}\n`));
       return child as unknown as ReturnType<typeof actual.spawn>;
@@ -98,7 +99,7 @@ import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision
 
 import { readOrCreateDeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
 import { createOnHappySessionWebhook } from '../sessions/onHappySessionWebhook';
-import type { SessionTrackingKey } from '../sessions/sessionTrackingKey';
+import { SESSION_TRACKING_KEY_ENV, type SessionTrackingKey } from '../sessions/sessionTrackingKey';
 import { createSpawnLifecycleCallbacks } from '../spawn/createSpawnLifecycleCallbacks';
 import { persistAcceptedSpawnMarker } from '../spawn/persistAcceptedSpawnMarker';
 import { spawnRegularProcessAndWaitForWebhook } from '../spawn/spawnRegularProcessAndWaitForWebhook';
@@ -129,13 +130,22 @@ import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSess
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import { createStopSession } from '../sessions/stopSession';
+import { createSessionProcessActionLifecycle } from '../sessions/sessionProcessActionLifecycle';
+import { createBeforeShutdownDrain } from '../lifecycle/createBeforeShutdownDrain';
+import { startDaemonHeartbeatLoop } from '../lifecycle/heartbeat';
+import { resolveComparableCliVersion } from '../resolveComparableCliVersion';
+import { startManagedProviderConsumerApplication } from '@/providers/broker/managedProviderConsumerApplication';
+import { createProviderLaunchResourceScope, type ProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
+import { registerSessionSpawnResourceCleanup, retireUpstreamAuthorityBeforeProcessStop, type SpawnResourceCleanupByKey } from '../sessions/cleanupSessionResources';
+import { createSessionSecretRequestTargetResolver } from '../sessions/sessionSecretRequests';
+import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { retireExactTerminalControlServiceability, retireStoppedPlainRunnerControlServiceability } from '../sessions/retireTerminalControlServiceability';
 import { waitForTrackedRunnerProcessesExit } from '../sessions/waitForTrackedRunnerProcessesExit';
 import { readSessionMarker } from '../sessionRegistry';
 import { buildTrackedSessionFromMarker } from '../sessions/trackedSessionFromMarker';
 import { resolveSessionRunnerRestartEligibility } from '../sessionRunnerRuntime/resolveRestartEligibility';
 import { reportSessionRunnerFailure } from '@/cli/resolveSessionRunnerFailureExitCode';
-import { endSessionCommand } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
+import { bindHostedSessionStop, endSessionCommand } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -173,7 +183,8 @@ type InProcessHost = Readonly<{ process: EventEmitter; exit: ReturnType<typeof v
 const liveInProcessHosts = new Set<InProcessHost>();
 
 async function createHarness(startupFailure?: Error,
-  readTrustedCaller: Parameters<typeof startSessionHost>[0]['readTrustedCaller'] = () => captureProcessBirthWitness(process.pid)) {
+  readTrustedCaller: Parameters<typeof startSessionHost>[0]['readTrustedCaller'] = () => captureProcessBirthWitness(process.pid),
+  runSessionCommand?: Parameters<typeof startSessionHost>[0]['runSessionCommand']) {
   peerHelper.path ??= resolvePeerHelper();
   const releaseSessions: Array<() => void> = [];
   const hostedEnvironments: Array<Readonly<Record<string, string | undefined>>> = [];
@@ -194,6 +205,7 @@ async function createHarness(startupFailure?: Error,
       runSessionCommand: async (_argv, launch) => {
         hostedEnvironments.push({ ...sessionProcessEnvironment() });
         hostedLaunches.push(launch);
+        if (runSessionCommand) return await runSessionCommand(_argv, launch);
         if (startupFailure) {
           endSessionCommand(reportSessionRunnerFailure(startupFailure));
           return;
@@ -219,6 +231,9 @@ async function createHarness(startupFailure?: Error,
   const tracked = new Map<SessionTrackingKey, TrackedSession>();
   const accepted: TrackedSession[] = [];
   const awaiters = new Map<SessionTrackingKey, (session: TrackedSession) => void>();
+  const resolvers = new Map<SessionTrackingKey, (result: SpawnSessionResult) => void>();
+  const timeouts = new Map<SessionTrackingKey, NodeJS.Timeout>();
+  const spawnResourceCleanupByKey: SpawnResourceCleanupByKey = new Map();
   const exits: Array<Readonly<{ pid: number; exit: ChildExit }>> = [];
   let observeExit: (pid: number, exit: ChildExit) => Promise<void> = async () => {};
   if (startupFailure) observeExit = createOnChildExited({ trackedSessionsByKey: tracked,
@@ -228,10 +243,10 @@ async function createHarness(startupFailure?: Error,
     await observeExit(pid, exit);
   };
   const deviceLocalSecretStorage = await readOrCreateDeviceLocalSecretStorage({ path: join(testHome, 'device-local-key.json') });
-  const callbacks = createSpawnLifecycleCallbacks({
+  const createCallbacks = (resources?: ProviderLaunchResourceScope) => createSpawnLifecycleCallbacks({
     connectedServicesBindingsRaw: null, catalogAgentId: null, materializationKey: 'fixture',
-    hasConnectedServiceAuth: () => false, getSpawnResourceCleanupOnExit: () => null,
-    onSpawnResourceCleanupArmed: () => {}, spawnResourceCleanupByKey: new Map(),
+    hasConnectedServiceAuth: () => false, getSpawnResourceCleanupOnExit: () => resources?.transfer() ?? null,
+    onSpawnResourceCleanupArmed: () => {}, spawnResourceCleanupByKey,
     getSessionAttachCleanup: () => null, setSessionAttachCleanup: () => {}, sessionAttachCleanupByKey: new Map(),
     persistAcceptedSpawnMarker: async (session, options) => {
       accepted.push(session);
@@ -257,17 +272,20 @@ async function createHarness(startupFailure?: Error,
     spawnQueue = run.catch(() => undefined);
     return run;
   };
-  const startSpawn = (extraEnv: Record<string, string> = {}, launch: LaunchFacts = {}) =>
+  const startSpawn = (extraEnv: Record<string, string> = {}, launch: LaunchFacts = {},
+    existingSessionId = '', resources?: ProviderLaunchResourceScope, launchSignal?: AbortSignal) =>
     spawnRegularProcessAndWaitForWebhook({
       args: ['codex', '--happy-starting-mode', 'remote', '--started-by', 'daemon'], directory: testHome, options: { directory: testHome }, trackedSpawnOptions: { directory: testHome },
-      normalizedExistingSessionId: '', effectiveResume: '', directoryCreated: false, extraEnvForChildWithMessage: extraEnv,
+      normalizedExistingSessionId: existingSessionId, effectiveResume: '', directoryCreated: false, extraEnvForChildWithMessage: extraEnv,
       processEnv: { ...process.env, HAPPIER_HOME_DIR: configuration.happyHomeDir },
-      trackedSessionsByKey: tracked, spawnAwaiterByKey: awaiters, spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
+      trackedSessionsByKey: tracked, spawnAwaiterByKey: awaiters, spawnResultResolverByKey: resolvers, spawnWebhookTimeoutByKey: timeouts,
       resolveCanonicalTrackedSessionId: trackingKey => tracked.get(trackingKey)?.happySessionId ?? '',
       onChildExited,
-      spawnLifecycleCallbacks: callbacks, cleanupSpawnResources: () => {}, logDebug: () => {}, warn: () => {},
+      spawnLifecycleCallbacks: createCallbacks(resources), cleanupSpawnResources: () => resources?.retire(),
+      logDebug: () => {}, warn: () => {},
       sessionHost,
       ...launch,
+      launchSignal,
     });
   const spawnOneSession = async (sessionId: string, extraEnv: Record<string, string>, launch: LaunchFacts) => {
     const before = new Set([...tracked.keys(), ...accepted.map(session => session.trackingKey)]);
@@ -285,6 +303,7 @@ async function createHarness(startupFailure?: Error,
   };
   return {
     tracked, exits, hosts, hostedEnvironments, hostedLaunches, releaseSessions, spawnSession, startSpawn, sessionHost, onChildExited,
+    report, awaiters, resolvers, timeouts, spawnResourceCleanupByKey,
     setExitObserver: (observer: (pid: number, exit: ChildExit) => Promise<void>) => { observeExit = observer; },
     releaseAll: () => { for (const release of releaseSessions.splice(0)) release(); },
     /** Daemon restart: hand the reattached Sessions of a live host to this daemon's session host. */
@@ -296,21 +315,124 @@ async function createHarness(startupFailure?: Error,
   };
 }
 
+async function startUnacknowledgedHostedSession(
+  harness: Awaited<ReturnType<typeof createHarness>>, sessionId: string,
+  extraEnv?: Record<string, string>, resources?: ProviderLaunchResourceScope,
+) {
+  const pending = harness.startSpawn(extraEnv, {}, sessionId, resources);
+  const record = await vi.waitFor(() => {
+    const current = [...harness.tracked.values()].find(session => session.happySessionId === sessionId);
+    if (!current) throw new Error('Expected a tracked Session awaiting startup acknowledgement');
+    return current;
+  }, { timeout: 60_000 });
+  await record.acceptedSpawnMarkerGate;
+  return { pending, record };
+}
+
+function admitHostedCommandSecret(harness: Awaited<ReturnType<typeof createHarness>>, record: TrackedSession) {
+  const accountId = 'hosted-command-secret-account';
+  record.commandSecretCustody = { kind: 'local', accountId, stateRoot: testHome };
+  const resolveTarget = createSessionSecretRequestTargetResolver({
+    trackedSessions: harness.tracked, cleanup: harness.spawnResourceCleanupByKey,
+    machineId: () => 'hosted-command-secret-machine', isQuiescing: () => false,
+    registerTranscriptSecrets: async () => {},
+  });
+  const target = resolveTarget({ accountId, sessionId: record.happySessionId! });
+  if (!target) throw new Error('Expected live Session to serve command secrets');
+  return target;
+}
+
+async function deliverHostedCommandSecret(target: ReturnType<typeof admitHostedCommandSecret>) {
+  const value = 'hosted-command-secret-fixture';
+  const delivery = await target.deliver({ variable: 'API_TOKEN', value });
+  expect(delivery).toMatchObject({ ok: true, result: { kind: 'delivered', variable: 'API_TOKEN' } });
+  if (!delivery.ok || !delivery.result || typeof delivery.result !== 'object'
+    || !('locator' in delivery.result) || typeof delivery.result.locator !== 'string') {
+    throw new Error('Expected the Session command secret locator');
+  }
+  expect(await readFile(delivery.result.locator, 'utf8')).toBe(value);
+  return delivery.result.locator;
+}
+
+function observeHostedStartupExit(harness: Awaited<ReturnType<typeof createHarness>>) {
+  const machine = {
+    captureMachineSessionTerminal: async (sessionId: string) => ({ v: 1 as const, status: 'already_inactive' as const, sessionId }),
+    finalizeMachineSessionTerminal: async () => { throw new Error('Inactive Session cannot finalize again'); },
+  } satisfies Pick<ApiMachineClient, 'captureMachineSessionTerminal' | 'finalizeMachineSessionTerminal'>;
+  return createOnChildExited({
+    trackedSessionsByKey: harness.tracked, spawnResourceCleanupByKey: harness.spawnResourceCleanupByKey,
+    sessionAttachCleanupByKey: new Map(), getApiMachineForSessions: () => machine as ApiMachineClient,
+  });
+}
+
 /** The host process dies (SIGKILL): every host connection breaks and the daemon observes its exit. */
-async function crashLatestHost(harness: Awaited<ReturnType<typeof createHarness>>): Promise<void> {
+async function crashLatestHost(harness: Awaited<ReturnType<typeof createHarness>>, options: Readonly<{
+  beforeExit?: () => Promise<void>;
+  childExit?: Readonly<{ code: number | null; signal: NodeJS.Signals | null }>;
+}> = {}): Promise<void> {
   for (const socket of hostSockets) socket.destroy();
   // The in-process stand-in stops serving (a dead process serves nothing) before its exit is seen.
   const inProcess = harness.hosts.at(-1)!;
   const child = census.hostChildren.at(-1)!;
+  // Suppress the normal simulated exit while the fixture closes the host endpoint.
   child.signalCode = 'SIGKILL';
   inProcess.process.emit('SIGTERM');
   await inProcess.host.whenEnded;
-  child.emit('exit', null, 'SIGKILL');
+  child.signalCode = null;
+  const processKill = process.kill.bind(process);
+  const processPresence = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+    if (pid === process.pid && signal === 0) throw Object.assign(new Error('Host process no longer exists'), { code: 'ESRCH' });
+    return processKill(pid, signal);
+  });
+  try {
+    await options.beforeExit?.();
+  } finally {
+    const { code, signal } = options.childExit ?? { code: null, signal: 'SIGKILL' };
+    child.exitCode = code;
+    child.signalCode = signal;
+    child.emit('exit', code, signal);
+    await Promise.resolve();
+    processPresence.mockRestore();
+  }
+}
+
+function captureHeartbeat(
+  daemon: Awaited<ReturnType<typeof createHarness>>,
+  isHostMissing: () => boolean,
+  isShuttingDown?: () => boolean,
+) {
+  let tick: (() => Promise<void>) | undefined;
+  const setRealInterval = globalThis.setInterval;
+  const clock = vi.spyOn(globalThis, 'setInterval').mockImplementation(handler => {
+    tick = async () => { await handler(); };
+    const inactiveInterval = setRealInterval(() => undefined, 60_000);
+    clearInterval(inactiveInterval);
+    return inactiveInterval;
+  });
+  try {
+    const currentCliVersion = resolveComparableCliVersion({ fallbackVersion: '1.0.0' });
+    startDaemonHeartbeatLoop({
+      trackedSessionsByKey: daemon.tracked, spawnResourceCleanupByKey: daemon.spawnResourceCleanupByKey,
+      sessionAttachCleanupByKey: new Map(), getApiMachineForSessions: () => null, onChildExited: daemon.onChildExited,
+      pidSafetyDependencies: {
+        readProcessRunStateFn: async () => isHostMissing() ? 'dead' : 'servable',
+        readProcessIdentityByPidFn: async pid => ({ pid, processStartTimeMs: 1_000, command: HOST_COMMAND }),
+      },
+      fileState: { pid: process.pid, httpPort: 8765, startedAt: Date.now(), startedWithCliVersion: currentCliVersion,
+        daemonLogPath: join(testHome, 'daemon.log') },
+      currentCliVersion, isShuttingDown,
+    });
+  } finally {
+    clock.mockRestore();
+  }
+  if (!tick) throw new Error('Heartbeat interval missing');
+  return tick;
 }
 
 const HOST_COMMAND = '/runtime/bin/happier session-host';
 
 afterEach(async () => {
+  census.useHostSupervisor = false;
   for (const inProcess of [...liveInProcessHosts]) {
     inProcess.process.emit('SIGTERM');
     await inProcess.host.whenEnded;
@@ -321,7 +443,7 @@ afterAll(async () => {
 });
 
 describe('session host launch', () => {
-  it('cancels only the waiting launch while a second launch joins the same cold host', async () => {
+  it('ends cancelled prestart and Add waits while a second Add joins the same cold host', async () => {
     const harness = await createHarness();
     const startHost = census.startHost!;
     const allowReady = Promise.withResolvers<void>();
@@ -333,14 +455,23 @@ describe('session host launch', () => {
     const controller = new AbortController();
     const add = (trackingKey: string, signal?: AbortSignal) =>
       harness.sessionHost.addSession({ trackingKey, argv: ['codex'], env: {}, cwd: testHome }, undefined, signal);
+    const intent = new AbortController();
+    const held = harness.sessionHost.prestart(intent.signal);
     const cancelled = add('cancelled-cold', controller.signal);
     const surviving = add('surviving-cold');
     let cancelledStatus: string | undefined;
+    let prestartEnded = false;
     void cancelled.then(result => { cancelledStatus = result.status; });
+    void held.then(() => { prestartEnded = true; });
     try {
       await vi.waitFor(() => expect(census.hostLaunches).toBe(launchesBefore + 1));
       controller.abort();
-      await vi.waitFor(() => expect(cancelledStatus).toBe('cancelled'));
+      intent.abort();
+      await vi.waitFor(() => {
+        expect(cancelledStatus).toBe('cancelled');
+        expect(prestartEnded).toBe(true);
+      });
+      expect(getEventListeners(intent.signal, 'abort')).toHaveLength(0);
       allowReady.resolve();
       const added = await surviving;
       expect(added.status).toBe('added');
@@ -348,45 +479,94 @@ describe('session host launch', () => {
       expect(harness.hosts[0]!.host.watchSession('cancelled-cold')).toBeNull();
       expect(harness.hosts[0]!.host.watchSession('surviving-cold')).not.toBeNull();
     } finally {
+      intent.abort();
       allowReady.resolve();
-      await Promise.all([cancelled, surviving]);
+      await Promise.all([held, cancelled, surviving]);
       harness.releaseAll();
     }
   });
 
-  it('ends an Add admitted after its launch was cancelled without stopping the survivor', async () => {
-    const reached = Promise.withResolvers<void>();
-    const admit = Promise.withResolvers<void>();
-    let peerReads = 0;
+  it('keeps resources and exact tracking when a cancelled Add starts before Stop registration', { timeout: 120_000 }, async () => {
+    const addReachedHost = Promise.withResolvers<void>();
+    const admitAdd = Promise.withResolvers<void>();
+    const runnerStarted = Promise.withResolvers<string>();
+    const registerStop = Promise.withResolvers<void>();
+    const stopReady = Promise.withResolvers<void>();
+    const finishTarget = Promise.withResolvers<void>();
+    const finishSibling = Promise.withResolvers<void>();
+    let holdNextAdd = false;
     const harness = await createHarness(undefined, async () => {
-      if (++peerReads === 1) {
-        reached.resolve();
-        await admit.promise;
+      if (holdNextAdd) {
+        holdNextAdd = false;
+        addReachedHost.resolve();
+        await admitAdd.promise;
       }
       return captureProcessBirthWitness(process.pid);
+    }, async () => {
+      const environment = sessionProcessEnvironment();
+      if (!environment.HAPPIER_TEST_CANCEL_DURING_ADD) {
+        await finishSibling.promise;
+        return;
+      }
+      runnerStarted.resolve(environment[SESSION_TRACKING_KEY_ENV]!);
+      await registerStop.promise;
+      bindHostedSessionStop(async () => { finishTarget.resolve(); });
+      stopReady.resolve();
+      await finishTarget.promise;
     });
-    const controller = new AbortController();
-    const cancelled = harness.sessionHost.addSession(
-      { trackingKey: 'cancelled-in-add', argv: ['codex'], env: {}, cwd: testHome }, undefined, controller.signal);
-    const surviving = harness.sessionHost.addSession(
-      { trackingKey: 'surviving-in-add', argv: ['codex'], env: {}, cwd: testHome });
-    let cancelledStatus: string | undefined;
-    void cancelled.then(result => { cancelledStatus = result.status; });
+    harness.setExitObserver(observeHostedStartupExit(harness));
+    const resources = createProviderLaunchResourceScope();
+    const retireUnstarted = vi.fn();
+    const releaseOnExit = vi.fn();
+    resources.register({ onFailure: retireUnstarted, onExit: releaseOnExit });
+    const targetId = 'cancelled-in-add';
+    const siblingId = 'surviving-in-add';
+    const cancellation = new AbortController();
+    const hostWarnings = vi.spyOn(logger, 'warn');
     try {
-      await reached.promise;
-      expect((await surviving).status).toBe('added');
-      controller.abort();
-      await vi.waitFor(() => expect(cancelledStatus).toBe('cancelled'));
-      admit.resolve();
-      await vi.waitFor(() => {
-        expect(harness.hostedEnvironments).toHaveLength(2);
-        expect(harness.hosts[0]!.host.watchSession('cancelled-in-add')).toBeNull();
+      const sibling = await harness.spawnSession(siblingId);
+      expect(sibling.result).toMatchObject({ type: 'success', sessionId: siblingId });
+      const host = harness.hosts[0]!;
+      holdNextAdd = true;
+      const pending = harness.startSpawn({ HAPPIER_TEST_CANCEL_DURING_ADD: '1' }, {}, targetId, resources, cancellation.signal);
+      await addReachedHost.promise;
+      cancellation.abort();
+      admitAdd.resolve();
+
+      const trackingKey = await runnerStarted.promise;
+      expect(host.host.watchSession(trackingKey)).not.toBeNull();
+      expect(retireUnstarted).not.toHaveBeenCalled();
+      expect(releaseOnExit).not.toHaveBeenCalled();
+      const tracked = await vi.waitFor(() => {
+        const record = [...harness.tracked.values()].find(session => session.trackingKey === trackingKey);
+        expect(record?.happySessionId).toBe(targetId);
+        return record!;
       });
-      expect(harness.hosts[0]!.host.watchSession('surviving-in-add')).not.toBeNull();
+      await tracked.acceptedSpawnMarkerGate;
+      expect(await readSessionMarker(tracked.trackingKey)).toMatchObject({ happySessionId: targetId, pid: sibling.record.pid });
+      expect(host.host.watchSession(sibling.record.trackingKey)).not.toBeNull();
+      await vi.waitFor(() => expect(hostWarnings).toHaveBeenCalledWith(
+        expect.any(String), expect.objectContaining({ trackingKey, status: 'termination_unavailable' })));
+      await expect(pending).resolves.toMatchObject({ type: 'error' });
+
+      registerStop.resolve();
+      await stopReady.promise;
+      const stop = createStopSession({ trackedSessionsByKey: harness.tracked });
+      await expect(stop(targetId)).resolves.toEqual({ status: 'stopped' });
+      expect(harness.tracked.has(tracked.trackingKey)).toBe(false);
+      expect(harness.exits.map(({ exit }) => exit.trackingKey)).toEqual([tracked.trackingKey]);
+      expect(retireUnstarted).not.toHaveBeenCalled();
+      expect(releaseOnExit).toHaveBeenCalledOnce();
+      expect(harness.tracked.get(sibling.record.trackingKey)).toBe(sibling.record);
+      expect(host.host.watchSession(sibling.record.trackingKey)).not.toBeNull();
+      expect(host.exit).not.toHaveBeenCalled();
     } finally {
-      admit.resolve();
-      await Promise.all([cancelled, surviving]);
-      harness.releaseAll();
+      cancellation.abort();
+      admitAdd.resolve();
+      registerStop.resolve();
+      finishTarget.resolve();
+      finishSibling.resolve();
+      hostWarnings.mockRestore();
     }
   });
 
@@ -626,6 +806,229 @@ describe('session host placement decision', () => {
 });
 
 describe.skipIf(process.platform === 'win32')('daemon session host placement', () => {
+  it('drains a sent command failure before classifying a physical host exit', async () => {
+    const finishCommand = Promise.withResolvers<void>();
+    const failureCause = { code: 'RUNNER_AGENT_SESSION_RUNTIME_SOURCE_MISSING',
+      phase: 'client_start', failureReason: 'unknown' } as const;
+    const harness = await createHarness(undefined, undefined, async () => {
+      await finishCommand.promise;
+      endSessionCommand(reportSessionRunnerFailure(Object.assign(new Error('fixture command failed'), { failureCause })));
+    });
+    try {
+      const existing = new Set(hostSockets);
+      const added = await harness.sessionHost.addSession({ trackingKey: 'buffered-command-failure', argv: ['codex'], env: {}, cwd: testHome });
+      if (added.status !== 'added') throw new Error('Expected Session admission');
+      const sockets = [...hostSockets].filter(socket => !existing.has(socket));
+      expect(sockets).toHaveLength(1);
+      const socket = sockets[0]!;
+      const bytesBeforeEnd = socket.bytesWritten;
+      const child = census.hostChildren.at(-1)!;
+      let commandDelivered = false;
+      let deliveredBeforeHostExit: boolean | undefined;
+      void added.session.ended.then(() => { commandDelivered = true; });
+      // HTTP has flushed the response to the socket when its writable side
+      // finishes. Node may report the child exit before the daemon reads it.
+      socket.once('finish', () => {
+        deliveredBeforeHostExit = commandDelivered;
+        child.signalCode = 'SIGKILL';
+        child.emit('exit', null, 'SIGKILL');
+      });
+      finishCommand.resolve();
+      await vi.waitFor(() => expect(deliveredBeforeHostExit).toBe(false));
+      expect(socket.bytesWritten).toBeGreaterThan(bytesBeforeEnd);
+      await expect(added.session.ended).resolves.toMatchObject({ exitCode: 1, signal: null, hostLost: false, failureCause });
+      expect(added.session.hasReportedCommandEnd()).toBe(true);
+    } finally {
+      finishCommand.resolve();
+    }
+  });
+
+  it('preserves a peer refusal for both End requests sharing one replacement Watch', async () => {
+    const refuseWatch = Promise.withResolvers<void>();
+    let peerAdmission: 'accept' | 'reject' | 'hold_first' = 'accept';
+    let watchPending = false;
+    const harness = await createHarness(undefined, async () => {
+      if (peerAdmission === 'reject') return null;
+      if (peerAdmission === 'hold_first' && !watchPending) {
+        watchPending = true;
+        await refuseWatch.promise;
+        return null;
+      }
+      return captureProcessBirthWitness(process.pid);
+    });
+    try {
+      const existing = new Set(hostSockets);
+      const trackingKey = 'end-awaits-observation';
+      const added = await harness.sessionHost.addSession({ trackingKey, argv: ['codex'], env: {}, cwd: testHome });
+      if (added.status !== 'added') throw new Error('Expected Session admission');
+      const sockets = [...hostSockets].filter(socket => !existing.has(socket));
+      expect(sockets).toHaveLength(1);
+      peerAdmission = 'reject';
+      sockets[0]!.destroy();
+      await expect(added.session.waitForCommandEnd()).resolves.toBe(false);
+
+      peerAdmission = 'hold_first';
+      const first = added.session.end();
+      await vi.waitFor(() => expect(watchPending).toBe(true));
+      const second = added.session.end();
+      refuseWatch.resolve();
+      await expect(Promise.all([first, second])).resolves.toEqual([
+        { status: 'peer_refused' }, { status: 'peer_refused' },
+      ]);
+      expect(harness.hosts[0]!.host.watchSession(trackingKey)).not.toBeNull();
+
+      peerAdmission = 'accept';
+      await expect(added.session.end()).resolves.toEqual({ status: 'termination_requested' });
+      await expect(added.session.ended).resolves.toMatchObject({ exitCode: 0, hostLost: false });
+    } finally {
+      peerAdmission = 'accept';
+      refuseWatch.resolve();
+      harness.releaseAll();
+    }
+  });
+
+  it.each([false, true])('observes only the interrupted Session when the host stays alive (ends during reattachment: %s)', async (endsDuringWatch) => {
+    const resumeWatch = Promise.withResolvers<void>();
+    let holdWatch = false;
+    const harness = await createHarness(undefined, async () => {
+      if (holdWatch) await resumeWatch.promise;
+      return captureProcessBirthWitness(process.pid);
+    });
+    const add = (trackingKey: string) => harness.sessionHost.addSession({ trackingKey, argv: ['codex'], env: {}, cwd: testHome });
+    const existing = new Set(hostSockets);
+    const first = await add('interrupted');
+    if (first.status !== 'added') throw new Error('Expected first Session admission');
+    const original = [...hostSockets].filter(s => !existing.has(s));
+    const sibling = await add('uninterrupted');
+    if (sibling.status !== 'added') throw new Error('Expected sibling admission');
+    const host = harness.hosts[0]!;
+    try {
+      expect(original).toHaveLength(1);
+      const [socket] = original;
+      // Interrupt only the admitted Add response. The host still owns both commands.
+      holdWatch = endsDuringWatch;
+      socket!.destroy();
+      if (endsDuringWatch) {
+        const ended = host.host.watchSession('interrupted');
+        harness.releaseSessions[0]!();
+        await expect(ended).resolves.toMatchObject({ exitCode: 0 });
+        resumeWatch.resolve();
+      } else {
+        const beforeWatch = new Set(hostSockets);
+        await vi.waitFor(() => expect([...hostSockets].some(s => !beforeWatch.has(s) && s.bytesWritten > 0)).toBe(true));
+        await expect(first.session.end()).resolves.toEqual({ status: 'termination_requested' });
+      }
+      const ends: unknown[] = [];
+      void first.session.ended.then(end => ends.push(end));
+      await vi.waitFor(() => expect(ends).toEqual([
+        { exitCode: endsDuringWatch ? null : 0, signal: null, hostLost: false },
+      ]));
+      expect(first.session.hasReportedCommandEnd()).toBe(!endsDuringWatch);
+      expect(harness.hostedEnvironments).toHaveLength(2);
+      expect(host.host.watchSession('uninterrupted')).not.toBeNull();
+      expect(host.exit).not.toHaveBeenCalled();
+    } finally {
+      resumeWatch.resolve();
+      harness.releaseAll();
+    }
+    await expect(sibling.session.ended).resolves.toMatchObject({ exitCode: 0, hostLost: false });
+  });
+
+  it.each([false, true])('retains a live Session on refused Watch and observes its next Stop (adopted: %s)', { timeout: 120_000 }, async adopted => {
+    let refusals = 0;
+    let refuse = false;
+    const owner = await createHarness(undefined, async () => {
+      if (!refuse) return captureProcessBirthWitness(process.pid);
+      refusals++;
+      return null;
+    });
+    const before = new Set(hostSockets);
+    const { record } = await owner.spawnSession('interrupted-command');
+    const original = [...hostSockets].filter(socket => !before.has(socket) && !socket.destroyed);
+    const sibling = await owner.spawnSession('other-command');
+    const daemon = adopted ? await createHarness() : owner;
+    const target: TrackedSession = adopted ? {
+      trackingKey: record.trackingKey, pid: record.pid, happySessionId: record.happySessionId,
+      processCommand: HOST_COMMAND, startedBy: 'daemon', processStartTimeMs: 1_000,
+      reattachedFromDiskMarker: true, spawnOptions: { directory: testHome },
+    } : record;
+    const host = owner.hosts[0]!;
+    try {
+      let interrupted = original;
+      if (adopted) {
+        const existing = new Set(hostSockets);
+        daemon.tracked.set(target.trackingKey, target);
+        expect(daemon.adoptReattached([target])).toBe(1);
+        interrupted = await vi.waitFor(() => {
+          const sockets = [...hostSockets].filter(socket => !existing.has(socket) && socket.bytesWritten > 0);
+          expect(sockets).toHaveLength(1);
+          return sockets;
+        });
+      }
+      daemon.setExitObserver(observeHostedStartupExit(daemon));
+      const stop = createStopSession({
+        trackedSessionsByKey: daemon.tracked, retireUpstreamAuthorityBeforeProcessStop: async () => true,
+        waitForTrackedRunnersExit: async () => { throw new Error('Cannot wait for the shared host'); },
+      });
+      expect(interrupted).toHaveLength(1);
+      refuse = true;
+      interrupted[0]!.destroy();
+      await vi.waitFor(() => expect(refusals).toBe(1));
+      await expect(stop(target.happySessionId!)).resolves.toMatchObject({ status: 'incomplete' });
+      expect(daemon.exits).toHaveLength(0);
+      expect(daemon.tracked.get(target.trackingKey)).toBe(target);
+      expect(daemon.sessionHost.isRunning?.()).toBe(true);
+      expect(host.host.watchSession(target.trackingKey)).not.toBeNull();
+      refuse = false;
+      await expect(stop(target.happySessionId!)).resolves.toEqual({ status: 'stopped' });
+      expect(target.hostedSession!.hasReportedCommandEnd()).toBe(true);
+      expect(daemon.exits.map(({ exit }) => exit.trackingKey)).toEqual([target.trackingKey]);
+      expect(owner.hostedEnvironments).toHaveLength(2);
+      expect(host.host.watchSession(sibling.record.trackingKey)).not.toBeNull();
+      expect(host.exit).not.toHaveBeenCalled();
+    } finally {
+      refuse = false;
+      owner.releaseAll();
+    }
+  });
+
+  it('returns an incomplete Stop if the command observer is unavailable after the host accepted End', { timeout: 120_000 }, async () => {
+    const finish = Promise.withResolvers<void>();
+    let accepted = false;
+    let interrupted: import('node:net').Socket;
+    const harness = await createHarness(undefined, async () => accepted ? null : captureProcessBirthWitness(process.pid), async () => {
+      bindHostedSessionStop(async () => {
+        accepted = true;
+        interrupted.destroy();
+      });
+      await finish.promise;
+    });
+    harness.setExitObserver(observeHostedStartupExit(harness));
+    const existing = new Set(hostSockets);
+    try {
+      const { record } = await harness.spawnSession('stop-after-watch-loss');
+      const sockets = [...hostSockets].filter(socket => !existing.has(socket) && !socket.destroyed);
+      expect(sockets).toHaveLength(1);
+      interrupted = sockets[0]!;
+      const stop = createStopSession({
+        trackedSessionsByKey: harness.tracked, retireUpstreamAuthorityBeforeProcessStop: async () => true,
+        waitForTrackedRunnersExit: async () => { throw new Error('Cannot wait for the shared host'); },
+      });
+      let result: unknown;
+      void stop(record.happySessionId!).then(outcome => { result = outcome; });
+      await expect.poll(() => result, { timeout: 15_000 }).toEqual({ status: 'incomplete', reason: 'runner_exit_observer_unavailable' });
+      expect(accepted).toBe(true);
+      expect(harness.tracked.get(record.trackingKey)).toBe(record);
+      expect(harness.hosts[0]!.host.watchSession(record.trackingKey)).not.toBeNull();
+      finish.resolve();
+      await crashLatestHost(harness);
+      await record.hostedSession!.observed;
+      expect(record.hostedSession!.hasReportedCommandEnd()).toBe(false);
+    } finally {
+      finish.resolve();
+    }
+  });
+
   it('starts no process for a second Session and ends only the Session whose host end it observed', { timeout: 120_000 }, async () => {
     const launchesBefore = census.hostLaunches;
     const harness = await createHarness();
@@ -647,7 +1050,7 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     expect(resolveSessionRunnerRestartEligibility(reattached)).toEqual({ eligible: true, disabledReason: null });
 
     // Stop of A goes through the host; its end is observed for A only, never as the host's exit.
-    await expect(a.record.hostedSession!.end()).resolves.toBe(true);
+    await expect(a.record.hostedSession!.end()).resolves.toEqual({ status: 'termination_requested' });
     await a.record.hostedSession!.observed;
     expect(harness.exits).toEqual([{ pid: process.pid, exit: expect.objectContaining({ trackingKey: a.record.trackingKey }) }]);
     expect(harness.hosts[0]!.exit).not.toHaveBeenCalled();
@@ -705,32 +1108,416 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     }
   });
 
+  it('reports an early hosted startup Stop refusal and shares the accepted retry while a sibling starts', { timeout: 120_000 }, async () => {
+    const registerStop = Promise.withResolvers<void>();
+    const stopReady = Promise.withResolvers<void>();
+    const stopRequested = Promise.withResolvers<void>();
+    const finishCommand = Promise.withResolvers<void>();
+    const finishSibling = Promise.withResolvers<void>();
+    const onStop = vi.fn(async () => {
+      stopRequested.resolve();
+      await finishCommand.promise;
+    });
+    const harness = await createHarness(undefined, undefined, async () => {
+      if (sessionProcessEnvironment().HAPPIER_TEST_STARTUP_STOP_SIBLING) {
+        await finishSibling.promise;
+        return;
+      }
+      await registerStop.promise;
+      bindHostedSessionStop(onStop);
+      stopReady.resolve();
+      await finishCommand.promise;
+    });
+    harness.setExitObserver(observeHostedStartupExit(harness));
+    const stop = createStopSession({ trackedSessionsByKey: harness.tracked });
+    const targetId = 'stop-before-hosted-registration';
+    const siblingId = 'sibling-during-hosted-stop';
+    const consumer = await startManagedProviderConsumerApplication({
+      signal: new AbortController().signal,
+      endpointUrl: 'https://provider.test/v1/messages',
+      credentialTransport: { destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' } },
+      request: async () => ({ ok: true, response: {
+        ok: true, status: 200, statusText: 'OK', headers: {},
+        body: new Response('provider available').body!,
+      } }),
+    });
+    const closeConsumer = vi.fn(consumer.cleanup);
+    const resources = createProviderLaunchResourceScope();
+    resources.register(closeConsumer);
+    const useConsumer = async () => {
+      const response = await fetch(consumer.endpointUrl, { headers: { authorization: consumer.renderedCredential } });
+      expect(response.status).toBe(200);
+      return await response.text();
+    };
+    try {
+      const target = await startUnacknowledgedHostedSession(harness, targetId, undefined, resources);
+      const commandSecretTarget = admitHostedCommandSecret(harness, target.record);
+      const sibling = await startUnacknowledgedHostedSession(harness, siblingId, { HAPPIER_TEST_STARTUP_STOP_SIBLING: '1' });
+      const host = harness.hosts[0]!;
+      expect(target.record.pid).toBe(sibling.record.pid);
+      expect(await useConsumer()).toBe('provider available');
+      let refusal: unknown;
+      void stop(targetId).then(result => { refusal = result; });
+      await expect.poll(() => refusal, { timeout: 15_000 }).toEqual({ status: 'incomplete', reason: 'runner_signal_incomplete' });
+      expect(harness.tracked.get(target.record.trackingKey)).toBe(target.record);
+      expect(host.host.watchSession(target.record.trackingKey)).not.toBeNull();
+      expect(await useConsumer()).toBe('provider available');
+      const commandSecretPath = await deliverHostedCommandSecret(commandSecretTarget);
+
+      registerStop.resolve();
+      await stopReady.promise;
+      const stopping = Promise.all([stop(targetId), stop(targetId)]);
+      await stopRequested.promise;
+      expect(harness.tracked.get(target.record.trackingKey)).toBe(target.record);
+      finishCommand.resolve();
+      await expect(stopping).resolves.toEqual([{ status: 'stopped' }, { status: 'stopped' }]);
+      expect(onStop).toHaveBeenCalledOnce();
+      await expect(target.pending).resolves.toMatchObject({ type: 'error' });
+      expect(harness.tracked.has(target.record.trackingKey)).toBe(false);
+      expect(consumer.isCurrent()).toBe(false);
+      expect(closeConsumer).toHaveBeenCalledOnce();
+      await expect(readFile(commandSecretPath)).rejects.toMatchObject({ code: 'ENOENT' });
+
+      expect(harness.awaiters.has(sibling.record.trackingKey)).toBe(true);
+      expect(host.host.watchSession(sibling.record.trackingKey)).not.toBeNull();
+      expect(host.exit).not.toHaveBeenCalled();
+      await harness.report(siblingId, { hostPid: sibling.record.pid, path: testHome, startedBy: 'daemon' } as Metadata,
+        undefined, undefined, sibling.record.trackingKey);
+      await expect(sibling.pending).resolves.toMatchObject({ type: 'success', sessionId: siblingId });
+    } finally {
+      registerStop.resolve();
+      finishCommand.resolve();
+      finishSibling.resolve();
+      await consumer.cleanup();
+    }
+  });
+
+  it.each(['startup', 'ready'] as const)('retries retained %s hosted exit cleanup on explicit Stop', { timeout: 120_000 }, async (phase) => {
+    const finishTarget = Promise.withResolvers<void>();
+    const finishSibling = Promise.withResolvers<void>();
+    const stopReady = Promise.withResolvers<void>();
+    const endTarget = vi.fn(async () => { finishTarget.resolve(); });
+    const failureCause = { code: 'RUNNER_AGENT_SESSION_RUNTIME_SOURCE_MISSING',
+      phase: 'client_start' as const, failureReason: 'unknown' as const };
+    const harness = await createHarness(undefined, undefined, async () => {
+      if (sessionProcessEnvironment().HAPPIER_TEST_EXIT_CLEANUP_SIBLING) {
+        await finishSibling.promise;
+        return;
+      }
+      bindHostedSessionStop(endTarget);
+      stopReady.resolve();
+      await finishTarget.promise;
+      endSessionCommand(reportSessionRunnerFailure(Object.assign(new Error('Runner failed'), { failureCause })));
+    });
+    harness.setExitObserver(observeHostedStartupExit(harness));
+    const sessionId = `hosted-retry-exit-cleanup-${phase}`;
+    const stop = createStopSession({
+      trackedSessionsByKey: harness.tracked, onChildExited: harness.onChildExited,
+      waitForTrackedRunnersExit: async () => { throw new Error('Hosted Stop must use its Session end observer'); },
+    });
+    const processAction = createSessionProcessActionLifecycle({
+      trackedSessionsByKey: harness.tracked, stopSession: stop,
+      markStopRequested: () => {}, prepareStopIntent: async () => {}, registerPhysicalStopEffect: () => {},
+    });
+    const resource = join(testHome, `${sessionId}-resource`);
+    try {
+      const sibling = await harness.spawnSession(`${sessionId}-sibling`, { HAPPIER_TEST_EXIT_CLEANUP_SIBLING: '1' });
+      const target = phase === 'startup'
+        ? await startUnacknowledgedHostedSession(harness, sessionId)
+        : await harness.spawnSession(sessionId);
+      const { record } = target;
+      await stopReady.promise;
+      expect(harness.hosts).toHaveLength(1);
+      expect(record.pid).toBe(sibling.record.pid);
+      expect(sibling.result).toMatchObject({ type: 'success' });
+      if ('result' in target) expect(target.result).toMatchObject({ type: 'success', sessionId });
+      if (record.processStartTimeMs === undefined) throw new Error('Expected the hosted process birth');
+      const targetStop = { sessionId, pid: record.pid, start: { startTimeMs: record.processStartTimeMs } };
+      const host = harness.hosts[0]!;
+      await writeFile(resource, 'owned by the target');
+      const cleanup = vi.fn(async () => { await rm(resource); })
+        .mockRejectedValueOnce(Object.assign(new Error('Temporary file removal failure'), { code: 'EBUSY' }));
+      expect(registerSessionSpawnResourceCleanup({
+        trackingKey: record.trackingKey, spawnResourceCleanupByKey: harness.spawnResourceCleanupByKey,
+        isCurrentOwner: () => harness.tracked.get(record.trackingKey) === record, cleanup,
+      })).not.toBeNull();
+
+      const firstReason = phase === 'startup' ? 'runner_signal_incomplete' : 'runner_exit_timeout';
+      await expect(processAction.stopExactSession(targetStop)).resolves.toEqual({ status: 'incomplete', reason: firstReason });
+      expect(harness.tracked.get(record.trackingKey)).toBe(record);
+      expect(host.host.watchSession(record.trackingKey)).toBeNull();
+      expect(harness.exits).toEqual([{ pid: record.pid, exit: expect.objectContaining({ trackingKey: record.trackingKey, failureCause }) }]);
+      await expect(readFile(resource, 'utf8')).resolves.toBe('owned by the target');
+
+      await expect(processAction.stopExactSession(targetStop)).resolves.toEqual({ status: 'stopped' });
+      expect(harness.tracked.has(record.trackingKey)).toBe(false);
+      expect(harness.exits).toEqual([harness.exits[0], harness.exits[0]]);
+      await expect(readFile(resource)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(endTarget).toHaveBeenCalledOnce();
+      expect(harness.tracked.get(sibling.record.trackingKey)).toBe(sibling.record);
+      expect(host.host.watchSession(sibling.record.trackingKey)).not.toBeNull();
+      expect(host.exit).not.toHaveBeenCalled();
+    } finally {
+      finishTarget.resolve();
+      finishSibling.resolve();
+      await rm(resource, { force: true });
+    }
+  });
+
+  it('preserves ready hosted command-secret delivery when Stop is definitively refused', { timeout: 120_000 }, async () => {
+    const finishCommand = Promise.withResolvers<void>();
+    const harness = await createHarness(undefined, undefined, async () => { await finishCommand.promise; });
+    harness.setExitObserver(observeHostedStartupExit(harness));
+    const sessionId = 'ready-hosted-stop-refused';
+    const { record, result } = await harness.spawnSession(sessionId);
+    try {
+      expect(result).toMatchObject({ type: 'success', sessionId });
+      const target = admitHostedCommandSecret(harness, record);
+      const before = await deliverHostedCommandSecret(target);
+      const stop = createStopSession({
+        trackedSessionsByKey: harness.tracked,
+        retireUpstreamAuthorityBeforeProcessStop: trackingKey => retireUpstreamAuthorityBeforeProcessStop({
+          trackingKey, spawnResourceCleanupByKey: harness.spawnResourceCleanupByKey,
+        }),
+      });
+      const processAction = createSessionProcessActionLifecycle({
+        trackedSessionsByKey: harness.tracked, stopSession: stop,
+        markStopRequested: () => {}, prepareStopIntent: async () => {}, registerPhysicalStopEffect: () => {},
+      });
+      if (record.processStartTimeMs === undefined) throw new Error('Expected the hosted process birth');
+      await expect(processAction.stopExactSession({ sessionId, pid: record.pid, start: { startTimeMs: record.processStartTimeMs } }))
+        .resolves.toEqual({ status: 'incomplete', reason: 'runner_signal_incomplete' });
+      const after = await deliverHostedCommandSecret(target);
+      await expect(readFile(before, 'utf8')).resolves.toBe('hosted-command-secret-fixture');
+
+      finishCommand.resolve();
+      await record.hostedSession!.observed;
+      await expect(readFile(before)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(readFile(after)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      finishCommand.resolve();
+      await record.hostedSession!.observed;
+    }
+  });
+
+  it('keeps command-secret delivery fenced when an overlapping hosted Stop accepts termination', { timeout: 120_000 }, async () => {
+    const firstEndArrived = Promise.withResolvers<void>();
+    const refuseFirstEnd = Promise.withResolvers<void>();
+    const terminationRequested = Promise.withResolvers<void>();
+    const finishCommand = Promise.withResolvers<void>();
+    let holdNextEnd = false;
+    const harness = await createHarness(undefined, async () => {
+      if (holdNextEnd) {
+        holdNextEnd = false;
+        firstEndArrived.resolve();
+        await refuseFirstEnd.promise;
+        return null;
+      }
+      return captureProcessBirthWitness(process.pid);
+    }, async () => {
+      bindHostedSessionStop(async () => { terminationRequested.resolve(); });
+      await finishCommand.promise;
+    });
+    harness.setExitObserver(observeHostedStartupExit(harness));
+    const sessionId = 'ready-hosted-overlapping-stop';
+    const { record, result } = await harness.spawnSession(sessionId);
+    try {
+      expect(result).toMatchObject({ type: 'success', sessionId });
+      const target = admitHostedCommandSecret(harness, record);
+      const stop = createStopSession({
+        trackedSessionsByKey: harness.tracked,
+        waitForTrackedRunnersExit: async () => { throw new Error('Hosted Stop must use its Session end observer'); },
+      });
+      holdNextEnd = true;
+      const refused = stop(sessionId);
+      await firstEndArrived.promise;
+      const accepted = stop(sessionId);
+      await terminationRequested.promise;
+      refuseFirstEnd.resolve();
+      await expect(refused).resolves.toEqual({ status: 'incomplete', reason: 'runner_signal_incomplete' });
+      await expect(target.deliver({ variable: 'API_TOKEN', value: 'overlapping-stop-fixture' }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+      finishCommand.resolve();
+      await expect(accepted).resolves.toEqual({ status: 'stopped' });
+    } finally {
+      refuseFirstEnd.resolve();
+      finishCommand.resolve();
+      await record.hostedSession!.observed;
+    }
+  });
+
+  it('completes shutdown drain with incomplete retirement when the hosted startup refuses Stop', { timeout: 120_000 }, async () => {
+    const finishCommand = Promise.withResolvers<void>();
+    const harness = await createHarness(undefined, undefined, async () => { await finishCommand.promise; });
+    harness.setExitObserver(observeHostedStartupExit(harness));
+    try {
+      const { record, pending } = await startUnacknowledgedHostedSession(harness, 'drain-before-hosted-registration');
+      const incomplete = { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED, errorMessage: 'Incomplete startup retirement' } as const;
+      const drain = createBeforeShutdownDrain({
+        trackedSessionsByKey: harness.tracked, spawnAwaiterByKey: harness.awaiters,
+        spawnResultResolverByKey: harness.resolvers, spawnWebhookTimeoutByKey: harness.timeouts,
+        shutdownSpawnDrainGraceMs: 0, shutdownSpawnDrainPollMs: 0, getApiMachineForSessions: () => null,
+        buildUnexpectedSpawnResult: errorMessage => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage }),
+        buildIncompleteRetirementResult: () => incomplete,
+      });
+      let drained = false;
+      void drain().then(() => { drained = true; });
+      await expect.poll(() => drained, { timeout: 15_000 }).toBe(true);
+      await expect(pending).resolves.toEqual(incomplete);
+      expect(harness.awaiters.has(record.trackingKey)).toBe(false);
+      expect(harness.tracked.get(record.trackingKey)).toBe(record);
+      expect(harness.hosts[0]!.host.watchSession(record.trackingKey)).not.toBeNull();
+    } finally {
+      finishCommand.resolve();
+    }
+  });
+
+  it('settles hosted startup Stop when the exact command end races its refusal', { timeout: 120_000 }, async () => {
+    const finishCommand = Promise.withResolvers<void>();
+    const sawExit = Promise.withResolvers<void>();
+    const settleExit = Promise.withResolvers<void>();
+    let onNextPeerRead: (() => Promise<void>) | undefined;
+    const harness = await createHarness(undefined, async () => {
+      const onRead = onNextPeerRead;
+      onNextPeerRead = undefined;
+      await onRead?.();
+      return captureProcessBirthWitness(process.pid);
+    }, async () => { await finishCommand.promise; });
+    const observeExit = observeHostedStartupExit(harness);
+    harness.setExitObserver(async (pid, exit) => {
+      sawExit.resolve();
+      await settleExit.promise;
+      await observeExit(pid, exit);
+    });
+    const sessionId = 'hosted-startup-stop-end-race';
+    try {
+      const { record, pending } = await startUnacknowledgedHostedSession(harness, sessionId);
+      onNextPeerRead = async () => {
+        finishCommand.resolve();
+        await sawExit.promise;
+      };
+      const stop = createStopSession({ trackedSessionsByKey: harness.tracked });
+      const stopping = stop(sessionId);
+      await sawExit.promise;
+      expect(record.hostedSession!.hasReportedCommandEnd()).toBe(true);
+      expect(harness.tracked.get(record.trackingKey)).toBe(record);
+      settleExit.resolve();
+      await expect(stopping).resolves.toEqual({ status: 'stopped' });
+      await expect(pending).resolves.toMatchObject({ type: 'error' });
+      expect(harness.tracked.has(record.trackingKey)).toBe(false);
+    } finally {
+      finishCommand.resolve();
+      settleExit.resolve();
+    }
+  });
+
+  it('reports incomplete when only the hosted startup Stop response is lost, then observes the command end', { timeout: 120_000 }, async () => {
+    const finishCommand = Promise.withResolvers<void>();
+    const finishSibling = Promise.withResolvers<void>();
+    const droppedResponse = Promise.withResolvers<boolean>();
+    let watchSockets: ReadonlySet<import('node:net').Socket>;
+    const harness = await createHarness(undefined, undefined, async () => {
+      if (sessionProcessEnvironment().HAPPIER_TEST_STARTUP_STOP_SIBLING) {
+        await finishSibling.promise;
+        return;
+      }
+      bindHostedSessionStop(async () => {
+        // This is the one new socket, serving End. Keep both Add/Watch connections alive.
+        const endSockets = [...hostSockets].filter(socket => !watchSockets.has(socket));
+        if (endSockets.length === 1) endSockets[0]!.destroy();
+        droppedResponse.resolve(endSockets.length === 1);
+      });
+      await finishCommand.promise;
+    });
+    harness.setExitObserver(observeHostedStartupExit(harness));
+    const closeResource = vi.fn();
+    const resources = createProviderLaunchResourceScope();
+    resources.register(closeResource);
+    const targetId = 'hosted-startup-stop-lost-reply';
+    const siblingId = 'sibling-during-lost-stop-reply';
+    try {
+      const target = await startUnacknowledgedHostedSession(harness, targetId, undefined, resources);
+      const sibling = await startUnacknowledgedHostedSession(harness, siblingId, { HAPPIER_TEST_STARTUP_STOP_SIBLING: '1' });
+      const host = harness.hosts[0]!;
+      const commandSecretTarget = admitHostedCommandSecret(harness, target.record);
+      watchSockets = new Set(hostSockets);
+      let outcome: unknown;
+      const stop = createStopSession({ trackedSessionsByKey: harness.tracked });
+      void stop(targetId).then(result => { outcome = result; });
+      await expect(droppedResponse.promise).resolves.toBe(true);
+      await expect.poll(() => outcome, { timeout: 15_000 }).toEqual({ status: 'incomplete', reason: 'runner_signal_incomplete' });
+      expect(harness.tracked.get(target.record.trackingKey)).toBe(target.record);
+      expect(closeResource).not.toHaveBeenCalled();
+      await expect(commandSecretTarget.deliver({ variable: 'API_TOKEN', value: 'uncertain-stop-fixture' }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+
+      finishCommand.resolve();
+      await target.record.hostedSession!.observed;
+      expect(target.record.hostedSession!.hasReportedCommandEnd()).toBe(true);
+      expect(harness.tracked.has(target.record.trackingKey)).toBe(false);
+      expect(closeResource).toHaveBeenCalledOnce();
+      await expect(target.pending).resolves.toMatchObject({ type: 'error' });
+      expect(host.exit).not.toHaveBeenCalled();
+      expect(host.host.watchSession(sibling.record.trackingKey)).not.toBeNull();
+      await harness.report(siblingId, { hostPid: sibling.record.pid, path: testHome, startedBy: 'daemon' } as Metadata,
+        undefined, undefined, sibling.record.trackingKey);
+      await expect(sibling.pending).resolves.toMatchObject({ type: 'success', sessionId: siblingId });
+    } finally {
+      finishCommand.resolve();
+      finishSibling.resolve();
+    }
+  });
+
+  it('reports incomplete hosted startup Stop when the host disappears before reporting command end', { timeout: 120_000 }, async () => {
+    const stopRequested = Promise.withResolvers<void>();
+    const finishCommand = Promise.withResolvers<void>();
+    const harness = await createHarness(undefined, undefined, async () => {
+      bindHostedSessionStop(async () => { stopRequested.resolve(); });
+      await finishCommand.promise;
+    });
+    harness.setExitObserver(observeHostedStartupExit(harness));
+    const sessionId = 'hosted-startup-stop-host-loss';
+    try {
+      const { record, pending } = await startUnacknowledgedHostedSession(harness, sessionId);
+      const stop = createStopSession({ trackedSessionsByKey: harness.tracked });
+      const stopping = stop(sessionId);
+      await stopRequested.promise;
+      await crashLatestHost(harness);
+      await expect(stopping).resolves.toEqual({ status: 'incomplete', reason: 'runner_signal_incomplete' });
+      await expect(pending).resolves.toMatchObject({ type: 'error' });
+      expect(record.hostedSession!.hasReportedCommandEnd()).toBe(false);
+    } finally {
+      finishCommand.resolve();
+    }
+  });
+
   it('refuses Stop completion when a hosted watch channel is lost without a command-end report', { timeout: 120_000 }, async () => {
-    const harness = await createHarness();
+    let onNextPeerRead: (() => Promise<void>) | undefined;
+    const harness = await createHarness(undefined, async () => {
+      const onRead = onNextPeerRead;
+      onNextPeerRead = undefined;
+      await onRead?.();
+      return captureProcessBirthWitness(process.pid);
+    });
     const { record } = await harness.spawnSession('stop-during-host-loss');
     const host = harness.hosts[0]!;
     const hosted = record.hostedSession!;
-    const observeExit = createOnChildExited({
-      trackedSessionsByKey: harness.tracked, spawnResourceCleanupByKey: new Map(),
-      sessionAttachCleanupByKey: new Map(), getApiMachineForSessions: () => null,
-    });
-    harness.setExitObserver(async (pid, exit) => { await observeExit(pid, exit); });
+    harness.setExitObserver(observeHostedStartupExit(harness));
     const stop = createStopSession({
       trackedSessionsByKey: harness.tracked,
       waitForTrackedRunnersExit: async () => { throw new Error('Hosted Stop must use its Session end observer'); },
-      retireUpstreamAuthorityBeforeProcessStop: async () => {
-        expect(harness.tracked.get(record.trackingKey)).toBe(record);
-        host.exit(1);
-        await hosted.observed;
-        expect(harness.tracked.has(record.trackingKey)).toBe(false);
-        expect(hosted.hasReportedCommandEnd?.()).toBe(false);
-        return true;
-      },
     });
     try {
+      onNextPeerRead = async () => {
+        expect(harness.tracked.get(record.trackingKey)).toBe(record);
+        await crashLatestHost(harness);
+      };
       await expect(stop(record.happySessionId!)).resolves.toEqual({
         status: 'incomplete', reason: 'runner_signal_incomplete',
       });
+      await hosted.observed;
+      expect(harness.tracked.has(record.trackingKey)).toBe(false);
+      expect(hosted.hasReportedCommandEnd()).toBe(false);
     } finally {
       harness.releaseAll();
       host.process.emit('SIGTERM');
@@ -920,7 +1707,7 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
       await expect(stop(c.record.happySessionId!)).resolves.toMatchObject({
         status: 'incomplete', reason: 'terminal_control_serviceability_retirement_failed', effectAttempted: true,
         failureCause: { phase: 'stop.plain_control_serviceability_retirement', errorClass: 'AxiosError',
-          errorCode: 'ERR_BAD_REQUEST', httpStatus: 403 },
+          errorCode: null, httpStatus: 403 },
       });
       expect(harness.tracked.has(c.record.trackingKey)).toBe(false);
       expect(harness.hosts[0]!.host.watchSession(b.record.trackingKey)).not.toBeNull();
@@ -936,6 +1723,148 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
       harness.releaseAll();
       await Promise.all([a.record.hostedSession!.observed, b.record.hostedSession!.observed, c.record.hostedSession!.observed]);
       get.mockRestore(); patch.mockRestore();
+    }
+  });
+
+  it.each([
+    { mode: 'direct', reason: 'process-exited', code: null, signal: 'SIGKILL' },
+    { mode: 'scoped target exits', reason: 'process-exited', code: 137, signal: null },
+    { mode: 'scoped supervisor is signalled', reason: 'process-missing', code: null, signal: null },
+    { mode: 'adopted', reason: 'process-missing', code: null, signal: null },
+  ] as const)('retries exact hosted exit cleanup after physical exit ($mode)', { timeout: 120_000 }, async ({ mode, ...expectedExit }) => {
+    census.useHostSupervisor = mode === 'scoped target exits' || mode === 'scoped supervisor is signalled';
+    const owner = await createHarness();
+    let daemon = owner;
+    try {
+      const first = await owner.spawnSession('heartbeat-retry-first');
+      let target = first.record;
+      if (mode === 'adopted') {
+        daemon = await createHarness();
+        target = {
+          trackingKey: first.record.trackingKey, pid: first.record.pid, happySessionId: first.record.happySessionId,
+          startedBy: 'daemon', processStartTimeMs: 1_000, processCommand: HOST_COMMAND,
+          reattachedFromDiskMarker: true, spawnOptions: { directory: testHome },
+        };
+        daemon.tracked.set(target.trackingKey, target);
+        expect(daemon.adoptReattached([target])).toBe(1);
+      }
+      // In the adopted case a fresh Add joins the same host as the reattached Session.
+      const launchesBeforeSecond = census.hostLaunches;
+      const second = await daemon.spawnSession('heartbeat-retry-second');
+      expect(census.hostLaunches).toBe(launchesBeforeSecond);
+      const cleanup = vi.fn<() => Promise<void>>().mockRejectedValueOnce(new Error('Resource release unavailable')).mockResolvedValue(undefined);
+      daemon.spawnResourceCleanupByKey.set(target.trackingKey, cleanup);
+      daemon.setExitObserver(observeHostedStartupExit(daemon));
+      let hostMissing = false;
+      let shuttingDown = false;
+      const tick = captureHeartbeat(daemon, () => hostMissing, () => shuttingDown);
+      expect(census.hostChildren.at(-1)?.pid).toBe(census.useHostSupervisor ? SUPERVISOR_PID : target.pid);
+      await crashLatestHost(owner, {
+        // Linux scope-exec relays SIGKILL of its target as numeric 128 + 9.
+        childExit: mode === 'scoped target exits' ? { code: 137, signal: null } : undefined,
+        beforeExit: async () => {
+          hostMissing = true;
+          await tick();
+          if (mode !== 'adopted') {
+            // Census saw the absent host before the launch notified Node.
+            expect(daemon.exits).toEqual([]);
+            expect([...daemon.tracked.keys()]).toEqual([target.trackingKey, second.record.trackingKey]);
+          }
+        },
+      });
+      const expectedTargetExit = expect.objectContaining({ trackingKey: target.trackingKey, ...expectedExit });
+      await vi.waitFor(() => {
+        expect(daemon.exits.map(({ exit }) => exit)).toEqual(expect.arrayContaining([
+          expectedTargetExit, expect.objectContaining({ trackingKey: second.record.trackingKey, ...expectedExit }),
+        ]));
+      });
+      await Promise.all([target.hostedSession!.observed, second.record.hostedSession!.observed]);
+      expect(cleanup).toHaveBeenCalledTimes(1);
+      expect(daemon.tracked.get(target.trackingKey)).toBe(target);
+      expect(daemon.tracked.has(second.record.trackingKey)).toBe(false);
+
+      shuttingDown = true;
+      await tick();
+      expect(cleanup).toHaveBeenCalledTimes(1);
+      shuttingDown = false;
+      await tick();
+      expect(daemon.tracked.size).toBe(0);
+      expect(daemon.spawnResourceCleanupByKey.has(target.trackingKey)).toBe(false);
+      expect(daemon.exits.filter(({ exit }) => exit.trackingKey === target.trackingKey).map(({ exit }) => exit))
+        .toEqual([expectedTargetExit, expectedTargetExit]);
+    } finally {
+      owner.releaseAll();
+      if (daemon !== owner) daemon.releaseAll();
+    }
+  });
+
+  it('publishes the loss of an adopted host while retrying a prior command exit', { timeout: 120_000 }, async () => {
+    const owner = await createHarness();
+    try {
+      const { record } = await owner.spawnSession('heartbeat-ended-before-host');
+      const daemon = await createHarness();
+      const tracked: TrackedSession = {
+        trackingKey: record.trackingKey, pid: record.pid, happySessionId: record.happySessionId,
+        startedBy: 'daemon', processStartTimeMs: 1_000, processCommand: HOST_COMMAND,
+        reattachedFromDiskMarker: true, spawnOptions: { directory: testHome },
+      };
+      daemon.tracked.set(tracked.trackingKey, tracked);
+      daemon.setExitObserver(observeHostedStartupExit(daemon));
+      const cleanup = vi.fn<() => Promise<void>>().mockRejectedValueOnce(new Error('Resource release unavailable')).mockResolvedValue(undefined);
+      daemon.spawnResourceCleanupByKey.set(tracked.trackingKey, cleanup);
+      const existing = new Set(hostSockets);
+      expect(daemon.adoptReattached([tracked])).toBe(1);
+      await vi.waitFor(() => expect([...hostSockets].some(socket => !existing.has(socket) && socket.bytesWritten > 0)).toBe(true));
+      owner.releaseAll();
+      await tracked.hostedSession!.observed;
+      const commandExit = expect.objectContaining({ trackingKey: tracked.trackingKey, reason: 'process-exited', code: 0, signal: null });
+      expect(daemon.exits.map(({ exit }) => exit)).toEqual([commandExit]);
+      expect(cleanup).toHaveBeenCalledTimes(1);
+      expect(daemon.tracked.get(tracked.trackingKey)).toBe(tracked);
+
+      let hostMissing = false;
+      const tick = captureHeartbeat(daemon, () => hostMissing);
+      await crashLatestHost(owner, { beforeExit: async () => {
+        hostMissing = true;
+        await tick();
+      } });
+      expect(daemon.exits.map(({ exit }) => exit)).toEqual([commandExit, commandExit]);
+      expect(daemon.tracked.has(tracked.trackingKey)).toBe(false);
+      // The boundary's temporary ESRCH probe has been restored. The host owner
+      // still knows that its old READY process is gone and cannot take new Adds.
+      expect(daemon.sessionHost.isRunning?.()).toBe(false);
+    } finally {
+      owner.releaseAll();
+    }
+  });
+
+  it('keeps a live hosted Session after its supervisor exits and observes physical exit by census', { timeout: 120_000 }, async () => {
+    census.useHostSupervisor = true;
+    const daemon = await createHarness();
+    let hostMissing = false;
+    const tick = captureHeartbeat(daemon, () => hostMissing);
+    try {
+      const { record } = await daemon.spawnSession('reparented-host-session');
+      const child = census.hostChildren.at(-1)!;
+      expect(child.pid).not.toBe(record.pid);
+      child.signalCode = 'SIGKILL';
+      child.emit('exit', null, 'SIGKILL');
+      await tick();
+      expect(daemon.sessionHost.isRunning?.()).toBe(true);
+      expect(daemon.exits).toEqual([]);
+      expect(daemon.tracked.get(record.trackingKey)).toBe(record);
+      daemon.setExitObserver(observeHostedStartupExit(daemon));
+
+      for (const socket of hostSockets) socket.destroy();
+      const host = daemon.hosts.at(-1)!;
+      host.process.emit('SIGTERM');
+      await host.host.whenEnded;
+      hostMissing = true;
+      await tick();
+      await vi.waitFor(() => expect(daemon.tracked.has(record.trackingKey)).toBe(false));
+      expect(daemon.exits.map(({ exit }) => [exit.trackingKey, exit.signal])).toEqual([[record.trackingKey, null]]);
+    } finally {
+      daemon.releaseAll();
     }
   });
 
@@ -1031,6 +1960,9 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     // The old host stops admitting and exits without ending its Sessions; each Session's end is an
     // unexpected exit (the crash path: spare held Agents, respawn into the current host, adopt).
     await vi.waitFor(() => expect(oldHost.exit).toHaveBeenCalledWith(SESSION_HOST_HANDOVER_EXIT_CODE), { timeout: 20_000 });
+    // The test process stands in for the host, so the daemon's process census must
+    // deliver the disappearance after the real handover has closed the endpoint.
+    for (const session of reattached) session.hostedSession!.reportHostMissing();
     await Promise.all(reattached.map(session => session.hostedSession!.observed));
     expect(updated.exits.map(({ exit }) => [exit.trackingKey, exit.reason]).sort())
       .toEqual(reattached.map(session => [session.trackingKey, 'process-missing']).sort());
@@ -1209,7 +2141,7 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     const b = await add('warm-b');
     if (a.status !== 'added' || b.status !== 'added') throw new Error('Expected both Sessions to be admitted');
     expect(harness.hosts).toEqual([first]);
-    expect(await a.session.end()).toBe(true);
+    expect(await a.session.end()).toEqual({ status: 'termination_requested' });
     await a.session.ended;
     expect(first.host.watchSession('warm-b')).not.toBeNull();
     expect(first.exit).not.toHaveBeenCalled();

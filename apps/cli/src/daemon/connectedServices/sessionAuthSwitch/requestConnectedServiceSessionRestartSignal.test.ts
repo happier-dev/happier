@@ -63,7 +63,7 @@ describe('requestConnectedServiceSessionRestartSignal', () => {
       // The host end port is the IPC boundary; neither outcome proves process absence.
       hostedSession: { end: async () => {
         if (outcome === 'transport_failed') throw transportError;
-        return false;
+        return { status: 'termination_unavailable' } as const;
       } },
       onSignalFailure, onProcessAlreadyMissing,
       restartDiagnostic: { trigger: 'refresh_triggered_restart', sessionId: 'hosted-session' },

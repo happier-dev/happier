@@ -1,3 +1,4 @@
+import { hostedSessionFixture } from '@/daemon/testkit/hostedSession.testkit';
 import { describe, expect, it } from 'vitest';
 import { createSessionRunnerRespawnManager } from '../processSupervision/sessionRunnerRespawn';
 import type { TrackedSession } from '../types';
@@ -54,10 +55,14 @@ describe('Session process Action lifecycle', () => {
     const stopped: string[] = [];
     const f = fixture(async sessionId => { stopped.push(sessionId); });
     f.peer.pid = f.tracked.pid;
-    f.peer.hostedSession = { observed: Promise.resolve(), end: async () => {
-      f.sessions.delete(f.peer.trackingKey);
-      return true;
-    } };
+    f.peer.hostedSession = hostedSessionFixture({
+      observed: Promise.resolve(),
+      hasReportedCommandEnd: () => !f.sessions.has(f.peer.trackingKey),
+      end: async () => {
+        f.sessions.delete(f.peer.trackingKey);
+        return { status: 'termination_requested' } as const;
+      },
+    });
     const result = await f.lifecycle.stopExactSession({ sessionId: 'session-b', pid: 300, start: { startTimeMs: 100 } });
     expect(result.status).toBe('stopped');
     expect(stopped).toEqual(['session-b']);

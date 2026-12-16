@@ -1,3 +1,4 @@
+import { hostedSessionFixture } from '@/daemon/testkit/hostedSession.testkit';
 import { join } from 'node:path';
 import { ChildProcess } from 'node:child_process';
 import axios from 'axios';
@@ -116,7 +117,7 @@ it('reports failed protected provider identity persistence to the explicit attes
   const { tracked, runner, retainedAgent, sessionId, daemon } = fixture;
   const authorityPath = join(fixture.f.directory, 'open-authority.json');
   tracked.agentRuntimeDaemonServiceAuthorityFilePath = authorityPath;
-  tracked.hostedSession = { end: async () => true, observed: Promise.resolve() };
+  tracked.hostedSession = hostedSessionFixture();
   await writeSessionMarker({ trackingKey: tracked.trackingKey, pid: tracked.pid, happySessionId: sessionId,
     startedBy: 'daemon', processStartTimeMs: runner.processStartTimeMs, processCommandHash: runner.processCommandHash,
     runnerAgentSourceCustodyV1: retainedAgent.sourceCustody, agentRuntimeDaemonServiceAuthorityFilePath: authorityPath });
@@ -206,7 +207,7 @@ it('reports the typed refusal of a protected provider identity write to the runn
   expect(fixture.requester.bootstrap.allowNativeAccountCredentials).toBe(true);
   const authorityPath = join(fixture.f.directory, 'identity-refusal-authority.json');
   tracked.agentRuntimeDaemonServiceAuthorityFilePath = authorityPath;
-  tracked.hostedSession = { end: async () => true, observed: Promise.resolve() };
+  tracked.hostedSession = hostedSessionFixture();
   await writeSessionMarker({ trackingKey: tracked.trackingKey, pid: tracked.pid, happySessionId: sessionId,
     startedBy: 'daemon', processStartTimeMs: runner.processStartTimeMs, processCommandHash: runner.processCommandHash,
     runnerAgentSourceCustodyV1: retainedAgent.sourceCustody, agentRuntimeDaemonServiceAuthorityFilePath: authorityPath });
@@ -268,7 +269,7 @@ it('seals the admitted Provider binding at a protected reopen and protected runt
   expect(fixture.requester.bootstrap.allowNativeAccountCredentials).toBe(false);
   const authorityPath = join(fixture.f.directory, 'owner-publication-authority.json');
   tracked.agentRuntimeDaemonServiceAuthorityFilePath = authorityPath;
-  tracked.hostedSession = { end: async () => true, observed: Promise.resolve() };
+  tracked.hostedSession = hostedSessionFixture();
   await writeSessionMarker({ trackingKey: tracked.trackingKey, pid: tracked.pid, happySessionId: sessionId,
     startedBy: 'daemon', processStartTimeMs: runner.processStartTimeMs, processCommandHash: runner.processCommandHash,
     runnerAgentSourceCustodyV1: retainedAgent.sourceCustody, agentRuntimeDaemonServiceAuthorityFilePath: authorityPath });

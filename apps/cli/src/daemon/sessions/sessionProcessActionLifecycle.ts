@@ -143,9 +143,9 @@ export function createSessionProcessActionLifecycle(params: Readonly<{
             return false;
           }
           if (!await executionCurrent(input) || !current(witness)) return false;
-          witness.tracked.stopRequestedAtMs ??= Date.now();
-          params.markStopRequested(input.sessionId,
-            { reason: 'daemon_stop_session', requestedAtMs: witness.tracked.stopRequestedAtMs });
+          const requestedAtMs = witness.tracked.stopRequestedAtMs ?? Date.now();
+          if (!witness.tracked.hostedSession) witness.tracked.stopRequestedAtMs ??= requestedAtMs;
+          params.markStopRequested(input.sessionId, { reason: 'daemon_stop_session', requestedAtMs });
           return true;
         },
       }, input.physicalStopEffect?.completion);

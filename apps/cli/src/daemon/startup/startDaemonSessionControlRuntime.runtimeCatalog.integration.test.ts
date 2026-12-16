@@ -1,3 +1,4 @@
+import { hostedSessionFixture } from '@/daemon/testkit/hostedSession.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ConnectedServiceUsageSourceV1 } from '@happier-dev/protocol';
 import type { SimulatorPreviewResourceReadResult } from '@/daemon/devices/simulator/adapter';
@@ -19549,7 +19550,7 @@ describe('startDaemonSessionControlRuntime', () => {
         const hostPid = 9990;
         const hosted = (trackingKey: SessionTrackingKey, happySessionId: string): TrackedSession => ({
             trackingKey, startedBy: 'daemon', happySessionId, pid: hostPid,
-            hostedSession: { end: vi.fn(async () => true), observed: new Promise<void>(() => {}) },
+            hostedSession: hostedSessionFixture({ end: vi.fn(async () => ({ status: 'termination_requested' } as const)), observed: new Promise<void>(() => {}) }),
             spawnOptions: {
                 directory: '/tmp/project',
                 backendTarget: { kind: 'backend', backendId: 'gemini', sourceKind: 'built_in' },
