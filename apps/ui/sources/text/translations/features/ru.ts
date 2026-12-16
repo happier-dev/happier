@@ -18322,6 +18322,7 @@ const settingsSessionPagesTranslations: Pick<Record<
                 thinkingFull: 'Полностью',
                 strategyConsecutive: 'Подряд',
                 strategyWholeTurn: 'Весь ход',
+                strategyPlanSteps: "Шаги плана",
                 copyMarkdown: 'Markdown',
                 copyMarkdownDescription: 'Скопированные сообщения сохраняют форматирование и подписи авторов.',
                 copyPlainDescription: 'Скопированные сообщения — простой текст без подписей.',

@@ -18297,6 +18297,7 @@ const settingsSessionPagesTranslations: Pick<Record<
                 thinkingFull: 'Complet',
                 strategyConsecutive: 'Consecutives',
                 strategyWholeTurn: 'Torn sencer',
+                strategyPlanSteps: "Passos del pla",
                 copyMarkdown: 'Markdown',
                 copyMarkdownDescription: 'Els missatges copiats conserven el format i indiquen qui els ha escrit.',
                 copyPlainDescription: 'Els missatges copiats són text pla, sense etiquetes.',

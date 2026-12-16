@@ -18219,6 +18219,7 @@ const settingsSessionPagesTranslations: Pick<Record<
                 thinkingFull: '全文',
                 strategyConsecutive: '連続したもの',
                 strategyWholeTurn: 'ターン全体',
+                strategyPlanSteps: "計画のステップ",
                 copyMarkdown: 'Markdown',
                 copyMarkdownDescription: 'コピーしたメッセージは書式を保ち、誰が書いたかが分かります。',
                 copyPlainDescription: 'コピーしたメッセージはラベルなしのプレーンテキストになります。',

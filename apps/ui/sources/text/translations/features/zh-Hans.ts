@@ -18159,6 +18159,7 @@ const settingsSessionPagesTranslations: Pick<Record<
                 thinkingFull: '完整',
                 strategyConsecutive: '连续的',
                 strategyWholeTurn: '整轮',
+                strategyPlanSteps: "计划步骤",
                 copyMarkdown: 'Markdown',
                 copyMarkdownDescription: '复制的消息保留格式，并标明作者。',
                 copyPlainDescription: '复制的消息为纯文本，不带标签。',

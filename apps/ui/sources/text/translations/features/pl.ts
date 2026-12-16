@@ -18311,6 +18311,7 @@ const settingsSessionPagesTranslations: Pick<Record<
                 thinkingFull: 'Pełne',
                 strategyConsecutive: 'Kolejne',
                 strategyWholeTurn: 'Cała tura',
+                strategyPlanSteps: "Kroki planu",
                 copyMarkdown: 'Markdown',
                 copyMarkdownDescription: 'Skopiowane wiadomości zachowują formatowanie i pokazują, kto je napisał.',
                 copyPlainDescription: 'Skopiowane wiadomości to zwykły tekst, bez etykiet.',
