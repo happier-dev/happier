@@ -22,9 +22,9 @@ vi.mock('node:child_process', async (importOriginal) => {
 
 const processGroup = process.pid;
 
-function observeControllingTerminal(tty: string) {
+function observeControllingTerminal(tty: string, runnerGroup = processGroup) {
   observeTerminalProcesses.mockResolvedValue({
-    stdout: `${process.ppid} 1 ${process.ppid} pts/3\n${process.pid} ${process.ppid} ${processGroup} ${tty}\n`, stderr: '',
+    stdout: `${process.ppid} 1 ${process.ppid} pts/3\n${process.pid} ${process.ppid} ${runnerGroup} ${tty}\n`, stderr: '',
   });
 }
 
@@ -63,6 +63,15 @@ describe.skipIf(process.platform === 'win32')('resolveInheritedHerdrCoreRuntime'
     await withHerdrCoreApi(async (api) => {
       api.addTerminal({ address: 't7', pid: process.ppid, argv: ['bash', '-l'] });
       observeControllingTerminal(tty);
+
+      await expect(resolveInheritedHerdrCoreRuntime({ terminalRuntime: null, env: hcEnv(api.socketPath) })).resolves.toBeNull();
+    });
+  });
+
+  it('does not adopt when the terminal root and runner share the same process group', async () => {
+    await withHerdrCoreApi(async (api) => {
+      api.addTerminal({ address: 't7', pid: process.ppid, argv: ['bash', '-l'] });
+      observeControllingTerminal('pts/3', process.ppid);
 
       await expect(resolveInheritedHerdrCoreRuntime({ terminalRuntime: null, env: hcEnv(api.socketPath) })).resolves.toBeNull();
     });

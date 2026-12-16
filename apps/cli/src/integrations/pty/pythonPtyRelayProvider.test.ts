@@ -162,6 +162,32 @@ describe('createPythonPtyRelayProvider', () => {
     }
   });
 
+  it.skipIf(!pythonExecutable)('applies a subsequent size change inside the private terminal', async () => {
+    const provider = createPythonPtyRelayProvider({ pythonExecutable })!;
+    const pty = provider.spawn({
+      file: pythonExecutable!,
+      args: ['-c', [
+        'import os, sys',
+        'print("ready", flush=True)',
+        'sys.stdin.readline()',
+        'size = os.get_terminal_size()',
+        'print(f"size={size.columns}x{size.lines}")',
+      ].join('\n')],
+      options: { cols: 80, rows: 24 },
+    });
+    let output = '';
+    const subscription = pty.onData((data) => { output += data; });
+    try {
+      await expect.poll(() => output).toContain('ready');
+      pty.resize(110, 30);
+      pty.write('\n');
+      await expect.poll(() => output).toContain('size=110x30');
+    } finally {
+      subscription.dispose();
+      pty.kill();
+    }
+  });
+
   it('returns null on Windows', () => {
     expect(createPythonPtyRelayProvider({ platform: 'win32', pythonExecutable: 'python3' })).toBeNull();
   });

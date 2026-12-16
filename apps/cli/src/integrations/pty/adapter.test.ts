@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { Disposable, PtyExitEvent, PtyProcess, PtyProvider, PtySpawnParams } from '@/integrations/pty/ptyProvider';
@@ -73,6 +74,53 @@ function createFakeProviderWithProcess(factory: () => FakePtyProcess) {
   };
   return { provider, processes, spawnCalls };
 }
+
+it('relays the current terminal and app controls through the same private PTY', async () => {
+  const { provider, processes } = createFakeProvider();
+  const input = Object.assign(new EventEmitter(), {
+    isTTY: true as const,
+    isRaw: false,
+    setRawMode: vi.fn(),
+    resume: vi.fn(),
+    pause: vi.fn(),
+  });
+  const output = Object.assign(new EventEmitter(), {
+    isTTY: true as const,
+    columns: 80,
+    rows: 24,
+    write: vi.fn(() => true),
+  });
+  const adapter = createPtyTerminalHostAdapter({ ptyProvider: provider });
+  const handle = await adapter.createOrAttachHost({ sessionName: 'private', workingDirectory: '/work',
+    spawnArgv: ['provider'], spawnEnv: {}, isolatedEnv: true });
+  expect(adapter).toHaveProperty('attachForeground', expect.any(Function));
+  const view: Disposable = Reflect.apply(Reflect.get(adapter, 'attachForeground'), adapter, [
+    handle, { input, output, processGroup: process.pid },
+  ]);
+  try {
+    input.emit('data', Buffer.from('local input'));
+    await adapter.createControlPort(handle)!.sendSpecialKey('Escape');
+    expect(processes[0]?.writes).toEqual(['local input', '\u001b']);
+
+    const report = '\u001b]7501;Claude is working\u0007';
+    processes[0]?.emitData(`${report}Claude output`);
+    expect(output.write).toHaveBeenCalledWith(`${report}Claude output`);
+    expect(await adapter.createControlPort(handle)!.captureScreen()).toMatchObject({
+      status: 'captured', capture: { text: expect.stringContaining('Claude output') },
+    });
+
+    await adapter.dispose(handle);
+    const writesAtExit = output.write.mock.calls.length;
+    input.emit('data', Buffer.from('shell input'));
+    processes[0]?.emitData('late output');
+    expect(processes[0]?.writes).toEqual(['local input', '\u001b']);
+    expect(output.write).toHaveBeenCalledTimes(writesAtExit);
+    expect(input.setRawMode).toHaveBeenLastCalledWith(false);
+  } finally {
+    view.dispose();
+    await adapter.dispose(handle);
+  }
+});
 
 type RecordedPtyStream = Readonly<{ cols: number; rows: number; chunks: readonly string[] }>;
 
