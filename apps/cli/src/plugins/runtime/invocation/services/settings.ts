@@ -1088,11 +1088,8 @@ export function createStablePluginSettingsOwner(params: Readonly<{
                         if (disposed) return;
                         disposed = true;
                         seed.signal.removeEventListener('abort', abort);
-                        const brokerResult = subscription.dispose();
-                        const externalResult = externalSubscription?.dispose();
-                        if (brokerResult instanceof Promise || externalResult instanceof Promise) {
-                            return Promise.all([brokerResult, externalResult]).then(() => undefined);
-                        }
+                        subscription.dispose();
+                        return externalSubscription?.dispose();
                     };
                     const abort = (): void => {
                         const result = dispose();
