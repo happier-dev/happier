@@ -132,7 +132,9 @@ use managed runtimes; explicitly configured external commands retain the user's
 chosen executable and its prerequisites.
 
 In current development source, Windows command discovery and invocation share
-`packages/cli-common/windowsCommandInvocation.mjs`. A recognized npm wrapper that
+`packages/cli-common/windowsCommandInvocation.mjs`. Release tools and CLI smoke checks
+use the same resolver. Command lookup skips directories and continues to the
+next executable candidate. A recognized npm wrapper that
 only forwards arguments to an existing native `.exe` resolves to that executable,
 avoiding `cmd.exe`'s smaller command-line limit (including Claude Code's native npm
 installation). Other command scripts retain shell execution and its existing

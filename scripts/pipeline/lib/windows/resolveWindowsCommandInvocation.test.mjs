@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import test from 'node:test';
 
 import {
   resolveWindowsCommandInvocation,
   resolveWindowsCommandOnPath,
+  resolveWindowsCommandPath,
 } from './resolveWindowsCommandInvocation.mjs';
 
 test('resolveWindowsCommandOnPath prefers PATHEXT shims over extensionless files', () => {
@@ -64,4 +65,20 @@ test('resolveWindowsCommandInvocation normalizes explicit extensionless command 
     }
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('Windows command discovery skips an earlier PATH directory named like the command', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'happier-windows-command-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const teamExplorer = join(root, 'Team Explorer');
+  const gitBin = join(root, 'Git', 'cmd');
+  const directory = join(teamExplorer, 'git');
+  const executable = join(gitBin, 'git.EXE');
+  mkdirSync(directory, { recursive: true });
+  mkdirSync(gitBin, { recursive: true });
+  writeFileSync(executable, '');
+  const env = { PATH: [teamExplorer, gitBin].join(delimiter), PATHEXT: '.EXE;.CMD' };
+
+  assert.equal(resolveWindowsCommandOnPath('git', env), executable);
+  assert.equal(resolveWindowsCommandPath(directory, env), null);
 });

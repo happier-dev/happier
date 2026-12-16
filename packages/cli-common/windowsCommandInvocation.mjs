@@ -1,4 +1,4 @@
-import { closeSync, existsSync, openSync, readFileSync, readSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { delimiter as pathDelimiter, dirname, join, normalize as normalizePath } from 'node:path';
 function asNonEmptyString(value) {
   const trimmed = String(value ?? '').trim();
@@ -95,7 +95,7 @@ function resolveNativeNpmShimTarget(command) {
 export function resolveWindowsCommandPath(commandPath, env = process.env) {
   for (const candidate of buildWindowsCommandCandidates(commandPath, env)) {
     try {
-      if (existsSync(candidate))
+      if (statSync(candidate, { throwIfNoEntry: false })?.isFile())
         return resolveNativeNpmShimTarget(candidate);
     }
     catch {
@@ -119,7 +119,7 @@ export function resolveWindowsCommandOnPath(command, env = process.env, accept =
     for (const name of candidates) {
       const full = join(trimmedDir, name);
       try {
-        if (existsSync(full) && accept(full))
+        if (statSync(full, { throwIfNoEntry: false })?.isFile() && accept(full))
           return resolveNativeNpmShimTarget(full);
       }
       catch {
