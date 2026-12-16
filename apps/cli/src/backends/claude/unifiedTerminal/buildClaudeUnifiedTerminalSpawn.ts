@@ -373,21 +373,29 @@ type SplitTerminalLaunchEnv = Readonly<{
 const terminalLaunchSpecSecretEnvKeyPattern =
   /(?:^ANTHROPIC_|^CLAUDE_CODE_|(?:^|_)(?:TOKEN|SECRET|PASSWORD|PRIVATE_KEY|API_KEY|AUTHORIZATION|BEARER|CREDENTIAL)(?:_|$))/i;
 
-function splitTerminalLaunchSpecEnv(env: Readonly<Record<string, string>>): SplitTerminalLaunchEnv {
+function splitTerminalLaunchSpecEnv(
+  env: Readonly<Record<string, string>>,
+  terminalEnvKeys: readonly string[],
+): SplitTerminalLaunchEnv {
   const persistedEnv: Record<string, string> = Object.create(null);
   const passthroughEnv: Record<string, string> = Object.create(null);
-  const passthroughKeys: string[] = [];
+  const passthroughKeys = new Set(terminalEnvKeys);
+  for (const key of terminalEnvKeys) {
+    const value = process.env[key];
+    if (typeof value === 'string') passthroughEnv[key] = value;
+  }
 
   for (const [key, value] of Object.entries(env)) {
+    if (passthroughKeys.has(key)) continue;
     if (terminalLaunchSpecSecretEnvKeyPattern.test(key)) {
       passthroughEnv[key] = value;
-      passthroughKeys.push(key);
+      passthroughKeys.add(key);
       continue;
     }
     persistedEnv[key] = value;
   }
 
-  return { persistedEnv, passthroughEnv, passthroughKeys };
+  return { persistedEnv, passthroughEnv, passthroughKeys: [...passthroughKeys] };
 }
 
 function defaultDeps(inputDeps: Partial<ClaudeUnifiedTerminalSpawnDeps> | undefined): ClaudeUnifiedTerminalSpawnDeps {
@@ -473,13 +481,7 @@ export async function buildClaudeUnifiedTerminalSpawn<Mode extends EnhancedMode 
       });
     }
 
-    const splitEnv = splitTerminalLaunchSpecEnv(env);
-    const terminalEnvKeys = input.terminalEnvKeys ?? [];
-    const terminalEnv = Object.fromEntries(terminalEnvKeys.flatMap((key) => {
-      const value = process.env[key];
-      return typeof value === 'string' ? [[key, value]] : [];
-    }));
-    const passthroughKeys = [...splitEnv.passthroughKeys, ...terminalEnvKeys];
+    const splitEnv = splitTerminalLaunchSpecEnv(env, input.terminalEnvKeys ?? []);
     const happySessionId = happierSessionId ?? '';
     const specPath = await writeTerminalLaunchSpec({
       command: childInvocation.command,
@@ -487,7 +489,7 @@ export async function buildClaudeUnifiedTerminalSpawn<Mode extends EnhancedMode 
       ...(childInvocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       cwd: input.path,
       env: splitEnv.persistedEnv,
-      ...(passthroughKeys.length > 0 ? { envPassthroughKeys: passthroughKeys } : {}),
+      ...(splitEnv.passthroughKeys.length > 0 ? { envPassthroughKeys: splitEnv.passthroughKeys } : {}),
       ...(materializedMcpConfig.cleanupPaths.length > 0
         ? { cleanupPaths: materializedMcpConfig.cleanupPaths }
         : {}),
@@ -512,7 +514,6 @@ export async function buildClaudeUnifiedTerminalSpawn<Mode extends EnhancedMode 
       spawnEnv: {
         ...buildTerminalLauncherProcessEnv(),
         ...splitEnv.passthroughEnv,
-        ...terminalEnv,
       },
       launchSpecPath: specPath,
       cleanupUnreadArtifacts: createUnreadTerminalArtifactsCleanup({

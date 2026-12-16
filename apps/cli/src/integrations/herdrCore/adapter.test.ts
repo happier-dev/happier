@@ -70,7 +70,10 @@ describe.skipIf(process.platform === 'win32')('herdr-core terminal host', () => 
   it('starts the managed command in the matching space without sending its environment through the core', async () => {
     await withHerdrCoreApi(async (api) => {
       api.addTerminal({ address: 't9', cwd: '/repo', labels: { 'herdr.space': 'sp-repo' } });
-      const handle = await adapterFor(api.socketPath).createOrAttachHost(launch);
+      const handle = await adapterFor(api.socketPath).createOrAttachHost({
+        ...launch,
+        spawnEnv: { ...launch.spawnEnv, HC_TERMINAL_ID: 'parent-terminal', HC_SCOPE: 'parent-scope' },
+      });
       const specPath = submittedSpecPath(api);
       try {
         expect(handle).toMatchObject({
@@ -88,6 +91,8 @@ describe.skipIf(process.platform === 'win32')('herdr-core terminal host', () => 
           command: '/managed/claude', args: ['--model', 'sonnet'], env: { ANTHROPIC_API_KEY: 'test-key' },
           envPassthroughKeys: expect.arrayContaining(['HC_TERMINAL_ID', 'HC_TERMINAL_SOCKET']),
         });
+        expect(spec.env).not.toHaveProperty('HC_TERMINAL_ID');
+        expect(spec.env).not.toHaveProperty('HC_SCOPE');
       } finally {
         await discardSpec(specPath);
       }
