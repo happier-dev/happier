@@ -127,6 +127,7 @@ export function registerTeamRoutes(
 
     teamsApp.post(homeDomainActionPathForMethod(TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, 'POST'), {
         preHandler: app.authenticate, attachValidation: true,
+        config: { allowAdmittedRemoteMcpAction: TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1 },
         schema: { body: TeamSharedResourcesSummaryInputV1Schema,
             response: { 200: TeamSharedResourcesSummaryV1Schema, ...TEAM_ERROR_RESPONSES } },
     }, async (request, reply) => {

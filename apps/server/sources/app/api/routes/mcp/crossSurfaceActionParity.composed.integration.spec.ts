@@ -39,6 +39,13 @@ import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import type { ExternalActionDaemonDispatcher } from "@/app/api/socket/externalActionDispatcher";
 import { registerExternalActionRoutes } from "@/app/api/routes/actions/registerExternalActionRoutes";
 import { registerHomeEconomicsRoutes } from "@/app/economics/homeEconomicsRoutes";
+import { TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1 } from "@happier-dev/protocol/teams/actionIdsV1";
+import { PROJECT_SOURCE_LIST_ACTION_ID_V1, PROJECT_SOURCE_READ_ACTION_ID_V1 } from "@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1";
+import { projectSourceRoutes } from "@/app/api/routes/projects/projectSourceRoutes";
+import { createProjectSourceInTx } from "@/app/projects/sources/projectSourceService";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
+import { inTx } from "@/storage/inTx";
+import { connect } from "../../../../../../../packages/sdk/src/index";
 import { registerTeamRoutes } from "@/app/teams/registerTeamRoutes";
 import { registerTeamMemberRoutes } from "@/app/teams/memberships/registerTeamMemberRoutes";
 import { registerTeamBillingRoutes } from "@/app/billing/registerTeamBillingRoutes";
@@ -552,6 +559,110 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                 authorizationRefusal: "credential_action_admission",
             });
         } finally {
+            await app.close();
+        }
+    });
+
+    it("opens Team shared counts through MCP only within a scoped PAT's Team and Action grant", async () => {
+        vi.stubEnv("HAPPIER_FEATURE_TEAMS__ENABLED", "1");
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const outsider = await db.account.create({ data: { encryptionMode: "plain" } });
+        const team = await db.team.create({ data: { name: "Private Team counts", memberships: {
+            create: { accountId: owner.id, role: "owner" },
+        } } });
+        const actionId = TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1;
+        const name = getActionSpec(actionId).bindings?.mcpToolName;
+        const issue = async (accountId: string, ids: ActionId[]) => (await auth.createApiToken({
+            accountId, tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(accountId, "Scoped Team reads"),
+            grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids } }),
+        })).token;
+        const ownerPat = await issue(owner.id, [actionId]);
+        const outsiderPat = await issue(outsider.id, [actionId]);
+        const otherActionPat = await issue(owner.id, ["teams.list"]);
+        const app = createComposedParityApp();
+        registerTeamRoutes(app);
+        await app.ready();
+        const call = async (token: string) => {
+            const response = await app.inject(remoteMcpTestRequest({ method: "POST", url: "/mcp",
+                headers: { authorization: `Bearer ${token}` },
+                payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: {
+                    name, arguments: { v: 1, teamId: team.id },
+                } },
+            }));
+            expect(response.statusCode, response.body).toBe(200);
+            const wire = readRemoteMcpTestResponse(response) as { result: { content: { text: string }[] } };
+            return JSON.parse(wire.result.content[0].text);
+        };
+        try {
+            expect(await call(ownerPat)).toMatchObject({ teamId: team.id, kinds: expect.arrayContaining([
+                { kind: "projectSources", count: 0, status: "available" },
+            ]) });
+            expect(await call(outsiderPat)).toMatchObject({ errorCode: "team_not_found" });
+            expect(await call(otherActionPat)).toMatchObject({ errorCode: "credential_scope_denied" });
+            const native = await app.inject({ method: "POST", url: getActionSpec(actionId).serverTransport!.path,
+                headers: { authorization: `Bearer ${ownerPat}` }, payload: { v: 1, teamId: team.id } });
+            expect(native.statusCode).toBe(403);
+            expect(native.json()).toEqual({ error: "team_forbidden" });
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("opens Team Sources through the SDK Home route and preserves scope and typed visibility", async () => {
+        vi.stubEnv("HAPPIER_FEATURE_TEAMS__ENABLED", "1");
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const outsider = await db.account.create({ data: { encryptionMode: "plain" } });
+        const team = await db.team.create({ data: { name: "Private SDK Team", memberships: {
+            create: { accountId: owner.id, role: "owner" },
+        } } });
+        const serverId = await getOrCreateServerIdentityId();
+        const teamRef = { kind: "team" as const, teamId: team.id };
+        const created = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+            serverId, name: "Team checkout Source", owner: teamRef, requestKey: crypto.randomUUID(), audience: [],
+        }));
+        const shared = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+            serverId, name: "Separately shared Source", requestKey: crypto.randomUUID(),
+            audience: [{ principal: teamRef, level: "view" }],
+        }));
+        if (!created.ok || !shared.ok) throw new Error("Expected both admitted Sources");
+        const issue = async (accountId: string, ids: ActionId[]) => (await auth.createApiToken({
+            accountId, tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(accountId, "Scoped SDK Team Source reads"),
+            grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids } }),
+        })).token;
+        const read = PROJECT_SOURCE_READ_ACTION_ID_V1;
+        const list = PROJECT_SOURCE_LIST_ACTION_ID_V1;
+        const token = await issue(owner.id, [read, list]);
+        const outsiderToken = await issue(outsider.id, [read, list]);
+        const listOnly = await issue(owner.id, [list]);
+        const app = createComposedParityApp();
+        projectSourceRoutes(app);
+        const endpoint = await app.listen({ host: "127.0.0.1", port: 0 });
+        const sdk = connect({ endpoint, token });
+        const otherSdk = connect({ endpoint, token: outsiderToken });
+        const narrowSdk = connect({ endpoint, token: listOnly });
+        const input = { serverId, sourceId: created.source.id };
+        try {
+            await expect.soft(sdk.actions.execute(read, input)).resolves.toMatchObject({ ok: true,
+                source: { id: created.source.id, owner: teamRef } });
+            await expect.soft(sdk.actions.execute(list, { serverId, sharedWithTeamId: team.id })).resolves
+                .toMatchObject({ ok: true, sources: expect.arrayContaining([{ id: created.source.id }, { id: shared.source.id }]
+                    .map(row => expect.objectContaining(row))) });
+            await expect.soft(sdk.actions.execute(list, { serverId, audience: teamRef })).resolves
+                .toMatchObject({ ok: true, sources: [expect.objectContaining({ id: shared.source.id })] });
+            await expect.soft(otherSdk.actions.execute(read, input)).rejects.toMatchObject({ code: "source_unavailable" });
+            await expect.soft(narrowSdk.actions.execute(read, input)).rejects.toMatchObject({ code: "credential_scope_denied" });
+            const direct = await app.inject({ method: "GET",
+                url: `/v1/projects/sources/${created.source.id}?serverId=${encodeURIComponent(serverId)}`,
+                headers: { authorization: `Bearer ${token}` },
+            });
+            expect(direct.statusCode, direct.body).toBe(403);
+            expect(direct.json()).toEqual({ error: "present_user_required" });
+        } finally {
+            await sdk.close();
+            await otherSdk.close();
+            await narrowSdk.close();
             await app.close();
         }
     });
