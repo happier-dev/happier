@@ -122,7 +122,11 @@ export const MainScreenHeader = React.memo(function MainScreenHeader(
   const headRef = React.useRef<View>(null);
   const revealSearch = searchState.reveal;
   const foldedSearch = React.useMemo(() => ({ listRef: headRef, reveal: revealSearch }), [revealSearch]);
-  const retainSearchAction = Platform.OS === 'web' && search?.trailing != null;
+  // The funnel that ends the field draws the list's one filter menu, so it stays mounted behind closed search: Filter in
+  // the title's menu opens it from there. On the web the whole field waits folded (F reveals it). A native field takes
+  // the keyboard as it mounts, so it waits for the magnifier and only its funnel is retained.
+  const retainSearchAction = search?.trailing != null;
+  const retainSearchField = retainSearchAction && Platform.OS === 'web';
   const columnMaxWidth = useLayoutMaxWidth();
   // The count line's one owner (shared with a plugin page header's `count`) formats, draws and reserves it.
   const hasCount = props.countPending === true || (props.count !== undefined && formatHappierPageCount(props.count) !== null);
@@ -140,7 +144,7 @@ export const MainScreenHeader = React.memo(function MainScreenHeader(
     props.actions != null || search !== null || createControl !== null;
   const showUnderBand = props.band != null || (search !== null && searchState.open)
     || props.conditions != null || props.status != null || hasCount;
-  const searchField = search && (searchState.open || retainSearchAction) ? (
+  const searchField = search && (searchState.open || retainSearchField) ? (
     <CompactSearchField
       testID={search.testID}
       value={search.value}
@@ -215,12 +219,12 @@ export const MainScreenHeader = React.memo(function MainScreenHeader(
         />
       </NavigationLargeTitleProvider>
       </NavigationPageTopTaken>
-      {showUnderBand || retainSearchAction ? (
+      {showUnderBand || retainSearchField ? (
         // The sheets' measure (capped and centred like `ItemGroup`), so the rows stand on the cards' edge at any width.
         <View style={[styles.underBand, !showUnderBand && { display: 'none' }]}>
           <View style={[styles.under, { maxWidth: columnMaxWidth, paddingHorizontal: resolveItemGroupContentHorizontalInsetPx() }]}>
           {props.band}
-          {retainSearchAction ? (
+          {retainSearchField ? (
             <CollectionFoldedSearchContext.Provider value={searchState.open ? null : foldedSearch}>
               <View style={{ display: searchState.open ? 'contents' : 'none' }}>{searchField}</View>
             </CollectionFoldedSearchContext.Provider>
@@ -238,6 +242,10 @@ export const MainScreenHeader = React.memo(function MainScreenHeader(
           )}
           </View>
         </View>
+      ) : null}
+      {retainSearchAction && !retainSearchField && !searchState.open ? (
+        <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+          style={styles.retainedSearchAction}>{search?.trailing}</View>
       ) : null}
     </View>
   );
@@ -275,6 +283,13 @@ const styles = StyleSheet.create((theme) => ({
   underBand: {
     alignSelf: 'stretch',
     alignItems: 'center',
+  },
+  // Out of the layout and unseen, yet measured: a wide native window hangs the menu from it (a phone opens a sheet).
+  retainedSearchAction: {
+    position: 'absolute',
+    end: PAGE_LIST_METRICS.headingOpticalInsetPx,
+    bottom: 0,
+    opacity: 0,
   },
   count: {
     color: theme.colors.text.secondary,

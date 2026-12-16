@@ -1,12 +1,12 @@
 import * as React from 'react';
-import { Dimensions } from 'react-native';
+import { Dimensions, Platform, StyleSheet } from 'react-native';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { ReviewListResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { readCollectionFilterProperty, readMountedCollectionFilter } from '@/dev/testkit/harness/collectionFilterDriver';
+import { checkCollectionFilterValue, readCollectionFilterProperty, readMountedCollectionFilter } from '@/dev/testkit/harness/collectionFilterDriver';
 import '@/sync/ops/actions/defaultActionExecutor';
-import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { renderScreen as renderBareScreen } from '@/dev/testkit/render/renderScreen';
 import { reportCollectionLayout } from '@/dev/testkit/harness/collectionLayoutHarness';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -45,6 +45,7 @@ import { reviewReviewerIdForSelectionV1 } from '@happier-dev/protocol/reviews/re
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { SideChatLauncherReserveContext } from '@/components/sessions/sideChat/sideChatLauncherReserve';
 import { readPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
+import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import type { ActionInputForm } from '@/components/plugins/actions/actionInputForm';
 
 const routerPush = vi.hoisted(() => vi.fn());
@@ -67,6 +68,10 @@ vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks
 vi.mock('@/components/ui/popover', async original => (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(original));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: '/reviews', router: { push: routerPush } }).module);
 
+// A phone page opens on the shell's Home line, which reads the app's sign-in context.
+const SignInContext = ({ children }: React.PropsWithChildren) => <InjectedAuthProvider credentials={null}>{children}</InjectedAuthProvider>;
+const renderScreen = (element: React.ReactElement) => renderBareScreen(element, { wrapper: SignInContext });
+
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
@@ -76,6 +81,13 @@ beforeEach(() => {
     restoreDimensions = () => dimensions.mockRestore();
 });
 afterEach(async () => { await homes.reset(); routerPush.mockClear(); membershipAlert.mockClear(); modalShow.mockClear(); restoreDimensions(); });
+
+/** Whether the search field is on screen: the shared head keeps it mounted, undisplayed, while it waits behind the magnifier. */
+function searchFieldShown(screen: Awaited<ReturnType<typeof renderScreen>>): boolean {
+    const field = screen.findHostByTestId('reviews:search');
+    for (let node = field; node; node = node.parent) if (StyleSheet.flatten(node.props.style)?.display === 'none') return false;
+    return field !== null;
+}
 
 describe('reviewRowFact', () => {
     const row = (patch: Partial<ReviewListResponseV1['items'][number]>, needsYou: Partial<ReviewListResponseV1['items'][number]['needsYou']> = {}) => ({
@@ -377,7 +389,7 @@ describe('/reviews live host', () => {
             expect(screen.findHostByTestId(`${prefix}:elsewhere`)).not.toBeNull();
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('Website'));
             expect(screen.getTextContent()).toContain('Happier');
-            expect(screen.findAllHostsByTestId('reviews:scope-line')).toHaveLength(1);
+            expect(screen.findAllHostsByTestId(surface === 'phone' ? 'reviews:header' : 'reviews:scope-line')).toHaveLength(1);
             const reads = () => homes.requests.slice(before);
             expect(reads().filter(request => request.path === '/v1/reviews/list').map(request => request.input)).toEqual([
                 { limit: 50 },
@@ -390,7 +402,7 @@ describe('/reviews live host', () => {
             expect(reads().filter(request => request.path === '/v1/artifacts/read').map(request => request.input)).toEqual([
                 { artifactIds: items.map(item => item.reviewId).sort(), projection: 'headers' },
             ]);
-            await screen.pressByTestIdAsync('reviews:search-toggle');
+            await screen.pressByTestIdAsync('reviews:search:toggle');
             await act(async () => { screen.changeTextByTestId('reviews:search', 'Exact needs'); });
             await vi.waitFor(() => expect(screen.findHostByTestId(`${prefix}:finished`)).toBeNull());
             expect(screen.findHostByTestId(`${prefix}:needs`)).not.toBeNull();
@@ -445,7 +457,7 @@ describe('/reviews live host', () => {
             expect(storage.getState().artifacts[reviewId]?.body).toBeUndefined();
             const titleReads = () => homes.requests.slice(before).filter(request => request.path === '/v1/artifacts/read');
             expect(titleReads().map(request => request.input)).toEqual([{ artifactIds: [reviewId], projection: 'headers' }]);
-            await screen.pressByTestIdAsync('reviews:search-toggle');
+            await screen.pressByTestIdAsync('reviews:search:toggle');
             await act(async () => { screen.changeTextByTestId('reviews:search', 'handshake'); });
             expect(screen.findHostByTestId(`reviews:row:${reviewId}`)).not.toBeNull();
             const artifact = storage.getState().artifacts[reviewId];
@@ -784,15 +796,96 @@ describe('/reviews live host', () => {
         </PluginSurfaceFocusEligibilityProvider>);
         try {
             await waitForHomeGovernance(() => expect(screen.findHostByTestId('reviews:row:review-pr')).not.toBeNull());
-            expect(screen.findByTestId('reviews:search')).toBeNull();
-            await screen.pressByTestIdAsync('reviews:search-toggle');
+            expect(searchFieldShown(screen)).toBe(false);
+            await screen.pressByTestIdAsync('reviews:search:toggle');
             await act(async () => { screen.changeTextByTestId('reviews:search', t('reviewWalkthrough.collection.subjectPullRequest')); });
             await waitForHomeGovernance(() => expect(screen.findHostByTestId('reviews:row:review-repo')).toBeNull());
             await waitForHomeGovernance(() => expect(screen.findHostByTestId('reviews:row:review-pr')).not.toBeNull());
             expect(screen.findByTestId('reviews:search-scope')).not.toBeNull();
+            // Closing the search takes its query with it.
+            await screen.pressByTestIdAsync('reviews:search:close');
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId('reviews:row:review-repo')).not.toBeNull());
+            expect(searchFieldShown(screen)).toBe(false);
+            expect(screen.findByTestId('reviews:search-scope')).toBeNull();
         } finally {
             await screen.unmount();
             storage.setState({ profileScope: previousScope });
+            publishAppliedActiveServerSnapshot(previousApplied, previousAvailable);
+        }
+    });
+
+    it('heads the phone page as every phone main screen: Home line, the saved view as the title with search and "+", its spaces under it', async () => {
+        const serverId = await homes.addHome({ serverUrl: 'https://reviews-phone-head.example', name: 'Reviews', accountId: 'alice' });
+        await setActiveServerId(serverId, { scope: 'device' });
+        const previous = storage.getState();
+        const previousApplied = getAppliedActiveServerSnapshot();
+        const previousAvailable = isAppliedActiveServerRuntimeAvailable();
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
+        const base = createDefaultCollectionSpaceV1('review');
+        const scope = { serverId, accountId: 'alice' };
+        storage.setState({ profileScope: scope, settingsScope: scope, settingsVersion: 1,
+            settings: settingsParse({ collectionSpacesEnabled: true, [COLLECTION_SPACE_ENABLEMENT_SETTING_KEYS_V1.review]: true,
+                collectionSpacesV1: { v: 1, spaces: [{ ...base, id: 'release', name: 'Release' }, { ...base, id: 'later', name: 'Later' }] } }) });
+        homes.answer(serverId, 'POST /v1/reviews/list', { select: () => ({ body: { items: [], cursor: null } }) });
+        const restorePopoverGlobals = withPopoverWebGlobals();
+        const screen = await renderScreen(<PluginSurfaceFocusEligibilityProvider active presentationActive><WorkspaceRouteBody /></PluginSurfaceFocusEligibilityProvider>);
+        try {
+            const inTitleRow = (testID: string) => screen.findHostByTestId('reviews:header')!
+                .findAll(node => node.props.testID === testID).length > 0;
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId('reviews:header')).not.toBeNull());
+            expect(['reviews-space-title', 'reviews:search:toggle', 'reviews:add', 'reviews-space-filter-open', 'reviews-space-strip:release']
+                .filter(inTitleRow)).toEqual(['reviews-space-title', 'reviews:search:toggle', 'reviews:add']);
+            expect(screen.findByTestId('reviews:scope-line')).toBeNull();
+            expect(screen.findByTestId('reviews-space-strip:release')).not.toBeNull();
+            // The shell's line is a lazy part of the shared head, so it arrives after the first paint.
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId('main-header-home-line')).not.toBeNull());
+            // A condition states itself under the head until it is taken off.
+            const runningLabel = t('reviewWalkthrough.collection.stateRunning');
+            expect(screen.getTextContent()).not.toContain(runningLabel);
+            await checkCollectionFilterValue(screen.root, 'reviews-space-filter-open', 'state', 'running');
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(runningLabel));
+        } finally {
+            await screen.unmount();
+            restorePopoverGlobals();
+            storage.setState({ profileScope: previous.profileScope, settingsScope: previous.settingsScope,
+                settingsVersion: previous.settingsVersion, settings: previous.settings });
+            publishAppliedActiveServerSnapshot(previousApplied, previousAvailable);
+        }
+    });
+
+    // Off the web the field mounts only when the magnifier opens it, and the funnel inside it draws the filter menu.
+    it.each([['closed', false], ['open', true]] as const)('opens the filter from the title menu on iOS with search %s', async (_search, searchOpen) => {
+        const serverId = await homes.addHome({ serverUrl: 'https://reviews-title-filter.example', name: 'Reviews', accountId: 'alice' });
+        await setActiveServerId(serverId, { scope: 'device' });
+        const previous = storage.getState();
+        const previousApplied = getAppliedActiveServerSnapshot();
+        const previousAvailable = isAppliedActiveServerRuntimeAvailable();
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
+        const scope = { serverId, accountId: 'alice' };
+        storage.setState({ profileScope: scope, settingsScope: scope, settingsVersion: 1, settings: settingsParse({}) });
+        homes.answer(serverId, 'POST /v1/reviews/list', { select: () => ({ body: { items: [], cursor: null } }) });
+        const restorePopoverGlobals = withPopoverWebGlobals();
+        const platformOS = Platform.OS;
+        Platform.OS = 'ios';
+        const screen = await renderScreen(<PluginSurfaceFocusEligibilityProvider active presentationActive><WorkspaceRouteBody /></PluginSurfaceFocusEligibilityProvider>);
+        const stateRow = 'dropdown-option-collection-filter___field___state__';
+        try {
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId('reviews:header')).not.toBeNull());
+            if (searchOpen) await screen.pressByTestIdAsync('reviews:search:toggle');
+            expect(searchFieldShown(screen)).toBe(searchOpen);
+            await screen.pressByTestIdAsync('reviews-space-title');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('reviews-space-menu-filter')).not.toBeNull());
+            expect(screen.findByTestId(stateRow)).toBeNull();
+            await screen.pressByTestIdAsync('reviews-space-menu-filter');
+            await waitForHomeGovernance(() => expect(screen.findByTestId(stateRow)).not.toBeNull());
+            // The filter opens over the page as it stood: search neither opens nor closes for it.
+            expect(searchFieldShown(screen)).toBe(searchOpen);
+        } finally {
+            await screen.unmount();
+            Platform.OS = platformOS;
+            restorePopoverGlobals();
+            storage.setState({ profileScope: previous.profileScope, settingsScope: previous.settingsScope,
+                settingsVersion: previous.settingsVersion, settings: previous.settings });
             publishAppliedActiveServerSnapshot(previousApplied, previousAvailable);
         }
     });
@@ -951,11 +1044,10 @@ describe('/reviews live host', () => {
         };
         try {
             if (layout === 'phone') {
-                // The phone's title band stands in the Side Chat launcher's corner: its "+" ends before the launcher (live 390: the launcher covered it).
-                await waitForHomeGovernance(() => expect(screen.findByTestId('reviews:scope-line')).not.toBeNull());
-                const line = [screen.findByTestId('reviews:scope-line')?.props.style].flat(Infinity)
-                    .reduce<Record<string, unknown>>((merged, style) => (style && typeof style === 'object' ? { ...merged, ...style } : merged), {});
-                expect(Number(line.paddingRight ?? line.paddingHorizontal) - Number(line.paddingHorizontal)).toBe(launcherReservePx);
+                // The Home line stands in the Side Chat launcher's corner and keeps its room, so the title row's "+" is clear of it.
+                await waitForHomeGovernance(() => expect(screen.findHostByTestId('main-tab-nav-row')).not.toBeNull());
+                const line = StyleSheet.flatten(screen.findHostByTestId('main-tab-nav-row')!.props.style);
+                expect(line.marginRight).toBe(launcherReservePx);
             }
             // The Action's own fields, with its shared Machine picker and the document kept secret.
             const { form, homeId } = await openForm();

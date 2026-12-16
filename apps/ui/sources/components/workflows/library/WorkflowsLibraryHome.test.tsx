@@ -1961,6 +1961,46 @@ describe('workflow library page anatomy', () => {
         expect(runListCalls()).toHaveLength(1);
         await screen.unmount();
     });
+    // A native field mounts only when the magnifier opens it, and the funnel inside it draws the filter menu.
+    it.each([['closed', false], ['open', true]] as const)('opens the filter sheet from the phone title menu with search %s', async (_search, searchOpen) => {
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };
+            if (actionId === 'workflow.trigger.list') return { ok: true, result: { sets: [] } };
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
+            return { ok: false, errorCode: 'unexpected', error: 'unexpected' };
+        });
+        windowSize.width = 390;
+        const screen = await renderScreen(<WorkflowsDestinationIndex />, { wrapper: Wrapper,
+            createNodeMock: () => ({
+                measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(40, 40, 120, 40),
+                scrollTo: () => {},
+            }),
+        });
+        await vi.waitFor(() => expect(screen.findByTestId('workflows-home:firstVisit')).not.toBeNull());
+        if (searchOpen) {
+            await screen.pressByTestIdAsync('workflows-search:toggle');
+            // The field takes the keyboard as it opens, which on native happens only as it mounts.
+            expect(screen.findAll(node => node.props.testID === 'workflows-search' && node.props.autoFocus === true)).not.toHaveLength(0);
+        } else {
+            // Closed search leaves nothing to type in, press or read aloud: no field, and its funnel out of reach.
+            expect(screen.findHostByTestId('workflows-search')).toBeNull();
+            const reachable = screen.findAllHostsByTestId('workflows-column-space-filter-open').filter(node => {
+                for (let at: typeof node.parent = node; at; at = at.parent) {
+                    if (at.props.accessibilityElementsHidden === true && at.props.importantForAccessibility === 'no-hide-descendants'
+                        && at.props.pointerEvents === 'none') return false;
+                }
+                return true;
+            });
+            expect(reachable).toEqual([]);
+        }
+        await screen.pressByTestIdAsync('workflows-column-space-title');
+        await vi.waitFor(() => expect(screen.findByTestId('workflows-column-space-menu-filter')).not.toBeNull());
+        expect(screen.findHostByTestId('popover-phone-sheet')).toBeNull();
+        await screen.pressByTestIdAsync('workflows-column-space-menu-filter');
+        await vi.waitFor(() => expect(screen.findHostByTestId('popover-phone-sheet')).not.toBeNull());
+        // The filter opens over the page as it stood: search neither opens nor closes for it.
+        expect(screen.findHostByTestId('workflows-search') !== null).toBe(searchOpen);
+    });
     it('retains the unsaved Hunts filter and mounted library through pure responsive crossings', async () => {
         execute.mockImplementation(async (actionId: string) => {
             if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };

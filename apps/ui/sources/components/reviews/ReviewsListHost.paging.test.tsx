@@ -7,6 +7,7 @@ import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifac
 import { ReviewListRequestV1Schema, type ReviewListItemV1, type ReviewListRequestV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import '@/sync/ops/actions/defaultActionExecutor';
 import { WorkspaceRouteBody } from '@/app/(app)/reviews';
+import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -91,12 +92,14 @@ describe('mounted encrypted Review candidate paging', () => {
             .find(([, stored]) => stored === ciphertext)?.[0]).filter(id => id !== undefined);
         const before = homes.requests.length;
         const restorePopoverGlobals = withPopoverWebGlobals();
-        const screen = await renderScreen(<PluginSurfaceFocusEligibilityProvider active presentationActive><WorkspaceRouteBody /></PluginSurfaceFocusEligibilityProvider>);
+        const screen = await renderScreen(<PluginSurfaceFocusEligibilityProvider active presentationActive><WorkspaceRouteBody /></PluginSurfaceFocusEligibilityProvider>, {
+            // The phone head's Home line reads the app's sign-in context.
+            wrapper: ({ children }: React.PropsWithChildren) => <InjectedAuthProvider credentials={null}>{children}</InjectedAuthProvider> });
         try {
             await reportCollectionLayout(screen, 'reviews:list');
             await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Unrelated cleanup'));
             expect(openedTitles()).toEqual(['earlier']);
-            await screen.pressByTestIdAsync('reviews:search-toggle');
+            await screen.pressByTestIdAsync('reviews:search:toggle');
             await act(async () => { screen.changeTextByTestId('reviews:search', 'Needle'); });
             await waitForHomeGovernance(() => expect(screen.findHostByTestId('reviews:row:earlier')).toBeNull());
             expect(screen.findHostByTestId('reviews:row:matching')).toBeNull();
