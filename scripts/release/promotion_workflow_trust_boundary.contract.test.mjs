@@ -45,7 +45,17 @@ test('promotion candidates execute only in secret-free validation jobs and privi
     const { parsed } = await loadWorkflow(file);
     const resolveSource = parsed?.jobs?.resolve_source;
     const validateCandidate = parsed?.jobs?.validate_candidate;
-    const promote = parsed?.jobs?.promote;
+    let promote = parsed?.jobs?.promote;
+    if (file === 'promote-server.yml') {
+      assert.equal(promote?.uses, './.github/workflows/release-product.yml');
+      assert.ok(promote?.needs.includes('validate_candidate'));
+      assert.match(promote?.with.request, /"product": "hosted-server"/);
+      assert.match(promote?.with.request, /"validatedSourceSha":[^\n]*needs\.validate_candidate\.outputs\.validated_source_sha/u);
+      const { parsed: root } = await loadWorkflow('release.yml');
+      promote = root.jobs.release_node_hosted_deploy;
+      assert.deepEqual(promote.needs, ['admit_cli_graph_node']);
+      assert.match(promote.if, /needs\.admit_cli_graph_node\.result == 'success'/u);
+    }
 
     assert.ok(resolveSource, `${file} resolve_source job`);
     assert.ok(validateCandidate, `${file} validate_candidate job`);

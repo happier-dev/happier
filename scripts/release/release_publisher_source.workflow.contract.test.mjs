@@ -88,12 +88,13 @@ for (const [product, file, job, legacy] of [
 }
 
 test('release publishers consume the admitted plan source instead of re-deciding the branch', () => {
-  const jobs = workflow('release-channel.yml').jobs;
-  for (const name of ['publish_docker']) {
-    const publisher = workflow(name === 'publish_npm' ? 'release-npm.yml' : 'publish-docker.yml');
-    assert.equal(publisher.on.workflow_dispatch?.inputs?.promotion_source_ref, undefined, 'standalone dispatch cannot forge preflight admission');
-    assert.equal(publisher.on.workflow_call.inputs.promotion_source_ref.default, '');
-    assert.ok(jobs[name].needs.includes('plan'), `${name} needs its authority producer`);
-    assert.equal(jobs[name].with.promotion_source_ref, '${{ needs.plan.outputs.source_ref }}');
-  }
+  const publish = workflow('release-channel.yml').jobs.publish_docker;
+  const publisher = workflow('publish-docker.yml');
+  assert.equal(publisher.on.workflow_dispatch.inputs.promotion_source_ref, undefined, 'standalone dispatch cannot forge preflight admission');
+  assert.equal(publisher.on.workflow_call.inputs.promotion_source_ref.default, '');
+  assert.ok(publish.needs.includes('plan'), 'Docker needs its authority producer');
+  assert.match(publish.with.request, /"promotionSourceRef": \$\{\{ toJSON\(needs\.plan\.outputs\.source_ref\) \}\}/u);
+  const admittedPublisher = workflow('release.yml').jobs.release_node_docker;
+  assert.equal(admittedPublisher.uses, './.github/workflows/publish-docker.yml');
+  assert.match(admittedPublisher.with.promotion_source_ref, /needs\.admit_cli_graph_node\.outputs\.request\)\.delivery\.docker\.promotionSourceRef/u);
 });

@@ -1,3 +1,4 @@
+import { projectDeliveryGraphInputs } from '../pipeline/release/release-deploy-node.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -167,9 +168,7 @@ test('release workflow publishes server runner only when explicitly requested', 
   const { jobs } = parse(await loadWorkflow('release-channel.yml'));
   assert.equal(jobs.publish_server_runtime.uses, './.github/workflows/release-product.yml');
   for (const [environment, channel] of [['production', 'stable'], ['dev', 'dev'], ['alpha', 'alpha']]) {
-    for (const id of ['publish_docker']) {
-      assert.equal(evaluate(jobs[id].with.channel, { environment }, {}), channel, id);
-    }
+    assert.equal(projectDeliveryGraphInputs({ product: 'docker', environment }).docker.channel, channel);
     for (const id of ['publish_server_runtime', 'publish_ui_web']) {
       assert.match(jobs[id].with.request, /"environment": .*inputs\.environment/);
       assert.match(jobs[id].with.request, /"plannedSourceSha": .*needs\.plan\.outputs\.source_sha/);

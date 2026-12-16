@@ -1,12 +1,23 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+export const HOSTED_IMAGE_REPOSITORIES = Object.freeze({ api: 'relay-server', worker: 'relay-server', ui: 'webapp' });
+
+export function isExactHostedImage(service, image, { requireDigest = false } = {}) {
+  if (!Object.hasOwn(HOSTED_IMAGE_REPOSITORIES, service) || typeof image !== 'string') return false;
+  const repository = HOSTED_IMAGE_REPOSITORIES[service];
+  const digest = '@sha256:[a-f0-9]{64}';
+  const suffix = requireDigest ? digest : `(?:${digest})?`;
+  return new RegExp(`^ghcr\\.io/happier-dev/${repository}:[\\w][\\w.-]*${suffix}$`, 'u').test(image)
+    && !/:(latest|preview|dev|stable|alpha)$/u.test(image);
+}
+
 export function resolveHostedImages({ selected, channel, sha, repoRoot, namespace }) {
   if (!selected) return [];
   if (!/^[a-f0-9]{40}$/.test(sha)) throw new Error('Hosted images require an exact source SHA');
   const consumers = [...new Set(selected.split(',').map((value) => value.trim()))];
   for (const service of consumers) {
-    if (!['api', 'worker', 'ui'].includes(service)) throw new Error(`Unsupported hosted service: ${service}`);
+    if (!Object.hasOwn(HOSTED_IMAGE_REPOSITORIES, service)) throw new Error(`Unsupported hosted service: ${service}`);
   }
   return [
     { service: 'relay-server', target: 'relay-server', package: 'server', consumers: consumers.filter((value) => value !== 'ui') },

@@ -22,7 +22,7 @@ test('release workflows scope shared signing/publishing secrets to release-share
     ['release-npm.yml', 'publish-stack', 'release-shared'],
     ['release-npm.yml', 'publish-server-runner', 'release-shared'],
     ['promote-ui.yml', 'promote', 'release-shared'],
-    ['promote-server.yml', 'promote', 'release-shared'],
+    ['release.yml', 'release_node_hosted_deploy', 'release-shared'],
     ['promote-website.yml', 'promote', 'release-shared'],
     ['promote-docs.yml', 'promote', 'release-shared'],
     ['promote-branch.yml', 'promote', 'release-shared'],

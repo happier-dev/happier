@@ -45,9 +45,16 @@ test('promote-ui keeps workflow_dispatch inputs under GitHub limit with compact 
 
 test('promote-ui delegates web deploy branch promotion to pipeline script', async () => {
   const raw = await loadWorkflow('promote-ui.yml');
-  assert.match(raw, /Promote exact release SHA to deploy branch/);
-  assert.match(raw, /node scripts\/pipeline\/github\/promote-deploy-branch\.mjs/);
-  assert.match(raw, /node scripts\/pipeline\/deploy\/dispatch-hosted-deploy\.mjs --images "\$HOSTED_IMAGES"/);
+  const graph = parse(await loadWorkflow('release.yml'));
+  const job = parse(raw).jobs.deploy_web;
+  assert.equal(job.uses, './.github/workflows/release-product.yml');
+  assert.match(job.if, /inputs\.deploy_web/u);
+  assert.match(job.with.request, /hosted-ui/u);
+  const deploy = graph.jobs.release_node_hosted_deploy;
+  assert.match(deploy.if, /hosted-ui:deploy/u);
+  const step = deploy.steps.find(({ run }) => run?.includes('dispatch-hosted-deploy.mjs'));
+  assert.match(step.run, /node scripts\/pipeline\/github\/promote-deploy-branch\.mjs/u);
+  assert.match(step.run, /node scripts\/pipeline\/deploy\/dispatch-hosted-deploy\.mjs --images "\$HOSTED_IMAGES"/u);
   assert.doesNotMatch(raw, /trigger-webhooks\.mjs/);
   assert.doesNotMatch(raw, /steps\.deploy_meta\.outputs\./, 'promote-ui should not reference outputs from a nonexistent deploy_meta step');
   assert.doesNotMatch(raw, /Wait for deploy workflow/i);

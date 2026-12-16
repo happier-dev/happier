@@ -24,7 +24,18 @@ function productNodes(product) {
 }
 
 const npm = { id: 'npm:publish', product: 'npm', phase: 'publish', placement: 'npm-oidc', deps: [] };
-export const RELEASE_NODES = Object.freeze([...Object.keys(RELEASE_PRODUCTS).flatMap(productNodes), npm]);
+const deliveryNodes = [
+  { id: 'docker:publish', product: 'docker', phase: 'publish', placement: 'release-shared', deps: [], delivery: true },
+  { id: 'docs:deploy', product: 'docs', phase: 'deploy', placement: 'cloudflare-deploy', deps: [], delivery: true },
+  { id: 'website:deploy', product: 'website', phase: 'deploy', placement: 'cloudflare-deploy', deps: [], delivery: true },
+  { id: 'homebrew:publish', product: 'homebrew', phase: 'publish', placement: 'release-shared', deps: [], delivery: true },
+  ...['hosted-server', 'hosted-ui'].flatMap((product) => [
+    { id: `${product}:image`, product, phase: 'image', placement: 'release-shared', deps: [], delivery: true },
+    { id: `${product}:deploy`, product, phase: 'deploy', placement: 'release-shared', deps: [`${product}:image`], delivery: true },
+  ]),
+];
+
+export const RELEASE_NODES = Object.freeze([...Object.keys(RELEASE_PRODUCTS).flatMap(productNodes), npm, ...deliveryNodes]);
 
 export function getReleaseNode(id) {
   const match = RELEASE_NODES.find((node) => node.id === id);

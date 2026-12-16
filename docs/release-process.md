@@ -1002,6 +1002,17 @@ fleet at a barrier, coordinates a migration, or declares a global cutover. A
 specific released migration can still have its own documented operator
 procedure; that procedure remains the owner of its external writer/drain facts.
 
+### Docker, deployment and Homebrew
+
+The admitted release graph dispatches Docker publication, server and UI hosted
+images, Docs, Website, and the Homebrew formula as independent arms. Server and
+UI builds record the registry digests from the exact image publication. The
+protected deployment consumes those digests, updates the canonical deploy ref
+through the existing Git lease, and observes the exact `deploy.yml` run on that
+ref. Deployment credentials remain in the target environment. Docs and Website
+keep their existing protected Cloudflare promotion workflows. The Homebrew tap
+uses the verified CLI version after its rolling release is ready.
+
 ### npm trusted-publishing identity
 
 The release channel dispatches the admitted `npm:publish` graph node to

@@ -11,7 +11,8 @@ import { resolveAuthorizedReleaseSource } from '../github/resolve-authorized-rel
 import { admitReleaseProduct } from './admit-release.mjs';
 import { normalizeRollingBaseVersion, resolveRollingPublishVersion, validateExactRollingPublishVersion } from './lib/rolling-version-allocation.mjs';
 import { formatPublicReleaseChannel, normalizePublicReleaseChannel, resolveEmbeddedPolicyForChannel, resolveUiWebBuildEnvForChannel, getPublicReleaseRingEntry } from './lib/public-release-rings.mjs';
-import { getReleaseNode, getReleaseProduct } from './release-graph.mjs';
+import { getReleaseNode, getReleaseProduct, RELEASE_NODES } from './release-graph.mjs';
+import { projectDeliveryGraphInputs, projectDeployNodeRequest } from './release-deploy-node.mjs';
 import { admitNpmGraphResult, projectNpmGraphInputs } from './release-npm-node.mjs';
 import { runRelease } from './release-runner.mjs';
 
@@ -62,6 +63,14 @@ export function admitNodeDispatch(inputs, env) {
       throw new Error('[release] npm node requires its admitted source, channel and operation');
     }
     return { ...detail, node: node.id, binaryProduct: false, sourceSha: detail.npm.authorizedSha,
+      controlSha: env.CONTROL_SHA, parentRunId: inputs.hmaint_operation_id };
+  }
+  if (node.delivery) {
+    if (!detail.delivery || !shaPattern.test(inputs.authorized_promotion_source_sha)
+        || inputs.hmaint_attempt_id !== 'deploy' || detail.version !== 'deploy') {
+      throw new Error('[release] delivery node requires its admitted source and operation');
+    }
+    return { ...detail, node: node.id, binaryProduct: false, sourceSha: inputs.authorized_promotion_source_sha,
       controlSha: env.CONTROL_SHA, parentRunId: inputs.hmaint_operation_id };
   }
   const buildRunId = detail.dependencies?.[`${node.product}:build`]?.run?.id;
@@ -177,7 +186,7 @@ function npmPublicationIdentity(npm) {
 async function runHostedGraph(request, { env, read, resolveCommand, previous }) {
   const { version } = request;
   const waitOptions = { repository: request.repository, env, resolveCommand };
-  const recover = async (node, run, resumed, { failed = false } = {}) => {
+  const recover = async (node, run, resumed, { failed = false, delivery = request.delivery } = {}) => {
     const dir = await mkdtemp(join(tmpdir(), 'happier-release-node-'));
     try {
       if (resumed) {
@@ -186,7 +195,8 @@ async function runHostedGraph(request, { env, read, resolveCommand, previous }) 
         if (recorded.node !== node.id || recorded.sourceSha !== request.sourceSha
             || recorded.version !== version || recorded.environment !== request.environment
             || recorded.controlSha !== run.controlSha || recorded.parentRunId !== request.resumeRunId
-            || !isDeepStrictEqual(npmPublicationIdentity(recorded.npm), npmPublicationIdentity(request.npm))) {
+            || !isDeepStrictEqual(npmPublicationIdentity(recorded.npm), npmPublicationIdentity(request.npm))
+            || !isDeepStrictEqual(recorded.delivery, delivery)) {
           throw new Error('[release] hosted node checkpoint does not match the admitted operation');
         }
       }
@@ -195,6 +205,10 @@ async function runHostedGraph(request, { env, read, resolveCommand, previous }) 
         await read(['run', 'download', String(run.id), '--repo', request.repository, '--name', 'release-npm-results', '--dir', dir]);
         const npm = JSON.parse(await readFile(join(dir, 'npm.json'), 'utf8'));
         result.npm = failed ? npm : admitNpmGraphResult(request.npm, npm);
+      }
+      if (node.delivery && node.phase === 'image') {
+        await read(['run', 'download', String(run.id), '--repo', request.repository, '--name', 'release-deploy-images', '--dir', dir]);
+        result.images = JSON.parse(await readFile(join(dir, 'images.json'), 'utf8'));
       }
       return result;
     } finally {
@@ -211,16 +225,20 @@ async function runHostedGraph(request, { env, read, resolveCommand, previous }) 
     }
     throw error;
   };
+  const deliveryFor = (node, args) => node.delivery && node.phase === 'deploy' && args.delivery.component
+    ? { ...args.delivery, ...projectDeployNodeRequest(node, args) }
+    : args.delivery;
   const execute = async (node, args, onRun) => {
-    const run = await dispatchAndAwaitRun('release.yml', projectNodeDispatch(node, args), {
+    const delivery = deliveryFor(node, args);
+    const run = await dispatchAndAwaitRun('release.yml', projectNodeDispatch(node, { ...args, delivery }), {
       ...waitOptions, ref: request.controlRef, onRun,
     }).catch((error) => retainNpmResults(node, error, false));
-    if (node.product !== 'npm') return { sourceSha: request.sourceSha, version, run };
+    if (node.product !== 'npm' && node.phase !== 'image') return { sourceSha: request.sourceSha, version, run };
     return { ...await recover(node, run, false), run };
   };
-  const reattach = async (node, run) => {
+  const reattach = async (node, run, args, dependencies) => {
     await awaitHostedRun(run, waitOptions).catch((error) => retainNpmResults(node, error, true));
-    return recover(node, run, true);
+    return recover(node, run, true, { delivery: deliveryFor(node, { ...args, dependencies }) });
   };
   return runRelease(request, {
     execute, previous, reattach,
@@ -251,12 +269,35 @@ async function executeHostedNpm(input, env) {
   return runHostedGraph(request, { env, read, resolveCommand, previous });
 }
 
+async function executeHostedDelivery(input, env) {
+  if (!input.selected || input.dryRun) return;
+  if (!shaPattern.test(input.sourceSha) || !shaPattern.test(input.controlSha)) {
+    throw new Error('[release] delivery requires the admitted source and workflow control');
+  }
+  const delivery = projectDeliveryGraphInputs(input);
+  const request = { product: input.product, environment: input.environment, sourceSha: input.sourceSha,
+    controlSha: input.controlSha, controlRef: input.controlRef, repository: input.repository,
+    parentRunId: input.parentRunId, resumeRunId: input.resumeRunId, delivery, selected: true, version: 'deploy' };
+  const read = createGitHubCommand(env);
+  const token = createReleaseAppTokenProvider(request.repository, () => env, 'hosted');
+  const resolveCommand = async () => createGitHubCommand({ ...env, GH_TOKEN: await token() });
+  const priorNodes = await listPriorNodes(read, request);
+  const previous = {};
+  for (const node of RELEASE_NODES.filter(({ product }) => product === request.product)) {
+    const prior = priorNodes.find((run) =>
+      run.display_title === `RELEASE node (${request.resumeRunId}, cli-graph/${node.id}, ${request.sourceSha}, deploy)`
+      && (run.status !== 'completed' || run.conclusion === 'success'));
+    if (prior) previous[node.id] = { run: { ...resumeRun(request.repository, prior), controlSha: prior.head_sha } };
+  }
+  return runHostedGraph(request, { env, read, resolveCommand, previous });
+}
+
 function fromEnvironment(env) {
   const input = JSON.parse(env.RELEASE_PRODUCT_REQUEST ?? env.CLI_RELEASE_REQUEST);
   if (env.RELEASE_PRODUCT_REQUEST && (
     env.GITHUB_REPOSITORY !== 'happier-dev/happier' || env.WORKFLOW_REPOSITORY !== env.GITHUB_REPOSITORY
     || !['main', 'preview', 'dev', 'v0.3'].includes(env.GITHUB_REF_NAME)
-    || !['release.yml', 'nightly-alpha.yml', 'promote-server.yml'].some((file) =>
+    || !['release.yml', 'nightly-alpha.yml', 'promote-server.yml', ...(input.product === 'hosted-ui' ? ['promote-ui.yml'] : [])].some((file) =>
       env.GITHUB_WORKFLOW_REF === `${env.GITHUB_REPOSITORY}/.github/workflows/${file}@${env.GITHUB_REF}`)
   )) throw new Error('[release] release product requires trusted workflow control');
   if (input.entry === 'server-promotion' && env.GITHUB_WORKFLOW_REF !==
@@ -276,7 +317,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     output({ request: JSON.stringify(request), node: request.node });
     if (env.CLI_REQUEST_FILE) {
       const { node, sourceSha, version, environment, controlSha, parentRunId } = request;
-      writeFileSync(env.CLI_REQUEST_FILE, JSON.stringify({ node, sourceSha, version, environment, controlSha, parentRunId, npm: request.npm }));
+      writeFileSync(env.CLI_REQUEST_FILE, JSON.stringify({ node, sourceSha, version, environment, controlSha, parentRunId, npm: request.npm, delivery: request.delivery }));
     }
     return;
   }
@@ -287,6 +328,10 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       throw error;
     });
     output({ npm: JSON.stringify(result['npm:publish']?.npm ?? {}) });
+    return;
+  }
+  if (RELEASE_NODES.some(({ product, delivery }) => product === input.product && delivery)) {
+    await executeHostedDelivery(input, env);
     return;
   }
   const result = await executeHostedProduct(input, env);

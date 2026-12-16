@@ -1,4 +1,5 @@
 import { parseArgs } from 'node:util';
+import { HOSTED_IMAGE_REPOSITORIES, isExactHostedImage } from '../docker/hosted-images.mjs';
 
 // Change the image and its documented runtime options; retain operator env bytes.
 // API basis: https://docs.dokploy.com/docs/api/reference-application (2026-11-03).
@@ -87,9 +88,8 @@ try {
     }
   }
   const targets = Object.entries(images).map(([service, dockerImage]) => {
-    if (!['api', 'worker', 'ui'].includes(service)) throw new Error('Invalid hosted deployment service');
-    const imageName = service === 'ui' ? 'webapp' : 'relay-server';
-    if (typeof dockerImage !== 'string' || !new RegExp(`^ghcr\\.io/happier-dev/${imageName}:[\\w][\\w.-]*(?:@sha256:[a-f0-9]{64})?$`).test(dockerImage) || /:(latest|preview|dev|stable|alpha)$/.test(dockerImage)) {
+    if (!Object.hasOwn(HOSTED_IMAGE_REPOSITORIES, service)) throw new Error('Invalid hosted deployment service');
+    if (!isExactHostedImage(service, dockerImage)) {
       throw new Error('Hosted deployment requires an exact versioned GHCR image');
     }
     const isAlphaImage = /^(?:[^:]+):[^:@]+-alpha-[a-f0-9]{40}(?:@sha256:[a-f0-9]{64})?$/.test(dockerImage);

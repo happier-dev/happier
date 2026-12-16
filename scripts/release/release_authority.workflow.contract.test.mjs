@@ -230,15 +230,13 @@ test('Runner releases sign only in the trusted publication job', () => {
 test('every App token reachable from full or nightly release has exact repository and permission scope', () => {
   const refWriters = new Set([
     'promote-branch.yml/promote/app_token',
-    'promote-server.yml/promote/app_token',
-    'promote-ui.yml/promote/app_token',
+    'release.yml/release_node_hosted_deploy/app_token',
     'promote-website.yml/promote/app_token',
     'promote-docs.yml/promote/app_token',
   ]);
   // Hosted deploys dispatch deploy.yml on the protected deploy ref and watch that run.
   const actionsWriters = new Set([
-    'promote-server.yml/promote/app_token',
-    'promote-ui.yml/promote/app_token',
+    'release.yml/release_node_hosted_deploy/app_token',
   ]);
   const observedRefWriters = new Set();
   for (const name of reachableWorkflowNames(['release.yml', 'nightly-alpha.yml'])) {

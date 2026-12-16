@@ -12,7 +12,8 @@ async function loadWorkflow(name) {
 }
 
 test('promote-server delegates deploy branch promotion to pipeline script', async () => {
-  const raw = await loadWorkflow('promote-server.yml');
+  const raw = await loadWorkflow('release.yml');
+  assert.match(raw, /hosted-server:deploy/u);
   assert.match(raw, /node scripts\/pipeline\/github\/promote-deploy-branch\.mjs/);
   assert.match(raw, /node scripts\/pipeline\/deploy\/dispatch-hosted-deploy\.mjs/);
   assert.doesNotMatch(raw, /Wait for deploy workflow/i);
@@ -21,10 +22,12 @@ test('promote-server delegates deploy branch promotion to pipeline script', asyn
 test('server promotion admits irreversible server migrations before deploy-branch mutation', async () => {
   const raw = await loadWorkflow('promote-server.yml');
   const admission = raw.indexOf('qualified-connected-accounts-v4-activation-admission.mjs');
-  const promotion = raw.indexOf('node scripts/pipeline/github/promote-deploy-branch.mjs');
+  const promotion = raw.indexOf('\n  promote:\n');
 
   assert.ok(admission >= 0, 'promote-server must run the qualified V4 activation admission check');
   assert.ok(promotion > admission, 'irreversible migration admission must precede deploy-branch mutation');
+  assert.match(raw.slice(promotion), /needs\.validate_candidate\.result == 'success'/u);
+  assert.match(raw.slice(promotion), /validated_source_sha/u);
   assert.match(raw, /qualified_v4_activation_approval:/);
   assert.match(raw, /backup\/restore readiness/i);
   assert.match(raw, /old-server or old-daemon rollback/i);

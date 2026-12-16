@@ -42,7 +42,14 @@ test('a resumed release whose CLI promotion already completed still publishes th
   );
   const version = "needs.publish_cli_binaries.outputs.version || needs.plan.outputs.resume_cli_version";
   assert.ok(condition.includes(`(${version}) != ''`), 'a published or resumed CLI version is required');
-  for (const step of job.steps.filter((candidate) => candidate.env?.CLI_VERSION !== undefined)) {
-    assert.equal(step.env.CLI_VERSION, `\${{ ${version} }}`, `${step.name} renders/commits the published or resumed version`);
+  assert.match(job.with.request, /homebrew/u);
+  assert.ok(job.with.request.includes(`\${{ toJSON(${version}) }}`));
+  const root = YAML.parse(await readFile(join(repoRoot, '.github/workflows/release.yml'), 'utf8'));
+  const placement = root.jobs.release_node_homebrew;
+  assert.match(placement.if, /homebrew:publish/u);
+  const steps = placement.steps.filter((candidate) => candidate.env?.CLI_VERSION !== undefined);
+  assert.equal(steps.length, 2);
+  for (const step of steps) {
+    assert.match(step.env.CLI_VERSION, /delivery\.cliVersion/u);
   }
 });

@@ -1934,3 +1934,174 @@ jobs:
           name: release-npm-results
           path: ${{ runner.temp }}/npm.json
           if-no-files-found: error
+
+  release_node_docker:
+    needs: [admit_cli_graph_node]
+    if: ${{ needs.admit_cli_graph_node.result == 'success' && (fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'docker:publish' || fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'hosted-server:image' || fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'hosted-ui:image') }}
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/publish-docker.yml
+    secrets: inherit
+    with:
+      channel: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).delivery.docker.channel }}
+      source_ref: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).delivery.docker.sourceRef }}
+      promotion_source_ref: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).delivery.docker.promotionSourceRef || '' }}
+      authorized_sha: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).sourceSha }}
+      server_version: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).delivery.docker.serverVersion }}
+      cli_version: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).delivery.docker.cliVersion }}
+      push_latest: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).delivery.docker.pushLatest }}
+      registries: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).delivery.docker.registries }}
+      build_relay: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).delivery.docker.buildRelay }}
+      build_dev_box: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).delivery.docker.buildDevBox }}
+      build_sqlite_helper: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).delivery.docker.buildSqliteHelper }}
+      hosted_services: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).delivery.docker.hostedServices }}
+
+  release_node_docker_result:
+    needs: [release_node_docker]
+    if: ${{ needs.release_node_docker.outputs.hosted_images != '' && needs.release_node_docker.outputs.hosted_images != '{}' }}
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: Record exact hosted images
+        env:
+          HOSTED_IMAGES: ${{ needs.release_node_docker.outputs.hosted_images }}
+        run: printf '%s\n' "$HOSTED_IMAGES" > "$RUNNER_TEMP/images.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-deploy-images
+          path: ${{ runner.temp }}/images.json
+          if-no-files-found: error
+
+  release_node_docs:
+    needs: [admit_cli_graph_node]
+    if: ${{ needs.admit_cli_graph_node.result == 'success' && fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'docs:deploy' }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/promote-docs.yml
+    secrets: inherit
+    with:
+      environment: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).delivery.environment }}
+      force_deploy: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).delivery.forceDeploy }}
+      source_ref: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).sourceSha }}
+      allow_cross_promote: true
+      run_build: true
+
+  release_node_website:
+    needs: [admit_cli_graph_node]
+    if: ${{ needs.admit_cli_graph_node.result == 'success' && fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'website:deploy' }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/promote-website.yml
+    secrets: inherit
+    with:
+      environment: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).delivery.environment }}
+      force_deploy: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).delivery.forceDeploy }}
+      source_ref: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).sourceSha }}
+      allow_cross_promote: true
+      run_build: true
+      bump: none
+
+  release_node_homebrew:
+    needs: [admit_cli_graph_node]
+    if: ${{ needs.admit_cli_graph_node.result == 'success' && fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'homebrew:publish' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout trusted workflow control bytes
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+      - name: Render the formula from the published release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CLI_VERSION: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).delivery.cliVersion }}
+        run: |
+          set -euo pipefail
+          node scripts/pipeline/release/render-homebrew-packages.mjs \
+            --cli-version "$CLI_VERSION" \
+            --repo "$GITHUB_REPOSITORY" \
+            --out-dir "$RUNNER_TEMP/homebrew"
+      - name: Create GitHub App token for the tap
+        id: tap_token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        with:
+          app-id: ${{ secrets.RELEASE_BOT_APP_ID }}
+          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ vars.HOMEBREW_TAP_REPO_NAME }}
+          permission-contents: write
+      - name: Commit Formula/happier.rb when it changed
+        env:
+          GH_TOKEN: ${{ steps.tap_token.outputs.token }}
+          TAP_REPO: ${{ github.repository_owner }}/${{ vars.HOMEBREW_TAP_REPO_NAME }}
+          CLI_VERSION: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).delivery.cliVersion }}
+        run: |
+          set -euo pipefail
+          rendered="$RUNNER_TEMP/homebrew/Formula/happier.rb"
+          path="Formula/happier.rb"
+          current_sha=""
+          if gh api "repos/$TAP_REPO/contents/$path" > "$RUNNER_TEMP/tap-current.json" 2>/dev/null; then
+            current_sha="$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).sha)' "$RUNNER_TEMP/tap-current.json")"
+            node -e 'const f=require("fs");const j=JSON.parse(f.readFileSync(process.argv[1],"utf8"));f.writeFileSync(process.argv[2],Buffer.from(j.content,"base64"))' \
+              "$RUNNER_TEMP/tap-current.json" "$RUNNER_TEMP/tap-current.rb"
+            if cmp -s "$RUNNER_TEMP/tap-current.rb" "$rendered"; then
+              echo "The tap already carries happier $CLI_VERSION." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+          args=(-X PUT "repos/$TAP_REPO/contents/$path" -f "message=happier $CLI_VERSION" -f "content=$(base64 -w0 "$rendered")")
+          if [ -n "$current_sha" ]; then args+=(-f "sha=$current_sha"); fi
+          gh api "${args[@]}" --jq '.commit.html_url' | tee -a "$GITHUB_STEP_SUMMARY"
+
+  release_node_hosted_deploy:
+    needs: [admit_cli_graph_node]
+    if: ${{ needs.admit_cli_graph_node.result == 'success' && (fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'hosted-server:deploy' || fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'hosted-ui:deploy') }}
+    runs-on: ubuntu-24.04
+    environment: release-shared
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout trusted deployment control
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+      - name: Create GitHub App token
+        id: app_token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        with:
+          app-id: ${{ secrets.RELEASE_BOT_APP_ID }}
+          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-workflows: write
+          permission-actions: write
+      - name: Promote exact release SHA and deploy the published digests
+        env:
+          GH_TOKEN: ${{ steps.app_token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          DEPLOY_ENVIRONMENT: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).delivery.environment }}
+          DEPLOY_COMPONENT: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).delivery.component }}
+          RELEASE_SHA: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).sourceSha }}
+          HOSTED_IMAGES: ${{ toJSON(fromJSON(needs.admit_cli_graph_node.outputs.request).delivery.images) }}
+        run: |
+          set -euo pipefail
+          node scripts/pipeline/github/promote-deploy-branch.mjs --deploy-environment "$DEPLOY_ENVIRONMENT" --component "$DEPLOY_COMPONENT" --sha "$RELEASE_SHA" --summary-file "$GITHUB_STEP_SUMMARY"
+          node scripts/pipeline/deploy/dispatch-hosted-deploy.mjs --images "$HOSTED_IMAGES"
