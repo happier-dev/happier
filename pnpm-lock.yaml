@@ -5332,6 +5332,9 @@ importers:
 
   packages/ssh-native:
     devDependencies:
+      '@types/node':
+        specifier: '>=20'
+        version: 22.20.5
       expo-modules-core:
         specifier: ~58.2.1
         version: 58.2.1(patch_hash=3d9b041aa495243e5ba4b3a4795546af063043bba9942d2af8bca3ee74ab4d8b)(react-native-worklets@0.13.0(patch_hash=3926ac8e60bdba52b090777b9423c45801e87c8467b7e7af9246c6820e766af5)(@babel/core@7.29.17(supports-color@8.1.1))(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1))(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)
