@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { existsSync, readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -52,6 +54,29 @@ describe('killProcessTree process-list failure', () => {
     expect(diagnostic).toMatch(/"probeFailed":\s*false/);
     expect(diagnostic).toMatch(/"signallingFailed":\s*false/);
     expect(diagnostic).not.toContain('private-native-value');
+  });
+
+  it.skipIf(process.platform !== 'linux').each(['PS_PERSONALITY', 'CMD_ENV'])(
+    'reads ancestry under an inherited BSD %s setting',
+    variable => {
+      const modulePath = fileURLToPath(new URL('../../../../scripts/process_tree.cjs', import.meta.url));
+      const script = 'require(process.argv[1]).listProcessAncestry().then(rows => { if (!rows.some(row => row.pid === process.pid)) process.exitCode = 1; });';
+      expect(() => execFileSync(process.execPath, ['-e', script, modulePath], {
+        env: { ...process.env, [variable]: 'bsd' },
+      })).not.toThrow();
+    },
+  );
+
+  it('releases the known root and reports failure when process discovery does not settle', async () => {
+    const root = spawnInlineNodeTestProcess('setInterval(() => {}, 1000)');
+    spawnedPids.add(root.pid!);
+    const enumerate = () => new Promise<never>(() => {});
+    await expect(killProcessTree(root, { graceMs: 250 }, enumerate)).rejects.toMatchObject({
+      code: 'process_tree_termination_incomplete',
+      discoveryFailed: true,
+      discoveryErrorCode: 'ETIMEDOUT',
+    });
+    await expect(waitForProcessExit(root.pid!, { timeoutMs: 3_000 })).resolves.toBe(true);
   });
 
   it.each([

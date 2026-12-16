@@ -3,12 +3,22 @@ const { constants: { errno } } = require('node:os');
 const { promisify } = require('node:util');
 
 const execFileAsync = promisify(execFile);
+const DEFAULT_GRACE_MS = 1000;
 
-async function listProcessAncestry() {
+async function listProcessAncestry(signal) {
   if (process.platform === 'win32') return (await import('ps-list')).default();
   // Only process ancestry is needed. Full argv scans can overflow at an otherwise
   // ordinary process count and expose unrelated command lines to this owner.
-  const { stdout } = await execFileAsync('ps', ['-A', '-o', 'pid=,ppid='], { maxBuffer: 10_000_000 });
+  const env = { ...process.env };
+  // These procps settings change the supported option syntax.
+  delete env.PS_PERSONALITY;
+  delete env.CMD_ENV;
+  const { stdout } = await execFileAsync('ps', ['-A', '-o', 'pid=,ppid='], {
+    env,
+    signal,
+    killSignal: 'SIGKILL',
+    maxBuffer: 10_000_000,
+  });
   return stdout.trim().split('\n').map((line) => {
     const match = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
     if (!match) throw new Error('Unable to parse process ancestry');
@@ -38,8 +48,8 @@ function isPidAliveBySignal(pid, onProbeFailure) {
   }
 }
 
-async function resolveDescendantPidsOnce(rootPid, enumerate) {
-  const processes = await enumerate();
+async function resolveDescendantPidsOnce(rootPid, enumerate, signal) {
+  const processes = await enumerate(signal);
   const childrenByParent = new Map();
   for (const p of processes) {
     if (typeof p.pid !== 'number' || typeof p.ppid !== 'number') continue;
@@ -64,17 +74,35 @@ async function resolveDescendantPidsOnce(rootPid, enumerate) {
   return out;
 }
 
-async function resolveDescendantPids(rootPid, enumerate) {
+async function resolveDescendantPids(rootPid, enumerate, signal) {
   let lastError = null;
   for (let attempt = 0; attempt < 3; attempt += 1) {
+    signal.throwIfAborted();
     try {
-      return await resolveDescendantPidsOnce(rootPid, enumerate);
+      return await resolveDescendantPidsOnce(rootPid, enumerate, signal);
     } catch (error) {
       lastError = error;
       if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 25));
     }
   }
   throw lastError;
+}
+
+async function discoverBeforeReleasingRoot(rootPid, enumerate, graceMs) {
+  const controller = new AbortController();
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const error = Object.assign(new Error('Process ancestry discovery timed out'), { code: 'ETIMEDOUT' });
+      reject(error);
+      controller.abort(error);
+    }, graceMs);
+  });
+  try {
+    return await Promise.race([resolveDescendantPids(rootPid, enumerate, controller.signal), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function bestEffortKillPid(pid, signal, onSignalFailure) {
@@ -147,7 +175,7 @@ async function killProcessTree(proc, opts, enumerate = listProcessAncestry) {
   const rootHasExited = () => proc.exitCode != null || proc.signalCode != null;
   if (!pid || rootHasExited()) return { rootObservedAlive: false };
 
-  const graceMs = Math.max(1, opts?.graceMs ?? 1000);
+  const graceMs = Math.max(1, opts?.graceMs ?? DEFAULT_GRACE_MS);
   let probeFailed = false;
   let signallingFailed = false;
   const onSignalFailure = () => { signallingFailed = true; };
@@ -175,7 +203,9 @@ async function killProcessTree(proc, opts, enumerate = listProcessAncestry) {
   let discoveryFailed = false;
   let discoveryErrorCode;
   try {
-    descendants = await resolveDescendantPids(pid, enumerate);
+    // Keep an unresponsive enumerator from holding the known root indefinitely.
+    // Keep the normal grace allowance even when a caller requests fast signal escalation.
+    descendants = await discoverBeforeReleasingRoot(pid, enumerate, Math.max(DEFAULT_GRACE_MS, graceMs));
   } catch (error) {
     // Process enumeration is an external best-effort boundary. The known root must still be
     // resumed and terminated when the OS denies or transiently exhausts that boundary; making

@@ -2,7 +2,7 @@ export function isPidAliveBySignal(pid: number, onProbeFailure?: () => void): bo
 
 export type ProcessTreeTerminationResult = Readonly<{ rootObservedAlive: boolean }>;
 
-export function listProcessAncestry(): Promise<ReadonlyArray<Readonly<{ pid: number; ppid: number }>>>;
+export function listProcessAncestry(signal?: AbortSignal): Promise<ReadonlyArray<Readonly<{ pid: number; ppid: number }>>>;
 
 export function killProcessTree(
   proc: Readonly<{ pid?: number; exitCode?: number | null; signalCode?: NodeJS.Signals | null }>,
