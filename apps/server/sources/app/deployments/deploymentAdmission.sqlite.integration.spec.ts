@@ -81,7 +81,7 @@ import { setDeploymentEnvironmentControllerInTx } from './deploymentControllerSe
 import { unlinkDeploymentTargetInTx, deleteDeploymentEnvironmentInTx } from './deploymentDispositionService';
 import { readDeploymentReadAuthorizationInTx } from './deploymentReadAuthorization';
 
-async function sealEnrolledRecipientKey(accountId: string, dataKey: Uint8Array, purpose: 'artifact' | 'saved-secret') {
+async function sealEnrolledRecipientKey(accountId: string, dataKey: Uint8Array, purpose: 'artifact' | 'saved-secret' | 'machine') {
     const recipient = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [accountId]))).get(accountId);
     if (!recipient) throw new Error('Expected an enrolled Account recipient');
     return await sealAccountRecipientDataKey({
@@ -183,9 +183,14 @@ describe('current Source deployment authority', () => {
         }, { authentication: 'real' });
         const memberSigning = nacl.sign.keyPair();
         const memberInstallationId = crypto.randomUUID();
+        const memberMachineKey = nacl.randomBytes(32);
         const memberMachine = await db.machine.create({ data: {
             id: crypto.randomUUID(), accountId: teammate.id, active: true, installationId: memberInstallationId,
-            installationPublicKey: Uint8Array.from(memberSigning.publicKey), metadata: encodePlainMachineStoredContent({}),
+            installationPublicKey: Uint8Array.from(memberSigning.publicKey),
+            metadata: mode === 'plain' ? encodePlainMachineStoredContent({})
+                : privacyKit.encodeBase64(await sealSessionDataKeyBundleV0({}, memberMachineKey)),
+            dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)
+                : privacyKit.decodeBase64((await sealEnrolledRecipientKey(teammate.id, memberMachineKey, 'machine')).encryptedDataKey),
         } });
         const memberSession = await db.session.create({ data: {
             accountId: teammate.id, tag: crypto.randomUUID(), encryptionMode: mode, metadata: 'opaque-session-metadata', active: true,
@@ -499,6 +504,17 @@ describe('current Source deployment authority', () => {
             expect(memberRefusal.json()).toMatchObject({ error: 'credential_scope_denied' });
             const clearAsSession = await admit(memberTerminal, sessionCapture(environment.id, DATABASE_CAPTURE_CLEAR_ACTION_ID_V1).signedRequest);
             expect(clearAsSession.statusCode, clearAsSession.body).toBe(400);
+            if (mode === 'e2ee') {
+                // A verified installation proof cannot make plaintext source content valid for this Account.
+                await db.machine.update({ where: { id: memberMachine.id },
+                    data: { metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: null } });
+                const mismatchedSource = await admit(memberTerminal,
+                    sessionCapture(environment.id, DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1).signedRequest);
+                expect(mismatchedSource.statusCode, mismatchedSource.body).toBe(403);
+                expect(mismatchedSource.json()).toMatchObject({
+                    error: 'credential_scope_denied', authorizationRefusal: 'source_before_principal',
+                });
+            }
             const relayCount = relayed.length;
             await db.teamMembership.delete({ where: { id: membership.id } });
             expect((await admit(readerToken, makeRead(teammate.id, collector.id).body)).statusCode).toBe(403);
