@@ -9,6 +9,7 @@ import {
   isLocalServiceActionRefusedByPolicy,
   resolveMachineAvailabilityReasonCopy,
   resolveMachineTargetUnavailableReasonCopy,
+  resolveLocalServicePublicPreviewPolicyReasonText,
   resolvePluginSurfaceStatePresentation,
   resolveReasonCopy,
 } from './resolveReasonCopy';
@@ -111,6 +112,21 @@ describe('Service refusal recovery copy', () => {
     const copy = resolveReasonCopy({ kind: 'localServiceAction', reasonCode: 'audience_not_eligible' });
     expect(copy.body).toBe(t('localServices.actions.failure.unavailable'));
     expect(copy.diagnosticCode).toBe('audience_not_eligible');
+  });
+  it.each([
+    ['cloudflared_setup_required', 'localServices.publicPreview.temporary.homeCloudflareSetup'],
+    ['cloudflared_unsupported_platform', 'localServices.publicPreview.temporary.homeCloudflareUnsupported'],
+    ['cloudflared_install_conflict', 'localServices.publicPreview.temporary.homeCloudflareConflict'],
+    ['quick_tunnel_start_failed', 'localServices.publicPreview.temporary.homeQuickTunnelFailed'],
+  ] as const)('names the Home, not the sharing Machine, when a share cannot open its quick tunnel (%s)', (reasonCode, key) => {
+    const copy = resolveReasonCopy({ kind: 'localServiceAction', reasonCode });
+    expect(copy.body).toBe(t(key));
+    expect(copy.diagnosticCode).toBe(reasonCode);
+  });
+  it('keeps the Machine sentence for a Machine\'s own cloudflared refusal', () => {
+    // Deployments temporary Domains still open a quick tunnel on their workload Machine.
+    expect(resolveLocalServicePublicPreviewPolicyReasonText('cloudflared_setup_required'))
+      .toBe(t('localServices.publicPreview.temporary.cloudflareSetup'));
   });
   it.each(SUPPORTED_LANGUAGE_CODES)('presents a named start failure without repeating recovery in %s', async language => {
     await preloadTranslations(language);

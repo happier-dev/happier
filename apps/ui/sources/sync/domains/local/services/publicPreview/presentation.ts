@@ -1,4 +1,5 @@
 import type { LocalServicePreviewDiagnosticV1 } from '@happier-dev/protocol/local/services/preview/diagnostics/v1';
+import type { LocalServiceTemporaryProviderV1 } from '@happier-dev/protocol/local/services/public/v1';
 
 import { t } from '@/text';
 import type { TranslationKey } from '@/text/i18n';
@@ -8,8 +9,14 @@ import { resolveLocalServicePublicPreviewPolicyReasonText } from '@/sync/domains
 
 type TemporaryAddressAudience = Pick<LocalServiceTemporaryAddressOffer, 'audience' | 'testOnly'>;
 
-export function temporaryAddressProviderLabel(provider: LocalServiceTemporaryAddressOffer['provider']): string {
-    return t(provider === 'cloudflareQuick' ? 'localServices.publicPreview.temporary.cloudflare' : 'localServices.publicPreview.temporary.tailscale');
+const TEMPORARY_PROVIDER_LABEL_KEYS = {
+    // A share never takes a Quick Tunnel route of its own (its Home opens one); Deployments Domains still do.
+    cloudflareQuick: 'localServices.publicPreview.temporary.cloudflare',
+    tailscaleServe: 'localServices.publicPreview.temporary.tailscale',
+} as const satisfies Record<LocalServiceTemporaryProviderV1, TranslationKey>;
+
+export function temporaryAddressProviderLabel(provider: LocalServiceTemporaryProviderV1): string {
+    return t(TEMPORARY_PROVIDER_LABEL_KEYS[provider]);
 }
 
 export function temporaryAddressAudienceLabel(route: TemporaryAddressAudience): string {
@@ -70,7 +77,6 @@ const CAPABILITY_DISABLED_REASON_KEYS = {
     publicPreview: {
         audit_sink_unavailable: 'localServices.publicPreview.disabledReason.auditUnavailable',
         disabled_by_server_policy: 'localServices.publicPreview.disabledReason.serverDisabled',
-        dns_tls_unavailable: 'localServices.publicPreview.disabledReason.dnsTlsUnavailable',
         max_ttl_unconfigured: 'localServices.publicPreview.disabledReason.linkLifetimeUnconfigured',
         mode_unconfigured: 'localServices.publicPreview.disabledReason.modeUnconfigured',
         peer_mediation_grant_signing_unavailable: 'localServices.publicPreview.disabledReason.tunnelSigningUnconfigured',

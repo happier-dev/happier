@@ -245,7 +245,6 @@ describe("local services server feature resolver", () => {
             auditEnabled: false,
         });
         expect(payload.capabilities.localServices.publicPreview.disabledReasons).toEqual(expect.arrayContaining([
-            "dns_tls_unavailable",
             "audit_sink_unavailable",
         ]));
     });
@@ -303,8 +302,9 @@ describe("local services server feature resolver", () => {
         ]));
     });
 
-    it("does not let production public exposure bypass DNS/TLS readiness", () => {
+    it("shares through the Home's quick tunnel when a production Home has no public address", () => {
         const payload = resolveServerFeaturePayload({
+            ...grantSigningEnv(),
             NODE_ENV: "production",
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: "1",
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: "1",
@@ -321,8 +321,10 @@ describe("local services server feature resolver", () => {
             HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS: "5173",
         } as NodeJS.ProcessEnv, serverFeatureRegistry);
 
-        expect(readServerEnabledBit(payload, "localServices.publicPreview")).toBe(false);
-        expect(payload.capabilities.localServices.publicPreview.disabledReasons).toContain("dns_tls_unavailable");
+        // S-3 still holds: each share gets its own quick-tunnel host instead of a configured one.
+        expect(readServerEnabledBit(payload, "localServices.publicPreview")).toBe(true);
+        expect(readServerEnabledBit(payload, "localServices.temporaryPreview.quickTunnel")).toBe(true);
+        expect(payload.capabilities.localServices.publicPreview).toMatchObject({ dnsTlsHostModeAvailable: false, disabledReasons: [] });
     });
 
     it("does not treat canonical Home identity as public exposure ingress", () => {
@@ -342,8 +344,8 @@ describe("local services server feature resolver", () => {
             HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS: "5173",
         } as NodeJS.ProcessEnv, serverFeatureRegistry);
 
-        expect(readServerEnabledBit(payload, "localServices.publicPreview")).toBe(false);
-        expect(payload.capabilities.localServices.publicPreview.disabledReasons).toContain("dns_tls_unavailable");
+        expect(payload.capabilities.localServices.publicPreview.dnsTlsHostModeAvailable).toBe(false);
+        expect(readServerEnabledBit(payload, "localServices.temporaryPreview.quickTunnel")).toBe(true);
     });
 
     it.each([
@@ -356,17 +358,6 @@ describe("local services server feature resolver", () => {
                 HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOW_TEST_RATE_LIMIT_CHECKER: "1",
             },
             reason: "audit_sink_unavailable",
-        },
-        {
-            // S-3: an isolated exposure origin is a hard prerequisite, independent of
-            // `…__DNS_TLS_REQUIRED`, because `createExposure` now refuses without one.
-            name: "isolated exposure origin unavailable",
-            env: {
-                HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOW_TEST_AUDIT_SINK: "1",
-                HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_PROFILE_IDS: "default",
-                HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOW_TEST_RATE_LIMIT_CHECKER: "1",
-            },
-            reason: "dns_tls_unavailable",
         },
         {
             name: "maximum TTL missing",

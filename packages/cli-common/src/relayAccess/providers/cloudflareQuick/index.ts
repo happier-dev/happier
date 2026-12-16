@@ -1,4 +1,5 @@
-import { isAbsolute } from 'node:path';
+import { writeFile } from 'node:fs/promises';
+import { dirname, isAbsolute, join } from 'node:path';
 
 import { relayAccessProviderDescriptorsById } from '../../catalog.js';
 import { createRelayAccessDiagnostic } from '../../diagnostics.js';
@@ -11,6 +12,23 @@ function connectorEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     // origin selection and proxies. Pass OS and certificate settings only.
     const allowed = /^(?:path|systemroot|windir|temp|tmp|tmpdir|ssl_cert_file|ssl_cert_dir)$/iu;
     return Object.fromEntries(Object.entries(env).filter(([name]) => allowed.test(name)));
+}
+
+/**
+ * cloudflared starts a quick tunnel only when `--url` is set, and `--url` outranks `--unix-socket`.
+ * A config file's ingress rules replace the `--url` origin, so a Unix socket origin is given as a
+ * one-rule config beside the socket, in the caller's private directory. `--config=` keeps any
+ * other cloudflared config on the computer out of the tunnel.
+ */
+async function originArgs(origin: URL): Promise<string[]> {
+    if (origin.protocol !== 'unix:') return ['--url', origin.toString(), '--config='];
+    const socketPath = decodeURIComponent(origin.pathname);
+    const configPath = join(dirname(socketPath), 'cloudflared.json');
+    // JSON is YAML; the private directory is removed with the socket.
+    await writeFile(configPath, JSON.stringify({ ingress: [{ service: `unix:${socketPath}` }] }), { mode: 0o600 });
+    // Required to start a quick tunnel; the config's ingress replaces it. A name that never
+    // resolves, so if the config were ignored visitors would reach nothing, not a local port.
+    return ['--url', 'http://quick-tunnel-origin.invalid', '--config', configPath];
 }
 
 export const cloudflareQuickRelayAccessProvider: RelayAccessProvider = {
@@ -27,7 +45,7 @@ export const cloudflareQuickRelayAccessProvider: RelayAccessProvider = {
             let registered = false;
             return { kind: 'available', connector: {
                 command: executable.executablePath,
-                args: ['tunnel', '--no-autoupdate', '--url', origin.toString(), '--config=', '--metrics', '127.0.0.1:0'],
+                args: ['tunnel', '--no-autoupdate', ...await originArgs(origin), '--metrics', '127.0.0.1:0'],
                 env: connectorEnvironment(ctx.env),
                 stderr: line => {
                     // cloudflared 2026.11.2 publishes the assigned URL before

@@ -57,6 +57,7 @@ import { useLocalServiceActionRunner, type LocalServiceActionRunner } from './lo
 import type { LocalServiceCapabilityDisabledReasons } from './useLocalServicePublicPreviewFeature';
 import {
     showLocalServiceExposureSheet,
+    type LocalServiceExposureHomeRoute,
     type LocalServiceExposureModeChoice,
     type LocalServiceExposureTtlChoice,
 } from './showLocalServiceExposureSheet';
@@ -359,6 +360,7 @@ async function requestPublicLink(input: Readonly<{
     ttlChoices: readonly LocalServiceExposureTtlChoice[];
     temporaryOffers?: readonly LocalServiceTemporaryAddressOffer[];
     homeDisabledSubtitle: string | null;
+    homeRoute?: LocalServiceExposureHomeRoute | undefined;
     actions: LocalServicePublicPreviewActions;
     run: LocalServiceActionRunner['run'];
 }>): Promise<void> {
@@ -400,6 +402,7 @@ async function requestPublicLink(input: Readonly<{
         ttlChoices: input.ttlChoices,
         temporaryOffers: input.temporaryOffers,
         homeUnavailableSubtitle: input.homeDisabledSubtitle,
+        ...(input.homeRoute ? { homeRoute: input.homeRoute } : {}),
         testIDPrefix: `local-service-exposure-sheet:${target.targetKey}`,
         ...(input.actions.serverId ? { serverId: input.actions.serverId } : {}),
     }) : input.ttlChoices[0]
@@ -442,10 +445,13 @@ function publicLinkOfferForTarget(
     }
     const temporaryOffers = capabilityDisabledReasons?.sharing?.temporary === false ? undefined : state.temporaryOffers;
     if (!homeDisabledSubtitle || temporaryOffers?.some((offer) => offer.availability === 'available')) {
-        const configuredMaxTtlMs = capabilityDisabledReasons?.sharing?.maxTtlMs;
+        const sharing = capabilityDisabledReasons?.sharing;
+        // How the Home reaches the people it shares with; unknown until this Home's features are read.
+        const homeRoute: LocalServiceExposureHomeRoute | undefined = sharing
+            ? sharing.homeQuickTunnel ? 'quickTunnel' : 'publicAddress' : undefined;
         return { kind: 'create', request: (actions, run) => requestPublicLink({
-            target, ...resolvePublicLinkChoices(state, homeDisabledSubtitle, configuredMaxTtlMs),
-            temporaryOffers, homeDisabledSubtitle, actions, run,
+            target, ...resolvePublicLinkChoices(state, homeDisabledSubtitle, sharing?.maxTtlMs),
+            temporaryOffers, homeDisabledSubtitle, homeRoute, actions, run,
         }) };
     }
     const unavailable = temporaryOffers?.map((offer) =>

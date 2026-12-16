@@ -42,6 +42,8 @@ import {
     type LocalServicePublicRuntime,
 } from "@/app/local/services/public/runtime";
 import { createLocalServicePublicAuditRecorder } from "@/app/local/services/public/audit";
+import { createLocalServicePublicQuickTunnelOpener } from "@/app/local/services/public/quickTunnel";
+import type { CloudflaredExecutableAvailability } from "@happier-dev/cli-common/relayAccess";
 import { isLocalServicePublicAudienceEligible, isLocalServicePublicAudienceMember } from "@/app/local/services/public/peopleAudience";
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { resolveEffectiveWebappBaseUrl } from '@/app/serverUrls/effectiveServerUrls';
@@ -84,6 +86,8 @@ export type RegisterLocalServiceRoutesOptions = Readonly<{
     runtimes?: LocalServiceRouteRuntimes;
     authorizeSessionAccess?: LocalServiceRouteSessionAccessAuthorizer;
     openTunnel?: OpenLocalServicePreviewTunnel;
+    /** The Home computer's managed cloudflared, for shares from a Home without a public address. */
+    resolveCloudflared?: () => Promise<CloudflaredExecutableAvailability>;
 }>;
 
 type LocalServiceRouteApp = Fastify & Readonly<{
@@ -231,7 +235,14 @@ export function registerLocalServiceRoutes(
         runtimes.preview.retireMachineAccess(input);
         runtimes.public.retireMachineAccess(input);
     });
-    app.addHook('preClose', async () => { releaseMachineAccessLoss(); runtimes.preview.closeNativeRegistrations(); });
+    // A Home without a public address gives each share its own quick tunnel to a share-only listener.
+    const quickTunnels = createLocalServicePublicQuickTunnelOpener({ target: app.server, env,
+        ...(options.resolveCloudflared ? { resolveCloudflared: options.resolveCloudflared } : {}) });
+    app.addHook('preClose', async () => {
+        releaseMachineAccessLoss();
+        runtimes.preview.closeNativeRegistrations();
+        await quickTunnels.closeAll();
+    });
     const externalProtocol = isHttpsUrl(resolvePublicBaseUrl(env)) ? "https" : "http";
     const authorizeSessionAccess = options.authorizeSessionAccess ?? createLocalServiceRouteSessionAccessAuthorizer();
     const openTunnel = options.openTunnel
@@ -306,11 +317,15 @@ export function registerLocalServiceRoutes(
         authorizeServiceAccess: async ({ userId, preview }) => Boolean(await readLocalServicePreviewAdmission({ accountId: userId, resource: preview })),
         dnsTlsValid: resolveLocalServicePublicDnsTlsValid(env),
         featureEnabled: (request) => isServerFeatureEnabledForHome("localServices.publicPreview", { env, request }),
-        temporaryAdmission: async (request, provider) => {
+        temporaryAdmission: async (request) => {
             const homeEnv = await readRequestHomeEnv(request);
-            const feature = provider === 'cloudflareQuick' ? 'localServices.temporaryPreview.quickTunnel' : 'localServices.temporaryPreview';
-            if (!await isServerFeatureEnabledForHome(feature, { env, request })) return null;
+            if (!await isServerFeatureEnabledForHome('localServices.temporaryPreview', { env, request })) return null;
             return { maxTtlMs: readLocalServicesFeatureEnv(homeEnv).publicPolicy.maxTtlMs };
+        },
+        quickTunnel: {
+            use: (request) => isServerFeatureEnabledForHome('localServices.temporaryPreview.quickTunnel', { env, request }),
+            admit: (input) => runtimes.public.admitExposure(input),
+            open: quickTunnels.open,
         },
         openTunnel,
         observability: routeApp.peerMediationObservability,

@@ -471,7 +471,6 @@ import type { LocalServicePreviewRoutes } from '../local/services/preview/routes
 import { createLocalServicePublicPreviewServerRoutes } from '../local/services/public/routes';
 import { processIdentityMatches } from '@happier-dev/cli-common/processInstance';
 import { getTemporaryRelayAccessOffer, inspectTemporaryRelayAccess, openTemporaryRelayAccess } from '@happier-dev/cli-common/relayAccess';
-import { resolveCloudflaredExecutable } from '@/packagedRuntime/installables/sourceAdapters/cloudflared';
 import { resolveHostedWebStaticAssetLifecycleSource } from '../local/services/plugins/staticAssets/source';
 import { createOnChildExited, type ChildExit, type SessionNativeCredentialLifetimeAccount } from '../sessions/onChildExited';
 import { collectEndedExecutionRunMarkers, type RetireRunnerOwnedState } from '../lifecycle/heartbeat';
@@ -9728,10 +9727,8 @@ export async function startDaemonSessionControlRuntime(
     typeof createDaemonManagedServiceEndpointReadOwner
   > | null = null;
   const acquireTemporaryPreview = localServicesRuntime.previewRoutes.acquireTemporaryApplication;
-  const temporaryRelayContext = {
-    env: params.processEnv,
-    resolveCloudflared: () => resolveCloudflaredExecutable({ env: params.processEnv }),
-  };
+  // Only Tailscale Serve stays a Machine's own route; a Home without a public address opens its quick tunnel itself.
+  const temporaryRelayContext = { env: params.processEnv };
   const localServicesRuntimeActionRoutes: LocalServicesRuntimeActionRoutes = {
     inventoryRoutes: localServicesRuntime.inventoryRoutes,
     launcherRoutes: localServicesRuntime.launcherRoutes,
@@ -9745,8 +9742,7 @@ export async function startDaemonSessionControlRuntime(
       temporary: acquireTemporaryPreview && {
         get machineId() { return params.machineId; },
         signal: shutdownCancellationDomains.daemonWorkSignal,
-        isEnabled: provider => localServicesActionFeatureGate.isEnabled(provider === 'cloudflareQuick'
-          ? 'localServices.temporaryPreview.quickTunnel' : 'localServices.temporaryPreview'),
+        isEnabled: () => localServicesActionFeatureGate.isEnabled('localServices.temporaryPreview'),
         describe: id => getTemporaryRelayAccessOffer({ kind: 'builtin', id }),
         inspect: (id, signal) => inspectTemporaryRelayAccess({ provider: { kind: 'builtin', id }, ctx: temporaryRelayContext, signal }),
         acquire: (request, context) => acquireTemporaryPreview(request, context),

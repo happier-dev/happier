@@ -245,3 +245,17 @@ export async function resolveInstalledJavaScriptTool(
 ): ReturnType<typeof import('./installedJavaScriptTool.js').resolveInstalledJavaScriptTool> {
   return await (await import('./installedJavaScriptTool.js')).resolveInstalledJavaScriptTool(...args);
 }
+export {
+  ArchiveReleaseReceiptSchema,
+  computePinnedArchiveFileSha256Hex,
+  hasPinnedArchiveManagedInstall,
+  PINNED_ARCHIVE_MANAGED_EXECUTABLE_DIGEST_FILENAME,
+  PINNED_ARCHIVE_MANAGED_VERSION_FILENAME,
+  PinnedArchiveManagedDefinitionReceiptSchema,
+  readPinnedArchiveManagedVersion,
+  resolveInstalledPinnedArchiveExecutable,
+  resolvePinnedArchiveCurrentRoot,
+  resolvePinnedArchiveInstallRoot,
+  safePinnedArchiveExecutablePath,
+  type PinnedArchiveManagedVersion,
+} from './pinnedArchiveReceipt.js';

@@ -226,7 +226,7 @@ export const LOCAL_SERVICES_RUNTIME_ACTION_DESCRIPTIONS: Readonly<Partial<Record
   'localServices.preview.openOrCreate': 'Open an existing or create a new private local service preview.',
   'localServices.preview.status': 'Read the status of a local service preview.',
   'localServices.preview.revoke': 'Revoke a local service preview.',
-  'localServices.publicPreview.create': 'Share an admitted local service preview. Choose people with an audience of Accounts, Teams or Groups, a secret link, or select an offered temporaryProvider in public mode. Cloudflare Quick Tunnel is public and test only. Tailscale Serve is tailnet only.',
+  'localServices.publicPreview.create': 'Share an admitted local service preview through the Home. Choose people with an audience of Accounts, Teams or Groups, a secret link, or public mode. A Home without a public address opens a quick tunnel for the share. temporaryProvider tailscaleServe, when offered, shares in public mode to the tailnet only.',
   'localServices.publicPreview.status': 'Read active local service shares and available temporary address offers.',
   'localServices.publicPreview.revoke': 'Revoke a local service public exposure.',
   'localServices.publicPreview.copyUrl': 'Copy the public URL of a local service exposure.',

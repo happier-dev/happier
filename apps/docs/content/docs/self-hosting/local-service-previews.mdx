@@ -422,8 +422,9 @@ are all satisfied, and the app names whichever ones are missing on the service r
 
 - an allowed exposure mode,
 - a maximum link lifetime,
-- a host origin base domain **and** an `https:` canonical server URL — each exposure is served
-  from its own origin, so there is no path-mode fallback here,
+- each exposure is served from its own origin, so there is no path-mode fallback here. With a
+  host origin base domain and an `https:` canonical server URL, that origin is under your
+  domain. Without them, the Home opens a Cloudflare quick tunnel for each share (see below),
 - a durable audit sink,
 - a rate limit profile,
 - a working rate limiter behind that profile.
@@ -446,23 +447,29 @@ history. If the audit write fails, the Home still closes the link and logs the e
 An explicit revoke also returns the audit failure. New access still requires working
 audit storage.
 
-### Temporary Dev server addresses in 0.3 development
+### Sharing from a Home without a public address in 0.3 development
 
-In unreleased 0.3 builds, the same public exposure switch lets you choose a temporary
-address for an admitted Dev server. The share dialog shows the audience before you confirm.
+In unreleased 0.3 builds, every Dev server share goes through the Home, with the same
+audiences, audit, lifetime and rate limits, whether or not the Home has a public address.
 
-- **Cloudflare Quick Tunnel** is offered when the Home has no usable isolated preview
-  origin and the Machine has `cloudflared` from its reviewed Setup action. Anyone with
-  the address can open the service. Use it for testing.
-- **Tailscale Serve** is offered on an eligible Machine for viewers on its tailnet. If the
-  HTTPS root is occupied, the dialog shows the conflict and the existing route keeps serving.
+When the Home has no host origin base domain and `https:` public URL, it opens one
+Cloudflare quick tunnel per share. The tunnel is the share's own origin. It reaches only
+that share's routes on the Home, never the Home's API or the rest of the Home. The share
+dialog says so in one line.
 
-The selected connector serves the admitted application. The Home caps the requested lifetime
-at its configured public-preview maximum, or at 24 hours when that setting is unset. Use the
-share controls to copy the address or stop the route. Expiry, connector exit or retirement of
-the preview ends the route.
-Home-relayed sharing still applies its own audience, audit and rate-limit policy. A failed
-Home share keeps its reason and you can review a temporary address separately.
+The tunnel needs `cloudflared` from the **Cloudflare Quick Tunnel** Machine Setup recipe on
+the computer that runs the Home, installed for the Home's user. Without it, creating a share
+returns HTTP 503 with `cloudflared_setup_required`, `cloudflared_unsupported_platform` or
+`cloudflared_install_conflict`. A tunnel that doesn't start returns
+`quick_tunnel_start_failed`. Docker Home images don't include `cloudflared`.
+
+Revoking, expiry, retirement of the preview, or the Home shutting down ends the tunnel. If
+the tunnel stops on its own, the share ends and you can share again.
+
+**Tailscale Serve** is still offered on an eligible Machine for viewers on its tailnet. It is
+served from that Machine, not through the Home: the Home admits it once, and then anyone
+on the tailnet can open it. If the HTTPS root is occupied, the dialog shows the conflict and
+the existing route keeps serving.
 
 ## Stored-content public links in 0.3 development
 

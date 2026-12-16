@@ -1441,7 +1441,6 @@ unmet prerequisites into reason codes, carried on
 | `peer_mediation_grant_signing_unavailable` | both | route-grant signing does not resolve (§2.1), so the relay tunnel opener would throw on every request |
 | `mode_unconfigured` | `publicPreview` | no allowed exposure mode configured |
 | `max_ttl_unconfigured` | `publicPreview` | no maximum link lifetime configured |
-| `dns_tls_unavailable` | `publicPreview` | no host-origin base domain, or the canonical server URL is not `https:` |
 | `audit_sink_unavailable` | `publicPreview` | no durable audit sink resolved |
 | `rate_limit_profile_unconfigured` | `publicPreview` | no rate-limit profile ids configured |
 | `rate_limit_checker_unavailable` | `publicPreview` | no rate-limit checker resolved |
@@ -1450,10 +1449,27 @@ unmet prerequisites into reason codes, carried on
 public prerequisite is hard. Two of them became hard in the 2026-08-23 hardening pass and are worth
 naming because their older behaviour is still described in the packets:
 
-- **DNS/TLS** is now unconditional. A public exposure is minted on its own isolated origin, so the
-  runtime refuses with `public_origin_unavailable` without one. It is no longer conditional on the
-  `dnsTlsRequired` policy bit (that bit still governs the per-exposure check in
-  `apps/server/sources/app/local/services/public/policy.ts`, which is a different decision).
+- **An isolated origin** is unconditional. A public exposure is minted on its own origin: under the
+  host-origin base domain when one and an `https:` canonical server URL are configured, otherwise on
+  the share's own Cloudflare quick tunnel (`localServices.temporaryPreview.quickTunnel`, owner ruling
+  2026-12-14). The create route opens that tunnel through `createLocalServicePublicQuickTunnelOpener`
+  (`apps/server/sources/app/local/services/public/quickTunnel.ts`), and the runtime owns it from then
+  on: `retireExposure` ends it, and a tunnel that ends on its own retires the share as `stopped`
+  with `stopReason: connector_exited`. The tunnel forwards to a listener for that one share
+  (`relayIngress.ts`): a Unix socket in a fresh 0700 directory on Linux and macOS, removed when the
+  share ends, and a loopback port on Windows. cloudflared starts a quick tunnel only for `--url`, so
+  a socket origin is passed as a one-rule config file beside the socket, whose `ingress:` rule
+  replaces the `--url` origin. The listener accepts only origin-form targets, resolves dot segments,
+  always adds `/v1/local-services/public/<exposureId>` and sets the tunnel host before the Home's
+  router or Engine.IO sees the request, so only that share's proxy and link-exchange routes are
+  reachable. The share link is the tunnel root and the browser never sees the prefix. A host
+  constraint is not enough: the router still matches unconstrained API routes on a share host, and
+  Engine.IO matches its path before routing. The listener fixes `request.ip` from
+  `cf-connecting-ip` through the API's early ingress hook (`net/requestIngress.ts`), so limits,
+  logs and the share's bucket see the visitor. A tunnel that cannot start refuses the create
+  with `cloudflared_setup_required`, `cloudflared_unsupported_platform`, `cloudflared_install_conflict`
+  or `quick_tunnel_start_failed`. The `dnsTlsRequired` policy bit still governs the per-exposure
+  check in `apps/server/sources/app/local/services/public/policy.ts`, which a relayed share passes.
 - **The rate-limit checker** is now unconditional. It previously failed *open* behind a helper that
   could not observe the one case that mattered; abuse control is now a prerequisite for the gate,
   matching the runtime's own refusal.

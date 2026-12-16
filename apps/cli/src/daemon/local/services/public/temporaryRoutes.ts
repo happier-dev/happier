@@ -8,10 +8,10 @@ import type {
     DaemonLocalServicePublicPreviewStatusRequestV1 as StatusRequest,
     LocalServicePublicExposureV1 as Exposure,
     LocalServiceTemporaryOfferV1 as Offer,
-    LocalServiceTemporaryProviderV1 as Provider,
+    LocalServiceShareTemporaryProviderV1 as Provider,
     LocalServiceTemporaryPreviewStoppedV1,
 } from '@happier-dev/protocol/local/services/public/v1';
-import { isLocalServicePublicPreviewCreateConfirmed, LOCAL_SERVICE_TEMPORARY_PROVIDERS_V1 } from '@happier-dev/protocol/local/services/public/v1';
+import { isLocalServicePublicPreviewCreateConfirmed, LOCAL_SERVICE_SHARE_TEMPORARY_PROVIDERS_V1 } from '@happier-dev/protocol/local/services/public/v1';
 import { recordFailureCause } from '@/diagnostics/recordFailureCause';
 
 type Origin = Readonly<{ url: string; signal: AbortSignal; close(): Promise<void>; ttlMs?: number }>;
@@ -134,7 +134,7 @@ export function createTemporaryPreviewRoutes(input: TemporaryPreviewInput, custo
             return entry.exposure.revokedAt;
         },
         async getOffers(signal?: AbortSignal): Promise<Offer[]> {
-            return (await Promise.all(LOCAL_SERVICE_TEMPORARY_PROVIDERS_V1.filter(input.isEnabled)
+            return (await Promise.all(LOCAL_SERVICE_SHARE_TEMPORARY_PROVIDERS_V1.filter(input.isEnabled)
                 .map(async provider => {
                     const description = input.describe?.(provider);
                     if (!description) return null;

@@ -79,6 +79,14 @@ export const LOCAL_SERVICE_TEMPORARY_PROVIDERS_V1 = ['cloudflareQuick', 'tailsca
 export const LocalServiceTemporaryProviderV1Schema = lazyZodSchema(() => z.enum(LOCAL_SERVICE_TEMPORARY_PROVIDERS_V1));
 export type LocalServiceTemporaryProviderV1 = z.infer<typeof LocalServiceTemporaryProviderV1Schema>;
 
+/**
+ * The route a sharing Machine may still open itself. A Home without a public address reaches its
+ * shares through its own quick tunnel, so Cloudflare Quick Tunnel is never a share's own route.
+ */
+export const LOCAL_SERVICE_SHARE_TEMPORARY_PROVIDERS_V1 = ['tailscaleServe'] as const;
+export const LocalServiceShareTemporaryProviderV1Schema = lazyZodSchema(() => z.enum(LOCAL_SERVICE_SHARE_TEMPORARY_PROVIDERS_V1));
+export type LocalServiceShareTemporaryProviderV1 = z.infer<typeof LocalServiceShareTemporaryProviderV1Schema>;
+
 export const LOCAL_SERVICE_TEMPORARY_PREVIEW_STOPPED_EVENT_V1 = 'local-service-temporary-preview-stopped';
 export const LocalServiceTemporaryPreviewStoppedV1Schema = lazyZodSchema(() => z.strictObject({
     actorAccountId: z.string().check(z.minLength(1)),
@@ -88,7 +96,7 @@ export const LocalServiceTemporaryPreviewStoppedV1Schema = lazyZodSchema(() => z
 export type LocalServiceTemporaryPreviewStoppedV1 = z.infer<typeof LocalServiceTemporaryPreviewStoppedV1Schema>;
 
 const LocalServiceTemporaryRouteV1Schema = lazyZodSchema(() => z.strictObject({
-    provider: LocalServiceTemporaryProviderV1Schema,
+    provider: LocalServiceShareTemporaryProviderV1Schema,
     audience: z.enum(['public', 'tailnet']),
     testOnly: z.boolean(),
 }));
@@ -119,6 +127,8 @@ export const LocalServicePublicPreviewCreateFailureReasonV1Schema = lazyZodSchem
   'invalid_public_base_url', 'public_origin_unavailable', 'public_token_secret_missing',
   'audit_sink_unavailable', 'rate_limit_checker_unavailable', 'confirmation_required', 'preview_binding_mismatch',
   'audience_not_eligible',
+  // A Home without a public address could not open the share's quick tunnel.
+  'cloudflared_setup_required', 'cloudflared_unsupported_platform', 'cloudflared_install_conflict', 'quick_tunnel_start_failed',
 ]));
 export type LocalServicePublicPreviewCreateFailureReasonV1 = z.infer<typeof LocalServicePublicPreviewCreateFailureReasonV1Schema>;
 
@@ -138,6 +148,10 @@ export function resolveLocalServicePublicPreviewCreateFailureV1(
     case 'public_token_secret_missing':
     case 'audit_sink_unavailable':
     case 'rate_limit_checker_unavailable':
+    case 'cloudflared_setup_required':
+    case 'cloudflared_unsupported_platform':
+    case 'cloudflared_install_conflict':
+    case 'quick_tunnel_start_failed':
       return { statusCode: 503, error: 'public_preview_unavailable', reasonCode };
     default:
       return { statusCode: 403, error: 'public_preview_denied', reasonCode };
@@ -177,8 +191,8 @@ export const LocalServicePublicExposureV1Schema = lazyZodSchema(() => z.strictOb
     if (exposure.temporaryRoute ? exposure.mode !== 'public' || exposure.rateLimitProfileId !== undefined : !exposure.rateLimitProfileId) {
       context.addIssue({ code: 'custom', path: ['rateLimitProfileId'], message: 'Home and selected-provider exposures carry distinct policy.' });
     }
-    if ((exposure.state === 'stopped') !== Boolean(exposure.stopReason && exposure.temporaryRoute)) {
-      context.addIssue({ code: 'custom', path: ['stopReason'], message: 'A stopped selected-provider route carries its terminal cause.' });
+    if ((exposure.state === 'stopped') !== Boolean(exposure.stopReason)) {
+      context.addIssue({ code: 'custom', path: ['stopReason'], message: 'A stopped route or quick tunnel carries its terminal cause.' });
     }
     if (exposure.expiresAt <= exposure.issuedAt) {
       context.addIssue({
@@ -316,7 +330,7 @@ export const DaemonLocalServicePublicPreviewCreateRequestV1Schema = lazyZodSchem
     audience: z.optional(LocalServicePublicExposureAudienceV1Schema),
     ttlMs: z.number().check(z.int(), z.positive()),
     rateLimitProfileId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(128))),
-    temporaryProvider: z.optional(LocalServiceTemporaryProviderV1Schema),
+    temporaryProvider: z.optional(LocalServiceShareTemporaryProviderV1Schema),
     // Optional on the wire (additive, back-compatible) but REQUIRED by the daemon create
     // chokepoint — see `isLocalServicePublicPreviewCreateConfirmed`.
     confirmation: z.optional(LocalServicePublicPreviewCreateConfirmationV1Schema),

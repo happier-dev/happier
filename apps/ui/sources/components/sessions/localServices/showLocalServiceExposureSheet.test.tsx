@@ -28,6 +28,7 @@ function openSheet(input: Readonly<{
     modes: readonly ('secret_link' | 'people')[];
     ttls: readonly number[];
     temporaryOffers?: readonly LocalServiceTemporaryOfferV1[];
+    homeRoute?: 'publicAddress' | 'quickTunnel';
     onDecision?: (decision: unknown) => void;
 }>): ShownSheet {
     void showLocalServiceExposureSheet({
@@ -35,6 +36,7 @@ function openSheet(input: Readonly<{
         modeChoices: input.modes.map((mode) => ({ mode, label: mode === 'secret_link' ? 'Secret link' : 'Specific people' })),
         ttlChoices: input.ttls.map((ttlMs) => ({ ttlMs, label: `${ttlMs / 60_000} min` })),
         temporaryOffers: input.temporaryOffers,
+        ...(input.homeRoute ? { homeRoute: input.homeRoute } : {}),
         testIDPrefix: 'sheet',
     }).then((decision) => input.onDecision?.(decision));
     const config = modalSpies.show.mock.calls.at(-1)?.[0] as unknown as ShownSheet | undefined;
@@ -98,28 +100,52 @@ describe('showLocalServiceExposureSheet', () => {
         expect(decisions).toEqual([]);
     });
 
-    it('asks who can open it before how, and starts on a way that works when Home sharing is unavailable', async () => {
+    it('starts on the tailnet when Home sharing is unavailable and the tailnet is the one way that works', async () => {
         const decisions: unknown[] = [];
         const screen = await renderSheet(openSheet({
             modes: [],
             ttls: [600_000],
-            temporaryOffers: [
-                { provider: 'tailscaleServe', audience: 'tailnet', testOnly: false, availability: 'available' },
-                { provider: 'cloudflareQuick', audience: 'public', testOnly: true, availability: 'available' },
-            ],
+            temporaryOffers: [{ provider: 'tailscaleServe', audience: 'tailnet', testOnly: false, availability: 'available' }],
             onDecision: (decision) => decisions.push(decision),
         }));
-        // Only the ways that reach the chosen people are offered: a tailnet address is not one of them.
-        expect(screen.findByTestId('sheet-route:cloudflareQuick')?.props.accessibilityState?.checked).toBe(true);
-        expect(screen.findByTestId('sheet-route:tailscaleServe')).toBeNull();
-
-        await pressTestInstanceAsync(screen.findByTestId('sheet-mode:tailnet'), 'tailnet audience');
-        expect(screen.findByTestId('sheet-route:cloudflareQuick')).toBeNull();
+        expect(screen.findByTestId('sheet-route:tailscaleServe')?.props.accessibilityState?.checked).toBe(true);
         expect(screen.getTextContent()).toContain(t('localServices.publicPreview.temporary.reachTailnet'));
 
         await pressTestInstanceAsync(screen.findByTestId('sheet-commit'), 'share with the tailnet');
         await Promise.resolve();
         expect(decisions).toEqual([{ mode: 'public', ttlMs: 600_000, temporaryProvider: 'tailscaleServe' }]);
+    });
+
+    it('shares through the Home with one line about its quick tunnel when the Home has no public address', async () => {
+        const decisions: unknown[] = [];
+        const screen = await renderSheet(openSheet({
+            modes: ['secret_link', 'people'],
+            ttls: [600_000],
+            homeRoute: 'quickTunnel',
+            temporaryOffers: [{ provider: 'tailscaleServe', audience: 'tailnet', testOnly: false, availability: 'available' }],
+            onDecision: (decision) => decisions.push(decision),
+        }));
+        // The Home is the way through for every Home audience; its tunnel is a line, not a choice.
+        expect(screen.findByTestId('sheet-route:home')?.props.accessibilityState?.checked).toBe(true);
+        expect(screen.getTextContent()).toContain(t('localServices.publicPreview.temporary.homeQuickTunnel'));
+        expect(screen.findByTestId('sheet-route:cloudflareQuick')).toBeNull();
+        await pressTestInstanceAsync(screen.findByTestId('sheet-mode:people'), 'people you choose');
+        expect(screen.findByTestId('sheet-route:home')?.props.accessibilityState?.checked).toBe(true);
+        expect(screen.getTextContent()).toContain(t('localServices.publicPreview.temporary.homeQuickTunnel'));
+
+        await pressTestInstanceAsync(screen.findByTestId('sheet-mode:secret_link'), 'anyone with the link');
+        await pressTestInstanceAsync(screen.findByTestId('sheet-commit'), 'share through the Home');
+        await Promise.resolve();
+        // An ordinary Home share: no route of its own.
+        expect(decisions).toEqual([{ mode: 'secret_link', ttlMs: 600_000 }]);
+    });
+
+    it('says the Home shares through its public address when it has one', async () => {
+        const screen = await renderSheet(openSheet({ modes: ['secret_link'], ttls: [600_000], homeRoute: 'publicAddress' }));
+
+        expect(screen.findByTestId('sheet-route:home')?.props.accessibilityState?.checked).toBe(true);
+        expect(screen.getTextContent()).toContain(t('localServices.publicPreview.temporary.homePublicAddress', { service: 'web' }));
+        expect(screen.getTextContent()).not.toContain(t('localServices.publicPreview.temporary.homeQuickTunnel'));
     });
 
     it('keeps Home as the default and shows why an occupied tailnet address cannot be selected', async () => {

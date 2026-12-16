@@ -508,7 +508,7 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
         await result.unmount();
     });
 
-    it('reviews a temporary route within the Home cap when Home sharing is unavailable', async () => {
+    it('reviews a tailnet route within the Home cap when Home sharing is unavailable', async () => {
         storage.setState({ settings: { ...originalSettings, actionsSettingsV1: {
             v: 1, actions: {}, approvalWaivedSurfaces: { 'localServices.publicPreview.create': ['ui'] },
         } } });
@@ -516,17 +516,14 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
             ...snapshot,
             // Temporary-only daemon status has no Home policy, but the Home features reply carries its cap.
             policy: { ...snapshot.policy, enabled: false, maxTtlMs: undefined },
-            temporaryOffers: [
-                { provider: 'cloudflareQuick', audience: 'public', testOnly: true, availability: 'available' },
-                { provider: 'tailscaleServe', audience: 'tailnet', testOnly: false, availability: 'available' },
-            ],
+            temporaryOffers: [{ provider: 'tailscaleServe', audience: 'tailnet', testOnly: false, availability: 'available' }],
         });
         const runtimeActionExecute = vi.fn<FrontDoorRuntimeActionExecute>(async () => undefined);
         const actions = createLocalServicePublicPreviewActions({ runtimeActionExecute, copyToClipboard: async () => true });
         const serverId = 'temporary-preview-only-home';
         primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({
             features: { localServices: { enabled: true, inventory: { enabled: true }, preview: { enabled: true }, publicPreview: { enabled: false },
-                temporaryPreview: { enabled: true, quickTunnel: { enabled: true } } } },
+                temporaryPreview: { enabled: true, quickTunnel: { enabled: false } } } },
             capabilities: { localServices: { publicPreview: {
                 ...DEFAULT_LOCAL_SERVICE_CAPABILITIES.publicPreview,
                 enabled: false,
@@ -558,18 +555,77 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
             const commit = () => sheet.findByTestId(`${prefix}-commit`);
             // It opens on a way that works, so the primary is never a dead end.
             expect(commit()?.props.disabled).toBe(false);
-            expect(sheet.getTextContent()).toContain(t('localServices.publicPreview.temporary.reachPublic'));
-            await pressTestInstanceAsync(sheet.findByTestId(`${prefix}-mode:tailnet`), 'tailnet audience');
             expect(sheet.getTextContent()).toContain(t('localServices.publicPreview.temporary.reachTailnet'));
-            await pressTestInstanceAsync(sheet.findByTestId(`${prefix}-mode:public`), 'anyone with the link');
+            expect(sheet.findByTestId(`${prefix}-route:tailscaleServe`)?.props.accessibilityState?.checked).toBe(true);
             expect(runtimeActionExecute).not.toHaveBeenCalled();
 
-            await pressTestInstanceAsync(commit(), 'create temporary link');
+            await pressTestInstanceAsync(commit(), 'share with the tailnet');
             await flushCreateChain();
             expect(runtimeActionExecute).toHaveBeenCalledWith(expect.objectContaining({
                 actionId: 'localServices.publicPreview.create',
                 input: { machineId: 'machine_1', sessionId: 'session_1', previewId: 'preview_1', mode: 'public',
-                    temporaryProvider: 'cloudflareQuick', ttlMs: 600_000, confirmation: { acknowledged: true } },
+                    temporaryProvider: 'tailscaleServe', ttlMs: 600_000, confirmation: { acknowledged: true } },
+            }));
+        } finally {
+            await result.unmount();
+        }
+    });
+
+    it('shares through the Home, saying it opens a quick tunnel, when the Home has no public address', async () => {
+        const state = applyLocalServicePublicPreviewSnapshot(createLocalServicePublicPreviewState(), {
+            ...snapshot,
+            policy: { ...snapshot.policy, allowedModes: ['secret_link', 'people'] },
+            temporaryOffers: [{ provider: 'tailscaleServe', audience: 'tailnet', testOnly: false, availability: 'available' }],
+        });
+        const runtimeActionExecute = vi.fn<FrontDoorRuntimeActionExecute>(async () => undefined);
+        const actions = createLocalServicePublicPreviewActions({ runtimeActionExecute, copyToClipboard: async () => true });
+        const serverId = 'home-without-public-address';
+        // The Home's feature reply is the one place that says it has no public address.
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({
+            features: { localServices: { enabled: true, inventory: { enabled: true }, preview: { enabled: true }, publicPreview: { enabled: true },
+                temporaryPreview: { enabled: true, quickTunnel: { enabled: true } } } },
+            capabilities: { localServices: { publicPreview: {
+                ...DEFAULT_LOCAL_SERVICE_CAPABILITIES.publicPreview,
+                enabled: true,
+                allowedModes: ['secret_link', 'people'],
+                maxTtlMs: 600_000,
+                dnsTlsHostModeAvailable: false,
+                disabledReasons: [],
+            } } },
+        }) } });
+        function PreviewControls() {
+            const { publicPreviewCapabilityDisabledReasons } = useLocalServicePresentationFeatures(serverId);
+            return <LocalServicePublicPreviewControls launchTargets={[target]} state={state} actions={actions}
+                capabilityDisabledReasons={publicPreviewCapabilityDisabledReasons} />;
+        }
+        const result = await renderWithAppProviders(<PreviewControls />);
+        try {
+            const { act } = await import('react-test-renderer');
+            await act(async () => {
+                await findCreatePressable(result).props.onPress();
+                await flushCreateChain();
+            });
+            const config = modalSpies.show.mock.calls[0]?.[0];
+            if (!config) throw new Error('the consequence sheet was never shown');
+            const sheet = await renderScreen(React.createElement(
+                config.component as React.ComponentType<Record<string, unknown>>,
+                { ...config.props, onClose: () => {} },
+            ));
+            const prefix = 'local-service-exposure-sheet:preview_1';
+            // One way through: the Home, with one line about its tunnel. No Cloudflare route of the Machine's own.
+            expect(sheet.findByTestId(`${prefix}-route:home`)?.props.accessibilityState?.checked).toBe(true);
+            expect(sheet.getTextContent()).toContain(t('localServices.publicPreview.temporary.homeQuickTunnel'));
+            expect(sheet.findByTestId(`${prefix}-route:cloudflareQuick`)).toBeNull();
+            // The tailnet stays a way to share.
+            expect(sheet.findByTestId(`${prefix}-mode:tailnet`)).not.toBeNull();
+
+            await pressTestInstanceAsync(sheet.findByTestId(`${prefix}-commit`), 'share through the Home');
+            await flushCreateChain();
+            // An ordinary Home share: the Home, not the request, decides the tunnel.
+            expect(runtimeActionExecute).toHaveBeenCalledWith(expect.objectContaining({
+                actionId: 'localServices.publicPreview.create',
+                input: { machineId: 'machine_1', sessionId: 'session_1', previewId: 'preview_1', mode: 'secret_link',
+                    ttlMs: 600_000, confirmation: { acknowledged: true } },
             }));
         } finally {
             await result.unmount();

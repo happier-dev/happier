@@ -26,8 +26,11 @@ export type LocalServiceCapabilityDisabledReasons = Readonly<{
     preview: readonly string[];
     /** `capabilities.localServices.publicPreview.disabledReasons` */
     publicPreview: readonly string[];
-    /** Decisions and configured lifetime cap from the same Home snapshot as the reasons. */
-    sharing?: Readonly<{ home: boolean; temporary: boolean; maxTtlMs?: number }>;
+    /**
+     * Decisions and configured lifetime cap from the same Home snapshot as the reasons. `homeQuickTunnel`:
+     * the Home has no public address, so it opens a quick tunnel for each share it carries.
+     */
+    sharing?: Readonly<{ home: boolean; temporary: boolean; homeQuickTunnel: boolean; maxTtlMs?: number }>;
 }>;
 
 const NO_DISABLED_REASONS: LocalServiceCapabilityDisabledReasons = {
@@ -105,6 +108,12 @@ export function useLocalServicePresentationFeatures(
             snapshot,
             scope: featureScope(normalizedServerId),
         })?.state === 'enabled';
+        const homeQuickTunnel = resolveRuntimeFeatureDecisionFromSnapshot({
+            featureId: 'localServices.temporaryPreview.quickTunnel',
+            settings,
+            snapshot,
+            scope: featureScope(normalizedServerId),
+        })?.state === 'enabled';
         const home = decision?.state === 'enabled';
         const localServices = snapshot.status === 'ready' ? snapshot.features.capabilities.localServices : null;
         return {
@@ -114,7 +123,7 @@ export function useLocalServicePresentationFeatures(
             publicPreviewCapabilityDisabledReasons: {
                 preview: localServices?.preview.disabledReasons ?? NO_DISABLED_REASONS.preview,
                 publicPreview: localServices?.publicPreview.disabledReasons ?? NO_DISABLED_REASONS.publicPreview,
-                sharing: { home, temporary, maxTtlMs: localServices?.publicPreview.maxTtlMs },
+                sharing: { home, temporary, homeQuickTunnel, maxTtlMs: localServices?.publicPreview.maxTtlMs },
             },
         };
     }, [enabled, localServicesArm, normalizedServerId, settings, snapshot]);

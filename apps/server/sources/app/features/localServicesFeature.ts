@@ -66,14 +66,6 @@ export function resolveLocalServicesFeature(env: NodeJS.ProcessEnv): FeaturesPay
                     : ["max_ttl_unconfigured"]
             ),
             ...(
-                // S-3: a public exposure is minted on its own isolated origin, so host-mode DNS/TLS
-                // is now a hard prerequisite rather than one conditional on `dnsTlsRequired`.
-                // Without it `createExposure` refuses with `public_origin_unavailable`.
-                publicDnsTlsHostModeAvailable
-                    ? []
-                    : ["dns_tls_unavailable"]
-            ),
-            ...(
                 publicAuditSinkAvailable
                     ? []
                     : ["audit_sink_unavailable"]
@@ -92,6 +84,8 @@ export function resolveLocalServicesFeature(env: NodeJS.ProcessEnv): FeaturesPay
             ),
         ];
     })();
+    // S-3: every share has its own isolated origin: under the Home's public address in host mode,
+    // otherwise the share's own quick tunnel (`temporaryPreview.quickTunnel`).
     const publicRuntimeReady = featureConfig.publicPreviewEnabled && publicDisabledReasons.length === 0;
 
     return {

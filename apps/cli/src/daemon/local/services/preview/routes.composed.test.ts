@@ -116,14 +116,14 @@ describe('createLocalServicePreviewRoutes lifecycle', () => {
             server: { token: 'fixture-token', serverBaseUrl: 'https://home.example.test', http: {
                 async post(url, input) {
                     expect(url).toBe('https://home.example.test/v1/local-services/public');
-                    expect(input).toMatchObject({ temporaryProvider: 'cloudflareQuick', sessionId: 'owner-session' });
+                    expect(input).toMatchObject({ temporaryProvider: 'tailscaleServe', sessionId: 'owner-session' });
                     return { data: { binding: localServicePreviewDirectBindingV1(resource), ttlMs: 30_000 } };
                 }, async delete() { return { data: { ok: true } }; },
             } },
         });
         let origin: Awaited<ReturnType<NonNullable<typeof routes.acquireTemporaryApplication>>> | undefined;
         const request = { machineId: MACHINE_ID, sessionId: resource.sessionId, previewId: resource.previewId,
-            mode: 'public', temporaryProvider: 'cloudflareQuick', ttlMs: 60_000, confirmation: { acknowledged: true } } as const;
+            mode: 'public', temporaryProvider: 'tailscaleServe', ttlMs: 60_000, confirmation: { acknowledged: true } } as const;
         try {
             origin = await routes.acquireTemporaryApplication!(request);
             expect(origin.ttlMs).toBe(30_000);
@@ -775,7 +775,6 @@ describe('createLocalServicePreviewRoutes lifecycle', () => {
         expect(opened.response.preview).toMatchObject({ accessUrl: null, accessUnavailableReasonCode: 'preview_private_route_unavailable' });
         expect((await routes.getSnapshot()).previews).toEqual([opened.response.preview]);
     });
-    it('reads preview snapshots without minting new viewer admissions', async () => {
     it.each(['publish', 'revoke'] as const)('retains preview %s transport causes while keeping existing refusal results', async phase => {
         const diagnostic = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
         const registry = createLocalServicePreviewRegistry();
@@ -801,7 +800,7 @@ describe('createLocalServicePreviewRoutes lifecycle', () => {
             expect(registry.previewsById.has(resource.previewId)).toBe(true);
         } finally { diagnostic.mockRestore(); }
     });
-
+    it('reads preview snapshots without minting new viewer admissions', async () => {
         const routes = createLocalServicePreviewRoutes({ machineId: MACHINE_ID, registry: createLocalServicePreviewRegistry(), inventoryRegistry: inventoryRegistryWith([inventoryEntry()]), now: () => 1_000 });
         const opened = await routes.openOrCreate({ machineId: MACHINE_ID, inventoryEntryId: 'entry-vite' });
         expect(opened.ok).toBe(true);

@@ -1,21 +1,29 @@
 import Fastify from "fastify";
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { dirname, join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { LocalServicePreviewResourceV1 } from "@happier-dev/protocol";
 import { LocalServicePublicPreviewCreateFailureV1Schema } from '@happier-dev/protocol/local/services/public/v1';
 import { DaemonLocalServicePublicPreviewStatusResponseV1Schema } from '@happier-dev/protocol/local/services/public/v1';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { db } from '@/storage/db';
+import * as inTxModule from '@/storage/inTx';
 
+import { installHomeIrohIngress } from "@/app/api/irohIngress";
 import { peerMediationGrantSigningEnv } from "@/testkit/env";
 import { registerLocalServiceRoutes } from "./registerRoutes";
 import type { LocalServicePreviewTunnelStream } from "@/app/local/services/preview/httpAdapter";
 
 const accessFixture = vi.hoisted(() => ({ sessionOwnerId: 'user_1' }));
 afterEach(() => { accessFixture.sessionOwnerId = 'user_1'; });
+// Machine target admission reads through a storage-owned SQLite snapshot connection; the mocked database is that snapshot here.
+beforeEach(() => {
+    vi.spyOn(inTxModule, 'inReadSnapshot').mockImplementation(async (read) => await read(db as unknown as Parameters<typeof read>[0]));
+});
 
 // Database boundary only; Machine and Session authorization execute their real owners.
 vi.mock("@/storage/db", async () => {
@@ -341,6 +349,136 @@ describe("public local-service exposure data plane (composed Fastify)", () => {
             expect(recorder.writes).toHaveLength(0);
         } finally {
             await app.close();
+        }
+    });
+});
+
+/** Raw HTTP/1.1 over the share relay's own socket, as cloudflared would deliver a visitor's request. */
+function sendThroughRelay(socketPath: string, text: string): Promise<string> {
+    return new Promise((resolve, reject) => {
+        const socket = connect(socketPath, () => socket.write(text));
+        let response = '';
+        socket.on('data', (chunk) => { response += chunk.toString(); });
+        socket.once('close', () => resolve(response));
+        socket.once('error', reject);
+    });
+}
+
+describe.skipIf(process.platform === 'win32')('a share from a Home without a public address (composed Fastify, stand-in cloudflared)', () => {
+    it("exposes only the share's routes through its quick tunnel and lets a secret-link visitor reach the dev server", async () => {
+        // Cloudflare at the process boundary: records its arguments, announces a tunnel, runs until stopped.
+        const scratch = await mkdtemp(join(tmpdir(), 'happier-relay-composed-'));
+        const argsFile = join(scratch, 'args');
+        const cloudflared = join(scratch, 'cloudflared');
+        await writeFile(cloudflared, `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsFile}'\n`
+            + `echo '2026-12-14T00:00:00Z INF |  https://stand-in.trycloudflare.com  |' >&2\n`
+            + `echo '2026-12-14T00:00:01Z INF Registered tunnel connection connIndex=0' >&2\nexec sleep 600\n`, { mode: 0o755 });
+        const recorder: UpstreamRecorder = { writes: [] };
+        const app = Fastify({ logger: false });
+        installHomeIrohIngress(app as never);
+        (app as unknown as { authenticate: unknown }).authenticate = async (request: { userId?: string; authAuthority?: "present_user" }) => {
+            request.userId = "user_1";
+            request.authAuthority = "present_user";
+        };
+        const reached: string[] = [];
+        app.addHook('onRequest', async (request) => { reached.push(request.routeOptions.url ?? '(no route)'); });
+        // A Home API route the tunnel must never reach.
+        app.get('/v1/account/profile', async () => ({ leaked: true }));
+        const upgrades: string[] = [];
+        app.server.on('upgrade', (request: { url?: string }) => { upgrades.push(request.url ?? ''); });
+        registerLocalServiceRoutes(app as never, {
+            env: { ...publicPreviewEnv(), HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: '' },
+            openTunnel: async () => createRecordingTunnel(recorder),
+            resolveCloudflared: async () => ({ ok: true, executablePath: cloudflared }),
+        });
+        await app.ready();
+        try {
+            const created = await createExposure(app);
+            expect(created.statusCode).toBe(201);
+            const exposureId = created.json().exposure.exposureId as string;
+            const link = new URL(created.json().exposure.publicUrl as string);
+            expect(link.origin).toBe('https://stand-in.trycloudflare.com');
+            expect(link.pathname).toBe('/');
+            const args = (await readFile(argsFile, 'utf8')).trim().split('\n');
+            const config = JSON.parse(await readFile(args[args.indexOf('--config') + 1], 'utf8')) as { ingress: Array<{ service: string }> };
+            const socketPath = config.ingress[0].service.replace(/^unix:/u, '');
+            const send = (line: string, headers = 'Connection: close\r\n') => sendThroughRelay(socketPath,
+                `${line}\r\nHost: stand-in.trycloudflare.com\r\ncf-connecting-ip: 198.51.100.7\r\n${headers}\r\n`);
+
+            reached.length = 0;
+            for (const line of ['GET /../v1/account/profile HTTP/1.1', 'GET /%2e%2e/%2E%2E/v1/account/profile HTTP/1.1',
+                'GET //v1/account/profile HTTP/1.1', 'GET https://home.example.test/v1/account/profile HTTP/1.1',
+                `DELETE /v1/local-services/public/${exposureId} HTTP/1.1`, 'POST /v1/local-services/public/status HTTP/1.1',
+                'GET /%2fv1/account/profile HTTP/1.1', 'GET /%5cv1/account/profile HTTP/1.1', 'GET /a//v1/account/profile HTTP/1.1']) {
+                expect(await send(line)).not.toMatch(/^HTTP\/1\.1 2/u);
+            }
+            for (const path of ['/socket.io/?EIO=4&transport=websocket', '/v1/updates/?EIO=4&transport=websocket']) {
+                await send(`GET ${path} HTTP/1.1`, 'Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n'
+                    + 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n');
+            }
+            const ownRoutes = new Set(['/v1/local-services/public/:exposureId/*', '/v1/local-services/public/:exposureId/exchange']);
+            expect(reached.filter((route) => !ownRoutes.has(route))).toEqual([]);
+            expect(upgrades.filter((url) => !url.startsWith(`/v1/local-services/public/${exposureId}/`))).toEqual([]);
+            expect(recorder.writes).toEqual([]);
+
+            // The secret link lands on the tunnel's root; the browser never sees a Home route prefix.
+            const exchanged = await send(`GET /?publicToken=${encodeURIComponent(link.searchParams.get('publicToken') ?? '')} HTTP/1.1`);
+            expect(exchanged).toMatch(/^HTTP\/1\.1 303/u);
+            expect(/\r\nlocation: ([^\r]*)/iu.exec(exchanged)?.[1]).toBe('/');
+            const setCookie = /\r\nset-cookie: ([^\r]*)/iu.exec(exchanged)?.[1] ?? '';
+            expect(setCookie).toMatch(/; Path=\/(;|$)/u);
+            expect(setCookie).toMatch(/; Secure/u);
+            // An encoded scheme-relative path cannot turn the token redirect into another host.
+            const probe = await send(`GET /%2F%2Fevil.example?publicToken=${encodeURIComponent(link.searchParams.get('publicToken') ?? '')} HTTP/1.1`);
+            const probeLocation = /\r\nlocation: ([^\r]*)/iu.exec(probe)?.[1] ?? '';
+            expect(probeLocation.startsWith('//')).toBe(false);
+            expect(probeLocation).not.toContain('publicToken');
+            const page = await send('GET /index.html HTTP/1.1', `Cookie: ${setCookie.split(';')[0]}\r\nConnection: close\r\n`);
+            expect(page).toMatch(/^HTTP\/1\.1 200/u);
+            expect(page.endsWith('\r\n\r\nok')).toBe(true);
+            expect(recorder.writes.join('')).toMatch(/^GET \/index\.html HTTP\/1\.1\r\n/u);
+
+            // Stopping the share ends its tunnel, and the socket's private directory goes with it.
+            const revoked = await app.inject({ method: 'DELETE', url: `/v1/local-services/public/${exposureId}`,
+                payload: { machineId: preview.machineId, sessionId: preview.sessionId, previewId: preview.previewId, exposureId } });
+            expect(revoked.statusCode).toBeLessThan(300);
+            await vi.waitFor(() => { expect(existsSync(dirname(socketPath))).toBe(false); });
+        } finally {
+            await app.close();
+            await rm(scratch, { recursive: true, force: true });
+        }
+    });
+
+    it('refuses a share the policy forbids before any tunnel starts', async () => {
+        const scratch = await mkdtemp(join(tmpdir(), 'happier-relay-refused-'));
+        const started = join(scratch, 'started');
+        const cloudflared = join(scratch, 'cloudflared');
+        await writeFile(cloudflared, `#!/bin/sh\ntouch '${started}'\n`
+            + `echo '2026-12-14T00:00:00Z INF |  https://stand-in.trycloudflare.com  |' >&2\n`
+            + `echo '2026-12-14T00:00:01Z INF Registered tunnel connection connIndex=0' >&2\nexec sleep 600\n`, { mode: 0o755 });
+        const app = Fastify({ logger: false });
+        installHomeIrohIngress(app as never);
+        (app as unknown as { authenticate: unknown }).authenticate = async (request: { userId?: string; authAuthority?: "present_user" }) => {
+            request.userId = "user_1";
+            request.authAuthority = "present_user";
+        };
+        registerLocalServiceRoutes(app as never, {
+            env: { ...publicPreviewEnv(), HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: '' },
+            openTunnel: async () => createRecordingTunnel({ writes: [] }),
+            resolveCloudflared: async () => ({ ok: true, executablePath: cloudflared }),
+        });
+        await app.ready();
+        try {
+            expect((await app.inject({ method: 'POST', url: '/v1/local-services/preview', payload: preview })).statusCode).toBe(201);
+            const refused = await app.inject({ method: 'POST', url: '/v1/local-services/public', payload: {
+                machineId: preview.machineId, sessionId: preview.sessionId, previewId: preview.previewId, mode: 'secret_link',
+                ttlMs: 120_000, rateLimitProfileId: 'not-a-profile', confirmation: { acknowledged: true },
+            } });
+            expect(refused.json()).toMatchObject({ reasonCode: 'rate_limit_profile_not_allowed' });
+            expect(existsSync(started)).toBe(false);
+        } finally {
+            await app.close();
+            await rm(scratch, { recursive: true, force: true });
         }
     });
 });

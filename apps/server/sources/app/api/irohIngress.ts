@@ -2,13 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { Socket } from 'node:net';
 import type { FastifyBaseLogger, FastifyInstance, FastifyTypeProvider, RawServerDefault } from 'fastify';
 
-import { admitIrohIngressSocket, isIrohIngressRequest, IROH_REQUEST_IP } from '@/app/net/requestIngress';
-
-function removeUntrustedProxyHeaders(request: IncomingMessage): void {
-    for (const header of ['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-forwarded-port', 'x-real-ip']) {
-        delete request.headers[header];
-    }
-}
+import { admitIrohIngressSocket, readIngressRequestIp, removeUntrustedProxyHeaders } from '@/app/net/requestIngress';
 
 /**
  * One unadvertised loopback listener forwards the original HTTP/upgrade events
@@ -38,12 +32,14 @@ export function installHomeIrohIngress<Logger extends FastifyBaseLogger, TypePro
         removeUntrustedProxyHeaders(request);
         if (!app.server.emit('upgrade', request, socket, head)) socket.destroy();
     });
-    // Install before monitoring, proxy consumers and route/global rate limits.
+    // Install before monitoring, proxy consumers and route/global rate limits. Also covers the
+    // other internal listeners (a share's quick-tunnel relay), which fix their client address too.
     app.addHook('onRequest', async (request) => {
-        if (!isIrohIngressRequest(request.raw)) return;
+        const ip = readIngressRequestIp(request.raw);
+        if (ip === null) return;
         Object.defineProperties(request, {
-            ip: { value: IROH_REQUEST_IP },
-            ips: { value: [IROH_REQUEST_IP] },
+            ip: { value: ip },
+            ips: { value: [ip] },
         });
     });
     app.addHook('onClose', async () => {

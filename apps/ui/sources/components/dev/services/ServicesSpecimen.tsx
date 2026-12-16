@@ -31,6 +31,7 @@ import {
     createLocalServicePublicPreviewState,
 } from '@/sync/domains/local/services/publicPreview/store';
 import type { LocalServicePublicPreviewActions } from '@/components/sessions/localServices/publicPreviewActions';
+import type { LocalServiceCapabilityDisabledReasons } from '@/components/sessions/localServices/useLocalServicePublicPreviewFeature';
 import { createLocalServicePreviewState, type LocalServicePreviewRow, type LocalServicePreviewState } from '@/sync/domains/local/services/preview/store';
 import { t } from '@/text';
 
@@ -178,12 +179,15 @@ const PUBLIC_PREVIEW = applyLocalServicePublicPreviewSnapshot(createLocalService
 
 export type ServicesSpecimenTemporaryState = 'choose' | 'occupied' | 'stopped';
 
+/**
+ * A Home with no public address (servers-ia lab `siaAddr` e): it shares through a quick tunnel it opens
+ * itself, so its share line says so, and the Machine's tailnet is the other way to share.
+ */
 function temporaryPreviewState(variant: ServicesSpecimenTemporaryState) {
     return applyLocalServicePublicPreviewSnapshot(createLocalServicePublicPreviewState(), {
         ...PUBLIC_PREVIEW_SNAPSHOT,
-        policy: { ...PUBLIC_PREVIEW_SNAPSHOT.policy, enabled: false },
+        policy: { ...PUBLIC_PREVIEW_SNAPSHOT.policy, allowedModes: ['secret_link', 'people'] },
         temporaryOffers: [
-            { provider: 'cloudflareQuick', audience: 'public', testOnly: true, availability: 'available' },
             { provider: 'tailscaleServe', audience: 'tailnet', testOnly: false,
                 ...(variant === 'occupied'
                     ? { availability: 'unavailable', reasonCode: 'tailscale_root_slot_conflict' }
@@ -197,8 +201,8 @@ function temporaryPreviewState(variant: ServicesSpecimenTemporaryState) {
             sessionId: SESSION,
             state: 'stopped',
             stopReason: 'connector_exited',
-            temporaryRoute: { provider: 'cloudflareQuick', audience: 'public', testOnly: true },
-            publicUrl: 'https://quick-tunnel.example.test',
+            temporaryRoute: { provider: 'tailscaleServe', audience: 'tailnet', testOnly: false },
+            publicUrl: 'https://web.tailnet.example.test',
             issuedAt: PREVIEW_NOW_MS,
             expiresAt: PREVIEW_NOW_MS + 42 * 60 * 1000,
             auditEventIds: [],
@@ -215,16 +219,15 @@ function temporaryPreviewState(variant: ServicesSpecimenTemporaryState) {
             expiresAt: PREVIEW_NOW_MS + 42 * 60 * 1000,
             auditEventIds: [],
         }] : [],
-        diagnostics: [{
-            v: 1,
-            code: 'public_policy_denied',
-            scope: 'publicPreview',
-            severity: 'error',
-            emittedAtMs: PREVIEW_NOW_MS,
-            details: { reasonCode: 'public_origin_unavailable' },
-        }],
+        diagnostics: [],
     });
 }
+
+const HOME_QUICK_TUNNEL_SHARING: LocalServiceCapabilityDisabledReasons = {
+    preview: [],
+    publicPreview: [],
+    sharing: { home: true, temporary: true, homeQuickTunnel: true, maxTtlMs: PUBLIC_PREVIEW_SNAPSHOT.policy.maxTtlMs },
+};
 
 const TEMPORARY_PREVIEWS = {
     choose: temporaryPreviewState('choose'),
@@ -332,6 +335,7 @@ export function ServicesSpecimen(props: Readonly<{ phone: boolean; scan?: 'denie
                                 onForgetDetectedService={onForget}
                                 onCopyServiceUrl={async () => true}
                                 publicPreviewState={props.temporary ? TEMPORARY_PREVIEWS[props.temporary] : PUBLIC_PREVIEW}
+                                {...(props.temporary ? { publicPreviewCapabilityDisabledReasons: HOME_QUICK_TUNNEL_SHARING } : {})}
                                 {...(props.remote ? { previewState: PREVIEWS_UNREACHABLE } : {})}
                                 publicPreviewActions={PUBLIC_PREVIEW_ACTIONS}
                                 onRefresh={() => undefined}

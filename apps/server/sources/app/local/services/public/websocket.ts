@@ -22,6 +22,8 @@ import {
     readLocalServicePublicTokenCookie,
 } from "@/app/local/services/public/accessToken";
 import { readLocalServicePublicClientKey } from "@/app/local/services/public/accessAuthorization";
+import { readLocalServicePublicRelayRequest } from "@/app/local/services/public/relayIngress";
+import { readIngressRequestIp } from "@/app/net/requestIngress";
 import type { LocalServicePublicExposureV1 } from '@happier-dev/protocol/local/services/public/v1';
 import type { LocalServicePreviewResourceV1 } from '@happier-dev/protocol/local/services/preview/v1';
 import { isLocalServiceUpgradeOriginAdmitted, readLocalServiceRequestHostname, resolveLocalServiceExternalProtocol } from '@/app/local/services/preview/origin';
@@ -223,12 +225,13 @@ export async function handleLocalServicePublicWebSocketUpgrade(
     }
     // S-5: the WebSocket data plane uses the same viewer cookie and client bucket as HTTP.
     const trustProxy = options.trustProxy;
+    const relayed = readLocalServicePublicRelayRequest(request) !== null;
     const access = options.validateAccess({
         exposureId: route.exposureId,
         rawToken: route.rawToken,
         // Same proxy-addr implementation and trust function as Fastify's request.ip.
         // Project Node's prototype-backed headers explicitly at the external library boundary.
-        clientKey: readLocalServicePublicClientKey([proxyAddr({ headers: request.headers ?? {}, socket } as IncomingMessage,
+        clientKey: readLocalServicePublicClientKey([readIngressRequestIp(request) ?? proxyAddr({ headers: request.headers ?? {}, socket } as IncomingMessage,
             typeof trustProxy === "function" ? trustProxy : () => trustProxy === true)]),
     });
     if (!access.ok) {
@@ -261,7 +264,7 @@ export async function handleLocalServicePublicWebSocketUpgrade(
                 headers,
                 rawHeaders: request.rawHeaders ?? [],
                 externalProtocol: resolveLocalServiceExternalProtocol({
-                    requestIsSecure: request.socket?.encrypted === true,
+                    requestIsSecure: request.socket?.encrypted === true || relayed,
                     configured: options.externalProtocol,
                 }),
                 head,

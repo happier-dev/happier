@@ -7,3 +7,4 @@ export * from './localConfig.js';
 export * from './temporary.js';
 export { readCloudflareNamedControllerSelection, type CloudflareNamedControllerConfig } from './providers/cloudflareNamed/index.js';
 export { readCaddyExpectedIngressIpv4, readCaddyGeneratedAddressOffer, readCaddyWildcardAddressOffer } from './providers/caddy/index.js';
+export { CLOUDFLARED_RELEASE_ASSET_NAMES, cloudflaredExecutableSubpath, resolveCloudflaredExecutable } from './cloudflaredExecutable.js';

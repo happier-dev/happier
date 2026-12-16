@@ -14,6 +14,7 @@ import {
 } from "@/app/api/utils/apiTokenRouteAdmission";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RegisterLocalServicePublicRoutesOptions } from "./registerRoutes";
+import type { OpenLocalServicePublicRelayOrigin } from "@/app/local/services/public/quickTunnel";
 import { createLocalServicePreviewRuntime } from '@/app/local/services/preview/runtime';
 
 afterEach(() => vi.unstubAllEnvs());
@@ -316,7 +317,7 @@ describe("local service public exposure routes", () => {
         const handler = getRouteHandler(app, 'POST', '/v1/local-services/public');
         const request = { authAuthority: 'present_user', userId: 'user_1', body: { machineId: preview.machineId,
             sessionId: preview.sessionId, previewId: preview.previewId, mode: 'public', ttlMs: 120_000,
-            confirmation: { acknowledged: true }, temporaryProvider: 'cloudflareQuick' } };
+            confirmation: { acknowledged: true }, temporaryProvider: 'tailscaleServe' } };
         const reply = createReplyStub();
         await handler(request, reply);
         expect(reply.statusCode).toBe(200);
@@ -328,6 +329,77 @@ describe("local service public exposure routes", () => {
         await handler({ ...request, body: { ...request.body, sessionId: 'other-session' } }, foreign);
         expect(foreign.statusCode).toBe(403);
         expect(foreign.send).toHaveBeenCalledWith({ error: 'public_preview_denied', reasonCode: 'preview_binding_mismatch' });
+    });
+
+    it("shares through the Home's quick tunnel when the Home has no public address, and no longer admits a direct quick tunnel", async () => {
+        const { registerLocalServicePublicRoutes } = await import('./registerRoutes');
+        const app = createFakeRouteApp();
+        const relay = { origin: 'https://quiet-river.trycloudflare.com', bind: vi.fn(), close: vi.fn(), ended: new Promise<void>(() => {}) };
+        const open = vi.fn<OpenLocalServicePublicRelayOrigin>(async () => ({ ok: true as const, relay }));
+        const createExposure = vi.fn(() => ({ ok: true as const, exposure }));
+        const admission = { kind: 'local_service_public_exposure_admission' as const };
+        const admit = vi.fn(() => ({ ok: true as const, admission }));
+        let current: LocalServicePreviewResourceV1 | null = preview;
+        registerLocalServicePublicRoutes(app as never, {
+            ...publicRouteFixture(), resolvePreview: () => current, createExposure, authorizeSessionAccess: allowSessionAccess(),
+            revokeExposure: vi.fn(), validateAccess: vi.fn(), featureEnabled: () => true,
+            quickTunnel: { use: async () => true, admit, open },
+        });
+        const handler = getRouteHandler(app, 'POST', '/v1/local-services/public');
+        const body = { machineId: preview.machineId, sessionId: preview.sessionId, previewId: preview.previewId,
+            mode: 'secret_link', ttlMs: 120_000, confirmation: { acknowledged: true } };
+
+        const reply = createReplyStub();
+        await handler({ authAuthority: 'present_user', userId: 'user_1', body }, reply);
+        expect(reply.statusCode).toBe(201);
+        expect(open).toHaveBeenCalledTimes(1);
+        expect(createExposure).toHaveBeenCalledWith(expect.objectContaining({ requestedMode: 'secret_link', actorId: 'user_1', relay, admission }));
+
+        // A share the runtime refuses never starts a tunnel.
+        admit.mockImplementationOnce(() => ({ ok: false as const, reasonCode: 'mode_not_allowed' as const }));
+        const refused = createReplyStub();
+        await handler({ authAuthority: 'present_user', userId: 'user_1', body }, refused);
+        expect(refused.statusCode).toBe(403);
+        expect(open).toHaveBeenCalledTimes(1);
+
+        // The preview ended while the tunnel started: nothing is shared and the tunnel ends.
+        open.mockImplementationOnce(async () => { current = null; return { ok: true as const, relay }; });
+        const ended = createReplyStub();
+        await handler({ authAuthority: 'present_user', userId: 'user_1', body }, ended);
+        expect(ended.statusCode).toBe(403);
+        expect(relay.close).toHaveBeenCalledTimes(1);
+        expect(createExposure).toHaveBeenCalledTimes(1);
+        current = preview;
+
+        open.mockImplementationOnce(async () => ({ ok: false as const, reasonCode: 'cloudflared_setup_required' as const }));
+        const missing = createReplyStub();
+        await handler({ authAuthority: 'present_user', userId: 'user_1', body }, missing);
+        expect(missing.statusCode).toBe(503);
+        expect(missing.send).toHaveBeenCalledWith({ error: 'public_preview_unavailable', reasonCode: 'cloudflared_setup_required' });
+
+        const direct = createReplyStub();
+        await handler({ authAuthority: 'present_user', userId: 'user_1', body: { ...body, mode: 'public', temporaryProvider: 'cloudflareQuick' } }, direct);
+        expect(direct.statusCode).toBe(400);
+        expect(createExposure).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the configured address path when the Home has one", async () => {
+        const { registerLocalServicePublicRoutes } = await import('./registerRoutes');
+        const app = createFakeRouteApp();
+        const open = vi.fn();
+        const createExposure = vi.fn(() => ({ ok: true as const, exposure }));
+        registerLocalServicePublicRoutes(app as never, {
+            ...publicRouteFixture(), resolvePreview: () => preview, createExposure, authorizeSessionAccess: allowSessionAccess(),
+            revokeExposure: vi.fn(), validateAccess: vi.fn(), featureEnabled: () => true,
+            quickTunnel: { use: async () => false, admit: vi.fn(), open },
+        });
+        const reply = createReplyStub();
+        await getRouteHandler(app, 'POST', '/v1/local-services/public')({ authAuthority: 'present_user', userId: 'user_1', body: {
+            machineId: preview.machineId, sessionId: preview.sessionId, previewId: preview.previewId,
+            mode: 'secret_link', ttlMs: 120_000, confirmation: { acknowledged: true } } }, reply);
+        expect(reply.statusCode).toBe(201);
+        expect(open).not.toHaveBeenCalled();
+        expect(createExposure).toHaveBeenCalledWith(expect.not.objectContaining({ relay: expect.anything() }));
     });
 
     it.each([
@@ -347,7 +419,7 @@ describe("local service public exposure routes", () => {
         const request = { authAuthority: 'present_user', userId: 'user_1', body: {
             machineId: preview.machineId, sessionId: preview.sessionId, previewId: preview.previewId,
             mode: 'public', ttlMs: requestedTtlMs, confirmation: { acknowledged: true },
-            temporaryProvider: 'cloudflareQuick',
+            temporaryProvider: 'tailscaleServe',
         } };
         const reply = createReplyStub();
         await getRouteHandler(app, 'POST', '/v1/local-services/public')(request, reply);

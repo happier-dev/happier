@@ -67,6 +67,32 @@ it.skipIf(process.platform === 'win32').each(['origin', 'connector', 'stop'])(
     },
 );
 
+it.skipIf(process.platform === 'win32')('starts a quick tunnel to a Unix socket through a one-rule config beside it', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'happier-temp-socket-'));
+    cleanup.push(() => rm(dir, { recursive: true, force: true }));
+    const socketPath = join(dir, 'relay.sock');
+    const server = createServer(socket => socket.destroy());
+    await new Promise<void>(resolve => server.listen(socketPath, resolve));
+    const lifecycle = new AbortController();
+    cleanup.push(() => { server.close(); }, () => lifecycle.abort());
+    const configPath = join(dir, 'cloudflared.json');
+    // cloudflared runs a quick tunnel only for --url; the config's ingress replaces that origin.
+    const command = await executable(`
+        [ "$1" = tunnel ] && [ "$2" = --no-autoupdate ] && [ "$3" = --url ] && [ "$4" = http://quick-tunnel-origin.invalid ] && [ "$5" = --config ] && [ "$6" = "${configPath}" ] || exit 3
+        grep -qF '"service":"unix:${socketPath}"' "$6"
+        printf '%s\n' '2026-11-23T13:13:10Z INF |  https://unit-socket.trycloudflare.com  |' >&2
+        printf '%s\n' '2026-11-23T13:13:11Z INF Registered tunnel connection connIndex=0 protocol=quic' >&2
+        exec sleep 30
+    `);
+    const result = await relayAccess.openTemporaryRelayAccess?.({
+        provider: quick, origin: { url: `unix:${socketPath}`, signal: lifecycle.signal },
+        ctx: { env: {}, resolveCloudflared: async () => ({ ok: true, executablePath: command }) },
+    });
+    expect(result).toMatchObject({ kind: 'ready', handle: { route: { url: 'https://unit-socket.trycloudflare.com' } } });
+    if (result?.kind !== 'ready') throw new Error('Expected a temporary route');
+    await result.handle.stop();
+});
+
 it('refuses invalid and unreachable origins before a provider can expose them', async () => {
     const origin = await localOrigin();
     await new Promise<void>(resolve => origin.server.close(() => resolve()));
@@ -74,6 +100,7 @@ it('refuses invalid and unreachable origins before a provider can expose them', 
     const ctx = { env: {}, resolveCloudflared };
     for (const [url, reason] of [
         ['https://outside.example.test:8443', 'invalid_origin'],
+        ['unix://outside.example.test/relay.sock', 'invalid_origin'],
         [origin.url, 'origin_unreachable'],
     ] as const) {
         await expect(relayAccess.openTemporaryRelayAccess?.({

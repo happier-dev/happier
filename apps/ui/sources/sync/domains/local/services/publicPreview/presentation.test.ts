@@ -106,7 +106,6 @@ describe('public preview disabled subtitle — server capability reasons (P1-3)'
             'peer_mediation_grant_signing_unavailable',
             'mode_unconfigured',
             'max_ttl_unconfigured',
-            'dns_tls_unavailable',
             'audit_sink_unavailable',
             'rate_limit_profile_unconfigured',
             'rate_limit_checker_unavailable',

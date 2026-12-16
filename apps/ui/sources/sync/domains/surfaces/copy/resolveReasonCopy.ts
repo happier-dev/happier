@@ -271,15 +271,29 @@ const PUBLIC_PREVIEW_POLICY_REASON_KEYS = {
     confirmation_required: 'localServices.actions.failure.refused',
     preview_binding_mismatch: 'localServices.actions.failure.unavailable',
     audience_not_eligible: 'localServices.actions.failure.unavailable',
+    // A Machine's own cloudflared (a Deployments temporary Domain). A share's failures read HOME_QUICK_TUNNEL_REASON_KEYS.
     cloudflared_setup_required: 'localServices.publicPreview.temporary.cloudflareSetup',
     cloudflared_unsupported_platform: 'localServices.publicPreview.temporary.cloudflareUnsupported',
     cloudflared_install_conflict: 'localServices.publicPreview.temporary.cloudflareConflict',
+    quick_tunnel_start_failed: 'localServices.publicPreview.temporary.homeQuickTunnelFailed',
     provider_not_installed: 'localServices.publicPreview.temporary.providerNotInstalled',
     tailscale_not_running: 'localServices.publicPreview.temporary.tailscaleNotRunning',
     tailscale_root_slot_conflict: 'localServices.publicPreview.temporary.tailscaleSlotOccupied',
     tailscale_serve_approval_required: 'localServices.publicPreview.temporary.tailscaleApproval',
     origin_unreachable: 'localServices.publicPreview.temporary.originUnreachable',
 } as const satisfies Record<LocalServicePublicPreviewCreateFailureReasonV1, TranslationKey> & Record<string, TranslationKey>;
+
+/**
+ * A share whose Home has no public address goes out through a quick tunnel the Home opens on its own
+ * computer, so the same cloudflared codes a Machine reports for its own tunnel name the Home here.
+ * Only a share's create Action reaches these; Deployments Domains keep the Machine sentences above.
+ */
+const HOME_QUICK_TUNNEL_REASON_KEYS = {
+    cloudflared_setup_required: 'localServices.publicPreview.temporary.homeCloudflareSetup',
+    cloudflared_unsupported_platform: 'localServices.publicPreview.temporary.homeCloudflareUnsupported',
+    cloudflared_install_conflict: 'localServices.publicPreview.temporary.homeCloudflareConflict',
+    quick_tunnel_start_failed: 'localServices.publicPreview.temporary.homeQuickTunnelFailed',
+} as const satisfies Partial<Record<LocalServicePublicPreviewCreateFailureReasonV1, TranslationKey>>;
 
 /** The same server refusal has one sentence in a disabled control and an Action failure. */
 export function resolveLocalServicePublicPreviewPolicyReasonText(reasonCode: string): string | null {
@@ -923,7 +937,10 @@ function resolveKnownMessage(kind: ReasonCopyKind, reasonCode: string, servicesA
             return key === 'localServices.actions.failure.unavailable' || key === 'localServices.actions.failure.browserViewUnavailable'
                 || key === 'localServices.launcher.unavailableReason.custodyUnavailable'
                 || key === 'actionConfirmations.turnedOffUnnamedMessage' ? t(key)
-                : key ? t(key, { servicesActionOffered }) : resolveLocalServicePublicPreviewPolicyReasonText(reasonCode);
+                : key ? t(key, { servicesActionOffered })
+                : Object.hasOwn(HOME_QUICK_TUNNEL_REASON_KEYS, reasonCode)
+                    ? t(HOME_QUICK_TUNNEL_REASON_KEYS[reasonCode as keyof typeof HOME_QUICK_TUNNEL_REASON_KEYS])
+                    : resolveLocalServicePublicPreviewPolicyReasonText(reasonCode);
         }
         case 'simulatorPreview': {
             const key = SIMULATOR_PREVIEW_KEYS[reasonCode as keyof typeof SIMULATOR_PREVIEW_KEYS];

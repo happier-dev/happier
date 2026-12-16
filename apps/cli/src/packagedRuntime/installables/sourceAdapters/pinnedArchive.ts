@@ -1,15 +1,24 @@
-import { createHash } from 'node:crypto';
-import { constants as fsConstants, createReadStream } from 'node:fs';
-import { access, chmod, mkdir, readFile, rename, rm } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, relative } from 'node:path';
-import { z } from 'zod/mini';
+import { constants as fsConstants } from 'node:fs';
+import { access, chmod, mkdir, rename, rm } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 
 import {
   createManagedToolScratchDir,
   downloadGitHubReleaseAsset,
   AgentCliDownloadError,
   promoteManagedCurrentInstall,
-  resolveManagedToolsRoot,
+  ArchiveReleaseReceiptSchema,
+  computePinnedArchiveFileSha256Hex,
+  hasPinnedArchiveManagedInstall as hasSharedPinnedArchiveManagedInstall,
+  PINNED_ARCHIVE_MANAGED_EXECUTABLE_DIGEST_FILENAME,
+  PINNED_ARCHIVE_MANAGED_VERSION_FILENAME,
+  PinnedArchiveManagedDefinitionReceiptSchema,
+  readPinnedArchiveManagedVersion as readSharedPinnedArchiveManagedVersion,
+  resolveInstalledPinnedArchiveExecutable as resolveSharedInstalledPinnedArchiveExecutable,
+  resolvePinnedArchiveCurrentRoot,
+  resolvePinnedArchiveInstallRoot,
+  safePinnedArchiveExecutablePath,
+  type PinnedArchiveManagedVersion,
 } from '@happier-dev/cli-common/agents';
 import { ExecFileTerminationError } from '@happier-dev/cli-common/process';
 import { removeHappierTempDirAsync } from '@happier-dev/cli-common/tempDirs';
@@ -38,50 +47,14 @@ export type PinnedArchiveInstallResult =
   | Readonly<{ ok: true; executablePath: string; version: string; integrityDigest: string | null; checksum: InstallChecksumStateV1 }>
   | Readonly<{ ok: false; errorMessage: string; errorCode?: RuntimeInstallableInstallErrorCode }>;
 
+export type { PinnedArchiveManagedVersion };
+
 function installRoot(installId: string, env?: NodeJS.ProcessEnv): string {
-  return join(resolveManagedToolsRoot(env ?? { ...process.env, HAPPIER_HOME_DIR: configuration.happyHomeDir }), installId);
+  return resolvePinnedArchiveInstallRoot(installId, cliEnv(env));
 }
 
-const MANAGED_VERSION_FILENAME = '.happier-managed-version';
-const MANAGED_EXECUTABLE_DIGEST_FILENAME = '.happier-managed-executable-sha256';
-
-const PinnedArchiveManagedDefinitionReceiptSchema = z.strictObject({
-  version: z.string().check(z.minLength(1)),
-  definitionId: z.string().check(z.trim(), z.minLength(1)),
-  title: z.string().check(z.trim(), z.minLength(1)),
-  kind: z.literal('archive'),
-});
-const PinnedArchiveManagedDefinitionStoredReceiptSchema = (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>)(PinnedArchiveManagedDefinitionReceiptSchema);
-
-const ArchiveReleaseReceiptSchema = z.strictObject({
-  version: z.string().check(z.minLength(1)),
-  kind: z.literal('archiveRelease'),
-  archiveIntegrityDigest: z.string().check(z.regex(/^sha256:[0-9a-f]{64}$/)),
-});
-
-export type PinnedArchiveManagedVersion =
-  | Readonly<{ version: string; kind?: undefined; definitionId?: undefined; title?: undefined }>
-  | Readonly<z.infer<typeof PinnedArchiveManagedDefinitionReceiptSchema>>
-  | Readonly<z.infer<typeof ArchiveReleaseReceiptSchema> & { definitionId?: undefined; title?: undefined }>;
-
-export async function readPinnedArchiveManagedVersion(params: Readonly<{
-  installId: string;
-  env?: NodeJS.ProcessEnv;
-}>): Promise<PinnedArchiveManagedVersion | null> {
-  try {
-    const stored = await readFile(join(currentRoot(params.installId, params.env), MANAGED_VERSION_FILENAME), 'utf8');
-    if (!stored) return null;
-    // Built-in artifacts still write their plain version; Account definitions
-    // write the same file as a minimal receipt for removal and Storage labels.
-    if (!stored.trimStart().startsWith('{')) return { version: stored };
-    const decoded: unknown = JSON.parse(stored);
-    const parsed = PinnedArchiveManagedDefinitionStoredReceiptSchema.safeParse(decoded);
-    if (parsed.success) return parsed.data;
-    const release = ArchiveReleaseReceiptSchema.safeParse(decoded);
-    return release.success ? release.data : null;
-  } catch {
-    return null;
-  }
+function currentRoot(installId: string, env?: NodeJS.ProcessEnv): string {
+  return resolvePinnedArchiveCurrentRoot(installId, cliEnv(env));
 }
 
 export async function removePinnedArchiveManagedInstall(params: Readonly<{
@@ -93,37 +66,17 @@ export async function removePinnedArchiveManagedInstall(params: Readonly<{
   await rm(installRoot(params.installId, params.env), { recursive: true, force: true });
 }
 
-async function computeFileSha256Hex(path: string, signal?: AbortSignal): Promise<string> {
-  signal?.throwIfAborted();
-  const hash = createHash('sha256');
-  for await (const chunk of createReadStream(path, { signal })) {
-    signal?.throwIfAborted();
-    hash.update(chunk);
-  }
-  return hash.digest('hex');
+/** The CLI's own Happier home is the default install location. */
+function cliEnv(env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return env ?? { ...process.env, HAPPIER_HOME_DIR: configuration.happyHomeDir };
 }
 
-function currentRoot(installId: string, env?: NodeJS.ProcessEnv): string {
-  return join(installRoot(installId, env), 'current');
+export async function readPinnedArchiveManagedVersion(params: Readonly<{ installId: string; env?: NodeJS.ProcessEnv }>): Promise<PinnedArchiveManagedVersion | null> {
+  return readSharedPinnedArchiveManagedVersion({ ...params, env: cliEnv(params.env) });
 }
 
-/** Replacement guards observe physical current bytes, including an older pin or damaged receipt. */
 export async function hasPinnedArchiveManagedInstall(params: Readonly<{ installId: string; env?: NodeJS.ProcessEnv }>): Promise<boolean> {
-  try { await access(currentRoot(params.installId, params.env)); return true; }
-  catch (error) {
-    if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return false;
-    throw error;
-  }
-}
-
-function safeExecutablePath(root: string, executableSubpath: string): string | null {
-  if (isAbsolute(executableSubpath)) return null;
-  const candidate = join(root, executableSubpath);
-  const fromRoot = relative(root, candidate);
-  if (!fromRoot || fromRoot === '..' || fromRoot.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`) || isAbsolute(fromRoot)) {
-    return null;
-  }
-  return candidate;
+  return hasSharedPinnedArchiveManagedInstall({ ...params, env: cliEnv(params.env) });
 }
 
 export async function resolveInstalledPinnedArchiveExecutable(params: Readonly<{
@@ -133,26 +86,7 @@ export async function resolveInstalledPinnedArchiveExecutable(params: Readonly<{
   platform?: NodeJS.Platform | string;
   env?: NodeJS.ProcessEnv;
 }>): Promise<string | null> {
-  if (params.version) {
-    const installedVersion = await readPinnedArchiveManagedVersion(params);
-    if (installedVersion?.version !== params.version) return null;
-  }
-  const candidate = safeExecutablePath(currentRoot(params.installId, params.env), params.executableSubpath);
-  if (!candidate) return null;
-  try {
-    await access(candidate, (params.platform ?? process.platform) === 'win32' ? fsConstants.F_OK : fsConstants.X_OK);
-  } catch {
-    return null;
-  }
-  try {
-    const storedDigest = (await readFile(join(currentRoot(params.installId, params.env), MANAGED_EXECUTABLE_DIGEST_FILENAME), 'utf8')).trim();
-    if (!/^sha256:[0-9a-f]{64}$/i.test(storedDigest)) return null;
-    const actualDigest = `sha256:${await computeFileSha256Hex(candidate)}`;
-    if (actualDigest.toLowerCase() !== storedDigest.toLowerCase()) return null;
-    return candidate;
-  } catch {
-    return null;
-  }
+  return resolveSharedInstalledPinnedArchiveExecutable({ ...params, env: cliEnv(params.env) });
 }
 
 export async function installPinnedArchive(params: Readonly<{
@@ -191,7 +125,7 @@ export async function installPinnedArchive(params: Readonly<{
     if (params.retainArchiveDigest && !archiveIntegrityDigest) {
       return { ok: false, errorCode, errorMessage: 'Managed archive SHA-256 is missing' };
     }
-    const candidateExecutable = safeExecutablePath(candidateDir, params.asset.executableSubpath);
+    const candidateExecutable = safePinnedArchiveExecutablePath(candidateDir, params.asset.executableSubpath);
     if (!candidateExecutable) {
       return { ok: false, errorMessage: 'Pinned archive executable path is unsafe', errorCode };
     }
@@ -220,7 +154,7 @@ export async function installPinnedArchive(params: Readonly<{
     }
     if (platform !== 'win32') await chmod(candidateExecutable, 0o755);
     params.onProgress?.({ t: 'log', line: 'Verifying executable' });
-    const executableDigest = `sha256:${await computeFileSha256Hex(candidateExecutable, params.signal)}`;
+    const executableDigest = `sha256:${await computePinnedArchiveFileSha256Hex(candidateExecutable, params.signal)}`;
     const versionContent = params.managedAcpDefinition
       ? JSON.stringify(PinnedArchiveManagedDefinitionReceiptSchema.parse({
         version: params.version,
@@ -233,8 +167,8 @@ export async function installPinnedArchive(params: Readonly<{
           version: params.version, kind: 'archiveRelease', archiveIntegrityDigest,
         }))
         : params.version;
-    await writeBytesAtomic(join(candidateDir, MANAGED_VERSION_FILENAME), new TextEncoder().encode(versionContent));
-    await writeBytesAtomic(join(candidateDir, MANAGED_EXECUTABLE_DIGEST_FILENAME), new TextEncoder().encode(executableDigest));
+    await writeBytesAtomic(join(candidateDir, PINNED_ARCHIVE_MANAGED_VERSION_FILENAME), new TextEncoder().encode(versionContent));
+    await writeBytesAtomic(join(candidateDir, PINNED_ARCHIVE_MANAGED_EXECUTABLE_DIGEST_FILENAME), new TextEncoder().encode(executableDigest));
     await promoteManagedCurrentInstall({
       signal: params.signal,
       installRoot: root,
@@ -242,7 +176,7 @@ export async function installPinnedArchive(params: Readonly<{
       preserveExistingCurrent: params.managedAcpDefinition !== undefined,
       currentPath: currentRoot(params.installId, params.env),
     });
-    const executablePath = safeExecutablePath(currentRoot(params.installId, params.env), params.asset.executableSubpath);
+    const executablePath = safePinnedArchiveExecutablePath(currentRoot(params.installId, params.env), params.asset.executableSubpath);
     if (!executablePath) return { ok: false, errorMessage: 'Pinned archive executable path is unsafe' };
     return { ok: true, executablePath, version: params.version, integrityDigest: archiveIntegrityDigest, checksum: integrityDigest ? 'verified' : 'not_published' };
   } catch (error) {

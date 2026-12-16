@@ -79,6 +79,10 @@ function parseOrigin(value: string): URL | null {
         const url = new URL(value);
         if (url.protocol === 'http:' && (url.hostname === '127.0.0.1' || url.hostname === '[::1]')
             && url.pathname === '/' && !url.username && !url.password && !url.search && !url.hash && url.port !== '0') return url;
+        // A Unix socket in a caller-private directory the caller removes when it stops serving:
+        // unlike a loopback port, the path is never reused, so an orphaned connector reaches nothing.
+        if (url.protocol === 'unix:' && process.platform !== 'win32' && !url.host && url.pathname.startsWith('/')
+            && !url.search && !url.hash) return url;
     } catch {
         // Caller-owned service origin could not be parsed.
     }
@@ -104,8 +108,10 @@ export async function inspectTemporaryRelayAccess(params: Options & Readonly<{ o
 
 function proveReachable(origin: URL, signal: AbortSignal): Promise<boolean> {
     return new Promise(resolve => {
-        const socket = createConnection({ host: origin.hostname === '[::1]' ? '::1' : origin.hostname,
-            port: Number(origin.port || 80), signal });
+        const socket = origin.protocol === 'unix:'
+            ? createConnection({ path: decodeURIComponent(origin.pathname), signal })
+            : createConnection({ host: origin.hostname === '[::1]' ? '::1' : origin.hostname,
+                port: Number(origin.port || 80), signal });
         socket.once('error', () => resolve(false));
         socket.once('connect', () => { socket.destroy(); resolve(true); });
     });

@@ -25,6 +25,7 @@ import {
 import { resolveLocalServiceHostOrigin } from "@/app/local/services/preview/origin";
 import { log } from '@/utils/logging/log';
 import type { LocalServicePublicPreviewChange } from './changes';
+import type { LocalServicePublicRelayOrigin } from './quickTunnel';
 
 type PublicAccessFailureReason =
     | "exposure_not_found"
@@ -54,6 +55,24 @@ export type LocalServicePublicRuntimeCreateResult =
               | "audit_sink_unavailable"
               | "rate_limit_checker_unavailable";
       }>;
+
+/** A relayed share the runtime has already decided, waiting only for its tunnel. Used once. */
+export type LocalServicePublicExposureAdmission = Readonly<{ kind: "local_service_public_exposure_admission" }>;
+
+type LocalServicePublicExposureCreateInput = Readonly<{
+    preview: LocalServicePreviewResourceV1;
+    requestedMode: LocalServicePublicExposureModeV1;
+    requestedTtlMs: number;
+    actorId: string;
+    sessionAuthorized: boolean;
+    dnsTlsValid: boolean;
+    rateLimitProfileId: string;
+    machineAccessSignal?: AbortSignal;
+    /** Required for `people`: who may open it, already admitted by share eligibility. */
+    audience?: LocalServicePublicExposureAudienceV1;
+    /** Required for `people`: the Happier app origin hosting its landing. */
+    landingBaseUrl?: string;
+}>;
 
 export type LocalServicePublicRuntimeAdmissionResult =
     | Readonly<{ ok: true; admissionUrl: string; expiresAt: number }>
@@ -113,19 +132,20 @@ export type LocalServicePublicRuntimeExchangeResult =
     | Readonly<{ ok: false; reasonCode: PublicExchangeFailureReason }>;
 
 export type LocalServicePublicRuntime = Readonly<{
-    createExposure(input: Readonly<{
-        preview: LocalServicePreviewResourceV1;
-        requestedMode: LocalServicePublicExposureModeV1;
-        requestedTtlMs: number;
-        actorId: string;
-        sessionAuthorized: boolean;
-        dnsTlsValid: boolean;
-        rateLimitProfileId: string;
-        machineAccessSignal?: AbortSignal;
-        /** Required for `people`: who may open it, already admitted by share eligibility. */
-        audience?: LocalServicePublicExposureAudienceV1;
-        /** Required for `people`: the Happier app origin hosting its landing. */
-        landingBaseUrl?: string;
+    /**
+     * Decides a relayed share before its tunnel starts, so a refused share never opens one. The
+     * admission goes to `createExposure` with the opened relay.
+     */
+    admitExposure(input: LocalServicePublicExposureCreateInput): Readonly<{ ok: true; admission: LocalServicePublicExposureAdmission }>
+        | Extract<LocalServicePublicRuntimeCreateResult, { ok: false }>;
+    createExposure(input: LocalServicePublicExposureCreateInput & Readonly<{
+        /**
+         * A Home without a public address: the share's own quick-tunnel origin, in place of an
+         * isolated origin under the configured public address. The share owns it from here on.
+         */
+        relay?: LocalServicePublicRelayOrigin;
+        /** The decision `admitExposure` made for this share; without it the share is decided here. */
+        admission?: LocalServicePublicExposureAdmission;
     }>): LocalServicePublicRuntimeCreateResult;
     /** Decides a signed-in viewer once and mints a one-use admission URL. */
     admitViewer(input: Readonly<{ exposureId: string; viewerAccountId: string }>): Promise<LocalServicePublicRuntimeAdmissionResult>;
@@ -186,6 +206,7 @@ type ExposureEntry = Readonly<{
     viewerTokenHashes: Set<string>;
     actorId: string;
     connections: Set<Readonly<{ close: () => void }>>;
+    relay?: LocalServicePublicRelayOrigin;
 }>;
 
 type AppendAuditEventResult =
@@ -215,8 +236,11 @@ function publicExposureUrl(input: Readonly<{
     exposureOrigin: string;
     exposureId: string;
     secretToken: string | null;
+    /** A relayed share's tunnel host serves only that share; its relay adds the route prefix. */
+    relayed: boolean;
 }>): string {
-    const url = new URL(`/v1/local-services/public/${encodeURIComponent(input.exposureId)}`, input.exposureOrigin);
+    const path = input.relayed ? '/' : `/v1/local-services/public/${encodeURIComponent(input.exposureId)}`;
+    const url = new URL(path, input.exposureOrigin);
     if (input.secretToken) {
         url.searchParams.set("publicToken", input.secretToken);
     }
@@ -339,6 +363,8 @@ export function createLocalServicePublicRuntime(
         // Withdrawal closes disclosure before attempting the external audit boundary.
         entries.delete(exposure.exposureId);
         exposureIdByHostname.delete(new URL(entry.exposureOrigin).hostname);
+        // A relayed share's tunnel ends with it.
+        entry.relay?.close();
         const timer = exposureExpiryTimers.get(exposure.exposureId);
         if (timer !== undefined) clearTimeout(timer);
         exposureExpiryTimers.delete(exposure.exposureId);
@@ -370,21 +396,21 @@ export function createLocalServicePublicRuntime(
         });
     }
 
-    function createExposure(createInput: Readonly<{
-        preview: LocalServicePreviewResourceV1;
-        requestedMode: LocalServicePublicExposureModeV1;
-        requestedTtlMs: number;
-        actorId: string;
-        sessionAuthorized: boolean;
-        dnsTlsValid: boolean;
-        rateLimitProfileId: string;
-        machineAccessSignal?: AbortSignal;
-        audience?: LocalServicePublicExposureAudienceV1;
-        landingBaseUrl?: string;
-    }>): LocalServicePublicRuntimeCreateResult {
+    type AdmittedExposure = Readonly<{
+        decision: Extract<ReturnType<typeof resolveLocalServicePublicExposureDecision>, { ok: true }>;
+        decisionNowMs: number;
+        publicBaseUrl: URL | null;
+        tokenSecret: string | null;
+        landingBase: URL | null;
+    }>;
+    const admittedExposures = new WeakMap<LocalServicePublicExposureAdmission, AdmittedExposure>();
+
+    /** The share's one policy decision. A relayed share is decided before its tunnel starts. */
+    function admit(createInput: LocalServicePublicExposureCreateInput, relayed: boolean):
+        Readonly<{ ok: true; admitted: AdmittedExposure }> | Extract<LocalServicePublicRuntimeCreateResult, { ok: false }> {
         if (createInput.machineAccessSignal?.aborted) return { ok: false, reasonCode: 'session_not_authorized' };
-        const publicBaseUrl = parsePublicBaseUrl(input.publicBaseUrl);
-        if (!publicBaseUrl) {
+        const publicBaseUrl = relayed ? null : parsePublicBaseUrl(input.publicBaseUrl);
+        if (!relayed && !publicBaseUrl) {
             return { ok: false, reasonCode: "invalid_public_base_url" };
         }
 
@@ -399,7 +425,8 @@ export function createLocalServicePublicRuntime(
             nowMs: decisionNowMs,
             previewEligible: true,
             sessionAuthorized: createInput.sessionAuthorized,
-            dnsTlsValid: createInput.dnsTlsValid,
+            // The quick tunnel terminates TLS at Cloudflare for its own host.
+            dnsTlsValid: relayed ? true : createInput.dnsTlsValid,
             rateLimitProfileId: createInput.rateLimitProfileId,
             activeExposureCount: entries.size,
         });
@@ -417,32 +444,59 @@ export function createLocalServicePublicRuntime(
         if (!input.checkRateLimit) {
             return { ok: false, reasonCode: "rate_limit_checker_unavailable" };
         }
-
-        const secretToken = decision.mode === "secret_link" ? generateSecretToken() : null;
         const tokenSecret = nonEmptyString(input.tokenSecret);
-        if ((secretToken || decision.mode === "people") && !tokenSecret) {
+        if ((decision.mode === "secret_link" || decision.mode === "people") && !tokenSecret) {
             return { ok: false, reasonCode: "public_token_secret_missing" };
         }
+        const landingBase = decision.mode === "people" ? parsePublicBaseUrl(createInput.landingBaseUrl) : null;
+        if (decision.mode === "people" && !landingBase) return { ok: false, reasonCode: "public_origin_unavailable" };
+        return { ok: true, admitted: { decision, decisionNowMs, publicBaseUrl, tokenSecret, landingBase } };
+    }
+
+    function admitExposure(createInput: LocalServicePublicExposureCreateInput): ReturnType<LocalServicePublicRuntime["admitExposure"]> {
+        const result = admit(createInput, true);
+        if (!result.ok) return result;
+        const admission: LocalServicePublicExposureAdmission = Object.freeze({ kind: "local_service_public_exposure_admission" });
+        admittedExposures.set(admission, result.admitted);
+        return { ok: true, admission };
+    }
+
+    function createExposure(createInput: Parameters<LocalServicePublicRuntime["createExposure"]>[0]): LocalServicePublicRuntimeCreateResult {
+        const result = createExposureEntry(createInput);
+        // A refused share never opens to anyone; its tunnel ends here.
+        if (!result.ok) createInput.relay?.close();
+        return result;
+    }
+
+    function createExposureEntry(createInput: Parameters<LocalServicePublicRuntime["createExposure"]>[0]): LocalServicePublicRuntimeCreateResult {
+        const admitted = createInput.admission ? admittedExposures.get(createInput.admission) : undefined;
+        if (createInput.admission) admittedExposures.delete(createInput.admission);
+        // Opening the tunnel took time: only the Machine access that admitted the share can have ended since.
+        if (admitted && createInput.machineAccessSignal?.aborted) return { ok: false, reasonCode: 'session_not_authorized' };
+        const result = admitted ? { ok: true as const, admitted } : createInput.admission
+            ? { ok: false as const, reasonCode: "invalid_policy" as const }
+            : admit(createInput, Boolean(createInput.relay));
+        if (!result.ok) return result;
+        const { decision, decisionNowMs, publicBaseUrl, tokenSecret, landingBase } = result.admitted;
+        const secretToken = decision.mode === "secret_link" ? generateSecretToken() : null;
 
         const exposureId = generateExposureId();
         // S-3: an exposed local service serves untrusted content. Minting it on the API origin
         // would put that content same-origin with the API and with every other exposure and
         // preview on the host. Refuse rather than fall back.
-        const exposureOrigin = resolveLocalServiceHostOrigin({
-            publicBaseUrl: publicBaseUrl.toString(),
-            hostOriginBaseDomain: input.hostOriginBaseDomain,
-            resourceId: exposureId,
-        });
+        const exposureOrigin = createInput.relay
+            ? { ok: true as const, origin: createInput.relay.origin }
+            : publicBaseUrl ? resolveLocalServiceHostOrigin({
+                publicBaseUrl: publicBaseUrl.toString(),
+                hostOriginBaseDomain: input.hostOriginBaseDomain,
+                resourceId: exposureId,
+            }) : { ok: false as const };
         if (!exposureOrigin.ok) {
             return { ok: false, reasonCode: "public_origin_unavailable" };
         }
         const issuedAt = decisionNowMs;
-        let landingUrl: string | null = null;
-        if (decision.mode === "people") {
-            const landingBase = parsePublicBaseUrl(createInput.landingBaseUrl);
-            if (!landingBase) return { ok: false, reasonCode: "public_origin_unavailable" };
-            landingUrl = new URL(formatLocalServicePublicPreviewLandingPathV1(exposureId), landingBase).toString();
-        }
+        const landingUrl = landingBase
+            ? new URL(formatLocalServicePublicPreviewLandingPathV1(exposureId), landingBase).toString() : null;
         const parsed = LocalServicePublicExposureV1Schema.safeParse({
             exposureId,
             previewId: createInput.preview.previewId,
@@ -457,6 +511,7 @@ export function createLocalServicePublicRuntime(
                 exposureOrigin: exposureOrigin.origin,
                 exposureId,
                 secretToken,
+                relayed: Boolean(createInput.relay),
             }),
             issuedAt,
             expiresAt: decision.expiresAt,
@@ -486,10 +541,22 @@ export function createLocalServicePublicRuntime(
             viewerTokenHashes: new Set(),
             actorId: createInput.actorId,
             connections: new Set(),
+            ...(createInput.relay ? { relay: createInput.relay } : {}),
         };
         entries.set(exposureId, entry);
         exposureIdByHostname.set(new URL(exposureOrigin.origin).hostname, exposureId);
         scheduleExposureExpiry(exposureId, decisionNowMs);
+        if (createInput.relay) {
+            createInput.relay.bind(exposureId);
+            // A tunnel that ends on its own ends the share. Retiring closes the relay first, so a
+            // share retired for any other reason is already gone when its tunnel settles.
+            void createInput.relay.ended.then(() => {
+                const current = entries.get(exposureId);
+                if (!current || current.relay !== createInput.relay) return;
+                retireExposure(current, { ...current.exposure, state: "stopped", stopReason: "connector_exited" },
+                    { exposureId, action: "revoke", reasonCode: "connector_exited" });
+            });
+        }
         publishExposureChange(entry);
         return { ok: true, exposure };
     }
@@ -710,7 +777,8 @@ export function createLocalServicePublicRuntime(
         audit.entry.admissionTokenHashes.add(hashToken(tokenSecret, admissionToken));
         return {
             ok: true,
-            admissionUrl: publicExposureUrl({ exposureOrigin: entry.exposureOrigin, exposureId: entry.exposure.exposureId, secretToken: admissionToken }),
+            admissionUrl: publicExposureUrl({ exposureOrigin: entry.exposureOrigin, exposureId: entry.exposure.exposureId,
+                secretToken: admissionToken, relayed: Boolean(entry.relay) }),
             expiresAt: entry.exposure.expiresAt,
         };
     }
@@ -825,6 +893,7 @@ export function createLocalServicePublicRuntime(
     }
 
     return {
+        admitExposure,
         createExposure,
         admitViewer,
         resolveExposure,

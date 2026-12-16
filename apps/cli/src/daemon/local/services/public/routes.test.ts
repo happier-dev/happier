@@ -1,8 +1,3 @@
-import { once } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { LocalServicePublicExposureV1, LocalServicePublicPreviewSnapshotV1 } from '@happier-dev/protocol';
@@ -10,7 +5,7 @@ import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/
 import { createDeferred } from '@/testkit/async/deferred';
 
 import { createLocalServicePublicPreviewServerRoutes, LocalServicePublicPreviewCreateRefusal } from './routes';
-import { getTemporaryRelayAccessOffer, openTemporaryRelayAccess } from '@happier-dev/cli-common/relayAccess';
+import { getTemporaryRelayAccessOffer } from '@happier-dev/cli-common/relayAccess';
 import { DaemonLocalServicePublicPreviewCreateRequestV1Schema, DaemonLocalServicePublicPreviewStatusResponseV1Schema } from '@happier-dev/protocol/local/services/public/v1';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -50,86 +45,19 @@ const snapshot: LocalServicePublicPreviewSnapshotV1 = {
 };
 
 describe('createLocalServicePublicPreviewServerRoutes', () => {
-    it.skipIf(process.platform === 'win32')('publishes the stopped Quick Tunnel and closes its loopback origin on connector exit', async () => {
-        const fixture = await mkdtemp(join(tmpdir(), 'happier-quick-tunnel-exit-'));
-        const connector = join(fixture, 'connector');
-        const exitFile = join(fixture, 'exit');
-        const lifetime = new AbortController();
-        const server = createServer((_request, response) => response.end('quick-tunnel-fixture'));
-        let closePromise: Promise<void> | undefined;
-        const close = () => closePromise ??= new Promise<void>(resolve => server.close(() => resolve()));
-        let connectorSettled: Promise<unknown> | undefined;
-        const publishStopped = vi.fn();
-        try {
-            await writeFile(connector, `#!/bin/sh
-set -eu
-printf '%s\n' 'INF | https://process-exit.trycloudflare.com |' >&2
-printf '%s\n' 'INF Registered tunnel connection connIndex=0 protocol=quic' >&2
-while [ ! -f "\${0%/*}/exit" ]; do sleep 0.02; done
-exit 7
-`, { mode: 0o700 });
-            server.listen(0, '127.0.0.1');
-            await once(server, 'listening');
-            const address = server.address();
-            if (!address || typeof address === 'string') throw new Error('Expected the loopback preview address');
-            const url = `http://127.0.0.1:${address.port}`;
-            const routes = createLocalServicePublicPreviewServerRoutes({ token: 'fixture-token', accountId: 'owner',
-                homeEnabled: () => false, temporary: {
-                    machineId: exposure.machineId, signal: lifetime.signal, isEnabled: provider => provider === 'cloudflareQuick',
-                    inspect: async () => ({ kind: 'available' }),
-                    acquire: async () => ({ url, signal: lifetime.signal, close }),
-                    async open(id, origin, signal) {
-                        const opened = await openTemporaryRelayAccess({ provider: { kind: 'builtin', id }, origin, signal,
-                            ctx: { env: process.env,
-                                resolveCloudflared: async () => ({ ok: true, executablePath: connector }) } });
-                        if (opened.kind === 'ready') connectorSettled = opened.handle.settled;
-                        return opened;
-                    },
-                    publishStopped,
-                },
-            });
-            const binding = { machineId: exposure.machineId, sessionId: exposure.sessionId, previewId: exposure.previewId };
-            const created = await routes.createExposure({ ...binding, temporaryProvider: 'cloudflareQuick', mode: 'public',
-                ttlMs: 60_000, confirmation: { acknowledged: true } });
-            expect(created.exposure.state).toBe('active');
-            const served = await fetch(url, { headers: { connection: 'close' } });
-            expect(await served.text()).toBe('quick-tunnel-fixture');
-            const closed = once(server, 'close');
-            await writeFile(exitFile, '');
-            await expect(connectorSettled).resolves.toMatchObject({ reason: 'connector_exited', exitCode: 7 });
-            await closed;
-            expect(publishStopped).toHaveBeenCalledExactlyOnceWith({
-                actorAccountId: 'owner',
-                previewId: binding.previewId,
-                exposureId: created.exposure.exposureId,
-            });
-            expect((await routes.getStatus(binding)).exposures).toEqual([
-                expect.objectContaining({ state: 'stopped', stopReason: 'connector_exited' }),
-            ]);
-            expect(routes.readNativeRoutes?.('owner')).toEqual([]);
-            await expect(routes.copyUrl({ ...binding, exposureId: created.exposure.exposureId })).rejects.toThrow();
-            await expect(fetch(url)).rejects.toThrow();
-        } finally {
-            lifetime.abort();
-            await connectorSettled;
-            await close();
-            await rm(fixture, { recursive: true, force: true });
-        }
-    });
-
     it('opens an explicitly selected temporary route against the admitted preview and settles on connector exit', async () => {
         const origin = new AbortController();
         const { promise: settled, resolve: settle } = createDeferred<{ reason: 'connector_exited' }>();
         const close = vi.fn(async () => {});
         const acquire = vi.fn(async () => ({ url: 'http://127.0.0.1:39101', signal: origin.signal, close }));
         const open = vi.fn(async () => ({ kind: 'ready' as const, handle: {
-            route: { url: 'https://fixture.trycloudflare.com', audience: 'public' as const, testOnly: true },
+            route: { url: 'https://macbook.fixture.ts.net', audience: 'tailnet' as const, testOnly: false },
             settled, stop: async () => ({ reason: 'stopped_by_request' as const }),
         } }));
         const post = vi.fn(async () => { throw new Error('Unexpected Home HTTP request'); });
         const routes = createLocalServicePublicPreviewServerRoutes({ token: 'fixture-token', accountId: 'account_owner', homeEnabled: () => false,
             http: { post, async delete() { throw new Error('Unexpected revoke'); } },
-            temporary: { machineId: exposure.machineId, signal: origin.signal, isEnabled: provider => provider === 'cloudflareQuick',
+            temporary: { machineId: exposure.machineId, signal: origin.signal, isEnabled: provider => provider === 'tailscaleServe',
                 describe: id => getTemporaryRelayAccessOffer({ kind: 'builtin', id }),
                 acquire, open, inspect: async () => ({ kind: 'available' }), now: () => 5_000 },
         });
@@ -138,15 +66,15 @@ exit 7
             protocolVersion: 1, snapshot: await routes.getStatus(binding),
         });
         expect(available.snapshot.temporaryOffers).toEqual([
-            { provider: 'cloudflareQuick', audience: 'public', testOnly: true, availability: 'available' },
+            { provider: 'tailscaleServe', audience: 'tailnet', testOnly: false, availability: 'available' },
         ]);
-        const created = await routes.createExposure({ ...binding, temporaryProvider: 'cloudflareQuick', mode: 'public', ttlMs: 60_000,
+        const created = await routes.createExposure({ ...binding, temporaryProvider: 'tailscaleServe', mode: 'public', ttlMs: 60_000,
             confirmation: { acknowledged: true } });
-        expect(created.exposure).toMatchObject({ publicUrl: 'https://fixture.trycloudflare.com', state: 'active',
-            temporaryRoute: { provider: 'cloudflareQuick', audience: 'public', testOnly: true } });
-        expect(acquire).toHaveBeenCalledWith(expect.objectContaining({ ...binding, temporaryProvider: 'cloudflareQuick' }), undefined);
-        expect(open).toHaveBeenCalledWith('cloudflareQuick', expect.objectContaining({ url: 'http://127.0.0.1:39101' }), undefined);
-        expect(routes.readNativeRoutes?.('account_owner')).toEqual([{ kind: 'visible', audience: 'public',
+        expect(created.exposure).toMatchObject({ publicUrl: 'https://macbook.fixture.ts.net', state: 'active',
+            temporaryRoute: { provider: 'tailscaleServe', audience: 'tailnet', testOnly: false } });
+        expect(acquire).toHaveBeenCalledWith(expect.objectContaining({ ...binding, temporaryProvider: 'tailscaleServe' }), undefined);
+        expect(open).toHaveBeenCalledWith('tailscaleServe', expect.objectContaining({ url: 'http://127.0.0.1:39101' }), undefined);
+        expect(routes.readNativeRoutes?.('account_owner')).toEqual([{ kind: 'visible', audience: 'tailnet',
             target: { ...binding, exposureId: created.exposure.exposureId },
         }]);
         expect(routes.readNativeRoutes?.('account_other')).toEqual([{ kind: 'restricted' }]);

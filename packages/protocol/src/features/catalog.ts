@@ -448,7 +448,7 @@ const FEATURE_CATALOG_DEFINITION = {
     representation: 'server',
   },
   'localServices.temporaryPreview.quickTunnel': {
-    description: 'Explicit public Quick Tunnel sharing when the Home has no isolated public origin.',
+    description: 'Home shares reached through a per-share quick tunnel when the Home has no isolated public origin.',
     defaultFailMode: 'fail_closed',
     dependencies: ['localServices.temporaryPreview'],
     representation: 'server',

@@ -1,7 +1,7 @@
-import type { DaemonLocalServicePublicPreviewCreateRequestV1, DaemonLocalServicePublicPreviewRevokeRequestV1, DaemonLocalServicePublicPreviewStatusRequestV1, LocalServicePublicExposureAudienceV1, LocalServicePublicExposureModeV1, LocalServicePublicExposureV1, LocalServicePublicPreviewSnapshotV1 } from '@happier-dev/protocol/local/services/public/v1';
+import type { DaemonLocalServicePublicPreviewCreateRequestV1, DaemonLocalServicePublicPreviewRevokeRequestV1, DaemonLocalServicePublicPreviewStatusRequestV1, LocalServicePublicExposureAudienceV1, LocalServicePublicExposureV1, LocalServicePublicPreviewSnapshotV1 } from '@happier-dev/protocol/local/services/public/v1';
 import type { LocalServicePreviewResourceV1 } from '@happier-dev/protocol/local/services/preview/v1';
 import { localServicePreviewDirectBindingV1 } from '@happier-dev/protocol/local/services/preview/v1';
-import { LocalServiceTemporaryPreviewAdmissionV1Schema, type LocalServiceTemporaryProviderV1 } from '@happier-dev/protocol/local/services/public/v1';
+import { LocalServiceTemporaryPreviewAdmissionV1Schema, type LocalServiceShareTemporaryProviderV1 } from '@happier-dev/protocol/local/services/public/v1';
 import type { LocalServicePreviewRuntime } from '@/app/local/services/preview/runtime';
 import { isDeepStrictEqual } from 'node:util';
 import { DaemonLocalServicePublicPreviewCreateRequestV1Schema, DaemonLocalServicePublicPreviewRevokeRequestV1Schema, DaemonLocalServicePublicPreviewStatusRequestV1Schema, DaemonLocalServicePublicPreviewStatusResponseV1Schema, isLocalServicePublicPreviewCreateConfirmed, LocalServicePublicPreviewAdmissionResponseV1Schema, resolveLocalServicePublicPreviewCreateFailureV1 } from '@happier-dev/protocol/local/services/public/v1';
@@ -36,10 +36,12 @@ import type {
     LocalServicePublicRuntime,
     LocalServicePublicRuntimeAccessResult,
     LocalServicePublicRuntimeAdmissionResult,
-    LocalServicePublicRuntimeCreateResult,
+    LocalServicePublicExposureAdmission,
     LocalServicePublicRuntimeExchangeResult,
 } from "@/app/local/services/public/runtime";
 import { resolveLocalServicePublicHostBindingFailure } from "@/app/local/services/public/runtime";
+import type { LocalServicePublicRelayOrigin, OpenLocalServicePublicRelayOrigin } from "@/app/local/services/public/quickTunnel";
+import { readLocalServicePublicRelayRequest } from "@/app/local/services/public/relayIngress";
 import {
     localServicePublicTokenCookiePath,
     readLocalServicePublicQueryToken,
@@ -66,18 +68,17 @@ export type RegisterLocalServicePublicRoutesOptions = Readonly<{
         authentication: SessionAccessAuthentication;
     }>) => boolean | Promise<boolean>;
     getStatus?: (request: DaemonLocalServicePublicPreviewStatusRequestV1) => LocalServicePublicPreviewSnapshotV1;
-    createExposure: (input: Readonly<{
-        preview: LocalServicePreviewResourceV1;
-        requestedMode: LocalServicePublicExposureModeV1;
-        requestedTtlMs: number;
-        actorId: string;
-        sessionAuthorized: boolean;
-        dnsTlsValid: boolean;
-        rateLimitProfileId: string;
-        machineAccessSignal?: AbortSignal;
-        audience?: LocalServicePublicExposureAudienceV1;
-        landingBaseUrl?: string;
-    }>) => LocalServicePublicRuntimeCreateResult;
+    createExposure: LocalServicePublicRuntime["createExposure"];
+    /**
+     * A Home without a public address reaches its shares through one quick tunnel each. `use` is
+     * the request Home's feature decision; `open` starts the tunnel for one share.
+     */
+    quickTunnel?: Readonly<{
+        use: (request: object) => Promise<boolean>;
+        /** The runtime's decision for a relayed share, made before its tunnel starts. */
+        admit: LocalServicePublicRuntime["admitExposure"];
+        open: OpenLocalServicePublicRelayOrigin;
+    }>;
     /** Share eligibility for a `people` audience, decided by the canonical resource-grant owner. */
     validateAudience?: (input: Readonly<{ actorAccountId: string; ownerAccountId: string; audience: LocalServicePublicExposureAudienceV1 }>) => Promise<boolean>;
     /** The Happier app origin serving the `people` landing, for the request's Home. */
@@ -97,7 +98,7 @@ export type RegisterLocalServicePublicRoutesOptions = Readonly<{
     openTunnel?: OpenLocalServicePreviewTunnel;
     /** The request is the one being served, so the decision reads that request's Home configuration. */
     featureEnabled?: (request: object) => boolean | Promise<boolean>;
-    temporaryAdmission?: (request: object, provider: LocalServiceTemporaryProviderV1) =>
+    temporaryAdmission?: (request: object, provider: LocalServiceShareTemporaryProviderV1) =>
         { maxTtlMs?: number } | null | Promise<{ maxTtlMs?: number } | null>;
     observability?: LocalServicePublicWebSocketUpgradeOptions["observability"];
     proxyHttp?: (input: Parameters<typeof proxyLocalServicePreviewHttpRequest>[0]) => Promise<ProxyLocalServicePreviewHttpRequestResult>;
@@ -108,6 +109,8 @@ export type RegisterLocalServicePublicRoutesOptions = Readonly<{
 }>;
 
 type RouteRequest = Readonly<{
+    /** The Node request, which carries a relayed share's ingress facts. */
+    raw?: object;
     method?: string;
     protocol?: string;
     ip?: string;
@@ -283,7 +286,8 @@ function createPublicHttpRequest(request: RouteRequest, configuredExternalProtoc
         body: bodyChunks(request.body),
         signal,
         externalProtocol: resolveLocalServiceExternalProtocol({
-            requestIsSecure: request.protocol === "https",
+            // The quick tunnel serves its host over https.
+            requestIsSecure: request.protocol === "https" || Boolean(readLocalServicePublicRelayRequest(request.raw)),
             configured: configuredExternalProtocol,
         }),
     };
@@ -498,14 +502,7 @@ async function handleCreateExposure(
         const landingBaseUrl = createRequest.mode === 'people'
             ? await options.resolveLandingBaseUrl?.(request).catch(() => null) ?? undefined : undefined;
 
-        const currentPreview = options.resolvePreview(createRequest.previewId);
-        if (!currentPreview || !previewMatchesCreateRequest(currentPreview, createRequest)) {
-            sendError(reply, 403, 'public_preview_denied', 'preview_binding_mismatch');
-            return;
-        }
-
-        const result = options.createExposure({
-            preview: currentPreview,
+        const shareInput = {
             requestedMode: createRequest.mode,
             requestedTtlMs: createRequest.ttlMs,
             actorId: actorId ?? "unknown",
@@ -515,7 +512,33 @@ async function handleCreateExposure(
             machineAccessSignal: mintAccess?.signal,
             ...(audience ? { audience } : {}),
             ...(landingBaseUrl ? { landingBaseUrl } : {}),
-        });
+        };
+        let relayed: Readonly<{ relay: LocalServicePublicRelayOrigin; admission: LocalServicePublicExposureAdmission }> | undefined;
+        if (options.quickTunnel && await options.quickTunnel.use(request).catch(() => false)) {
+            // A share the policy refuses never starts a tunnel.
+            const admitted = options.quickTunnel.admit({ preview, ...shareInput });
+            if (!admitted.ok) {
+                const failure = resolveLocalServicePublicPreviewCreateFailureV1(admitted.reasonCode);
+                sendError(reply, failure.statusCode, failure.error, failure.reasonCode);
+                return;
+            }
+            const opened = await options.quickTunnel.open(createDownstreamAbortSignal(reply));
+            if (!opened.ok) {
+                const failure = resolveLocalServicePublicPreviewCreateFailureV1(opened.reasonCode);
+                sendError(reply, failure.statusCode, failure.error, failure.reasonCode);
+                return;
+            }
+            relayed = { relay: opened.relay, admission: admitted.admission };
+        }
+
+        const currentPreview = options.resolvePreview(createRequest.previewId);
+        if (!currentPreview || !previewMatchesCreateRequest(currentPreview, createRequest)) {
+            relayed?.relay.close();
+            sendError(reply, 403, 'public_preview_denied', 'preview_binding_mismatch');
+            return;
+        }
+
+        const result = options.createExposure({ preview: currentPreview, ...shareInput, ...relayed });
         if (!result.ok) {
             const failure = resolveLocalServicePublicPreviewCreateFailureV1(result.reasonCode);
             sendError(reply, failure.statusCode, failure.error, failure.reasonCode);
@@ -673,7 +696,8 @@ export async function handleLocalServicePublicHttpRequest(
             search: serializeQuery(request.query),
             rawToken: exchanged.rawToken,
             hostExposure,
-            hostPath: !pathExposureId,
+            // A share's relay prefixes its routes itself; the browser only ever sees the tunnel host's paths.
+            hostPath: !pathExposureId || readLocalServicePublicRelayRequest(request.raw) !== null,
         }, options.externalProtocol);
         return undefined;
     }

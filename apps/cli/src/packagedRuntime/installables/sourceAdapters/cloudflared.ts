@@ -1,46 +1,21 @@
 import { AgentCliDownloadError } from '@happier-dev/cli-common/agents';
-import type { CloudflaredExecutableAvailability } from '@happier-dev/cli-common/relayAccess';
+import { CLOUDFLARED_RELEASE_ASSET_NAMES, cloudflaredExecutableSubpath, resolveCloudflaredExecutable as resolveSharedCloudflaredExecutable } from '@happier-dev/cli-common/relayAccess';
 import { CLOUDFLARED_RECIPE_REF_V1 } from '@happier-dev/protocol/machines/setup/machineRecipeReferenceV1';
 import { GitHubReleaseRateLimitError } from '@happier-dev/release-runtime/github';
-import {
-    hasPinnedArchiveManagedInstall, installPinnedArchive, readPinnedArchiveManagedVersion, resolveInstalledPinnedArchiveExecutable,
-    type PinnedArchiveInstallResult,
-} from './pinnedArchive';
+import { configuration } from '@/configuration';
+import { installPinnedArchive, type PinnedArchiveInstallResult } from './pinnedArchive';
 import { resolveStableGitHubReleaseArchive } from './stableGitHubReleaseArchive';
 
 const { recipeId: installId } = CLOUDFLARED_RECIPE_REF_V1;
 
-const assetNames: Readonly<Record<string, string>> = {
-    'linux-x64': 'cloudflared-linux-amd64',
-    'linux-arm64': 'cloudflared-linux-arm64',
-    'darwin-x64': 'cloudflared-darwin-amd64.tgz',
-    'darwin-arm64': 'cloudflared-darwin-arm64.tgz',
-    'win32-x64': 'cloudflared-windows-amd64.exe',
-};
+const assetNames = CLOUDFLARED_RELEASE_ASSET_NAMES;
+const executableSubpath = cloudflaredExecutableSubpath;
 
 type Target = Readonly<{ platform?: string; arch?: string; env?: NodeJS.ProcessEnv }>;
-type Availability = Exclude<CloudflaredExecutableAvailability, { ok: true }>
-    | Readonly<{ ok: true; executablePath: string; version: string }>;
 
-function executableSubpath(platform: string): string {
-    return platform === 'win32' ? 'cloudflared.exe' : 'cloudflared';
-}
-
-/** The local receipt and executable integrity check describe the same managed installation. */
-export async function resolveCloudflaredExecutable({ platform = process.platform, arch = process.arch, env }: Target = {})
-    : Promise<Availability> {
-    const target = `${platform}-${arch}`;
-    if (!assetNames[target]) return { ok: false, errorCode: 'cloudflared_unsupported_platform' };
-    const installed = await readPinnedArchiveManagedVersion({ installId, env });
-    const version = installed?.version.endsWith(`-${target}`) ? installed.version.slice(0, -target.length - 1) : null;
-    if (installed && version && /^\d+\.\d+\.\d+$/.test(version)) {
-        const executablePath = await resolveInstalledPinnedArchiveExecutable({
-            installId, executableSubpath: executableSubpath(platform), version: installed.version, platform, env,
-        });
-        if (executablePath) return { ok: true, executablePath, version };
-    }
-    return { ok: false, errorCode: await hasPinnedArchiveManagedInstall({ installId, env })
-        ? 'cloudflared_install_conflict' : 'cloudflared_setup_required' };
+/** The CLI's own Happier home is the default install location; the resolver itself is shared with the Home. */
+export function resolveCloudflaredExecutable({ env, ...target }: Target = {}) {
+    return resolveSharedCloudflaredExecutable({ ...target, env: env ?? { ...process.env, HAPPIER_HOME_DIR: configuration.happyHomeDir } });
 }
 
 /** Invoked by the reviewed Machine Setup effect on the enrolled daemon user. */

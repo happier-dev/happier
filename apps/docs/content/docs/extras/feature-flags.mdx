@@ -142,7 +142,7 @@ behaviour but still needs the server to advertise the capability.
 | `localServices.preview` | Private session-scoped local service preview resources and UI surfaces. | server | `localServices.inventory` | `HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED` |
 | `localServices.publicPreview` | Explicit public exposure for selected local service previews. | server | `localServices.preview` | `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED` |
 | `localServices.temporaryPreview` | Explicit sharing of local service previews through a temporary native provider. | server | `localServices.preview` | — |
-| `localServices.temporaryPreview.quickTunnel` | Explicit public Quick Tunnel sharing when the Home has no isolated public origin. | server | `localServices.temporaryPreview` | — |
+| `localServices.temporaryPreview.quickTunnel` | Home shares reached through a per-share quick tunnel when the Home has no isolated public origin. | server | `localServices.temporaryPreview` | — |
 | `machines` | Machine control-plane transport capabilities. | client | — | — |
 | `machines.accessClassRead` | Machine Access class projection through the CORS-allowed read header. | server | `machines` | — |
 | `machines.liveStream` | Machine live stream control plane. | client | `machines` | — |

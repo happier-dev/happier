@@ -31,6 +31,12 @@ import { LocalServicePreviewAudienceEditor } from './LocalServicePreviewAudience
 export type LocalServiceExposureDecision = Readonly<Pick<DaemonLocalServicePublicPreviewCreateRequestV1,
     'mode' | 'ttlMs' | 'audience' | 'temporaryProvider'>>;
 
+/**
+ * How the Home reaches the people a share is for: its own public address, or (with none) a quick
+ * tunnel the Home opens for that one share. Either way the share keeps its audience and sign-in.
+ */
+export type LocalServiceExposureHomeRoute = 'publicAddress' | 'quickTunnel';
+
 export type LocalServiceExposureModeChoice = Readonly<{
     mode: LocalServicePublicExposureModeV1;
     label: string;
@@ -116,6 +122,7 @@ type ExposureSheetProps = CustomModalInjectedProps & Readonly<{
     ttlChoices: readonly LocalServiceExposureTtlChoice[];
     temporaryOffers?: readonly LocalServiceTemporaryAddressOffer[];
     homeUnavailableSubtitle?: string | null;
+    homeRoute?: LocalServiceExposureHomeRoute;
     testIDPrefix: string;
     /** The Home whose people directory a people share picks from. */
     serverId?: string;
@@ -149,6 +156,9 @@ const LocalServiceExposureSheet: React.FC<ExposureSheetProps> = (props) => {
         }
         return tabs;
     }, [modeChoices, temporaryOffers]);
+    const homeRouteLine = props.homeRoute === 'quickTunnel' ? t('localServices.publicPreview.temporary.homeQuickTunnel')
+        : props.homeRoute === 'publicAddress' ? t('localServices.publicPreview.temporary.homePublicAddress', { service: props.serviceTitle })
+        : undefined;
     const routesFor = (choice: ExposureAudienceChoice): readonly SelectionTile<ExposureRouteChoice>[] => {
         const homeAdmits = modeChoices.some((candidate) => candidate.mode === choice);
         const routes = (temporaryOffers ?? []).filter((offer) => offerReaches(offer, choice))
@@ -163,7 +173,8 @@ const LocalServiceExposureSheet: React.FC<ExposureSheetProps> = (props) => {
         const home: SelectionTile<ExposureRouteChoice> = {
             id: 'home',
             title: t('localServices.publicPreview.temporary.home'),
-            subtitle: homeAdmits ? undefined : props.homeUnavailableSubtitle ?? undefined,
+            subtitle: homeAdmits ? homeRouteLine : props.homeUnavailableSubtitle ?? undefined,
+            ...(homeAdmits ? { note: t('localServices.publicPreview.temporary.homeNote') } : {}),
             disabled: !homeAdmits,
         };
         // Home cannot give a tailnet address; where it could give a public one but is off, it says why, last.
@@ -210,12 +221,10 @@ const LocalServiceExposureSheet: React.FC<ExposureSheetProps> = (props) => {
         onClose();
     }, [onClose, onResolve]);
 
-    const commitTitle = temporaryRoute?.provider === 'cloudflareQuick'
-        ? t('localServices.publicPreview.temporary.startTunnel') : t('common.share');
     const footer = React.useMemo(() => <ModalCardFooterActions cancel={{ onPress: cancel, testID: `${props.testIDPrefix}-cancel` }}
         note={t('localServices.publicPreview.consequenceRevoke')}>
-        <RoundButton testID={`${props.testIDPrefix}-commit`} title={commitTitle} disabled={!canCommit} onPress={commit} />
-    </ModalCardFooterActions>, [cancel, canCommit, commit, commitTitle, props.testIDPrefix]);
+        <RoundButton testID={`${props.testIDPrefix}-commit`} title={t('common.share')} disabled={!canCommit} onPress={commit} />
+    </ModalCardFooterActions>, [cancel, canCommit, commit, props.testIDPrefix]);
     useModalCardChrome(props.setChrome, {
         kind: 'card', title: t('localServices.publicPreview.confirmTitle', { service: props.serviceTitle }),
         phonePresentation: 'sheet', bodyScroll: 'auto', footer,
@@ -252,7 +261,8 @@ const LocalServiceExposureSheet: React.FC<ExposureSheetProps> = (props) => {
                     testID={`${props.testIDPrefix}-audience`} />
             ) : null}
 
-            {temporaryOffers?.length ? (
+            {/* How it reaches them, even when the Home is the only way: the line under it says through what. */}
+            {routes.length > 0 ? (
                 <View style={styles.choice}>
                     <Text style={styles.choiceLabel}>{t('localServices.publicPreview.temporary.chooseAddress')}</Text>
                     <SelectionTiles
@@ -304,6 +314,7 @@ export async function showLocalServiceExposureSheet(params: Readonly<{
     ttlChoices: readonly LocalServiceExposureTtlChoice[];
     temporaryOffers?: readonly LocalServiceTemporaryAddressOffer[];
     homeUnavailableSubtitle?: string | null;
+    homeRoute?: LocalServiceExposureHomeRoute;
     testIDPrefix?: string;
     serverId?: string;
 }>): Promise<LocalServiceExposureDecision | null> {
@@ -318,6 +329,7 @@ export async function showLocalServiceExposureSheet(params: Readonly<{
             ttlChoices: params.ttlChoices,
             temporaryOffers: params.temporaryOffers,
             homeUnavailableSubtitle: params.homeUnavailableSubtitle,
+            ...(params.homeRoute ? { homeRoute: params.homeRoute } : {}),
             testIDPrefix,
             ...(params.serverId ? { serverId: params.serverId } : {}),
             onResolve: deferred.resolve,
