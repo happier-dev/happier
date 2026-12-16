@@ -71,12 +71,27 @@ async function installSharedCodexProbe(f: Awaited<ReturnType<typeof fixture>>) {
   return probe;
 }
 
+const workspaceAccessDenied = {
+  ok: false,
+  code: 'invalid_directory',
+  launchError: {
+    kind: 'launch_error',
+    code: 'workspace_access_denied',
+    failureCause: {
+      code: 'workspace_access_denied',
+      failureReason: 'workspace_preparation_failed',
+      phase: 'workspace',
+    },
+    message: expect.any(String),
+  },
+};
+
 describe.skipIf(process.platform !== 'linux')('installed Machine filesystem native member receiver (simulated UIDs and RunAs)', () => {
   it('retains a shared Use requesters refused folder and worker UID in the daemon log', async () => {
     const f = await fixture({ legacy: true });
     const warnings = vi.spyOn(logger, 'warnLocalFile');
     expect(await f.invokeFromHome(RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT,
-      { directory: { kind: 'path', path: f.foreign } })).toEqual({ ok: false, code: 'invalid_directory' });
+      { directory: { kind: 'path', path: f.foreign } })).toEqual(workspaceAccessDenied);
     expect(warnings).toHaveBeenCalledWith('[sessionCreation] Directory preflight refused', expect.objectContaining({
       branch: 'directory_readiness', directoryKind: 'path', requestedDirectory: f.foreign,
       directory: f.foreign, effectiveUid: 2402, transportRequestId: 'filesystem-native-1',
@@ -120,7 +135,7 @@ describe.skipIf(process.platform !== 'linux')('installed Machine filesystem nati
     const f = await fixture({ accountId: 'requester' });
     const result = await f.invokeFromHome(RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT,
       { directory: { kind: 'path', path: denied ? f.foreign : '~' } }, 'requester');
-    expect(result).toEqual(denied ? { ok: false, code: 'invalid_directory' } : {
+    expect(result).toEqual(denied ? workspaceAccessDenied : {
       ok: true, directory: f.identity.home, directoryKind: 'path', directoryCreationRequired: false, checkout: null,
     });
     assertNativeInvocation(f);
