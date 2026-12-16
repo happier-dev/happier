@@ -487,6 +487,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   /** Receives the exact dispatch boundary for Home-owned HTTP Actions. */
   onAccountServerRequestIssued?: () => void;
   onApprovalRequested?: Parameters<typeof CreateCliActionExecutor>[0]['onApprovalRequested'];
+  onPublicLinkIssued?: Parameters<typeof CreateCliActionExecutor>[0]['onPublicLinkIssued'];
   managedAcquireSignInCustody?: Parameters<typeof CreateCliActionExecutor>[0]['managedAcquireSignInCustody'];
   /**
    * Stored-content material this composition already holds for one exact
@@ -906,6 +907,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       ...cryptoContext,
       ...(onApprovalRequested ? { onApprovalRequested } : {}),
       ...(credentials.encryptionUnavailable ? { approvalCustodyCredentials: params.credentials } : {}),
+      ...(!requesterManagedExec && params.onPublicLinkIssued ? { onPublicLinkIssued: params.onPublicLinkIssued } : {}),
       ...(requesterManagedExec ? { reviewManagedExecForRemoteDispatch: true } : {}),
       ...(params.happyHomeDir ? { happyHomeDir: params.happyHomeDir } : {}),
       ...(personalSavedSecretActionExecute ? { personalSavedSecretActionExecute } : {}),

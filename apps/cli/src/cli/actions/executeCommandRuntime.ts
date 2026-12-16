@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { writeFile } from 'node:fs/promises';
 
 import chalk from 'chalk';
 
-import type { ActionExecuteResult, ActionId } from '@happier-dev/protocol';
+import type { ActionExecuteResult, ActionId, ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol';
+import { ARTIFACT_PUBLIC_LINK_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecsAsync';
 import { readMissingActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
@@ -17,11 +19,11 @@ import type { z } from 'zod/mini';
 
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readActiveMachineId, readRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
-import { printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
+import { printJsonEnvelope, writeJsonStdout, writeLineAndWaitForStdout } from '@/cli/output/jsonEnvelope';
 import type { executeSessionMcpAction } from '@/cli/commands/toolsSessionMcp';
 import { hasSessionMcpContext } from '@/mcp/runtime/sessionMcpLocalContext';
 import { projectCliActionFailure } from '@/cli/commands/session/shared/projectCliActionFailure';
-import { tryHandleApprovalRequestCreated } from '@/cli/commands/session/shared/tryHandleApprovalRequestCreated';
+import { isApprovalRequestCreatedResult, tryHandleApprovalRequestCreated } from '@/cli/commands/session/shared/tryHandleApprovalRequestCreated';
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import {
@@ -236,6 +238,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
   agentBridgeSessionId?: string;
 }>): Promise<void> {
   const { command, json, parsed, getHelp } = params;
+  const isArtifactPublicLinkCreate = command.actionId === ARTIFACT_PUBLIC_LINK_CREATE_ACTION_ID_V1;
   const presentation = await loadActionCliPresentation(command.actionId);
   const kind = presentation?.envelopeKind?.(command) ?? actionCliEnvelopeKind(command.path);
 
@@ -258,6 +261,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
     ? await import('@/agent/tools/happierTools/actionToolContext')
     : null;
   const isSessionMcp = params.agentBridgeSessionId !== undefined || deps.hasSessionMcpContextFn();
+  const linkJson = isArtifactPublicLinkCreate && json && !isSessionMcp;
   const serverIdSuppliedInInput = (parsed.canonicalBase !== null && Object.prototype.hasOwnProperty.call(parsed.canonicalBase, 'serverId'))
     || Object.prototype.hasOwnProperty.call(parsed.callerOverlay, 'serverId');
   const needsTransportServerIdBinding = !isSessionMcp
@@ -458,16 +462,22 @@ export async function runParsedActionCliCommand(params: Readonly<{
       return serverFeaturesSnapshotPromise;
     };
     const { createCliActionApprovalPresenter } = await import('./createCliActionApprovalPresenter');
+    const terminal = isArtifactPublicLinkCreate && !json && !isSessionMcp ? await import('@/terminal/prompts/promptInput') : null;
     const executorOptions = {
       credentials,
       shareAccountEncryptionModeCache: true,
-      onApprovalRequested: createCliActionApprovalPresenter({
+      ...(!linkJson ? { onApprovalRequested: createCliActionApprovalPresenter({
         actionId: command.actionId,
         json,
         envelopeKind: kind,
         credentialToken: credentials.token,
         getInput: () => input,
-      }),
+      }) } : {}),
+      ...(terminal?.isInteractiveTerminal() ? {
+        // The prompt can use /dev/tty with redirected stdout on POSIX. Keep the link on that terminal.
+        onPublicLinkIssued: ({ url }: ArtifactPublicLinkIssuedV1) => process.stdout.isTTY
+          ? writeLineAndWaitForStdout(url) : writeFile('/dev/tty', `${url}\n`),
+      } : {}),
       ...(serverIdentityId ? { serverIdentityId } : {}),
       readCredentials: fixedServer
         ? () => deps.readCredentialsForServerIdFn(fixedServer.serverId)
@@ -666,6 +676,12 @@ export async function runParsedActionCliCommand(params: Readonly<{
   const finiteOutcome = isProjectComputeTerminalWait ? await import('./finiteOutcome') : null;
   const payload = result.ok ? unwrapCliActionSuccessPayload(result.result) : undefined;
   if (result.ok) {
+    if (linkJson && isApprovalRequestCreatedResult(payload)) {
+      await reportFailure({ json, kind, failure: { errorCode: 'approval_required',
+        errorMessage: 'Create the link in the Happier app or an interactive terminal to approve and receive it.' },
+        extraFields: { artifactId: payload.artifactId }, humanSuffix: null, unexpected: false, help: null });
+      return;
+    }
     if (await tryHandleApprovalRequestCreated({ envelopeKind: kind, json, result: payload, automationNotices: result.automationNotices,
       executionPlacement: resolveActionExecutionPlacementForInput(command.spec, input, undefined, bridgeSessionId ? 'agent' : 'cli'),
       ...(finiteOutcome ? { exitCode: finiteOutcome.finiteActionExitCode('approval_waiting') } : {}) })) return;
@@ -699,6 +715,13 @@ export async function runParsedActionCliCommand(params: Readonly<{
       unexpected: false,
       help: null,
     });
+    return;
+  }
+
+  if (linkJson && !(payload && typeof payload === 'object' && 'url' in payload && typeof payload.url === 'string')) {
+    await reportFailure({ json, kind, failure: { errorCode: 'public_link_delivery_unavailable',
+      errorMessage: 'Check the Artifact’s Share sheet for the link and its revocation controls.' },
+      extraFields: null, humanSuffix: null, unexpected: false, help: null });
     return;
   }
 

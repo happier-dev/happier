@@ -574,14 +574,22 @@ describe('keyholding Artifact public-link Actions', () => {
     await expect(execute({ actionId: 'artifact.public_link.revoke', input: { artifactId: 'artifact-1', shareId: 'share-1' } })).rejects.toMatchObject({ code: 'public_share_subject_mismatch' });
     expect(requests).toEqual(['POST', 'GET']);
   });
-  it('does not disclose a local custody failure after the Home committed creation', async () => {
+  it('reports creation and allows revocation without disclosing a private delivery failure', async () => {
+    let secret: string | undefined;
     const execute = createArtifactPublicLinkActionsV1({
       read: async () => ({ artifactId: 'artifact-1', access: 'owner', header: {}, encryptionMode: 'plain', dataKey: null }),
       randomBytes: length => new Uint8Array(length).fill(1),
       request: async () => ({ publicShare, viewerOrigin: 'https://public.example.test' }),
-      onPublicLinkIssued: link => { throw new Error(link.secret); },
+      onPublicLinkIssued: link => { secret = link.secret; throw new Error(link.secret); },
     });
-    await expect(execute({ actionId: 'artifact.public_link.create', input: { artifactId: 'artifact-1' } }))
-      .rejects.toMatchObject({ code: 'outcome_unknown', message: 'outcome_unknown' });
+    const outcome = await execute({ actionId: 'artifact.public_link.create', input: { artifactId: 'artifact-1' } })
+      .catch((error: unknown) => error);
+    expect(outcome).toMatchObject({
+      ok: false, errorCode: 'public_link_delivery_unavailable', effectAttempted: true,
+      details: { artifactId: 'artifact-1', shareId: 'share-1', audience: 'anonymous' },
+    });
+    expect(outcome).toHaveProperty('message', expect.stringMatching(/created.*Revoke/));
+    expect(secret).toBeTruthy();
+    expect(JSON.stringify(outcome)).not.toContain(secret!);
   });
 });

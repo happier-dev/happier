@@ -1,3 +1,4 @@
+import { ARTIFACT_PUBLIC_LINK_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
@@ -1582,6 +1583,57 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       .resolves.toMatchObject({ ok: false, errorCode: 'artifact_source_forbidden' });
     expect(http.post).not.toHaveBeenCalled();
   });
+  it.each([
+    { mode: 'mounted', surface: 'cli', replay: false, delivered: true },
+    { mode: 'failed mounted delivery', surface: 'cli', replay: false, delivered: false },
+    { mode: 'approved replay without a private presenter', surface: 'cli', replay: true, delivered: false },
+    { mode: 'agent without a private presenter', surface: 'agent', replay: false, delivered: false },
+    { mode: 'MCP without a private presenter', surface: 'mcp', replay: false, delivered: false },
+    { mode: 'plugin without a private presenter', surface: 'plugin', replay: false, delivered: false },
+  ] as const)('keeps the fragment private for $mode', async ({ mode, surface, replay, delivered }) => {
+    const publicShare = { id: 'public-share', subject: { kind: 'artifact', id: artifactId }, expiresAt: null, maxUses: null,
+      useCount: 0, isConsentRequired: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
+    http.get.mockImplementation(async (url: string) => ({ status: 200, data: url.endsWith('/v1/account/encryption') ? { mode: 'plain', updatedAt: 1 }
+      : { id: artifactId, header: encodePlainArtifactStoredContent({ title: 'Note' }),
+        body: encodePlainArtifactStoredContent({ body: 'note' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } }));
+    http.post.mockResolvedValue({ status: 200, data: { publicShare, viewerOrigin: 'https://public.example.test' } });
+    const presented: ArtifactPublicLinkIssuedV1[] = [];
+    const present = mode === 'mounted' || mode === 'failed mounted delivery' ? (link: ArtifactPublicLinkIssuedV1) => {
+      presented.push(link);
+      if (!delivered) throw new Error(link.secret);
+    } : undefined;
+    const execute = deps(present).artifactAction;
+    if (!execute) throw new Error('Expected the composed Artifact host');
+    const result = await execute({ actionId: ARTIFACT_PUBLIC_LINK_CREATE_ACTION_ID_V1, input: { artifactId },
+      context: { surface, authority: 'present_user',
+        ...(replay ? { approvedActionReplay: { artifactId: 'approval' } } : {}) } });
+
+    if (!present) {
+      expect(result).toMatchObject({ ok: false, errorCode: 'public_link_delivery_unavailable', effectAttempted: false });
+      expect(http.post).not.toHaveBeenCalled();
+      expect(JSON.stringify(result)).not.toContain('#k=');
+      return;
+    }
+    expect(http.post).toHaveBeenCalledTimes(1);
+    expect(new URL(String(http.post.mock.calls[0]?.[0])).pathname).toBe('/v1/public-shares');
+    if (delivered) {
+      expect(result).toMatchObject({ publicShare });
+      expect(presented[0]?.url).toMatch(/^https:\/\/public.example.test\/s\/[^#]+#k=.+$/);
+    } else {
+      expect(result).toMatchObject({ ok: false, errorCode: 'public_link_delivery_unavailable', effectAttempted: true,
+        details: { artifactId, shareId: publicShare.id } });
+      expect(result).toHaveProperty('error', expect.stringMatching(/created.*Revoke/));
+    }
+    expect(result).not.toHaveProperty('url');
+    expect(JSON.stringify(result)).not.toContain('#k=');
+    if (presented[0]) {
+      expect(JSON.stringify(result)).not.toContain(presented[0].secret);
+      expect(JSON.stringify(http.post.mock.calls[0]?.[1])).not.toContain(presented[0].secret);
+    }
+  });
+
   it('lists, revokes and creates owner public links without a mounted delivery consumer', async () => {
     const publicShare = { id: 'share-1', subject: { kind: 'artifact', id: artifactId }, expiresAt: null, maxUses: null,
       useCount: 0, isConsentRequired: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
@@ -1602,20 +1654,23 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       { ...context, presentUserConfirmation: { actionId: 'artifact.public_link.create' } })).resolves.toMatchObject({ ok: true, result: { publicShare, url: expect.stringMatching(/^https:\/\/public.example.test\/s\/[^#]+#k=.+$/) } });
   });
   it.each([
-    { actionId: 'artifact.public_link.create', entry: 'host' },
-    { actionId: 'session.public_link.create', entry: 'host' },
-    { actionId: 'artifact.public_link.create', entry: 'command' },
-    { actionId: 'session.public_link.create', entry: 'command' },
+    { actionId: ARTIFACT_PUBLIC_LINK_CREATE_ACTION_ID_V1, entry: 'host', decision: 'approve' },
+    { actionId: 'session.public_link.create', entry: 'host', decision: 'approve' },
+    { actionId: ARTIFACT_PUBLIC_LINK_CREATE_ACTION_ID_V1, entry: 'command', decision: 'approve' },
+    { actionId: 'session.public_link.create', entry: 'command', decision: 'approve' },
+    { actionId: ARTIFACT_PUBLIC_LINK_CREATE_ACTION_ID_V1, entry: 'command', decision: 'reject' },
+    { actionId: 'session.public_link.create', entry: 'command', decision: 'reject' },
   ] as const)(
-    '$entry retains $actionId in approval custody when the CLI has not confirmed the public consequence', async ({ actionId, entry }) => {
+    '$entry records terminal $decision for $actionId after an explicit approval decision', async ({ actionId, entry, decision }) => {
       const accountId = 'cli-public-link-account';
       const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
       const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
       const serverId = configuration.activeServerId;
+      const serverIdentityId = 'srv_cli-public-link';
       const serverHttpBaseUrl = 'https://cli-public-link.test';
       const sessionId = 'c000000000000000000000001';
       const features = FeaturesResponseSchema.parse({ features: {}, capabilities: {
-        serverIdentity: { serverIdentityId: 'srv_cli-public-link' },
+        serverIdentity: { serverIdentityId },
       } });
       vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request) => {
         const path = new URL(String(url)).pathname;
@@ -1626,8 +1681,9 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       rows.set(artifactId, { id: artifactId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
         header: encodePlainArtifactStoredContent({ kind: 'html', title: 'Shared visual', requestedCapabilities: { network: 'open' } }),
         body: encodePlainArtifactStoredContent({ body: '<p>Shared visual</p>', mime: 'text/html' }),
-        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
       const publicWrites: unknown[] = [];
+      const privateLinks: ArtifactPublicLinkIssuedV1[] = [];
       http.request.mockImplementation(async ({ method, url, data }: { method: string; url: string; data?: unknown }) => {
         if (method === 'POST') return http.post(url, data);
         if (method === 'GET') return http.get(url);
@@ -1654,10 +1710,19 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       http.post.mockImplementation(async (url: string, wire: unknown) => {
         const path = new URL(url).pathname;
         if (path === '/v1/auth/api-tokens/list') return { status: 200, data: { tokens: [] } };
+        if (path === '/v1/artifacts/read') {
+          const { artifactIds } = ArtifactReadBatchInputV1Schema.parse(wire);
+          const items = artifactIds.map(id => {
+            const artifact = rows.get(id);
+            return artifact ? { artifactId: id, ok: true, artifact, recipientCensus: null }
+              : { artifactId: id, ok: false, error: 'artifact_not_found', status: 404, retryable: false };
+          });
+          return { status: 200, data: ArtifactReadBatchResponseV1Schema.parse({ items }) };
+        }
         if (path === '/v1/artifacts') {
           const mutation = readCarrierMutation(wire);
           const id = String(mutation.id);
-          rows.set(id, { ...mutation, id, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
+          rows.set(id, { ...mutation, id, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
           return { status: 200, data: { id, headerVersion: 1, bodyVersion: 1 } };
         }
@@ -1673,6 +1738,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
           rows.set(id, next);
           return { status: 200, data: { success: true, headerVersion: next.headerVersion, bodyVersion: next.bodyVersion } };
         }
+        if (path !== '/v1/public-shares') throw new Error(`unexpected_post:${path}`);
         publicWrites.push(wire);
         return { status: 200, data: { publicShare: { id: 'share-1', subject: {
           kind: actionId === 'artifact.public_link.create' ? 'artifact' : 'session',
@@ -1681,20 +1747,20 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
         createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' }, viewerOrigin: 'https://public.example.test' } };
       });
       const executor = createCliActionExecutor({ token, credentials, serverId, serverHttpBaseUrl,
-        serverIdentityId: 'srv_cli-public-link', sessionId, mode: 'plain', ctx: null,
+        serverIdentityId, sessionId, mode: 'plain', ctx: null,
         rawSession: { machineId: 'local-machine', path: join(root, 'workspace'),
           metadata: JSON.stringify({ machineId: 'local-machine', path: join(root, 'workspace') }) },
         pluginActionExecutionOwner: 'current_process',
-        accountServerActionDeps: createAccountServerActionDeps({ token, credentials, serverId, serverHttpBaseUrl }),
+        onPublicLinkIssued: link => { privateLinks.push(link); },
+        accountServerActionDeps: createAccountServerActionDeps({ token, credentials, serverId, serverIdentityId, serverHttpBaseUrl }),
         isApprovalExecutionOriginCurrent: createDaemonApprovalExecutionOriginCurrentnessFromCredentials({
           credentials, machineId: 'local-machine', serverId, serverApiUrl: serverHttpBaseUrl,
         }),
       });
       const input = actionId === 'artifact.public_link.create' ? { artifactId } : { sessionId };
-      // The credential-backed host supplies the exact execution origin. No
-      // human stamp or confirmation is supplied: terminal access is not disclosure.
+      // A signed-in terminal can make the explicit decision on the open Ask.
       const context = { surface: 'cli' as const, defaultSessionId: sessionId, serverId,
-        serverIdentityId: 'srv_cli-public-link', defaultSessionMachineId: 'local-machine', actionRequestId: 'public-link-request' };
+        serverIdentityId, defaultSessionMachineId: 'local-machine', actionRequestId: 'public-link-request' };
       const invokeCommand = async (requestedActionId: ActionId, requestedInput: unknown): Promise<ActionExecuteResult> => {
         const output = captureConsoleJsonOutput();
         try {
@@ -1724,36 +1790,33 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       expect(pending).toMatchObject({ status: 'open', actionId, actionArgs: input,
         approval: { flow: 'deferred' } });
       expect(publicWrites).toEqual([]);
-      const decideInput = { artifactId: approvalId, decision: 'approve' };
+      const decideInput = { artifactId: approvalId, decision };
       const decided = entry === 'command' ? await invokeCommand('approval.request.decide', decideInput)
         : await executor.execute('approval.request.decide', decideInput, context);
-      expect(publicWrites).toEqual([]);
-      expect(decided, JSON.stringify(decided)).toMatchObject({ ok: false, errorCode: 'present_user_required' });
-      expect(readApproval()).toEqual(pending);
-      expect(publicWrites).toEqual([]);
-      if (entry === 'host') {
-        // This is the executor's trusted host boundary, not a CLI input. A
-        // confirmation for the decision Action itself does not disclose sharing.
-        expect(await executor.execute('approval.request.decide', decideInput, {
-          ...context, presentUserConfirmation: { actionId: 'approval.request.decide' },
-        })).toMatchObject({ ok: false, errorCode: 'present_user_required' });
-        expect(readApproval()).toEqual(pending);
+      const settled = readApproval();
+
+      if (decision === 'reject') {
+        expect(decided).toMatchObject({ ok: true, result: { status: 'rejected' } });
+        expect(settled.status).toBe('rejected');
         expect(publicWrites).toEqual([]);
-        const approved = await executor.execute('approval.request.decide', decideInput, {
-          ...context, presentUserConfirmation: { actionId },
-        });
-        expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true, result: { status: 'executed' } });
-        expect(readApproval().status).toBe('executed');
-        expect(publicWrites).toHaveLength(1);
+      } else if (entry === 'command' && actionId === ARTIFACT_PUBLIC_LINK_CREATE_ACTION_ID_V1) {
+        expect(decided).toMatchObject({ ok: true, result: { status: 'failed',
+          execution: { ok: false, errorCode: 'public_link_delivery_unavailable', effectAttempted: false } } });
+        expect(settled.status).toBe('failed');
+        expect(publicWrites).toEqual([]);
       } else {
-        expect(await invokeCommand('approval.request.decide', { artifactId: approvalId, decision: 'reject' }))
-          .toMatchObject({ ok: true, result: { status: 'rejected' } });
-        expect(readApproval().status).toBe('rejected');
-        expect(publicWrites).toEqual([]);
+        expect(decided).toMatchObject({ ok: true, result: { status: 'executed' } });
+        expect(settled.status).toBe('executed');
+        expect(publicWrites).toHaveLength(1);
+        if (actionId === ARTIFACT_PUBLIC_LINK_CREATE_ACTION_ID_V1) {
+          expect(privateLinks).toHaveLength(1);
+          const secret = privateLinks[0]!.secret;
+          expect(JSON.stringify({ decided, settled, publicWrites }).includes(secret)).toBe(false);
+        }
       }
     },
   );
-  it('returns an approved Artifact fragment link and also notifies an optional mounted host', async () => {
+  it('delivers an approved Artifact fragment only through the mounted host', async () => {
     const issued: ArtifactPublicLinkIssuedV1[] = [];
     const publicShare = { id: 'share-1', subject: { kind: 'artifact', id: artifactId }, expiresAt: null, maxUses: null,
       useCount: 0, isConsentRequired: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
@@ -1766,8 +1829,9 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"artifact.public_link.create": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }), ...deps(link => { issued.push(link); }) });
     const result = await executor.execute('artifact.public_link.create', { artifactId },
       { surface: 'cli', authority: 'present_user', presentUserConfirmation: { actionId: 'artifact.public_link.create' } });
-    expect(result).toEqual({ ok: true, result: { publicShare: { ...publicShare, networkOff: false }, url: issued[0]?.url } });
+    expect(result).toMatchObject({ ok: true, result: { publicShare: { ...publicShare, networkOff: false } } });
     expect(issued).toHaveLength(1);
+    expect(JSON.stringify(result).includes(issued[0]!.secret)).toBe(false);
     expect(issued[0]?.url).toBe(`https://public.example.test/s/${issued[0]?.lookupId}#k=${issued[0]?.secret}`);
     expect(JSON.stringify(http.post.mock.calls[0]?.[1])).not.toContain(issued[0]?.secret);
     expect(http.post.mock.calls[0]?.[1]).not.toHaveProperty('encryptedDataKey');

@@ -1,3 +1,4 @@
+import { createActionExecuteFailureError } from '../actionExecutionResult.js';
 import { DiscussionErrorCodeV1Schema, type DiscussionErrorCodeV1 } from '../../discussions/errors.js';
 import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, ArtifactDocumentV1Schema,
   ArtifactSignedInLinkCreateRequestV1Schema, ArtifactSignedInLinkEnsureResponseV1Schema, ArtifactSignedInLinkJoinReadV1Schema, ArtifactSignedInLinkJoinCommitInputV1Schema,
@@ -296,7 +297,10 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
   /** An answering host may already hold this exact fragment in its current share view. */
   resolveReviewLinkMaterial?: (link: Readonly<{ artifactId: string; shareId: string }>, signal?: AbortSignal) =>
     Promise<Pick<ArtifactPublicLinkIssuedV1, 'lookupId' | 'secret'> | null>;
+  /** Remember review material in the keyholding host without claiming delivery. */
+  rememberIssuedPublicLink?: (artifactId: string, link: ArtifactPublicLinkIssuedV1) => void;
   onPublicLinkIssued?: (link: ArtifactPublicLinkIssuedV1) => void | Promise<void>;
+  requirePrivateDelivery?: boolean;
   shareableServerUrl?: string | null;
 }>) {
   const hasReviewRecipient = params.resolveOwnerSealRecipient !== undefined;
@@ -329,6 +333,12 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
     // Existing publications must remain revocable even if the current kind no longer admits new links.
     if (args.actionId === 'artifact.public_link.create' && !getArtifactUseTargetV1(resource, audience).publicLinkAllowed) {
       throw Object.assign(new Error('artifact_kind_not_shareable'), { code: 'artifact_kind_not_shareable' });
+    }
+    if (args.actionId === 'artifact.public_link.create' && params.requirePrivateDelivery && !params.onPublicLinkIssued) {
+      throw createActionExecuteFailureError({
+        ok: false, errorCode: 'public_link_delivery_unavailable', effectAttempted: false,
+        error: 'Create the link in the Happier app or an interactive terminal so it can be shown.',
+      });
     }
     if (args.actionId === 'artifact.public_link.list') {
       const links = await readArtifactPublicLinksV1({ ...params, artifactId: input.artifactId, audience, signal: args.signal });
@@ -402,13 +412,21 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
     if (audience === 'signed_in' && result.publicShare.audience !== 'signed_in') throw Object.assign(new Error('outcome_unknown'), { code: 'outcome_unknown' });
     // The server retained the current bearer; generated material was never published.
     if ('created' in result && !result.created) return ArtifactActionOutputSchemasV1[args.actionId].parse({ publicShare: result.publicShare });
-    const url = buildStoredContentPublicShareUrlV1({ ...material, origin: result.viewerOrigin,
-      ...(audience === 'signed_in' ? { audience, shareableServerUrl: params.shareableServerUrl } : {}) });
+    const deliveryUnavailable = () => createActionExecuteFailureError({
+      ok: false, errorCode: 'public_link_delivery_unavailable', effectAttempted: true,
+      error: 'The link was created, but its URL could not be shown. Revoke the link from the Artifact’s Share sheet.',
+      details: { artifactId: create.artifactId, shareId: result.publicShare.id, audience },
+    });
+    let url: string;
     try {
-      await params.onPublicLinkIssued?.({ ...material, shareId: result.publicShare.id, url, audience });
+      url = buildStoredContentPublicShareUrlV1({ ...material, origin: result.viewerOrigin,
+        ...(audience === 'signed_in' ? { audience, shareableServerUrl: params.shareableServerUrl } : {}) });
+      const issued = { ...material, shareId: result.publicShare.id, url, audience };
+      params.rememberIssuedPublicLink?.(create.artifactId, issued);
+      await params.onPublicLinkIssued?.(issued);
     } catch {
-      // The Home committed; a host custody exception cannot disclose the secret or prove rollback.
-      throw Object.assign(new Error('outcome_unknown'), { code: 'outcome_unknown' });
+      // The Home committed. A private presenter can throw an error containing the secret.
+      throw deliveryUnavailable();
     }
     args.signal?.throwIfAborted();
     return ArtifactActionOutputSchemasV1[args.actionId].parse({ publicShare: result.publicShare,

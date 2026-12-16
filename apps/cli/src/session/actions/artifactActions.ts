@@ -7,6 +7,7 @@ import { projectMachineActionRpcFailure, readActionFailureEnvelope } from '@happ
 import { PROJECT_SETUP_SET_ACTION_ID_V1, isProjectSetupSetChildActionIdV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { ActionExecutorContext, ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol';
+import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import type { ArtifactSignedInLinkOpenedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
 import type { ReviewLinkMaterialResolverV1 } from '@happier-dev/protocol/actions/executor/reviewLinkMaterialStore';
 import { DocEditAcceptHostInputV1Schema, DocEditDeclineInputV1Schema, type ArtifactHostActionInvocationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
@@ -81,7 +82,9 @@ export function createCliArtifactActions(params: Readonly<{
             ...(resolveAuthorization ? { authorizationHeaders: resolveAuthorization(args.context, args.actionId) } : {}) });
         case 'artifact.public_link.create': {
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
-          return await params.store.publicLinks({ actionId: args.actionId,
+          const allowDirectLinkDelivery = args.context.surface === 'cli' && !args.context.approvedActionReplay
+            && isPresentUserHostInvocation(args.context);
+          return await params.store.publicLinks({ actionId: args.actionId, allowDirectLinkDelivery,
             input: input.audience === 'signed_in' ? input : { ...input, commentMode: input.commentMode ?? 'off' }, signal },
           params.onPublicLinkIssued, effectAuthorization?.(args.context, args.actionId), params.resolveReviewLinkMaterial);
         }

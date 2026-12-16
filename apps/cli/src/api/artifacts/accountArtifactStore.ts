@@ -1785,17 +1785,15 @@ export function createAccountArtifactStore(params: Readonly<{
       })(args),
     publicLinks: (() => {
       const reviewLinkMaterial = createReviewLinkMaterialRegistry();
-      return async (args: Readonly<{ actionId: ArtifactPublicLinkActionIdV1; input: unknown; signal?: AbortSignal }>,
+      return async (args: Readonly<{ actionId: ArtifactPublicLinkActionIdV1; input: unknown; signal?: AbortSignal;
+        allowDirectLinkDelivery?: boolean }>,
         onPublicLinkIssued?: (link: ArtifactPublicLinkIssuedV1) => void | Promise<void>, authorizationHeaders?: ArtifactRequestAuthorizationHeaders,
         resolveReviewLinkMaterial?: ReviewLinkMaterialResolverV1) => {
-        const artifactId = args.actionId === 'artifact.public_link.create' && args.input && typeof args.input === 'object' && 'artifactId' in args.input && typeof args.input.artifactId === 'string'
-          ? args.input.artifactId : null;
         const result = await createArtifactPublicLinkActionsV1({
           randomBytes: getRandomBytes,
-          onPublicLinkIssued: async link => {
-            if (artifactId) reviewLinkMaterial.remember(artifactId, link);
-            await onPublicLinkIssued?.(link);
-          },
+          rememberIssuedPublicLink: reviewLinkMaterial.remember,
+          ...(onPublicLinkIssued ? { onPublicLinkIssued } : {}),
+          requirePrivateDelivery: args.allowDirectLinkDelivery !== true,
           resolveReviewLinkMaterial: resolveReviewLinkMaterialWithFallback(resolveReviewLinkMaterial, reviewLinkMaterial),
           shareableServerUrl: resolveServerHttpBaseUrl(),
           resolveOwnerSealRecipient: signal => readOwnerSealRecipient(signal, authorizationHeaders),

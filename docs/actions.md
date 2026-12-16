@@ -6076,7 +6076,12 @@ sheet with the selected anonymous or signed-in audience. The agent's result and
 observation retain only the redacted creation receipt. A missing answering client
 returns the existing typed client-unavailable refusal. Home and Account custody
 remain bound to the answering client; list, revoke and audit retain their
-Account owners. No capability is persisted for later recovery by Share.
+Account owners. No capability is persisted for later recovery by Share. An
+interactive terminal can show the newly created link after the person confirms
+it. A CLI JSON invocation that still needs approval yields `approval_required`.
+When private delivery is required and unavailable, the Action refuses before
+requesting publication from Home. If Home created the link and private delivery failed, the Action reports creation and
+provides the share identity for revocation in the Artifact’s Share sheet.
 
 `artifact.public_link.join` consumes a fragment from its transient host port,
 checks the returned recipient against the host's captured Account/key, and

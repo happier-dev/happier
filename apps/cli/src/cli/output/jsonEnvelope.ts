@@ -21,7 +21,7 @@ export function wantsJson(argv: readonly string[]): boolean {
   return argvBeforeOptionTerminator(argv).includes('--json');
 }
 
-async function writeLineAndWaitForStdout(line: string): Promise<void> {
+export async function writeLineAndWaitForStdout(line: string): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     let settled = false;
     const finish = (error?: unknown): void => {

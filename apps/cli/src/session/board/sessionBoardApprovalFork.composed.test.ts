@@ -2,7 +2,7 @@ import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegis
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createLightSqliteHarness } from '../../../../server/sources/testkit/lightSqliteHarness';
 import { createAuthenticatedTestApp } from '../../../../server/sources/app/api/testkit/sqliteFastify';
 import { accountRoutes } from '../../../../server/sources/app/api/routes/account/accountRoutes';
@@ -20,6 +20,7 @@ import { auth } from '../../../../server/sources/app/auth/auth';
 import { db } from '../../../../server/sources/storage/db';
 import { initializeSessionSystemRecordsProtocolV1Activation, resetSessionSystemRecordsProtocolV1ActivationForTests } from '../../../../server/sources/app/session/systemRecords/sessionSystemRecordProtocolContract';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
@@ -28,6 +29,11 @@ import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approva
 import { SessionSurfaceItemV1StoredSchema } from '@happier-dev/protocol/sessions/board/item';
 import { readSessionTranscriptSurfaceItemReferencesV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { SessionReadBatchResponseV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
+import { ARTIFACT_PUBLIC_LINK_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { findCompiledActionCliCommandAsync } from '@/cli/actions/compiledCommands';
+import { runCompiledActionCliCommand } from '@/cli/actions/executeCommand';
+import * as terminalPrompt from '@/terminal/prompts/promptConfirmYesNo';
+import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { configuration, reloadConfiguration } from '@/configuration';
@@ -51,7 +57,7 @@ describe('approved folder visual through native publication and fork', () => {
         sqlite = await createLightSqliteHarness({ tempDirPrefix: 'happier-visual-approval-fork-', initAuth: true, initEncrypt: true, initFiles: true,
             env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST: 'none',
                 HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test',
-                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.example.test',
+                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.example.org',
                 HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOW_TEST_RATE_LIMIT_CHECKER: '1',
                 HAPPIER_FEATURE_SESSIONS_BOARD__ENABLED: '1' } });
         expect(await initializeSessionSystemRecordsProtocolV1Activation(db)).toBe(true);
@@ -76,7 +82,7 @@ describe('approved folder visual through native publication and fork', () => {
             const parent = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), encryptionMode: 'plain', metadata: JSON.stringify(metadata) } });
             const child = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), encryptionMode: 'plain', metadata: JSON.stringify(metadata) } });
             await db.accessKey.create({ data: { accountId: account.id, machineId, sessionId: parent.id, data: 'fixture' } });
-            const credentials = { token: await auth.createToken(account.id, undefined, { kind: 'terminal', authority: 'account_automation' }),
+            const credentials = { token: await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'terminal', authority: 'account_automation' }),
                 encryption: null, credentialProvenance: 'stored_session' as const };
             accountRoutes(app); artifactsRoutes(app); sessionRoutes(app); publicShareRoutes(app); registerAccountSecurityRoutes(app);
             const serverIdentityId = await initializeServerIdentityCache(); featuresRoutes(app);
@@ -104,6 +110,9 @@ describe('approved folder visual through native publication and fork', () => {
                     v: 1, title: 'Approved visual', frame: 'card', height: { mode: 'auto', fallback: 'regular' }, source: { kind: 'hostedHtml',
                         publicationSource: { path: 'site', entrypoint: 'index.html' }, requestedCapabilities: { network: 'none' } },
                 } };
+                const toolNormalizationSource = {
+                    protocol: 'acp', agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+                } as const;
                 const port: SessionClientTranscriptSendPort = {
                     sessionId: parent.id, serverId: serverIdentityId, socket: { connected: true, emit() {} },
                     outboundShapeLogger: { log() {} }, debug() {}, debugLargeJson() {}, getMetadataSnapshot: () => metadata,
@@ -127,7 +136,7 @@ describe('approved folder visual through native publication and fork', () => {
                 };
                 await commit(await prepareCommittedAgentMessageViaPort(port, 'codex', {
                     type: 'tool-call', callId: 'ask-call', id: 'call', name: 'mcp__happier__action_execute', input: { actionId: 'session.board.item.upsert', input },
-                }, { localId: 'ask-call' }));
+                }, { localId: 'ask-call', toolNormalizationSource }));
                 const pending = await executor.execute('session.board.item.upsert', input, {
                     surface: 'agent', authority: 'account_automation', serverId: configuration.activeServerId, serverIdentityId,
                     runtimeAccountId: account.id, defaultSessionId: parent.id, defaultSessionMachineId: machineId,
@@ -141,7 +150,7 @@ describe('approved folder visual through native publication and fork', () => {
                 const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(pending.result);
                 await commit(await prepareCommittedAgentMessageViaPort(port, 'codex', {
                     type: 'tool-result', callId: 'ask-call', id: 'result', output: { content: [{ type: 'text', text: JSON.stringify(pending.result) }] },
-                }, { localId: 'ask-result' }));
+                }, { localId: 'ask-result', toolNormalizationSource }));
                 const native = await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: parent.id, localId: 'ask-result' } } });
                 expect(native.messageRole).toBe('event');
                 expect(native.surfaceItemReference).toBeNull();
@@ -196,12 +205,15 @@ describe('approved folder visual through native publication and fork', () => {
                 const shareContext = { surface: 'cli', authority: 'present_user', serverId: configuration.activeServerId,
                     serverIdentityId, runtimeAccountId: account.id, defaultSessionId: parent.id,
                     defaultSessionMachineId: machineId, actionCaller: { kind: 'host' } } as const;
-                const approve = async (actionId: 'artifact.publish_from_file' | 'artifact.public_link.create', input: unknown) => {
+                const requestAgentApproval = async (actionId: 'artifact.publish_from_file' | typeof ARTIFACT_PUBLIC_LINK_CREATE_ACTION_ID_V1, input: unknown) => {
                     const requested = await executor.execute(actionId, input, { ...shareContext, surface: 'agent', authority: 'account_automation',
                         actionCaller: { kind: 'session', sessionId: parent.id, starterDepth: 0, turnDepth: 0 }, actionRequestId: randomUUID() });
                     expect(requested).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
                     if (!requested.ok) throw new Error(requested.errorCode);
-                    const pendingId = ActionApprovalRequestCreatedResultSchema.parse(requested.result).artifactId;
+                    return ActionApprovalRequestCreatedResultSchema.parse(requested.result).artifactId;
+                };
+                const approve = async (actionId: 'artifact.publish_from_file', input: unknown) => {
+                    const pendingId = await requestAgentApproval(actionId, input);
                     const decision = await decider.execute('approval.request.decide', { artifactId: pendingId, decision: 'approve' }, shareContext);
                     expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
                     const receipt = ApprovalRequestV2Schema.parse(await deps.approvalsGet!({ artifactId: pendingId }));
@@ -213,12 +225,55 @@ describe('approved folder visual through native publication and fork', () => {
                 }));
                 const beforeShare = await db.artifact.findUniqueOrThrow({ where: { id: saved.artifactId } });
                 const expiresAt = Date.now() + 60_000;
-                const publication = ArtifactActionOutputSchemasV1['artifact.public_link.create'].parse(await approve('artifact.public_link.create', {
-                    artifactId: saved.artifactId, networkOff: true, isConsentRequired: true, expiresAt, maxUses: 4 }));
-                if (!publication.url) throw new Error('Explicit anonymous creation did not issue a URL');
-                const link = new URL(publication.url);
+                const shareInput = { artifactId: saved.artifactId, networkOff: true, isConsentRequired: true, expiresAt, maxUses: 6 };
+                const pendingLink = await requestAgentApproval(ARTIFACT_PUBLIC_LINK_CREATE_ACTION_ID_V1, shareInput);
+                const noClient = await decider.execute('approval.request.decide', { artifactId: pendingLink, decision: 'approve' }, shareContext);
+                expect(noClient).toMatchObject({ ok: true, result: { status: 'failed', execution: {
+                    ok: false, errorCode: 'unavailable',
+                } } });
+                expect(await db.publicSessionShare.count({ where: { artifactId: saved.artifactId } })).toBe(0);
+
+                const command = await findCompiledActionCliCommandAsync(['artifact', 'public-link', 'create']);
+                if (command?.actionId !== ARTIFACT_PUBLIC_LINK_CREATE_ACTION_ID_V1) throw new Error('Missing public-link command');
+                const commandArgs = [...command.path, '--input-json', JSON.stringify(shareInput)];
+                const output = captureConsoleJsonOutput();
+                const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+                const prompt = vi.spyOn(terminalPrompt, 'promptConfirmYesNo').mockResolvedValue(true);
+                const stdinTty = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
+                const stdoutTty = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
+                const previousExit = process.exitCode;
+                let link: URL;
+                try {
+                    for (const stream of [process.stdin, process.stdout]) {
+                        Object.defineProperty(stream, 'isTTY', { value: true, configurable: true });
+                    }
+                    const credentialSource = { readCredentialsFn: async () => credentials };
+                    await runCompiledActionCliCommand({ command, argv: commandArgs, deps: credentialSource });
+                    expect(prompt).toHaveBeenCalledOnce();
+                    const matches = output.logs.flatMap(line => line.match(/https?:\/\/[^\s]+#k=[^\s]+/g) ?? []);
+                    expect(matches.length).toBe(1);
+                    link = new URL(matches[0]!);
+                    const ask = errors.mock.calls.map(([line]) => String(line)).find(line => line.startsWith('Awaiting approval '));
+                    const approvalId = ask?.match(/^Awaiting approval (\S+)/)?.[1];
+                    if (!approvalId) throw new Error('The terminal did not present a durable approval');
+                    const receipt = ApprovalRequestV2Schema.parse(await deps.approvalsGet!({ artifactId: approvalId }));
+                    expect(receipt.status).toBe('executed');
+                    expect(ArtifactActionOutputSchemasV1[ARTIFACT_PUBLIC_LINK_CREATE_ACTION_ID_V1].parse(receipt.execution?.result)).not.toHaveProperty('url');
+                    expect(JSON.stringify(receipt).includes(link.hash)).toBe(false);
+
+                    output.logs.length = 0;
+                    await runCompiledActionCliCommand({ command, argv: [...commandArgs, '--json'], deps: credentialSource });
+                    expect(output.json()).toMatchObject({ ok: false, error: { code: 'approval_required' } });
+                    expect(output.logs.join('\n').includes(link.hash)).toBe(false);
+                } finally {
+                    for (const [stream, descriptor] of [[process.stdin, stdinTty], [process.stdout, stdoutTty]] as const) {
+                        if (descriptor) Object.defineProperty(stream, 'isTTY', descriptor);
+                        else Reflect.deleteProperty(stream, 'isTTY');
+                    }
+                    output.restore(); errors.mockRestore(); prompt.mockRestore(); process.exitCode = previousExit;
+                }
                 const share = await db.publicSessionShare.findUniqueOrThrow({ where: { artifactId: saved.artifactId } });
-                expect(share).toMatchObject({ networkOff: true, isConsentRequired: true, maxUses: 4, expiresAt: new Date(expiresAt) });
+                expect(share).toMatchObject({ networkOff: true, isConsentRequired: true, maxUses: 6, expiresAt: new Date(expiresAt) });
                 expect(await db.artifact.findUniqueOrThrow({ where: { id: saved.artifactId } })).toMatchObject({
                     header: beforeShare.header, body: beforeShare.body, headerVersion: beforeShare.headerVersion, bodyVersion: beforeShare.bodyVersion,
                 });
@@ -232,6 +287,40 @@ describe('approved folder visual through native publication and fork', () => {
                 expect(await loadPublicShareViewerContent({ location, fetch: viewerFetch })).toEqual({ status: 'consent_required' });
                 expect(await loadPublicShareViewerContent({ location, fetch: viewerFetch, consent: true }))
                     .toMatchObject({ status: 'ready', title: 'Public folder', networkOff: true, html: { entrypoint: 'index.html' } });
+                // An Agent Ask needs an answering App. A separate terminal Ask reaches the
+                // Account Artifact owner through real replay, without a private presenter.
+                const approveTerminalLink = async () => {
+                    const requested = await decider.execute(ARTIFACT_PUBLIC_LINK_CREATE_ACTION_ID_V1, shareInput,
+                        { ...shareContext, actionRequestId: randomUUID() });
+                    expect(requested).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+                    if (!requested.ok) throw new Error(requested.errorCode);
+                    const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(requested.result);
+                    return decider.execute('approval.request.decide', { artifactId, decision: 'approve' }, shareContext);
+                };
+                expect(await approveTerminalLink()).toMatchObject({ ok: true, result: { status: 'failed', execution: {
+                    ok: false, errorCode: 'public_link_delivery_unavailable', effectAttempted: false,
+                } } });
+                expect(await db.publicSessionShare.findUniqueOrThrow({ where: { artifactId: saved.artifactId } })).toMatchObject({ id: share.id });
+                expect(await loadPublicShareViewerContent({ location, fetch: viewerFetch, consent: true }))
+                    .toMatchObject({ status: 'ready', title: 'Public folder' });
+                // Exercise both kind refusals against the same established link.
+                for (const kind of ['widget-area-layout.v1', 'home-hub-layout.v1']) {
+                    await db.artifact.update({ where: { id: saved.artifactId }, data: {
+                        header: encodePlainArtifactStoredContent({ kind }),
+                    } });
+                    try {
+                        const refused = await approveTerminalLink();
+                        expect(refused).toMatchObject({ ok: true, result: { status: 'failed', execution: {
+                            ok: false, errorCode: 'artifact_kind_not_shareable',
+                        } } });
+                        expect(await db.publicSessionShare.findUniqueOrThrow({ where: { artifactId: saved.artifactId } }))
+                            .toMatchObject({ id: share.id });
+                    } finally {
+                        await db.artifact.update({ where: { id: saved.artifactId }, data: { header: beforeShare.header } });
+                    }
+                    expect(await loadPublicShareViewerContent({ location, fetch: viewerFetch, consent: true }))
+                        .toMatchObject({ status: 'ready', title: 'Public folder' });
+                }
                 expect(await executor.execute('artifact.public_link.revoke', { artifactId: saved.artifactId, shareId: share.id },
                     { ...shareContext, presentUserConfirmation: { actionId: 'artifact.public_link.revoke' } }))
                     .toMatchObject({ ok: true });
