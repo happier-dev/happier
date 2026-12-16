@@ -2256,6 +2256,23 @@ availability fact; if no daemon serves an accepted request, that request can
 remain pending. The [compatibility notes](compatibility.md#quota-refresh-outcomes-02-development)
 describe the released plain/sealed wire shapes and mixed-version limits.
 
+### Connected-service refresh failure classification (development)
+
+A profile's credential health lives on the server, so one machine's refresh
+failure is what every machine and the app read. `needs_reauth` is therefore
+reserved for answers about the grant itself: `invalid_grant` or `invalid_client`
+from the token endpoint, any token-endpoint 401 (OpenAI Codex reports
+`refresh_token_invalidated` that way), a missing refresh token, or a provider
+post-refresh check such as Claude's missing Claude Code scope.
+
+OAuth reports a dead grant as a 400 or 401 error (RFC 6749 §5.2). A token-endpoint
+403 without `invalid_grant` or `invalid_client` usually comes from an edge or
+policy block on the calling machine's network, so it is classified `unknown` and stored as
+`refresh_failed_retryable` with its HTTP status and provider code. Other machines
+keep refreshing the profile on their normal schedule, and a later conclusive
+answer settles it. Unless the quota fetcher marks it terminal (Claude's missing
+scope), a quota 403 forces a refresh probe and follows that probe's verdict.
+
 ### Claude pool launch settings (development)
 
 Claude connected-service pool launches set `autoContinueAtUsageLimit: false`
