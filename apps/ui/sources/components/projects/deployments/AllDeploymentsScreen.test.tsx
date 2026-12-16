@@ -1037,7 +1037,6 @@ describe('Services (pfc-redesign svcApps · svcDb)', () => {
         triggerId: 'trig-p95',
         name: 'Harbor arrival p95',
         status: 'down',
-        observedAtMs: 2000,
       }],
     });
     const degraded = {
