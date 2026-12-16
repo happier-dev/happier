@@ -3,11 +3,12 @@ import type { MachineVitalsSampler } from '@/daemon/vitals/createMachineVitalsSa
 import type { ProjectWorkerMemoryObservation } from './projectWorkerAdmission';
 
 /** The sampler's memory reading, and a current-demand hold for work queued on available memory. */
-export function createProjectWorkerMemorySource(readSampler: () => Pick<MachineVitalsSampler, 'latest' | 'state' | 'demand'> | null) {
+export function createProjectWorkerMemorySource(readSampler: () => Pick<MachineVitalsSampler, 'isMonitoringOff' | 'latest' | 'state' | 'demand'> | null) {
   const readMemory = (): ProjectWorkerMemoryObservation | null => {
     const sampler = readSampler();
-    const sample = sampler?.latest();
-    if (!sampler || !sample || sampler.state().state !== 'reporting' || !sample.memory.reported
+    if (!sampler || sampler.isMonitoringOff()) return null;
+    const sample = sampler.latest();
+    if (!sample || sampler.state().state !== 'reporting' || !sample.memory.reported
       || Date.now() - sample.sampledAt > 2 * sample.intervalMs) return null;
     return { totalBytes: sample.memory.totalBytes, availableBytes: sample.memory.availableBytes };
   };

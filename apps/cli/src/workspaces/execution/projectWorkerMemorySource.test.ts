@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { MachineResourcesPolicyV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
@@ -47,7 +48,10 @@ describe('project worker memory admission through the vitals sampler', () => {
     } };
     const historyStore = await createMinuteHistoryStore({ directory, nowMs: () => Date.now() });
     let admission: ReturnType<typeof createProjectWorkerAdmission> | null = null;
+    let policy = MachineResourcesPolicyV1Schema.parse({ v: 1 });
+    let notifyMonitoring = () => {};
     const sampler = createMachineVitalsSampler({ readers, historyStore, monotonicMs: () => Date.now() - initialTime,
+      readPolicy: () => policy, subscribeMonitoring: listener => { notifyMonitoring = listener; return () => {}; },
       onTick: () => { void admission?.notifyChanged(); } });
     const source = createProjectWorkerMemorySource(() => sampler);
     admission = createProjectWorkerAdmission({ machineId: 'machine', admissionDrain: createDaemonAdmissionDrain(),
@@ -64,9 +68,9 @@ describe('project worker memory admission through the vitals sampler', () => {
     };
     const started: string[] = [];
     const finishers: Array<() => void> = [];
-    const queueWorker = (operationId: string, signal: AbortSignal) => {
+    const queueWorker = (operationId: string, signal: AbortSignal, bytes = 50) => {
       const request: ProjectWorkerAdmissionRequest = { operationId, workspaceRefId: 'worker-copy', signal,
-        memoryDemand: { bytes: 50 } as ProjectWorkerAdmissionRequest['memoryDemand'],
+        ...(bytes > 0 ? { memoryDemand: { bytes, basis: { kind: 'declared' } } } : {}),
         accept: () => {},
         run: async () => {
           started.push(operationId);
@@ -75,7 +79,9 @@ describe('project worker memory admission through the vitals sampler', () => {
         } };
       return admission!.execute(request);
     };
-    return { sampler, advance, started, finishers, queueWorker };
+    return { sampler, advance, started, finishers, queueWorker,
+      turnMonitoringOff: () => { policy = { ...policy, monitoring: { ...policy.monitoring, mode: 'off' } }; notifyMonitoring(); },
+    };
   }
 
   it('does not admit on an old reading, samples at the live cadence while queued, and returns to the minute cadence once admitted', async () => {
@@ -105,6 +111,28 @@ describe('project worker memory admission through the vitals sampler', () => {
       finishers[0]();
       await result;
     } finally { await sampler.stop(); }
+  });
+
+  it('refuses memory-dependent work after monitoring turns off and starts ordinary work behind it', async () => {
+    const { sampler, advance, started, finishers, queueWorker, turnMonitoringOff } = await setup();
+    const controller = new AbortController();
+    try {
+      expect(sampler.latest()?.memory).toMatchObject({ reported: true, availableBytes: 100 });
+      const readsBeforeOff = reads;
+      turnMonitoringOff();
+      const memoryJob = queueWorker('memory', controller.signal);
+      const ordinaryJob = queueWorker('ordinary', controller.signal, 0);
+      await advance(0);
+      expect(started).toEqual(['ordinary']);
+      await expect(memoryJob).resolves.toMatchObject({ ok: true, result: { kind: 'not_accepted', reason: 'memory_unavailable' } });
+      expect(reads).toBe(readsBeforeOff);
+      finishers.shift()!();
+      await expect(ordinaryJob).resolves.toMatchObject({ ok: true });
+    } finally {
+      controller.abort();
+      finishers.forEach(finish => finish());
+      await sampler.stop();
+    }
   });
 
   it('releases the live cadence when a queued worker is cancelled', async () => {
