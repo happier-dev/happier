@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import axios, { type AxiosRequestConfig } from 'axios';
-import nacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ProjectSourcesCreateOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { DeploymentActionOutputSchemasV1, DeploymentBindingsSetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -32,21 +31,19 @@ import {
   StrictJsonValueSchema,
 } from '@happier-dev/protocol/json/strictJsonValue';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentSocketHome } from '../../../../server/sources/testkit/deploymentSocketHome.testkit.mjs';
 import { auth } from '../../../../server/sources/app/auth/auth';
 import { db } from '../../../../server/sources/storage/db';
 import { inTx } from '../../../../server/sources/storage/inTx';
-import { createSavedSecretResourceInTx } from '../../../../server/sources/app/account/savedSecrets/savedSecretResourceService';
 import { syncEnvironmentSecretGrantsInTx } from '../../../../server/sources/app/deployments/environmentSecretGrantRepository';
 import { setDeploymentEnvironmentBindingsInTx } from '../../../../server/sources/app/deployments/deploymentEnvironmentService';
 import * as installationStore from '@/daemon/identity/store';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { createSharedSavedSecretForOperation } from '@/settings/secrets/createSharedSavedSecretForOperation';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -80,6 +77,7 @@ async function openReadSetup(mode: ReadSetupMode, setup: ReadSetup, owner: 'acco
   provider: 'railway' | 'neon' = 'railway') {
   const home = await createDeploymentSocketHome({
     encryptionMode: mode,
+    enrollPqAccount: mode === 'e2ee',
     serverId,
     ...(mode === 'e2ee'
       ? {
@@ -111,7 +109,7 @@ async function openReadSetup(mode: ReadSetupMode, setup: ReadSetup, owner: 'acco
       () => installationBoundary.getStore() ?? readS0Installation(home),
     );
     const credentials = readS0ControllerCredentials(home);
-    const artifacts = createCredentialedAccountArtifactStore(credentials);
+    const artifacts = createCredentialedAccountArtifactStore(credentials, { serverIdentityId: home.serverId });
     const content = async (
       kind:
         | typeof DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1
@@ -220,59 +218,20 @@ async function openReadSetup(mode: ReadSetupMode, setup: ReadSetup, owner: 'acco
       'railway-mysql',
     );
     const saveSecret = async (value: string) => {
-      const resourceId = randomUUID();
-      const resourceDataKey = nacl.randomBytes(32);
-      const secret = {
-        v: 1 as const,
-        kind: 'password' as const,
+      const saved = await runWithServerHttpBaseUrl(home.baseUrl, () => createSharedSavedSecretForOperation({
         name: 'railway login',
         value,
-      };
-      expect(
-        await inTx((tx) =>
-          createSavedSecretResourceInTx(tx, {
-            accountId: home.accountId,
-            resourceId,
-            displayName: secret.name,
-            kind: secret.kind,
-            encryptionMode: mode,
-            storedContent:
-              mode === 'plain'
-                ? sealSavedSecretResourceStoredContentV1({
-                    resourceId,
-                    mode,
-                    content: secret,
-                  })
-                : sealSavedSecretResourceStoredContentV1({
-                    resourceId,
-                    mode,
-                    content: secret,
-                    resourceDataKey,
-                    randomBytes: nacl.randomBytes,
-                  }),
-            ...(mode === 'e2ee' && home.encryption
-              ? {
-                  keyEnvelopes: [
-                    {
-                      recipientAccountId: home.accountId,
-                      recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(home.encryption.publicKey),
-                      encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({
-                        purpose: 'artifact',
-                        suite: 'legacy',
-                        dataKey: resourceDataKey,
-                        recipientPublicKey: home.encryption.publicKey,
-                        randomBytes: nacl.randomBytes,
-                      }),
-                    },
-                  ],
-                }
-              : {}),
-          }),
-        ),
-      ).toMatchObject({ ok: true });
+        audience: {},
+        expectedScopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+        readCredentials: async () => credentials,
+        signal: lifetime.signal,
+        assertCurrent: () => lifetime.signal.throwIfAborted(),
+      }));
+      expect(saved.resourceRevision).toBe(1);
+      const parsed = parseSavedSecretRefV1(saved.ref);
+      if (parsed.kind !== 'shared_resource') throw new Error('Expected a shared Saved Secret reference');
       return {
-        ref: formatSharedSavedSecretRefV1(resourceId),
-        resourceRevision: 1,
+        ...saved,
         grant: await sealMachineSecretGrant({
           issuer,
           subject: {
@@ -281,8 +240,8 @@ async function openReadSetup(mode: ReadSetupMode, setup: ReadSetup, owner: 'acco
             environmentId: environment.id,
             machineId: home.machineId,
             installationId: home.installationId,
-            resourceId,
-            resourceRevision: 1,
+            resourceId: parsed.resourceId,
+            resourceRevision: saved.resourceRevision,
           },
           installationXWingPublicKey: xWingPublicKey,
           content: { kind: 'secret', value },
@@ -604,7 +563,23 @@ it.each(['before', 'after'] as const)(
       };
       const readOnlyBinding = (bindings: ReadonlyArray<Record<string, unknown>>) => bindings.find(binding =>
         binding.purpose === 'dataRole' && binding.targetLinkId === postgres.id && binding.role === 'readOnlyPassword') ?? null;
-      if (when === 'before') await editEnvironment();
+      if (when === 'before') {
+        await editEnvironment();
+        const other = await db.deploymentEnvironment.create({ data: {
+          projectSourceId: environment.projectSourceId, createdByAccountId: home.accountId,
+          protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', dataEditorMode: 'managers',
+          controllerMachineId: home.machineId,
+          ...(await content(DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, { ...base, bindings: [] })),
+        } });
+        const path = `/v1/artifacts/${encodeURIComponent(other.contentArtifactId)}`;
+        const headers = await context.externalActionExecutionAuthorization.requesterHttpProjection?.createRequestHeaders({
+          effectActionId: ACTION_INVOKE_ACTION_ID_V1, method: 'GET', path,
+        });
+        expect(headers).toBeTruthy();
+        const response = await fetch(`${home.baseUrl}${path}`, { headers: Object.fromEntries(Object.entries(headers ?? {})) });
+        expect(response.status).toBe(401);
+        await expect(response.json()).resolves.toMatchObject({ authorizationRefusal: 'deployment_native_read_purpose' });
+      }
       // The concurrent edit lands at the Home transport, after the child published its candidate.
       const commitPath = `/v1/deployments/environments/${encodeURIComponent(environment.id)}/bindings`;
       const request = axios.request.bind(axios);

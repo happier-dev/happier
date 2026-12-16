@@ -4252,10 +4252,15 @@ async function readFiniteDeploymentArtifactInTx(
     artifactId: string,
 ): Promise<Pick<VerifiedExternalActionExecutionRequest, 'deploymentChildArtifactRead'> | false> {
     const admittedIds = verified.signedChildPurpose.deploymentReadArtifactIds;
-    if (admittedIds && !admittedIds.includes(artifactId)) return false;
+    const outsideAdmittedArtifacts = admittedIds !== undefined && !admittedIds.includes(artifactId);
+    // The reviewed read-only binding can retry preparation after an edit rotates its Environment's content.
+    // Only that Environment's current head may replace an Artifact selected at mint.
+    if (outsideAdmittedArtifacts && (!('databaseTarget' in admission)
+        || !readDeploymentDatabaseReadAccessSetupV1(admission)?.allowsBindingWrite)) return false;
     const scope = await readAdmittedDeploymentReadScopeInTx(db, admission);
-    const content = scope?.artifactContents.find(reference => reference.contentArtifactId === artifactId);
-    if (!scope || !content || (!admittedIds && !await mayReadLegacyDeploymentEnvironmentArtifactInTx(verified, scope, content))) return false;
+    if (!scope || (outsideAdmittedArtifacts && scope.environment.contentArtifactId !== artifactId)) return false;
+    const content = scope.artifactContents.find(reference => reference.contentArtifactId === artifactId);
+    if (!content || (!admittedIds && !await mayReadLegacyDeploymentEnvironmentArtifactInTx(verified, scope, content))) return false;
     return { deploymentChildArtifactRead: { content, requesterAccountId: verified.binding.accountId } };
 }
 
