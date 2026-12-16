@@ -90,20 +90,13 @@ export async function awaitHostedRun(run, { repository, env, command, resolveCom
 }
 
 async function findReusableRun(command, route, { repository, ref, actor, title }) {
-  const event = 'workflow_dispatch';
-  const query = new URLSearchParams({ branch: ref, event, actor, per_page: '100' });
-  for (let page = 1; ; page += 1) {
-    query.set('page', String(page));
-    const { workflow_runs: runs } = JSON.parse(await command(['api', `${route}/runs?${query}`]));
-    const matching = runs.filter((run) =>
-      Number.isSafeInteger(run.id) && run.id > 0 && run.display_title === title
-      && run.event === event && run.actor?.login === actor && run.head_branch === ref
-      && run.head_repository?.full_name === repository);
-    const reusable = matching.find((run) => run.status === 'completed' && run.conclusion === 'success')
-      ?? matching.find((run) => ['queued', 'in_progress', 'requested', 'waiting', 'pending'].includes(run.status));
-    if (reusable) return reusable.id;
-    if (runs.length < Number(query.get('per_page'))) return undefined;
-  }
+  // A release repeats validation of a recent source, so the latest 100 runs are enough.
+  const query = new URLSearchParams({ branch: ref, event: 'workflow_dispatch', actor, per_page: '100' });
+  const { workflow_runs: runs } = JSON.parse(await command(['api', `${route}/runs?${query}`]));
+  const matching = runs.filter((run) => run.display_title === title && run.event === 'workflow_dispatch'
+    && run.actor?.login === actor && run.head_branch === ref && run.head_repository?.full_name === repository);
+  return (matching.find((run) => run.status === 'completed' && run.conclusion === 'success')
+    ?? matching.find((run) => run.status !== 'completed'))?.id;
 }
 
 export async function dispatchAndAwaitRun(workflow, inputs, options) {
