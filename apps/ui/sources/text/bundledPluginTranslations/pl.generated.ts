@@ -1763,6 +1763,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.apply.conflictRemoved": "Nie zastosowano zmian, ponieważ ktoś usunął wiersz po jego wczytaniu. Twoje zmiany zachowano. Cofnij zmianę w tym wierszu lub wczytaj go ponownie.",
   "plugins.database.apply.constraint": "Baza danych odrzuciła zmianę ({constraint}). Twoje zmiany zachowano.",
   "plugins.database.apply.refused": "Baza danych odrzuciła te zmiany. Twoje zmiany zachowano.",
+  "plugins.database.apply.refusedRow": "Baza danych odrzuciła tę zmianę. Twoje zmiany zachowano.",
   "plugins.database.apply.unknown": "Połączenie zostało przerwane przed otrzymaniem wyniku. Wczytaj tabelę ponownie, aby sprawdzić, co zapisano.",
   "plugins.database.cancel": "Anuluj",
   "plugins.database.capture.backToExecutions": "Wróć do wykonań",

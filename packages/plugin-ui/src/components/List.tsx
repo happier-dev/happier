@@ -461,7 +461,11 @@ type NonSelectableVirtualizedListProps<Item> =
        * `isItemFocusable` skips entries that are not rows, such as group labels
        * mixed into `items`.
        */
-      rovingFocus?: Readonly<{ isItemFocusable?: (item: Item, index: number) => boolean }>;
+      rovingFocus?: Readonly<{
+        isItemFocusable?: (item: Item, index: number) => boolean;
+        /** Reveal and focus a row through the same owner as keyboard traversal. */
+        focusRequest?: ListSelectionBaseProps<Item>['focusRequest'];
+      }>;
     }>;
 
 type SelectableVirtualizedListProps<Item> = VirtualizedListSharedProps<Item> &
@@ -1572,7 +1576,7 @@ function VirtualizedList<Item>(
   requestRowFocusRef.current = requestRowFocus;
   const authorFocusRequest =
     collectionControl?.focus === undefined
-      ? props.selection?.focusRequest
+      ? props.selection?.focusRequest ?? props.rovingFocus?.focusRequest
       : (collectionControl.focus.request ?? undefined);
   const handledFocusRequest = useRef<typeof authorFocusRequest>(undefined);
   const handledRevealRequest = useRef<typeof props.revealRequest>(undefined);

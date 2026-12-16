@@ -1763,6 +1763,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.apply.conflictRemoved": "読み込み後に別の利用者が行を削除したため、変更は適用されませんでした。入力した変更は残っています。その変更を取り消すか、この行を再読み込みしてください。",
   "plugins.database.apply.constraint": "データベースが変更を拒否しました（{constraint}）。入力した変更は残っています。",
   "plugins.database.apply.refused": "データベースが変更を拒否しました。入力した変更は残っています。",
+  "plugins.database.apply.refusedRow": "データベースがこの変更を拒否しました。入力した変更は保持されています。",
   "plugins.database.apply.unknown": "結果を受け取る前に接続が切断されました。テーブルを再読み込みして、保存された内容を確認してください。",
   "plugins.database.cancel": "キャンセル",
   "plugins.database.capture.backToExecutions": "実行一覧に戻る",

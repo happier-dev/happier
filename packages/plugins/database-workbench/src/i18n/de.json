@@ -331,6 +331,7 @@
   "plugins.database.apply.conflictRemoved": "Es wurde nichts angewendet. Jemand hat nach dem Laden eine Zeile entfernt. Deine Änderungen bleiben erhalten. Nimm die Änderung an dieser Zeile zurück oder lade sie neu.",
   "plugins.database.apply.constraint": "Die Datenbank hat eine Änderung abgelehnt ({constraint}). Deine Änderungen bleiben erhalten.",
   "plugins.database.apply.refused": "Die Datenbank hat diese Änderungen abgelehnt. Deine Änderungen bleiben erhalten.",
+  "plugins.database.apply.refusedRow": "Die Datenbank hat diese Änderung abgelehnt. Deine Änderungen bleiben erhalten.",
   "plugins.database.apply.unknown": "Die Verbindung wurde unterbrochen, bevor das Ergebnis vorlag. Lade die Tabelle neu, um zu sehen, was gespeichert wurde.",
   "plugins.database.catalogue.nextSchemas": "Nächste Schemas",
   "plugins.database.catalogue.nextTables": "Nächste Tabellen",

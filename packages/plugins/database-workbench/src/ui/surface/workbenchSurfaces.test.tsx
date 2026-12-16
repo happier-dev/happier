@@ -3644,6 +3644,79 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it.each([
+    { said: 'the constraint', statementIndex: 1, constraint: 'invoice_lines_invoice_id_fkey',
+      notice: 'The database refused a change (invoice_lines_invoice_id_fkey). Your changes are kept.' },
+    { said: 'no name', statementIndex: 1, constraint: undefined, notice: 'The database refused this change. Your changes are kept.' },
+    { said: 'no row', statementIndex: undefined, constraint: undefined, notice: 'The database refused these changes. Your changes are kept.' },
+    { said: 'an optimistic conflict', statementIndex: 1, constraint: undefined, conflict: true,
+      notice: 'Nothing was applied: someone changed a row after you loaded it. Your changes are kept. Take that change back, or reload this row.' },
+  ])('marks the row a refused Apply names, with $said, and keeps every change staged (lab dbEdit/refused)', async ({ statementIndex, constraint, conflict, notice }) => {
+    const writable = { ...descriptor, access: { canRead: true, canWrite: true } };
+    const targetKey = databaseTargetKey(writable);
+    const relation = { schema: 'public', name: 'invoices' };
+    const message = 'update or delete on table "invoices" violates a foreign key constraint on table "invoice_lines"';
+    const control = createPluginUiActionControlTestHost(async () => ({ ok: true as const, result: conflict
+      ? { ok: false, status: 'conflict', code: 'database_edit_conflict', changeIndex: 1, reason: 'row_changed' }
+      : { ok: false, status: 'failed', code: 'database_engine_error', cause: {
+        source: 'engine', code: '23503', message,
+        ...(statementIndex === undefined ? {} : { statementIndex }), ...(constraint ? { constraint } : {}),
+      } } }));
+    const Review = defineUiSurface((context: RenderContext) => {
+      const instance = useWorkbenchMount(context, { scope, descriptor: writable }, {
+        targetKey, mode: 'data', relation, sort: [], columns: [], page: { rows: 50, offset: 0 }, fkTrail: [],
+      }, { pageLocation: false });
+      useEffect(() => {
+        if (!instance) return;
+        for (const id of ['0', '1', '2']) {
+          const entry = { targetKey, relation, rowKey: id, label: `invoice ${id}`,
+            change: { kind: 'delete' as const, key: [{ column: 'id', value: { type: 'integer' as const, value: id } }] } };
+          instance.drafts.stage(instance.draftKey(entry), entry);
+        }
+      }, [instance]);
+      return instance ? <WorkbenchProvider instance={instance}>
+        <StagedReview targetKey={targetKey} relation={relation} onClose={() => {}} />
+      </WorkbenchProvider> : null;
+    });
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'refused-row', mountNonce: 'refused-row' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: Review,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor: writable }),
+      surfaceContext: createSurfaceContextFixture({}),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({
+        physicalFocus(target) {
+          if (!(target instanceof HTMLElement)) return false;
+          target.focus();
+          return document.activeElement === target;
+        },
+      }),
+      handlers: { ...connectionResourceHandlers(writable), executeAction: daemonAnswers([writable], true), actionControl: control.handler },
+    });
+    const marked = () => Array.from(document.querySelectorAll('[data-testid="database-workbench-review-row"]'))
+      .filter(row => row.textContent?.includes(notice)).map(row => /invoice \d/u.exec(row.textContent ?? '')?.[0]);
+    try {
+      await settle(20);
+      await act(async () => control.press('Apply 3 changes'));
+      await vi.waitFor(() => expect(document.body.textContent).toContain(notice));
+      expect(marked()).toEqual(statementIndex === undefined ? [] : ['invoice 1']);
+      expect(await fixture.getByRole('heading', { name: 'Review 3 changes' })).toBeTruthy();
+      // Said once: one sentence, one Details, with the database's own words behind it.
+      expect(document.body.textContent!.split(notice)).toHaveLength(2);
+      if (statementIndex !== undefined) {
+        const focusedRow = document.activeElement?.closest('[data-testid="database-workbench-review-row"]');
+        expect(focusedRow?.textContent, 'Apply brings focus to the marked Review row').toContain('invoice 1');
+      }
+      if (!conflict) {
+        await fixture.press(await fixture.getByRole('button', { name: 'Details' }));
+        expect(document.body.textContent, 'Details contains the engine sentence even without an identified row').toContain(message);
+      }
+      if (statementIndex === undefined) return;
+      await fixture.press(await fixture.getByRole('button', { name: 'Take back invoice 1' }));
+      expect(await fixture.getByRole('heading', { name: 'Review 2 changes' })).toBeTruthy();
+      expect(document.body.textContent).not.toContain(notice);
+    } finally { await fixture.dispose(); }
+  });
+
   it('edits a number, refuses text that is not one, and says which values are only read', async () => {
     const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1280);
     const writable = { ...descriptor, access: { canRead: true, canWrite: true } };

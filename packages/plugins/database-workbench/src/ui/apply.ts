@@ -62,7 +62,12 @@ export function createApplyControl(host: ApplyHost, targetKey: string, relation:
                     host.onOutcome({ kind: 'conflict', rowKey: submitted[result.changeIndex]!.rowKey, why: result.reason });
                 } else if (!result.ok && result.status === 'outcome_unknown') {
                     host.onOutcome({ kind: 'unknown', failure: result, submittedInserts: submittedInserts() });
-                } else if (!result.ok) host.onOutcome({ kind: 'refused', failure: result });
+                } else if (!result.ok) {
+                    const cause = result.status === 'failed' && result.cause?.source === 'engine' ? result.cause : undefined;
+                    const rowKey = cause?.statementIndex === undefined ? undefined : submitted[cause.statementIndex]?.rowKey;
+                    host.onOutcome({ kind: 'refused', failure: result, ...(rowKey !== undefined && { rowKey }),
+                        ...(cause?.constraint && { constraint: cause.constraint }) });
+                }
             } else if (settled.status === 'outcomeUnknown') {
                 host.onOutcome({ kind: 'unknown', execution: settled, submittedInserts: submittedInserts() });
             } else if (settled.status === 'error') {

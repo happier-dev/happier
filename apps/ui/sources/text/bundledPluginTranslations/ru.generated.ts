@@ -1763,6 +1763,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.apply.conflictRemoved": "Изменения не применены: кто-то удалил строку после её загрузки. Ваши правки остались в списке изменений. Отмените правку этой строки или загрузите её заново.",
   "plugins.database.apply.constraint": "База данных отклонила изменение ({constraint}). Ваши правки остались в списке изменений.",
   "plugins.database.apply.refused": "База данных отклонила изменения. Ваши правки остались в списке изменений.",
+  "plugins.database.apply.refusedRow": "База данных отклонила это изменение. Ваши правки сохранены.",
   "plugins.database.apply.unknown": "Подключение прервалось до получения результата. Загрузите таблицу заново, чтобы увидеть, что сохранилось.",
   "plugins.database.cancel": "Отмена",
   "plugins.database.capture.backToExecutions": "Вернуться к запускам",

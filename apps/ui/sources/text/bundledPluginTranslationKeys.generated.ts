@@ -1761,6 +1761,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.apply.conflictRemoved'
     | 'plugins.database.apply.constraint'
     | 'plugins.database.apply.refused'
+    | 'plugins.database.apply.refusedRow'
     | 'plugins.database.apply.unknown'
     | 'plugins.database.cancel'
     | 'plugins.database.capture.backToExecutions'
@@ -7688,6 +7689,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.apply.conflictRemoved",
   "plugins.database.apply.constraint",
   "plugins.database.apply.refused",
+  "plugins.database.apply.refusedRow",
   "plugins.database.apply.unknown",
   "plugins.database.cancel",
   "plugins.database.capture.backToExecutions",

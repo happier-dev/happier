@@ -111,7 +111,9 @@ provided by the database. Nullable columns also offer SQL NULL.
 Stage edits and review the proposed changes before choosing **Apply**. If a row
 changed meanwhile, reload its current values or take the edit back. For a deployed
 database, check the target Environment and whether a backup and writer login
-are available.
+are available. When the database refuses a change, Review keeps your edits and
+brings the affected row into view when the database can identify it. Open
+**Details** for the database's reason.
 
 If Apply reports that setup is required, the Environment manager can set up
 write access from the review. For an own-server database, choose **Set up write

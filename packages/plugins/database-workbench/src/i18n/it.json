@@ -331,6 +331,7 @@
   "plugins.database.apply.conflictRemoved": "Non è stata applicata alcuna modifica. Qualcuno ha rimosso una riga dopo che l’hai caricata. Le tue modifiche restano in sospeso. Annulla la modifica in questione o ricarica la riga.",
   "plugins.database.apply.constraint": "Il database ha rifiutato una modifica ({constraint}). Le tue modifiche restano in sospeso.",
   "plugins.database.apply.refused": "Il database ha rifiutato queste modifiche. Restano in sospeso.",
+  "plugins.database.apply.refusedRow": "Il database ha rifiutato questa modifica. Le tue modifiche restano in sospeso.",
   "plugins.database.apply.unknown": "La connessione si è interrotta prima che arrivasse il risultato. Ricarica la tabella per vedere cosa è stato salvato.",
   "plugins.database.catalogue.nextSchemas": "Schemi successivi",
   "plugins.database.catalogue.nextTables": "Tabelle successive",

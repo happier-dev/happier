@@ -284,6 +284,34 @@ describe('SQLite selected-file operations', () => {
             writer.close();
         }
     });
+    it.each([
+        { indexed: 'lower(label)', constraint: 'apply_refusal_label_key' },
+        { indexed: 'label', constraint: undefined },
+    ])('identifies the refused Apply change for SQLite UNIQUE $indexed', async ({ indexed, constraint }) => {
+        const { execute, path } = await fixture();
+        const db = openSqliteDatabaseSync(path);
+        try {
+            db.exec(`CREATE TABLE apply_refusal (id INTEGER PRIMARY KEY, label TEXT);
+                CREATE UNIQUE INDEX apply_refusal_label_key ON apply_refusal (${indexed});
+                INSERT INTO apply_refusal VALUES (1, 'reserved');`);
+        } finally { db.close(); }
+        const insert = (id: string, label: string) => ({ kind: 'insert' as const, values: [
+            { column: 'id', value: { kind: 'value' as const, cell: { type: 'integer' as const, value: id } } },
+            { column: 'label', value: value(label) },
+        ] });
+        const result = await execute({ operation: 'edits.apply', target, relation: { schema: 'main', name: 'apply_refusal' },
+            changes: [insert('2', 'roll back'), insert('3', 'reserved')] });
+        expect(await execute({ operation: 'statement.run', target, mode: 'read',
+            statement: { sql: 'SELECT id, label FROM apply_refusal', parameters: [] } })).toMatchObject({ ok: true, results: [{ rows: [
+            { cells: [{ type: 'integer', value: '1' }, { type: 'text', value: 'reserved' }] },
+        ] }] });
+        expect(result, 'defect 5 native cause').toMatchObject({ ok: false, status: 'failed', code: 'database_engine_error',
+            cause: { source: 'engine', statementIndex: 1, message: expect.stringContaining('UNIQUE constraint failed'),
+                ...(constraint ? { constraint } : {}) } });
+        expect(result).not.toHaveProperty('cause.message', expect.stringContaining('reserved'));
+        if (!constraint) expect(result).not.toHaveProperty('cause.constraint');
+    });
+
     it('applies changes atomically and rolls back earlier writes on optimistic conflicts and statement failures', async () => {
         const { execute } = await fixture();
         const key = [{ column: 'id', value: { type: 'integer' as const, value: '2' } }];

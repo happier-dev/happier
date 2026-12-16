@@ -1763,6 +1763,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.apply.conflictRemoved": "Nothing was applied: someone removed a row after you loaded it. Your changes are kept. Take that change back, or reload this row.",
   "plugins.database.apply.constraint": "The database refused a change ({constraint}). Your changes are kept.",
   "plugins.database.apply.refused": "The database refused these changes. Your changes are kept.",
+  "plugins.database.apply.refusedRow": "The database refused this change. Your changes are kept.",
   "plugins.database.apply.unknown": "The connection dropped before the result came back. Reload the table to see what was saved.",
   "plugins.database.cancel": "Cancel",
   "plugins.database.capture.backToExecutions": "Back to executions",

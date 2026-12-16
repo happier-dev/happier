@@ -10,7 +10,6 @@ import {
   DatabaseFindingDismissResultV1ProtocolSchema,
   DatabaseFindingReadResultV1Schema,
   DatabaseFindingsListResultV1Schema,
-  type DatabaseFailureV1,
   type DatabaseFindingsListResultV1,
   type DatabaseRelationV1,
   type DatabaseStatsReadV1,
@@ -22,6 +21,7 @@ import { Action, Button, ContentInset, ErrorState, Icon, IconButton, LoadingStat
 import { type PluginActionExecution, useExecutePluginAction } from '@happier-dev/plugin-ui/hostApi';
 import { workbenchTargetKey } from '../../../targetIdentity.js';
 import { useDatabaseInsights, useWorkbenchInstance, WorkbenchProvider } from '../../hooks.js';
+import { databaseFailureDetails } from '../../operationError.js';
 import { createResource } from '../../resource.js';
 import { useResource } from '../../resourceHooks.js';
 import { ACTIVITY_READ } from './ActivityView.js';
@@ -64,11 +64,6 @@ function Failure({ details, retry }: Readonly<{ details?: string; retry: () => v
   const t = usePluginTranslation();
   return <ErrorState layout="line" title={t('plugins.database.insights.findingsUnavailable', 'Findings could not be read')}
     details={details} onRetry={retry} retryLabel={t('plugins.database.retry', 'Try again')} />;
-}
-
-function failureDetails(failure: DatabaseFailureV1): string {
-  const reason = ('cause' in failure ? failure.cause?.message : undefined) ?? ('reason' in failure ? failure.reason : undefined);
-  return reason ? `${failure.code} (${reason})` : failure.code;
 }
 
 export function NativeFindings({ target, targetKey, onDetailIsPageChange }: Readonly<{
@@ -200,7 +195,7 @@ function FindingsGroup({ target, request, shapes, choice, onDetailIsPageChange }
   const failure = demandError ? <Failure details={demandError.details} retry={refresh} />
     : execution.status === 'idle' || execution.status === 'pending' || listed ? null
       : execution.status !== 'success' ? <Action.Failure execution={execution} onRetry={refresh} retryLabel={t('plugins.database.retry', 'Try again')} />
-        : <Failure {...(parsed?.success && !parsed.data.ok ? { details: failureDetails(parsed.data) } : {})} retry={refresh} />;
+        : <Failure {...(parsed?.success && !parsed.data.ok ? { details: databaseFailureDetails(parsed.data) } : {})} retry={refresh} />;
   return <Stack gap="medium" grow>
     {lead}
     {failure ?? <Collection
@@ -272,7 +267,7 @@ function NativeFinding({ target, request, recordKey, isPage, onDetailIsPageChang
     return <Action.Failure execution={execution} onRetry={refresh} retryLabel={t('plugins.database.retry', 'Try again')} />;
   }
   if (!parsed?.success) return <Failure retry={refresh} />;
-  if (!parsed.data.ok) return <Failure details={failureDetails(parsed.data)} retry={refresh} />;
+  if (!parsed.data.ok) return <Failure details={databaseFailureDetails(parsed.data)} retry={refresh} />;
   const { finding } = parsed.data;
   const shape = finding.normalizedShape ? displayDatabaseStatementShape(finding.normalizedShape) : finding.omittedTextReason;
   const dismissFinding = async () => {

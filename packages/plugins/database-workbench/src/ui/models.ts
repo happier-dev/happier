@@ -77,7 +77,7 @@ export type WorkbenchApplyOutcome =
     | Readonly<{ kind: 'applied'; count: string; at: string }>
     | Readonly<{ kind: 'conflict'; rowKey: string; why: Extract<DatabaseFailureV1, { status: 'conflict' }>['reason'];
         reloadFailure?: WorkbenchConflictReloadFailure }>
-    | Readonly<{ kind: 'refused'; failure: DatabaseFailureV1; constraint?: string }>
+    | Readonly<{ kind: 'refused'; failure: DatabaseFailureV1; rowKey?: string; constraint?: string }>
     | Readonly<{ kind: 'refused'; execution: Extract<PluginActionExecution, { status: 'error' }> }>
     | Readonly<{ kind: 'unknown'; submittedInserts: readonly string[];
         reload?: Readonly<{ kind: 'done' }> | Readonly<{ kind: 'failed'; error: unknown }> } & (

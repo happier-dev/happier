@@ -40,6 +40,32 @@ describe('PostgreSQL demand connection against the real engine', () => {
         if (directory) await rm(directory, { recursive: true, force: true });
     });
 
+    it('identifies the refused Apply change and the PostgreSQL unique constraint', async () => {
+        const relation = { schema: 'public', name: 'apply_refusal' };
+        expect(await connection.execute({ operation: 'statement.run', target, mode: 'write', executionMode: 'transaction', statements: [
+            { sql: 'CREATE TABLE apply_refusal (id bigint PRIMARY KEY, label text CONSTRAINT apply_refusal_label_key UNIQUE)', parameters: [] },
+            { sql: "INSERT INTO apply_refusal VALUES (1, 'reserved')", parameters: [] },
+        ] })).toMatchObject({ ok: true });
+        const insert = (id: string, label: string) => ({ kind: 'insert' as const, values: [
+            { column: 'id', value: { kind: 'value' as const, cell: { type: 'integer' as const, value: id } } },
+            { column: 'label', value: { kind: 'value' as const, cell: { type: 'text' as const, value: label } } },
+        ] });
+        try {
+            const result = await connection.execute({ operation: 'edits.apply', target, relation,
+                changes: [insert('2', 'roll back'), insert('3', 'reserved')] });
+            expect(await connection.execute({ operation: 'rows.read', target, relation, columns: ['id', 'label'], order: [], page: { rows: 10 } }))
+                .toMatchObject({ ok: true, result: { rows: [{ cells: [{ type: 'integer', value: '1' }, { type: 'text', value: 'reserved' }] }] } });
+            expect(DatabaseOperationResultV1Schema.parse(result), 'defect 5 native cause').toMatchObject({ ok: false, status: 'failed', code: 'database_engine_error',
+                cause: { source: 'engine', code: '23505', statementIndex: 1, constraint: 'apply_refusal_label_key',
+                    message: expect.stringContaining('violates unique constraint') } });
+            expect(result).not.toHaveProperty('cause.message', expect.stringContaining('reserved'));
+        } finally {
+            await connection.execute({ operation: 'statement.run', target, mode: 'write', executionMode: 'transaction', statements: [
+                { sql: 'DROP TABLE apply_refusal', parameters: [] },
+            ] });
+        }
+    });
+
     it('pairs binary cells with bytea metadata on a real table', async () => {
         expect(await connection.execute({ operation: 'statement.run', target, mode: 'write', executionMode: 'transaction', statements: [
             { sql: 'CREATE TABLE binary_fixture (id bigint PRIMARY KEY, label text, data bytea)', parameters: [] },

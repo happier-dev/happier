@@ -1763,6 +1763,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.apply.conflictRemoved": "No se aplicó ningún cambio porque alguien eliminó una fila después de que la cargaras. Tus cambios se conservan. Retira ese cambio o vuelve a cargar la fila.",
   "plugins.database.apply.constraint": "La base de datos rechazó un cambio ({constraint}). Tus cambios se conservan.",
   "plugins.database.apply.refused": "La base de datos rechazó estos cambios. Tus cambios se conservan.",
+  "plugins.database.apply.refusedRow": "La base de datos rechazó este cambio. Tus cambios se conservan.",
   "plugins.database.apply.unknown": "Se perdió la conexión antes de recibir el resultado. Vuelve a cargar la tabla para ver qué se guardó.",
   "plugins.database.cancel": "Cancelar",
   "plugins.database.capture.backToExecutions": "Volver a las ejecuciones",

@@ -225,7 +225,7 @@ export type DatabaseCellResultV1 = z.infer<typeof DatabaseCellResultV1Schema>;
 export const DatabaseFailureCauseV1Schema = z.strictObject({
     source: z.enum(['engine', 'platform', 'transport']), code: name, message: z.string(),
     position: z.optional(positiveInteger), statementIndex: z.optional(nonnegativeInteger),
-    hint: z.optional(z.string()),
+    constraint: z.optional(name), hint: z.optional(z.string()),
 });
 export type DatabaseFailureCauseV1 = z.infer<typeof DatabaseFailureCauseV1Schema>;
 export const DatabaseFailureV1Schema = z.discriminatedUnion('status', [

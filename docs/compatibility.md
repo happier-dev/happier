@@ -12875,6 +12875,12 @@ In unreleased 0.3, Database Workbench relation structures can include optional
 uses a text input. Earlier strict readers need matching Workbench SDK and
 bundled declarations when a producer supplies the field.
 
+An unreleased 0.3 Database Workbench Apply refusal can name its staged change
+using `cause.statementIndex` and the optional `cause.constraint`. Older
+producers can omit either field and Review shows a batch-level refusal when it
+cannot identify the row. Earlier strict readers need the matching SDK and
+bundled contracts when a producer supplies the constraint.
+
 In unreleased 0.3, the Database Workbench Brief Action accepts an optional
 `baseline` on its contributed finding input. It carries the selected
 observation's window, coverage, count and timing. The Workbench still reads the

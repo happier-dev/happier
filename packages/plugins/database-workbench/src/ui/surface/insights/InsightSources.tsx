@@ -28,6 +28,7 @@ import {
 import { Action, Button, ContentInset, EmptyState, ErrorState, Item, ItemGroup, Stack, Text, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
 import { isPluginUiResourceReadAuthorityLost } from '@happier-dev/plugin-ui/advanced';
 import { useExecutePluginAction, usePluginHostApi, usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
+import { databaseFailureDetails } from '../../operationError.js';
 import { formatCount } from './format.js';
 import { FindingBrief } from './FindingBrief.js';
 
@@ -164,11 +165,6 @@ function useSourceRead<TResult>(source: Source, operation: PluginUiTargetedContr
   return { state, refresh };
 }
 
-function failureDetails(failure: DatabaseFailureV1): string {
-  const reason = ('cause' in failure ? failure.cause?.message : undefined) ?? ('reason' in failure ? failure.reason : undefined);
-  return reason ? `${failure.code} (${reason})` : failure.code;
-}
-
 function SourceReadStatus<TResult extends { ok: true } | DatabaseFailureV1>({ state, refresh }: Readonly<{
   state: ReadState<TResult>; refresh: () => void;
 }>) {
@@ -178,7 +174,7 @@ function SourceReadStatus<TResult extends { ok: true } | DatabaseFailureV1>({ st
     title={t('plugins.database.retry', 'Try again')} onPress={refresh} />;
   const details = state.kind === 'failed'
     ? isPluginError(state.error) ? `${state.error.code} (${state.error.message})` : undefined
-    : state.kind === 'result' && !state.result.ok ? failureDetails(state.result) : undefined;
+    : state.kind === 'result' && !state.result.ok ? databaseFailureDetails(state.result) : undefined;
   return <ErrorState layout="line"
     title={t('plugins.database.insights.sourceUnavailable', 'The source could not be read')}
     details={details} onRetry={state.kind === 'failed' && state.retired ? undefined : refresh}

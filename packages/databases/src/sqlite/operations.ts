@@ -449,7 +449,13 @@ export function executeSqliteOperation(input: DatabaseOperationInputV1, query: S
             if (metadata.kind !== 'table') unavailable('relation_read_only');
             let inserted = 0n; let updated = 0n; let deleted = 0n;
             for (const [changeIndex, change] of input.changes.entries()) {
-                const result = query(compileEdit(input.relation, change, metadata));
+                const statement = compileEdit(input.relation, change, metadata);
+                let result: SqliteNativeResult;
+                try { result = query(statement); }
+                catch (error) {
+                    if (error instanceof Error) Object.assign(error, { statementIndex: changeIndex });
+                    throw error;
+                }
                 if (result.changes !== 1n) {
                     if (result.changes === 0n && change.kind === 'update') {
                         const keyStatement: SqliteCompiledStatement = { text: '', values: [] };

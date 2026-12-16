@@ -331,6 +331,7 @@
   "plugins.database.apply.conflictRemoved": "Nada foi aplicado. Alguém removeu uma linha depois que você a carregou. Suas alterações foram mantidas. Desfaça a sua alteração nessa linha ou recarregue a linha.",
   "plugins.database.apply.constraint": "O banco de dados recusou uma alteração ({constraint}). Suas alterações foram mantidas.",
   "plugins.database.apply.refused": "O banco de dados recusou estas alterações. Suas alterações foram mantidas.",
+  "plugins.database.apply.refusedRow": "O banco de dados recusou esta alteração. Suas alterações foram mantidas.",
   "plugins.database.apply.unknown": "A conexão caiu antes de retornar o resultado. Recarregue a tabela para ver o que foi salvo.",
   "plugins.database.catalogue.nextSchemas": "Próximos esquemas",
   "plugins.database.catalogue.nextTables": "Próximas tabelas",

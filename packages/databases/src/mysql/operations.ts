@@ -424,7 +424,22 @@ export async function executeMysqlOperation(input: DatabaseOperationInputV1, que
             const statements = input.changes.map(change => compileMysqlEdit(input.relation, change, metadata));
             let inserted = 0n; let updated = 0n; let deleted = 0n;
             for (const [index, statement] of statements.entries()) {
-                const result = await query(statement); const change = input.changes[index]!;
+                const result = await query(statement).catch((error: unknown) => {
+                    const cause = mysqlFailureCause(error);
+                    if (cause.source !== 'engine') throw error;
+                    if (cause.code !== 'ER_DUP_ENTRY') {
+                        throw new MysqlOperationError({ ok: false, status: 'failed', code: 'database_engine_error',
+                            cause: { ...cause, statementIndex: index } });
+                    }
+                    // MySQL's duplicate-entry sentence includes the conflicting value. Keep only the key.
+                    const key = /^Duplicate entry .* for key '([^']+)'$/su.exec(cause.message)?.[1];
+                    const tablePrefix = input.relation.name + '.';
+                    const constraint = key?.startsWith(tablePrefix) ? key.slice(tablePrefix.length) : key;
+                    throw new MysqlOperationError({ ok: false, status: 'failed', code: 'database_engine_error',
+                        cause: { ...cause, statementIndex: index, ...(constraint && { constraint }),
+                            message: key ? `Duplicate entry for key '${key}'` : 'Duplicate entry' } });
+                });
+                const change = input.changes[index]!;
                 if (String(result.affectedRows) !== '1') {
                     if (String(result.affectedRows) === '0' && change.kind === 'update') {
                         const keyStatement: MysqlCompiledStatement = { text: '', values: [] };

@@ -1763,6 +1763,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.apply.conflictRemoved": "No s’ha aplicat res. Algú ha suprimit una fila després que la carreguessis. Es conserven els teus canvis. Desfés el canvi en qüestió o torna a carregar la fila.",
   "plugins.database.apply.constraint": "La base de dades ha rebutjat un canvi ({constraint}). Es conserven els teus canvis.",
   "plugins.database.apply.refused": "La base de dades ha rebutjat aquests canvis. Es conserven els teus canvis.",
+  "plugins.database.apply.refusedRow": "La base de dades ha rebutjat aquest canvi. Es conserven els teus canvis.",
   "plugins.database.apply.unknown": "S’ha perdut la connexió abans de rebre el resultat. Torna a carregar la taula per veure què s’ha desat.",
   "plugins.database.cancel": "Cancel·la",
   "plugins.database.capture.backToExecutions": "Torna a les execucions",

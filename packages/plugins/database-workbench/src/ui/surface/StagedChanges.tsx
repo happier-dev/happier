@@ -23,6 +23,7 @@ import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/components';
 import { projectPluginActionRejectionV1, useHostDatabaseWorkbench } from '@happier-dev/plugin-ui/hostApi';
 import { useDatabaseAccess, useStructure, useWorkbenchDraft, useWorkbenchInstance } from '../hooks.js';
 import type { WorkbenchApplyOutcome, WorkbenchConflictReloadFailure, WorkbenchReview } from '../models.js';
+import { databaseFailureDetails } from '../operationError.js';
 import { projectRelationColumns } from '../projections.js';
 import { presentCell } from './cells.js';
 import { isIdentifierColumn } from './grid.js';
@@ -178,6 +179,8 @@ function ReviewRow(
     row: WorkbenchReview[number]['rows'][number];
     translate: PluginTranslate;
     conflict?: Readonly<{ rowKey: string; notice: string; reloadFailure?: WorkbenchConflictReloadFailure }>;
+    /** The database refused this row's change; the sentence stands at it (lab dbEdit/refused). */
+    refusal?: Readonly<{ notice: string; details: string }>;
     onReload: (rowKey: string) => Promise<void>;
     onTakeBack: (rowKey: string) => void;
   }>,
@@ -236,8 +239,9 @@ function ReviewRow(
         </Row>
       ) : takeBack}
     >
-      {conflict || row.kind !== 'delete' ? (
+      {conflict || props.refusal || row.kind !== 'delete' ? (
         <Stack gap="small">
+          {props.refusal ? <ErrorState layout="line" kind="error" title={props.refusal.notice} details={props.refusal.details} /> : null}
           {conflict ? (
             <ErrorState layout="line" title={canReload ? conflict.notice : translate(
               'plugins.database.review.conflictInsert',
@@ -310,6 +314,8 @@ export function StagedReview(
   const outcome = outcomeLine(draft.outcome, translate);
   const rowConflict = draft.outcome?.kind === 'conflict' && draft.outcome.why !== 'relation_changed' ? draft.outcome : undefined;
   const refusal = draft.outcome?.kind === 'refused' ? draft.outcome : undefined;
+  // The refused row says it; without one named, the notice under the rows does.
+  const refusedRow = refusal && 'failure' in refusal && refusal.rowKey !== undefined ? refusal : undefined;
   const refusalCode = refusal && ('failure' in refusal ? refusal.failure.code : refusal.execution.code);
   const execution = draft.outcome && 'execution' in draft.outcome ? draft.outcome.execution : undefined;
   // These changes may be saved already. Apply waits for a fresh table; a batch with a new row stays closed after it.
@@ -344,7 +350,12 @@ export function StagedReview(
   const total = draft.counts.edits + draft.counts.inserts + draft.counts.removals;
   // A new Apply result belongs to this Review. The relation can still hold an older result.
   const openedWith = React.useRef(draft.outcome);
-  const { onClose } = props;
+  const rowKeyToFocus = (rowConflict ?? refusedRow)?.rowKey;
+  const { targetKey, relation: reviewRelation, onClose } = props;
+  const focusRequest = React.useMemo(() =>
+    draft.outcome !== openedWith.current && rowKeyToFocus !== undefined
+      ? { key: instance.draftKey({ targetKey, relation: reviewRelation, rowKey: rowKeyToFocus }) }
+      : undefined, [draft.outcome, instance, reviewRelation, rowKeyToFocus, targetKey]);
   React.useEffect(() => {
     if (draft.outcome !== openedWith.current && draft.outcome?.kind === 'applied') onClose(true);
     else if (total === 0) onClose();
@@ -405,6 +416,7 @@ export function StagedReview(
       />
       {production && target ? host?.renderProductionBackup?.(target) : null}
       <List
+        rovingFocus={focusRequest ? { focusRequest } : {}}
         sections={review.map(group => ({
           key: JSON.stringify(group.relation),
           title: group.relation.name,
@@ -418,6 +430,13 @@ export function StagedReview(
             row={row}
             translate={translate}
             {...(rowConflict && outcome ? { conflict: { ...rowConflict, notice: outcome.text } } : {})}
+            {...(refusedRow && refusedRow.rowKey === row.rowKey ? { refusal: {
+              notice: refusedRow.constraint
+                ? translate('plugins.database.apply.constraint', 'The database refused a change ({constraint}). Your changes are kept.',
+                    { constraint: refusedRow.constraint })
+                : translate('plugins.database.apply.refusedRow', 'The database refused this change. Your changes are kept.'),
+              details: databaseFailureDetails(refusedRow.failure),
+            } } : {})}
             onReload={(rowKey) => instance.reloadConflict({ targetKey: props.targetKey, relation, rowKey })}
             onTakeBack={(rowKey) => draft.takeBack({ targetKey: props.targetKey, relation, rowKey })}
           />
@@ -427,8 +446,9 @@ export function StagedReview(
         ? <ErrorState layout="line" title={translate('plugins.database.review.unsureInsert',
             'A new row may already have been saved. Check the table, then take it back here. Add it again only if it’s missing.')} />
         : execution ? <Action.Failure execution={execution} />
-        : !rowConflict && outcome && outcome.tone !== 'success'
-          ? <ErrorState layout="line" kind="error" title={outcome.text} details={refusalCode} />
+        : !rowConflict && !refusedRow && outcome && outcome.tone !== 'success'
+          ? <ErrorState layout="line" kind="error" title={outcome.text}
+              details={refusal && 'failure' in refusal ? databaseFailureDetails(refusal.failure) : refusalCode} />
           : null)}
       {reloadFailure ? <Action.Failure execution={projectPluginActionRejectionV1(reloadFailure.error, translate)} /> : null}
       {refusalStands && policyRefusal && policy && target ? host?.renderEnvironmentAccessSettings?.({ target, policy, onEditingAllowed }) : null}

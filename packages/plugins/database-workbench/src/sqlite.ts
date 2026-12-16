@@ -184,7 +184,10 @@ function openNativeSqliteConnection(filePath: string, options: { readOnly: boole
                 if (error instanceof SqliteOperationError) return error.failure;
                 if (error instanceof DatabaseStatementError) return { ok: false, status: 'failed', code: error.code, reason: error.reason };
                 const nativeCode = sqliteNativeErrorCode(error) ?? 'SQLITE_ERROR';
-                const cause: DatabaseFailureCauseV1 = { source: 'engine', code: nativeCode, message: error instanceof Error ? error.message : 'SQLite operation failed',
+                const message = error instanceof Error ? error.message : 'SQLite operation failed';
+                const constraint = input.operation === 'edits.apply' ? /^UNIQUE constraint failed: index '(.*)'$/su.exec(message)?.[1] : undefined;
+                const cause: DatabaseFailureCauseV1 = { source: 'engine', code: nativeCode, message,
+                    ...(constraint && { constraint }),
                     ...(error instanceof Error && 'statementIndex' in error && typeof error.statementIndex === 'number' ? { statementIndex: error.statementIndex } : {}) };
                 return { ok: false, status: 'failed', code: 'database_engine_error', cause };
             } finally { if (!closed && !options.readOnly) db.exec('PRAGMA query_only=OFF'); }

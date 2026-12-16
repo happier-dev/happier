@@ -545,7 +545,15 @@ async function executeDialectOperation(input: DatabaseOperationInputV1, query: P
             if (metadata.kind !== 'table') unavailable('relation_read_only');
             let inserted = 0n; let updated = 0n; let deleted = 0n;
             for (const [changeIndex, change] of input.changes.entries()) {
-                const result = await query(compileEdit(input.relation, change, metadata));
+                const statement = compileEdit(input.relation, change, metadata);
+                const result = await query(statement).catch((error: unknown) => {
+                    const cause = postgresqlFailureCause(error);
+                    if (cause.source !== 'engine') throw error;
+                    const constraint = error instanceof Error && 'constraint' in error && typeof error.constraint === 'string'
+                        ? error.constraint : undefined;
+                    throw new PostgresqlOperationError({ ok: false, status: 'failed', code: 'database_engine_error',
+                        cause: { ...cause, statementIndex: changeIndex, ...(constraint && { constraint }) } });
+                });
                 if (result.rowCount !== 1) {
                     if (result.rowCount === 0 && change.kind === 'update') {
                         const keyStatement: PostgresqlCompiledStatement = { text: '', values: [] };

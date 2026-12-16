@@ -204,6 +204,7 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
             const outcomeKey = reviewKey(scope);
             const outcome = applyOutcomes.get(outcomeKey);
             if ((outcome?.kind === 'conflict' && !conflictHasDraft(scope, outcome))
+                || (outcome?.kind === 'refused' && 'rowKey' in outcome && outcome.rowKey !== undefined && rowKeys.includes(outcome.rowKey))
                 || (outcome?.kind === 'unknown' && outcome.reload?.kind === 'done' && !hasUncertainInsert(outcome))) {
                 applyOutcomes.set(outcomeKey, undefined);
             }

@@ -73,6 +73,22 @@ for (const fixture of workbenchFixtures) {
                     values: [{ column: 'label', value: { kind: 'value', cell: { type: 'text', value: 'changed' } } }],
                 }] })).toMatchObject({ ok: true, status: 'committed', updated: '1' });
                 expect(await read()).toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ value: 'changed' }] }] }] });
+                const refusalRelation = { schema: database, name: 'apply_refusal' };
+                await sql(`CREATE TABLE ${database}.apply_refusal (id INT PRIMARY KEY, label VARCHAR(100),
+                    UNIQUE KEY apply_refusal_label_key (label)) ENGINE=InnoDB;
+                    INSERT INTO ${database}.apply_refusal VALUES (1, 'reserved')`);
+                const insert = (id: string, label: string) => ({ kind: 'insert' as const, values: [
+                    { column: 'id', value: { kind: 'value' as const, cell: { type: 'integer' as const, value: id } } },
+                    { column: 'label', value: { kind: 'value' as const, cell: { type: 'text' as const, value: label } } },
+                ] });
+                const refused = await connection.execute({ operation: 'edits.apply', target, relation: refusalRelation,
+                    changes: [insert('2', 'roll back'), insert('3', 'reserved')] });
+                expect((await sql(`SELECT id, label FROM ${database}.apply_refusal`)).stdout.trim()).toBe('1\treserved');
+                expect(DatabaseOperationResultV1Schema.parse(refused), 'defect 5 native cause').toMatchObject({ ok: false, status: 'failed', code: 'database_engine_error',
+                    cause: { source: 'engine', code: 'ER_DUP_ENTRY', statementIndex: 1, constraint: 'apply_refusal_label_key',
+                        message: expect.stringContaining('Duplicate entry') } });
+                expect(refused).not.toHaveProperty('cause.message', expect.stringContaining('reserved'));
+
                 if (fixture.client === 'mariadb') {
                     for (const sql of ["SET STATEMENT max_statement_time=1 FOR TRUNCATE items", '/*M! TRUNCATE items */',
                         '/*!50700 SELECT */ TRUNCATE items', 'SHUTDOWN']) {

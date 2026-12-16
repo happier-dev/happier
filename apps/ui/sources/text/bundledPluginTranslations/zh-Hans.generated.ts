@@ -1763,6 +1763,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.apply.conflictRemoved": "未应用任何更改：在你加载此行后，有人删除了它。你的更改已保留。请撤回该项更改或重新加载此行。",
   "plugins.database.apply.constraint": "数据库拒绝了一项更改（{constraint}）。你的更改已保留。",
   "plugins.database.apply.refused": "数据库拒绝了这些更改。你的更改已保留。",
+  "plugins.database.apply.refusedRow": "数据库拒绝了这项更改。你的更改已保留。",
   "plugins.database.apply.unknown": "连接在返回结果前断开。请重新加载表以查看已保存的内容。",
   "plugins.database.cancel": "取消",
   "plugins.database.capture.backToExecutions": "返回执行列表",
