@@ -107,7 +107,8 @@ export const ActionPicker = React.memo(function ActionPicker(props: ActionPicker
                 // Already matched above, by the list's own ranking, so "Select 26 shown" means exactly these rows.
                 filterOptions: () => group.options,
                 ...(disabled ? {} : { action: {
-                    label: all ? t('actionPicker.clear') : narrowed ? t('actionPicker.selectShown', { count: group.options.length }) : t('actionPicker.selectAll'),
+                    label: narrowed ? t('actionPicker.selectShown', { count: group.options.length }) : t('actionPicker.selectAll'),
+                    clearSelectionLabel: t('actionPicker.clear'),
                     testID: `${testID}.select:${group.category}`,
                     selectionState: all ? 'all' as const : count === 0 ? 'none' as const : 'some' as const,
                     onPress: () => selectItems(itemsOf(group.options), !all),

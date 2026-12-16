@@ -79,6 +79,18 @@ describe('choosing a token’s Actions', () => {
         expect(picker.actions()).toEqual({ families: [], ids: ['session.list'] });
     });
 
+    it('names and clears only the shown Actions when a category is narrowed', async () => {
+        const picker = await mountPicker({ families: [], ids: ['session.list'] });
+        await picker.search('worktree');
+        const sectionAction = `${PICKER}.select:scm`;
+        await picker.screen.pressByTestIdAsync(sectionAction);
+        expect(picker.actions().ids).toContain('scm.worktree.remove');
+        expect(picker.screen.findByTestId(sectionAction)?.props.accessibilityLabel)
+            .toMatch(/^actionPicker\.clear(?:,|$)/);
+        await picker.screen.pressByTestIdAsync(sectionAction);
+        expect(picker.actions()).toEqual({ families: [], ids: ['session.list'] });
+    });
+
     it('keeps a stored whole group: its Actions stay with it, and only removing the group takes them away', async () => {
         const family = resolveActionSettingsPlacement('artifact.folders.list').protocolFamily!;
         const picker = await mountPicker({ families: [family], ids: [] });
