@@ -16,18 +16,22 @@ import { captureConsoleText, captureStdoutJsonOutput } from '@/testkit/logger/ca
 import { handleAuthCommand } from './auth';
 
 async function withDevicesHome(
-  run: (devices: Map<string, AccountSignIn>, createdArtifactIds: string[]) => Promise<void>,
+  run: (fixture: {
+    devices: readonly AccountSignIn[];
+    requestedRevokeIds: readonly string[];
+    createdArtifactIds: readonly string[];
+  }) => Promise<void>,
   { requireApproval = false } = {},
 ): Promise<void> {
   const accountId = 'devices-account';
   const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId,
     provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
-  const devices = new Map<string, AccountSignIn>([
-    ['current', { id: 'current', kind: 'terminal', method: null, label: null,
-      createdAt: 100, lastSeenAt: 300, machineId: 'paired-machine', current: true }],
-    ['password-cli', { id: 'password-cli', kind: 'account', method: 'password', label: 'Laptop',
-      createdAt: 200, lastSeenAt: null, machineId: null, current: false }],
-  ]);
+  const devices: AccountSignIn[] = [
+    { id: 'current', kind: 'terminal', method: null, label: null,
+      createdAt: 100, lastSeenAt: 300, machineId: 'paired-machine', current: true },
+    { id: 'laptop', kind: 'account', method: 'password', label: 'Laptop',
+      createdAt: 200, lastSeenAt: null, machineId: null, current: false },
+  ];
   const app = fastify();
   const features = registerAccountHomeHttp(app, { accountId, serverId: 'srv_auth_devices',
     settings: accountSettingsParse(requireApproval ? { actionsSettingsV1: { v: 1, actions: {
@@ -37,6 +41,7 @@ async function withDevicesHome(
   app.get('/v1/features', async () => features);
   app.get('/v1/features/authenticated', async () => features);
   const createdArtifactIds: string[] = [];
+  const requestedRevokeIds: string[] = [];
   app.addHook('preHandler', async request => {
     if (request.method === 'POST' && request.url === '/v1/artifacts' && request.body
       && typeof request.body === 'object' && 'id' in request.body && typeof request.body.id === 'string') {
@@ -44,18 +49,18 @@ async function withDevicesHome(
     }
   });
   app.post(ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, async (request, reply) => {
-    if (request.headers.authorization !== `Bearer ${token}` || !devices.has('current')) {
+    if (request.headers.authorization !== `Bearer ${token}`) {
       return reply.code(401).send({ error: 'invalid_token' });
     }
-    return { signIns: [...devices.values()], legacySignIns: 'none' };
+    return { signIns: devices, legacySignIns: 'none' };
   });
   app.post(ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1, async (request, reply) => {
-    if (request.headers.authorization !== `Bearer ${token}` || !devices.has('current')) {
+    if (request.headers.authorization !== `Bearer ${token}`) {
       return reply.code(401).send({ error: 'invalid_token' });
     }
     const { signInId } = AccountSignInsRevokeInputSchema.parse(request.body);
-    if (!devices.delete(signInId)) return reply.code(404).send({ error: 'sign_in_not_found' });
-    return { status: 'signed_out' };
+    requestedRevokeIds.push(signInId);
+    return reply.code(403).send({ error: 'present_user_required' });
   });
   const origin = await app.listen({ host: '127.0.0.1', port: 0 });
   try {
@@ -65,7 +70,7 @@ async function withDevicesHome(
         HAPPIER_ACCOUNT_SETTINGS_MODE: requireApproval ? 'blocking' : 'never' },
     }, async () => {
       await writeCredentialsTokenOnly({ token });
-      await run(devices, createdArtifactIds);
+      await run({ devices, requestedRevokeIds, createdArtifactIds });
     });
   } finally {
     await app.close();
@@ -87,41 +92,30 @@ async function devicesCommand(args: string[]): Promise<unknown> {
 describe('happier auth devices', () => {
   afterEach(() => { process.exitCode = undefined; });
 
-  it('lists the signed-in devices with the current device first and signs out the selected device after confirmation', async () => {
-    await withDevicesHome(async devices => {
-      expect(await devicesCommand(['list'])).toMatchObject({ ok: true, data: { signIns: [...devices.values()] } });
+  it('lists devices and preserves the Home present-user refusal after CLI confirmation', async () => {
+    await withDevicesHome(async ({ devices, requestedRevokeIds }) => {
+      expect(await devicesCommand(['list'])).toMatchObject({ ok: true, data: { signIns: devices } });
 
-      expect(await devicesCommand(['sign-out', 'password-cli'])).toMatchObject({
+      expect(await devicesCommand(['sign-out', 'laptop'])).toMatchObject({
         ok: false, error: { code: 'confirmation_declined' },
       });
-      expect(devices.has('password-cli')).toBe(true);
+      expect(requestedRevokeIds).toEqual([]);
 
-      expect(await devicesCommand(['sign-out', 'password-cli', '--yes'])).toMatchObject({
-        ok: true, data: { status: 'signed_out' },
+      expect(await devicesCommand(['sign-out', 'laptop', '--yes'])).toMatchObject({
+        ok: false, error: { code: 'present_user_required' },
       });
-      expect(await devicesCommand(['list'])).toMatchObject({ ok: true, data: { signIns: [devices.get('current')] } });
-      expect(devices.has('password-cli')).toBe(false);
-
-      expect(await devicesCommand(['sign-out', 'current', '--yes'])).toMatchObject({ ok: true });
-      expect(await devicesCommand(['list'])).toMatchObject({ ok: false, error: { code: 'action_home_signed_out' } });
-    });
-  }, 120_000);
-
-  it('preserves the Home refusal for a device that has already been signed out', async () => {
-    await withDevicesHome(async () => {
-      expect(await devicesCommand(['sign-out', 'already-signed-out', '--yes'])).toMatchObject({
-        ok: false, error: { code: 'sign_in_not_found' },
-      });
+      expect(requestedRevokeIds).toEqual(['laptop']);
+      expect(await devicesCommand(['list'])).toMatchObject({ ok: true, data: { signIns: devices } });
     });
   }, 120_000);
 
   it('reports the saved CLI Ask as pending while the device remains signed in', async () => {
-    await withDevicesHome(async (devices, createdArtifactIds) => {
+    await withDevicesHome(async ({ requestedRevokeIds, createdArtifactIds }) => {
       const output = captureConsoleText();
       try {
-        await handleAuthCommand(['devices', 'sign-out', 'password-cli', '--yes']);
+        await handleAuthCommand(['devices', 'sign-out', 'laptop', '--yes']);
         expect(createdArtifactIds, output.text()).toHaveLength(1);
-        expect(devices.has('password-cli')).toBe(true);
+        expect(requestedRevokeIds).toEqual([]);
         expect(output.text()).toContain(createdArtifactIds[0]);
       } finally {
         output.restore();

@@ -8,7 +8,7 @@ const failureMessages: Readonly<Record<string, string>> = {
   action_home_signed_out: 'This device is signed out. Run happier auth login to sign in again.',
   confirmation_declined: 'Sign-out cancelled.',
   not_authenticated: 'Run happier auth login for the selected Home first.',
-  present_user_required: 'Use the selected Home’s stored interactive login to manage devices.',
+  present_user_required: 'Open Settings → Account → Devices in the Happier app to manage devices.',
   sign_in_not_found: 'This device is no longer signed in to the selected Home.',
   unsupported: 'This Home does not support managing signed-in devices.',
 };
