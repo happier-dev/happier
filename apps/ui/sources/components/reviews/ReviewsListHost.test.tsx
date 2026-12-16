@@ -697,6 +697,81 @@ describe('/reviews live host', () => {
         }
     });
 
+    // QA, live at 1280 (P02-F2): on a cold Reviews column with its search folded, View options → Filter opened the menu
+    // on a funnel folded away with the field (0x0), and a click on its Projects row landed on the app rail.
+    it('opens Filter from View options on the funnel of a folded search, and its Projects row opens the Project picker', async () => {
+        vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1440, height: 900, scale: 1, fontScale: 1 });
+        const serverUrl = 'https://reviews-view-options-filter.example';
+        const serverIdentityId = 'srv_reviews_view_options_filter';
+        const serverId = await homes.addHome({ serverUrl, serverIdentityId, name: 'Reviews', accountId: 'alice', currentAccount: true });
+        await setActiveServerId(serverId, { scope: 'device' });
+        const before = storage.getState();
+        const previousApplied = getAppliedActiveServerSnapshot();
+        const previousAvailable = isAppliedActiveServerRuntimeAvailable();
+        const linked = ProjectSourceV1Schema.parse({ id: 'linked-project', name: 'Linked Project', revision: 1, audience: [],
+            owner: { kind: 'account', accountId: 'alice' }, createdByAccountId: 'alice' });
+        const settings = { collectionSpacesEnabled: true, [COLLECTION_SPACE_ENABLEMENT_SETTING_KEYS_V1.review]: true };
+        const persisted = { version: 1, content: { t: 'plain', v: settings } as unknown };
+        homes.answer(serverId, 'GET /v2/account/settings', { select: () => ({ body: persisted }) });
+        homes.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true, sources: [linked], coverage: { complete: true, nextCursor: null } } });
+        homes.answer(serverId, `GET /v1/projects/sources/${linked.id}`, { body: { ok: true, source: linked, canManage: true } });
+        const queries: ReturnType<typeof ReviewListRequestV1Schema.parse>[] = [];
+        homes.answer(serverId, 'POST /v1/reviews/list', { select: input => {
+            queries.push(ReviewListRequestV1Schema.parse(input));
+            return { body: { items: [], cursor: null } };
+        } });
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl);
+        if (!credentials) throw new Error('Missing Reviews Home credentials');
+        const connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId, accountId: 'alice', credentials, request: homes.request });
+        await sync.awaitBootstrapForegroundAcquisition();
+        installHomeGovernanceBoundaries(homes);
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
+        await sync.refreshAccountSettingsFromServer(persisted.version, { serverId: connection.serverId, accountId: 'alice' });
+        const restorePopoverGlobals = withPopoverWebGlobals();
+        const column = (picker?: React.ReactNode) => <PluginSurfaceFocusEligibilityProvider active presentationActive>
+            <AppShellColumnContext.Provider value={{ present: true, columnVisible: true }}><ReviewsListHost surface="column" /></AppShellColumnContext.Provider>
+            {picker}
+        </PluginSurfaceFocusEligibilityProvider>;
+        const screen = await renderScreen(column());
+        // The menu hangs from the funnel that ends the search field; a field folded away takes its funnel with it.
+        const funnel = () => screen.root.findAll(node => node.props.testID === 'reviews-space-filter-open' && typeof node.props.build === 'function');
+        const foldedAway = (node: (typeof screen)['root']) => {
+            for (let host = node.parent; host; host = host.parent) {
+                if (typeof host.type !== 'string') continue;
+                const style = Object.assign({}, ...[host.props.style].flat(Infinity).filter(Boolean)) as { display?: string };
+                if (style.display === 'none') return true;
+            }
+            return false;
+        };
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('reviews:view-menu')).not.toBeNull());
+            await waitForHomeGovernance(() => expect(queries.length).toBeGreaterThan(0));
+            expect(funnel().length).toBeGreaterThan(0);
+            expect(funnel().every(foldedAway)).toBe(true);
+            await screen.pressByTestIdAsync('reviews:view-menu');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('reviews:view-menu:filter')).not.toBeNull());
+            await screen.pressByTestIdAsync('reviews:view-menu:filter');
+            await waitForHomeGovernance(() => expect(funnel().some(node => node.props.open === true)).toBe(true));
+            expect(funnel().some(foldedAway)).toBe(false);
+            const projects = readCollectionFilterProperty(screen.root, 'reviews-space-filter-open', 'projectSourceId');
+            expect(projects?.submenu?.content).toBeDefined();
+            const picker = projects!.submenu!.content!({ close: () => undefined, maxHeight: 400 });
+            await act(async () => { await screen.update(column(picker)); });
+            const choice = `reviews-project-filter:projects:option:${linked.id}`;
+            await waitForHomeGovernance(() => expect(screen.findByTestId(choice)).not.toBeNull());
+            await screen.pressByTestIdAsync(choice);
+            await waitForHomeGovernance(() => expect(queries.at(-1)).toMatchObject({ projectSourceId: linked.id }));
+        } finally {
+            await screen.unmount();
+            await connection.dispose();
+            restorePopoverGlobals();
+            storage.setState({ profileScope: before.profileScope, settingsScope: before.settingsScope,
+                settingsVersion: before.settingsVersion, settings: before.settings });
+            publishAppliedActiveServerSnapshot(previousApplied, previousAvailable);
+        }
+    });
+
     it('retains a phone menu association across saved views and remount without Session tag writes', async () => {
         const serverUrl = 'https://reviews-retained-spaces.example';
         const serverId = await homes.addHome({ serverUrl, name: 'Reviews', accountId: 'alice' });
