@@ -2919,7 +2919,6 @@
     "sources/components/settings/usage/widgets/plans/usagePlansPagePlacements.ts",
     "sources/components/settings/usage/widgets/usageDailyHeldRoom.fixture.tsx",
     "sources/components/settings/useReportIssueAction.ts",
-    "sources/components/sharing/buildDirectorySelectionSection.ts",
     "sources/components/sharing/documents/ArtifactSignedInLinkScreen.tsx",
     "sources/components/sharing/documents/usePrivateAttachedDocumentShareOffer.ts",
     "sources/components/sharing/shareAnnouncements.ts",
