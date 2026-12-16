@@ -135,8 +135,9 @@ describe('installed own Machine isolation status admission', () => {
     const expected = actionId === 'machines.command.run'
       ? { exitCode: 0, stdout: expect.stringContaining('public-command-admitted'), stderr: '' }
       : { protection: 'trusted_administrator', status: observedStatus };
+    // A waiting Before automation needs an approval the CLI client cannot create: its typed cause passes through.
     const expectedResponse = actionId === 'machines.command.run'
-      ? { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' }
+      ? { ok: false, errorCode: 'approvals_not_supported', error: 'approvals_not_supported', requestId: expect.any(String) }
       : { ok: true, result: expected };
     const beforeAutomation = actionId === 'machines.command.run' ? {
       automationId: 'automation-before', triggerId: 'before', triggerRevision: 1,
@@ -280,8 +281,11 @@ describe('installed own Machine isolation status admission', () => {
     const publicResult = await caller.execute(actionId, input, { surface: 'cli', externalActionTarget: target });
     expect.soft(publicResult).toEqual(expectedResponse);
     if (beforeAutomation) {
+      // The refusal comes from the Before automation index, before admit or any Home CALL.
       expect(automationRequests.some(url => url.endsWith(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1))).toBe(true);
-      expect(automationRequests.some(url => url.endsWith('/v1/automations/actions/admit'))).toBe(true);
+      expect(automationRequests.some(url => url.endsWith('/v1/automations/actions/admit'))).toBe(false);
+      expect(signedCalls).toEqual([]);
+      return;
     }
     const signedCall = signedCalls.at(-1);
     if (!signedCall) throw new Error(`Public ${actionId} did not reach signed Home CALL`);

@@ -5,6 +5,7 @@ import { connectSessionMcpClient, readSessionMcpContextFromEnvironment } from '@
 import { runMemberAgentInstallEffect } from '@/capabilities/installJobs/memberInstallEffect';
 import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { executeAgentLaunchPayload } from '@/daemon/agentIsolation/agentLaunchShim';
+import { runFilesystemEffectInternal } from '@/rpc/handlers/fileSystem/filesystemEffectInternal';
 
 // Bundled into a public, temporary fixture executable: the real member cannot
 // traverse the developer's private checkout/Home to import source modules.
@@ -21,6 +22,11 @@ async function main() {
     }
     if (process.argv[2] === 'agent-install-effect') {
         await runMemberAgentInstallEffect(process.stdin, process.stdout, new AbortController().signal);
+        return;
+    }
+    if (process.argv[2] === 'filesystem-effect') {
+        // The installed CLI's host-private native IO child (src/index.ts 'filesystem-effect').
+        await runFilesystemEffectInternal(process.stdin, process.stdout, new AbortController().signal);
         return;
     }
     if (process.argv[2] === 'agent-launch') {

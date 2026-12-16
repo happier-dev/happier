@@ -258,7 +258,9 @@ describe('installed Machine filesystem requester custody', () => {
         } finally { await relay.close(); await f.machine.shutdown(); }
     });
     it('accepts an owner Project through Home CALL and the canonical row writer without member acceptance', async () => {
-        const f = await createInstalledFilesystemMachineFixture();
+        // Explicit Home execution needs a terminal sign-in; a provenance-less token reads as a legacy one (bdb189f6bf4).
+        const f = await createInstalledFilesystemMachineFixture({ credentials: { encryption: null, token: `e30.${Buffer.from(JSON.stringify({
+            sub: 'requester', provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature` } });
         const directory = join(f.directory, 'project-open-owner');
         const memberDirectory = join(f.directory, 'project-open-member');
         await mkdir(directory); await mkdir(memberDirectory);
