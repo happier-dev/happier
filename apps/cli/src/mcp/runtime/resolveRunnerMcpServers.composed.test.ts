@@ -122,7 +122,7 @@ function session(): HappyMcpSessionClient & Required<Pick<HappyMcpSessionClient,
     enqueueSessionEventCommitted: async () => ({ persisted: true, delivered: true }) };
 }
 function holdExactHomeProfileAtStorageBoundary(profileId = 'test-home', homeId = 'srv_test-home') {
-  vi.spyOn(persistence, 'readSettings').mockResolvedValue({ schemaVersion: 6, onboardingCompleted: true,
+  vi.spyOn(persistence, 'readSettingsWithServerProfileObservations').mockResolvedValue({ schemaVersion: 6, onboardingCompleted: true,
     servers: { [profileId]: { id: profileId, name: 'Test', serverUrl: 'https://test-home.example.test',
       webappUrl: 'https://test-home.example.test', createdAt: 1, updatedAt: 1,
       homeConnectionDescriptor: { v: 1, homeServerIdentityId: homeId, canonicalServerUrl: 'https://test-home.example.test',
