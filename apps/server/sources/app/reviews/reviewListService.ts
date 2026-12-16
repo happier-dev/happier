@@ -10,7 +10,7 @@ import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { artifactAccessSqlPredicate, readAccessibleArtifactIdsInTx } from '@/app/artifacts/artifactGrantStorageAdapter';
 import { artifactOrdinarySqlPredicate } from '@/app/artifacts/artifactClassification';
 import { ReviewCommentOperationError } from './comments/errors';
-import type { ReviewDetailAdmission } from './reviewAccess';
+import { FIRST_REVIEW_WORKFLOW_RUN, type ReviewDetailAdmission } from './reviewAccess';
 import { readAdmittedReviewNeedsYouInTx, readCurrentReviewRequestStateInTx } from './reviewHumanService';
 import { REVIEW_TRIAGE_NEEDS_DECISION_STATUSES_V1, REVIEW_COMMENT_TERMINAL_DECISION_STATES_V1 } from '@happier-dev/protocol/reviews/reviewTriageStatus';
 import { ReviewFindingSeveritySchema, type ReviewFindingSeverity } from '@happier-dev/protocol/reviews/reviewFindingClassification';
@@ -53,8 +53,11 @@ function filters(input: ReviewListRequestV1) { const { cursor: _cursor, limit: _
 export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & { actorAccountId: string }): Promise<ReviewListResponseV1> {
     const { actorAccountId, ...parsed } = input;
     const { needsDecision: _needsDecision, sharedWithTeamId: _team, cursor: _cursor,
-        limit: _limit, spaceId: _space, spaceMembershipMode: _mode, reviewIds, updated, scope, ...metadata } = parsed;
-    const smart: Prisma.ArtifactWhereInput = { reviewMetadata: { is: metadata },
+        limit: _limit, spaceId: _space, spaceMembershipMode: _mode, reviewIds, updated, scope, workflowRunId, ...metadata } = parsed;
+    const smart: Prisma.ArtifactWhereInput = { reviewMetadata: { is: {
+        ...metadata,
+        ...(workflowRunId === undefined ? {} : { workflowRuns: { some: { runId: workflowRunId } } }),
+    } },
         ...(updated === undefined ? {} : { updatedAt: updated.op === 'between'
             ? { gte: new Date(updated.fromMs), lte: new Date(updated.toMs) }
             : updated.op === 'before' ? { lt: new Date(updated.atMs) } : { gt: new Date(updated.atMs) } }),
@@ -83,7 +86,7 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & { act
         before = { id: decoded.id, updatedAt: at };
     }
     const myWork = scope === 'myWork';
-    const selectionBindings = Object.keys(metadata).length + Number(myWork)
+    const selectionBindings = Object.keys(metadata).length + Number(workflowRunId !== undefined) + Number(myWork)
         + Number(myWork && parsed.sharedWithTeamId !== undefined)
         + REVIEW_COMMENT_TERMINAL_DECISION_STATES_V1.length + REVIEW_TRIAGE_NEEDS_DECISION_STATUSES_V1.length;
     const team = parsed.sharedWithTeamId === undefined ? null : await resolveTeamArtifactQueryInTx(tx, {
@@ -160,7 +163,12 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & { act
     const page = rows.slice(0, parsed.limit);
     if (page.length === 0) return { items: [], cursor: null };
     const sharedIds = page.filter(row => row.ownerAccountId !== actorAccountId).map(row => row.reviewId);
-    const byId = await readAdmittedReviewCountsInTx(tx, page.map(row => row.reviewId));
+    const reviewIdsOnPage = page.map(row => row.reviewId);
+    const byId = await readAdmittedReviewCountsInTx(tx, reviewIdsOnPage);
+    const firstWorkflowRuns = new Map((await tx.reviewWorkflowRun.findMany({
+        where: { ...FIRST_REVIEW_WORKFLOW_RUN, reviewId: { in: reviewIdsOnPage } },
+        select: { reviewId: true, runId: true },
+    })).map(link => [link.reviewId, link.runId]));
     const sharedCapabilities = sharedIds.length === 0
         ? new Map<string, Awaited<ReturnType<typeof resolveArtifactAccessBatchInTx>> extends ReadonlyMap<string, infer T> ? T : never>()
         : await resolveArtifactAccessBatchInTx(tx, { actorAccountId, artifactIds: sharedIds });
@@ -183,7 +191,7 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & { act
         return [{
             projectSourceId: row.projectSourceId,
             workflowId: row.workflowId,
-            workflowRunId: row.workflowRunId,
+            workflowRunId: firstWorkflowRuns.get(row.reviewId) ?? null,
             sourceSessionId: row.sourceSessionId,
             sourceSessionSeq: row.sourceSessionSeq,
             subjectKind: row.subjectKind as ReviewListItemV1['subjectKind'],
@@ -208,7 +216,7 @@ export function projectAdmittedReviewDetail({ reviewId, detail }: ReviewDetailAd
     return {
         projectSourceId: metadata.projectSourceId,
         workflowId: metadata.workflowId,
-        workflowRunId: metadata.workflowRunId,
+        workflowRunId: metadata.workflowRuns[0]?.runId ?? null,
         sourceSessionId: metadata.sourceSessionId,
         sourceSessionSeq: metadata.sourceSessionSeq,
         subjectKind: metadata.subjectKind as ReviewListItemV1['subjectKind'],

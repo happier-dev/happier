@@ -350,8 +350,8 @@ describe('Review read Actions through authenticated HTTP', () => {
             const thirdResult = await coordinate(third);
             expect(thirdResult).toMatchObject({ state: 'succeeded' });
             const records = () => createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(createCredentialedAccountArtifactStore(credentials)));
-            const firstReview = await db.reviewMetadata.findFirstOrThrow({ where: { workflowRunId: third.runId } });
-            expect((await records().read(firstReview.artifactId))?.rounds[0]?.comparisonCapture).toMatchObject({
+            const firstReview = await db.reviewWorkflowRun.findFirstOrThrow({ where: { runId: third.runId } });
+            expect((await records().read(firstReview.reviewId))?.rounds[0]?.comparisonCapture).toMatchObject({
                 input: { source: { kind: 'pullRequest', locator: { number: 18, headOid: headC } } } });
             const runs = createWorkflowAccountRunActionOwner({ resolveAccountId: async () => owner.id, resolveEncryption: encryption,
                 definitions: { get: async () => { throw new Error('No saved definition'); } }, normalizeAbsolutePath: path => path,
@@ -366,8 +366,8 @@ describe('Review read Actions through authenticated HTTP', () => {
                 throw new Error('Approved PR head resume failed', { cause: error });
             });
             expect(resumedResult).toMatchObject({ state: 'succeeded' });
-            const secondReview = await db.reviewMetadata.findFirstOrThrow({ where: { workflowRunId: second.runId } });
-            expect((await records().read(secondReview.artifactId))?.rounds[0]?.comparisonCapture).toMatchObject({
+            const secondReview = await db.reviewWorkflowRun.findFirstOrThrow({ where: { runId: second.runId } });
+            expect((await records().read(secondReview.reviewId))?.rounds[0]?.comparisonCapture).toMatchObject({
                 input: { source: { kind: 'pullRequest', locator: { number: 17, headOid: headB } } } });
             expect(source.prepareInputs).toHaveLength(2);
             expect(await db.reviewMetadata.count({ where: { artifact: { accountId: owner.id } } })).toBe(2);
@@ -649,6 +649,50 @@ describe('Review read Actions through authenticated HTTP', () => {
                 }
             });
         });
+
+    it('finds both the original and a later Workflow Run’s Review on a fresh authorized read', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const tokenFor = (accountId: string) => auth.createToken(accountId, undefined, {
+            signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+        });
+        const [ownerToken, outsiderToken] = await Promise.all([tokenFor(owner.id), tokenFor(outsider.id)]);
+        const reviewId = randomUUID();
+        const originalWorkflowRunId = randomUUID();
+        const nextWorkflowRunId = randomUUID();
+        const start = { reviewId, title: 'Workflow Review with two rounds', subjectKind: 'repository' as const,
+            sourceKind: 'workflow' as const, reviewerIds: ['reviewer'] };
+        await runWithServerHttpBaseUrl(origin, async () => {
+            const recordsFor = () => createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(
+                createCredentialedAccountArtifactStore({ token: ownerToken, encryption: null })));
+            const writer = recordsFor();
+            const first = await writer.start({ ...start, startedAt: 10, workflowRunId: originalWorkflowRunId });
+            await writer.settle({ ...first.reviewRound, outcome: 'failed', finishedAt: 20,
+                runs: [{ kind: 'workflow', runId: originalWorkflowRunId }] });
+            const executor = createActionExecutor({ reviewRecords: () => recordsFor() });
+            await expect(executor.execute('review.prepare_round', {
+                reviewRound: first.reviewRound,
+                reviewInput: { scope: 'repository', instructions: 'Find defects.', reviewers: [{ kind: 'engine', engineId: 'codex' }] },
+                previousRoundContext: { runId: originalWorkflowRunId, state: 'failed', outcomes: [] },
+            }, { surface: 'agent', actionCaller: { kind: 'workflowRun', runId: nextWorkflowRunId,
+                authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } },
+            })).resolves.toMatchObject({ ok: true, result: { reviewRound: { reviewId, roundOrdinal: 2 } } });
+            expect((await recordsFor().read(reviewId))?.rounds).toMatchObject([
+                { ordinal: 1, state: 'failed', runs: [{ kind: 'workflow', runId: originalWorkflowRunId }] },
+                { ordinal: 2, state: 'running', runs: [{ kind: 'workflow', runId: nextWorkflowRunId }] },
+            ]);
+        });
+        const reviewIdsFor = async (token: string, workflowRunId: string) => {
+            const response = await app.inject({ method: 'POST', url: '/v1/reviews/list',
+                headers: { authorization: `Bearer ${token}` }, payload: { workflowRunId, limit: 1 } });
+            expect(response.statusCode, response.body).toBe(200);
+            return ReviewListResponseV1Schema.parse(response.json()).items.map(item => item.reviewId);
+        };
+        expect(await reviewIdsFor(ownerToken, originalWorkflowRunId)).toEqual([reviewId]);
+        expect(await reviewIdsFor(outsiderToken, originalWorkflowRunId)).toEqual([]);
+        expect(await reviewIdsFor(outsiderToken, nextWorkflowRunId)).toEqual([]);
+        expect(await reviewIdsFor(ownerToken, nextWorkflowRunId)).toEqual([reviewId]);
+    });
 
     it.each(['plain', 'e2ee'] as const)('reads the admitted aggregate and refuses another Account (%s)', async encryptionMode => {
         const owner = await db.account.create({ data: { encryptionMode } });

@@ -1926,6 +1926,14 @@ The Action, HTTP request, Artifact header and Triage round binding keep their
 existing shapes. Matching 0.3 development hosts and plugin UI readers consume the
 new projection together.
 
+The 0.3 Review list still accepts `workflowRunId`. Each admitted round's Workflow
+Run can find the Review through the same access-filtered list. The list and
+detail response field of that name still identifies the Review's original
+Workflow Run for existing clients. The additive Home migration copies the
+earlier scalar into the round-one association. Earlier rounds beyond round one
+that only recorded a link inside the sealed Artifact keep that link when opened
+from the Review.
+
 ## Failure cause carriers (unreleased 0.3)
 
 Computer source-admission and relay-start refusals retain optional canonical

@@ -7,6 +7,13 @@ import { readAdmittedReviewDetailInTx } from './reviewListService';
 import { readAdmittedReviewHumanStateInTx } from './reviewHumanService';
 import { readAdmittedReviewGetInTx } from './readRoutes';
 
+// The Tx is the database boundary in these query-count probes. Use its
+// provider's real SQL values without creating a live client for the fake Tx.
+vi.mock('@/storage/prisma', async importOriginal => {
+    const actual = await importOriginal<typeof import('@/storage/prisma')>();
+    return { ...actual, getActivePrismaRuntime: () => actual.prismaRuntime };
+});
+
 describe('composed admitted Review read', () => {
     it('reads each shared Review fact once from admission through detail and attention', async () => {
         let groupedQueries = 0;
@@ -20,7 +27,7 @@ describe('composed admitted Review read', () => {
         };
         const metadata = { artifactId: 'review', subjectKind: 'repository', sourceKind: 'direct',
             state: 'completed', currentRoundOrdinal: 2, projectSourceId: null, workflowId: null,
-            startedAt: new Date(1), finishedAt: new Date(2) };
+            startedAt: new Date(1), finishedAt: new Date(2), workflowRuns: [] };
         // Prisma is the persistent boundary. A selected metadata relation reads the same stored facts.
         const tx = {
             artifact: {
@@ -40,7 +47,7 @@ describe('composed admitted Review read', () => {
             },
             reviewRequestedReviewer: { findMany: async () => [] },
             reviewVerdict: { findMany: async () => [] },
-            $queryRaw: async () => { groupedQueries++; return [{ reviewId: 'review', total: 51, needsDecision: 1 }]; },
+            $queryRaw: async () => { groupedQueries++; return [{ reviewId: 'review', findingSeverity: null, total: 51, needsDecision: 1 }]; },
         } as unknown as Tx;
         const access = await resolveReviewAccessInTx(tx, { actorAccountId: 'person', reviewId: 'review', includeDetail: true });
         if (!access) throw new Error('Expected shared Review access');
@@ -50,7 +57,7 @@ describe('composed admitted Review read', () => {
             facts: { currentRoundOrdinal: review.currentRoundOrdinal, pendingDecisionCount: review.counts.needsDecision } };
         const human = await readAdmittedReviewHumanStateInTx(tx, input);
         expect(review).toMatchObject({ reviewId: 'review', currentRoundOrdinal: 2, createdAt: 1, updatedAt: 2 });
-        expect(review.counts).toEqual({ total: 51, needsDecision: 1 });
+        expect(review.counts).toEqual({ total: 51, needsDecision: 1, blockingCount: 0, findingsBySeverity: {} });
         expect(human.needsYou).toMatchObject({ roundOrdinal: 2, pendingDecisions: true, needsYou: true });
         expect({ artifactQueries, metadataQueries, groupedQueries }).toEqual({ artifactQueries: 1, metadataQueries: 1, groupedQueries: 1 });
     });
@@ -64,8 +71,8 @@ describe('composed admitted Review read', () => {
         };
         const metadata = { artifactId: 'review', subjectKind: 'repository', sourceKind: 'direct',
             state: 'completed', currentRoundOrdinal: 2, projectSourceId: null, workflowId: null,
-            workflowRunId: null, sourceSessionId: null, sourceSessionSeq: null,
-            startedAt: new Date(1), finishedAt: new Date(2) };
+            sourceSessionId: null, sourceSessionSeq: null,
+            startedAt: new Date(1), finishedAt: new Date(2), workflowRuns: [] };
         const postAccessReads: string[] = [];
         let audienceReads = 0;
         let inFlight = 0;
@@ -85,7 +92,7 @@ describe('composed admitted Review read', () => {
             reviewMetadata: { findUnique: () => track(null, () => metadata) },
             reviewRequestedReviewer: { findMany: () => track('requests', () => []) },
             reviewVerdict: { findMany: () => track('verdicts', () => []) },
-            $queryRaw: () => track('counts', () => [{ reviewId: 'review', total: 5, needsDecision: 2 }]),
+            $queryRaw: () => track('counts', () => [{ reviewId: 'review', findingSeverity: null, total: 5, needsDecision: 2 }]),
         } as unknown as Tx;
         const itemParse = vi.spyOn(ReviewListItemV1Schema, 'parse');
         const humanParse = vi.spyOn(ReviewHumanStateV1Schema, 'parse');
@@ -96,7 +103,7 @@ describe('composed admitted Review read', () => {
             expect(audienceReads).toBe(0);
             expect(itemParse).toHaveBeenCalledTimes(0);
             expect(humanParse).toHaveBeenCalledTimes(0);
-            expect(result.review.counts).toEqual({ total: 5, needsDecision: 2 });
+            expect(result.review.counts).toEqual({ total: 5, needsDecision: 2, blockingCount: 0, findingsBySeverity: {} });
             expect(result.human.needsYou).toMatchObject({ reviewId: 'review', roundOrdinal: 2, pendingDecisions: true, needsYou: true });
         } finally {
             vi.restoreAllMocks();

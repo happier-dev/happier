@@ -29,8 +29,7 @@ function reviewEngineLabel(engineId: string): string {
 }
 
 /**
- * The Review a Workflow run produced, through the Review owner's `workflowRunId` link; `null` for a run that produced
- * none of its own (another round of an existing one). The run page and its embedded summary read the same list key.
+ * The Review whose round belongs to this Workflow Run. The Run page and its embedded summary use the same authorized list key.
  */
 function readProducedReview(list: ReturnType<typeof useReviewList>, omitEmptyFailure: boolean) {
   const review = list.items?.[0] ?? null;
@@ -42,7 +41,7 @@ export function useWorkflowRunProducedReview(runId: string, scope: ServerAccount
   return readProducedReview(useReviewList({ workflowRunId: runId, limit: 1 }, { scope, enabled }), omitEmptyFailure);
 }
 
-/** The Review a Run produced, and whether its final output is that Review. */
+/** The Review linked to the Run, and whether its final output is that Review. */
 export type WorkflowRunResultReview = Readonly<{
     reviewId: string;
     workflowId?: string | null;
@@ -52,8 +51,7 @@ export type WorkflowRunResultReview = Readonly<{
 }>;
 
 /**
- * The Run page's one reading of the Review its Run produced (the Review owner's `workflowRunId` link) and whether the
- * final output is that Review. The page and its embedded summary share the one list key.
+ * The Run page uses the Review's Workflow Run association and reads the matching round's receipts from the sealed record.
  */
 export function useWorkflowRunResultReview(params: Readonly<{
     runId: string | null;
@@ -78,9 +76,8 @@ export function useWorkflowRunResultReview(params: Readonly<{
 }
 
 /**
- * The Review a Workflow run produced (a Hunt's findings so far, lab `hunts-running`), drawn with the shared Review
- * summary. The run → Review link is the Review owner's `workflowRunId`; a run that produced no Review of its own
- * (another round of an existing one) shows nothing rather than a guessed match.
+ * The linked Review's findings so far (lab `hunts-running`), drawn with the shared Review summary.
+ * Runs without an admitted round association have no summary.
  */
 export function WorkflowRunReview(
   props: Readonly<{

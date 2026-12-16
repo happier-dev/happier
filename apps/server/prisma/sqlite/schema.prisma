@@ -4500,8 +4500,9 @@ model ReviewMetadata {
     currentRoundOrdinal Int
     startedAt DateTime
     finishedAt DateTime?
-    /// The original source or composed Workflow run. Each round keeps its own Run reference in the Artifact.
-    workflowRunId String?
+    /// Retired by the additive ReviewWorkflowRun migration. Only historical backfill uses this column.
+    workflowRunId String? @ignore
+    workflowRuns ReviewWorkflowRun[]
     /// The Session whose changes the current round reviews, and that Session's
     /// message seq when the round started: later turns are not covered by it.
     sourceSessionId String?
@@ -4513,6 +4514,17 @@ model ReviewMetadata {
     @@index([finishedAt, artifactId])
     @@index([workflowRunId])
     @@index([sourceSessionId, state, startedAt, artifactId])
+}
+
+/// A server-readable reverse link for an admitted Workflow Run on a Review round.
+model ReviewWorkflowRun {
+    reviewId String
+    review ReviewMetadata @relation(fields: [reviewId], references: [artifactId], onDelete: Cascade)
+    roundOrdinal Int
+    runId String
+
+    @@id([reviewId, roundOrdinal])
+    @@index([runId])
 }
 
 model Artifact {

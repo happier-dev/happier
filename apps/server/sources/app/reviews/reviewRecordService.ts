@@ -46,23 +46,29 @@ export async function writeReviewRoundState(tx: Tx, input: Readonly<{ isCreate?:
     const { reviewId, metadata } = input;
     const current = input.isCreate ? null : await tx.reviewMetadata.findUnique({
         where: { artifactId: reviewId },
-        select: { currentRoundOrdinal: true, workflowRunId: true, state: true, startedAt: true, finishedAt: true },
+        select: { currentRoundOrdinal: true, state: true, startedAt: true, finishedAt: true },
     });
     if ('startedAt' in metadata) {
+        const workflowRun = metadata.workflowRunId
+            ? { roundOrdinal: metadata.currentRoundOrdinal, runId: metadata.workflowRunId }
+            : null;
         if (current?.currentRoundOrdinal === metadata.currentRoundOrdinal) {
-            // A direct Review publishes before its composed Workflow exists. Attach
-            // that committed run once without changing the round or its lifecycle.
-            if (metadata.workflowRunId && !current.workflowRunId) {
-                await tx.reviewMetadata.update({ where: { artifactId: reviewId }, data: { workflowRunId: metadata.workflowRunId } });
-                return true;
-            }
-            return false;
+            // A directly started Review can link its Workflow after launch commits.
+            if (!workflowRun) return false;
+            const key = { reviewId, roundOrdinal: workflowRun.roundOrdinal };
+            const linked = await tx.reviewWorkflowRun.findUnique({
+                where: { reviewId_roundOrdinal: key }, select: { runId: true },
+            });
+            if (linked) return false;
+            await tx.reviewWorkflowRun.create({ data: { reviewId, ...workflowRun } });
+            return true;
         }
         if (metadata.currentRoundOrdinal !== (current?.currentRoundOrdinal ?? 0) + 1) notAdmitted();
         const data = { state: metadata.state, currentRoundOrdinal: metadata.currentRoundOrdinal,
             startedAt: new Date(metadata.startedAt), finishedAt: metadata.finishedAt === null ? null : new Date(metadata.finishedAt),
             ...await readSourceSessionPosition(tx, { metadata, actorAccountId: input.actorAccountId,
-                authentication: input.authentication }) };
+                authentication: input.authentication }),
+            ...(workflowRun ? { workflowRuns: { create: workflowRun } } : {}) };
         if (current) {
             await tx.reviewMetadata.update({ where: { artifactId: reviewId }, data });
             // Re-admit the requested roster, preserving required/optional flags.
@@ -76,7 +82,7 @@ export async function writeReviewRoundState(tx: Tx, input: Readonly<{ isCreate?:
                 reviewers: requests.map(request => ({ principal: PrincipalRefV1Schema.parse(request.principal), required: request.required })) });
         }
         else await tx.reviewMetadata.create({ data: { artifactId: reviewId, projectSourceId: metadata.projectSourceId,
-            workflowId: metadata.workflowId, workflowRunId: metadata.workflowRunId ?? null,
+            workflowId: metadata.workflowId,
             subjectKind: metadata.subjectKind, sourceKind: metadata.sourceKind, ...data } });
         return true;
     }

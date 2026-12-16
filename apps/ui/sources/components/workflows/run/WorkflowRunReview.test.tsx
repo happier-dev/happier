@@ -13,7 +13,8 @@ import {
   buildReviewCommentFixture,
   storePlainReviewCommentFixture,
 } from '@/dev/testkit/fixtures/reviewComments';
-import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { ReviewGetHttpResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { storage } from '@/sync/domains/state/storage';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { t } from '@/text';
@@ -218,7 +219,7 @@ it('shows the Review its run produced, with findings so far and how many earlier
 it('shows nothing for a run that produced no Review of its own', async () => {
   const screen = await renderScreen(
     <WorkflowRunReview
-      runId="another-round-run"
+      runId="unrelated-run"
       scope={{ serverId, accountId: 'alice' }}
       enabled
       testID="run-review"
@@ -227,7 +228,7 @@ it('shows nothing for a run that produced no Review of its own', async () => {
   try {
     await waitForHomeGovernance(() =>
       expect(listRequests).toContainEqual(
-        expect.objectContaining({ workflowRunId: 'another-round-run' }),
+        expect.objectContaining({ workflowRunId: 'unrelated-run' }),
       ),
     );
     expect(screen.findHostByTestId('run-review')).toBeNull();
@@ -296,8 +297,11 @@ it('finds a Review by its workflowRunId while keeping a seeded Report as the res
   } finally { await screen.unmount(); }
 });
 
-it('keeps this Workflow round outcomes after a later retry', async () => {
-  homes.artifacts(serverId).replaceStoredRow(createPlainArtifactHttpFixture({
+it.each([
+  ['hunt-run', [{ reviewerId: 'step-1-reviewer-1', outcome: 'partial' }, { reviewerId: 'step-1-reviewer-2', outcome: 'failed' }]],
+  ['retry-run', [{ reviewerId: 'step-1-reviewer-2', outcome: 'completed' }]],
+] as const)('reopens %s with its own round outcomes', async (runId, reviewers) => {
+  const storedArtifact = createPlainArtifactHttpFixture({
     id: reviewId, title: 'Code review', isDecrypted: true,
     header: { kind: 'review.v1', v: 1, reviewId, title: 'Code review' },
     body: JSON.stringify({ v: 1, rounds: [
@@ -312,15 +316,28 @@ it('keeps this Workflow round outcomes after a later retry', async () => {
         reviewerOutcomes: [{ reviewerId: 'step-1-reviewer-2', outcome: 'completed' }] },
     ] }),
     ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 2, seq: 2, createdAt: 1, updatedAt: 5,
-  }, 'alice'));
-  homes.answer(serverId, 'POST /v1/reviews/get', { body: {
+  }, 'alice');
+  homes.artifacts(serverId).replaceStoredRow(storedArtifact);
+  homes.answer(serverId, 'POST /v1/reviews/list', { select: input => {
+    const request = input as { workflowRunId?: string };
+    listRequests.push(request);
+    return { body: { items: request.workflowRunId === 'hunt-run' || request.workflowRunId === 'retry-run'
+      ? [{ ...review, state: 'completed', currentRoundOrdinal: 2, finishedAt: 5,
+        needsYou: { reviewId, roundOrdinal: 2, reason: 'review_needs_you', needsYou: false,
+          requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } }] : [], cursor: null } };
+  } });
+  const detail = {
     review: { ...review, subjectKind: 'comparison', state: 'completed', currentRoundOrdinal: 2, finishedAt: 5 },
     human: { reviewId, roundOrdinal: 2, requests: [], verdicts: [],
       needsYou: { reviewId, roundOrdinal: 2, reason: 'review_needs_you', needsYou: false,
         requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } },
-  } });
+  };
+  homes.answer(serverId, 'POST /v1/reviews/get', { body: detail });
+  homes.answer(serverId, 'POST /v1/reviews/get?includeContentArtifact=true', { body: ReviewGetHttpResponseV1Schema.parse({
+    ...detail, contentArtifact: projectArtifactBoundaryReadRow(storedArtifact),
+  }) });
   function Result() {
-    const result = useWorkflowRunResultReview({ runId: 'hunt-run', scope: { serverId, accountId: 'alice' },
+    const result = useWorkflowRunResultReview({ runId, scope: { serverId, accountId: 'alice' },
       result: { reviewId }, enabled: true });
     return <span>{JSON.stringify(result)}</span>;
   }
@@ -328,10 +345,8 @@ it('keeps this Workflow round outcomes after a later retry', async () => {
   try {
     await waitForHomeGovernance(() => {
       const result = JSON.parse(screen.getTextContent());
-      expect(result).toMatchObject({ reviewId, reviewers: [
-        { reviewerId: 'step-1-reviewer-1', outcome: 'partial' },
-        { reviewerId: 'step-1-reviewer-2', outcome: 'failed' },
-      ] });
+      expect(result).toMatchObject({ reviewId, reviewers });
+      expect(result.reviewers).toHaveLength(reviewers.length);
     });
   } finally { await screen.unmount(); }
 });
@@ -350,10 +365,10 @@ it('opens a zero-turn habit fold as its linked Review summary, retaining the way
     expect(effects.push).toHaveBeenCalledWith(expect.stringContaining(reviewId));
     await screen.pressByTestIdAsync('workflow-run-review:open-run');
     expect(navigate).toHaveBeenCalledWith(expect.stringContaining('hunt-run'));
-    await screen.update(<WorkflowRunFold turnId="habit-turn" run={{ runId: 'another-round-run', turnCount: 0 }} serverId={serverId}>
+    await screen.update(<WorkflowRunFold turnId="habit-turn" run={{ runId: 'unrelated-run', turnCount: 0 }} serverId={serverId}>
       {null}
     </WorkflowRunFold>);
-    await waitForHomeGovernance(() => expect(listRequests).toContainEqual(expect.objectContaining({ workflowRunId: 'another-round-run' })));
+    await waitForHomeGovernance(() => expect(listRequests).toContainEqual(expect.objectContaining({ workflowRunId: 'unrelated-run' })));
     expect(screen.findHostByTestId('review-summary:open')).toBeNull();
     expect(screen.getTextContent()).toContain(t('workflows.run.open'));
   } finally { await screen.unmount(); }

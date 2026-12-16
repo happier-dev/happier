@@ -65,7 +65,10 @@ describe('durable Review lifecycle metadata', () => {
         expect(await inTx(tx => writeReviewRoundState(tx, { reviewId: artifactId, actorAccountId: accountId,
             metadata: { ...start, workflowRunId: 'replacement-run' } }))).toBe(false);
         expect(await db.reviewMetadata.findUnique({ where: { artifactId } })).toMatchObject({
-            workflowRunId: 'committed-run', state: 'completed', currentRoundOrdinal: 1, startedAt: new Date(10), finishedAt: new Date(20) });
+            state: 'completed', currentRoundOrdinal: 1, startedAt: new Date(10), finishedAt: new Date(20) });
+        const byRun = await inTx(tx => listReviewsInTx(tx, { actorAccountId: accountId, workflowRunId: 'committed-run', limit: 5 }));
+        expect(byRun.items.map(item => item.reviewId)).toEqual([artifactId]);
+        expect((await inTx(tx => listReviewsInTx(tx, { actorAccountId: accountId, workflowRunId: 'replacement-run', limit: 5 }))).items).toEqual([]);
     });
     it('keeps an absent finding unknown after real partial settlement without changing its decision', async () => {
         const artifactId = randomUUID();
@@ -236,7 +239,7 @@ describe('durable Review lifecycle metadata', () => {
             currentRoundOrdinal: 2, state: latest, startedAt: new Date(30), finishedAt: latest === 'running' ? null : new Date(40),
         });
     });
-    it('records the producing Workflow run and the Session position each round covered', async () => {
+    it('finds each Workflow Run alongside the Session position and original provenance', async () => {
         const artifactId = randomUUID();
         const header = privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'review.v1', v: 1, reviewId: artifactId, title: 'Session review' }));
         const body = privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, rounds: [] }) }));
@@ -249,22 +252,23 @@ describe('durable Review lifecycle metadata', () => {
             header: Buffer.from('sealed-header'), body: Buffer.from('sealed-body'), dataEncryptionKey: Buffer.from('key') } });
         expect(await inTx(tx => writeReviewRoundState(tx, { reviewId: directId, actorAccountId: accountId, metadata: start }))).toBe(true);
         expect(await db.reviewMetadata.findUnique({ where: { artifactId: directId } }))
-            .toMatchObject({ workflowRunId: 'run-1', sourceSessionId: session.id, sourceSessionSeq: 7 });
+            .toMatchObject({ sourceSessionId: session.id, sourceSessionSeq: 7 });
         expect(await createArtifact({ actorUserId: accountId, artifactId, header, body,
             dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER), reviewMetadata: start })).toMatchObject({ ok: true });
         await db.session.update({ where: { id: session.id }, data: { seq: 12 } });
         expect(await updateArtifact({ actorUserId: accountId, artifactId,
             header: { bytes: header, expectedVersion: 1 }, body: { bytes: body, expectedVersion: 1 },
             reviewMetadata: { currentRoundOrdinal: 1, state: 'completed', finishedAt: 20 } })).toMatchObject({ ok: true });
-        expect(await db.reviewMetadata.findUnique({ where: { artifactId } })).toMatchObject({ workflowRunId: 'run-1', sourceSessionSeq: 7 });
+        expect(await db.reviewMetadata.findUnique({ where: { artifactId } })).toMatchObject({ sourceSessionSeq: 7 });
         expect(await updateArtifact({ actorUserId: accountId, artifactId,
             header: { bytes: header, expectedVersion: 2 }, body: { bytes: body, expectedVersion: 2 },
             reviewMetadata: { ...start, currentRoundOrdinal: 2, startedAt: 30, workflowRunId: 'run-2' } })).toMatchObject({ ok: true });
         expect(await db.reviewMetadata.findUnique({ where: { artifactId } }))
-            .toMatchObject({ workflowRunId: 'run-1', sourceSessionId: session.id, sourceSessionSeq: 12 });
+            .toMatchObject({ sourceSessionId: session.id, sourceSessionSeq: 12 });
         const byRun = await inTx(tx => listReviewsInTx(tx, { actorAccountId: accountId, workflowRunId: 'run-1', limit: 5 }));
         expect(byRun.items.map(item => [item.reviewId, item.sourceSessionSeq]).sort()).toEqual([[artifactId, 12], [directId, 7]].sort());
-        expect((await inTx(tx => listReviewsInTx(tx, { actorAccountId: accountId, workflowRunId: 'run-2', limit: 5 }))).items).toEqual([]);
+        const byLaterRun = await inTx(tx => listReviewsInTx(tx, { actorAccountId: accountId, workflowRunId: 'run-2', limit: 5 }));
+        expect(byLaterRun.items.map(item => [item.reviewId, item.workflowRunId, item.sourceSessionSeq])).toEqual([[artifactId, 'run-1', 12]]);
         expect((await inTx(tx => listReviewsInTx(tx, { actorAccountId: accountId, sourceSessionId: session.id, limit: 5 })))
             .items.map(item => item.reviewId).sort()).toEqual([artifactId, directId].sort());
 
