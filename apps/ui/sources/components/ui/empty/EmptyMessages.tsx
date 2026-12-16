@@ -12,6 +12,9 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 const stylesheet = StyleSheet.create(() => ({
     container: {
         flex: 1,
+        // The placeholder layer centres its child, which would size this column to its content: the
+        // identity line then measured unwrapped and ran past both screen edges on Android.
+        alignSelf: 'stretch',
         justifyContent: 'center',
         alignItems: 'center',
     },
