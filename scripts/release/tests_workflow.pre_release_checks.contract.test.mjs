@@ -66,6 +66,61 @@ test('packaged CLI CI builds and executes every published target on its native r
   assert.equal(job.environment, undefined, 'pre-release builds must need no publication credentials');
 });
 
+test('packaged CLI CI restores the exact runner Node tool and seeds it only from a cold dev push', () => {
+  const { steps } = workflow.jobs['pre-release-packaged-cli'];
+  const restore = steps.find((step) => step.uses?.startsWith('actions/cache/restore@'));
+  const setup = steps.find((step) => step.uses?.startsWith('actions/setup-node@'));
+  const save = steps.find((step) => step.uses?.startsWith('actions/cache/save@'));
+  assert.ok(restore && setup && save, 'packaged smoke needs a reusable Node tool before setup');
+  assert.ok(steps.indexOf(restore) < steps.indexOf(setup));
+  assert.ok(steps.indexOf(setup) < steps.indexOf(save));
+  assert.ok(steps.indexOf(save) < steps.findIndex((step) => step.uses === './.github/actions/install-yarn-dependencies'));
+  assert.equal(restore.with['restore-keys'], undefined, 'a different Node tool must never satisfy the pin');
+  assert.equal(setup.with['node-version-file'], '.node-version');
+
+  const locate = steps.find((step) => step.id === 'node_tool');
+  const version = readFileSync(new URL('../../.node-version', import.meta.url), 'utf8').trim();
+  const scratch = mkdtempSync(join(tmpdir(), 'packaged-node-tool-'));
+  try {
+    const output = join(scratch, 'outputs');
+    for (const [os, arch, toolCache, toolArch] of [
+      ['macOS', 'X64', '/Users/runner/hostedtoolcache', 'x64'],
+      ['macOS', 'ARM64', '/Users/runner/hostedtoolcache', 'arm64'],
+      ['Windows', 'X64', 'C:\\hostedtoolcache\\windows', 'x64'],
+    ]) {
+      const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', locate.run], {
+        cwd: new URL('../../', import.meta.url),
+        env: { ...process.env, RUNNER_OS: os, RUNNER_ARCH: arch, RUNNER_TOOL_CACHE: toolCache, GITHUB_OUTPUT: output },
+        encoding: 'utf8',
+      });
+      assert.equal(result.status, 0, result.stderr);
+      const outputs = Object.fromEntries(readFileSync(output, 'utf8').trim().split('\n').map((line) => line.split('=')));
+      const expectedPath = `${toolCache}/node/${version}/${toolArch}`;
+      assert.equal(outputs.path, expectedPath);
+      assert.equal(outputs.key, `packaged-cli-node-v1-${os}-${arch}-${version}`);
+      rmSync(output);
+    }
+
+    const devPush = { event_name: 'push', ref: 'refs/heads/dev' };
+    const canSave = (github, cacheHit) => evaluate(save.if, {}, {}, github, {
+      [restore.id]: { outputs: { 'cache-hit': cacheHit } },
+    });
+    assert.equal(canSave(devPush, ''), true);
+    assert.equal(canSave(devPush, 'true'), false);
+    assert.equal(canSave({ ...devPush, event_name: 'pull_request' }, ''), false);
+    assert.equal(canSave({ ...devPush, ref: 'refs/heads/another-branch' }, ''), false);
+    assert.equal(save.with.path, restore.with.path, 'both operations include the tool and its completion marker');
+    assert.deepEqual(restore.with.path.trim().split('\n'), [
+      '${{ steps.node_tool.outputs.path }}',
+      '${{ steps.node_tool.outputs.path }}.complete',
+    ]);
+    assert.equal(restore.with.key, '${{ steps.node_tool.outputs.key }}');
+    assert.equal(save.with.key, '${{ steps.node_tool_cache.outputs.cache-primary-key }}');
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
 
 test('every CI verdict rejects a selected pre-release failure or skip and accepts an irrelevant skip', () => {
   for (const collectorId of ['ci_summary', ...(workflow.jobs.gate ? ['gate'] : [])]) {
