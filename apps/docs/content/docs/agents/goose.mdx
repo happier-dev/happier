@@ -75,7 +75,8 @@ started in the goose terminal or desktop app.
 ## When it goes wrong
 
 - If the **Resume** picker asks for an update, update Happier on the machine
-  where goose runs. Browsing requires a Happier daemon with goose support.
+  where goose runs. If you started the daemon yourself, restart it after the update.
+  Browsing requires a Happier daemon with goose support. See [Updates](/releases/updates).
 - Run `goose --version` in the same environment as the Happier daemon. Happier
   checks `PATH`, `GOOSE_BIN_DIR`, and then `~/.local/bin`. To select a specific
   binary, set `HAPPIER_GOOSE_PATH` to its path in the daemon's environment.
