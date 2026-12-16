@@ -13,10 +13,8 @@ import {
     type AutomationRunState,
     type AutomationTriggerKind,
 } from "./automationTypes";
-import {
-    AutomationValidationError,
-    normalizeAutomationAssignments,
-} from "./automationValidation";
+import { AutomationValidationError } from "./automationValidation";
+import { automationAssignmentMatches, automationAssignmentsMatch, normalizeAutomationAssignments } from '@happier-dev/protocol/automations/automationApiV3';
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
@@ -283,27 +281,6 @@ export function assertAutomationAssignmentLiveness(params: Readonly<{
             "An enabled Automation requires at least one enabled execution assignment",
         );
     }
-}
-
-function automationAssignmentMatches(
-    existing: Readonly<{ enabled: boolean; priority: number }>,
-    requested: AutomationAssignmentInput,
-): boolean {
-    return existing.enabled === (requested.enabled ?? true)
-        && existing.priority === (requested.priority ?? 0);
-}
-
-/** Compare the persisted set with canonical last-write-wins assignment inputs. */
-export function automationAssignmentsMatch(
-    existing: ReadonlyArray<Readonly<{ machineId: string; enabled: boolean; priority: number }>>,
-    requested: ReadonlyArray<AutomationAssignmentInput> | undefined,
-): boolean {
-    const normalized = new Map((normalizeAutomationAssignments(requested) ?? [])
-        .map(assignment => [assignment.machineId, assignment] as const));
-    return existing.length === normalized.size && existing.every(assignment => {
-        const expected = normalized.get(assignment.machineId);
-        return expected !== undefined && automationAssignmentMatches(assignment, expected);
-    });
 }
 
 /** Admit the requested set, then persist only its semantic row changes. */

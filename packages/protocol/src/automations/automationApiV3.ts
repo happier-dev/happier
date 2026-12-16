@@ -169,6 +169,40 @@ export const AutomationAssignmentInputSchema = lazyZodSchema(() => z.strictObjec
 }));
 export type AutomationAssignmentInput = z.infer<typeof AutomationAssignmentInputSchema>;
 
+/** Canonical last-write-wins normalization shared by parsing, liveness, and persistence. */
+export function normalizeAutomationAssignments(
+    assignments: ReadonlyArray<AutomationAssignmentInput> | undefined,
+): ReadonlyArray<AutomationAssignmentInput> | undefined {
+    if (!assignments) return undefined;
+
+    const deduped = new Map<string, AutomationAssignmentInput>();
+    for (const item of assignments) {
+        deduped.set(item.machineId, item);
+    }
+    return Array.from(deduped.values());
+}
+
+export function automationAssignmentMatches(
+    existing: Readonly<{ enabled: boolean; priority: number }>,
+    requested: AutomationAssignmentInput,
+): boolean {
+    return existing.enabled === (requested.enabled ?? true)
+        && existing.priority === (requested.priority ?? 0);
+}
+
+/** Compare the persisted set with canonical last-write-wins assignment inputs. */
+export function automationAssignmentsMatch(
+    existing: ReadonlyArray<Readonly<{ machineId: string; enabled: boolean; priority: number }>>,
+    requested: ReadonlyArray<AutomationAssignmentInput> | undefined,
+): boolean {
+    const normalized = new Map((normalizeAutomationAssignments(requested) ?? [])
+        .map(assignment => [assignment.machineId, assignment] as const));
+    return existing.length === normalized.size && existing.every(assignment => {
+        const expected = normalized.get(assignment.machineId);
+        return expected !== undefined && automationAssignmentMatches(assignment, expected);
+    });
+}
+
 export const AutomationAssignmentUpdateRequestSchema = lazyZodSchema(() => z.strictObject({
   assignments: z.array(AutomationAssignmentInputSchema),
 }));
@@ -791,6 +825,43 @@ export const AutomationDefinitionDetailSchema: z.ZodMiniObject<(ReturnType<typeo
   executionRecipe: z.optional(z.union([AutomationStoredDefinitionExecutionRecipeV1ReadSchema, AutomationStoredWorkflowDefinitionRecipeV2ReadSchema])),
 })).check(z.superRefine(requireExactlyOneDefinitionContent)));
 export type AutomationDefinitionDetail = z.infer<typeof AutomationDefinitionDetailSchema>;
+
+type AutomationCreateHeader = Pick<AutomationDefinitionDetail,
+  'id' | 'templateVersion' | 'name' | 'description' | 'enabled' | 'workflowDefinitionId' | 'scopeSessionId' | 'maxConcurrentRuns'
+> & Readonly<{
+  priority?: AutomationDefinitionDetail['priority'] | number | null;
+  targetType: string | null;
+  assignments: ReadonlyArray<Pick<AutomationAssignment, 'machineId' | 'enabled' | 'priority'>>;
+  triggers: readonly unknown[];
+}>;
+
+type AutomationCreateHeaderInput = Pick<AutomationDefinitionCreateRequest,
+  'automationId' | 'name' | 'description' | 'enabled' | 'workflowDefinitionId' | 'scopeSessionId' | 'priority' | 'maxConcurrentRuns'
+> & Readonly<{
+  assignments?: readonly AutomationAssignmentInput[];
+  triggers: readonly unknown[];
+}>;
+
+/** Compare the public portion of a saved create. Each caller verifies private content at its boundary. */
+export function automationCreateHeaderMatches(
+  existing: AutomationCreateHeader,
+  requested: AutomationCreateHeaderInput,
+): boolean {
+  // Home stores the high priority as 1, while the API projects it as 'high'.
+  const priority = existing.priority === 1 ? 'high' : existing.priority ?? 'normal';
+  return existing.id === requested.automationId
+    && existing.templateVersion === 1
+    && existing.name === requested.name
+    && existing.description === (requested.description ?? null)
+    && existing.enabled === requested.enabled
+    && priority === (requested.priority ?? 'normal')
+    && (existing.maxConcurrentRuns ?? null) === (requested.maxConcurrentRuns ?? null)
+    && existing.workflowDefinitionId === (requested.workflowDefinitionId ?? null)
+    && existing.scopeSessionId === (requested.scopeSessionId ?? null)
+    && existing.targetType === null
+    && automationAssignmentsMatch(existing.assignments, requested.assignments)
+    && existing.triggers.length === requested.triggers.length;
+}
 
 /**
  * A definition page is a transport/storage bound, never an Account-level

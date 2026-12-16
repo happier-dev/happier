@@ -42,7 +42,7 @@ import { AutomationActionTriggerSchema, AutomationActionEncryptedTriggerSchema, 
 export * from './automationActionTriggerV1.js';
 export * from './automationRunLifecycle.js';
 
-import { AutomationOnceScheduleSchema, AutomationScheduleSchema } from './automationSchedule.js';
+import { AutomationOnceScheduleSchema, AutomationScheduleSchema, hasSameAutomationScheduleFields, type AutomationScheduleFields } from './automationSchedule.js';
 export { AutomationOnceScheduleSchema } from './automationSchedule.js';
 
 export const AUTOMATION_OVERLAP_POLICIES_V1 = [
@@ -72,6 +72,39 @@ export const AutomationScheduleTriggerInputSchema = lazyZodSchema(() => (<T exte
   enabled: z.boolean(),
 })));
 export type AutomationScheduleTriggerInput = z.infer<typeof AutomationScheduleTriggerInputSchema>;
+
+/** An omitted policy preserves the predecessor's behavior only for a retained legacy schedule. */
+export function resolveAutomationScheduleOverlapPolicy(
+  requested: AutomationOverlapPolicyV1 | null | undefined,
+  retainLegacy: boolean,
+): AutomationOverlapPolicyV1 | undefined {
+  return requested ?? (retainLegacy ? undefined : resolveDefaultAutomationOverlapPolicyV1('schedule'));
+}
+
+export function automationScheduleTriggerMatchesReplay(
+  stored: Parameters<typeof hasSameAutomationScheduleFields>[0],
+  requested: AutomationScheduleFields,
+  storedPolicy: AutomationOverlapPolicyV1 | undefined,
+  requestedPolicy: AutomationOverlapPolicyV1 | undefined,
+): boolean {
+  return hasSameAutomationScheduleFields(stored, {
+    ...requested,
+    scheduleExpr: requested.scheduleExpr?.trim() ?? null,
+    timezone: requested.timezone?.trim() ?? null,
+  }) && storedPolicy === resolveAutomationScheduleOverlapPolicy(requestedPolicy, storedPolicy === undefined);
+}
+
+export function automationTriggerMatchesReplayState(
+  stored: Readonly<{ id: string; revision: number; kind: string; enabled: boolean }>,
+  requested: Readonly<{ triggerId: string; trigger: AutomationTriggerDefinitionInput }>,
+  mode: 'create' | 'edit',
+): boolean {
+  return stored.id === requested.triggerId
+    && (mode === 'edit' || stored.revision === 0)
+    && stored.kind === requested.trigger.kind
+    && stored.enabled === requested.trigger.enabled
+    && !(requested.trigger.kind === 'schedule' && requested.trigger.advanceRevision);
+}
 
 export const AutomationSessionLifecycleTriggerSchema = lazyZodSchema(() => z.strictObject({
     ...AutomationSessionLifecycleConfigurationSchema.shape,

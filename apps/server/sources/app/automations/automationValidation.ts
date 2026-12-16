@@ -12,7 +12,6 @@ import { computeNextDueAtForAutomation } from "./automationSchedulingService";
 import { CronExpressionParser } from 'cron-parser';
 
 import type {
-    AutomationAssignmentInput,
     AutomationLegacyTemplateEnvelopeAdmission,
     AutomationScheduleInput,
 } from "./automationTypes";
@@ -84,19 +83,6 @@ function toMessage(error: z.core.$ZodError): string {
     if (!issue) return "Invalid automation payload";
     const path = issue.path.join(".") || "payload";
     return `${path}: ${issue.message}`;
-}
-
-/** Canonical last-write-wins normalization shared by parsing, liveness, and persistence. */
-export function normalizeAutomationAssignments(
-    assignments: ReadonlyArray<AutomationAssignmentInput> | undefined,
-): ReadonlyArray<AutomationAssignmentInput> | undefined {
-    if (!assignments) return undefined;
-
-    const deduped = new Map<string, AutomationAssignmentInput>();
-    for (const item of assignments) {
-        deduped.set(item.machineId, item);
-    }
-    return Array.from(deduped.values());
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {

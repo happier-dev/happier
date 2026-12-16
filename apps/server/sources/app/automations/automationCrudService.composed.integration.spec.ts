@@ -31,6 +31,7 @@ import {
     AutomationDefinitionListResponseSchema,
     AutomationDefinitionDetailsResponseSchema,
     WorkflowDefinitionV1Schema,
+    WorkflowDefinitionCreateRequestV1Schema,
 } from "@happier-dev/protocol";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createAutomationsDomain } from "../../../../ui/sources/sync/store/domains/automations";
@@ -331,6 +332,101 @@ describe("automationCrudService (integration)", () => {
             })).toMatchObject({ kind: "available", definition: { kind: "sessionLifecycle",
                 subject: { kind: "session", sessionId: session.id }, policy: { kind: original.sessionLifecyclePolicyKind } } });
         }
+    });
+
+    it.each([
+        { mode: "plain", offline: false, predecessorPolicy: false }, { mode: "e2ee", offline: false, predecessorPolicy: false },
+        { mode: "plain", offline: true, predecessorPolicy: false }, { mode: "e2ee", offline: true, predecessorPolicy: false },
+        { mode: "e2ee", offline: false, predecessorPolicy: true },
+    ] as const)("rejoins a $mode Workflow schedule after Home commits and loses its reply (read offline: $offline, predecessor policy: $predecessorPolicy)", async ({ mode, offline, predecessorPolicy }) => {
+        const account = await db.account.create({ data: { encryptionMode: mode,
+            ...(mode === "e2ee" ? createSignedAccountContentBinding() : {}) } });
+        const machineId = await seedExecutionMachine(account.id);
+        const definitionId = randomUUID();
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        const secret = randomBytes(32);
+        const encryption = mode === "plain"
+            ? { kind: "available", witness: { mode, version: 1, contentKeyFingerprint: null } } as const
+            : { kind: "available", witness: { mode, version: 1, contentKeyFingerprint: "schedule-test-key" },
+                material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: mode,
+                    material: { type: "legacy", secret } }),
+                writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }) } as const;
+        const input = WorkflowDefinitionCreateRequestV1Schema.parse({
+            definitionId, metadata: { title: "Private schedule" },
+            definition: WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {},
+                blocks: [{ kind: "step", id: "first", document: { text: "Review", references: [], attachments: [] },
+                    execution: { agentTarget: { kind: "agent", identity: { pluginId: "acme.agent", localId: "agent" } } },
+                    result: { kind: "text" } }] }),
+            schedule: { project: { machineId, directory: "/original" }, triggers: [{ triggerId,
+                trigger: { kind: "schedule", enabled: true,
+                    schedule: { kind: "cron", scheduleExpr: "0 9 * * *", everyMs: null, timezone: "UTC" } } }] },
+        });
+        const { schedule, ...definitionInput } = input;
+        if (!schedule) throw new Error("Missing schedule fixture");
+        const request = { ...definitionInput, ...schedule, definition: WorkflowDefinitionV1Schema.parse(definitionInput.definition) };
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const headers = { "x-test-user-id": account.id };
+            let repliesLost = 0;
+            let readOffline: boolean = offline;
+            const unavailable = () => Object.assign(new Error("Response lost"), { code: "workflow_outcome_unresolved" });
+            const unused = async (): Promise<never> => { throw new Error("Unexpected Automation operation"); };
+            const owner = () => createAccountWorkflowTriggerActions({
+                resolveEncryption: async () => encryption, randomBytes, newId: randomUUID, resolveWorkflow: unused,
+                resolveWorkflowTeamIds: async id => {
+                    expect(id).toBe(definitionId);
+                    return [];
+                },
+                automations: {
+                    list: unused, listDetails: unused, reconcile: unused, delete: unused,
+                    get: async id => {
+                        if (readOffline) throw unavailable();
+                        const response = await app.inject({ method: "GET", url: `/v3/automations/${id}`, headers });
+                        if (response.statusCode === 404) return null;
+                        expect(response.statusCode).toBe(200);
+                        return AutomationDefinitionDetailSchema.parse(response.json());
+                    },
+                    create: async (input, beforeWrite) => {
+                        await beforeWrite?.();
+                        const response = await app.inject({ method: "POST", url: "/v3/automations", headers, payload: input });
+                        if (response.statusCode === 409) throw Object.assign(new Error("Create conflict"), {
+                            code: "automation_create_conflict", status: 409,
+                        });
+                        expect(response.statusCode, response.body).toBe(200);
+                        if (repliesLost++ === 0) {
+                            // Reopen a retained first-revision schedule whose predecessor omitted the policy envelope.
+                            if (predecessorPolicy) await db.automationTrigger.update({ where: { id: triggerId }, data: { schedulePolicyEnvelope: null } });
+                            throw unavailable();
+                        }
+                        return AutomationDefinitionDetailSchema.parse(response.json());
+                    },
+                },
+            });
+            const caller = { surface: "ui", authority: "present_user", actionCaller: { kind: "host" } } as const;
+            const first = owner().saveWorkflowSchedule({ ...request, triggers: [...request.triggers] }, caller);
+            if (offline) await expect(first).rejects.toMatchObject({ code: "workflow_outcome_unresolved" });
+            else await expect(first).resolves.toBeUndefined();
+            const saved = await db.automation.findUniqueOrThrow({ where: { id: definitionId },
+                include: { assignments: true, triggers: true } });
+            expect(saved).toMatchObject({ enabled: true, lastRunAt: null,
+                assignments: [{ machineId, enabled: true }],
+                triggers: [{ id: triggerId, enabled: true, scheduleExpr: "0 9 * * *" }] });
+            readOffline = false;
+            await expect(owner().saveWorkflowSchedule({ ...request, triggers: [...request.triggers] }, caller)).resolves.toBeUndefined();
+            await expect(owner().saveWorkflowSchedule({ ...request, project: { machineId, directory: "/different" },
+                triggers: [...request.triggers] }, caller)).rejects.toMatchObject({ code: "automation_create_conflict" });
+            if (predecessorPolicy) {
+                const withExplicitOverlap = { ...request.triggers[0]!.trigger, overlapPolicy: "keep_latest" } as const;
+                await expect(owner().saveWorkflowSchedule({ ...request, triggers: [{ triggerId, trigger: withExplicitOverlap }] }, caller))
+                    .rejects.toMatchObject({ code: "automation_create_conflict" });
+            }
+            const changed = { ...request.triggers[0]!.trigger,
+                schedule: { ...request.triggers[0]!.trigger.schedule, scheduleExpr: "0 10 * * *" } };
+            await expect(owner().saveWorkflowSchedule({ ...request, triggers: [{ triggerId, trigger: changed }] }, caller))
+                .rejects.toMatchObject({ code: "automation_create_conflict" });
+            expect(await db.automation.count({ where: { accountId: account.id } })).toBe(1);
+            expect(await db.automation.findUniqueOrThrow({ where: { id: definitionId },
+                include: { assignments: true, triggers: true } })).toEqual(saved);
+        });
     });
 
     it("stores and reads a Session-B Habit targeting A through the Action, HTTP and SQLite owners", async () => {

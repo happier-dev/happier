@@ -1,5 +1,6 @@
 import {
     AutomationOverlapPolicyV1Schema,
+    resolveAutomationScheduleOverlapPolicy,
     resolveDefaultAutomationOverlapPolicyV1,
     type AutomationOverlapPolicyV1,
 } from '@happier-dev/protocol/automations/automationTriggerDefinition';
@@ -105,8 +106,7 @@ export type ScheduleTriggerPolicyV1 = Readonly<{
 export function encodeScheduleTriggerPolicyEnvelopeV1(policy: Readonly<{
     overlapPolicy?: AutomationOverlapPolicyV1 | null;
 }>, existingEnvelope?: string | null): string | null {
-    const overlapPolicy = policy.overlapPolicy
-        ?? (existingEnvelope === null ? undefined : resolveDefaultAutomationOverlapPolicyV1('schedule'));
+    const overlapPolicy = resolveAutomationScheduleOverlapPolicy(policy.overlapPolicy, existingEnvelope === null);
     return overlapPolicy === undefined ? null : JSON.stringify({ v: 1, overlapPolicy });
 }
 

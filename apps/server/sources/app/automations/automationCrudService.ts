@@ -19,7 +19,7 @@ import { markSharedWorkflowTriggerSummaryChangedInTx, publishAutomationMutationI
 import type { Prisma } from "@prisma/client";
 
 import { publishQueuedAutomationRuleMachineWakesInTx } from '@/app/workflows/workflowRunMachineRouting';
-import { encodeScheduleTriggerPolicyEnvelopeV1 } from '@/app/workflows/workflowPreflightAndDedupe';
+import { decodeScheduleTriggerPolicyEnvelopeV1, encodeScheduleTriggerPolicyEnvelopeV1 } from '@/app/workflows/workflowPreflightAndDedupe';
 import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import type { DeletedManagedWebhookConsumer } from "@/app/plugins/webhooks/removeUnusedManagedRepositoryWebhook";
 import { fingerprintManagedSep3415WebhookWatcher, readManagedSep3415WebhookSaveFingerprintsTx, stageManagedSep3415WebhookEndpointTx } from '@/app/plugins/webhooks/endpointStore';
@@ -49,13 +49,14 @@ import {
 } from "@/app/workflows/workflowRunAccess";
 import { ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATIONS_MAX_ITEMS, ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS, AccountEncryptionMigrateAutomationsDirectiveSchema, AccountEncryptionMigrateAutomationsInventoryResponseSchema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { AUTOMATION_TEMPLATE_ENCRYPTED_V1_KIND, normalizeAutomationTemplateEnvelopeStoredRead } from '@happier-dev/protocol/automations/automationTemplateEnvelope';
-import { AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, AUTOMATION_V3_RUN_LIST_MAX_ITEMS, type AutomationDefinitionReconcileRequest, type AutomationTriggerCreateRequest, type AutomationTriggerPatchRequest } from '@happier-dev/protocol/automations/automationApiV3';
+import { automationAssignmentsMatch, automationCreateHeaderMatches, AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, AUTOMATION_V3_RUN_LIST_MAX_ITEMS, type AutomationDefinitionReconcileRequest, type AutomationTriggerCreateRequest, type AutomationTriggerPatchRequest } from '@happier-dev/protocol/automations/automationApiV3';
 import { AUTOMATION_EVENT_WATCHER_NOT_OWNED } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { isAccountScopedBlobCiphertextForKind } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { AutomationEventTriggerDefinitionStoredPayloadV1Schema, validateAutomationEventFilterAgainstPayloadSchemaV1, validateAutomationReplyHandoffStoredEnvelopeOuterForModeV1 } from '@happier-dev/protocol/automations/event';
 import { projectAutomationPullRequestTriggerDefinitionV1 } from '@happier-dev/protocol/automations/pullRequestTrigger';
-import { type AutomationTriggerDefinition, type AutomationTriggerDefinitionInput, type AutomationPluginEventDefinitionTriggerInput, type AutomationPluginEventEncryptedDefinitionTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import { automationScheduleTriggerMatchesReplay, automationTriggerMatchesReplayState, type AutomationTriggerDefinition, type AutomationTriggerDefinitionInput, type AutomationPluginEventDefinitionTriggerInput, type AutomationPluginEventEncryptedDefinitionTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import { automationScheduleFields, hasSameAutomationScheduleFields, type AutomationScheduleFields } from '@happier-dev/protocol/automations/automationSchedule';
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
 import { isPluginAutomationEventSubjectV1, readPluginAutomationSubjectV1 } from '@happier-dev/protocol/automations/automationPluginSubjectV1';
 import { readAutomationEventSubjectKindsV1 } from '@happier-dev/protocol/automations/automationEventDeclarationV1';
@@ -83,7 +84,7 @@ import {
     emitAutomationRunUpdated,
     markAutomationRunSummaryChangedTx,
 } from "./automationChangePublisher";
-import { assertAutomationAssignmentLiveness, automationAssignmentsMatch, replaceAutomationAssignmentsTx } from "./automationAssignmentService";
+import { assertAutomationAssignmentLiveness, replaceAutomationAssignmentsTx } from "./automationAssignmentService";
 import { admitAutomationDeploymentEnvironmentInTx, assertEnvironmentTriggerPlacementChangeInTx, isSavedEnvironmentHealthStatusEvent, admitAutomationDeploymentMutationInTx, lockAutomationDeploymentEnvironmentInTx } from './automationDeploymentEnvironment';
 import type { DeploymentAuthentication } from '@/app/deployments/deploymentAdmission';
 import { isMachineAdmissionDenialAfterAccess, resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
@@ -432,36 +433,9 @@ async function advanceAutomationTriggerSetRevisionTx(tx: Tx, automation: Automat
     if (updated.count !== 1) throw new AutomationTemplateMutationConflictError();
 }
 
-type AutomationScheduleDbFields = Readonly<{
-    scheduleKind: "cron" | "interval" | "once";
-    scheduleExpr: string | null;
-    everyMs: number | null;
-    timezone: string | null;
-    scheduledAt: Date | null;
-}>;
-
-function resolveScheduleDbFields(schedule: AutomationScheduleInput): AutomationScheduleDbFields {
+function resolveScheduleDbFields(schedule: AutomationScheduleInput): AutomationScheduleFields {
     const validated = parseAutomationScheduleInput(schedule);
-    if (validated.kind === "once") return {
-        scheduleKind: "once", scheduledAt: new Date(validated.scheduledAt),
-        scheduleExpr: null, everyMs: null, timezone: null,
-    };
-    if (validated.kind === "interval") {
-        return {
-            scheduleKind: "interval",
-            scheduleExpr: null,
-            everyMs: validated.everyMs,
-            timezone: validated.timezone ?? null,
-            scheduledAt: null,
-        };
-    }
-    return {
-        scheduleKind: "cron",
-        scheduleExpr: validated.scheduleExpr,
-        everyMs: null,
-        timezone: validated.timezone ?? null,
-        scheduledAt: null,
-    };
+    return automationScheduleFields(validated);
 }
 
 /**
@@ -472,7 +446,7 @@ function resolveScheduleDbFields(schedule: AutomationScheduleInput): AutomationS
  */
 function resolveTriggerDefinitionScheduleDbFields(
     schedule: Extract<AutomationTriggerDefinition, { kind: "schedule" }>["schedule"],
-): AutomationScheduleDbFields {
+): AutomationScheduleFields {
     return resolveScheduleDbFields(schedule.kind === "once" ? schedule : schedule.kind === "interval"
         ? {
             kind: "interval",
@@ -484,23 +458,6 @@ function resolveTriggerDefinitionScheduleDbFields(
             scheduleExpr: schedule.scheduleExpr,
             timezone: schedule.timezone,
         });
-}
-
-function hasSameAutomationScheduleFields(
-    current: Readonly<{
-        scheduleKind: "cron" | "interval" | "once" | null;
-        scheduleExpr: string | null;
-        everyMs: number | null;
-        timezone: string | null;
-        scheduledAt?: Date | null;
-    }>,
-    next: AutomationScheduleDbFields,
-): boolean {
-    return current.scheduleKind === next.scheduleKind
-        && current.scheduleExpr === next.scheduleExpr
-        && current.everyMs === next.everyMs
-        && (current.scheduledAt?.getTime() ?? null) === (next.scheduledAt?.getTime() ?? null)
-        && current.timezone === next.timezone;
 }
 
 type AutomationPluginEventWriteInput = AutomationPluginEventDefinitionTriggerInput;
@@ -1110,25 +1067,19 @@ function automationTriggerInputMatches(params: Readonly<{
     existing: AutomationTriggerItem;
     requested: AutomationTriggerCreateSemanticInput;
     settledWebhookFingerprints: ReadonlyMap<string, string>;
-}>): boolean {
+}>, mode: 'create' | 'edit' = 'edit'): boolean {
     const { existing, requested } = params;
-    if (
-        existing.id !== requested.triggerId
-        || existing.deletedAt !== null
-        || existing.kind !== requested.trigger.kind
-        || existing.enabled !== requested.trigger.enabled
-    ) return false;
+    if (existing.deletedAt !== null || !automationTriggerMatchesReplayState(existing, requested, mode)) return false;
 
     if (requested.trigger.kind === "schedule") {
-        if (requested.trigger.advanceRevision) return false;
-        const schedule = resolveTriggerDefinitionScheduleDbFields(
-            requested.trigger.schedule,
+        const envelope = existing.schedulePolicyEnvelope ?? null;
+        const { overlapPolicy } = decodeScheduleTriggerPolicyEnvelopeV1(envelope);
+        // Keep the stored SQL envelope's exactness check at the persistence boundary.
+        if (envelope !== encodeScheduleTriggerPolicyEnvelopeV1({ overlapPolicy }, envelope)) return false;
+        return automationScheduleTriggerMatchesReplay(
+            existing, resolveTriggerDefinitionScheduleDbFields(requested.trigger.schedule),
+            overlapPolicy, requested.trigger.overlapPolicy,
         );
-        const requestedPolicyEnvelope = encodeScheduleTriggerPolicyEnvelopeV1({
-            overlapPolicy: requested.trigger.overlapPolicy,
-        }, existing.schedulePolicyEnvelope ?? null);
-        return hasSameAutomationScheduleFields(existing, schedule)
-            && (existing.schedulePolicyEnvelope ?? null) === requestedPolicyEnvelope;
     }
     if (requested.trigger.kind === "sessionLifecycle") {
         const { enabled: _enabled, ...definition } = requested.trigger;
@@ -1196,7 +1147,7 @@ function automationTriggerInputMatches(params: Readonly<{
 }
 
 function automationTriggerMatchesCreateInput(params: Parameters<typeof automationTriggerInputMatches>[0]): boolean {
-    return params.existing.revision === 0 && automationTriggerInputMatches(params);
+    return automationTriggerInputMatches(params, 'create');
 }
 
 type AutomationTriggerMutationPatch = Pick<
@@ -1257,21 +1208,10 @@ async function automationMatchesCurrentCreateInput(
             : serializeAutomationStoredWorkflowDefinitionRecipeV2(requested.executionRecipe);
     if (serialized.kind !== "available") return false;
     if (
-        existing.id !== requested.automationId
-        || existing.templateVersion !== 1
-        || existing.name !== requested.name
-        || existing.description !== (requested.description ?? null)
-        || existing.enabled !== requested.enabled
-        || Object.keys(automationDispatchChanges({ priority: requested.priority ?? 'normal',
-            maxConcurrentRuns: requested.maxConcurrentRuns ?? null }, existing)).length > 0
-        || existing.workflowDefinitionId !== (requested.workflowDefinitionId ?? null)
-        || existing.scopeSessionId !== (requested.scopeSessionId ?? null)
-        || existing.targetType !== null
+        !automationCreateHeaderMatches(existing, requested)
         || existing.templateCiphertext !== serialized.serialized
         || existing.cloudDataViewId !== (requested.cloudDataView?.dataViewId ?? null)
         || existing.cloudDataViewRevision !== (requested.cloudDataView?.revision ?? null)
-        || !automationAssignmentsMatch(existing.assignments, requested.assignments)
-        || existing.triggers.length !== requested.triggers.length
     ) return false;
 
     const triggersById = new Map(existing.triggers.map((trigger) => [trigger.id, trigger] as const));

@@ -13,6 +13,46 @@ export const AutomationScheduleSchema = lazyZodSchema(() => z.discriminatedUnion
   z.strictObject({ kind: z.literal('interval'), scheduleExpr: z.null(), everyMs: z.number().check(z.int()), timezone: z.nullable(z.string()) }),
 ]));
 
+export type AutomationScheduleFields = Readonly<{
+  scheduleKind: 'cron' | 'interval' | 'once';
+  scheduleExpr: string | null;
+  everyMs: number | null;
+  timezone: string | null;
+  scheduledAt: Date | null;
+}>;
+
+type AutomationScheduleValue = z.infer<typeof AutomationOnceScheduleSchema>
+  | Readonly<{ kind: 'cron'; scheduleExpr: string; timezone?: string | null }>
+  | Readonly<{ kind: 'interval'; everyMs: number; timezone?: string | null }>;
+
+/** The schedule fields written by Home and compared on a create replay. */
+export function automationScheduleFields(schedule: AutomationScheduleValue): AutomationScheduleFields {
+  return {
+    scheduleKind: schedule.kind,
+    scheduleExpr: schedule.kind === 'cron' ? schedule.scheduleExpr : null,
+    everyMs: schedule.kind === 'interval' ? schedule.everyMs : null,
+    timezone: schedule.kind === 'once' ? null : schedule.timezone ?? null,
+    scheduledAt: schedule.kind === 'once' ? new Date(schedule.scheduledAt) : null,
+  };
+}
+
+export function hasSameAutomationScheduleFields(
+    current: Readonly<{
+        scheduleKind: "cron" | "interval" | "once" | null;
+        scheduleExpr: string | null;
+        everyMs: number | null;
+        timezone: string | null;
+        scheduledAt?: Date | null;
+    }>,
+    next: AutomationScheduleFields,
+): boolean {
+    return current.scheduleKind === next.scheduleKind
+        && current.scheduleExpr === next.scheduleExpr
+        && current.everyMs === next.everyMs
+        && (current.scheduledAt?.getTime() ?? null) === (next.scheduledAt?.getTime() ?? null)
+        && current.timezone === next.timezone;
+}
+
 /** Read-only draft evaluation through the Automation query owner; never saves a trigger. */
 export const AutomationSchedulePreviewRequestSchema = lazyZodSchema(() => z.strictObject({
   proposedSchedule: AutomationScheduleSchema,

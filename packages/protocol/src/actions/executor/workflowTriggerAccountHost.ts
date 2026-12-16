@@ -1,5 +1,5 @@
 import * as z from '../../zodRuntimePolicy.js';
-import { AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS } from '../../automations/automationApiV3.js';
+import { automationCreateHeaderMatches, AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS } from '../../automations/automationApiV3.js';
 import { WORKFLOW_TRIGGER_SET_STORAGE_NAME } from '../../workflows/workflowStepLabel.js';
 import type {
   AutomationDefinitionCreateRequest,
@@ -32,9 +32,12 @@ import {
   AutomationPullRequestTriggerSchema,
   AutomationSessionLifecycleTriggerSchema,
   projectAutomationSessionLifecycleStructuralTrigger,
+  automationScheduleTriggerMatchesReplay,
+  automationTriggerMatchesReplayState,
   type AutomationTriggerDefinition,
   type AutomationTriggerDefinitionInput,
 } from '../../automations/automationTriggerDefinition.js';
+import { automationScheduleFields } from '../../automations/automationSchedule.js';
 import { projectAutomationPullRequestTriggerDefinitionV1 } from '../../automations/pullRequestTrigger.js';
 import {
   AutomationTriggerDefinitionBindingV1Schema,
@@ -534,6 +537,41 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
     context: AutomationStoredWorkflowDefinitionV2;
     current: AvailableAutomationAccountEncryptionV1;
   }>>();
+  const rejoinSavedWorkflowSchedule = async (
+    authored: AutomationDefinitionCreateRequest,
+    written: AutomationDefinitionCreateRequest,
+  ): Promise<AutomationDefinitionDetail | null> => {
+    const recipe = authored.executionRecipe;
+    // Save Workflow schedules reuse the definition ID. Independent trigger and observation
+    // creates have their own identity and keep their original failure handling.
+    if (authored.workflowDefinitionId !== authored.automationId || authored.scopeSessionId !== null
+      || recipe?.v !== 2 || written.executionRecipe?.v !== 2
+      || authored.triggers.length === 0 || !authored.triggers.every(item => item.trigger.kind === 'schedule')) return null;
+    const admitted = sealedWorkflowRecipes.get(recipe);
+    if (!admitted) return null;
+
+    const row = await params.automations.get(authored.automationId);
+    if (!row || !automationCreateHeaderMatches(row, written) || row.executionRecipe?.v !== 2 || row.arming !== undefined) return null;
+    const storedTriggers = new Map(row.triggers.map(trigger => [trigger.id, trigger] as const));
+    if (!written.triggers.every(item => {
+      const stored = storedTriggers.get(item.triggerId);
+      return stored?.kind === 'schedule' && item.trigger.kind === 'schedule'
+        && automationTriggerMatchesReplayState(stored, item, 'create')
+        && automationScheduleTriggerMatchesReplay(
+          automationScheduleFields(stored.schedule), automationScheduleFields(item.trigger.schedule), stored.overlapPolicy, item.trigger.overlapPolicy,
+        );
+    })) return null;
+
+    // The Home can compare stored public facts but cannot match two randomized encrypted
+    // envelopes. Use the context already admitted to seal this request and the existing codec.
+    const { workflow, ...storedHeader } = row.executionRecipe;
+    const { workflow: _writtenWorkflow, ...writtenHeader } = written.executionRecipe;
+    if (!pluginJsonValuesEqual(storedHeader, writtenHeader)) return null;
+    const context = await openRetained(admitted.current, history => openWorkflowEnvelope(workflow, admitted.current, history));
+    const description = authored.description ?? null;
+    if (!pluginJsonValuesEqual(context, { ...admitted.context, display: { name: authored.name, description } })) return null;
+    return { ...row, name: authored.name, description };
+  };
   const sealCreatePrivateDisplay = async (input: AutomationDefinitionCreateRequest): Promise<AutomationDefinitionCreateRequest> => {
     if (input.observationOnly) {
       return { ...input, name: AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, description: null };
@@ -1034,14 +1072,20 @@ if (trigger.kind === 'sessionLifecycle') {
           trigger: await preparePrivateTrigger(input.automationId, item.triggerId, 0, item.trigger, current, undefined,
             input.workflowDefinitionId) } : item));
         return commitRequesterScopes([], nextScopes, async () => {
-          const sealed = await sealCreatePrivateDisplay({ ...input, triggers: privateTriggers });
+          const written = bindArmedPresetController(await sealCreatePrivateDisplay({ ...input, triggers: privateTriggers }));
           let committed: AutomationDefinitionDetail;
           try {
-            committed = await params.automations.create(bindArmedPresetController(sealed), beforeWrite, signal);
+            committed = await params.automations.create(written, beforeWrite, signal);
           } catch (error) {
             // An invalid response after sending the request is already classified by the transport.
             if (error instanceof z.core.$ZodError) throw actionInputValidationFailure(error);
-            if (!savedHealthCheck || readActionErrorCodeV1(error) !== 'workflow_outcome_unresolved') throw error;
+            const code = readActionErrorCodeV1(error);
+            if (code === 'workflow_outcome_unresolved' || code === 'automation_create_conflict') {
+              // A missing or unreadable incumbent leaves the original failure intact.
+              const rejoined = await rejoinSavedWorkflowSchedule(input, written).catch(() => null);
+              if (rejoined) return rejoined;
+            }
+            if (!savedHealthCheck || code !== 'workflow_outcome_unresolved') throw error;
             // The generated ID belongs to this Save alone. Keep an unresolved outcome
             // if the Home also cannot confirm deletion, including a too-early 404.
             try {
