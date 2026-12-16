@@ -23,6 +23,7 @@ import { workspaceTabKeyboardTranslations } from './workspaceTabTranslations.sha
 import { mediaKeyboardTranslations } from './mediaKeyboardTranslations';
 import { machineSharing } from './features/machineSharing.pl';
 import { sideQuestion } from './features/sideQuestion.pl';
+import { sessionHooks } from './features/sessionHooks.pl';
 import { managedMachines } from './features/managedMachines.pl';
 import { projectWorkers } from './features/projectWorkers.pl';
 import { publicIdentity } from './features/publicIdentity.pl';
@@ -22176,6 +22177,7 @@ settingsSession: {
    ...machineDetailPageTranslations.pl,
    ...machineSharing,
    ...sideQuestion,
+   sessionHooks,
    sideChat: {
      title: "Czat boczny",
      openSwitcher: "Otwórz przełącznik czatów bocznych",

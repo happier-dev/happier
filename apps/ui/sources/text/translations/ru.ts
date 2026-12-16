@@ -23,6 +23,7 @@ import { workspaceTabKeyboardTranslations } from './workspaceTabTranslations.sha
 import { mediaKeyboardTranslations } from './mediaKeyboardTranslations';
 import { machineSharing } from './features/machineSharing.ru';
 import { sideQuestion } from './features/sideQuestion.ru';
+import { sessionHooks } from './features/sessionHooks.ru';
 import { managedMachines } from './features/managedMachines.ru';
 import { projectWorkers } from './features/projectWorkers.ru';
 import { publicIdentity } from './features/publicIdentity.ru';
@@ -22306,6 +22307,7 @@ settingsSession: {
    ...machineDetailPageTranslations.ru,
    ...machineSharing,
    ...sideQuestion,
+   sessionHooks,
    sideChat: {
      title: "Боковой чат",
      openSwitcher: "Открыть список боковых чатов",

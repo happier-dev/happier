@@ -23,6 +23,7 @@ import { workspaceTabKeyboardTranslations } from './workspaceTabTranslations.sha
 import { mediaKeyboardTranslations } from './mediaKeyboardTranslations';
 import { machineSharing } from './features/machineSharing.de';
 import { sideQuestion } from './features/sideQuestion.de';
+import { sessionHooks } from './features/sessionHooks.de';
 import { managedMachines } from './features/managedMachines.de';
 import { projectWorkers } from './features/projectWorkers.de';
 import { publicIdentity } from './features/publicIdentity.de';
@@ -22448,6 +22449,7 @@ settingsSession: {
    ...machineDetailPageTranslations.de,
    ...machineSharing,
    ...sideQuestion,
+   sessionHooks,
    sideChat: {
      title: "Nebenchat",
      openSwitcher: "Nebenchat-Auswahl öffnen",

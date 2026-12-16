@@ -23,6 +23,7 @@ import { workspaceTabKeyboardTranslations } from './workspaceTabTranslations.sha
 import { mediaKeyboardTranslations } from './mediaKeyboardTranslations';
 import { machineSharing } from './features/machineSharing.ca';
 import { sideQuestion } from './features/sideQuestion.ca';
+import { sessionHooks } from './features/sessionHooks.ca';
 import { managedMachines } from './features/managedMachines.ca';
 import { projectWorkers } from './features/projectWorkers.ca';
 import { publicIdentity } from './features/publicIdentity.ca';
@@ -21169,6 +21170,7 @@ La meva pregunta: `,
    ...machineDetailPageTranslations.ca,
    ...machineSharing,
    ...sideQuestion,
+   sessionHooks,
    sideChat: {
      title: "Xat lateral",
      openSwitcher: "Obre el selector de xats laterals",

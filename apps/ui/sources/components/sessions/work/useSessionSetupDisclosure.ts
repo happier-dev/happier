@@ -15,8 +15,9 @@ export function useSessionSetupDisclosure(): WorkSectionSetupDisclosure {
     const notes = useSessionInfoSectionExpanded('notes');
     const about = useSessionInfoSectionExpanded('about');
     const skills = useSessionInfoSectionExpanded('skills');
+    const hooks = useSessionInfoSectionExpanded('hooks');
     return React.useMemo(() => {
-        const remembered: Readonly<Record<string, boolean | undefined>> = { instructions, memory, context, voice, roles, notes, about, skills };
+        const remembered: Readonly<Record<string, boolean | undefined>> = { instructions, memory, context, voice, roles, notes, about, skills, hooks };
         return {
             isExpanded: (key: string, sectionDefault?: boolean) =>
                 remembered[key] ?? sectionDefault ?? key === 'instructions',
@@ -24,5 +25,5 @@ export function useSessionSetupDisclosure(): WorkSectionSetupDisclosure {
                 sessionInfoDisclosuresState.set(key, expanded);
             },
         };
-    }, [instructions, memory, context, voice, roles, notes, about, skills]);
+    }, [instructions, memory, context, voice, roles, notes, about, skills, hooks]);
 }

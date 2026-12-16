@@ -23,6 +23,7 @@ import { workspaceTabKeyboardTranslations } from './workspaceTabTranslations.sha
 import { mediaKeyboardTranslations } from './mediaKeyboardTranslations';
 import { machineSharing } from './features/machineSharing.fr';
 import { sideQuestion } from './features/sideQuestion.fr';
+import { sessionHooks } from './features/sessionHooks.fr';
 import { managedMachines } from './features/managedMachines.fr';
 import { projectWorkers } from './features/projectWorkers.fr';
 import { publicIdentity } from './features/publicIdentity.fr';
@@ -22222,6 +22223,7 @@ settingsSession: {
    ...machineDetailPageTranslations.fr,
    ...machineSharing,
    ...sideQuestion,
+   sessionHooks,
    sideChat: {
      title: "Discussion latérale",
      openSwitcher: "Ouvrir le sélecteur de discussions latérales",

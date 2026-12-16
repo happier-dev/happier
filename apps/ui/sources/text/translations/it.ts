@@ -23,6 +23,7 @@ import { workspaceTabKeyboardTranslations } from './workspaceTabTranslations.sha
 import { mediaKeyboardTranslations } from './mediaKeyboardTranslations';
 import { machineSharing } from './features/machineSharing.it';
 import { sideQuestion } from './features/sideQuestion.it';
+import { sessionHooks } from './features/sessionHooks.it';
 import { managedMachines } from './features/managedMachines.it';
 import { projectWorkers } from './features/projectWorkers.it';
 import { publicIdentity } from './features/publicIdentity.it';
@@ -22350,6 +22351,7 @@ settingsSession: {
    ...machineDetailPageTranslations.it,
    ...machineSharing,
    ...sideQuestion,
+   sessionHooks,
    sideChat: {
      title: "Chat laterale",
      openSwitcher: "Apri il selettore delle chat laterali",

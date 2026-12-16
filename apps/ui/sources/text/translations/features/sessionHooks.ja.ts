@@ -1,0 +1,27 @@
+import type { SessionHooksCopy } from '../sessionHooksTranslations.shared';
+
+export const sessionHooks: SessionHooksCopy = {
+    title: "フック",
+    description: "エージェントが特定のタイミングで自動的に実行するコマンドです。",
+    restartToApply: "変更はこのセッションの再起動後に反映されます。",
+    empty: "このエージェントにはフックが設定されていません。",
+    unsupported: "このエージェントはフックを Happier と共有していません。",
+    notRunning: "フックはこのセッションの実行中に表示されます。",
+    readFailed: "このエージェントのフックを読み取れませんでした。",
+    changeFailed: "このフックを変更できませんでした。",
+    changeRefused: "エージェントがこの変更を許可しませんでした。",
+    hookGone: "このフックはエージェントの設定にもうありません。",
+    readOnly: "読み取り専用",
+    turnOn: "オンにする",
+    turnOff: "オフにする",
+    confirmOn: ({ hook }) => `${hook} をオンにしますか？`,
+    confirmOff: ({ hook }) => `${hook} をオフにしますか？`,
+    confirmBody: "エージェント自体のフック設定が変わるため、同じ設定を使うほかのセッションにも影響することがあります。",
+    scope: {
+        session: "このセッション",
+        workspace: "このプロジェクト",
+        user: "すべてのプロジェクト",
+        managed: "管理対象",
+        plugin: "プラグイン",
+    },
+};

@@ -210,6 +210,13 @@ Plan is a **session mode**, not a normal permission mode. It is shown only when 
 
 When you change permission mode, it is stored canonically in **session metadata** and follows you across devices and local ↔ remote switches. If you choose **Apply timing: next prompt**, the selection applies to the next message you send and becomes session-wide after that message is committed.
 
+## Session hooks in 0.3 development
+
+Happier lists the hooks Codex reports for a managed app-server Session and can
+enable or disable the ones your policy doesn't manage. In the app, open
+Session Info and expand **Setup › Hooks**. The change is saved in Codex's own
+user settings and applies without restarting the Session.
+
 ## Compaction (unreleased 0.3 development)
 
 The unreleased 0.3 App Server integration adds manual `/compact` and optional **Compact while idle** in Codex's Agent settings. Idle compaction is off by default, with a default minimum conversation size of 180,000 tokens. You can change that minimum and the **Cache window**; changes apply to newly started Sessions. The ACP runtime does not inherit these App Server compaction controls.

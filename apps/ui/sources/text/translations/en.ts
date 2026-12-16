@@ -66,6 +66,7 @@ import { resourceProposalTranslations } from './resourceProposalTranslations.sha
 import { machineResourceUiTranslations } from './machineResourceUiTranslations.shared';
 import { machineSharing } from './features/machineSharing.en';
 import { sideQuestion } from './features/sideQuestion.en';
+import { sessionHooks } from './features/sessionHooks.en';
 import { managedMachines } from './features/managedMachines.en';
 import { projectWorkers } from './features/projectWorkers.en';
 import { publicIdentity } from './features/publicIdentity.en';
@@ -26943,6 +26944,7 @@ export const en: TranslationStructure = {
     conversationSearch: enConversationSearch,
   ...machineSharing,
   ...sideQuestion,
+  sessionHooks,
   sideChat: enSideChat,
   machineResources: { ask: machineResourceUiTranslations.en.ask, askSuggestions: machineResourceUiTranslations.en.askSuggestions },
   machines: { ...machineSharing.machines, widgets: machineResourceUiTranslations.en.widgets },
@@ -28056,7 +28058,7 @@ type EnglishNamespaces31 = TranslationOverlay<EnglishNamespaces30, typeof themeS
 
 type EnglishNamespaces32 = TranslationOverlay<
   EnglishNamespaces31,
-  typeof sideQuestion & { sideChat: typeof enSideChat }
+  typeof sideQuestion & { sideChat: typeof enSideChat; sessionHooks: typeof sessionHooks }
 >;
 
 export type TranslationsEn = EnglishNamespaces32 & Readonly<{

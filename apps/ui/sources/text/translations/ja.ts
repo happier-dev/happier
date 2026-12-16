@@ -23,6 +23,7 @@ import { workspaceTabKeyboardTranslations } from './workspaceTabTranslations.sha
 import { mediaKeyboardTranslations } from './mediaKeyboardTranslations';
 import { machineSharing } from './features/machineSharing.ja';
 import { sideQuestion } from './features/sideQuestion.ja';
+import { sessionHooks } from './features/sessionHooks.ja';
 import { managedMachines } from './features/managedMachines.ja';
 import { projectWorkers } from './features/projectWorkers.ja';
 import { publicIdentity } from './features/publicIdentity.ja';
@@ -22261,6 +22262,7 @@ settingsSession: {
    ...machineDetailPageTranslations.ja,
    ...machineSharing,
    ...sideQuestion,
+   sessionHooks,
    sideChat: {
      title: "サイドチャット",
      openSwitcher: "サイドチャットの切り替えを開く",

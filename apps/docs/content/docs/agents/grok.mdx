@@ -94,6 +94,12 @@ History fork uses Grok's advertised fork extension. Conversation rollback first 
 
 Standard ACP prompt completion remains primary. Happier can also accept a correlated `x.ai/session/prompt_complete` notification for the current open, non-cancelled turn. The observed underscore alias is accepted for compatible Grok versions. Missing, stale, duplicate, foreign-session, or post-cancellation notifications cannot settle a turn.
 
+## Session hooks in 0.3 development
+
+Happier lists the hooks Grok Build reports for a managed Session and can enable
+or disable the ones Grok hasn't pinned. In the app, open Session Info and
+expand **Setup › Hooks**. If Grok says a change needs a restart, the app says so.
+
 ## Current limits
 
 - Native ACP session listing, output media, and vendor-state handoff are not currently supported.

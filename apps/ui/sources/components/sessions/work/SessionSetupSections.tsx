@@ -44,6 +44,7 @@ import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
 
+import { SessionHooksSection } from './hooks/SessionHooksSection';
 import { SessionContextSection } from './context/SessionContextSection';
 import { SessionContextLayersScope } from './context/SessionContextLayersScope';
 import { SessionInstructionsSection } from './instructions/SessionInstructionsSection';
@@ -142,6 +143,7 @@ export const SessionSetupSections = React.memo(function SessionSetupSections(
             <SessionInstructionsSection session={session} serverId={serverId} />
             <SessionMemorySection session={session} serverId={serverId} />
             <SessionSkillsRow sessionId={session.id} serverId={serverId} />
+            <SessionHooksSection session={session} serverId={serverId} />
             {isBot ? null : context}
             <SessionVoiceSection session={session} serverId={serverId} />
             {isBot ? context : null}

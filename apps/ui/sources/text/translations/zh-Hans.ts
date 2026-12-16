@@ -23,6 +23,7 @@ import { workspaceTabKeyboardTranslations } from './workspaceTabTranslations.sha
 import { mediaKeyboardTranslations } from './mediaKeyboardTranslations';
 import { machineSharing } from './features/machineSharing.zh-Hans';
 import { sideQuestion } from './features/sideQuestion.zh-Hans';
+import { sessionHooks } from './features/sessionHooks.zh-Hans';
 import { managedMachines } from './features/managedMachines.zh-Hans';
 import { projectWorkers } from './features/projectWorkers.zh-Hans';
 import { publicIdentity } from './features/publicIdentity.zh-Hans';
@@ -21967,6 +21968,7 @@ settingsSession: {
    ...machineDetailPageTranslations['zh-Hans'],
    ...machineSharing,
    ...sideQuestion,
+   sessionHooks,
    sideChat: {
      title: "侧边聊天",
      openSwitcher: "打开侧边聊天切换器",
