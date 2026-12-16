@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { usePrimaryFocusReturn } from '@/keyboard/focusReturn';
-import { useNeedsYouPaneSession } from '@/activity/source/pendingNavigationRuntime';
+import { markInboxItemDecided, useNeedsYouPane } from '@/activity/source/pendingNavigationRuntime';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -126,8 +126,9 @@ export const InboxItemDetail = React.memo(function InboxItemDetail(
   const focusKey = `${focus.kind}:${focus.serverId}:${focus.id}:${focus.kind === 'workflow_run' ? focus.invocationId ?? '' : focus.kind === 'discussion' ? focus.messageId : ''}`;
   const presented = useLayoutPresentationActive();
   const primaryFocusRef = usePrimaryFocusReturn(focusKey, presented);
-  useNeedsYouPaneSession(props.needsYou === true && presented && focus.kind === 'session'
-    ? { serverId: focus.serverId, sessionId: focus.id } : null);
+  // In Needs you an answer here moves on to the next row in this pane, beside the list (one rule, its runtime's).
+  const openInPane = React.useCallback((next: InboxItemFocus) => router.replace(createInboxItemRoute(next, view) as never), [router, view]);
+  useNeedsYouPane(props.needsYou === true && presented ? focus : null, openInPane);
 
   return (
     <View testID="inbox.detail" style={styles.root}>
@@ -158,11 +159,14 @@ type DetailBodyProps = Readonly<{
 }>;
 
 function ApprovalDetailAdapter(props: DetailBodyProps) {
+  const { focus } = props;
+  const onDecisionRecorded = React.useCallback(() => markInboxItemDecided(focus), [focus]);
   return props.focus.kind === 'approval' ? (
         <ApprovalDetailScreen
           artifactId={props.focus.id}
           serverId={props.focus.serverId || undefined}
           onBack={props.onClose}
+          onDecisionRecorded={onDecisionRecorded}
         />
       ) : null;
 }

@@ -378,6 +378,38 @@ describe('ToolTimelineRow (permission pending)', () => {
         expect(screen.findAllByType('ApprovalPromptCard' as any)).toHaveLength(0);
     });
 
+    it('folds a permission answered elsewhere to one line that says Answering below only while the tray holds it, also on a Next landing', async () => {
+        settings = { ...settings, permissionPromptSurface: 'composer' };
+        const { setPendingNavigationLanding, clearPendingNavigationState } = await import('@/activity/source/pendingNavigationRuntime');
+        const { useHoldInComposerTray } = await import('../permissions/composerTrayHolds');
+        const tool: any = {
+            id: 'tool-landed', name: 'Bash', state: 'running', input: { command: 'pwd' }, createdAt: 1, startedAt: 1,
+            completedAt: null, description: 'pwd', result: null,
+            permission: { id: 'perm-landed', kind: 'command', status: 'pending' },
+        };
+        function Tray(props: { requestIds: readonly string[] }) { useHoldInComposerTray('s1', props.requestIds); return null; }
+        const render = (trayHolds: readonly string[] | null) => renderWithSessionTranscriptSource(
+            <>
+                {trayHolds ? <Tray requestIds={trayHolds} /> : null}
+                <ToolTimelineRow tool={tool} metadata={null} sessionId="s1" serverId="home" messageId="m-landed"
+                    interaction={{ canSendMessages: true, canApprovePermissions: true }} />
+            </>,
+            createTestSessionTranscriptSource({ serverId: 'home', loadSidechain: (sidechainId) => ensureSidechainMessagesLoadedMock('s1', sidechainId) }));
+        const pointer = (screen: Awaited<ReturnType<typeof render>>) => {
+            expect(screen.findAllByType('PermissionFooter' as any)).toHaveLength(0);
+            return screen.findByTestId('permission-pending-pointer')?.props.accessibilityLabel;
+        };
+        try {
+            // No tray, or a tray holding another request: the answer is not right below.
+            expect(pointer(await render(null))).toBe('status.waitingForYourResponse');
+            expect(pointer(await render(['perm-other']))).toBe('status.waitingForYourResponse');
+            expect(pointer(await render(['perm-landed']))).toBe('tools.askUserQuestion.answeringBelow');
+            // A Next landing reveals the call; the tray keeps the one set of buttons.
+            setPendingNavigationLanding({ serverId: 'home', sessionId: 's1' }, 'perm-landed', 'pending', 'transcript');
+            expect(pointer(await render(['perm-landed']))).toBe('tools.askUserQuestion.answeringBelow');
+        } finally { clearPendingNavigationState(); }
+    });
+
     it('renders PermissionFooter when transcript prompts are forced even if the global setting prefers the composer', async () => {
         settings = { ...settings, permissionPromptSurface: 'composer' };
 

@@ -14,6 +14,7 @@ import { Message, ToolCall } from "@happier-dev/session-core/messages";
 import { useElapsedTime } from '@/hooks/ui/useElapsedTime';
 import { Metadata } from '@happier-dev/session-core/state';
 import type { OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
+import { PendingPromptPointer } from '../permissions/PendingPromptPointer';
 import { renderToolPermissionFooter } from '../permissions/renderToolPermissionFooter';
 import { usePendingPromptLanding } from '../permissions/usePendingPromptPrimaryFocus';
 import { resolvePermissionRequestId } from '@/components/tools/renderers/core/resolvePermissionRequestId';
@@ -418,7 +419,8 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
         toolForRendering.id ??
         `${sessionId ?? 'no-session'}:${normalizedToolName}:${toolForRendering.createdAt}`;
 
-    const resolvedPermissionPromptSurface = props.forcePermissionPromptsInTranscript || pendingLandingToken !== undefined
+    // One owner decides where a waiting prompt is answered; a Next landing reveals the call but leaves its answer in the tray.
+    const resolvedPermissionPromptSurface = props.forcePermissionPromptsInTranscript
         ? 'transcript'
         : resolvePermissionPromptSurface(permissionPromptSurface);
     const showPermissionPromptsInTranscript = resolvedPermissionPromptSurface === 'transcript';
@@ -573,13 +575,18 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
                 tool: toolForRendering, toolName: normalizedToolName, sessionId, serverId: props.serverId, messageId,
                 metadata: props.metadata, canApprovePermissions: viewerCanAnswer, disabledReason: interaction.permissionDisabledReason,
                 showPrompt: showPermissionPromptsInTranscript && isWaitingForPermission,
+                composerPointer: !showPermissionPromptsInTranscript && isWaitingForPermission ? 'card' : undefined,
             })}
             {normalizedToolName === 'Script' && sessionId ? (
                 <ScriptChildPrompt sessionId={sessionId} serverId={props.serverId} metadata={props.metadata}
                     sidechainId={toolForRendering.id} approval={scriptChildApproval} showPermission={showPermissionPromptsInTranscript}
                     canApprovePermissions={viewerCanAnswer} disabledReason={interaction.permissionDisabledReason} />
             ) : null}
-            {matchingApprovalRequests.map((request) => (
+            {matchingApprovalRequests.map((request) => request.approval.status === 'open' && !showPermissionPromptsInTranscript ? (
+                // While it waits, the one full card lives in the composer; the call's card only points to it.
+                <PendingPromptPointer key={request.artifact.id} testID="approval-pending-pointer" inset="card"
+                sessionId={sessionId} requestId={request.artifact.id} />
+            ) : (
                 <ApprovalPromptCard
                     key={request.artifact.id}
                     chrome="inline"

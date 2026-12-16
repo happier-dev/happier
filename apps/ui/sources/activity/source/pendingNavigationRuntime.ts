@@ -2,11 +2,16 @@ import * as React from 'react';
 import { areSessionAddressesEqual, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { SessionPendingNextOutput } from '@happier-dev/protocol/actions/actionSpecs';
+import type { InboxItemFocus } from '@/components/inbox/inboxItemFocus';
 
 export type PendingNavigationResult = SessionPendingNextOutput;
 export type PendingNavigationUnavailableReason = NonNullable<Extract<PendingNavigationResult, { status: 'unavailable' }>['reason']>;
 export type PendingNavigationInvocation = Readonly<{
     excluding?: SessionAddress | null;
+    /** The Inbox item just decided, which may still read as waiting until its owner's projection catches up. */
+    excludingItem?: InboxItemFocus | null;
+    /** Opens the chosen Needs you row in the detail pane it was answered in, keeping the list beside it. */
+    openItem?: (focus: InboxItemFocus) => void;
     expectedServerId?: string | null;
     signal?: AbortSignal;
 }>;
@@ -24,7 +29,8 @@ let landing: PendingNavigationLanding | null = null;
 let answered: Readonly<{ address: SessionAddress; requestId?: string; token: number }> | null = null;
 let nextToken = 1;
 let inboxEmptyFocusRequest = 0;
-let needsYouPane: SessionAddress | null = null;
+type NeedsYouPaneSubject = Readonly<{ kind: InboxItemFocus['kind']; serverId: string; id: string }>;
+let needsYouPane: Readonly<{ subject: NeedsYouPaneSubject; open: (focus: InboxItemFocus) => void }> | null = null;
 const listeners = new Set<() => void>();
 const subscribe = (listener: () => void) => {
     listeners.add(listener);
@@ -81,24 +87,38 @@ export function markPendingNavigationTranscriptReady(expected: PendingNavigation
 /** Inbox → Needs you, the one surface whose answers move on to its next item. */
 export type PendingAnswerSurface = 'needs_you';
 
-/** The Session open in the presented Needs you detail pane; its answers and Settle move on like the list's. */
-export function useNeedsYouPaneSession(address: SessionAddress | null): void {
-    const serverId = address?.serverId;
-    const sessionId = address?.sessionId;
+/**
+ * The item open in the presented Needs you detail pane, and how that pane opens another row. Its answers,
+ * Settle and approval decisions move on like the list's, to the next row in the same pane.
+ */
+export function useNeedsYouPane(focus: InboxItemFocus | null, openItem: (focus: InboxItemFocus) => void): void {
+    const openRef = React.useRef(openItem);
+    openRef.current = openItem;
+    const kind = focus?.kind;
+    const serverId = focus?.serverId;
+    const id = focus?.id;
     React.useEffect(() => {
-        if (serverId === undefined || sessionId === undefined) return;
-        const pane = { serverId, sessionId };
+        if (kind === undefined || serverId === undefined || id === undefined) return;
+        const pane = { subject: { kind, serverId, id }, open: (next: InboxItemFocus) => openRef.current(next) };
         needsYouPane = pane;
         return () => { if (needsYouPane === pane) needsYouPane = null; };
-    }, [serverId, sessionId]);
+    }, [kind, serverId, id]);
 }
 
+const sessionSubject = (address: SessionAddress): NeedsYouPaneSubject => ({ kind: 'session', serverId: address.serverId, id: address.sessionId });
+
 /**
- * Inbox → Needs you moves on to its next item after an answer or Settle there. Anywhere else the
- * person stays where they were and the Next capsule is offered above the composer.
+ * The one advance rule, for Session requests and action approvals alike: Inbox → Needs you moves on to
+ * its next item after an answer, Settle or decision there, from its list to the next item's page and from
+ * its detail pane to the next row in that pane. Anywhere else the person stays where they were and the
+ * Next capsule is offered above the composer.
  */
-function movesOnFrom(address: SessionAddress, surface: PendingAnswerSurface | undefined): boolean {
-    return surface === 'needs_you' || (needsYouPane !== null && areSessionAddressesEqual(address, needsYouPane));
+function moveOnFrom(subject: NeedsYouPaneSubject, surface: PendingAnswerSurface | undefined,
+    exclusion: Pick<PendingNavigationInvocation, 'excluding' | 'excludingItem'>): void {
+    const pane = needsYouPane !== null && needsYouPane.subject.kind === subject.kind && needsYouPane.subject.id === subject.id
+        && needsYouPane.subject.serverId === subject.serverId ? needsYouPane : null;
+    if (pane === null && surface !== 'needs_you') return;
+    void invokeNextPendingRequest({ ...exclusion, ...(pane ? { openItem: pane.open } : {}) });
 }
 
 export function markSessionPendingAnswer(address: SessionAddress, requestId: string, surface?: PendingAnswerSurface): void {
@@ -107,14 +127,19 @@ export function markSessionPendingAnswer(address: SessionAddress, requestId: str
     }
     answered = { address, requestId, token: nextToken++ };
     emit();
-    if (movesOnFrom(address, surface)) void invokeNextPendingRequest({ excluding: address });
+    moveOnFrom(sessionSubject(address), surface, { excluding: address });
 }
 
 export function markSessionAttentionSettled(address: SessionAddress): void {
     if (landing && areSessionAddressesEqual(address, landing.address)) landing = null;
     answered = { address, token: nextToken++ };
     emit();
-    if (movesOnFrom(address, undefined)) void invokeNextPendingRequest({ excluding: address });
+    moveOnFrom(sessionSubject(address), undefined, { excluding: address });
+}
+
+/** The decision owner accepted an answer to this Inbox item (an action approval), before its projection catches up. */
+export function markInboxItemDecided(focus: InboxItemFocus): void {
+    moveOnFrom(focus, undefined, { excluding: null, excludingItem: focus });
 }
 
 export function clearPendingNavigationState(serverId?: string): void {

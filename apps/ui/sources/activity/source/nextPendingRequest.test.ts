@@ -29,6 +29,16 @@ describe('Next through the Inbox Needs you queue', () => {
             excluding: { serverId: 'home', sessionId: 'same' } })).toEqual({ kind: 'none' });
     });
 
+    it('skips the item just decided while its owner still reads it as waiting', async () => {
+        const decided = item('decided', 'approval', { kind: 'approval', serverId: 'home', id: 'decided' });
+        const next = item('next', 'approval', { kind: 'approval', serverId: 'home', id: 'next' });
+        const inbox = { items: [decided, next], actionOperationEntries: [] };
+        expect(await nextPendingRequest({ source, nowMs: 1, inbox, excludingItem: decided.focus }))
+            .toMatchObject({ kind: 'item', item: next });
+        expect(await nextPendingRequest({ source, nowMs: 1, inbox: { ...inbox, items: [decided] }, excludingItem: decided.focus }))
+            .toEqual({ kind: 'none' });
+    });
+
     it('reaches operation cards after the ordered Inbox rows and retains their source order', async () => {
         const entry: InboxActionOperationEntry = { reason: 'failed', operation: { serverId: 'home', observation: 'available',
             isUnavailableProjection: false, snapshot: { version: 1, operationId: 'first', revision: 1, actionId: 'session.spawn_new',

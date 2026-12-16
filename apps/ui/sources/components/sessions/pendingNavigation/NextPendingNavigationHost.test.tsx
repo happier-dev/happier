@@ -171,6 +171,14 @@ describe('mounted app-shell Next navigation', () => {
         expect(navigation.routes.at(-1)).toBe(`/session/needs-answer?serverId=${encodeURIComponent(serverId)}`);
         expect(landing).toMatchObject({ address: { serverId, sessionId: session.id }, requestId: 'question',
             state: 'pending', focusTarget: 'prompt' });
+        // From the Needs you pane the same selection opens the Session's row in that pane, landing on its request.
+        const openedInPane: unknown[] = [];
+        let paneNext!: ReturnType<typeof invokeNextPendingRequest>;
+        await act(async () => { paneNext = invokeNextPendingRequest({ excluding: null, openItem: focus => { openedInPane.push(focus); } }); });
+        await act(async () => { expect(await paneNext).toEqual({ status: 'opened' }); });
+        expect(openedInPane).toEqual([expect.objectContaining({ kind: 'session', serverId, id: session.id })]);
+        expect(navigation.routes).toHaveLength(1);
+        expect(landing).toMatchObject({ address: { serverId, sessionId: session.id }, requestId: 'question', state: 'pending' });
         await act(async () => {
             expect(invokeCommand('session.pending.next')).toBe(true);
         });

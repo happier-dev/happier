@@ -195,7 +195,9 @@ describe('Next focus through the mounted RN-web transcript', () => {
             storage.setState({ isDataReady: true, profileScope: { serverId, accountId },
                 sessions: Object.fromEntries(visibleSessions.map(session => [session.id, session])),
                 sessionMessages: transcript,
-                settings: { ...initialState.settings, transcriptGroupingMode: 'turns', transcriptGroupToolCalls: true },
+                // This host mounts the transcript alone, so its permissions are answered there; with a composer the tray answers them.
+                settings: { ...initialState.settings, transcriptGroupingMode: 'turns', transcriptGroupToolCalls: true,
+                    permissionPromptSurface: 'transcript' },
                 sessionListRowsByServerId: { [serverId]: Object.fromEntries(visibleSessions
                     .map(session => [session.id, buildSessionListRenderableFromSession(session)])) },
                 ordinarySessionListMembershipByServerId: { [serverId]: visibleSessions.map(session => session.id) },

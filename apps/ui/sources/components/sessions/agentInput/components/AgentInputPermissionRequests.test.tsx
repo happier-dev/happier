@@ -230,6 +230,39 @@ describe('AgentInputPermissionRequests', () => {
         expect(screen.findByTestId('agentInput.permissionRequests.divider:userAction:u1')).toBeNull();
     });
 
+    it('tells the transcript it holds exactly its waiting permission and open approval, only while mounted', async () => {
+        const { useComposerTrayHolds } = await import('@/components/tools/shell/permissions/composerTrayHolds');
+        const held: Record<string, boolean> = {};
+        function Probe() {
+            held.permission = useComposerTrayHolds('s1', 'p1');
+            held.approval = useComposerTrayHolds('s1', 'approval-1');
+            held.otherRequest = useComposerTrayHolds('s1', 'p-other');
+            held.otherSession = useComposerTrayHolds('s2', 'p1');
+            return null;
+        }
+        const tray = React.createElement(AgentInputPermissionRequests, {
+            sessionId: 's1',
+            permissionRequests: [{ id: 'p1', kind: 'permission', tool: 'execute', arguments: { command: 'pwd' }, createdAt: null }],
+            approvalRequests: [{
+                artifact: { id: 'approval-1', header: { v: 1, kind: 'approval_request.v1', title: 'Approve', approvalStatus: 'open', sessionId: 's1' } },
+                approval: { v: 1, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'agent', sessionId: 's1' },
+                    requestedSurface: 'agent', actionId: 'session.list', actionArgs: {}, summary: 'List sessions' },
+            }],
+            permissionLocationsById: new Map(),
+            metadata: null,
+            canApprovePermissions: true,
+            maxHeightPx: 200,
+            onContentSizeChange: () => {},
+            onLayout: () => {},
+            onScroll: () => {},
+            fadeVisibility: { top: false, bottom: false },
+        } satisfies React.ComponentProps<typeof AgentInputPermissionRequestsComponent>);
+        const screen = await renderScreen(React.createElement(React.Fragment, null, tray, React.createElement(Probe)));
+        expect(held).toEqual({ permission: true, approval: true, otherRequest: false, otherSession: false });
+        await screen.update(React.createElement(Probe));
+        expect(held).toEqual({ permission: false, approval: false, otherRequest: false, otherSession: false });
+    });
+
     it('passes resolved tool locations to approval prompt cards', async () => {
         capturedApprovalPromptCardProps.length = 0;
 

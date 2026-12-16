@@ -214,7 +214,9 @@ describe('PendingNavigationPill', () => {
         expect(screen.findByTestId('pending-navigation-composer')).toBeNull();
     });
 
-    it('names the one waiting session and what it waits on, and Not now dismisses it until the next answer', async () => {
+    it.each([1440, 390])('names the one waiting session and what it waits on, and Not now dismisses it until the next answer (%ipx)', async width => {
+        device.width = width;
+        device.height = width === 390 ? 844 : 900;
         const screen = await renderScreen(<PendingNavigationPill address={address} presentation="composer" />);
         await act(async () => { markSessionPendingAnswer(address, 'question'); });
         expect(screen.findByTestId('pending-navigation-composer')).not.toBeNull();

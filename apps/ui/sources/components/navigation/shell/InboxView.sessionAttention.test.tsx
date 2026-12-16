@@ -11,7 +11,7 @@ import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import type { StorageState } from '@/sync/store/types';
 import { createInboxItemRoute } from '@/components/inbox/inboxItemFocus';
-import { markSessionAttentionSettled, markSessionPendingAnswer, registerPendingNavigationRuntime } from '@/activity/source/pendingNavigationRuntime';
+import { markSessionAttentionSettled, markSessionPendingAnswer, registerPendingNavigationRuntime, type PendingNavigationInvocation } from '@/activity/source/pendingNavigationRuntime';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 
 
@@ -330,16 +330,21 @@ describe('InboxView session attention', () => {
         // surface: the marker every answer calls) and after its Settle.
         await renderer.act(async () => { await vi.dynamicImportSettled(); });
         await vi.waitFor(() => expect(screen.findHostByTestId('inbox.detail')).not.toBeNull());
-        const next = vi.fn(async () => ({ status: 'opened' as const }));
+        const next = vi.fn(async (_invocation: PendingNavigationInvocation) => ({ status: 'opened' as const }));
         const unregister = registerPendingNavigationRuntime(next);
         try {
             const paneSession = { serverId: 'server-a', sessionId: 'session-1' };
             await renderer.act(async () => { markSessionPendingAnswer(paneSession, 'pane-request'); });
             expect(next).toHaveBeenCalledTimes(1);
-            expect(next).toHaveBeenLastCalledWith({ excluding: paneSession });
+            expect(next).toHaveBeenLastCalledWith({ excluding: paneSession, openItem: expect.any(Function) });
             await renderer.act(async () => { markSessionAttentionSettled(paneSession); });
             expect(next).toHaveBeenCalledTimes(2);
-            expect(next).toHaveBeenLastCalledWith({ excluding: paneSession });
+            expect(next).toHaveBeenLastCalledWith({ excluding: paneSession, openItem: expect.any(Function) });
+            // The next row opens in this pane, beside the list, rather than on its own page.
+            const nextItem = { kind: 'session', serverId: 'server-a', id: 'session-2' } as const;
+            await renderer.act(async () => { next.mock.lastCall![0].openItem!(nextItem); });
+            expect(replaceSpy).toHaveBeenLastCalledWith(createInboxItemRoute(nextItem, 'needs_you'));
+            expect(pushSpy).not.toHaveBeenCalled();
         } finally { unregister(); }
     });
 

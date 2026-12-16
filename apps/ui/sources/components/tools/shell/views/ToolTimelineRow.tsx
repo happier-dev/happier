@@ -42,6 +42,7 @@ import {
 import { isGenericSubAgentToolName, isSubAgentTranscriptToolName } from '@happier-dev/protocol/tools/v2';
 import { buildToolCallMessageRouteId } from "@happier-dev/session-core/messages";
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
+import { PendingPromptPointer } from '../permissions/PendingPromptPointer';
 import { renderToolPermissionFooter } from '../permissions/renderToolPermissionFooter';
 import { McpAlwaysAllowSettledLineReporter } from '../permissions/McpAlwaysAllowDecision';
 import { usePendingPromptLanding } from '../permissions/usePendingPromptPrimaryFocus';
@@ -416,7 +417,8 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
             ? t('status.waitingForYourResponse')
             : t('status.actionRequired');
     const headerStatusText = effectiveDetailLevel === 'title' ? null : (pendingUserActionStatusText ?? statusText);
-    const resolvedPermissionPromptSurface = props.forcePermissionPromptsInTranscript || pendingLandingToken !== undefined
+    // One owner decides where a waiting prompt is answered; a Next landing reveals the call but leaves its answer in the tray.
+    const resolvedPermissionPromptSurface = props.forcePermissionPromptsInTranscript
         ? 'transcript'
         : resolvePermissionPromptSurface(permissionPromptSurface);
     const showPermissionPromptsInTranscript = resolvedPermissionPromptSurface === 'transcript';
@@ -426,6 +428,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         canApprovePermissions: interaction.canApprovePermissions && sourceInteraction.canApprovePermissions && transcriptSource.actions !== null,
         disabledReason: interaction.permissionDisabledReason,
         showPrompt: showPermissionPromptsInTranscript && isWaitingForPermission,
+        composerPointer: !showPermissionPromptsInTranscript && isWaitingForPermission ? 'timeline' : undefined,
     });
 
     const approvalCards = React.useMemo(() => {
@@ -434,14 +437,8 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         const toolOutput = declinedApprovalShown ? readToolOutputText(toolForRendering) : null;
         return matchingApprovalRequests.map((request) => request.approval.status === 'open' && !showPermissionPromptsInTranscript ? (
             // While it waits, the one full card lives in the composer; the call's row only points to it.
-            <View key={request.artifact.id} style={styles.approvalPointer}>
-                <ToolOutcomeStatus
-                    testID="approval-pending-pointer"
-                    label={t('status.waitingForYourResponse')}
-                    glyph="clock"
-                    tone="quiet"
-                />
-            </View>
+            <PendingPromptPointer key={request.artifact.id} testID="approval-pending-pointer" inset="timeline"
+                sessionId={props.sessionId} requestId={request.artifact.id} />
         ) : (
             <ApprovalPromptCard
                 key={request.artifact.id}
@@ -575,12 +572,6 @@ const styles = StyleSheet.create((theme) => ({
         paddingRight: theme.space.s10,
         paddingBottom: theme.space.s12,
         paddingTop: theme.space.s2,
-    },
-    approvalPointer: {
-        paddingLeft: theme.space.s24,
-        paddingRight: theme.space.s10,
-        paddingBottom: theme.space.s8,
-        alignItems: 'flex-start',
     },
     headerRightContent: {
         flexDirection: 'row',

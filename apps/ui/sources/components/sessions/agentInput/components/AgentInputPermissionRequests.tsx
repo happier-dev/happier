@@ -13,6 +13,7 @@ import { useCurrentUiContextLocalCommands, type CurrentUiContextLocalCommand } f
 import { PermissionPromptCard } from '@/components/tools/shell/permissions/PermissionPromptCard';
 import { UserActionPromptCard } from '@/components/tools/shell/userActions/UserActionPromptCard';
 import { InlineQuestionSet, QuestionSendBar, useInlineQuestionSendGroup } from '@/components/tools/renderers/workflow/QuestionSendGroup';
+import { useHoldInComposerTray } from '@/components/tools/shell/permissions/composerTrayHolds';
 const LazyApprovalPromptCard = React.lazy(() =>
     import('@/components/tools/shell/approvals/ApprovalPromptCard').then((module) => ({
         default: module.ApprovalPromptCard,
@@ -197,6 +198,10 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
         }
         return { pendingRequests: pending, foldedFailures: attentionRequests.filter((item) => !isPendingAttentionRequest(item)) };
     }, [attentionRequests]);
+    // The calls' transcript rows say "Answering below" only while this tray holds their exact request.
+    const heldRequestIds = React.useMemo(() => pendingRequests.flatMap((item) => item.kind === 'permission' ? [item.request.id]
+        : item.kind === 'approval' && item.request.approval.status === 'open' ? [item.request.artifact.id] : []), [pendingRequests]);
+    useHoldInComposerTray(props.sessionId, heldRequestIds);
     // Shown for the requests now pending; a new request folds them again.
     const pendingKey = pendingRequests.map(getAttentionRequestKey).join('|');
     const [failuresShownFor, setFailuresShownFor] = React.useState<string | null>(null);

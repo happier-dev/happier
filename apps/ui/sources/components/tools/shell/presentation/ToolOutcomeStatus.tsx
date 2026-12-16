@@ -20,8 +20,8 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 export const ToolOutcomeStatus = React.memo(function ToolOutcomeStatus(props: Readonly<{
     testID: string;
     label: string;
-    /** A request sent for approval or still in progress reads with its own quiet glyph. */
-    glyph: 'warning-circle' | 'minus-circle' | 'paper-plane-tilt' | 'clock' | 'check';
+    /** A request sent for approval or still in progress reads with its own quiet glyph; one answered in the composer points down to it. */
+    glyph: 'warning-circle' | 'minus-circle' | 'paper-plane-tilt' | 'clock' | 'check' | 'arrow-down';
     /** `quiet` for a refusal, an approval wait or unsettled work: the product saying no is not a break. */
     tone: 'danger' | 'quiet';
 }>) {

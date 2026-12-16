@@ -206,6 +206,18 @@ export function NextComposerPill(props: Readonly<{
     // A leaving capsule is no longer an offer: it keeps its look for the exit but drops its handles.
     const leaving = !visible;
     const goLabel = `${t('pendingNavigation.next')}: ${target.title}`;
+    const dismissButton = (
+        <HappierPressable
+            testID="pending-navigation-composer-dismiss"
+            accessibilityRole="button"
+            accessibilityLabel={t('pendingNavigation.dismiss')}
+            onPress={() => { setDismissed(true); props.onDismiss?.(); }}
+            style={({ hovered }) => [styles.dismiss, phone ? styles.dismissPhone : null,
+                hovered ? { backgroundColor: theme.colors.surface.selected } : null]}
+        >
+            <Icon name="x" size={phone ? 16 : 14} color={theme.colors.text.tertiary} />
+        </HappierPressable>
+    );
 
     return (
         <Animated.View
@@ -215,8 +227,10 @@ export function NextComposerPill(props: Readonly<{
             aria-hidden={leaving ? true : undefined}
         >
             {phone ? (
-                <HappierPressable testID={leaving ? undefined : 'pending-navigation-composer'} accessibilityRole="button" accessibilityLabel={goLabel} onPress={go}>
-                    <SessionNavigationPill radius={18} shadowLevel={3} rowStyle={styles.phoneRow}>
+                // The whole capsule is Go; Not now sits beside it, as on the wide capsule.
+                <SessionNavigationPill radius={18} shadowLevel={3} rowStyle={styles.phoneRow}>
+                    <HappierPressable testID={leaving ? undefined : 'pending-navigation-composer'} accessibilityRole="button"
+                        accessibilityLabel={goLabel} onPress={go} style={styles.phoneGo}>
                         <StatusDot color={ink} size={8} />
                         <View style={styles.phoneText}>
                             <Text style={styles.title} numberOfLines={1}>{`${t('pendingNavigation.next')} · ${target.title}`}</Text>
@@ -225,8 +239,9 @@ export function NextComposerPill(props: Readonly<{
                         <View style={[styles.go, styles.goPhone, { backgroundColor: ink }]}>
                             <Text style={[styles.goLabel, styles.goLabelPhone]}>{t('pendingNavigation.go')}</Text>
                         </View>
-                    </SessionNavigationPill>
-                </HappierPressable>
+                    </HappierPressable>
+                    {dismissButton}
+                </SessionNavigationPill>
             ) : (
                 <SessionNavigationPill radius={22} shadowLevel={3} rowStyle={styles.row} frameStyle={styles.frame}>
                     <StatusDot color={ink} size={8} />
@@ -245,15 +260,7 @@ export function NextComposerPill(props: Readonly<{
                             <KeyHint key={`${key}-${index}`} label={key} tone="onFill" />
                         ))}</View> : null}
                     </HappierPressable>
-                    <HappierPressable
-                        testID="pending-navigation-composer-dismiss"
-                        accessibilityRole="button"
-                        accessibilityLabel={t('pendingNavigation.dismiss')}
-                        onPress={() => { setDismissed(true); props.onDismiss?.(); }}
-                        style={({ hovered }) => [styles.dismiss, hovered ? { backgroundColor: theme.colors.surface.selected } : null]}
-                    >
-                        <Icon name="x" size={14} color={theme.colors.text.tertiary} />
-                    </HappierPressable>
+                    {dismissButton}
                 </SessionNavigationPill>
             )}
         </Animated.View>
@@ -282,6 +289,7 @@ const styles = StyleSheet.create((theme) => ({
     frame: { maxWidth: '100%' },
     row: { minHeight: 44, gap: theme.space.s10, paddingLeft: 14, paddingRight: theme.space.s6, justifyContent: 'flex-start', maxWidth: 640, minWidth: 0 },
     phoneRow: { minHeight: 52, gap: theme.space.s10, paddingLeft: 14, paddingRight: theme.space.s6, paddingVertical: theme.space.s6, justifyContent: 'flex-start' },
+    phoneGo: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: theme.space.s10 },
     phoneText: { flex: 1, minWidth: 0 },
     kicker: { ...Typography.variant('meta'), color: theme.colors.text.tertiary },
     title: { ...Typography.variant('meta'), flexShrink: 1, color: theme.colors.text.primary, ...Typography.default('semiBold') },
@@ -295,4 +303,6 @@ const styles = StyleSheet.create((theme) => ({
     goLabel: { ...Typography.variant('meta'), color: theme.colors.surface.base, ...Typography.default('semiBold') },
     goLabelPhone: { ...Typography.variant('label', 'semiBold') },
     dismiss: { width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
+    // A finger's Not now: as tall as Go beside it.
+    dismissPhone: { width: 38, height: 38, borderRadius: 19 },
 }));

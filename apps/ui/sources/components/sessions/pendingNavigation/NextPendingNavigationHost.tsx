@@ -106,6 +106,7 @@ export function NextPendingNavigationHost() {
                 inbox,
                 nowMs: Date.now(),
                 excluding: options.excluding === undefined ? getFocusedSessionAddress() : options.excluding,
+                excludingItem: options.excludingItem,
                 signal: controller.signal,
             });
             if (!isCurrent()) return unavailable(options.signal?.aborted ? 'cancelled' : 'scope_changed');
@@ -117,8 +118,11 @@ export function NextPendingNavigationHost() {
             }
             if (selected.kind === 'unavailable') return unavailable(selected.reason);
             if (selected.kind === 'item' || selected.kind === 'operation') {
-                if (selected.kind === 'item') frameRef.current.router.push(selected.item.pageRoute as Href);
-                else {
+                // A Needs you pane opens the row beside its list; elsewhere the row's own page opens.
+                if (selected.kind === 'item') {
+                    if (options.openItem) options.openItem(selected.item.focus);
+                    else frameRef.current.router.push(selected.item.pageRoute as Href);
+                } else {
                     openActionOperation(selected.entry.operation);
                     for (const attempt of selected.entry.attempts ?? []) if (attempt !== selected.entry.operation) {
                         actionOperationPresentationCoordinator.acknowledgePresented(attempt);
@@ -140,7 +144,8 @@ export function NextPendingNavigationHost() {
                 signal: controller.signal,
                 openRoute: (route) => {
                     if (!isCurrent() || !binding.isCurrent()) throw new Error('Pending navigation retired before opening');
-                    frameRef.current.router.push(route as Href);
+                    if (options.openItem) options.openItem(selected.item.focus);
+                    else frameRef.current.router.push(route as Href);
                 },
             });
             // A committed cross-Home route intentionally changes the active Home.

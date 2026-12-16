@@ -7,10 +7,15 @@ import { isSessionPersonallyTrackedForViewer } from '@/sync/domains/session/read
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { selectInboxItemsForView, type InboxItem } from '@/components/inbox/inboxItems';
 import type { InboxModel } from '@/hooks/inbox/useInboxModel';
+import type { InboxItemFocus } from '@/components/inbox/inboxItemFocus';
+import { findInboxItemForFocus } from '@/components/inbox/inboxItemNavigation';
+
+type RequestTarget = Readonly<{ kind: 'target'; unavailableCount: number;
+    details: Extract<PendingNavigationDetailsResult, { kind: 'available' }> } & PendingNavigationTarget>;
 
 export type NextPendingRequestResult =
-    | Readonly<{ kind: 'target'; unavailableCount: number;
-        details: Extract<PendingNavigationDetailsResult, { kind: 'available' }> } & PendingNavigationTarget>
+    // The Needs you row whose Session holds the request, for a host that opens rows in place.
+    | (RequestTarget & Readonly<{ item: InboxItem }>)
     | Readonly<{ kind: 'item'; item: InboxItem; unavailableCount: number }>
     | Readonly<{ kind: 'operation'; entry: InboxModel['actionOperationEntries'][number]; unavailableCount: number }>
     | Readonly<{ kind: 'none' }>
@@ -21,11 +26,14 @@ export async function nextPendingRequest(params: Readonly<{
     inbox: Pick<InboxModel, 'items' | 'actionOperationEntries'>;
     nowMs: number;
     excluding?: SessionAddress | null;
+    /** The Inbox item just decided, which may still read as waiting until its owner's projection catches up. */
+    excludingItem?: InboxItemFocus | null;
     signal?: AbortSignal;
 }>): Promise<NextPendingRequestResult> {
     if (params.signal?.aborted) return { kind: 'unavailable', reason: 'cancelled' };
     if (!params.source.isDataReady) return { kind: 'unavailable', reason: 'not_ready' };
-    const items = selectInboxItemsForView(params.inbox.items, 'needs_you', params.excluding);
+    const decided = findInboxItemForFocus(params.inbox.items, params.excludingItem ?? null);
+    const items = selectInboxItemsForView(params.inbox.items, 'needs_you', params.excluding).filter(item => item !== decided);
     const candidates = buildPendingNavigationFromSource(params);
     let unavailableCount = 0;
     for (const item of items) {
@@ -37,7 +45,7 @@ export async function nextPendingRequest(params: Readonly<{
         if (!candidate) return { kind: 'item', item, unavailableCount };
         const selected = await selectRequest({ ...params, candidates: [candidate] });
         if (selected.kind === 'unavailable' && selected.reason === 'cancelled') return selected;
-        if (selected.kind === 'target') return { ...selected, unavailableCount: unavailableCount + selected.unavailableCount };
+        if (selected.kind === 'target') return { ...selected, item, unavailableCount: unavailableCount + selected.unavailableCount };
         if (selected.kind === 'none') return { kind: 'item', item, unavailableCount };
         unavailableCount++;
     }
@@ -51,7 +59,7 @@ async function selectRequest(params: Readonly<{
     nowMs: number;
     signal?: AbortSignal;
     candidates: ReturnType<typeof buildPendingNavigationFromSource>;
-}>): Promise<Extract<NextPendingRequestResult, { kind: 'target' | 'none' | 'unavailable' }>> {
+}>): Promise<RequestTarget | Extract<NextPendingRequestResult, { kind: 'none' | 'unavailable' }>> {
     const { candidates } = params;
     const details = await Promise.all(candidates.map(async candidate => {
         const scope = params.source.audienceScopes?.get(candidate.address.serverId);
