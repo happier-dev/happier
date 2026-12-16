@@ -27,3 +27,41 @@ index 10429cc..88285f9 100644
  function NativeStackNavigatorContent({ state, descriptors, emitter, isPreloaded, isRemovalPrevented, pop, removeRoutes, subscribePopToTopOnParentTabPress, unstable_nativeProps }) {
      const fullDescriptors = descriptors;
      const { computedState, emit, isPreloaded: isComputedRoutePreloaded } = (0, _usePreviewTransition.usePreviewTransition)(state, emitter.emit, isPreloaded);
+diff --git a/build/global-state/useNavigationTreeReducer.js b/build/global-state/useNavigationTreeReducer.js
+--- a/build/global-state/useNavigationTreeReducer.js
++++ b/build/global-state/useNavigationTreeReducer.js
+@@ -35,6 +35,7 @@
+     };
+     return data;
+ }
++const _constants = require("../constants");
+ const _layoutAnchor = require("../layoutAnchor");
+ const _navigationParams = require("../navigationParams");
+ const _deepFreeze = require("../react-navigation/core/deepFreeze");
+@@ -468,14 +469,19 @@
+     const [previousRegistry, setPreviousRegistry] = _react().useState(registry);
+     if (previousRegistry !== registry) {
+         setPreviousRegistry(registry);
++        // A withdrawn web outlet reopens at its current browser address when it registers again.
++        const outletKey = result.history && result.state.routes.find((route)=>route.name === _constants.INTERNAL_SLOT_NAME)?.state?.key;
++        const outletWithdrawn = outletKey && previousRegistry.has(outletKey) && !registry.has(outletKey);
+         // Reconcile before commit so registry membership and navigation state stay in sync.
+-        for (const [stateKey, entry] of previousRegistry){
+-            if (!registry.has(stateKey) && entry.routeNode) {
+-                reactDispatch({
+-                    type: 'NAVIGATOR_UNMOUNTED',
+-                    stateKey,
+-                    routeNode: entry.routeNode
+-                });
++        if (!outletWithdrawn) {
++            for (const [stateKey, entry] of previousRegistry){
++                if (!registry.has(stateKey) && entry.routeNode) {
++                    reactDispatch({
++                        type: 'NAVIGATOR_UNMOUNTED',
++                        stateKey,
++                        routeNode: entry.routeNode
++                    });
++                }
+             }
+         }
+     }

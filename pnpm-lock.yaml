@@ -259,7 +259,7 @@ patchedDependencies:
   expo-crypto@58.0.9: e26105d7d567e0f97db7bbac5f26191332258196e478e48828118b2fe4d64da4
   expo-modules-core@58.2.1: 3d9b041aa495243e5ba4b3a4795546af063043bba9942d2af8bca3ee74ab4d8b
   expo-notifications@58.1.11: 0b823ec3cdc1509af2a9c20a3c6b1ccc444db4085380eb78f9d37266e834b3f8
-  expo-router@58.0.35: e2d0a80c4f0ea59f0bfa67304c44b14e12f68f52e26f57d0749ba83526373430
+  expo-router@58.0.35: f4b16eba80938bf5d306b0aeb9d1ca694b1aeb1c26180011cc644ddc5e73db42
   expo-speech-recognition@3.1.0: 39abeb7360e2d4f57b2c398ec7565f9c2d5b3e35fe19e43b6f443a4a1b5cd7ad
   expo-updates@58.0.23: ba4d805e66e09c6fe04d33a0776b6515aa56d78803ba15217eada6bce850aaf3
   expo-widgets@58.0.32: 6c6c33410dc0c40719b75991d6986ac7019e7a77369eff9389344f62254988ca
@@ -2072,7 +2072,7 @@ importers:
         version: 58.1.11(patch_hash=0b823ec3cdc1509af2a9c20a3c6b1ccc444db4085380eb78f9d37266e834b3f8)(@babel/core@7.29.17(supports-color@8.1.1))(@expo/metro-runtime@58.0.19)(expo-router@58.0.35)(expo-widgets@58.0.32)(expo@58.1.2)(react-native-worklets@0.13.0(patch_hash=3926ac8e60bdba52b090777b9423c45801e87c8467b7e7af9246c6820e766af5)(@babel/core@7.29.17(supports-color@8.1.1))(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1))(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@5.9.3)
       expo-router:
         specifier: 58.0.35
-        version: 58.0.35(patch_hash=e2d0a80c4f0ea59f0bfa67304c44b14e12f68f52e26f57d0749ba83526373430)(fb5a6250430f6bfcb738209fe7b63c96)
+        version: 58.0.35(patch_hash=f4b16eba80938bf5d306b0aeb9d1ca694b1aeb1c26180011cc644ddc5e73db42)(fb5a6250430f6bfcb738209fe7b63c96)
       expo-secure-store:
         specifier: ~58.0.4
         version: 58.0.4(@babel/core@7.29.17(supports-color@8.1.1))(@expo/metro-runtime@58.0.19)(expo-router@58.0.35)(expo-widgets@58.0.32)(expo@58.1.2)(react-native-worklets@0.13.0(patch_hash=3926ac8e60bdba52b090777b9423c45801e87c8467b7e7af9246c6820e766af5)(@babel/core@7.29.17(supports-color@8.1.1))(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1))
@@ -20507,7 +20507,7 @@ snapshots:
       wrap-ansi: 7.0.0
       ws: 8.23.1
     optionalDependencies:
-      expo-router: 58.0.35(patch_hash=e2d0a80c4f0ea59f0bfa67304c44b14e12f68f52e26f57d0749ba83526373430)(fb5a6250430f6bfcb738209fe7b63c96)
+      expo-router: 58.0.35(patch_hash=f4b16eba80938bf5d306b0aeb9d1ca694b1aeb1c26180011cc644ddc5e73db42)(fb5a6250430f6bfcb738209fe7b63c96)
       react-native: 0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1)
     transitivePeerDependencies:
       - '@babel/core'
@@ -20881,7 +20881,7 @@ snapshots:
       react: 19.3.0
     optionalDependencies:
       '@expo/metro-runtime': 58.0.19(@babel/core@7.29.17(supports-color@8.1.1))(expo-router@58.0.35)(expo-widgets@58.0.32)(expo@58.1.2)(react-dom@19.3.0(react@19.3.0))(react-native-worklets@0.13.0(patch_hash=3926ac8e60bdba52b090777b9423c45801e87c8467b7e7af9246c6820e766af5)(@babel/core@7.29.17(supports-color@8.1.1))(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1))(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)
-      expo-router: 58.0.35(patch_hash=e2d0a80c4f0ea59f0bfa67304c44b14e12f68f52e26f57d0749ba83526373430)(fb5a6250430f6bfcb738209fe7b63c96)
+      expo-router: 58.0.35(patch_hash=f4b16eba80938bf5d306b0aeb9d1ca694b1aeb1c26180011cc644ddc5e73db42)(fb5a6250430f6bfcb738209fe7b63c96)
       react-dom: 19.3.0(react@19.3.0)
     transitivePeerDependencies:
       - '@babel/core'
@@ -23668,7 +23668,7 @@ snapshots:
       '@react-navigation/native': 7.5.3(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)
       dotenv: 17.4.2
       expo: 58.1.2(patch_hash=f40540eff014a593b60fb0ac74775d510a70da885343e35ec8e566d4b567fee5)(61aceba571dc984e175d487211ce4c56)
-      expo-router: 58.0.35(patch_hash=e2d0a80c4f0ea59f0bfa67304c44b14e12f68f52e26f57d0749ba83526373430)(fb5a6250430f6bfcb738209fe7b63c96)
+      expo-router: 58.0.35(patch_hash=f4b16eba80938bf5d306b0aeb9d1ca694b1aeb1c26180011cc644ddc5e73db42)(fb5a6250430f6bfcb738209fe7b63c96)
       expo-updates: 58.0.23(patch_hash=ba4d805e66e09c6fe04d33a0776b6515aa56d78803ba15217eada6bce850aaf3)(56c2406f3692ab01852fb38d5818e9f7)
       metro: 0.88.1(patch_hash=99504be8ee38d3341c4d8657879c9b153254d38416a244ccfb5c922ce5e28d5f)(supports-color@8.1.1)
       metro-config: 0.88.1(patch_hash=a5bdf2b9dc82c1ff13cfe03ac854b7da10d0c73a61b0bfb28e2ec01a247e6b5b)(supports-color@8.1.1)
@@ -27098,7 +27098,7 @@ snapshots:
       - supports-color
       - typescript
 
-  expo-router@58.0.35(patch_hash=e2d0a80c4f0ea59f0bfa67304c44b14e12f68f52e26f57d0749ba83526373430)(fb5a6250430f6bfcb738209fe7b63c96):
+  expo-router@58.0.35(patch_hash=f4b16eba80938bf5d306b0aeb9d1ca694b1aeb1c26180011cc644ddc5e73db42)(fb5a6250430f6bfcb738209fe7b63c96):
     dependencies:
       '@expo/log-box': 58.0.16(@babel/core@7.29.17(supports-color@8.1.1))(@expo/metro-runtime@58.0.19)(expo-router@58.0.35)(expo-widgets@58.0.32)(expo@58.1.2)(react-native-worklets@0.13.0(patch_hash=3926ac8e60bdba52b090777b9423c45801e87c8467b7e7af9246c6820e766af5)(@babel/core@7.29.17(supports-color@8.1.1))(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1))(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)
       '@expo/metro-runtime': 58.0.19(@babel/core@7.29.17(supports-color@8.1.1))(expo-router@58.0.35)(expo-widgets@58.0.32)(expo@58.1.2)(react-dom@19.3.0(react@19.3.0))(react-native-worklets@0.13.0(patch_hash=3926ac8e60bdba52b090777b9423c45801e87c8467b7e7af9246c6820e766af5)(@babel/core@7.29.17(supports-color@8.1.1))(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1))(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)

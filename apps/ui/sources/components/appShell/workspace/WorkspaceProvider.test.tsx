@@ -86,7 +86,7 @@ import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 
 const boundary = vi.hoisted(() => ({ layouts: {} as Record<string, unknown>, mirrors: [] as string[], scope: { serverId: 'home-a', accountId: 'alice' }, dataReady: true,
-    platform: 'ios', tablet: false, pathname: '/session/A1', params: { id: 'A1', serverId: 'home-a' } as Record<string, string | string[]>,
+    platform: 'ios', tablet: false, width: 800, pathname: '/session/A1', params: { id: 'A1', serverId: 'home-a' } as Record<string, string | string[]>,
     segments: null as string[] | null, renderScene: null as (() => React.ReactNode) | null }));
 const nativeWindow = { handlers: new Map<string, (event: { payload: unknown }) => void>() };
 // Keep Sync and record readers real; this layout suite has no connected Home transport.
@@ -112,7 +112,10 @@ vi.mock('@/auth/context/AuthContext', () => ({ useOptionalAuth: () => null, useA
 // Native has no browser History; Expo is the genuine platform URL boundary here.
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-    return createReactNativeWebMock({ Platform: { get OS() { return boundary.platform; }, get isPad() { return boundary.tablet; }, select: (values: Record<string, unknown>) => values[boundary.platform] ?? values.default } });
+    return createReactNativeWebMock({
+        Platform: { get OS() { return boundary.platform; }, get isPad() { return boundary.tablet; }, select: (values: Record<string, unknown>) => values[boundary.platform] ?? values.default },
+        useWindowDimensions: () => ({ width: boundary.width, height: 600, scale: 2, fontScale: 1 }),
+    });
 });
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
@@ -882,36 +885,50 @@ describe('consumed workspace navigation owner', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('keeps the authenticated cold Doc URL pending through first Account establishment before admitting its navigator', async () => {
+    it.each([1440, 390])('keeps the opened Doc through cold Account establishment and readmission (width=%s)', async (width) => {
         const { activateStorageAccountScope } = await import('@/dev/testkit/runtime/storageRuntime');
         const { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
         const scope = boundary.scope;
         boundary.platform = 'web';
+        boundary.width = width;
+        onTestFinished(() => { boundary.width = 800; });
         boundary.pathname = '/artifacts/cold-doc';
         boundary.params = { id: 'cold-doc' };
         boundary.dataReady = false;
+        const savedHome = createWorkspaceState({ id: 'saved-home', target: { kind: 'sessions', params: {} }, pinned: true, preview: false });
+        boundary.layouts = { [workspaceLayoutScopeKey({ ...scope, windowId: 'main' })]: serializeWorkspaceLayout(savedHome) };
         storage.setState({ profileScope: null });
         retireActiveServerAccountScopeLifetime();
-        installBrowserBoundary({ location: { pathname: boundary.pathname, search: '', hash: '' },
-            history: { state: null, replaceState() {}, pushState() {}, go() {} }, sessionStorage: { getItem: () => 'cold-doc' } });
+        const location = { pathname: boundary.pathname, search: '', hash: '' };
+        const writtenPaths: string[] = [];
+        const history = {
+            state: null as unknown,
+            replaceState(state: unknown, _unused: string, href?: string | URL | null) {
+                this.state = state;
+                if (!href) return;
+                location.pathname = new URL(href, 'https://happier.test').pathname;
+                writtenPaths.push(location.pathname);
+            },
+            pushState(state: unknown, unused: string, href?: string | URL | null) { this.replaceState(state, unused, href); },
+            go() {},
+        };
+        installBrowserBoundary({ innerWidth: width, location, history, sessionStorage: { getItem: () => 'main' } });
         const routes: string[] = [];
         function Home() { return React.createElement('ColdAccountHome'); }
         function Doc() { return React.createElement('ColdAccountDoc'); }
         function App() {
-            return <WorkspaceAppShellProvider><ColdAccountStack /></WorkspaceAppShellProvider>;
-        }
-        function ObserveColdRoute() {
             const state = useRootNavigationState();
             const navigation = useNavigationContainerRef();
             React.useEffect(() => {
                 const leaf = navigation.getCurrentRoute();
                 if (leaf) routes.push(leaf.name);
             }, [navigation, state]);
-            return <ColdAccountStack />;
+            // The Account provider sits above the file-based root Stack in the app.
+            return <WorkspaceAppShellProvider><ColdAccountStack /></WorkspaceAppShellProvider>;
         }
         const context = getMockContext({
-            _layout: ObserveColdRoute,
-            '(app)/_layout': App,
+            _layout: App,
+            '(app)/_layout': () => <ColdAccountStack />,
             '(app)/index': Home,
             '(app)/artifacts/[id]': Doc,
         });
@@ -944,7 +961,22 @@ describe('consumed workspace navigation owner', () => {
             await screen.update(render(current));
             expect(screen.tree.findAllByType('ColdAccountDoc' as never)).toHaveLength(1);
             expect(screen.tree.findAllByType('ColdAccountHome' as never)).toHaveLength(0);
+
+            expect(location.pathname).toBe('/artifacts/cold-doc');
+
+            // A second publication can withdraw the applied lifetime while the old
+            // core-ready value is still visible. The registered stack had the Doc open.
+            await act(async () => { retireActiveServerAccountScopeLifetime(); storage.setState({ profileScope: null }); });
+            await screen.update(render(null, false));
+            expect(screen.tree.findAllByType('ColdAccountDoc' as never)).toHaveLength(0);
+            expect(location.pathname).toBe('/artifacts/cold-doc');
+            await act(async () => { runtime.current?.dispose(); runtime.current = await activateStorageAccountScope(scope, storage); });
+            await screen.update(render(captureActiveServerAccountScopeLifetime()));
+            expect(screen.tree.findAllByType('ColdAccountDoc' as never)).toHaveLength(1);
+            expect(screen.tree.findAllByType('ColdAccountHome' as never)).toHaveLength(0);
             expect(routes).not.toContain('index');
+            expect(location.pathname).toBe('/artifacts/cold-doc');
+            expect(writtenPaths).not.toContain('/');
         } finally { await screen.unmount(); runtime.current?.dispose(); }
     });
 
