@@ -1912,7 +1912,8 @@ return { skillsPageTranslations };
 const Domain_capabilityNoticeTranslations = (() => {
 const capabilityNoticeTranslations = {
   "de": Shared_capabilityNoticeTranslations.copy(['{name} konnte nicht starten', '{name} konnte nicht geladen werden', '{key} fehlt', 'Anmeldung erforderlich', 'die Anmeldung gilt für eine andere Adresse',
-    'Remote-Bridge nicht verfügbar', 'dieser Agent kann Skills so nicht übernehmen', 'MCP-Server', 'Skills', 'seine Dateien konnten nicht gelesen werden', 'seine Anmeldung konnte nicht an diese Sitzung übergeben werden']),
+    'Remote-Bridge nicht verfügbar', 'dieser Agent kann Skills so nicht übernehmen', 'MCP-Server', 'Skills', 'seine Dateien konnten nicht gelesen werden', 'seine Anmeldung konnte nicht an diese Sitzung übergeben werden',
+    'der Serverprozess konnte nicht gestartet werden', 'die Initialisierung des Servers ist fehlgeschlagen', 'die Tools des Servers konnten nicht aufgelistet werden']),
 } as const;
 
 return { capabilityNoticeTranslations };

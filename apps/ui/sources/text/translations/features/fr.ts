@@ -1935,7 +1935,8 @@ return { skillsPageTranslations };
 const Domain_capabilityNoticeTranslations = (() => {
 const capabilityNoticeTranslations = {
   "fr": Shared_capabilityNoticeTranslations.copy(['{name} n’a pas pu démarrer', '{name} n’a pas pu se charger', '{key} manquant', 'connexion requise', 'la connexion correspond à une autre adresse',
-    'pont distant indisponible', 'cet agent ne peut pas recevoir de compétences ainsi', 'Serveurs MCP', 'Compétences', 'ses fichiers n’ont pas pu être lus', 'sa connexion n’a pas pu être transmise à cette session']),
+    'pont distant indisponible', 'cet agent ne peut pas recevoir de compétences ainsi', 'Serveurs MCP', 'Compétences', 'ses fichiers n’ont pas pu être lus', 'sa connexion n’a pas pu être transmise à cette session',
+    'le processus du serveur n’a pas pu démarrer', 'l’initialisation du serveur a échoué', 'les outils du serveur n’ont pas pu être listés']),
 } as const;
 
 return { capabilityNoticeTranslations };

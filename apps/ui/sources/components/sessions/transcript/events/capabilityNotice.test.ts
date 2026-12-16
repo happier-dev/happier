@@ -50,6 +50,21 @@ describe('describeCapabilityNotice reasons', () => {
     return { type: 'message', [SESSION_CAPABILITY_NOTICE_SIDECAR_KEY]: { v: 1, items } };
   }
 
+  it('shows a distinct reason for each Pi MCP startup failure', () => {
+    const causes = ['mcp_spawn_failed', 'mcp_initialize_failed', 'mcp_list_failed'];
+    const server = { kind: 'mcp_server', name: 'tracker', itemId: 'mcp-1' };
+    const control = describeCapabilityNotice(notice([{ ...server, code: 'mcp_unknown_failure' }]));
+    const lines = causes.map(code => describeCapabilityNotice(notice([{ ...server, code }]))?.lines[0]);
+
+    expect(control?.lines[0]).toBeDefined();
+    for (const [index, code] of causes.entries()) {
+      expect(lines[index]).toBeDefined();
+      expect(lines[index]).not.toBe(control?.lines[0]);
+      expect(lines[index]).not.toContain(code);
+    }
+    expect(new Set(lines).size).toBe(causes.length);
+  });
+
   it('says why in words and never prints a stored code', () => {
     const presentation = describeCapabilityNotice(notice([
       { kind: 'skill', name: 'release-notes', itemId: SKILL_ID, code: 'skills_unavailable', detail: 'content_unreadable' },

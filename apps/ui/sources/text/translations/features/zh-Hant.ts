@@ -1892,7 +1892,8 @@ return { skillsPageTranslations };
 const Domain_capabilityNoticeTranslations = (() => {
 const capabilityNoticeTranslations = {
   "zhHant": Shared_capabilityNoticeTranslations.copy(['{name} 無法啟動', '{name} 無法載入', '缺少 {key}', '需要登入', '登入對應的是另一個位址',
-    '遠端橋接無法使用', '此代理程式無法以這種方式接收技能', 'MCP 伺服器', '技能', '無法讀取其檔案', '無法將其登入資訊傳給此工作階段']),
+    '遠端橋接無法使用', '此代理程式無法以這種方式接收技能', 'MCP 伺服器', '技能', '無法讀取其檔案', '無法將其登入資訊傳給此工作階段',
+    '無法啟動伺服器程序', '伺服器初始化失敗', '無法列出伺服器工具']),
 } as const;
 
 return { capabilityNoticeTranslations };

@@ -35,6 +35,12 @@ export function readCapabilityNoticeReason(
     return { kind: 'words', text: t('capabilities.notice.contentUnreadable') };
   if (detail === 'mcp_request_auth_unavailable' || detail === 'mcp_request_auth_not_active')
     return { kind: 'words', text: t('capabilities.notice.signInUnavailable') };
+  if (detail === 'mcp_spawn_failed')
+    return { kind: 'words', text: t('capabilities.notice.mcpSpawnFailed') };
+  if (detail === 'mcp_initialize_failed')
+    return { kind: 'words', text: t('capabilities.notice.mcpInitializeFailed') };
+  if (detail === 'mcp_list_failed')
+    return { kind: 'words', text: t('capabilities.notice.mcpListFailed') };
   // Any other code-shaped detail is a code, not words: the title and its link carry the line.
   if (!item.detail || /^[a-z0-9]+(?:_[a-z0-9]+)+$/.test(item.detail)) return null;
   return { kind: 'words', text: item.detail };

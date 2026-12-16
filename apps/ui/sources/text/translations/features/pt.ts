@@ -1913,7 +1913,8 @@ return { skillsPageTranslations };
 const Domain_capabilityNoticeTranslations = (() => {
 const capabilityNoticeTranslations = {
   "pt": Shared_capabilityNoticeTranslations.copy(['{name} não conseguiu iniciar', '{name} não pôde ser carregado', 'falta {key}', 'requer login', 'o login é de outro endereço',
-    'ponte remota indisponível', 'este agente não pode receber habilidades assim', 'Servidores MCP', 'Habilidades', 'não foi possível ler os arquivos', 'o login não pôde ser passado para esta sessão']),
+    'ponte remota indisponível', 'este agente não pode receber habilidades assim', 'Servidores MCP', 'Habilidades', 'não foi possível ler os arquivos', 'o login não pôde ser passado para esta sessão',
+    'não foi possível iniciar o processo do servidor', 'a inicialização do servidor falhou', 'não foi possível listar as ferramentas do servidor']),
 } as const;
 
 return { capabilityNoticeTranslations };

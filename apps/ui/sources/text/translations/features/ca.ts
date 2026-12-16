@@ -1917,7 +1917,8 @@ return { skillsPageTranslations };
 const Domain_capabilityNoticeTranslations = (() => {
 const capabilityNoticeTranslations = {
   "ca": Shared_capabilityNoticeTranslations.copy(['{name} no s’ha pogut iniciar', '{name} no s’ha pogut carregar', 'falta {key}', 'cal iniciar la sessió', 'l’inici de sessió és per a una altra adreça',
-    'el pont remot no està disponible', 'aquest agent no pot rebre habilitats d’aquesta manera', 'Servidors MCP', 'Habilitats', 'no s’han pogut llegir els seus fitxers', 'el seu inici de sessió no s’ha pogut passar a aquesta sessió']),
+    'el pont remot no està disponible', 'aquest agent no pot rebre habilitats d’aquesta manera', 'Servidors MCP', 'Habilitats', 'no s’han pogut llegir els seus fitxers', 'el seu inici de sessió no s’ha pogut passar a aquesta sessió',
+    'no s’ha pogut iniciar el procés del servidor', 'no s’ha pogut inicialitzar el servidor', 'no s’han pogut llistar les eines del servidor']),
 } as const;
 
 return { capabilityNoticeTranslations };
