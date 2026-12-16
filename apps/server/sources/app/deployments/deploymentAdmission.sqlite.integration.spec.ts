@@ -37,6 +37,9 @@ import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { MachineSetupApplyInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { computeContentPublicKeyFingerprint, sealEncryptedDataKeyEnvelopeV1, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { readProjectDeploymentDefaultsInTx, setProjectDeploymentDefaultsInTx } from '@/app/projects/projectDeploymentDefaultsService';
 import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { auth } from '@/app/auth/auth';
@@ -76,6 +79,23 @@ import { setDeploymentEnvironmentControllerInTx } from './deploymentControllerSe
 import { unlinkDeploymentTargetInTx, deleteDeploymentEnvironmentInTx } from './deploymentDispositionService';
 import { readDeploymentReadAuthorizationInTx } from './deploymentReadAuthorization';
 
+async function sealEnrolledRecipientKey(accountId: string, dataKey: Uint8Array, purpose: 'artifact' | 'saved-secret') {
+    const recipient = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [accountId]))).get(accountId);
+    if (!recipient) throw new Error('Expected an enrolled Account recipient');
+    return await sealAccountRecipientDataKey({
+        recipient: { kind: 'other', recipient: recipient.recipient }, purpose, dataKey, randomBytes: nacl.randomBytes,
+    });
+}
+
+async function artifactKeyFields(mode: 'plain' | 'e2ee', accountId: string, dataKey: Uint8Array) {
+    if (mode === 'plain') return { dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) };
+    const envelope = await sealEnrolledRecipientKey(accountId, dataKey, 'artifact');
+    return {
+        dataEncryptionKey: privacyKit.decodeBase64(envelope.encryptedDataKey),
+        expectedOwnerContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint,
+    };
+}
+
 function observeRequesterMachineGrantReads(actorAccountId: string) {
     let count = 0;
     const stop = observeSqliteRequests({ before: request => {
@@ -98,7 +118,7 @@ describe('current Source deployment authority', () => {
     it.each(['plain', 'e2ee'] as const)('admits the current installed collector for a Team reader without a Machine grant (%s)', async mode => {
         const [owner, teammate, outsider, guest] = await Promise.all(Array.from({ length: 4 }, () =>
             db.account.create({ data: { encryptionMode: 'plain' } })));
-        if (mode === 'e2ee') await db.account.update({ where: { id: teammate.id }, data: { encryptionMode: 'e2ee' } });
+        if (mode === 'e2ee') await createRotatedE2eeAccount({ existingAccountId: teammate.id });
         const team = await db.team.create({ data: { name: 'Telemetry readers' } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
         const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: teammate.id, role: 'member' } });
@@ -699,9 +719,8 @@ describe('current Source deployment authority', () => {
         ['plain', 'config'], ['plain', 'bindingValues'], ['plain', 'grant'],
         ['plain', 'placedController'], ['e2ee', 'placedController'],
     ] as const)('requires actual requester Machine Manage for %s %s writes, including Team grants', async (mode, writer) => {
-        const contentKeys = nacl.box.keyPair();
-        const actor = await db.account.create({ data: { encryptionMode: mode,
-            ...(mode === 'e2ee' ? createSignedAccountContentBinding(contentKeys.publicKey) : {}) } });
+        const enrolled = mode === 'e2ee' ? await createRotatedE2eeAccount() : null;
+        const actor = enrolled ? { id: enrolled.accountId } : await db.account.create({ data: { encryptionMode: 'plain' } });
         const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
         const team = await db.team.create({ data: { name: 'Definition writer Machines' } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: actor.id, role: 'owner' } });
@@ -732,9 +751,7 @@ describe('current Source deployment authority', () => {
                     : new Uint8Array(await sealSessionDataKeyBundleV0(header, key)),
                 body: mode === 'plain' ? privacyKit.decodeBase64(encodePlainArtifactStoredContent(value))
                     : new Uint8Array(await sealSessionDataKeyBundleV0(value, key)),
-                dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
-                    : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: key, recipientPublicKey: contentKeys.publicKey,
-                        randomBytes: nacl.randomBytes })) });
+                ...await artifactKeyFields(mode, actor.id, key) });
             if (!created.ok) throw new Error(created.error);
             return { contentArtifactId: created.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
         };
@@ -826,9 +843,8 @@ describe('current Source deployment authority', () => {
     });
 
     it.each(['plain', 'e2ee'] as const)('persists reviewed %s ingress through the Environment writer into edge-critical health', async mode => {
-        const contentKeys = nacl.box.keyPair();
-        const owner = await db.account.create({ data: { encryptionMode: mode,
-            ...(mode === 'e2ee' ? createSignedAccountContentBinding(contentKeys.publicKey) : {}) } });
+        const enrolled = mode === 'e2ee' ? await createRotatedE2eeAccount() : null;
+        const owner = enrolled ? { id: enrolled.accountId } : await db.account.create({ data: { encryptionMode: 'plain' } });
         const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, { serverId,
             name: 'Edge placement writer', requestKey: crypto.randomUUID() }));
         if (!source.ok) throw new Error(source.error);
@@ -840,7 +856,7 @@ describe('current Source deployment authority', () => {
                 metadata: mode === 'plain' ? encodePlainMachineStoredContent(metadata)
                     : privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(metadata, key))),
                 dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)
-                    : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: key, recipientPublicKey: contentKeys.publicKey, randomBytes: nacl.randomBytes })),
+                    : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: key, recipientPublicKey: enrolled!.retiredContent.publicKey, randomBytes: nacl.randomBytes })),
             } });
         }));
         const edge = machines[2]!;
@@ -857,9 +873,7 @@ describe('current Source deployment authority', () => {
                     : new Uint8Array(await sealSessionDataKeyBundleV0(header, key)),
                 body: mode === 'plain' ? privacyKit.decodeBase64(encodePlainArtifactStoredContent(value))
                     : new Uint8Array(await sealSessionDataKeyBundleV0(value, key)),
-                dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
-                    : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: key,
-                        recipientPublicKey: contentKeys.publicKey, randomBytes: nacl.randomBytes })) });
+                ...await artifactKeyFields(mode, owner.id, key) });
             if (!result.ok) throw new Error(result.error);
             return { contentArtifactId: result.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
         };
@@ -976,9 +990,8 @@ describe('current Source deployment authority', () => {
     it.each([{ kind: 'account', mode: 'plain' }, { kind: 'team', mode: 'plain' },
         { kind: 'account', mode: 'e2ee' }, { kind: 'team', mode: 'e2ee' }] as const)(
         'creates a repository-free $kind/$mode Project and Environment in one apply transaction and rolls both back on refusal', async ({ kind, mode }) => {
-        const contentKeys = nacl.box.keyPair();
-        const owner = await db.account.create({ data: { encryptionMode: mode,
-            ...(mode === 'e2ee' ? createSignedAccountContentBinding(contentKeys.publicKey) : {}) } });
+        const enrolled = mode === 'e2ee' ? await createRotatedE2eeAccount() : null;
+        const owner = enrolled ? { id: enrolled.accountId, tokenEpoch: enrolled.tokenEpoch } : await db.account.create({ data: { encryptionMode: 'plain' } });
         const team = kind === 'team' ? await db.team.create({ data: { name: 'New catalog app owner' } }) : null;
         if (team) await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
         const signing = nacl.sign.keyPair();
@@ -997,9 +1010,7 @@ describe('current Source deployment authority', () => {
                 : new Uint8Array(await sealSessionDataKeyBundleV0(header, key)),
             body: mode === 'plain' ? privacyKit.decodeBase64(encodePlainArtifactStoredContent(body))
                 : new Uint8Array(await sealSessionDataKeyBundleV0(body, key)),
-            dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
-                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: key,
-                    recipientPublicKey: contentKeys.publicKey, randomBytes: nacl.randomBytes })) });
+            ...await artifactKeyFields(mode, owner.id, key) });
         if (!content.ok) throw new Error(content.error);
         if (team) {
             await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id }), accessLevel: 'view', machineId: machine.id } });
@@ -1064,9 +1075,7 @@ describe('current Source deployment authority', () => {
     });
 
     it.each(['runtime', 'build'] as const)('keeps Source owner CAS sensitive to %s grant demand after a runtime joins', async phase => {
-        const keys = nacl.box.keyPair();
-        const creator = await db.account.create({ data: { encryptionMode: 'e2ee',
-            ...createSignedAccountContentBinding(keys.publicKey) } });
+        const creator = { id: (await createRotatedE2eeAccount()).accountId };
         const team = await db.team.create({ data: { name: 'Exact binding uses' } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: creator.id, role: 'owner' } });
         const source = await inTx(tx => createProjectSourceInTx(tx, creator.id, {
@@ -1083,10 +1092,8 @@ describe('current Source deployment authority', () => {
             const created = await createArtifact({ actorUserId: creator.id, artifactId: crypto.randomUUID(), kind: storedKind,
                 header: new Uint8Array(await sealSessionDataKeyBundleV0({ kind, title: 'Private binding intent' }, key)),
                 body: new Uint8Array(await sealSessionDataKeyBundleV0({ body: JSON.stringify(content) }, key)),
-                dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: key,
-                    recipientPublicKey: keys.publicKey, randomBytes: nacl.randomBytes })) });
+                ...await artifactKeyFields('e2ee', creator.id, key) });
             if (!created.ok) throw new Error(created.error);
-            await db.artifactGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: creator.id }), artifactId: created.artifact.id } });
             return { contentArtifactId: created.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
         };
         const definition = { kind: 'stored' as const, document: '{"services":{"app":{"image":"app:1"}}}',
@@ -1106,14 +1113,14 @@ describe('current Source deployment authority', () => {
         if (!initial.ok) throw new Error(initial.error);
         const resourceId = crypto.randomUUID();
         const resourceDataKey = nacl.randomBytes(32);
+        const secretEnvelope = await sealEnrolledRecipientKey(creator.id, resourceDataKey, 'saved-secret');
         const secret = await inTx(tx => createSavedSecretResourceInTx(tx, { accountId: creator.id, resourceId,
             displayName: 'Exact credential', kind: 'token', encryptionMode: 'e2ee', teamGrants: [team.id],
             storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey,
                 content: { v: 1, name: 'Exact credential', kind: 'token', value: 'private-test-material' }, randomBytes: nacl.randomBytes }),
             keyEnvelopes: [{ recipientAccountId: creator.id,
-                recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(keys.publicKey),
-                encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: resourceDataKey,
-                    recipientPublicKey: keys.publicKey, randomBytes: nacl.randomBytes })) }] }));
+                recipientContentPublicKeyFingerprint: secretEnvelope.recipientContentPublicKeyFingerprint,
+                encryptedDataKey: privacyKit.decodeBase64(secretEnvelope.encryptedDataKey) }] }));
         if (!secret.ok) throw new Error(`Expected admitted Saved Secret: ${secret.error}`);
         const bindings = [{ purpose: 'variable' as const, phase, name: 'TOKEN',
             source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1(resourceId), resourceRevision: 1 } }];
@@ -1142,6 +1149,11 @@ describe('current Source deployment authority', () => {
                 machineId: machine.id, installationId: machine.installationId!,
             })), ...appendedTargetContent }));
         if (!appended.ok) throw new Error(appended.error);
+        // Prepare the destination Team's custody after runtime replacement, which moves pre-existing shares to the successor.
+        await db.artifactGrant.createMany({ data: [boundContent, initialTargetContent, appendedTargetContent].map(content => ({
+            ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: creator.id }),
+            artifactId: content.contentArtifactId,
+        })) });
         const owner = { kind: 'team' as const, teamId: team.id };
         const flip = () => inTx(tx => updateProjectSourceInTx(tx, creator.id, { serverId, sourceId: source.source.id,
             expectedRevision: source.source.revision, patch: { owner } }), { isolationLevel: 'Serializable' });

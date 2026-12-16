@@ -1340,7 +1340,8 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
 
     it('runs a hosted funnel with explicit steps on an E2EE Environment without ever reading its encrypted Artifact', async () => {
         await start();
-        const e2eeOwner = await db.account.create({ data: { encryptionMode: 'e2ee', plan: 'pro' } });
+        const e2eeOwner = await db.account.create({ data: { encryptionMode: 'plain', plan: 'pro' } });
+        await createRotatedE2eeAccount({ existingAccountId: e2eeOwner.id });
         const f = await fixture(false, e2eeOwner.id);
         const encryptedArtifact = await db.artifact.create({
             data: {
