@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import { assertBackendExternalSessionSourceReferences } from '../../plugins/backendExternalSessionSourceReferences.js';
 import { MAX_AGENT_ROUTING_ID_BYTES } from '../../agents/agentIdV1.js';
+import { GENERATED_EXTERNAL_SESSIONS_SOURCE_DECLARATIONS } from '../../agents/generated/externalSession/sources.js';
 import {
   EXTERNAL_SESSIONS_AGENT_IDS,
   EXTERNAL_SESSIONS_AGENT_IDS_BY_SOURCE_KIND_V1,
@@ -79,57 +80,17 @@ describe('sourceCatalog', () => {
   });
 
   it('exposes the canonical external-session Agent ids grouped by source kind', () => {
-    expect(EXTERNAL_SESSIONS_AGENT_IDS_BY_SOURCE_KIND_V1).toEqual({
-      claudeConfig: ['claude'],
-      codexHome: ['codex'],
-      opencodeServer: ['opencode'],
-      antigravityCliPrint: ['antigravity'],
-      qwenRuntimeDir: ['qwen'],
-      kimiCodeHome: ['kimi'],
-      fxHome: ['fx'],
-      ohMyPiAgentDir: ['ohMyPi'],
-      piAgentDir: ['pi'],
-      geminiConfigDir: ['gemini'],
-      copilotHome: ['copilot'],
-      droidFactoryCloud: ['droid'],
-      droidFactoryDir: ['droid'],
-      codebuddyHome: ['codebuddy'],
-      grokHome: ['grok'],
-      cursorApp: ['cursor'],
-      cursorCloud: ['cursor'],
-      cursorHome: ['cursor'],
-      kiroAcpLocal: ['kiro'],
-      kiroChatStore: ['kiro'],
-      kiloStorage: ['kilo'],
-      auggieHome: ['auggie'],
-      devinHome: ['devin'],
-      museNative: ['muse'],
-    });
+    expect(Object.keys(EXTERNAL_SESSIONS_AGENT_IDS_BY_SOURCE_KIND_V1))
+      .toHaveLength(GENERATED_EXTERNAL_SESSIONS_SOURCE_DECLARATIONS.length);
+    for (const { sourceKind, agentId } of GENERATED_EXTERNAL_SESSIONS_SOURCE_DECLARATIONS) {
+      expect(EXTERNAL_SESSIONS_AGENT_IDS_BY_SOURCE_KIND_V1[sourceKind], sourceKind).toEqual([agentId]);
+    }
   });
 
   it('flattens the source-kind groups into the canonical external-session Agent id list', () => {
-    expect(new Set(EXTERNAL_SESSIONS_AGENT_IDS)).toEqual(new Set([
-      'claude',
-      'codex',
-      'opencode',
-      'antigravity',
-      'qwen',
-      'kimi',
-      'fx',
-      'ohMyPi',
-      'pi',
-      'gemini',
-      'copilot',
-      'droid',
-      'codebuddy',
-      'grok',
-      'cursor',
-      'kiro',
-      'kilo',
-      'auggie',
-      'devin',
-      'muse',
-    ]));
+    const declaredAgentIds = GENERATED_EXTERNAL_SESSIONS_SOURCE_DECLARATIONS.map(({ agentId }) => agentId);
+
+    expect(new Set(EXTERNAL_SESSIONS_AGENT_IDS)).toEqual(new Set(declaredAgentIds));
   });
 
   it('compiles manifest source declarations without registering their ids in the protocol catalog', () => {
