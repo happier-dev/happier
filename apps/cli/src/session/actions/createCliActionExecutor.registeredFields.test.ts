@@ -568,7 +568,8 @@ describe('headless registered Session field Actions', () => {
   });
 
   it('does not let an authenticated Session agent hide tool calls through a human-looking surface', async () => {
-    const owner = executor();
+    // This metadata fixture has no Approval Artifact transport.
+    const owner = createActionExecutor({ ...actionDeps(), approvalsCreate: undefined });
     const initialMetadata = boundary.session?.metadata;
     const actionCaller = AgentStartSessionCallerV1Schema.parse({ kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 });
     for (const surface of ['agent', 'mcp', 'ui', 'voice', 'cli'] as const) {
@@ -576,9 +577,9 @@ describe('headless registered Session field Actions', () => {
       for (const toolCalls of ['hidden', null] as const) {
         const input = { sessionId, toolCalls };
         expect(await owner.prepare('session.view.toolCalls.set', input, context))
-          .toMatchObject({ kind: 'settled', result: { ok: false, errorCode: 'action_disabled' } });
+          .toMatchObject({ kind: 'settled', result: { ok: false, errorCode: 'approvals_not_supported' } });
         expect(await owner.execute('session.view.toolCalls.set', input, context))
-          .toMatchObject({ ok: false, errorCode: 'action_disabled' });
+          .toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
       }
       // The Account preference has no per-setting surface gate; without a waiver the
       // agent's write reaches only the default Ask, never the preference itself.

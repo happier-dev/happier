@@ -50,7 +50,7 @@ function renderRequestAdmission(spec: ActionSpec): string {
     return '`conversational_input` — host invocations retain normal Action admission and policy; API-token answers follow the Send grant without requiring `approve` scope';
   }
   if (canRequestPresentUserApprovalForActionInputV1(spec)) {
-    const policy = spec.surfaces.agent && spec.surfaces.mcp
+    const policy = spec.surfaces.agent && spec.surfaces.mcp && !spec.approvalPolicy?.deciderRequirementForInput
       ? 'default to Ask, which the user can waive'
       : 'follow this Action’s approval policy';
     return `\`human_approval\` — host ${renderAutomationCallers(spec)} callers ${policy}; API-token callers receive \`present_user_required\``;
@@ -71,7 +71,7 @@ function renderDecisionEffectAuthority(spec: ActionSpec): string {
     return '`conversational_input` — answers are conversational input; API-token answers use the Send grant, and do not confer security approval authority';
   }
   if (spec.requiredAuthority === 'present_user') {
-    const hostPolicy = spec.surfaces.agent && spec.surfaces.mcp
+    const hostPolicy = spec.surfaces.agent && spec.surfaces.mcp && !spec.approvalPolicy?.deciderRequirementForInput
       ? '; host automation defaults to Ask, which the user can waive'
       : '';
     return `\`present_user\` — API tokens never run or approve it${hostPolicy}`;

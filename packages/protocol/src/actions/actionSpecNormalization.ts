@@ -63,7 +63,6 @@ export const AGENT_ACTION_EXCLUSION_REASONS = Object.freeze({
   [ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1]: 'The approved device plan opens list, single sign-out and Sign out everywhere to agents; the older-sign-ins group is not in it (PLAN 2026-11-27 §Actions).',
   [ACCOUNT_HOSTED_WORKFLOWS_SET_ACTION_ID_V1]: 'Letting a Home read encrypted Workflows requires the person’s own choice in the app.',
   'plugins.permissions.grants.request': 'Permission requests originate from host-stamped plugin provenance, not a user UI operation.',
-  'session.view.toolCalls.set': 'Plan 60 §6 reserves transcript visibility for human UI, user Voice and genuine CLI callers.',
   [MCP_APP_RESOURCE_READ_ACTION_ID_V1]: INTERNAL_ACTION_REASONS[MCP_APP_RESOURCE_READ_ACTION_ID_V1],
   [MCP_APP_TOOL_CALL_ACTION_ID_V1]: INTERNAL_ACTION_REASONS[MCP_APP_TOOL_CALL_ACTION_ID_V1],
 } as const satisfies Readonly<Partial<Record<ActionId, string>>>);

@@ -25,6 +25,8 @@ import { SessionModelSetResultV1Schema } from '../sessions/control/modelTransiti
 import { createEmptyWorkflowActionHost } from './executor/emptyWorkflowActionHost.testkit.js';
 import { bindPresentUserActionConfirmationV1 } from './executor/approvalReview.js';
 import { buildUiActionDispatchRequestV1, UiActionDispatchRequestV1Schema } from './clientDispatchV1.js';
+import { ApprovalRequestSchema, type ApprovalRequest } from '../approvals/approvalRequestV1.js';
+import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
 
 function modelSetSuccess(request: Parameters<NonNullable<ActionExecutorDeps['sessionModelSet']>>[0]) {
   const modelId = request.teamCredentialModel?.modelId ?? request.modelId;
@@ -317,27 +319,67 @@ describe('createActionExecutor (session control)', () => {
     } }, { surface: 'cli' }))
       .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
   });
-  it('refuses automation tool visibility even when Action approval is waived', async () => {
-    const writes: unknown[] = [];
+  it.each(['agent', 'mcp'] as const)('requires a person to approve or refuse %s tool visibility requests', async surface => {
+    const approvals = new Map<string, ApprovalRequest>();
+    let visibility: unknown = 'shown';
     const executor = createExecutor({
-      sessionStateFieldSet: async request => { writes.push(request); return { ok: true }; },
+      sessionStateFieldSet: async ({ sessionId, fieldId, value }) => {
+        expect({ sessionId, fieldId }).toEqual({ sessionId: 's1', fieldId: 'view.transcriptToolCalls' });
+        visibility = value;
+        return { ok: true };
+      },
       readActionsSettings: context => context.actionsSettings ?? normalizeActionsSettingsV1({ v: 1 }),
+      approvalsCreate: async ({ request }) => {
+        const artifactId = `tool-view-approval-${approvals.size + 1}`;
+        approvals.set(artifactId, ApprovalRequestSchema.parse(structuredClone(request)));
+        return { artifactId };
+      },
+      approvalsGet: async ({ artifactId }) => structuredClone(approvals.get(artifactId) ?? null),
+      approvalsUpdate: async ({ artifactId, request, expectedStatus }) => {
+        const stored = approvals.get(artifactId);
+        if (!stored) throw new Error('Missing stored approval');
+        const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
+        if (!transition.ok) return transition;
+        approvals.set(artifactId, ApprovalRequestSchema.parse(structuredClone(request)));
+        return { ok: true };
+      },
+      isApprovalExecutionOriginCurrent: async ({ origin }) => origin.sessionId === 's1'
+        && origin.serverId === 'home' && origin.machineId === 'machine' && origin.accountId === 'alice',
     });
-    for (const surface of ['agent', 'mcp'] as const) {
-      const input = { sessionId: 's1', toolCalls: 'hidden' };
-      const context = { surface, authority: 'account_automation', defaultSessionId: 's1', actionCaller: { kind: 'host' } } as const;
-      expect(await executor.execute('session.view.toolCalls.set', input, context))
-        .toMatchObject({ ok: false, errorCode: 'action_disabled' });
-      expect(writes).toEqual([]);
-      const actionsSettings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'session.view.toolCalls.set': [surface] } });
-      expect(await executor.execute('session.view.toolCalls.set', input, { ...context, actionsSettings }))
-        .toMatchObject({ ok: false, errorCode: 'action_disabled' });
-      expect(writes).toEqual([]);
-    }
-    // An approved CLI invocation is not refused by a present-user floor.
-    expect(await executor.execute('session.view.toolCalls.set', { sessionId: 's1', toolCalls: 'hidden' },
-      { surface: 'cli', authority: 'account_automation', actionCaller: { kind: 'host' }, bypassApprovals: true }))
-      .not.toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    const actionId = 'session.view.toolCalls.set';
+    const actionCaller = surface === 'agent'
+      ? AgentStartSessionCallerV1Schema.parse({ kind: 'session', sessionId: 's1', starterDepth: 0, turnDepth: 0 })
+      : { kind: 'host' as const };
+    const placement = { serverId: 'home', runtimeAccountId: 'alice', defaultSessionMachineId: 'machine' } as const;
+    const context = { ...placement, surface, authority: 'account_automation', defaultSessionId: 's1', actionCaller } as const;
+    const person = { ...placement, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+
+    const first = await executor.execute(actionId, { sessionId: 's1', toolCalls: 'hidden' }, context);
+    expect(first, JSON.stringify(first)).toMatchObject({
+      ok: true, result: { kind: 'approval_request_created', artifactId: 'tool-view-approval-1' },
+    });
+    expect(approvals.get('tool-view-approval-1')).toMatchObject({ deciderRequirement: 'person', status: 'open' });
+    expect(visibility).toBe('shown');
+
+    const approve = { artifactId: 'tool-view-approval-1', decision: 'approve' };
+    expect(await executor.execute('approval.request.decide', approve, context)).toMatchObject({ ok: false });
+    expect(visibility).toBe('shown');
+    const approved = await executor.execute('approval.request.decide', approve, person);
+    expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true, result: { status: 'executed' } });
+    expect(visibility).toBe('hidden');
+
+    const actionsSettings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: [surface] } });
+    const second = await executor.execute(actionId, { sessionId: 's1', toolCalls: 'grouped' }, { ...context, actionsSettings });
+    expect(second, JSON.stringify(second)).toMatchObject({
+      ok: true, result: { kind: 'approval_request_created', artifactId: 'tool-view-approval-2' },
+    });
+    expect(approvals.get('tool-view-approval-2')).toMatchObject({ deciderRequirement: 'person', status: 'open' });
+    expect(visibility).toBe('hidden');
+
+    const refused = await executor.execute('approval.request.decide',
+      { artifactId: 'tool-view-approval-2', decision: 'reject' }, person);
+    expect(refused, JSON.stringify(refused)).toMatchObject({ ok: true, result: { status: 'rejected' } });
+    expect(visibility).toBe('hidden');
   });
   it('reaches the settings host for waived Agent and MCP Account tool visibility set, reset and invoke', async () => {
     const settingsDeclarationAction = vi.fn(async () => ({ ok: true as const, result: {} }));
@@ -520,20 +562,13 @@ describe('createActionExecutor (session control)', () => {
     expect(await invalid.execute(markHandled, { sessionId: 'session', localId: 'pending' }, { surface: 'cli' }))
       .toMatchObject({ ok: false, errorCode: 'invalid_action_output' });
   });
-  it('exposes view preferences only to people and admits only the strict Bot input shape', async () => {
-    // Metadata writes are the host boundary; keep the approval policy real.
+  it('lets plugins discover Session tool visibility and keeps Session callers behind person approval', async () => {
     const sessionStateFieldSet = vi.fn(async () => ({ ok: true }));
     const executor = createExecutor({ sessionStateFieldSet });
-    expect(getActionSpec('session.view.toolCalls.set').surfaces).toMatchObject({
-      ui: true, voice: true, cli: true, agent: false, mcp: false, api: false, plugin: false,
+    const spec = getActionSpec('session.view.toolCalls.set');
+    expect(spec.surfaces).toMatchObject({
+      ui: true, voice: true, cli: true, agent: true, mcp: true, api: true, plugin: true,
     });
-    for (const surface of ['agent', 'mcp'] as const) {
-      const result = await executor.execute('session.view.toolCalls.set', { sessionId: 's1', toolCalls: 'shown' },
-        { surface, authority: 'present_user', defaultSessionId: 's1' });
-      expect(result, JSON.stringify(result))
-        .toMatchObject({ ok: false, errorCode: 'action_disabled' });
-    }
-    expect(sessionStateFieldSet).not.toHaveBeenCalled();
     const actionCaller = AgentStartSessionCallerV1Schema.parse({ kind: 'session', sessionId: 's1', starterDepth: 0, turnDepth: 0 });
     for (const surface of ['ui', 'voice', 'cli'] as const) {
       const context = { surface, authority: 'present_user' as const, actionCaller };
@@ -541,11 +576,12 @@ describe('createActionExecutor (session control)', () => {
         const input = { sessionId: 's1', toolCalls };
         const prepared = await executor.prepare('session.view.toolCalls.set', input, context);
         expect(prepared, JSON.stringify({ surface, prepared }))
-          .toMatchObject({ kind: 'settled', result: { ok: false, errorCode: 'action_disabled' } });
+          .toMatchObject({ kind: 'settled', result: { ok: false, errorCode: 'approvals_not_supported' } });
         expect(await executor.execute('session.view.toolCalls.set', input, context))
-          .toMatchObject({ ok: false, errorCode: 'action_disabled' });
+          .toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
       }
     }
+    expect(sessionStateFieldSet).not.toHaveBeenCalled();
     expect(await executor.execute('session.bot.set', { sessionId: 's1', bot: { kind: 'bot', role: 'admin' } }, { surface: 'cli' }))
       .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
   });

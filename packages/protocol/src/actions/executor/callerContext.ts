@@ -27,7 +27,7 @@ export function normalizeActionCallerContext(ctx: ActionExecutorContext): Action
   // Session identity is host-authenticated provenance. Surface and focus cannot
   // turn that agent into the Account host or select another Session.
   const sessionId = normalizeId(ctx.actionCaller.sessionId);
-  return sessionId ? { ...ctx, surface: 'agent', defaultSessionId: sessionId,
+  return sessionId ? { ...ctx, surface: 'agent', authority: 'account_automation', defaultSessionId: sessionId,
     actionCaller: { ...ctx.actionCaller, sessionId } } : null;
 }
 

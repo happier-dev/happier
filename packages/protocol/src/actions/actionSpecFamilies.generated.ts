@@ -1872,6 +1872,7 @@ export const ACTION_SPEC_MCP_TOOL_BINDINGS: readonly (readonly [name: string, id
   ["session_voice_preference_set", "session.voice.preference.set"],
   ["session_context_update", "session.context.update"],
   ["session_instructions_set", "session.instructions.set"],
+  ["session_view_tool_calls_set", "session.view.toolCalls.set"],
   ["session_permission_mode_set", "session.permission_mode.set"],
   ["session_model_set", "session.model.set"],
   ["session_archive", "session.archive"],
