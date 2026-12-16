@@ -11,6 +11,9 @@ import { readSourceRevisionUploadCommandPaths } from './source_revision_upload_p
 const historicalAgeMs = 24 * 60 * 60 * 1000;
 export { historicalAgeMs as HISTORICAL_TEMP_RETENTION_MS };
 const knownRoot = /^(?:happier-|hstack-|docs-check-|yarn--)/;
+// These service directories outlive individual jobs. An open Unix listener
+// appears as socket:[inode] in /proc, not as a reference to its binding path.
+const serviceRoot = /^(?:hstack-(?:coalesce|commit-syntax)-\d+|happier-heavyweight-admission-v3(?:-\d+)?|happier-ghops-brokers-\d+|happier-ssh-control)$/u;
 const identity = info => `${info.dev}:${info.ino}`;
 
 function inspectTree(path, countedInodes = new Set(), ownerUid = process.getuid(), device) {
@@ -312,7 +315,10 @@ export function reapHistoricalTempRoots(tempParent, procRoot = '/proc', {
     try {
       // A shared SDK namespace is never a historical job root. Its creators'
       // markers own lifetime, including live JS-only publication references.
-      if (isHappierTempRootForUid(directory, ownerUid)) { result.retainedRoots++; continue; }
+      if (isHappierTempRootForUid(directory, ownerUid) || serviceRoot.test(basename(directory))) {
+        result.retainedRoots++;
+        continue;
+      }
       const info = lstatSync(directory);
       if (!info.isDirectory() || info.uid !== ownerUid || info.mtimeMs >= cutoff) continue;
       const tree = inspectTree(directory, new Set(), ownerUid, device);

@@ -1,6 +1,8 @@
 // @happier-test-preparation source-condition
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createConnection, createServer } from 'node:net';
 import { mkdir, writeFile, utimes, symlink, access, rm, link, stat, chmod } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
@@ -9,6 +11,43 @@ import fs from 'node:fs';
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath } from 'node:url';
+
+test('historical sweep keeps shared service bindings while expiring adjacent job scratch', { skip: process.platform !== 'linux' }, async t => {
+  const { root } = await createTempFixture(t, { prefix: 'sweep-', parentDir: '/tmp' });
+  const uid = process.getuid();
+  const controller = `hstack-coalesce-${uid}`;
+  const expired = `${controller}-job`;
+  const names = [controller, `hstack-commit-syntax-${uid}`, `happier-heavyweight-admission-v3-${uid}`,
+    'happier-heavyweight-admission-v3', `happier-ghops-brokers-${uid}`, 'happier-ssh-control', expired];
+  const old = new Date(Date.now() - 48 * 3600000);
+  for (const name of names) {
+    if (name === expired) continue;
+    await mkdir(join(root, name));
+    await utimes(join(root, name), old, old);
+  }
+  const socket = join(root, controller, 'v3-active.sock');
+  const server = createServer(client => client.end());
+  try {
+    server.listen(socket);
+    await once(server, 'listening');
+    await utimes(socket, old, old);
+    await utimes(join(root, controller), old, old);
+    const binding = async () => [(await stat(join(root, controller))).ino, (await stat(socket)).ino];
+    const original = await binding();
+    for (const selection of [{}, { candidateNames: names }, { registeredDirectories: names.map(name => join(root, name)) }]) {
+      await mkdir(join(root, expired));
+      await utimes(join(root, expired), old, old);
+      const result = reapHistoricalTempRoots(root, '/proc', { ...selection, processIds: [String(process.pid)] });
+      assert.equal(result.observationUnavailable, null);
+      assert.deepEqual(result.reclaimedNames, [expired]);
+      assert.deepEqual(await binding(), original);
+      const client = createConnection(socket);
+      try { await once(client, 'connect'); } finally { client.destroy(); }
+    }
+  } finally {
+    server.close();
+  }
+});
 
 test('historical sweep uses exactly two real process censuses independent of candidate count', async t => {
   for (const count of [1, 32, 1024]) {
