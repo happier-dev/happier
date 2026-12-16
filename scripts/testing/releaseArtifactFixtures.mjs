@@ -42,7 +42,23 @@ export function createBaseCliRuntimeSmokeFixtureFiles(version) {
   const markerWrite = "appendFileSync(process.env.HAPPIER_TEST_RUNTIME_SMOKE_MARKER || devNull, ";
   const cjsMarkerPath = "(process.env.HAPPIER_TEST_RUNTIME_SMOKE_MARKER || require('node:os').devNull)";
   return {
-    happier: `#!/usr/bin/env bash\nprintf '%s\\n' '${version}'\n`,
+    happier: `#!/usr/bin/env bash
+if [[ "\${1:-}" == /*.mjs ]]; then
+  HAPPIER_TEST_NATIVE_SCRIPT=1 exec node "$@"
+fi
+printf '%s\\n' '${version}'
+`,
+    'package-dist/chunks/chunk-FIXTURE.js': `
+      import { appendFileSync } from 'node:fs';
+      import { devNull } from 'node:os';
+      export const AgentRuntimeDaemonServiceResponseV1Schema = {
+        safeParse({ result }) {
+          if (process.env.HAPPIER_TEST_NATIVE_SCRIPT !== '1') throw new Error('archive executable did not launch the probe');
+          ${markerWrite}result.kind + '\\n');
+          return { success: true };
+        },
+      };
+    `,
     'tools/unpacked/rg': `#!/usr/bin/env bash
 set -euo pipefail
 if [[ "\${1:-}" == '--version' ]]; then

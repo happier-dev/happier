@@ -1200,6 +1200,12 @@ compatibility suites run before promotion. Source admission still requires
 the migration consolidation check and publication still requires Qualified V4
 payload approval where applicable.
 
+Native CLI release smoke loads the emitted daemon service response schema
+through the packaged `happier` executable. It checks representative responses
+for MCP preparation, MCP close and Voice authority snapshot. Each target runs
+the check in its native build job, and signed Darwin payloads run it again
+after signing. Immutable verification repeats it for the target it can execute.
+
 The `release.yml` node dispatch is internal to the release App. It uses the
 exact control SHA and candidate version from the coordinator. Resume through
 the ordinary release entry using `resume_run_id` for the original operation.

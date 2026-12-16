@@ -101,3 +101,59 @@ export function createBaseCliRuntimeSmokeSource({ root, targetOs }) {
   `;
 }
 
+
+export const cliDaemonServiceSmokePassed = '[release] SEA daemon service schema smoke passed';
+
+export function createCliDaemonServiceSmokeSource(root) {
+  return `
+    import { readdir, readFile } from 'node:fs/promises';
+    import { join } from 'node:path';
+    import { pathToFileURL } from 'node:url';
+
+    const responses = [
+      ['mcp.plugin.prepare', { kind: 'mcp.plugin.prepared', items: [] }],
+      ['mcp.plugin.close', { kind: 'mcp.plugin.closed' }],
+      ['voice.authority.snapshot', {
+        kind: 'voice.authority.snapshot',
+        agentSourceCustody: {
+          kind: 'bundled_first_party',
+          packagedRuntime: { kind: 'cli_version_root', versionRootId: 'runtime-smoke' },
+        },
+        providers: [],
+      }],
+    ];
+    const schemaName = 'AgentRuntimeDaemonServiceResponseV1Schema';
+    const chunkDir = join(${JSON.stringify(root)}, 'package-dist', 'chunks');
+    const fail = (operation, error) => {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error('[CLI_SEA_DAEMON_SERVICE_SCHEMA] ' + operation + ' ' + schemaName + ': ' + message, { cause: error });
+    };
+
+    let schema;
+    try {
+      // SEA payloads preserve identifiers, but content hashes change with the build.
+      // Find the defining chunk without importing unrelated chunks that could initialize it.
+      const matches = [];
+      for (const name of await readdir(chunkDir)) {
+        if (!name.endsWith('.js')) continue;
+        const path = join(chunkDir, name);
+        if (/\\bAgentRuntimeDaemonServiceResponseV1Schema\\s*=/u.test(await readFile(path, 'utf8'))) matches.push(path);
+      }
+      if (matches.length !== 1) throw new Error('expected one defining chunk, found ' + matches.length);
+      schema = (await import(pathToFileURL(matches[0]).href))[schemaName];
+      if (typeof schema?.safeParse !== 'function') throw new Error('schema export is unavailable');
+    } catch (error) {
+      fail(responses.map(([operation]) => operation).join(', '), error);
+    }
+
+    for (const [operation, result] of responses) {
+      try {
+        const parsed = schema.safeParse({ ok: true, result });
+        if (!parsed.success) throw parsed.error;
+      } catch (error) {
+        fail(operation, error);
+      }
+    }
+    console.log(${JSON.stringify(cliDaemonServiceSmokePassed)});
+  `;
+}

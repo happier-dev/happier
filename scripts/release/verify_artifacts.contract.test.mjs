@@ -1362,6 +1362,9 @@ ${files['package-dist/index.mjs']}`;
     const markers = new Set((await readFile(markerPath, 'utf8')).trim().split('\n'));
     assert.deepEqual(markers, new Set([
       'package-dist-version',
+      'mcp.plugin.prepared',
+      'mcp.plugin.closed',
+      'voice.authority.snapshot',
       'mcp-cjs',
       'mcp-server',
       'mcp-ping',
@@ -1374,6 +1377,23 @@ ${files['package-dist/index.mjs']}`;
       'zellij-version',
       ...(process.platform === 'linux' ? ['homebridge'] : []),
     ]));
+  } finally {
+    await rm(fixture.workspace, { recursive: true, force: true });
+  }
+});
+
+test('required CLI verification rejects an emitted daemon service schema that crashes', async () => {
+  const files = createBaseCliRuntimeSmokeFixtureFiles('1.2.3');
+  files['package-dist/chunks/chunk-FIXTURE.js'] = files['package-dist/chunks/chunk-FIXTURE.js'].replace(
+    "return { success: true };",
+    "if (result.kind === 'mcp.plugin.closed') throw new TypeError('uninitialized bundled schema'); return { success: true };",
+  );
+  const fixture = await createComponentFixture({ product: 'happier', files });
+  try {
+    assert.throws(() => fixture.run(['--skip-smoke']), (error) => {
+      assert.match(error.stderr, /CLI_SEA_DAEMON_SERVICE_SCHEMA.*mcp\.plugin\.close.*uninitialized bundled schema/);
+      return true;
+    });
   } finally {
     await rm(fixture.workspace, { recursive: true, force: true });
   }

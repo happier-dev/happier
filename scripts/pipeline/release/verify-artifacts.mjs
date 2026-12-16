@@ -21,7 +21,11 @@ import { resolveArchiveSymlinkTargets } from '@happier-dev/release-runtime/archi
 import { shouldSmokeTestReleaseArtifact } from './publishing/artifact-smoke-compatibility.mjs';
 import { CLI_OPTIONAL_COMPONENT_PRODUCTS } from './publishing/product-specs.mjs';
 import { terminateProcessTreeByPid } from '../../testing/process/processTree.mjs';
-import { createBaseCliRuntimeSmokeSource } from './base-cli-runtime-smoke.mjs';
+import {
+  cliDaemonServiceSmokePassed,
+  createBaseCliRuntimeSmokeSource,
+  createCliDaemonServiceSmokeSource,
+} from './base-cli-runtime-smoke.mjs';
 
 const DEFAULT_BINARY_SMOKE_TIMEOUT_MS = 20_000;
 const DEFAULT_SERVER_BINARY_SMOKE_TIMEOUT_MS = 15_000;
@@ -540,12 +544,13 @@ async function runSmokeCommand({ command, args, cwd, env, timeoutMs }) {
   });
 }
 
-async function runBaseCliRuntimeSmoke({ root, scratch, artifact, archivePath, env }) {
+async function runBaseCliRuntimeSmoke({ root, scratch, artifact, archivePath, env, skipCliDaemonServiceSmoke }) {
   const timeoutMs = resolveArtifactSmokeTimeoutMs({ serverBinary: false });
   // Version dispatch can succeed before the command catalog and its packaged
   // metadata load. Exercise that native startup path before accepting a CLI.
+  const executable = join(root, artifact.os === 'windows' ? 'happier.exe' : 'happier');
   const nativeHelp = await runSmokeCommand({
-    command: join(root, artifact.os === 'windows' ? 'happier.exe' : 'happier'),
+    command: executable,
     args: ['--help'],
     cwd: root,
     env,
@@ -588,7 +593,7 @@ async function runBaseCliRuntimeSmoke({ root, scratch, artifact, archivePath, en
     );
   }
 
-  const runRequiredTool = async ({ label, command, args, expectedOutput }) => {
+  const runRequiredTool = async ({ label, command, args, expectedOutput, env: toolEnv = env }) => {
     try {
       if (!(await stat(command)).isFile()) {
         throw new Error(`[release] missing packaged ${label} in ${archivePath}`);
@@ -599,7 +604,7 @@ async function runBaseCliRuntimeSmoke({ root, scratch, artifact, archivePath, en
       }
       throw error;
     }
-    const result = await runSmokeCommand({ command, args, cwd: root, env, timeoutMs });
+    const result = await runSmokeCommand({ command, args, cwd: root, env: toolEnv, timeoutMs });
     if (result.timedOut === true) {
       throw new Error(`[release] packaged ${label} smoke timed out for ${archivePath}: ${formatSmokeOutput(result)}`);
     }
@@ -611,6 +616,19 @@ async function runBaseCliRuntimeSmoke({ root, scratch, artifact, archivePath, en
       throw new Error(`[release] packaged ${label} smoke returned unexpected output for ${archivePath}: ${output || '<empty>'}`);
     }
   };
+
+  if (!skipCliDaemonServiceSmoke) {
+    // Use the SEA launcher's absolute script entrypoint, just as CLI child processes do.
+    const daemonServiceProbe = join(scratch, 'daemon-service-smoke.mjs');
+    await writeFile(daemonServiceProbe, createCliDaemonServiceSmokeSource(root));
+    await runRequiredTool({
+      label: 'SEA daemon service schema',
+      command: executable,
+      args: [daemonServiceProbe],
+      expectedOutput: cliDaemonServiceSmokePassed,
+      env: { ...env, HAPPIER_HOME_DIR: join(scratch, 'happy-home'), NODE_OPTIONS: '', NODE_COMPILE_CACHE: '' },
+    });
+  }
 
   const rgPath = join(root, 'tools', 'unpacked', artifact.os === 'windows' ? 'rg.exe' : 'rg');
   await runRequiredTool({
@@ -656,7 +674,9 @@ async function runBaseCliRuntimeSmoke({ root, scratch, artifact, archivePath, en
   }
 }
 
-export async function smokeTestArchive({ archivePath, signal, execute = true, macOSNotarizationOutput }) {
+export async function smokeTestArchive({
+  archivePath, signal, execute = true, macOSNotarizationOutput, skipCliDaemonServiceSmoke = false,
+}) {
   const artifact = parseArtifactFilename(basename(archivePath));
   const {
     extractArchivePayloadToDirectory,
@@ -773,7 +793,7 @@ export async function smokeTestArchive({ archivePath, signal, execute = true, ma
       }
     }
     if (artifact?.product === 'happier') {
-      await runBaseCliRuntimeSmoke({ root, scratch, artifact, archivePath, env });
+      await runBaseCliRuntimeSmoke({ root, scratch, artifact, archivePath, env, skipCliDaemonServiceSmoke });
     }
     if (artifact?.product === 'happier-runner') {
       const hostileCwd = join(scratch, 'ambient-project');
