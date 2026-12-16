@@ -22,6 +22,7 @@ import { ExecutionRunTurnStreamReadRequestSchema } from '@happier-dev/protocol/e
 import { normalizeExecutionRunWaitTimeoutMs, waitForExecutionRunTerminal } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { ProviderErrorCodeV1Schema, ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { projectAccountRoleActionRefusalV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
+import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { ScmDiffSummaryErrorCodeSchema } from '@happier-dev/protocol/scm/diffSummary';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import type { ActionExecutorDeps, ActionExecutorContext, ActionExecuteResult, RuntimeActionIdV1, SessionInputCausalPermissionAuthorityV1, RequiredSessionTeamCredentialV1 } from '@happier-dev/protocol';
@@ -74,6 +75,7 @@ import {
 } from '@/agent/runtime/bridges/executionRun/executionRunWorkflowObservation';
 import { readExecutionRunErrorCode, readExecutionRunErrorMessage, readTeamCredentialRefusal } from '@/agent/runtime/bridges/executionRun/errors';
 import { CONNECTED_SERVICE_BINDING_UNSUPPORTED } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { createRequesterSettingsUnavailableError } from '@/settings/secrets/savedSecretOperationContext';
 
 import type { RpcActionExecutor, RpcActionExecutorContext } from '../_actionDispatchAdapter';
 import type { ExecutionRunRpcHandlerContext } from './registerExecutionRunRpcHandlers';
@@ -715,8 +717,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       }, usesBackgroundTaskRunner ? actionOptions : undefined);
       return { ok: true, ...started };
     } catch (error) {
-      const taskRefusal = usesBackgroundTaskRunner ? parseActionExecuteFailure(error) : null;
-      if (taskRefusal) return beforeStart(taskRefusal, error);
+      const actionRefusal = parseActionExecuteFailure(error);
+      if (usesBackgroundTaskRunner && actionRefusal) return beforeStart(actionRefusal, error);
       const errorDetails = error && typeof error === 'object'
         ? (error as { details?: unknown }).details
         : undefined;
@@ -725,6 +727,9 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const runCreation = readExecutionRunStartRunCreation(rawDetails);
       const roleRefusal = projectAccountRoleActionRefusalV1(error);
       if (roleRefusal) return classifyFailure({ ...roleRefusal, details: rawDetails }, runCreation, error);
+      if (actionRefusal?.errorCode === 'requester_account_material_unavailable') {
+        return classifyFailure({ ...actionRefusal, details: rawDetails }, runCreation, error);
+      }
       const teamRefusal = readTeamCredentialRefusal(error);
       if (teamRefusal) {
         return classifyFailure({ ok: false, errorCode: teamRefusal.code, error: readExecutionRunErrorMessage(error),
@@ -1358,12 +1363,21 @@ export function createExecutionRunRpcActionExecutor(
       if (readProtectedRunSettings && (ACTION_ID_FAMILIES_V1.execution_run_control as readonly string[]).includes(actionId)) {
         try {
           protectedSettings = await readProtectedRunSettings(callerContext);
+          if (protectedSettings.settingsWithheld) {
+            const request = readRecord(input);
+            const start = actionId === EXECUTION_RUN_START_ACTION_ID_V1 ? request
+              : actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 && !request.runId ? readRecord(request.start) : null;
+            if (start?.intent === 'review' && resolveReviewExecutionRunIntentInput(start.intentInput).kind !== 'review_follow_up') {
+              throw createRequesterSettingsUnavailableError('requester_account_settings', REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1);
+            }
+          }
         } catch (error) {
-          const failure = carryActionFailureDiagnostic(isPluginError(error)
+          const typed = parseActionExecuteFailure(error);
+          const failure = carryActionFailureDiagnostic(typed ?? (isPluginError(error)
             ? { ok: false as const, error: error.message, errorCode: error.code }
-            : executionRunSetupFailure(error), error);
+            : executionRunSetupFailure(error)), error);
           return isAgentStartActionV1(actionId)
-            ? { ...failure, details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') }
+            ? { ...failure, details: withExecutionRunStartFailureDetails(typed?.details, 'noRunCreated') }
             : failure;
         }
       }

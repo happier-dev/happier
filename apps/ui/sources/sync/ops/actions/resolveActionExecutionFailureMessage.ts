@@ -1,4 +1,5 @@
 import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
+import { describeAccountRoleSettingsStartRefusalV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { presentDemoUnavailableNotice } from '@/components/ui/surfaces/demoUnavailablePresentation';
 import { VENDOR_HANDOFF_UNSUPPORTED } from '@happier-dev/agents';
@@ -132,6 +133,7 @@ export function readRuntimeActionDisabledReason(value: unknown): Readonly<{ fami
 }
 
 export type FailurePresentationOptions = Readonly<{ safeToRetry?: boolean; notAppliedMessage?: string; closedCodesOnly?: boolean;
+    reviewStart?: boolean;
     detailsAudience?: 'recipient';
     machine?: MachineUnsupportedOperationContext;
     serviceCommand?: Readonly<{ service: string; machine: string }> }>;
@@ -166,10 +168,27 @@ export function describeActionExecutionPrerequisite(code: unknown): Readonly<{
 
 const MACHINE_CODE_TOKEN = /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)+$/;
 
+const accountSettingsRefusalMessageKeys = {
+    'review-withheld': 'workflows.problem.encryptedSharedMachineReviewUnavailable',
+    'read-failed': 'workflows.problem.accountRolesUnavailable',
+} as const;
+
+export function describeActionAccountSettingsRefusal(failure: Parameters<typeof describeAccountRoleSettingsStartRefusalV1>[0]) {
+    const refusal = describeAccountRoleSettingsStartRefusalV1(failure);
+    return refusal && { ...refusal, messageKey: accountSettingsRefusalMessageKeys[refusal.kind] };
+}
+
 function readFailureMessage(value: unknown, options?: FailurePresentationOptions): string | null {
     if (isDemoUnavailable(value)) return t('common.demo.notInDemoReason');
     const record = asRecord(value);
     if (!record) return null;
+    const settings = describeActionAccountSettingsRefusal({
+        errorCode: record.errorCode ?? record.code ?? record.rpcErrorCode,
+        details: options?.detailsAudience === 'recipient' ? undefined : record.details,
+        failureCause: record.failureCause,
+        reviewStart: options?.reviewStart,
+    });
+    if (settings) return t(settings.messageKey);
     if (options?.closedCodesOnly) return readFailureFallbackMessage({
         errorCode: record.errorCode ?? record.code ?? record.rpcErrorCode,
         // Only the runtime refusal's closed reason is read from it; its text never becomes the sentence here.

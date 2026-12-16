@@ -24207,6 +24207,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         roleTargetUnavailable: 'Эту роль нельзя использовать здесь.',
         accountRolesUnavailableTitle: 'Роли аккаунта недоступны',
         accountRolesUnavailable: 'Happier не удалось прочитать настройки ролей вашего аккаунта.',
+        encryptedSharedMachineReviewUnavailable: 'С зашифрованным аккаунтом пока нельзя запускать проверки на чужом устройстве. Запустите эту проверку на своём устройстве.',
         roleRunsAsMismatch: 'Режим выполнения этой роли не подходит для этого шага. Выбери другую роль или измени режим выполнения шага.',
         policyDeniedField: 'Настройки агента не разрешают запрошенный параметр для работы, которую начинает агент.',
         permissionExceedsCeiling: 'Для этого нужно больше разрешений, чем есть у агента, который это начал.',

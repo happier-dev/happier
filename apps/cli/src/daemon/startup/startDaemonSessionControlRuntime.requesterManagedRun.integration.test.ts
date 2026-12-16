@@ -1,8 +1,12 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { access } from 'node:fs/promises';
 import { join } from 'node:path';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { createAttachedManagedRunFixture } from './startDaemonSessionControlRuntime.accountManagedRun.testkit';
+import { createAttachedManagedRunControlTransport, createAttachedManagedRunFixture } from './startDaemonSessionControlRuntime.accountManagedRun.testkit';
+import { dispatchCurrentAgentRuntimeDaemonServiceRequest } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
+import { createEncryptedRpcTestClient } from '@/rpc/handlers/encryptedRpc.testkit';
+import { registerExecutionRunRpcHandlers } from '@/rpc/handlers/executionRuns/registerExecutionRunRpcHandlers';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { decodeRunnerDaemonPluginServiceWireValueV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
@@ -20,6 +24,47 @@ it('projects Run settings from the bound requester when the installed Account di
       kind: 'execution_run_settings', settings: { executionRunsNotifyParentOnCompletionDefault: true },
     } } });
   } finally { await fixture.cleanup(); }
+});
+
+it("refuses an E2EE guest's Review on another person's Machine through the Run settings the daemon withholds", async () => {
+  const fixture = await createAttachedManagedRunFixture({ issuedRequester: true, requesterAccountId: 'guest',
+    requesterEncryption: 'e2ee', coldProviderCatalog: true });
+  const transport = await createAttachedManagedRunControlTransport(fixture);
+  let registration: ReturnType<typeof registerExecutionRunRpcHandlers> | undefined;
+  try {
+    expect(fixture.requester?.bootstrap.settingsWithheld).toBe(true);
+    const createBackend = vi.fn(() => { throw new Error('The refused Review must not start a backend'); });
+    const client = createEncryptedRpcTestClient({ scopePrefix: 'parent-session', callerAuthority: 'present_user',
+      registerHandlers: rpc => {
+        registration = registerExecutionRunRpcHandlers(rpc, { sessionId: 'parent-session', cwd: fixture.fixture.happyHomeDir,
+          parentProvider: 'claude', createBackend, sendAcp: async () => {},
+          // The runner's private daemon transport, as its Session runtime reads Run settings.
+          readProtectedRunSettings: async () => {
+            const response = await dispatchCurrentAgentRuntimeDaemonServiceRequest({ authority: transport.authority, timeoutMs: null,
+              createRequest: token => ({ v: 1, context: { token, sessionId: 'parent-session' },
+                operation: { kind: 'admitted_facts.read', demand: { kind: 'execution_run_settings' } } }) });
+            if (!response.ok || response.result.kind !== 'admitted_facts' || response.result.facts.kind !== 'execution_run_settings') {
+              throw new Error(`Expected admitted Run settings: ${JSON.stringify(response)}`);
+            }
+            return response.result.facts.settings;
+          },
+        });
+      },
+    });
+    const reply = await client.call(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
+      intent: 'review', modelSelection: null,
+      backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, instructions: 'Review the change.',
+      permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+    });
+    expect(reply).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable',
+      details: { executionRunStart: { runCreation: 'noRunCreated' } },
+      failureCause: { phase: 'requester.settings', nativeErrorReason: 'requester_settings_withheld' },
+    });
+    expect(createBackend).not.toHaveBeenCalled();
+  } finally {
+    registration?.dispose();
+    try { await transport.cleanup(); } finally { await fixture.cleanup(); }
+  }
 });
 
 it.each(['account', 'guest'])('admits a cold captured Account (%s) through the Run snapshot preparer and never falls back', async (requesterAccountId) => {

@@ -17,6 +17,7 @@ import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/cont
 import { MachineAgentInventoryItemSchema } from '@happier-dev/protocol/capabilities';
 import { ManagedMachineActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ReviewWalkthroughResponseSchema } from '@happier-dev/protocol/reviews/reviewNarration';
+import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { projectExecutionRunChildChoiceV1, withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';
@@ -2954,6 +2955,25 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(outbound).toEqual([]);
         expect(onStarted).not.toHaveBeenCalled();
         expect(input().props.value).toBe('Keep this review request');
+    });
+    it('keeps the attached Review draft when the guest Session has withheld Settings', async () => {
+        const code = 'requester_account_material_unavailable';
+        answerReviewStart = request => reviewStartResults(request, [{ key: reviewReviewerIdForSelectionV1(0),
+            ok: false, error: code, errorCode: code, effectAttempted: false,
+            details: withExecutionRunStartFailureDetails({ requirement: 'requester_account_settings' }, 'noRunCreated'),
+            failureCause: { phase: 'requester.settings', errorClass: 'Error', errorCode: code, httpStatus: null,
+                nativeErrorReason: REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 },
+        }]);
+        const onStarted = vi.fn();
+        await mount({ intent: 'review', onRunStarted: onStarted, comparisonReview: { cwd: '/repo',
+            comparison: { kind: 'workingTree' }, comparisonId: capturedWorkingComparisonId,
+            scopeLabel: 'Pending changes', defaultWalkthrough: false } });
+        await reviewers(['claude']);
+        await send('Keep this review request');
+        expect(screen.root.findByType(SurfaceStateCard).props.reason).toBe(t('workflows.problem.encryptedSharedMachineReviewUnavailable'));
+        expect(input().props.value).toBe('Keep this review request');
+        expect(onStarted).not.toHaveBeenCalled();
+        expect(reviewRouterPush).not.toHaveBeenCalled();
     });
     it('resumes the stopped host on its exact Home before the comparison starts a review', async () => {
         getStorage().setState((state) => ({ sessions: { session_1: { ...state.sessions.session_1!, active: false,

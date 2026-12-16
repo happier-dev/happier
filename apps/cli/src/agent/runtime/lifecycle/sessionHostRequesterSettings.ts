@@ -26,18 +26,20 @@ export const ProtectedSessionRunSettingsSchema = lazyZodSchema(() => {
     codingPromptBehaviorV1: fields.codingPromptBehaviorV1,
     executionRunsNotifyParentOnCompletionDefault: fields.executionRunsNotifyParentOnCompletionDefault,
     providerDefaultModelSelectionsByAgentTargetKeyV1: fields.providerDefaultModelSelectionsByAgentTargetKeyV1,
+    settingsWithheld: z.optional(z.literal(true)),
   });
 });
 
 export type ProtectedSessionRunSettings = z.infer<typeof ProtectedSessionRunSettingsSchema>;
 
-export function projectProtectedSessionRunSettings({ settings }: Pick<ActiveAccountSettingsSnapshot,
-  'settings'>): ProtectedSessionRunSettings {
+export function projectProtectedSessionRunSettings({ settings, settingsWithheld }: Pick<ActiveAccountSettingsSnapshot, 'settings'>
+  & Pick<ProtectedSessionRunSettings, 'settingsWithheld'>): ProtectedSessionRunSettings {
   return {
     actionsSettingsV1: settings.actionsSettingsV1,
     codingPromptBehaviorV1: settings.codingPromptBehaviorV1,
     executionRunsNotifyParentOnCompletionDefault: settings.executionRunsNotifyParentOnCompletionDefault,
     providerDefaultModelSelectionsByAgentTargetKeyV1: settings.providerDefaultModelSelectionsByAgentTargetKeyV1,
+    ...(settingsWithheld ? { settingsWithheld } : {}),
   };
 }
 

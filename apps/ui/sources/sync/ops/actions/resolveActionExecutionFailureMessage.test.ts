@@ -1,3 +1,4 @@
+import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { describe, expect, it } from 'vitest';
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { PluginError } from '@happier-dev/plugin-sdk';
@@ -17,6 +18,30 @@ import { presentActionExecutionFailure, presentPluginSettingSaveFailure, resolve
 import { resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
 
 describe('Action failure presentation', () => {
+    it('distinguishes withheld Reviewer settings from a failed Settings read in a Review start result', () => {
+        const code = 'account_role_overrides_unavailable';
+        const runStart = { v: 1, runCreation: 'noRunCreated' };
+        const envelope = (failure: object) => ({ ok: true, result: { results: [{ ok: false, ...failure }] } });
+        const result = (reason: string) => envelope({ errorCode: code, error: code, details: { reason, executionRunStart: runStart } });
+        const withheldCode = 'requester_account_material_unavailable';
+        const withheld = { errorCode: withheldCode, error: withheldCode,
+            details: { executionRunStart: runStart },
+            failureCause: { phase: 'requester.settings', errorClass: 'Error', errorCode: withheldCode,
+                httpStatus: null, nativeErrorReason: REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } };
+        const review = { reviewStart: true };
+        const withheldReviewCopy = "Reviews on someone else's Machine aren't available yet with an encrypted Account. Run this one on your own Machine.";
+        expect(resolveActionExecutionFailureMessage(envelope(withheld), t('common.requestFailed'), review))
+            .toBe(withheldReviewCopy);
+        expect(resolveActionExecutionFailureMessage({ ok: false, ...withheld }, t('common.requestFailed'), review))
+            .toBe(withheldReviewCopy);
+        // Outside a Review start the withheld refusal keeps its earlier presentation.
+        expect(resolveActionExecutionFailureMessage(envelope(withheld), t('common.requestFailed')))
+            .not.toBe(withheldReviewCopy);
+        expect(resolveActionExecutionFailureMessage(result('source-unavailable'), t('common.requestFailed')))
+            .toBe(t('workflows.problem.accountRolesUnavailable'));
+        expect(resolveActionExecutionFailureMessage(result('credentials-unavailable'), t('common.requestFailed')))
+            .toBe(t('workflows.problem.accountRolesUnavailable'));
+    });
     it('names the existing Account recovery step for unfinished recipient enrollment', () => {
         const project = (reason: 'encryption_setup_required' | 'encryption_inconsistent') =>
             resolveActionExecutionFailureMessage({ ok: false,

@@ -1,6 +1,7 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { readRecord } from '../../inputs/inputRecords.js';
 import { RoleInstructionsOverrideV1Schema } from './rolesV1.js';
 import { PromptLibraryCatalogUnavailableReasonV1Schema } from '../library/promptLibraryCatalogUnavailableReasonV1.js';
 
@@ -26,6 +27,34 @@ export const AccountRoleOverridesUnavailableReasonV1Schema = lazyZodSchema(() =>
   PromptLibraryCatalogUnavailableReasonV1Schema,
   z.enum(['loading', 'catalog-unobserved', 'source-unavailable', 'credentials-unavailable']),
 ]));
+
+export const ACCOUNT_ROLE_SETTINGS_START_REFUSAL_COPY_V1 = {
+  'review-withheld': "Reviews on someone else's Machine aren't available yet with an encrypted Account. Run this one on your own Machine.",
+  'read-failed': 'Happier could not read your Account role settings.',
+} as const;
+
+export const REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 = 'requester_settings_withheld';
+
+/** Use the admitted refusal to distinguish an inaccessible source from a failed read. */
+export function describeAccountRoleSettingsStartRefusalV1(input: Readonly<{
+  errorCode: unknown;
+  details?: unknown;
+  failureCause?: unknown;
+  reviewStart?: boolean;
+}>) {
+  const { errorCode, details, failureCause } = input;
+  if (errorCode === 'requester_account_material_unavailable'
+    && readRecord(failureCause).nativeErrorReason === REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1) {
+    // Only a Review start is refused for withheld Settings; other callers keep their own presentation.
+    return input.reviewStart ? { kind: 'review-withheld', retry: false,
+      message: ACCOUNT_ROLE_SETTINGS_START_REFUSAL_COPY_V1['review-withheld'] } as const : null;
+  }
+  if (errorCode === 'account_role_overrides_unavailable'
+    || errorCode === 'content_unavailable' && readRecord(details).reason === 'account_role_overrides_unavailable') {
+    return { kind: 'read-failed', retry: true, message: ACCOUNT_ROLE_SETTINGS_START_REFUSAL_COPY_V1['read-failed'] } as const;
+  }
+  return null;
+}
 
 /** A required empty catalog is ready; unreadable authority is never an empty catalog. */
 export const AccountRoleOverridesReadV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [

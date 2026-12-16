@@ -340,7 +340,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const browserContextRuntime = useSessionBrowserContextRuntimeContext();
     const [phase, setPhase] = React.useState<'idle' | 'starting' | 'reconciling' | 'unresolved'>('idle');
     const [error, setError] = React.useState<string | ActionExecuteFailure | null>(null);
-    const failurePresentation = error && typeof error !== 'string' ? presentActionExecutionFailure(error) : null;
+    const failurePresentation = error && typeof error !== 'string' ? presentActionExecutionFailure(error,
+        t('common.requestFailed'), { reviewStart: intent === 'review' }) : null;
     const launcherDraftKey = executionRunLauncherDraftKey({
         intent,
         roleId: props.roleId,
@@ -592,7 +593,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             if (!runId) {
                 const failure = readActionFailureEnvelope(readActionExecutionFailureRecord(result));
                 if (failure) throw createActionExecuteFailureError(failure);
-                throw new Error(resolveActionExecutionFailureMessage(result, t('common.requestFailed')) ?? t('common.requestFailed'));
+                throw new Error(resolveActionExecutionFailureMessage(result, t('common.requestFailed'),
+                    { reviewStart: boundedIntent === 'review' }) ?? t('common.requestFailed'));
             }
             const notStarted = members.filter((member) => member.runId === null).map((member) => (
                 options.backendChoices.find((choice) => choice.targetKey === member.key || choice.backendId === member.key)?.title ?? member.key

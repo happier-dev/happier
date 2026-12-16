@@ -24248,6 +24248,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         roleTargetUnavailable: 'Ce rôle ne peut pas être utilisé ici.',
         accountRolesUnavailableTitle: 'Rôles du compte indisponibles',
         accountRolesUnavailable: 'Happier n’a pas pu lire les paramètres des rôles de votre compte.',
+        encryptedSharedMachineReviewUnavailable: 'Avec un compte chiffré, les revues ne sont pas encore disponibles sur la machine d’une autre personne. Lancez cette revue sur votre propre machine.',
         roleRunsAsMismatch: 'Le mode d’exécution de ce rôle n’est pas compatible avec cette étape. Choisis un autre rôle ou change le mode d’exécution de l’étape.',
         policyDeniedField: 'Tes réglages d’agent n’autorisent pas le réglage demandé pour le travail démarré par un agent.',
         permissionExceedsCeiling: 'Cela nécessite plus d’autorisations que n’en possède l’agent qui l’a démarré.',

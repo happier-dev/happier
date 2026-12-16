@@ -23670,6 +23670,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         roleTargetUnavailable: 'Diese Rolle kann hier nicht verwendet werden.',
         accountRolesUnavailableTitle: 'Kontorollen nicht verfügbar',
         accountRolesUnavailable: 'Happier konnte die Rolleneinstellungen deines Kontos nicht lesen.',
+        encryptedSharedMachineReviewUnavailable: 'Mit einem verschlüsselten Konto sind Reviews auf dem Computer einer anderen Person noch nicht verfügbar. Führe diesen Review auf deinem eigenen Computer aus.',
         roleRunsAsMismatch: 'Die Ausführungsart dieser Rolle passt nicht zu diesem Schritt. Wähle eine andere Rolle oder ändere, wie der Schritt ausgeführt wird.',
         policyDeniedField: 'Deine Agenteneinstellungen erlauben die angeforderte Einstellung nicht für Arbeit, die ein Agent startet.',
         permissionExceedsCeiling: 'Das erfordert mehr Berechtigungen, als der Agent hat, der es gestartet hat.',

@@ -13714,7 +13714,9 @@ export async function startDaemonSessionControlRuntime(
               return { ok: true as const, result: { kind: 'admitted_facts' as const, facts: {
                 ...(demand.kind === 'session_settings'
                   ? { kind: 'session_settings' as const, settings: projectProtectedSessionLiveSettings(settings) }
-                  : { kind: 'execution_run_settings' as const, settings: projectProtectedSessionRunSettings(settings) }),
+                  : { kind: 'execution_run_settings' as const, settings: projectProtectedSessionRunSettings({
+                    settings: settings.settings, settingsWithheld: bootstrap.settingsWithheld,
+                  }) }),
               } } };
             }
             if (demand.kind === 'configured_acp_launch') {

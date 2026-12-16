@@ -24196,6 +24196,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         roleTargetUnavailable: 'Tej roli nie można tutaj użyć.',
         accountRolesUnavailableTitle: 'Role konta są niedostępne',
         accountRolesUnavailable: 'Happier nie mógł odczytać ustawień ról Twojego konta.',
+        encryptedSharedMachineReviewUnavailable: 'Korzystając z zaszyfrowanego konta, nie można jeszcze uruchamiać przeglądów na komputerze innej osoby. Uruchom ten przegląd na własnym komputerze.',
         roleRunsAsMismatch: 'Sposób uruchamiania tej roli jest niezgodny z tym krokiem. Wybierz inną rolę lub zmień sposób uruchamiania kroku.',
         policyDeniedField: 'Ustawienia agenta nie zezwalają na żądane ustawienie dla pracy rozpoczynanej przez agenta.',
         permissionExceedsCeiling: 'To wymaga większych uprawnień, niż ma agent, który to rozpoczął.',

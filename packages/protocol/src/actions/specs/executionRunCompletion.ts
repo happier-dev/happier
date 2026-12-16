@@ -11,7 +11,8 @@ import { ReviewPublicationEvidenceSchema, ReviewReviewerOutcomeV1Schema } from '
 import { ReviewRoundBindingV1Schema, type ReviewRoundBindingV1 } from '../../reviews/reviewArtifactV1.js';
 import { reviewReviewerIdsForStartV1, type ReviewStartInput } from '../../reviews/reviewStart.js';
 import { parseWorkflowRunStartActionResultReferenceV1, type WorkflowRunActionResultReferenceV1 } from '../../workflows/actionsV1.js';
-import { ActionExecuteResultSchema, parseActionExecuteFailure } from '../actionExecutionResult.js';
+import { ActionExecuteResultSchema, parseActionExecuteFailure, type ActionExecuteFailure } from '../actionExecutionResult.js';
+import { readActionFailureEnvelope } from '../executor/actionFailureEnvelope.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 
 import { SessionRuntimeIssueV1Schema } from '../../sessions/control/runtimeIssueV1.js';
@@ -58,6 +59,7 @@ function projectFanoutLaunches(parsed: z.infer<typeof FanoutOutputSchema>) {
 export type ReviewStartActionResultV1 =
   | Readonly<{ kind: 'native'; runs: readonly Readonly<{ key: string; runId: string }>[];
     failed: readonly Readonly<{ key: string; errorCode: string; runCreation: 'noRunCreated' }>[];
+    startRefusal?: ActionExecuteFailure;
     reviewRound?: ReviewRoundBindingV1; reviewedFingerprint?: string | null }>
   | Readonly<{ kind: 'workflow'; workflow: WorkflowRunActionResultReferenceV1; reviewRound?: ReviewRoundBindingV1 }>
   | Readonly<{ kind: 'outcome_unknown' }>;
@@ -100,7 +102,10 @@ export function readReviewStartActionResultV1(value: unknown,
       if (failure.runCreation !== 'noRunCreated') return { kind: 'outcome_unknown' };
       failed.push({ ...failure, runCreation: failure.runCreation });
     }
+    const firstRefusal = launches.runs.length === 0 ? retained.results.find(item => !item.ok) : undefined;
+    const startRefusal = firstRefusal && readActionFailureEnvelope(firstRefusal, { treatReturnedErrorEnvelopeAsFailure: true });
     return { kind: 'native', runs: launches.runs, failed,
+      ...(startRefusal ? { startRefusal } : {}),
       ...(retained.reviewRound ? { reviewRound: retained.reviewRound } : {}),
       ...(retained.reviewedFingerprint === undefined ? {} : { reviewedFingerprint: retained.reviewedFingerprint }) };
   } catch {

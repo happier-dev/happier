@@ -24064,6 +24064,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         roleTargetUnavailable: '此角色無法在這裡使用。',
         accountRolesUnavailableTitle: '帳戶角色無法使用',
         accountRolesUnavailable: 'Happier 無法讀取你的帳戶角色設定。',
+        encryptedSharedMachineReviewUnavailable: '使用加密帳戶時，暫時無法在他人的機器上進行審查。請在自己的機器上執行這次審查。',
         roleRunsAsMismatch: '此角色的執行方式不適用於這一步。請選擇其他角色或變更這一步的執行方式。',
         policyDeniedField: '你的代理設定不允許代理啟動的工作使用所要求的設定。',
         permissionExceedsCeiling: '這需要的權限超過了啟動它的代理所擁有的權限。',

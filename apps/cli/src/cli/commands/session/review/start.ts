@@ -88,10 +88,14 @@ export async function cmdSessionReviewStart(
   const started = await executor.execute('review.start', composed.input, {
     defaultSessionId: sessionId,
   });
-  const normalized = normalizeSessionStartActionResults(started);
+  // compose already validated this input with review.start's canonical schema.
+  const receipt = readReviewStartActionResultV1(started, composed.input as ReviewStartInput);
+  const normalized = normalizeSessionStartActionResults(
+    receipt.kind === 'native' && receipt.startRefusal ? receipt.startRefusal : started,
+  );
 
   if (!normalized.ok) {
-    const failure = projectCliActionFailure(normalized);
+    const failure = projectCliActionFailure(normalized, undefined, { reviewStart: true });
     if (json) {
       await printJsonEnvelope({
         ok: false,
@@ -109,8 +113,6 @@ export async function cmdSessionReviewStart(
     process.exit(1);
   }
 
-  // compose already validated this input with review.start's canonical schema.
-  const receipt = readReviewStartActionResultV1(started, composed.input as ReviewStartInput);
   if (receipt.kind === 'outcome_unknown') {
     throwCliActionFailure({ ok: false, errorCode: 'action_outcome_unknown',
       error: 'Review start outcome is unknown. Inspect the existing Review before starting again.' });

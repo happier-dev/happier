@@ -160,6 +160,7 @@ export async function startReviewOfComparison(params: Readonly<{
     // Workflow admission identifies the accepted Review; executable leaf outcomes arrive later.
     if (reviewStart.kind === 'workflow') return { ok: true,
         comparisonId: captured.comparisonId, reviewRunIds: [], notStartedEngineIds: [], narrationError: null };
+    if (reviewStart.startRefusal) return reviewStart.startRefusal;
     const output = (result.result ?? {}) as {
         narration?: { state?: unknown; error?: unknown } | null;
     };

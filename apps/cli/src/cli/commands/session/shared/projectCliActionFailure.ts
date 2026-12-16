@@ -7,6 +7,7 @@ import {
 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readDeploymentInstallationReplacementRefusalV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { describeAccountRoleSettingsStartRefusalV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import type { SessionGoalControlFailureV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 
 export type CliActionFailure = Readonly<{
@@ -26,7 +27,10 @@ export function resolveActionFailureMessage(
   failureCause?: ActionFailureCauseV1,
   errorCode?: string,
   details?: unknown,
+  options?: Readonly<{ reviewStart?: boolean }>,
 ): string | undefined {
+  const settings = describeAccountRoleSettingsStartRefusalV1({ errorCode, details, failureCause, reviewStart: options?.reviewStart });
+  if (settings) return settings.message;
   if (errorCode === 'present_user_required' && message !== API_TOKEN_PRESENT_USER_REFUSAL) {
     return 'Review and approve this Action in the Happier app.';
   }
@@ -44,8 +48,9 @@ export function resolveActionFailureMessage(
   return replacement && (!message || message === errorCode) ? replacement.remedy : message;
 }
 
-export function projectCliActionFailure(failure: CliActionFailure, requestId?: string): Omit<CliActionFailure, 'errorCode' | 'errorMessage'> & Readonly<{ code: string; message?: string }> {
-  const errorMessage = resolveActionFailureMessage(failure.errorMessage, failure.failureCause, failure.errorCode, failure.details);
+export function projectCliActionFailure(failure: CliActionFailure, requestId?: string,
+  options?: Readonly<{ reviewStart?: boolean }>): Omit<CliActionFailure, 'errorCode' | 'errorMessage'> & Readonly<{ code: string; message?: string }> {
+  const errorMessage = resolveActionFailureMessage(failure.errorMessage, failure.failureCause, failure.errorCode, failure.details, options);
   const projected = projectActionFailureForAgentV1(projectActionExecuteFailure({ ok: false, ...failure,
     error: errorMessage ?? failure.errorCode }, requestId));
   return {

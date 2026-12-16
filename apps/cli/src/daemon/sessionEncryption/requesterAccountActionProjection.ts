@@ -1174,6 +1174,7 @@ async function admitRequesterAccountActionContextForAccount(
       machineAdmission: { actorAccountId: binding.accountId, custodianAccountId: binding.custodianAccountId,
         role: binding.admittedMachineRole },
       snapshot: accountSettingsContext, serverHttpBaseUrl: input.serverHttpBaseUrl,
+      settingsWithheld: foreignInvocation,
       isCurrent: authorization.requesterAccountProjection!.isCurrent,
       captureLaunchCatalogRead: observation.captureLaunchCatalogRead });
     savedSecrets = savedSecretOperationContext;

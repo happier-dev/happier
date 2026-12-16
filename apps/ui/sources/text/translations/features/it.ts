@@ -24161,6 +24161,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         roleTargetUnavailable: 'Questo ruolo non può essere usato qui.',
         accountRolesUnavailableTitle: 'Ruoli dell’account non disponibili',
         accountRolesUnavailable: 'Happier non ha potuto leggere le impostazioni dei ruoli del tuo account.',
+        encryptedSharedMachineReviewUnavailable: 'Con un account crittografato, le revisioni non sono ancora disponibili sul computer di un’altra persona. Esegui questa revisione sul tuo computer.',
         roleRunsAsMismatch: 'La modalità di esecuzione di questo ruolo non è compatibile con questo passaggio. Scegli un altro ruolo o cambia come viene eseguito il passaggio.',
         policyDeniedField: 'Le impostazioni del tuo agente non consentono l’impostazione richiesta per il lavoro avviato da un agente.',
         permissionExceedsCeiling: 'Servono più autorizzazioni di quelle possedute dall’agente che lo ha avviato.',

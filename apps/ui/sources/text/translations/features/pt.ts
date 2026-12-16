@@ -24154,6 +24154,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         roleTargetUnavailable: 'Este papel não pode ser usado aqui.',
         accountRolesUnavailableTitle: 'Papéis da conta indisponíveis',
         accountRolesUnavailable: 'O Happier não conseguiu ler as configurações dos papéis da sua conta.',
+        encryptedSharedMachineReviewUnavailable: 'Com uma conta encriptada, as revisões ainda não estão disponíveis no computador de outra pessoa. Executa esta revisão no teu próprio computador.',
         roleRunsAsMismatch: 'A forma como este papel é executado não é compatível com este passo. Escolhe outro papel ou altera a forma de execução do passo.',
         policyDeniedField: 'As definições do teu agente não permitem a definição pedida para trabalho iniciado por um agente.',
         permissionExceedsCeiling: 'Isto precisa de mais permissões do que o agente que o iniciou tem.',

@@ -24044,6 +24044,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         roleTargetUnavailable: '此角色无法在这里使用。',
         accountRolesUnavailableTitle: '账户角色不可用',
         accountRolesUnavailable: 'Happier 无法读取你的账户角色设置。',
+        encryptedSharedMachineReviewUnavailable: '使用加密账户时，暂时无法在他人的机器上进行审查。请在自己的机器上运行此次审查。',
         roleRunsAsMismatch: '此角色的运行方式不适用于这一步。请选择其他角色或更改这一步的运行方式。',
         policyDeniedField: '你的代理设置不允许代理启动的工作使用所请求的设置。',
         permissionExceedsCeiling: '这需要的权限超过了启动它的代理所拥有的权限。',

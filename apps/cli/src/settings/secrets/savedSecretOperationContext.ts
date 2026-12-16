@@ -1,4 +1,5 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { isDeepStrictEqual } from 'node:util';
 
 import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
@@ -69,13 +70,12 @@ function captureInvocationSecretMaterial(
 }
 
 export function createRequesterSettingsUnavailableError(requirement: 'requester_actions_policy' | 'requester_account_settings' | 'saved_secret',
-  /** The requester's Settings moved after it decided; sending again reads the current ones. */
-  reason?: 'requester_settings_changed') {
+  reason?: 'requester_settings_changed' | typeof REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1) {
   const errorCode = 'requester_account_material_unavailable';
   return createActionExecuteFailureError({
     ok: false, errorCode, error: errorCode, details: { requirement }, effectAttempted: false,
     failureCause: {
-      phase: reason ? 'execution_authorization' : 'requester.settings',
+      phase: reason === 'requester_settings_changed' ? 'execution_authorization' : 'requester.settings',
       errorClass: 'Error',
       errorCode,
       httpStatus: null,
@@ -89,6 +89,7 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
   secretSources?: TargetSecretSourcesV1;
   credentials: StoredCredentials;
   snapshot: ActiveAccountSettingsSnapshot | null;
+  settingsWithheld?: boolean;
   captureLaunchCatalogRead?: LaunchCatalogCapture;
   /** A long-lived Session refreshes source observations without replacing an in-flight reader. */
   readSourceSnapshot?: () => ActiveAccountSettingsSnapshot | null;
@@ -197,7 +198,8 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
     serverHttpBaseUrl: input.serverHttpBaseUrl,
     readSnapshot: input.snapshot ? readSnapshot : () => {
       throw input.credentials.encryptionUnavailable ? createActionExecuteFailureError(input.credentials.encryptionUnavailable)
-        : createRequesterSettingsUnavailableError('requester_account_settings');
+        : createRequesterSettingsUnavailableError('requester_account_settings',
+          input.settingsWithheld ? REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 : undefined);
     },
     ...(input.captureLaunchCatalogRead ? { captureLaunchCatalogRead: input.captureLaunchCatalogRead, readLaunchCatalogRevisions } : {}),
     subscribeAccountSettings,

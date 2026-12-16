@@ -10,7 +10,8 @@ import { DEFAULT_SESSION_AUTO_FOLLOW_PREFERENCES_V1 } from '@happier-dev/protoco
 import { SESSION_FOLLOW_HTTP_PATHS_V1, SessionAutoFollowPreferencesResponseSchema } from '@happier-dev/protocol/sessions/follow/api';
 import { createSessionRunReportPolicyReader } from '@/api/sessionFollowCreationPreferences';
 import { ProviderConnectionIdSchema, type AccountEncryptionCurrentnessResponse, type ProviderRuntimeBindingBasisV1, type SessionExecutionRunBrokerAuthorityRequestV1, type SessionExecutionRunBrokerAuthorityResponseV1 } from '@happier-dev/protocol';
-import type { StoredCredentials } from '@/persistence';
+import { encodeRequesterCredentials, type StoredCredentials } from '@/persistence';
+import tweetnacl from 'tweetnacl';
 import { reloadConfiguration } from '@/configuration';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -123,6 +124,8 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
   materializationFiles?: NonNullable<Parameters<typeof createManagedRunLaunchFixture>[0]>['materializationFiles'];
   resolveRunAuthority?(request: SessionExecutionRunBrokerAuthorityRequestV1, signal?: AbortSignal): SessionExecutionRunBrokerAuthorityResponseV1 | Promise<SessionExecutionRunBrokerAuthorityResponseV1>;
   requesterAccountId?: string;
+  /** An E2EE requester Account on another person's Machine; its Settings are withheld from this installation. */
+  requesterEncryption?: 'e2ee';
   /** The requester's current Role override row; absent, the prompt-library read refuses. */
   requesterReviewerRole?: () => Readonly<{ revision: number; instructions: string }>;
   requesterSettings?: Partial<ActiveAccountSettingsSnapshot['settings']>;
@@ -252,6 +255,10 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
       preparationPhase = 'requester bootstrap';
       const requesterAccountId = input.requesterAccountId ?? 'account';
       const issuedToken = `e30.${Buffer.from(JSON.stringify({ sub: requesterAccountId, jti: 'issued-requester' })).toString('base64url')}.fixture`;
+      const requesterMode = input.requesterEncryption ?? 'plain';
+      const requesterKeys = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(23));
+      const requesterCredentials = requesterMode === 'e2ee' ? encodeRequesterCredentials({ token: issuedToken,
+        encryption: { type: 'dataKey', publicKey: requesterKeys.publicKey, machineKey: requesterKeys.secretKey } }) : { token: issuedToken };
       const restoreAxiosRequest = installAxiosRequestMethodAdapter();
       const service = { pluginId: fixture.gateway.pluginId, localId: 'accounts' };
       const ref = { service, accountId: 'upstream-account' };
@@ -266,9 +273,10 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
           data: SessionAutoFollowPreferencesResponseSchema.parse({ ...DEFAULT_SESSION_AUTO_FOLLOW_PREFERENCES_V1,
             runReportPolicy: { preset: 'important' } }) };
         if (path.endsWith('/profile')) return { status: 200, data: { id: requesterAccountId } };
-        if (path.endsWith('/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+        if (path.endsWith('/account/encryption')) return { status: 200, data: { mode: requesterMode, updatedAt: 1 } };
         if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
-          mode: 'plain', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+          mode: requesterMode, version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+          ...(requesterMode === 'e2ee' ? { accountScopedWriteV2At: 1 } : {}),
         } };
         if (path === '/v1/artifacts') return { status: 200, data: [] };
         if (path === '/v1/account/entity-rows/provider-connections') return { status: 200, data: {
@@ -295,11 +303,11 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
       });
       restoreHome = () => { home.mockRestore(); restoreAxiosRequest(); };
       requesterChannel = await createRequesterCurrentnessSocketHarness();
-      const admission = await admitRequesterSessionBootstrap({ bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: { token: issuedToken } },
+      const admission = await admitRequesterSessionBootstrap({ bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: requesterCredentials },
         existingSessionId: 'parent-session', boundary: { serverId: 'home', serverHttpBaseUrl: 'https://home.test',
           happyHomeDir: fixture.happyHomeDir, getObservedServerIdentityId: () => 'home' },
         context: { signal: new AbortController().signal, machineAdmission: { actorAccountId: requesterAccountId, custodianAccountId: 'account',
-          machineId: fixture.machineId, installationId: await input.requesterInstallationId?.() ?? 'installation', role: 'use', encryptionMode: 'plain' },
+          machineId: fixture.machineId, installationId: await input.requesterInstallationId?.() ?? 'installation', role: 'use', encryptionMode: requesterMode },
           verifyMachineAdmissionCurrent: async () => machineAdmissionCurrent } });
       if (!admission) throw new Error('Expected actual requester bootstrap admission');
       if (!input.coldProviderCatalog && (!catalog || !await admission.admitted.savedSecretOperationContext.commitProviderConnectionsCatalog({

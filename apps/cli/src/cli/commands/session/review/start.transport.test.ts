@@ -1,3 +1,4 @@
+import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import { ExternalActionRequestEnvelopeV1Schema, type ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
@@ -26,6 +27,9 @@ describe('happier session review start (integration)', () => {
   let includeSelectedReceipt = true;
   let boundaryError: unknown;
   let refuseStart = false;
+  let roleSettingsReason: 'settings-withheld' | 'source-unavailable' | 'credentials-unavailable' | undefined;
+  const withheldCause = { phase: 'requester.settings', errorClass: 'Error', errorCode: 'requester_account_material_unavailable',
+    httpStatus: null, nativeErrorReason: REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 };
   const failureCause = { phase: 'review.start', errorClass: 'Error', errorCode: 'account_role_overrides_unavailable', httpStatus: null };
 
   beforeEach(async () => {
@@ -34,6 +38,7 @@ describe('happier session review start (integration)', () => {
     includeSelectedReceipt = true;
     boundaryError = undefined;
     refuseStart = false;
+    roleSettingsReason = undefined;
     // API-token commands use the public Action boundary. The old Session socket
     // imitation predated Review admission and did not model this live transport.
     server = createServer((request, response) => {
@@ -45,7 +50,13 @@ describe('happier session review start (integration)', () => {
         const envelope = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
         requests.push(envelope);
         ReviewStartInputSchema.parse(envelope.input);
-        const execution = refuseStart ? { ok: false, errorCode: 'target_unavailable', error: 'Role unavailable',
+        const settingsCause = roleSettingsReason === 'settings-withheld' ? withheldCause : failureCause;
+        const execution = roleSettingsReason ? { ok: true, result: { intent: 'review', sessionId, reviewRound,
+          results: [{ key: selectedRun.key, ok: false, errorCode: settingsCause.errorCode,
+            error: settingsCause.errorCode, details: {
+              ...(roleSettingsReason === 'settings-withheld' ? {} : { reason: roleSettingsReason }),
+              executionRunStart: { v: 1, runCreation: 'noRunCreated' } }, failureCause: settingsCause }] } }
+          : refuseStart ? { ok: false, errorCode: 'target_unavailable', error: 'Role unavailable',
           failureCause, requestId: envelope.requestId, effectAttempted: false } : { ok: true, result: { intent: 'review', sessionId, reviewRound,
           results: includeSelectedReceipt ? [selectedRun] : [] } };
         response.writeHead(200, { 'content-type': 'application/json' });
@@ -101,6 +112,19 @@ describe('happier session review start (integration)', () => {
     includeSelectedReceipt = false;
     expect(await start()).toMatchObject({ ok: false, kind: 'session_review_start', error: { code: 'action_outcome_unknown' } });
     expect(requests).toHaveLength(1);
+  });
+
+  it.each([
+    ['settings-withheld', "Reviews on someone else's Machine aren't available yet with an encrypted Account. Run this one on your own Machine."],
+    ['source-unavailable', 'Happier could not read your Account role settings.'],
+    ['credentials-unavailable', 'Happier could not read your Account role settings.'],
+  ] as const)('reports an unstarted Review with %s as a refusal', async (reason, remedy) => {
+    roleSettingsReason = reason;
+    const cause = reason === 'settings-withheld' ? withheldCause : failureCause;
+    expect(await start()).toMatchObject({ ok: false, error: { code: cause.errorCode,
+      message: expect.stringContaining(remedy), details: {
+        ...(reason === 'settings-withheld' ? {} : { reason }),
+        executionRunStart: { runCreation: 'noRunCreated' } }, failureCause: cause } });
   });
 
   it('preserves the refused Action cause, request id and effect in JSON and text', async () => {
