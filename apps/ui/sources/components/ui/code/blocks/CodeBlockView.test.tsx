@@ -1,9 +1,11 @@
 import React from 'react';
-import { act, type ReactTestInstance } from 'react-test-renderer';
+import type { ReactTestInstance } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Platform } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
+import { installSignedOutAuthForTest } from '@/dev/testkit/fixtures/signedOutAuth';
+import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { storage } from '@/sync/domains/state/storage';
 import { CodeBlockView } from './CodeBlockView';
 import { FIND_MATCH_CURRENT_TEST_ID } from '@/components/ui/text/findMarkTestIds';
@@ -38,8 +40,15 @@ describe('CodeBlockView (native)', () => {
         expect(texts).toHaveLength(lines.length);
         expect(texts.map(node => node.props.children).join('\n')).toBe(code);
         expect(texts.every(node => node.props.selectable === (platform !== 'android'))).toBe(true);
-        await act(async () => { await screen.findByProps({ accessibilityLabel: 'Copy' }).props.onPress(); });
-        expect(copy).toHaveBeenCalledWith(code);
+        const restoreAuth = installSignedOutAuthForTest();
+        const restoreActionLoader = await installRealActionExecutorModuleLoader();
+        try {
+            await pressTestInstanceAsync(screen.findByProps({ accessibilityLabel: 'Copy' }), 'native code copy');
+            expect(copy).toHaveBeenCalledExactlyOnceWith(code);
+        } finally {
+            restoreActionLoader();
+            restoreAuth();
+        }
     });
 
     it.each(['off', 'simple'] as const)('keeps Find offsets across CRLF lines with highlighting %s', async (mode) => {
