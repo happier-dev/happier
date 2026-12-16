@@ -11,9 +11,9 @@ stateless transport process and has no Happier application authority.
 ## Availability
 
 This page describes the managed profile in the current **0.3 development
-source**. It does not claim that an Iroh relay image is available in a stable or
-preview release. Use an image produced by the repository publisher and deploy
-it by immutable digest.
+source**. The Iroh relay image is outside the Happier 0.3 release. To use the
+profile, build the image from the development source and deploy it by immutable
+digest.
 
 Native Iroh connectivity exists in the current development source, and so does
 browser Home connectivity: in this development source a browser carries Home
@@ -77,9 +77,8 @@ pin carries rustls 0.23.41 and should be replaced by digest.
 
 ## What you need first
 
-- An immutable `happierdev/iroh-relay` or
-  `ghcr.io/happier-dev/iroh-relay` image reference in
-  `registry/repository@sha256:digest` form.
+- An image built from the repository's relay Dockerfile and pinned as
+  `registry/repository@sha256:digest` in your registry.
 - A TLS certificate chain and private key for the relay, stored as
   `certs/default.crt` and `certs/default.key` beside the deployment Compose
   file. The relay runs as numeric UID/GID `65532:65532`, so the mounted

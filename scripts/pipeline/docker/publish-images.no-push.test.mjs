@@ -8,7 +8,7 @@ test('--no-push builds every image for both platforms without registry login, pu
   const out = execFileSync(process.execPath, [
     path.join(repoRoot, 'scripts/pipeline/docker/publish-images.mjs'),
     '--channel', 'dev', '--sha', '0123456789abcdef0123456789abcdef01234567',
-    '--registries', 'ghcr', '--build-iroh-relay', 'true', '--no-push', '--dry-run',
+    '--registries', 'ghcr', '--build-sqlite-helper', 'true', '--no-push', '--dry-run',
   ], {
     cwd: repoRoot,
     encoding: 'utf8',

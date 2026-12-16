@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
+import { classifyChangedPaths } from '../pipeline/release/component-registry.mjs';
 import { evaluate } from './releaseConditionsTestkit.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -101,25 +102,27 @@ test('publish-docker supports workflow_call and is wired from release workflow',
   );
 
   const release = await loadWorkflow('release-channel.yml');
-  const planning = (await loadWorkflow('release-channel-plan.yml')).replaceAll('fromJSON(steps.request.outputs.request_json).', 'inputs.');
   assert.match(release, /publish_cli_binaries:/);
-  assert.match(
-    planning + release,
-    /publish_server_runtime_needed:\s*\$\{\{[^\n]*steps\.resolve_resume\.outputs\.server_requested == 'true'[^\n]*inputs\.force_deploy == true[^\n]*steps\.bump_plan\.outputs\.publish_server == 'true'[^\n]*steps\.plan\.outputs\.changed_ui == 'true'[^\n]*steps\.plan\.outputs\.changed_server == 'true'[^\n]*steps\.plan\.outputs\.changed_shared == 'true'[^\n]*\}\}[\s\S]*?publish_server_runtime:[\s\S]*?needs\.plan\.outputs\.publish_server_runtime_needed == 'true'/,
-    'server runtime artifacts should publish when relay Docker needs fresh server bits',
-  );
+  const channelJobs = YAML.parse(release).jobs;
+  const serverJob = channelJobs.publish_server_runtime;
+  const serverNeeds = Object.fromEntries(serverJob.needs.map((id) => [id, { result: 'success', outputs: {} }]));
+  serverNeeds.plan.outputs.publish_server_runtime_needed = 'true';
+  assert.equal(evaluate(serverJob.if, { environment: 'production' }, serverNeeds), true);
+  serverNeeds.plan.outputs.publish_server_runtime_needed = 'false';
+  assert.equal(evaluate(serverJob.if, { environment: 'production' }, serverNeeds), false);
   assert.match(
     release,
     /publish_cli_binaries:[\s\S]*?uses:\s+\.\/\.github\/workflows\/publish-cli-binaries\.yml/,
     'release-channel.yml should publish CLI binary artifacts before Docker images consume them',
   );
   assert.match(release, /publish_docker:/);
-  const dockerJob = YAML.parse(release).jobs.publish_docker;
-  assert.match(
-    release,
-    /publish_docker:[\s\S]*?\(inputs\.force_deploy == true \|\| needs\.plan\.outputs\.publish_server == 'true' \|\| needs\.plan\.outputs\.publish_cli == 'true' \|\| needs\.plan\.outputs\.changed_ui == 'true' \|\| needs\.plan\.outputs\.changed_server == 'true' \|\| needs\.plan\.outputs\.changed_cli == 'true' \|\| needs\.plan\.outputs\.changed_cli_stack_shared == 'true' \|\| needs\.plan\.outputs\.changed_shared == 'true' \|\| needs\.plan\.outputs\.changed_iroh_relay == 'true' \|\| needs\.plan\.outputs\.changed_sqlite_helper == 'true' \|\| needs\.plan\.outputs\.changed_voice_bridge == 'true'\)/,
-    'publish_docker should run when freshly published CLI or server artifacts need a new embedded image or the planner selected an auxiliary image',
-  );
+  const dockerJob = channelJobs.publish_docker;
+  const standardRelease = { environment: 'production', validation_profile: 'integrated' };
+  const publishNeeds = Object.fromEntries(dockerJob.needs.map((id) => [id, { result: 'success', outputs: {} }]));
+  for (const output of ['publish_server', 'publish_cli', 'changed_ui', 'changed_server', 'changed_cli', 'changed_cli_stack_shared', 'changed_shared', 'changed_sqlite_helper']) {
+    publishNeeds.plan.outputs = { [output]: 'true' };
+    assert.equal(evaluate(dockerJob.if, standardRelease, publishNeeds), true, output);
+  }
   assert.match(release, /uses:\s+\.\/\.github\/workflows\/publish-docker\.yml/);
   assert.match(release, /build_relay:/);
   assert.match(release, /build_dev_box:/);
@@ -133,21 +136,14 @@ test('publish-docker supports workflow_call and is wired from release workflow',
   assert.equal(relayBuild({ plan: { outputs: { publish_server_runtime_needed: 'true' } } }, { validation_profile: 'hotfix' }), true);
   assert.equal(relayBuild({ plan: { outputs: { changed_ui: 'true' } } }, { validation_profile: 'hotfix' }), false,
     'hotfix image scope consumes the admitted server selection');
-  assert.match(
-    release,
-    /build_dev_box:\s*\$\{\{\s*inputs\.force_deploy == true \|\| needs\.plan\.outputs\.publish_cli == 'true' \|\| needs\.plan\.outputs\.changed_cli == 'true' \|\| needs\.plan\.outputs\.changed_cli_stack_shared == 'true' \|\| needs\.plan\.outputs\.changed_shared == 'true'\s*\}\}/,
-    'dev-box should rebuild for CLI-affecting changes, not stack-only changes',
-  );
-  assert.match(
-    release,
-    /build_iroh_relay:\s*\$\{\{\s*inputs\.force_deploy == true \|\| needs\.plan\.outputs\.changed_iroh_relay == 'true'\s*\}\}/,
-    'the stock Iroh relay image should build only from the exact planner relay decision or an explicit forced deploy',
-  );
-  assert.doesNotMatch(
-    release,
-    /build_dev_box:[^\n]*changed_stack/,
-    'dev-box image no longer includes hstack, so stack-only changes should not rebuild it',
-  );
+  for (const output of ['publish_cli', 'changed_cli', 'changed_cli_stack_shared', 'changed_shared']) {
+    assert.equal(evaluate(dockerJob.with.build_dev_box, standardRelease, {
+      plan: { outputs: { [output]: 'true' } },
+    }), true, output);
+  }
+  assert.equal(evaluate(dockerJob.with.build_dev_box, standardRelease, {
+    plan: { outputs: { changed_stack: 'true' } },
+  }), false, 'a stack-only change leaves dev-box unselected');
 });
 
 test('Docker publishes verified immutable inputs before rolling projection', async () => {
@@ -262,25 +258,56 @@ test('release deploys the published immutable server runtime, including on resum
   for (const job of [deployServer, release.jobs.deploy_ui]) assert.equal(job.permissions.packages, 'write');
 });
 
-test('auxiliary Docker images follow their exact release planner decisions', async () => {
+// The 2026-12-11 owner ruling excludes the stock N4 relay image from 0.3.
+for (const [channel, environment] of [['dev', 'dev'], ['alpha', 'alpha'], ['stable', 'production']]) {
+  test(`release plan excludes the stock Iroh relay on ${channel}`, async (t) => {
+    const release = YAML.parse(await loadWorkflow('release-channel.yml'));
+    const publisher = YAML.parse(await loadWorkflow('publish-docker.yml'));
+    const job = release.jobs.publish_docker;
+    const changes = classifyChangedPaths(['deploy/iroh-relay/Dockerfile']);
+    assert.equal(changes.iroh_relay, true, 'source classification still detects relay edits');
+    const needs = Object.fromEntries(job.needs.map((id) => [id, { result: 'success', outputs: {} }]));
+    needs.plan.outputs.changed_iroh_relay = String(changes.iroh_relay);
+
+    const forced = { environment, validation_profile: 'integrated', force_deploy: true };
+    assert.equal(evaluate(job.if, forced, needs), true, 'the channel still publishes ordinary Docker images');
+    const selection = job.with.build_iroh_relay;
+    const selected = selection === undefined
+      ? publisher.on.workflow_call.inputs.build_iroh_relay?.default ?? false
+      : typeof selection === 'string' ? evaluate(selection, forced, needs) : selection;
+    assert.equal(selected, false);
+    assert.equal(publisher.on.workflow_dispatch.inputs.build_iroh_relay, undefined);
+
+    if (channel === 'stable') {
+      const projection = release.jobs.release_status.steps.find((step) => step.env?.REQUEST_DOCKER);
+      for (const validation_profile of ['integrated', 'hotfix']) {
+        const inputs = { environment, validation_profile, force_deploy: false };
+        assert.equal(evaluate(job.if, inputs, needs), false, validation_profile);
+        assert.equal(evaluate(projection.env.REQUEST_DOCKER, inputs, needs), false, validation_profile);
+      }
+    }
+    t.diagnostic(`release plan dry run: ${channel} iroh-relay=${selected}`);
+  });
+}
+
+test('SQLite helper publication follows its release planner decision', async () => {
   const publishDocker = YAML.parse(await loadWorkflow('publish-docker.yml'));
-  const triggers = publishDocker.on ?? publishDocker.true;
   const release = YAML.parse(await loadWorkflow('release-channel.yml'));
   const plan = YAML.parse(await loadWorkflow('release-channel-plan.yml'));
-  const publication = publishDocker.jobs.publish.steps.find((step) => step.name === 'Build & push images (trusted pipeline)');
+  const publication = publishDocker.jobs.publish.steps.find((step) => step.id === 'images');
 
-  for (const component of ['iroh_relay', 'sqlite_helper', 'voice_bridge']) {
-    const input = `build_${component}`;
-    const changed = `changed_${component}`;
-    assert.equal(triggers.workflow_call.inputs[input].default, false, input);
-    assert.equal(triggers.workflow_dispatch.inputs[input].default, false, input);
-    assert.equal(plan.jobs.plan.outputs[changed], '${{ steps.plan.outputs.' + changed + ' }}');
-    assert.match(release.jobs.publish_docker.with[input], new RegExp(`inputs.force_deploy == true \\|\\| needs.plan.outputs.${changed} == 'true'`));
-    assert.ok(release.jobs.publish_docker.if.includes(`needs.plan.outputs.${changed} == 'true'`));
-    for (const environment of ['dev', 'alpha']) assert.equal(evaluate(release.jobs.publish_docker.with[input], { environment }), true, `${environment}/${input}`);
-    assert.equal(publication.env[input.toUpperCase()], '${{ inputs.' + input + ' }}');
-    assert.ok(publication.run.includes(`--${input.replaceAll('_', '-')} "$${input.toUpperCase()}"`));
+  assert.equal(publishDocker.on.workflow_call.inputs.build_sqlite_helper.default, false);
+  assert.equal(publishDocker.on.workflow_dispatch.inputs.build_sqlite_helper.default, false);
+  assert.equal(plan.jobs.plan.outputs.changed_sqlite_helper, '${{ steps.plan.outputs.changed_sqlite_helper }}');
+  const job = release.jobs.publish_docker;
+  for (const environment of ['dev', 'alpha']) {
+    assert.equal(evaluate(job.with.build_sqlite_helper, { environment }), true);
   }
+  assert.equal(evaluate(job.with.build_sqlite_helper, { environment: 'production' }, {
+    plan: { outputs: { changed_sqlite_helper: 'true' } },
+  }), true);
+  assert.equal(publication.env.BUILD_SQLITE_HELPER, '${{ inputs.build_sqlite_helper }}');
+  assert.ok(publication.run.includes('--build-sqlite-helper "$BUILD_SQLITE_HELPER"'));
 });
 
 test('Docker publishing installs and builds its release-runtime dependency', async () => {

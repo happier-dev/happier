@@ -69,7 +69,7 @@ test('Docker calls retain the shared channel lock and separate same-source trans
   const download = jobs.jobs.publish.steps.find(step => step.uses?.startsWith('actions/download-artifact@'));
   const name = step => step.with.name.replace(/\$\{\{[^}]*source_sha\s*\}\}/, 'EXACT_SHA');
   assert.equal(name(upload), name(download));
-  for (const input of ['channel', 'hosted_services', 'build_relay', 'build_dev_box', 'build_iroh_relay', 'build_sqlite_helper', ...(pnpm ? ['build_voice_bridge'] : [])]) assert.ok(upload.with.name.includes(`inputs.${input}`), input);
+  for (const input of ['channel', 'hosted_services', 'build_relay', 'build_dev_box', 'build_sqlite_helper', ...(pnpm ? ['build_voice_bridge'] : [])]) assert.ok(upload.with.name.includes(`inputs.${input}`), input);
 });
 
 test('promotion jobs install the signing closure through the existing action', () => {

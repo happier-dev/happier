@@ -36,10 +36,8 @@ export const components = Object.freeze({
   },
   iroh_relay: {
     id: 'iroh_relay',
-    // The stock relay deployment artifact is digest-published through the
-    // existing Docker publisher. Keep it out of versionedComponents and
-    // releaseTargets: a relay-only edit must neither imply an ordinary server
-    // release nor force relay publication for unrelated Docker releases.
+    // The release planner uses relay source changes for Iroh version parity.
+    // The stock relay image is outside the 0.3 release.
     changedPrefixes: ['deploy/iroh-relay/'],
   },
   sqlite_helper: {

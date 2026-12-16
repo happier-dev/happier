@@ -51,18 +51,6 @@ test('version parity runs whenever the Iroh transport component changes', async 
   assert.match(guard, /steps\.plan\.outputs\.changed_iroh_relay == 'true'/u);
 });
 
-test('the parity gate never turns an Iroh transport change into a relay publication', async () => {
-  // A relay rebuild is a separate, digest-published deployment decision. Proving
-  // the versions agree must not become a reason to republish the relay image.
-  const workflow = await read('.github/workflows/release-channel.yml');
-
-  assert.match(
-    workflow,
-    /build_iroh_relay:[^\n]*inputs\.force_deploy == true \|\| needs\.plan\.outputs\.changed_iroh_relay == 'true'/u,
-  );
-  assert.doesNotMatch(workflow, /build_iroh_relay:[^\n]*changed_iroh_transport/u);
-});
-
 test('the parity verifier checks the stock relay crate identity, not only its version', async () => {
   const verifier = await read('packages/iroh-native/scripts/verify-iroh-lock-parity.mjs');
   assert.match(verifier, /verifyPackageParity\('iroh-relay'\)/u);

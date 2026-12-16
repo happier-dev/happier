@@ -505,9 +505,6 @@ async function main() {
       sha: { type: 'string', default: '' },
       'push-latest': { type: 'string', default: 'true' },
       'build-relay': { type: 'string', default: 'true' },
-      // Workflow publication opts in explicitly. Keep direct/local invocations
-      // backward-compatible unless they select the new image.
-      'build-iroh-relay': { type: 'string', default: 'false' },
       'build-sqlite-helper': { type: 'string', default: 'false' },
       'build-voice-bridge': { type: 'string', default: 'false' },
       'build-dev-box': { type: 'string', default: 'true' },
@@ -528,7 +525,6 @@ async function main() {
 
   const pushLatest = parseBool(values['push-latest'], '--push-latest');
   let buildRelay = parseBool(values['build-relay'], '--build-relay');
-  const buildIrohRelay = parseBool(values['build-iroh-relay'], '--build-iroh-relay');
   const buildSqliteHelper = parseBool(values['build-sqlite-helper'], '--build-sqlite-helper');
   const buildVoiceBridge = parseBool(values['build-voice-bridge'], '--build-voice-bridge');
   const buildDevBox = parseBool(values['build-dev-box'], '--build-dev-box');
@@ -550,12 +546,11 @@ async function main() {
   buildRelay ||= hostedServer;
   if (hostedImages.length && !registries.has('ghcr')) fail('Hosted images require the ghcr registry');
 
-  /** @type {Partial<Record<'dockerhub' | 'ghcr', Readonly<{ relayBase: string; irohRelayBase: string; sqliteHelperBase: string; voiceBridgeBase: string; devBase: string }>>>} */
+  /** @type {Partial<Record<'dockerhub' | 'ghcr', Readonly<{ relayBase: string; sqliteHelperBase: string; voiceBridgeBase: string; devBase: string }>>>} */
   const basesByRegistry = {};
   if (registries.has('dockerhub')) {
     basesByRegistry.dockerhub = {
       relayBase: 'happierdev/relay-server',
-      irohRelayBase: 'happierdev/iroh-relay',
       sqliteHelperBase: 'happierdev/sqlite-helper',
       voiceBridgeBase: 'happierdev/voice-realtime-bridge',
       devBase: 'happierdev/dev-box',
@@ -564,7 +559,6 @@ async function main() {
   if (registries.has('ghcr')) {
     basesByRegistry.ghcr = {
       relayBase: `${ghcrNamespace}/relay-server`,
-      irohRelayBase: `${ghcrNamespace}/iroh-relay`,
       sqliteHelperBase: `${ghcrNamespace}/sqlite-helper`,
       voiceBridgeBase: `${ghcrNamespace}/voice-realtime-bridge`,
       devBase: `${ghcrNamespace}/dev-box`,
@@ -607,18 +601,6 @@ async function main() {
         : null,
       basesByRegistry.ghcr
         ? { registry: 'ghcr', base: basesByRegistry.ghcr.devBase, tags: buildTagsForBase(basesByRegistry.ghcr.devBase) }
-        : null,
-    ]).filter(Boolean),
-  );
-
-  /** @type {ReadonlyArray<Readonly<{ registry: 'dockerhub' | 'ghcr'; tags: string[]; base: string }>>} */
-  const irohRelayTagSets = uniq(
-    /** @type {Array<Readonly<{ registry: 'dockerhub' | 'ghcr'; tags: string[]; base: string }>>} */ ([
-      basesByRegistry.dockerhub
-        ? { registry: 'dockerhub', base: basesByRegistry.dockerhub.irohRelayBase, tags: buildTagsForBase(basesByRegistry.dockerhub.irohRelayBase) }
-        : null,
-      basesByRegistry.ghcr
-        ? { registry: 'ghcr', base: basesByRegistry.ghcr.irohRelayBase, tags: buildTagsForBase(basesByRegistry.ghcr.irohRelayBase) }
         : null,
     ]).filter(Boolean),
   );
@@ -778,23 +760,6 @@ async function main() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       console.warn(`[pipeline] sentry release tracking failed (ignored): ${msg}`);
-    }
-  }
-
-  if (buildIrohRelay) {
-    run(process.execPath, ['packages/iroh-native/scripts/verify-iroh-lock-parity.mjs'], {
-      dryRun: false,
-      stdio: 'inherit',
-    });
-    for (const tagSet of irohRelayTagSets) {
-      await runBuildxForTags(tagSet.tags, {
-        target: '',
-        file: 'deploy/iroh-relay/Dockerfile',
-        context: 'deploy/iroh-relay',
-        cacheScope: 'iroh-relay',
-        verifyPublishedIndex: true,
-        publishedBase: tagSet.base,
-      });
     }
   }
 

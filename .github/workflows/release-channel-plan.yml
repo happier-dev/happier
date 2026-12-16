@@ -74,7 +74,6 @@ jobs:
       changed_ui: ${{ steps.plan.outputs.changed_ui }}
       changed_cli: ${{ steps.plan.outputs.changed_cli }}
       changed_server: ${{ steps.plan.outputs.changed_server }}
-      changed_iroh_relay: ${{ steps.plan.outputs.changed_iroh_relay }}
       changed_sqlite_helper: ${{ steps.plan.outputs.changed_sqlite_helper }}
       changed_iroh_transport: ${{ steps.plan.outputs.changed_iroh_transport }}
       changed_website: ${{ steps.plan.outputs.changed_website }}
@@ -626,7 +625,6 @@ jobs:
           PLAN_changed_ui: ${{ steps.plan.outputs.changed_ui }}
           PLAN_changed_cli: ${{ steps.plan.outputs.changed_cli }}
           PLAN_changed_server: ${{ steps.plan.outputs.changed_server }}
-          PLAN_changed_iroh_relay: ${{ steps.plan.outputs.changed_iroh_relay }}
           PLAN_changed_sqlite_helper: ${{ steps.plan.outputs.changed_sqlite_helper }}
           PLAN_changed_iroh_transport: ${{ steps.plan.outputs.changed_iroh_transport }}
           PLAN_changed_website: ${{ steps.plan.outputs.changed_website }}

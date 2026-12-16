@@ -53,11 +53,6 @@ on:
         required: true
         default: true
         type: boolean
-      build_iroh_relay:
-        description: "Build/push stock Iroh relay image"
-        required: true
-        default: false
-        type: boolean
       build_sqlite_helper:
         description: "Build/push SQLite backup helper image"
         required: true
@@ -119,10 +114,6 @@ on:
       build_dev_box:
         required: false
         default: true
-        type: boolean
-      build_iroh_relay:
-        required: false
-        default: false
         type: boolean
       build_sqlite_helper:
         required: false
@@ -218,7 +209,6 @@ jobs:
         env:
           BUILD_RELAY: ${{ inputs.build_relay }}
           BUILD_DEV_BOX: ${{ inputs.build_dev_box }}
-          BUILD_IROH_RELAY: ${{ inputs.build_iroh_relay }}
           SERVER_VERSION: ${{ inputs.server_version }}
           CLI_VERSION: ${{ inputs.cli_version }}
           CHANNEL: ${{ inputs.channel }}
@@ -311,7 +301,7 @@ jobs:
       - name: Upload exact candidate source
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: docker-source-candidate-${{ steps.source.outputs.source_sha }}-${{ inputs.channel }}-${{ inputs.hosted_services }}-${{ inputs.build_relay }}-${{ inputs.build_dev_box }}-${{ inputs.build_iroh_relay }}-${{ inputs.build_sqlite_helper }}-${{ inputs.build_voice_bridge }}
+          name: docker-source-candidate-${{ steps.source.outputs.source_sha }}-${{ inputs.channel }}-${{ inputs.hosted_services }}-${{ inputs.build_relay }}-${{ inputs.build_dev_box }}-${{ inputs.build_sqlite_helper }}-${{ inputs.build_voice_bridge }}
           path: ${{ runner.temp }}/docker-source.tar.gz
           if-no-files-found: error
           retention-days: 1
@@ -356,7 +346,7 @@ jobs:
       - name: Download exact candidate source
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: docker-source-candidate-${{ needs.prepare_candidate.outputs.source_sha }}-${{ inputs.channel }}-${{ inputs.hosted_services }}-${{ inputs.build_relay }}-${{ inputs.build_dev_box }}-${{ inputs.build_iroh_relay }}-${{ inputs.build_sqlite_helper }}-${{ inputs.build_voice_bridge }}
+          name: docker-source-candidate-${{ needs.prepare_candidate.outputs.source_sha }}-${{ inputs.channel }}-${{ inputs.hosted_services }}-${{ inputs.build_relay }}-${{ inputs.build_dev_box }}-${{ inputs.build_sqlite_helper }}-${{ inputs.build_voice_bridge }}
           path: ${{ runner.temp }}/docker-source-candidate
 
       - name: Materialize candidate source as inert build data
@@ -367,7 +357,6 @@ jobs:
           tar -xzf "$RUNNER_TEMP/docker-source-candidate/docker-source.tar.gz" -C .candidate-source
           test -f .candidate-source/Dockerfile
           test -f .candidate-source/docker/dev-box/Dockerfile
-          test -f .candidate-source/deploy/iroh-relay/Dockerfile
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1
@@ -412,7 +401,6 @@ jobs:
           PUSH_LATEST: ${{ inputs.push_latest }}
           BUILD_RELAY: ${{ inputs.build_relay }}
           BUILD_DEV_BOX: ${{ inputs.build_dev_box }}
-          BUILD_IROH_RELAY: ${{ inputs.build_iroh_relay }}
           BUILD_SQLITE_HELPER: ${{ inputs.build_sqlite_helper }}
           BUILD_VOICE_BRIDGE: ${{ inputs.build_voice_bridge }}
           HOSTED_SERVICES: ${{ inputs.hosted_services }}
@@ -436,7 +424,6 @@ jobs:
             --registries "$REGISTRIES" \
             --push-latest "$PUSH_LATEST" \
             --build-relay "$BUILD_RELAY" \
-            --build-iroh-relay "$BUILD_IROH_RELAY" \
             --build-sqlite-helper "$BUILD_SQLITE_HELPER" \
             --build-voice-bridge "$BUILD_VOICE_BRIDGE" \
             --build-dev-box "$BUILD_DEV_BOX" \

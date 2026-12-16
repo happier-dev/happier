@@ -129,10 +129,7 @@ test('Iroh transport owners select every shipped consumer through the canonical 
   }
 });
 
-test('relay deployment changes produce the exact Iroh relay decision without an ordinary server release', () => {
-  // The stock relay deployment is digest-published by the existing Docker
-  // publisher. A relay-only edit is exactly an iroh_relay change: it must not
-  // imply an ordinary server release or bump any versioned component.
+test('relay deployment changes are classified for parity without an ordinary server release', () => {
   const classified = classifyChangedPaths(['deploy/iroh-relay/Dockerfile']);
   assert.equal(classified.iroh_relay, true);
   assert.equal(classified.server, false, 'a relay-only edit must not imply an ordinary server release');

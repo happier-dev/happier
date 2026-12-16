@@ -624,11 +624,6 @@ test('release workflow consumes the public validation profile, projects exact-ca
   const projection = status.steps.find((step) => step.name === 'Project release status facts');
   assert.equal(projection.env.HMAINT_OPERATION_ID, '${{ inputs.hmaint_operation_id }}');
   assert.equal(projection.env.SOURCE_SHA, '${{ needs.plan.outputs.source_sha || inputs.authorized_promotion_source_sha }}');
-  assert.match(
-    projection.env.REQUEST_DOCKER,
-    /needs\.plan\.outputs\.changed_iroh_relay == 'true'/u,
-    'a relay-only Docker publication must be requested in the terminal projection so a failed publisher cannot appear not_requested',
-  );
   assert.equal(projection.env.RELEASE_STATUS_MODE, 'standard');
   assert.match(projection.run, /project-release-status\.mjs[\s\S]*--mode \"\$\{RELEASE_STATUS_MODE\}\"/);
   assert.doesNotMatch(projection.run, /node --input-type=module|requested\(|candidate\(/);

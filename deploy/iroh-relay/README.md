@@ -48,13 +48,9 @@ The Happier image compiles the published iroh-relay crate. Its builder starts
 from the crate's Cargo lockfile, updates rustls to 0.23.46, and installs the
 relay with the resulting lockfile.
 
-The repository's existing Docker publisher builds and pushes
-`deploy/iroh-relay/Dockerfile` as `happierdev/iroh-relay` and
-`ghcr.io/happier-dev/iroh-relay`, including BuildKit SBOM and provenance
-attestations. The publisher captures the pushed digest and inspects that exact
-multi-platform index for both Linux architectures and their attestations. Read
-that reported digest and
-set `HAPPIER_IROH_RELAY_IMAGE` to the immutable
+The Iroh relay image is outside the Happier 0.3 release. Build
+`deploy/iroh-relay/Dockerfile` for your deployment and push the image to your
+registry. Set `HAPPIER_IROH_RELAY_IMAGE` to the pushed image's immutable
 `registry/repository@sha256:digest` reference.
 
 Compose only requires that variable to be non-empty; its interpolation error
