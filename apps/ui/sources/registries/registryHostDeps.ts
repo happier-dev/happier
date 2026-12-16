@@ -2,6 +2,8 @@ import * as React from 'react';
 import { Platform } from 'react-native';
 import { digest } from '@/platform/digest';
 import { RPC_ERROR_CODES, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createMachineRpcReadAdmission } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcReadAdmission';
 import { checkRegistryAppUpdatesV1, createAppCatalogIndexReadsV1, createRegistryHostV1, isCommunityIndexCatalogUrlV1, listRegistrySourcesV1, RegistryFetchErrorV1,
     RegistryFetchResponseV1Schema, REGISTRY_ACTION_INPUT_SCHEMAS_V1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, REGISTRY_FORMAT_ADAPTERS_V1,
     resolveRegistryFetchPlanV1,
@@ -313,9 +315,14 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
                 if (!downloaded.ok) throw new Error(downloaded.error);
                 return { op: 'files', files: downloaded.payload };
             }
+            const method = RPC_METHODS.DAEMON_REGISTRIES_FETCH;
+            const readAdmission = request.op === 'list' && source && !options?.explicitRefresh && !context.rpcSessionAuthorization
+                ? createMachineRpcReadAdmission([method, account.serverId, account.accountId, machineId,
+                    registrySourceRevision([source]), request])
+                : undefined;
             const response = await withActionAccountRequestSignal(account, context.signal, signal => machineRpcWithServerScope<unknown, RegistryFetchRequestV1>({ machineId,
-                serverId: account.serverId, accountId: account.accountId, preferScoped: true, method: 'daemon.registries.fetch', payload: request,
-                authorization: context.rpcSessionAuthorization, signal, operationTimeoutMs: null,
+                serverId: account.serverId, accountId: account.accountId, preferScoped: true, method, payload: request,
+                authorization: context.rpcSessionAuthorization, signal, operationTimeoutMs: null, readAdmission,
                 onDispatched: account.assertCurrent })).catch(error => {
                 const code = readRpcErrorCode(error);
                 if (code === RPC_ERROR_CODES.METHOD_NOT_FOUND || code === RPC_ERROR_CODES.UPDATE_REQUIRED) {

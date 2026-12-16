@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { MachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -9,12 +10,15 @@ import { PEER_MEDIATION_RECEIPTS } from '@happier-dev/protocol/machines/peer/med
 import { PEER_MACHINE_RPC_DIRECT_PATH_V2, PeerMachineRpcDirectRequestV2Schema,
     PeerMachineRpcDirectResponseV2Schema, type PeerMachineRpcDirectRequestV2 } from '@happier-dev/protocol/machines/peer/mediation/rpc/directV2';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, RegistryFetchRequestV1Schema } from '@happier-dev/protocol/registries';
+import { REGISTRY_ITEMS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/registries/registryActionIdsV1';
 import { DaemonPluginUiTargetedContributionsReadResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
 import { createPlainMachineRowFixture, createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
+import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 
 // Home admission, the applied Account lifetime, route policy/proofs and the RPC
 // client remain real. Only Home HTTP/Socket.IO and daemon HTTP are replaced.
@@ -32,6 +36,9 @@ const { resetServerReachabilitySupervisors } = await import('@/sync/runtime/conn
 const { clearMachineRequestReachabilityForTest } = await import('@/sync/domains/machines/reachability/machineReachability');
 const { clearMachineRpcPeerMediationReceiptsForTest, getMachineRpcPeerMediationReceiptsSnapshot } = await import('@/sync/domains/machines/peer/mediation/rpc/receiptLog');
 const { getStorage } = await import('@/sync/domains/state/storageStore');
+const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+const { createUiPromptLibraryArtifactStore } = await import('@/sync/ops/promptLibrary/promptLibraryArtifactStore');
+const { createUiRegistryActionExecuteV1 } = await import('@/registries/registryHostDeps');
 
 const grantRequests: DirectRouteGrantRequestV2[] = [];
 const directRequests: PeerMachineRpcDirectRequestV2[] = [];
@@ -42,6 +49,7 @@ let prepareGrant = async (_request: DirectRouteGrantRequestV2): Promise<void> =>
 let directReply = async (request: PeerMachineRpcDirectRequestV2): Promise<unknown> => request.params;
 let directRefusal = false;
 let directEnabled = true;
+let registryCatalog: ReturnType<typeof createPromptLibraryCatalogBoundary> | undefined;
 let fallbackHomeReads = 0;
 let nonIdentityResponse = false;
 
@@ -77,10 +85,11 @@ describe('machineRpcWithServerScope signal (direct peer route)', () => {
         directReply = async (request) => request.params;
         directRefusal = false;
         directEnabled = true;
+        registryCatalog = undefined;
         fallbackHomeReads = 0;
         nonIdentityResponse = false;
         vi.stubGlobal('__TAURI_INTERNALS__', { invoke: vi.fn() });
-        const home = await boundary.addHome('https://server-a.example.test', 'account_1');
+        const home = await boundary.addHome('https://server-a.example.test', 'account_1', { serverIdentityId: 'srv_test_machine_rpc' });
         publishLocalDaemonStatus(getSystemTasksRunner(), {
             machineId: 'machine_1', daemonAccountId: home.accountId, daemonServerUrl: home.serverUrl,
         });
@@ -98,6 +107,9 @@ describe('machineRpcWithServerScope signal (direct peer route)', () => {
             const path = new URL(String(input)).pathname;
             if (path === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body,
                 id => id === machineRow.id ? machineRow : null);
+            if (path === '/v1/account/profile') return Response.json(AccountProfileSchema.parse({ id: home.accountId }));
+            const catalogResponse = await registryCatalog?.handle(path, init);
+            if (catalogResponse) return catalogResponse;
             if (path === '/v1/machines') return Response.json([machineRow]);
             if (path === '/v1/machines/machine_1') return Response.json({ machine: machineRow });
             if (path === '/v1/features') return Response.json(FeaturesResponseSchema.parse({
@@ -150,7 +162,7 @@ describe('machineRpcWithServerScope signal (direct peer route)', () => {
             return response;
         }));
         account = await restoreServerAccountForTest({
-            serverUrl: home.serverUrl, accountId: home.accountId, request: boundary.request,
+            serverUrl: home.serverUrl, accountId: home.accountId, serverIdentityId: 'srv_test_machine_rpc', request: boundary.request,
         });
         // Bootstrap and later refreshes must hydrate the same advertised
         // topology through the real stored-content reader.
@@ -291,6 +303,67 @@ describe('machineRpcWithServerScope signal (direct peer route)', () => {
         } finally {
             reply.resolve(null);
             await settled;
+        }
+    });
+
+    it('shares one physical registry list across simultaneous Store consumers', async () => {
+        const sourceId = 'carried-git';
+        registryCatalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources', value: {
+            v: 2, disabledSourceIds: [], sources: [
+                { id: sourceId, title: 'Carried Git', format: 'git', kinds: ['skill'], url: 'https://git.example.test/a/b.git',
+                    enabled: true, addedAt: 0 },
+            ],
+        } }] });
+        directEnabled = false;
+        resetServerFeaturesClientForTests();
+        const release = createDeferred<void>();
+        boundary.setRpcResponder(async call => {
+            expect(call.method).toBe(RPC_METHODS.DAEMON_REGISTRIES_FETCH);
+            const request = RegistryFetchRequestV1Schema.parse(call.payload);
+            expect(request).toMatchObject({ op: 'list', sourceId, kind: 'skill' });
+            if ('cursor' in request && request.cursor === 'next-page') await release.promise;
+            return { op: 'list', page: { sourceId, status: { state: 'ok', fetchedAt: 1 }, items: [], nextCursor: 'next-page' } };
+        });
+        const abort = new AbortController();
+        const scope = await captureLazyActionAccountContext(account!.serverId, abort.signal);
+        try {
+            expect(scope.serverIdentityId).toBe('srv_test_machine_rpc');
+            scope.assertCurrent();
+            const port = createUiPromptLibraryArtifactStore(scope.workflowArtifacts, scope).organization!;
+            const executeRegistryAction = createUiRegistryActionExecuteV1(scope, port);
+            const list = (cursor?: string) => executeRegistryAction({
+                actionId: REGISTRY_ITEMS_LIST_ACTION_ID_V1,
+                input: { kind: 'skill', sourceIds: [sourceId], ...(cursor ? { cursor } : {}) },
+                context: { signal: abort.signal },
+            });
+            const parse = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[REGISTRY_ITEMS_LIST_ACTION_ID_V1].parse;
+            const expectPage = (result: unknown) => expect(parse(result).pages[0]).toMatchObject({
+                sourceId, machineId: 'machine_1', status: { state: 'ok' }, nextCursor: 'next-page',
+            });
+            expectPage(await list());
+            expect(boundary.requests.filter(call => call.method === RPC_METHODS.DAEMON_REGISTRIES_FETCH)).toHaveLength(1);
+            const pageRequestsBefore = boundary.requests.length;
+            clearMachineRpcPeerMediationReceiptsForTest();
+            const calls = [list('next-page'), list('next-page')];
+            const settled = Promise.allSettled(calls);
+            try {
+                await vi.waitFor(() => {
+                    const receipts = getMachineRpcPeerMediationReceiptsSnapshot().filter(receipt =>
+                        receipt.method === RPC_METHODS.DAEMON_REGISTRIES_FETCH);
+                    expect(receipts.filter(receipt => receipt.receipt === PEER_MEDIATION_RECEIPTS.routeFallback)).toHaveLength(2);
+                    expect(boundary.requests.slice(pageRequestsBefore).some(call => call.method === RPC_METHODS.DAEMON_REGISTRIES_FETCH)).toBe(true);
+                });
+                release.resolve();
+                for (const result of await Promise.all(calls)) expectPage(result);
+                expect(directRequests).toEqual([]);
+                expect(boundary.requests.slice(pageRequestsBefore).filter(call => call.method === RPC_METHODS.DAEMON_REGISTRIES_FETCH)).toHaveLength(1);
+            } finally {
+                abort.abort();
+                release.resolve();
+                await settled;
+            }
+        } finally {
+            scope.dispose();
         }
     });
 
