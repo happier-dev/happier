@@ -8,6 +8,7 @@ import { DeploymentTargetCreateInputV1Schema, DeploymentTargetLinkProviderConten
 import { describeDeploymentTargetGitCreateV1 } from '@happier-dev/protocol/plugins/contributions/v2';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { isPluginErrorData } from '@happier-dev/protocol/plugins/errorPredicate';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { DeploymentApprovalReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
@@ -105,7 +106,14 @@ export async function createRuntimeTargetForHost(input: DeploymentTargetLinkCrea
         ok: false as const, errorCode: 'source_unavailable', error: 'source_unavailable',
     };
     const created = await context.hostReviewedChild.invoke(child);
-    if (!created.ok) return created;
+    if (!created.ok) {
+        const envelope = created.details;
+        if (created.errorCode === 'needsGitAccess' && isPluginErrorData(envelope) && envelope.code === created.errorCode
+            && 'details' in envelope && isRecord(envelope.details) && typeof envelope.details.grantUrl === 'string') {
+            return { ...created, details: envelope.details };
+        }
+        return created;
+    }
     // Only a resource this write made is recorded as created; an existing one keeps its adopted origin.
     const content = DeploymentTargetLinkProviderContentV1Schema.parse(created.result);
     const adopted = input.providerCreate.existingResource || content.providerResourceOrigin === 'adopted';

@@ -2130,8 +2130,12 @@ builder for the chosen target and source method.
 Workers creation supports upload and Git integration with hosted GitHub and GitLab.
 Choose the repository, production branch, forge repository ID, forge account or
 group ID, and Cloudflare build-token UUID in the Create form. Review explains
-that pushes to the production branch deploy Production. Create connects the
-repository and configures the production trigger. Workers Builds needs a
+that pushes to the production branch deploy Production. Before writing the
+connection, Create asks Cloudflare Builds to read the selected repository and
+branch. An explicit Git access refusal includes the Cloudflare grant link.
+Create can be retried after granting access and reads the same repository and
+branch again. An unavailable access result stops Create before any provider
+write. Workers Builds needs a
 user-owned API token with **Workers Builds Configuration (Edit)**. A refused
 Builds write reports `cloudflare_builds_configuration_edit_required` with the
 required permission. Existing linked Workers Builds continue through the

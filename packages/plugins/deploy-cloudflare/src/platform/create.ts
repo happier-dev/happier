@@ -1,9 +1,9 @@
-import { isPluginError, PluginError, projectActionFailureCauseV1, withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
+import { isPluginError, PluginError, projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import { deploymentCreateOutputDirectoryPath as outputDirectoryPath, DeploymentTargetRoleInputProtocolSchemasV1 as inputs,
   DeploymentTargetLinkProviderContentV1ProtocolSchema as output, type DeploymentTargetCreateInputV1, type DeploymentTargetRepositoryAccessV1, type JsonValue } from '@happier-dev/plugin-sdk';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginAccountActionContext, PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
-import { request, type DeploymentContext } from './deploymentHttp.js';
+import { failure, refuseCloudflareRole, request, type DeploymentContext } from './deploymentHttp.js';
 import { isCloudflareTokenRefusal, isObject } from '../connectedAccounts/probe.js';
 import { pagesWritePermission, workersBuildsEditPermission } from '../connectedAccounts/permissions.js';
 import { verifyWorkerTag, workerEnvironmentKey } from './workers.js';
@@ -23,13 +23,8 @@ function text(value: unknown): value is string { return typeof value === 'string
 function unknownOutcome(): never { throw new PluginError({ code: 'outcome_unknown', retryable: false, details: { phase: 'link' } }); }
 
 type NativeReply = Awaited<ReturnType<typeof request>>;
-function refuseNative(reply: Extract<NativeReply, { code: string }>): never {
-  throw withActionFailureDiagnostic(new PluginError({ code: reply.code, retryable: reply.retryable, details: { phase: reply.phase },
-    failureCause: projectActionFailureCauseV1(reply, `deployment.cloudflare.${reply.phase}`) }),
-    { phase: `deployment.cloudflare.${reply.phase}`, causeKind: 'native_failure', error: reply });
-}
 function acknowledged(reply: NativeReply): unknown {
-  return 'code' in reply ? refuseNative(reply) : reply.value;
+  return 'code' in reply ? refuseCloudflareRole(reply) : reply.value;
 }
 
 async function createPagesProject(io: DeploymentContext, accountId: string, name: string,
@@ -50,6 +45,28 @@ async function createPagesProject(io: DeploymentContext, accountId: string, name
     if (source && cause && 'nativeErrorCode' in cause && cause.nativeErrorCode === '8000011') {
       throw new PluginError({ code: 'needsGitAccess', retryable: false, effectAttempted: true,
         details: { phase: 'link', grantUrl: cloudflareGitGrantUrl('pages', accountId) }, failureCause: cause });
+    }
+    throw error;
+  }
+}
+
+async function requireWorkersRepositoryAccess(io: DeploymentContext, accountId: string, branch: string,
+  repository: Readonly<{ kind: 'github' | 'gitlab'; namespaceId: string; repositoryId: string }>) {
+  const { kind, namespaceId, repositoryId } = repository;
+  const query = new URLSearchParams({ branch });
+  // Cloudflare analyzes the addressed repository and branch without creating a connection.
+  // https://developers.cloudflare.com/api/builds/repos/config-autofill/methods/get/
+  const path = `/builds/repos/${kind}/${encodeURIComponent(namespaceId)}/${encodeURIComponent(repositoryId)}/config_autofill?${query}`;
+  try {
+    const result = acknowledged(await request(io, accountId, path, 'source'));
+    if (!isObject(result)) refuseCloudflareRole(failure('deployment_unavailable', 'source'));
+  } catch (error) {
+    const cause = isPluginError(error) ? error.data.failureCause : undefined;
+    // 12000 is a generic Not Found on this read, including for an unresolved branch.
+    if (cause?.httpStatus === 404 && 'nativeErrorCode' in cause && cause.nativeErrorCode === '8000008') {
+      throw new PluginError({ code: 'needsGitAccess', retryable: false, details: {
+        phase: 'source', grantUrl: cloudflareGitGrantUrl('workers', accountId),
+      }, failureCause: cause });
     }
     throw error;
   }
@@ -149,15 +166,17 @@ async function create(input: CreateInput, context: PluginAccountActionContext, p
   const accountId = input.providerAccountId;
   if (existingTag) {
     const verified = await verifyWorkerTag(accountId, input.resourceName, existingTag, io);
-    if (typeof verified !== 'string') refuseNative(verified);
+    if (typeof verified !== 'string') refuseCloudflareRole(verified);
   }
   const builds = selection.kind === 'script' ? selection.builds : undefined;
   let repoConnectionUuid: string | undefined;
   let buildTokenUuid: string | undefined;
-  if (product === 'workers' && git && repository) {
+  if (product === 'workers' && git && repository && branch) {
     if (!builds?.repositoryId || !builds.namespaceId) throw new PluginError({ code: 'invalid_parameters',
       details: { phase: 'link', requiredDraftPath: 'providerEnvironment.selection.builds' } });
     buildTokenUuid = await resolveWorkerBuildToken(io, accountId, builds.buildTokenChoice);
+    await requireWorkersRepositoryAccess(io, accountId, branch, { kind: git.kind,
+      namespaceId: builds.namespaceId, repositoryId: builds.repositoryId });
     // https://developers.cloudflare.com/api/resources/workers_builds/subresources/repos/subresources/connections/methods/upsert/
     const connection = await buildsWrite(io, accountId, '/builds/repos/connections', 'PUT', {
       provider_type: git.kind, provider_account_id: builds.namespaceId, provider_account_name: git.owner,

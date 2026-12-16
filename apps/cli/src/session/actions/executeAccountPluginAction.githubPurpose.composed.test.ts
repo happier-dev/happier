@@ -258,10 +258,16 @@ it.each(['unselected', 'selected', 'native custodian', 'native retained Session'
         const calls: string[] = [];
         const kit = await createPluginTestkit({ manifest: cloudflare.manifest, module: cloudflare, services: {
           http: createPluginHttpFixture({ async request(http) {
-            const path = new URL(http.url).pathname;
-            calls.push(http.method ?? 'GET');
+            const url = new URL(http.url);
+            const path = url.pathname;
+            calls.push(http.method === 'GET' && path.endsWith('/config_autofill') ? 'GET repository access' : (http.method ?? 'GET'));
             let result: unknown;
             if (path.endsWith('/builds/tokens')) result = [{ build_token_uuid: fixtureBuildToken }];
+            if (path.endsWith('/config_autofill')) {
+              expect(path).toBe('/client/v4/accounts/workspace/builds/repos/github/301/702/config_autofill');
+              expect(url.searchParams.get('branch')).toBe('main');
+              result = {};
+            }
             if (path.endsWith('/connections')) {
               const body = JSON.parse(new TextDecoder().decode(http.body));
               expect({ repository: body.repo_id, owner: body.provider_account_id }).toEqual({ repository: '702', owner: '301' });
@@ -309,7 +315,8 @@ it.each(['unselected', 'selected', 'native custodian', 'native retained Session'
           expect(created.ok && isRecord(created.result) && isRecord(created.result.provider)
             ? created.result.provider.providerResourceOrigin : null).toBe(existing ? undefined : 'created');
           expect(JSON.stringify(created).includes(fixtureBuildToken)).toBe(false);
-          expect(calls).toEqual(existing ? ['GET', 'GET', 'PUT', 'POST'] : ['GET', 'PUT', 'POST', 'GET', 'POST']);
+          expect(calls.filter(call => call !== 'GET')).toEqual(existing
+            ? ['GET repository access', 'PUT', 'POST'] : ['GET repository access', 'PUT', 'POST', 'POST']);
           expect(providerPaths).toHaveLength(2);
         } finally { await kit.dispose(); }
       }

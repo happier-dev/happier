@@ -116,6 +116,53 @@ function buildsListFixture() {
   })) };
 }
 
+function configAutofillFixture() {
+  return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, result: {} })) };
+}
+
+it.each([
+  { name: 'a missing Git installation', status: 404, result: null, nativeCode: 8000008, code: 'needsGitAccess' },
+  { name: 'an ambiguous repository refusal', status: 404, result: null, nativeCode: 12000, code: 'deployment_unavailable' },
+  { name: 'a missing repository result', status: 200, result: null, nativeCode: null, code: 'deployment_unavailable' },
+])('settles $name for the exact Workers repository before attempting any write', async ({ status, result, nativeCode, code }) => {
+  const calls: string[] = [];
+  let granted = false;
+  const draft = { ...workersGitInput('github'), productionBranch: 'release/stable' };
+  const path = '/client/v4/accounts/account/builds/repos/github/101/100/config_autofill';
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: {
+    http: createPluginHttpFixture({ async request(request) {
+      const url = new URL(request.url);
+      calls.push(request.method + ' ' + url.pathname);
+      if (url.pathname === path) {
+        expect(url.searchParams.get('branch')).toBe(draft.productionBranch);
+        return { status: granted ? 200 : status, headers: {},
+          body: new TextEncoder().encode(JSON.stringify(granted ? { success: true, result: {} } : {
+            success: status === 200, result, ...(nativeCode === null ? {} : { errors: [{ code: nativeCode }] }),
+          })) };
+      }
+      if (url.pathname.endsWith('/builds/tokens')) return buildsListFixture();
+      const effect = url.pathname.endsWith('/connections') ? workerConnection('github')
+        : url.pathname.endsWith('/triggers') ? { trigger_uuid: triggerUuid } : { id: 'worker-tag', name: 'my-project' };
+      return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, result: effect })) };
+    } }),
+  } });
+  try {
+    const refusal = await kit.invokeAction('workers-create', draft).catch((error: unknown) => error);
+    expect(calls.filter(call => !call.startsWith('GET '))).toEqual([]);
+    expect(calls).toContain('GET ' + path);
+    expect(refusal).toMatchObject({ code, ...(code === 'needsGitAccess'
+      ? { details: { grantUrl: expect.stringContaining('dash.cloudflare.com') } } : {}) });
+    expect(refusal).not.toMatchObject({ data: { effectAttempted: true } });
+
+    // Retrying through Create after granting access reads the same repository again.
+    granted = true;
+    const retried = await kit.invokeAction('workers-create', draft);
+    expect(retried).toMatchObject({ repositoryAccess: { status: 'ready', repository: draft.repository } });
+    expect(calls.filter(call => call === 'GET ' + path)).toHaveLength(2);
+    expect(calls.lastIndexOf('GET ' + path)).toBeLessThan(calls.findIndex(call => call.startsWith('PUT ')));
+  } finally { await kit.dispose(); }
+});
+
 it.each(['github', 'gitlab'] as const)('creates a Worker with a %s Builds trigger on its reviewed production branch', async kind => {
   const calls: Record<string, unknown>[] = [];
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: {
@@ -124,6 +171,7 @@ it.each(['github', 'gitlab'] as const)('creates a Worker with a %s Builds trigge
       const body: unknown = request.body === undefined ? undefined : JSON.parse(new TextDecoder().decode(request.body));
       calls.push({ path, method: request.method, body });
       if (path.endsWith('/builds/tokens')) return buildsListFixture();
+      if (path.endsWith('/config_autofill')) return configAutofillFixture();
       const result = path.endsWith('/connections') ? workerConnection(kind)
         : path.endsWith('/triggers') ? { trigger_uuid: triggerUuid }
         : path.endsWith('/scripts') ? [{ id: 'my-project', tag: 'worker-tag' }]
@@ -138,6 +186,7 @@ it.each(['github', 'gitlab'] as const)('creates a Worker with a %s Builds trigge
       providerIdentity: { providerResourceId: 'worker-tag' }, preparedNative: { projectName: 'my-project', triggerUuid } });
     expect(calls).toEqual([
       { method: 'GET', path: '/client/v4/accounts/account/builds/tokens', body: undefined },
+      { method: 'GET', path: `/client/v4/accounts/account/builds/repos/${kind}/101/100/config_autofill`, body: undefined },
       { method: 'PUT', path: '/client/v4/accounts/account/builds/repos/connections',
         body: { provider_type: kind, provider_account_id: '101', provider_account_name: 'my-org', repo_id: '100', repo_name: 'my-repo' } },
       { method: 'POST', path: '/client/v4/accounts/account/workers/workers', body: expect.objectContaining({ name: 'my-project' }) },
@@ -172,6 +221,7 @@ function existingWorkerKit(calls: Record<string, unknown>[], options: Readonly<{
         success: true, result: Array.from({ length: options.tokens ?? 1 }, (_, index) => ({ build_token_name: `Token ${index}`,
           build_token_uuid: index === 0 ? buildTokenUuid : `${buildTokenUuid.slice(0, -1)}${index}` })),
         result_info: { page: 1, total_pages: 1 } })) };
+      if (path.endsWith('/config_autofill')) return configAutofillFixture();
       if (path.endsWith('/triggers') && options.triggerStatus) return { status: options.triggerStatus, headers: {},
         body: new TextEncoder().encode(JSON.stringify({ success: false, errors: [{ code: 10000, message: 'Authentication error' }] })) };
       const result = path.endsWith('/connections') ? workerConnection('github')
@@ -195,7 +245,8 @@ it('adds the reviewed Builds trigger to the exact existing Worker without creati
     expect(result).not.toHaveProperty('providerResourceOrigin');
     expect(result).not.toHaveProperty('preparedNative.productionBranchOutcome');
     expect(calls.map(call => `${call.method} ${String(call.path).replace('/client/v4/accounts/account', '')}`)).toEqual([
-      'GET /workers/workers/worker-tag', 'GET /builds/tokens', 'PUT /builds/repos/connections', 'POST /builds/triggers']);
+      'GET /workers/workers/worker-tag', 'GET /builds/tokens', 'GET /builds/repos/github/101/100/config_autofill',
+      'PUT /builds/repos/connections', 'POST /builds/triggers']);
     expect(calls.at(-1)?.body).toMatchObject({ external_script_id: 'worker-tag', repo_connection_uuid: repoConnectionUuid,
       build_token_uuid: buildTokenUuid, branch_includes: ['main'], deploy_command: 'npx wrangler deploy' });
     expect(JSON.stringify(result)).not.toContain(buildTokenUuid);
@@ -287,6 +338,7 @@ it.each(['one', 'many', 'none'] as const)('resolves %s available build tokens be
           success: true, result, result_info: { page, total_pages: rows.length },
         })) };
       }
+      if (url.pathname.endsWith('/config_autofill')) return configAutofillFixture();
       if (url.pathname.endsWith('/connections')) result = workerConnection('github');
       if (url.pathname.endsWith('/workers/workers')) result = { id: 'worker-tag', name: 'my-project' };
       if (url.pathname.endsWith('/workers/scripts')) result = [{ id: 'my-project', tag: 'worker-tag' }];
@@ -353,7 +405,9 @@ it.each([
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: {
     http: createPluginHttpFixture({ async request(request) {
       requests.push(request);
-      if (new URL(request.url).pathname.endsWith('/builds/tokens')) return buildsListFixture();
+      const path = new URL(request.url).pathname;
+      if (path.endsWith('/builds/tokens')) return buildsListFixture();
+      if (path.endsWith('/config_autofill')) return configAutofillFixture();
       return { status, headers: {}, body: new TextEncoder().encode(JSON.stringify({
         success: false, errors: [{ code: nativeCode }] })) };
     } }),
@@ -362,7 +416,8 @@ it.each([
     await expect(kit.invokeAction('workers-create', workersGitInput('github')))
       .rejects.toMatchObject({ code, details: expect.objectContaining(details) });
     expect(requests.map(request => new URL(request.url).pathname)).toEqual([
-      '/client/v4/accounts/account/builds/tokens', '/client/v4/accounts/account/builds/repos/connections',
+      '/client/v4/accounts/account/builds/tokens', '/client/v4/accounts/account/builds/repos/github/101/100/config_autofill',
+      '/client/v4/accounts/account/builds/repos/connections',
     ]);
   } finally { await kit.dispose(); }
 });
@@ -377,6 +432,7 @@ it.each([
       const path = new URL(request.url).pathname;
       paths.push(path);
       if (path.endsWith('/builds/tokens')) return buildsListFixture();
+      if (path.endsWith('/config_autofill')) return configAutofillFixture();
       const result = path.endsWith('/connections') ? connection
         : path.endsWith('/triggers') ? { trigger_uuid: triggerUuid }
         : path.endsWith('/scripts') ? [{ id: 'my-project', tag: 'worker-tag' }]
@@ -387,7 +443,8 @@ it.each([
   try {
     await expect(kit.invokeAction('workers-create', workersGitInput('github')))
       .rejects.toMatchObject({ code: 'outcome_unknown' });
-    expect(paths).toEqual(['/client/v4/accounts/account/builds/tokens', '/client/v4/accounts/account/builds/repos/connections']);
+    expect(paths).toEqual(['/client/v4/accounts/account/builds/tokens',
+      '/client/v4/accounts/account/builds/repos/github/101/100/config_autofill', '/client/v4/accounts/account/builds/repos/connections']);
   } finally { await kit.dispose(); }
 });
 
@@ -401,6 +458,7 @@ it.each([
       const path = new URL(request.url).pathname;
       paths.push(path);
       if (path.endsWith('/builds/tokens')) return buildsListFixture();
+      if (path.endsWith('/config_autofill')) return configAutofillFixture();
       if (path.endsWith('/triggers')) return { status, headers: {}, body: nativeCode === null ? new Uint8Array()
         : new TextEncoder().encode(JSON.stringify({ success: false, errors: [{ code: nativeCode }] })) };
       const result = path.endsWith('/connections') ? workerConnection('github')

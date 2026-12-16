@@ -6,6 +6,7 @@ import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugi
 import { ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { readPluginActionError } from '@happier-dev/protocol/plugins/actions/invocation';
 import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { DeploymentTargetLinkCreateIntentInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, readDeploymentTargetLinkArtifactV1 } from '@happier-dev/deployment-protocol';
@@ -19,6 +20,7 @@ import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { createRuntimeTargetForHost, prepareRuntimeTargetCreateForHost } from './runtimeTargetCreateForHost';
+import { projectContributedActionFailure } from '@/plugins/runtime/invocation/actions/contributedActionFailure';
 import { createDaemonDeploymentActionDeps } from './createDaemonDeploymentActionDeps';
 import { createOwnServerDeploymentRuntimeForHost } from './targets/ownServer/ownServerDeploymentHostRuntime';
 import { prepareTargetLinkForHost } from './prepareTargetLinkForHost';
@@ -45,6 +47,74 @@ async function authoredFixtureFiles(
             await readFile(new URL(`../../../../packages/plugins/${packageName}/${resource.path}`, import.meta.url))]))),
     };
 }
+
+it('carries a Cloudflare Workers repository refusal through reviewed Link without a provider write', async () => {
+    const source = { kind: 'plugin' as const, contribution: { pluginId: cloudflare.manifest.id, localId: 'workers' } };
+    const account = { service: { pluginId: cloudflare.manifest.id, localId: 'cloudflare' }, accountId: 'profile' };
+    const request = DeploymentTargetLinkCreateIntentInputV1Schema.parse({ serverId: 'home', environmentId: 'environment',
+        expectedRevision: 1, requestKey: 'cloudflare-git-create', targetId: 'workers', targetKind: 'cloudflare-workers',
+        role: 'runtime', machines: [], source, providerCreate: {
+            credentialRef: account, credentialPrincipal: { kind: 'account', accountId: 'requester',
+                purpose: { consumer: { pluginId: cloudflare.manifest.id, localId: 'workers-create' }, purpose: 'deploy.manage' },
+                target: { kind: 'account', account } },
+            providerAccountId: 'workspace', resourceName: 'new-worker', sourceMethod: 'gitIntegration', productionBranch: 'release/stable',
+            repository: { kind: 'github', deployment: 'https://github.com', repository: 'owner/repo' },
+            providerEnvironment: { kind: 'native', selection: { kind: 'script', scriptName: 'new-worker',
+                builds: { namespaceId: '301', repositoryId: '702' } } },
+        } });
+    const nativeWrites: string[] = [];
+    const kit = await createPluginTestkit({ manifest: cloudflare.manifest, module: cloudflare, services: {
+        http: createPluginHttpFixture({ async request(http) {
+            const url = new URL(http.url);
+            if (http.method !== 'GET') nativeWrites.push(url.pathname);
+            if (url.pathname.endsWith('/builds/tokens')) return { status: 200, headers: {},
+                body: new TextEncoder().encode(JSON.stringify({ success: true,
+                    result: [{ build_token_uuid: '42c231bf-fa21-41e4-94e8-5de1b555ba20' }], result_info: { total_pages: 1 } })) };
+            if (http.method === 'GET') {
+                expect(url.pathname).toBe('/client/v4/accounts/workspace/builds/repos/github/301/702/config_autofill');
+                expect(url.searchParams.get('branch')).toBe('release/stable');
+            }
+            return { status: 404, headers: {},
+                body: new TextEncoder().encode(JSON.stringify({ success: false, errors: [{ code: 8000008 }] })) };
+        } }),
+    } });
+    const mounted = await createAuthoredAdmittedPluginRuntimeFixture({
+        plugins: [{ manifest: cloudflare.manifest, files: await authoredFixtureFiles('deploy-cloudflare', cloudflare.manifest),
+            instantiateCommittedModule: () => ({ activate: cloudflare.activate }) }],
+        resolveContributes: async happyHomeDir => createResolvedContributionRegistry(projectLoadedPluginContributes({
+            loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external' })),
+    });
+    try {
+        const target = readDeploymentTargetV1(source, mounted.registry.contributes.deploymentTargets);
+        const plan = prepareRuntimeTargetCreateForHost(request, target);
+        const port = createHostReviewedChildPortV1({ actionId: 'deployments.targets.link', input: request, context: {}, plan,
+            reviewAdmitted: true, async execute(envelope) {
+                const invocation = getActionSpec('action.invoke').inputSchema.parse(envelope);
+                try {
+                    return { ok: true, result: await kit.invokeAction(invocation.action.localId, StrictJsonValueSchema.parse(invocation.input)) };
+                } catch (error) {
+                    const failure = readPluginActionError(error);
+                    if (!failure) throw error;
+                    return projectContributedActionFailure({ errorCode: failure.code, error: failure.message,
+                        retryable: failure.retryable, data: failure.data });
+                }
+            } });
+        const operations = createHostActionOperationRuntime({ machineId: 'machine-a', serverId: 'home',
+            resolveAccountId: async () => 'requester' });
+        const result = await operations.runActionOperation({ actionId: 'deployments.targets.link', input: request,
+            context: { actionRequestId: 'cloudflare-git-create', hostReviewedChild: port },
+            async execute(context) {
+                const created = await createRuntimeTargetForHost(request, context);
+                return created.ok ? { ok: true, result: created.recovery } : created;
+            },
+        });
+        expect(nativeWrites).toEqual([]);
+        expect(result).toMatchObject({ ok: false, errorCode: 'needsGitAccess',
+            details: { grantUrl: expect.stringContaining('dash.cloudflare.com') },
+            failureCause: { httpStatus: 404, nativeErrorCode: '8000008' } });
+        expect(result).not.toHaveProperty('effectAttempted', true);
+    } finally { await mounted.dispose(); await kit.dispose(); }
+});
 
 it('retains a real Vercel Create choice through protected storage and omitted-method preparation', async () => {
     const boundary = createPlainAccountArtifactHttpBoundary();
