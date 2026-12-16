@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Animated, PanResponder, Platform, View, type LayoutChangeEvent, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { HAPPIER_FLOW_SHEET_PLACEMENT } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
@@ -136,13 +137,13 @@ export function SheetDragZone(props: Readonly<{ style?: StyleProp<ViewStyle>; te
     return <View testID={props.testID} style={props.style} {...panHandlers}>{props.children}</View>;
 }
 
-// The grabber stands 6 from the sheet's top (deploy-flow-final f-*-390); the zone keeps its 17, so what sits under it
-// does not move.
+/** The height the grabber's zone takes above a sheet's content, so a body sized to the sheet fits under it. */
+export const SHEET_GRABBER_ZONE_PX = HAPPIER_FLOW_SHEET_PLACEMENT.phoneGrabberZonePx;
+// The grabber stands 6 from the sheet's top (deploy-flow-final f-*-390); the zone keeps its height, so what sits under
+// it does not move.
 const GRABBER_PAD_TOP_PX = 6;
 const GRABBER_HEIGHT_PX = 5;
-const GRABBER_PAD_BOTTOM_PX = 6;
-/** The height the grabber's zone takes above a dismissible sheet's content, so a body sized to the sheet fits under it. */
-export const SHEET_GRABBER_ZONE_PX = GRABBER_PAD_TOP_PX + GRABBER_HEIGHT_PX + GRABBER_PAD_BOTTOM_PX;
+const GRABBER_PAD_BOTTOM_PX = SHEET_GRABBER_ZONE_PX - GRABBER_PAD_TOP_PX - GRABBER_HEIGHT_PX;
 
 /**
  * The grabber at the top of a dismissible sheet: where the drag starts; the sheet header owns its Close control.

@@ -1160,7 +1160,7 @@ function FloatingScrollSurface(props: Readonly<{ maxHeight: number; menu?: boole
 }
 
 /** One figure of a platform scroll event (React Native and React Native Web both report these). */
-function scrollEventMetric(event: unknown, key: 'contentOffset' | 'contentSize' | 'layoutMeasurement', axis: 'y' | 'height'): number | null {
+export function scrollEventMetric(event: unknown, key: 'contentOffset' | 'contentSize' | 'layoutMeasurement', axis: 'y' | 'height'): number | null {
   const group = typeof event === 'object' && event !== null ? (event as Readonly<Record<string, unknown>>)[key] : undefined;
   const value = typeof group === 'object' && group !== null ? (group as Readonly<Record<string, unknown>>)[axis] : undefined;
   return typeof value === 'number' ? value : null;

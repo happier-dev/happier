@@ -6,7 +6,7 @@ import {
   useState,
   type ReactElement,
 } from 'react';
-import { View, useWindowDimensions } from 'react-native';
+import { StyleSheet, View, useWindowDimensions } from 'react-native';
 
 import {
   resolveHappierUiPalette,
@@ -21,8 +21,12 @@ import {
   resolveHappierFlowSheetGeometry,
 } from '../presentation/layout/pageMetrics.js';
 import { HAPPIER_SPACE_STEPS } from '../environment/spacing.js';
+import type { HappierScrollEvent } from '../presentation/portableTypes.js';
+import { HAPPIER_MODAL_HEADER_METRICS } from '../presentation/layout/ModalHeader.js';
 import { resolveHappierViewportClass } from '../presentation/layout/viewportClass.js';
-import { ModalHeader } from './ModalHeader.js';
+import { ModalCardPhoneSheetContext } from './ModalCardFooterActions.js';
+import { ModalHeader, ModalHeaderClose } from './ModalHeader.js';
+import { scrollEventMetric } from './Overlay.js';
 import { usePluginTheme } from './PluginUiProvider.js';
 import { Surface } from './Surface.js';
 import type { FlowSheetProps } from './FlowSheet.js';
@@ -31,7 +35,9 @@ import type { FlowSheetProps } from './FlowSheet.js';
  * A hosted guest's FlowSheet: the same framed sheet the app presents (question head, bounded body, pinned footer,
  * a phone's bottom sheet) in the guest's own document. A native modal dialog owns focus containment, the close
  * request (Escape, and a phone's Back gesture) and the top layer; this draws the frame and the exit motion.
- * Keeps the dialog mounted through its exit, as the app's modal does.
+ * Keeps the dialog mounted through its exit, as the app's modal does. On a phone it is the app's phone flow sheet
+ * (`ModalCardFrame`): the head stands under the grabber's zone and scrolls with the body while the close stays
+ * pinned, and the footer's actions take the phone layout (`ModalCardFooterActions`).
  */
 export function HostedFlowSheet(props: FlowSheetProps): ReactElement | null {
   const [mounted, setMounted] = useState(props.open);
@@ -101,6 +107,23 @@ function HostedFlowSheetDialog(
   }, [open, reducedMotion, sheet, onExited]);
 
   const close = () => onOpenChange(false);
+  // Once rows pass under the pinned close, it stands on a round of the sheet's own paint (as the app's sheet does).
+  const [scrolled, setScrolled] = useState(false);
+  const onScroll = (event: HappierScrollEvent) => {
+    const next = (scrollEventMetric(event.nativeEvent, 'contentOffset', 'y') ?? 0) > 0;
+    setScrolled((previous) => (previous === next ? previous : next));
+  };
+  const head = (
+    <ModalHeader
+      presentation="question"
+      title={props.title}
+      subtitle={props.subtitle}
+      top={props.headerTop}
+      compact={sheet}
+      onClose={sheet ? undefined : close}
+    />
+  );
+  const compactHead = HAPPIER_MODAL_HEADER_METRICS.question.compact;
   const width = sheet
     ? '100%'
     : Math.min(
@@ -160,26 +183,46 @@ function HostedFlowSheetDialog(
         ]}
       >
         <Surface padding="none" materialRole="floating" floatingRole="panel">
-          <ModalHeader
-            presentation="question"
-            title={props.title}
-            subtitle={props.subtitle}
-            top={props.headerTop}
-            compact={sheet}
-            onClose={close}
-          />
-          <HappierScrollArea
-            style={{ flexShrink: 1, minHeight: 0 }}
-            contentContainerStyle={{
-              paddingHorizontal: geometry.gutterPx,
-              paddingBottom: geometry.bodyBottomPx,
-            }}
-          >
-            {props.children}
-          </HappierScrollArea>
-          {props.footer == null ? null : (
-            <View style={geometry.footerPadding}>{props.footer}</View>
-          )}
+          <ModalCardPhoneSheetContext.Provider value={sheet}>
+            {/* Pinned first, so the close leads the tab order as the head's close does on a wide card. */}
+            {sheet ? (
+              <View
+                style={{
+                  position: 'absolute',
+                  zIndex: 1,
+                  top: HAPPIER_FLOW_SHEET_PLACEMENT.phoneGrabberZonePx + compactHead.closeTopPx,
+                  right: compactHead.closeRightPx,
+                }}
+              >
+                {scrolled ? (
+                  <View
+                    pointerEvents="none"
+                    style={[StyleSheet.absoluteFill, { borderRadius: 999, backgroundColor: theme.colors.surface }]}
+                  />
+                ) : null}
+                <ModalHeaderClose onClose={close} />
+              </View>
+            ) : null}
+            {sheet ? (
+              <View aria-hidden style={{ height: HAPPIER_FLOW_SHEET_PLACEMENT.phoneGrabberZonePx }} />
+            ) : (
+              head
+            )}
+            <HappierScrollArea
+              style={{ flexShrink: 1, minHeight: 0 }}
+              contentContainerStyle={{ paddingBottom: geometry.bodyBottomPx }}
+              {...(sheet ? { onScroll, scrollEventThrottle: 16 } : null)}
+            >
+              {/* The head sets its words on the phone gutter itself; the body's fields stand on the same gutter. */}
+              {sheet ? head : null}
+              <View style={{ paddingHorizontal: geometry.gutterPx }}>
+                {props.children}
+              </View>
+            </HappierScrollArea>
+            {props.footer == null ? null : (
+              <View style={geometry.footerPadding}>{props.footer}</View>
+            )}
+          </ModalCardPhoneSheetContext.Provider>
         </Surface>
       </View>
     </dialog>

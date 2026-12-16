@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, type ReactNode } from 'react';
 import { View } from 'react-native';
 import {
   HappierModalCardFooterActions,
@@ -38,7 +38,7 @@ export function ModalCardFooterActions(props: ModalCardFooterActionsProps) {
   const theme = usePluginTheme();
   const translate = usePluginTranslation();
   const host = useOptionalPluginUiPresentationHost();
-  const usePhoneSheet = host?.useModalCardPhoneSheet ?? useNoPhoneSheet;
+  const usePhoneSheet = host?.useModalCardPhoneSheet ?? useFramePhoneSheet;
   const phoneSheet = usePhoneSheet();
   const useFooterSlot = host?.useModalCardFooterSlot ?? useNoFooterSlot;
   const footerSlot = useFooterSlot();
@@ -66,5 +66,10 @@ export function ModalCardFooterActions(props: ModalCardFooterActionsProps) {
   return footerSlot ? null : footer;
 }
 
-function useNoPhoneSheet() { return false; }
+/**
+ * A sheet frame that plugin-ui draws itself (a hosted guest's `HostedFlowSheet`) says here whether it is a phone's
+ * bottom sheet, as the app's modal card says it through the presentation host.
+ */
+export const ModalCardPhoneSheetContext = createContext(false);
+function useFramePhoneSheet() { return useContext(ModalCardPhoneSheetContext); }
 function useNoFooterSlot(): ((footer: ReactNode | null, captureDraft?: () => unknown) => void) | null { return null; }

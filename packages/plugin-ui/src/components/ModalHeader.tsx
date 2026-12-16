@@ -38,9 +38,6 @@ export function ModalHeader(props: ModalHeaderProps): ReactElement | null {
   const translate = usePluginTranslation();
   const title = resolveAuthorText(translate, props.title, props.titleKey);
   const subtitle = resolveAuthorText(translate, props.subtitle, props.subtitleKey);
-  const closeLabel =
-    props.closeAccessibilityLabel ??
-    translate('happier.plugin-ui.modalHeader.close', 'Close');
   return (
     <HappierModalHeader
       presentation={props.presentation}
@@ -51,11 +48,10 @@ export function ModalHeader(props: ModalHeaderProps): ReactElement | null {
       actions={props.actions}
       close={
         props.onClose ? (
-          <IconButton
-            accessibilityLabel={closeLabel}
-            icon={<Icon name="close" tone="secondary" />}
+          <ModalHeaderClose
+            onClose={props.onClose}
+            accessibilityLabel={props.closeAccessibilityLabel}
             testID={props.testID ? `${props.testID}-close` : undefined}
-            onPress={props.onClose}
           />
         ) : null
       }
@@ -63,6 +59,19 @@ export function ModalHeader(props: ModalHeaderProps): ReactElement | null {
       testID={props.testID}
       titleTestID={props.testID ? `${props.testID}-title` : undefined}
       subtitleTestID={props.testID ? `${props.testID}-subtitle` : undefined}
+    />
+  );
+}
+
+/** The header's close control, for a frame that pins it apart from a head that scrolls (a hosted phone sheet). */
+export function ModalHeaderClose(props: Readonly<{ onClose(): void; accessibilityLabel?: string; testID?: string }>): ReactElement {
+  const translate = usePluginTranslation();
+  return (
+    <IconButton
+      accessibilityLabel={props.accessibilityLabel ?? translate('happier.plugin-ui.modalHeader.close', 'Close')}
+      icon={<Icon name="close" tone="secondary" />}
+      testID={props.testID}
+      onPress={props.onClose}
     />
   );
 }

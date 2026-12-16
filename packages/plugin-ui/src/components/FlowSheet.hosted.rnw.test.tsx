@@ -12,6 +12,8 @@ import {
   createSurfaceContext,
 } from '../surfaceFixture.testSupport.js';
 import { FlowSheet } from './FlowSheet.js';
+import { Button } from './Button.js';
+import { ModalCardFooterActions } from './ModalCardFooterActions.js';
 import { PluginUiProvider } from './PluginUiProvider.js';
 
 // A hosted guest is a document whose realm the SDK bootstrap controls. The bootstrap is the one signal that this
@@ -220,5 +222,87 @@ describe('FlowSheet in a hosted guest realm', () => {
     } finally {
       mount.unmount();
     }
+  });
+});
+
+// B9 (BOUNDARY-B-1215): a hosted guest on a phone is the same bottom sheet the app presents: its footer is the phone
+// footer (the close dismisses, so no Cancel; the primary takes the width) and a tall question head scrolls with the body
+// while the close stays pinned.
+describe('FlowSheet in a hosted guest realm on a phone', () => {
+  // React Native Web reads the window from the document element (jsdom lays nothing out, so it reports 0).
+  function resize(width: number, height: number) {
+    Object.defineProperties(document.documentElement, {
+      clientWidth: { configurable: true, value: width },
+      clientHeight: { configurable: true, value: height },
+    });
+    act(() => { window.dispatchEvent(new Event('resize')); });
+  }
+  afterEach(() => {
+    Reflect.deleteProperty(document.documentElement, 'clientWidth');
+    Reflect.deleteProperty(document.documentElement, 'clientHeight');
+    act(() => { window.dispatchEvent(new Event('resize')); });
+  });
+
+  function mountSaveToLibrary() {
+    const context = createSurfaceContext();
+    return mountThroughReactNativeWeb(
+      <PluginUiProvider context={context} hostApi={createHostApiStub(context)}>
+        <FlowSheet open onOpenChange={vi.fn()} title="Save to library" subtitle="Reusable in this Design system"
+          testID="save" footer={(
+            <ModalCardFooterActions note="Saved to this Design system" cancel={{ onPress: vi.fn() }}>
+              <Button title="Save component" onPress={vi.fn()} />
+            </ModalCardFooterActions>
+          )}>
+          <View testID="body" />
+        </FlowSheet>
+      </PluginUiProvider>,
+    );
+  }
+
+  function parts(container: HTMLElement) {
+    const dialog = container.querySelector<HTMLDialogElement>('dialog[open]')!;
+    // The sheet's scroller is the body's nearest vertically scrolling ancestor.
+    let scroll = dialog.querySelector<HTMLElement>('[data-testid="body"]')!.parentElement!;
+    while (scroll !== dialog && !['auto', 'scroll'].includes(getComputedStyle(scroll).overflowY)) scroll = scroll.parentElement!;
+    expect(scroll).not.toBe(dialog);
+    return {
+      dialog,
+      scroll,
+      title: Array.from(dialog.querySelectorAll<HTMLElement>('[role="heading"], h1, h2, div'))
+        .find((node) => node.textContent === 'Save to library' && node.children.length === 0)!,
+      close: dialog.querySelector<HTMLElement>('[aria-label="Close"]')!,
+    };
+  }
+
+  it('lays the footer out as a phone sheet: the close dismisses, so no Cancel, and the note keeps its line', () => {
+    resize(390, 844);
+    const mount = mountSaveToLibrary();
+    try {
+      const { dialog } = parts(mount.container);
+      expect(dialog.textContent).toContain('Save component');
+      expect(dialog.textContent).toContain('Saved to this Design system');
+      expect(dialog.textContent).not.toContain('Cancel');
+    } finally { mount.unmount(); }
+  });
+
+  it('scrolls the question head with the body and keeps the close pinned', () => {
+    resize(390, 844);
+    const mount = mountSaveToLibrary();
+    try {
+      const { scroll, title, close } = parts(mount.container);
+      expect(title).toBeDefined();
+      expect(scroll.contains(title)).toBe(true);
+      expect(scroll.contains(close)).toBe(false);
+    } finally { mount.unmount(); }
+  });
+
+  it('keeps the wide card as it was: Cancel beside the primary and the head fixed above the body', () => {
+    resize(1440, 900);
+    const mount = mountSaveToLibrary();
+    try {
+      const { dialog, scroll, title } = parts(mount.container);
+      expect(dialog.textContent).toContain('Cancel');
+      expect(scroll.contains(title)).toBe(false);
+    } finally { mount.unmount(); }
   });
 });

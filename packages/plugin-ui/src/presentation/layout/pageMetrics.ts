@@ -457,7 +457,8 @@ export function isHappierPageRowAccessoryStacked(input: Readonly<{
  * A flow sheet's frame numbers, host-only (not re-exported by the public barrel). The app's modal card
  * (`useModalCardDimensions`, `ModalCardFrame`) and a hosted guest's sheet both read them, so the two cannot drift:
  * the card's least width and tallest height, the window margin beside it, the lab offset of a top-placed card, a
- * phone sheet's top bound and its gutter.
+ * phone sheet's top bound, its gutter and the grabber's zone at its top (the question head's compact metrics are
+ * measured under it, whether or not a drag may close the sheet).
  */
 export const HAPPIER_FLOW_SHEET_PLACEMENT = Object.freeze({
   cardMinWidthPx: 320,
@@ -466,6 +467,7 @@ export const HAPPIER_FLOW_SHEET_PLACEMENT = Object.freeze({
   topGapPx: 40,
   phoneTopBoundPx: 54,
   phoneGutterPx: 20,
+  phoneGrabberZonePx: 17,
 });
 
 /**
