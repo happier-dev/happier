@@ -530,6 +530,12 @@ function SessionConnectedServicesSwitchSelection({
     );
 }
 
+const AUTH_SWITCH_PROFILE_KEYS = ['connectedAccountsV4', 'connectedAccountGroupsV4'] as const;
+const selectAuthSwitchAccountProfile = (profile: ReturnType<typeof useProfile>) => ({
+    connectedAccountsV4: profile?.connectedAccountsV4,
+    connectedAccountGroupsV4: profile?.connectedAccountGroupsV4,
+});
+
 export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
     route?: Omit<SessionRoutePresentationInput, 'native'>;
     /** The session Agent's Gateways and Providers for the "Runs through" popover; omitted, it names none. */
@@ -577,10 +583,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
     readRoutingOptions: () => Promise<readonly SwitchRouting[]>;
 }>): SessionConnectedServicesAuthSwitchResult {
     // Only the connected-account facts auth switching reads; a timestamp-only Account update leaves it still.
-    const accountProfile = useProfile(profile => ({
-        connectedAccountsV4: profile?.connectedAccountsV4,
-        connectedAccountGroupsV4: profile?.connectedAccountGroupsV4,
-    }));
+    const accountProfile = useProfile(selectAuthSwitchAccountProfile, AUTH_SWITCH_PROFILE_KEYS);
     const { present } = useConnectedAccountIdentityPrivacy();
     const armedTarget = params.armedAuthoringTarget === undefined ? params.armedContinuationAgent : params.armedAuthoringTarget;
     const needsConnectedLabels = params.connectedAccounts.length > 0 || Boolean(armedTarget?.connectedAccounts.length)

@@ -16,7 +16,7 @@ import { projectReviewFindingRoundStatusV1, readReviewFindingRevisedBodyV1,
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import type { ReviewFindingDecision } from '@/components/sessions/reviews/findings/ReviewFindingRow';
-import { findCommentForFinding, readReviewFindingDecision } from '@/components/sessions/reviews/findings/reviewFindingComment';
+import { readReviewFindingDecision } from '@/components/sessions/reviews/findings/reviewFindingComment';
 import type { ReviewFindingAskContext, ReviewFindingThreadEntryView } from '@/components/sessions/reviews/findings/ReviewFindingThread';
 import type { ReviewFollowUpRecipient } from '@/components/sessions/reviews/findings/ReviewFollowUpComposer';
 import {
@@ -154,10 +154,18 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
     const nativeSourcesByRowId = React.useMemo(() => {
         const sources = new Map<string, { member: Member; finding: Member['findings'][number] }[]>();
         if (!record) return sources;
+        const nativeRootById = new Map<string, ReviewCommentV1>();
+        const rootByRunAndFindingKey = new Map<string, ReviewCommentV1>();
+        for (const root of native.roots) {
+            if (!nativeRootById.has(root.id)) nativeRootById.set(root.id, root);
+            if (root.parentCommentId || !root.runId || !root.findingId) continue;
+            const key = `${root.runId}\0${root.findingId}`;
+            if (!rootByRunAndFindingKey.has(key)) rootByRunAndFindingKey.set(key, root);
+        }
         for (const member of members) {
             for (const finding of member.findings) {
-                const referenced = finding.comment ? rootById.get(finding.comment.id) : undefined;
-                const root = findCommentForFinding(referenced ? [referenced] : native.roots, finding, member.runId);
+                const referenced = finding.comment ? (rootById.get(finding.comment.id) ?? nativeRootById.get(finding.comment.id)) : undefined;
+                const root = referenced ?? rootByRunAndFindingKey.get(`${member.runId}\0${finding.id}`) ?? null;
                 if (!root?.appearances?.some(appearance => appearance.roundOrdinal === record.round.roundOrdinal && appearance.runId === member.runId)) continue;
                 const held = sources.get(root.id) ?? [];
                 held.push({ member, finding });

@@ -77,12 +77,20 @@ function useHomeAccountServiceLine(profile: ServerProfile | null): string | null
  * so the two surfaces agree. The role appears once the Home's governance answers, so the header
  * never waits (an unreachable Home simply shows no role).
  */
+const HUB_IDENTITY_PROFILE_KEYS = ['id', 'name', 'username', 'avatar', 'linkedProviders'] as const;
+const selectHubIdentityProfile = (profile: ReturnType<typeof useProfile>) => ({
+    id: profile.id,
+    displayName: formatAccountDisplayName(profile),
+    imageUrl: getAvatarUrl(profile),
+    thumbhash: profile.avatar?.thumbhash,
+});
+
 export const HubIdentityHeader = React.memo(function HubIdentityHeader() {
     const router = useRouter();
     const railVisible = useSettingsRailVisible();
-    const profile = useProfile();
+    const profile = useProfile(selectHubIdentityProfile, HUB_IDENTITY_PROFILE_KEYS);
     const localChrome = React.useContext(WorkspaceLocalChromeContext);
-    const displayName = resolveViewerAccountDisplayName(localChrome ? localChrome.displayName : formatAccountDisplayName(profile));
+    const displayName = resolveViewerAccountDisplayName(localChrome ? localChrome.displayName : profile.displayName);
     const activeServer = useActiveServerSnapshot();
     useServerProfilesGeneration();
     const homeProfile = getServerProfileById(activeServer.serverId);
@@ -106,7 +114,7 @@ export const HubIdentityHeader = React.memo(function HubIdentityHeader() {
             meta={meta.length > 0 ? meta : undefined}
             leading={localChrome
                 ? <Avatar id={localChrome.profileId ?? profile.id} size={48} thumbhash={localChrome.avatarThumbhash} />
-                : <AccountAvatar id={profile.id} size={48} imageUrl={getAvatarUrl(profile)} thumbhash={profile.avatar?.thumbhash} />}
+                : <AccountAvatar id={profile.id} size={48} imageUrl={profile.imageUrl} thumbhash={profile.thumbhash} />}
             // Without the rail the Settings pages lead right below, Account first, so the header doesn't repeat it.
             actions={railVisible ? (
                 <RoundButton

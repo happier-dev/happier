@@ -365,7 +365,10 @@ export function createStorageModuleStub<TOverrides extends object>(
         useMutateSessionCompanionPreference: () => () => false,
         useProjectLastMobileSurface: () => null,
         usePersistProjectLastMobileSurface: () => () => undefined,
-        useProfile: () => store.getState().profile ?? defaultProfile,
+        useProfile: ((select?: (profile: Profile) => unknown) => {
+            const profile = store.getState().profile ?? defaultProfile;
+            return select ? select(profile) : profile;
+        }) as StorageModule['useProfile'],
         useIsDataReady: () => true,
         useIsSessionDraftsReady: () => true,
         useAutomations: () => [],

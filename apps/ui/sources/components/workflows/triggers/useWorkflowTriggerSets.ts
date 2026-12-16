@@ -1,7 +1,9 @@
 import * as React from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import type { SessionTriggerPullRequestLinksV1, WorkflowAttachedTriggerPageV1, WorkflowTriggerHealthSourceV1, WorkflowTriggerListRequestV1, WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import { getStorage, useStorage, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
+import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import { serverAccountScopeKeySuffix, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { applyWorkflowTriggerSnapshotReceipt, createWorkflowTriggerChangeSelector, createWorkflowTriggerSetSelector, EMPTY_WORKFLOW_TRIGGER_CHANGE_SIGNAL, type AutomationsDomain } from '@/sync/store/domains/automations';
 import { listWorkflowTriggerPage } from '@/sync/domains/workflows/workflowTriggerActions';
@@ -13,6 +15,8 @@ import { useActiveHomeSettling } from '@/components/navigation/connectionStatus/
 import { sync } from '@/sync/sync';
 
 const EMPTY_SETS: readonly WorkflowTriggerSetV1[] = [];
+const EMPTY_TRIGGER_IDS: readonly string[] = Object.freeze([]);
+const EMPTY_TRIGGER_SCOPE: StorageSubscriptionScope = Object.freeze({});
 const EMPTY_HEALTH_SOURCES: readonly WorkflowTriggerHealthSourceV1[] = [];
 const noRetry = () => {};
 
@@ -148,9 +152,38 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
     const identity = React.useMemo(() => ({}), [queryKey, scopeKey, lifetime]);
     const committedIdentity = React.useRef(identity);
     React.useLayoutEffect(() => { committedIdentity.current = identity; }, [identity]);
-    const selector = React.useMemo(() => focused && !health ? createWorkflowTriggerSetSelector(queryKey, workflow !== null)
-        : () => EMPTY_SETS, [focused, health, queryKey, workflow]);
-    const sets = useStorage(selector);
+    const readSets = focused && !health;
+    const triggerQueryKeys = React.useMemo<readonly string[]>(() => {
+        if (!readSets) return EMPTY_TRIGGER_IDS;
+        return queryKey.startsWith('session:') && queryKey !== 'account_all'
+            ? [queryKey, 'account_all']
+            : [queryKey];
+    }, [queryKey, readSets]);
+    const triggerMemberIdsScope = React.useMemo<StorageSubscriptionScope>(() => (
+        readSets ? { workflowTriggerSetIdsByQuery: triggerQueryKeys } : EMPTY_TRIGGER_SCOPE
+    ), [readSets, triggerQueryKeys]);
+    const triggerMemberIds = useStorage(useShallow((state) => {
+        if (!readSets) return EMPTY_TRIGGER_IDS;
+        const seen = new Set<string>();
+        const ids: string[] = [];
+        for (const key of triggerQueryKeys) {
+            for (const id of state.workflowTriggerSetIdsByQuery[key] ?? EMPTY_TRIGGER_IDS) {
+                if (seen.has(id)) continue;
+                seen.add(id);
+                ids.push(id);
+            }
+        }
+        return ids.length === 0 ? EMPTY_TRIGGER_IDS : ids;
+    }), triggerMemberIdsScope);
+    const triggerSetsScope = React.useMemo<StorageSubscriptionScope>(() => (
+        readSets
+            ? { workflowTriggerSetIdsByQuery: triggerQueryKeys, workflowTriggerSetsById: triggerMemberIds }
+            : EMPTY_TRIGGER_SCOPE
+    ), [readSets, triggerMemberIds, triggerQueryKeys]);
+    const selector = React.useMemo(() => readSets ? createWorkflowTriggerSetSelector(queryKey, workflow !== null)
+        : () => EMPTY_SETS, [readSets, queryKey, workflow]);
+    const sets = useStorage(selector, triggerSetsScope);
+    const readChangeSignal = readDemanded && (retainFocusedSettlement || (!selected && !health && focused && queryKey !== ''));
     const changeSelector = React.useMemo<(state: AutomationsDomain) => object | number>(() => {
         if (!readDemanded) return () => EMPTY_WORKFLOW_TRIGGER_CHANGE_SIGNAL;
         if (retainFocusedSettlement) return getStorage().getState().selectFocusedAccountTriggerRevision;
@@ -158,7 +191,7 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
         return createWorkflowTriggerChangeSelector(sessionId, workflow, requestedScope,
             readRequest && 'managedTarget' in readRequest ? readRequest.managedTarget : undefined);
     }, [readDemanded, retainFocusedSettlement, selected, health, focused, queryKey, sessionId, workflow, requestedScope, readRequest]);
-    const changeSignal = useStorage(changeSelector);
+    const changeSignal = useStorage(changeSelector, readChangeSignal ? undefined : EMPTY_TRIGGER_SCOPE);
     // Start from the held rows while any refresh required by the query owner runs.
     const [state, setState] = React.useState<{ identity: object; status: 'loading' | 'ready' | 'failed'; failure?: unknown }>(
         () => ({ identity, status: request === null

@@ -13,11 +13,12 @@ import { readWorkflowPublicationApprovalRunId } from '@/sync/domains/artifacts/a
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { readSessionWorkStalled } from '@/components/work/status/sessionWorkStatusFacts';
 import { useStorage } from '@/sync/domains/state/storageStore';
+import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { useWorkflowRunRows, useSessionOrganizationProjections, useMachineDisplayById } from '@/sync/domains/state/storage';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
+import { buildSessionOrganizationLabelKey, buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
 import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { buildSessionOrganizationListViewState } from '@/sync/domains/session/organization/viewState';
 import { projectSessionWorkspaceColors } from '@/sync/domains/session/organization/projectWorkspaceColors';
@@ -52,6 +53,7 @@ function isStalledWorker(session: Session, nowMs: number): boolean {
 }
 
 const EMPTY_SESSIONS: readonly Session[] = Object.freeze([]);
+const EMPTY_APPEARANCE_SCOPE: StorageSubscriptionScope = Object.freeze({});
 const EMPTY_SNOOZED: readonly Readonly<{ session: Session; remindAt: number }>[] = Object.freeze([]);
 const EMPTY_APPEARANCE_TARGETS: readonly Readonly<{
     serverId: string;
@@ -207,8 +209,27 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
         };
     }, [appearanceHomes, appearanceOrganizations, overview.candidates, source.sessionListIndexByServerId, source.workspaceRefsV1, source.activeServerId]);
     const appearanceTargets = useMachineDisplayById(selectAppearanceTargets);
+    const appearanceColorsScope = React.useMemo<StorageSubscriptionScope>(() => {
+        if (appearanceTargets.length === 0) return EMPTY_APPEARANCE_SCOPE;
+        const sessionKeys = new Set<string>();
+        const labelKeys = new Set<string>();
+        for (const target of appearanceTargets) {
+            sessionKeys.add(buildSessionOrganizationSessionKey(target.serverId, target.sessionId));
+            if (target.workspaceKey) {
+                labelKeys.add(buildSessionOrganizationLabelKey({
+                    serverId: target.serverId,
+                    labelKind: 'workspace',
+                    scopeKey: target.workspaceKey,
+                }));
+            }
+        }
+        return {
+            sessionOrganizationAppearancesBySessionKey: [...sessionKeys],
+            sessionOrganizationLabelsByLabelKey: [...labelKeys],
+        };
+    }, [appearanceTargets]);
     const selectAppearanceColors = React.useMemo(() => createEffectiveSessionAppearanceColorsSelector(appearanceTargets), [appearanceTargets]);
-    const appearanceColorsBySessionKey = useStorage(selectAppearanceColors);
+    const appearanceColorsBySessionKey = useStorage(selectAppearanceColors, appearanceColorsScope);
     const baseSessionPresentation = React.useMemo(
         () => buildInboxSessionPresentation({
             appearanceColorsBySessionKey,

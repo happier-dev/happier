@@ -272,6 +272,14 @@ function RootStep(props: React.ComponentProps<typeof AccountPopoverContent> & Re
     );
 }
 
+const ACCOUNT_POPOVER_IDENTITY_PROFILE_KEYS = ['id', 'name', 'username', 'avatar', 'linkedProviders'] as const;
+const selectAccountPopoverIdentityProfile = (profile: ReturnType<typeof useProfile>) => ({
+    id: profile.id,
+    displayName: formatAccountDisplayName(profile),
+    imageUrl: getAvatarUrl(profile),
+    thumbhash: profile.avatar?.thumbhash,
+});
+
 function IdentitySection(props: Readonly<{
     service: AccountServicePopoverState;
     /** The reachability owner's verdict on the current Home (its summary). */
@@ -280,8 +288,8 @@ function IdentitySection(props: Readonly<{
     onOpenAccount: () => void;
 }>) {
     const { theme } = useUnistyles();
-    const profile = useProfile();
-    const displayName = resolveViewerAccountDisplayName(formatAccountDisplayName(profile));
+    const profile = useProfile(selectAccountPopoverIdentityProfile, ACCOUNT_POPOVER_IDENTITY_PROFILE_KEYS);
+    const displayName = resolveViewerAccountDisplayName(profile.displayName);
     const identity = resolveAccountServiceIdentity({
         entryStatus: props.service.entry.status,
         credentialReadKind: props.service.credentialReadKind,
@@ -309,8 +317,8 @@ function IdentitySection(props: Readonly<{
             <AccountAvatar
                 id={profile.id}
                 size={MENU_ROW_METRICS.identityMarkPx}
-                imageUrl={getAvatarUrl(profile)}
-                thumbhash={profile.avatar?.thumbhash}
+                imageUrl={profile.imageUrl}
+                thumbhash={profile.thumbhash}
             />
         ),
         right: identity.canOpenAccount

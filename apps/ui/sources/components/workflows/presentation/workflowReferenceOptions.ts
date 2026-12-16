@@ -8,6 +8,8 @@ import { useShallow } from 'zustand/react/shallow';
 import { isSharedWithYouWorkflowDefinition, useWorkflowDefinitionLibrary } from '@/components/workflows/library/workflowLibraryReads';
 import { captureDaemonMergedProjectionReader } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { getStorage, useStorage, useActiveServerAccountScopeLifetime, useSetting } from '@/sync/domains/state/storage';
+import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
+import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { resolveUiAccountActionFallbackMachineId } from '@/sync/ops/actions/accountActionDeps';
 import { resolveVisibleMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
@@ -135,10 +137,19 @@ export function useWorkflowReferenceTitleRead(refs: readonly string[], enabled =
     }, [addressedReadEnabled, artifactKey, lifetime]);
     const addressedTitles = addressedReadEnabled && addressedRead?.lifetime === lifetime
         && addressedRead.artifactKey === artifactKey && lifetime?.isCurrent() ? addressedRead.titles : null;
+    const visibleMachineScope = React.useMemo<StorageSubscriptionScope>(() => {
+        if (!pluginsEnabled || !lifetime?.isCurrent()) return EMPTY_STORAGE_SCOPE;
+        const homeKeys = resolveSessionListHomeSubscriptionKeys(lifetime.scope.serverId);
+        return {
+            machines: true,
+            machineListByServerId: homeKeys,
+            machineListStatusByServerId: homeKeys,
+        };
+    }, [lifetime, pluginsEnabled]);
     const visibleMachineIds = useStorage(useShallow(state => {
         if (!pluginsEnabled || !lifetime?.isCurrent()) return EMPTY_STRINGS;
         return resolveVisibleMachinesForActiveServerFromState(state, lifetime.scope).map(machine => machine.id);
-    }));
+    }), visibleMachineScope);
     const reachabilityRevision = useMachineReachabilityRevision(pluginsEnabled && lifetime != null, lifetime?.scope);
     const pluginRefs = React.useMemo(() => new Set(requested.flatMap(({ ref, parsed }) => parsed?.kind === 'plugin' ? [ref] : [])), [requested]);
     const readers = React.useMemo(() => {

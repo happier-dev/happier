@@ -64,17 +64,35 @@ function lineMeta(comment: ReviewCommentV1): string | undefined {
  * only when the reader has to act on it (stale, outdated) or it is settled; your own pending comment reads
  * as yours, not as a warning.
  */
+const EMPTY_REVIEW_COMMENT_PROFILE_KEYS = [] as const;
+const SAVED_REVIEW_COMMENT_PROFILE_KEYS = ['id', 'avatar', 'linkedProviders'] as const;
+const EMPTY_REVIEW_COMMENT_PROFILE = Object.freeze({
+    id: '',
+    imageUrl: null as string | null,
+    thumbhash: undefined as string | undefined,
+});
+const selectEmptyReviewCommentProfile = () => EMPTY_REVIEW_COMMENT_PROFILE;
+const selectSavedReviewCommentProfile = (profile: ReturnType<typeof useProfile>) => ({
+    id: profile.id,
+    imageUrl: getAvatarUrl(profile),
+    thumbhash: profile.avatar?.thumbhash,
+});
+
 function SavedReviewCommentNote(props: Readonly<{ comment: ReviewCommentV1; labels: Labels }>) {
     const { theme } = useUnistyles();
-    const profile = useProfile();
     const { comment, labels } = props;
     const author = comment.author;
+    const isUserAuthor = author.kind === 'user';
+    const profile = useProfile(
+        isUserAuthor ? selectSavedReviewCommentProfile : selectEmptyReviewCommentProfile,
+        isUserAuthor ? SAVED_REVIEW_COMMENT_PROFILE_KEYS : EMPTY_REVIEW_COMMENT_PROFILE_KEYS,
+    );
     const settled = comment.state === 'resolved' || comment.state === 'dismissed' ? labels.states[comment.state] : undefined;
     const meta = [lineMeta(comment), settled].filter(Boolean).join(' · ') || undefined;
     let mark: React.ReactNode = null;
     let name: string;
     if (author.kind === 'user' && author.userId === profile.id) {
-        mark = <Avatar id={profile.id} imageUrl={getAvatarUrl(profile)} thumbhash={profile.avatar?.thumbhash} size={18} />;
+        mark = <Avatar id={profile.id} imageUrl={profile.imageUrl} thumbhash={profile.thumbhash} size={18} />;
         name = t('detailsSurface.review.draftAuthor');
     } else if (author.kind === 'user') {
         const person = presentSharePrincipal({ ref: { kind: 'account', accountId: author.userId }, viewerAccountId: profile.id });

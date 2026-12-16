@@ -17,9 +17,15 @@ export type FriendsIdentityReadiness = Readonly<{
     gate: FriendsIdentityGate;
 }>;
 
+const FRIENDS_IDENTITY_PROFILE_KEYS = ['username', 'linkedProviders'] as const;
+const selectFriendsIdentityProfile = ({ username, linkedProviders }: ReturnType<typeof useProfile>) => ({
+    username,
+    linkedProviders,
+});
+
 export function useFriendsIdentityReadiness(): FriendsIdentityReadiness {
     // Only the identity facts: the always-mounted Inbox badge reads this, and the rest of the Profile moves with every refetch.
-    const profile = useProfile(({ username, linkedProviders }) => ({ username, linkedProviders }));
+    const profile = useProfile(selectFriendsIdentityProfile, FRIENDS_IDENTITY_PROFILE_KEYS);
     const friendsAllowUsernameSupport = useFriendsAllowUsernameSupport();
     const requiredProviderIdFromServer = useFriendsRequiredIdentityProviderId();
 

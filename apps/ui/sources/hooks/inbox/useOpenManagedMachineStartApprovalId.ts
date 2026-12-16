@@ -8,11 +8,18 @@ import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGen
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useStorage } from '@/sync/domains/state/storageStore';
+import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
-import { selectNewestOpenApprovalSubjectId } from '@/sync/store/domains/artifactInventoryIndex';
+import { selectArtifactInventoryIds, selectNewestOpenApprovalSubjectId } from '@/sync/store/domains/artifactInventoryIndex';
 import { sync } from '@/sync/sync';
 
-const noApprovals = { startId: null, deleteId: null };
+const noApprovals = Object.freeze({ startId: null, deleteId: null });
+const EMPTY_CANDIDATE_IDS: readonly string[] = Object.freeze([]);
+const EMPTY_STORAGE_SCOPE: StorageSubscriptionScope = Object.freeze({});
+const APPROVAL_INDEX_SCOPE: StorageSubscriptionScope = Object.freeze({
+    profileScope: true,
+    artifactInventoryIndex: true,
+});
 
 /** Open review links for a single managed Machine. The review screen opens the body by ID. */
 export function useOpenManagedMachineApprovalIds(
@@ -38,13 +45,20 @@ export function useOpenManagedMachineApprovalIds(
         return sync.observeArtifactInventory(scope, subject.selection, { refreshOnAdmission: true });
     }, [scope?.serverId, scope?.accountId, subject, matchingServer, profilesGeneration, presented]);
 
+    const active = Boolean(subject && matchingServer);
+    const candidateIds = useStorage(useShallow(state => active && subject && areServerAccountScopesEqual(state.profileScope, scope)
+        ? selectArtifactInventoryIds(state.artifactInventoryIndex, subject.selection) : EMPTY_CANDIDATE_IDS),
+        active ? APPROVAL_INDEX_SCOPE : EMPTY_STORAGE_SCOPE);
+    const candidateScope = React.useMemo<StorageSubscriptionScope>(() => active
+        ? { profileScope: true, artifactInventoryIndex: true, artifacts: candidateIds } : EMPTY_STORAGE_SCOPE,
+        [active, candidateIds]);
     return useStorage(useShallow(state => {
         if (!subject || !matchingServer || !areServerAccountScopesEqual(state.profileScope, scope)) return noApprovals;
         return {
             startId: selectNewestOpenApprovalSubjectId(state, subject.startKind),
             deleteId: subject.deleteKind ? selectNewestOpenApprovalSubjectId(state, subject.deleteKind) : null,
         };
-    }));
+    }), candidateScope);
 }
 
 export function useOpenManagedMachineStartApprovalId(
