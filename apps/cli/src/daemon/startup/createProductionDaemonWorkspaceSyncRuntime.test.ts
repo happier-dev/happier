@@ -5925,7 +5925,6 @@ describe('recovered requester cleanup target phase routing', () => {
       createRootOwnershipManager: vi.fn(() => ({ tryAcquire: vi.fn() })),
       resolveRootOwnershipDirectory: vi.fn(() => join(happyHomeDir, 'locks')),
       createPeerIdentityValidator: vi.fn(() => ({ setExpectedSidecarPid: vi.fn(), validate: vi.fn(async () => true) })),
-      createBroker: vi.fn(async () => ({ marker: 'broker' })),
       spawnSidecar: vi.fn(),
       launchLocalAgent: vi.fn(),
       prepareGitTarget: vi.fn(async () => undefined),
@@ -5944,7 +5943,7 @@ describe('recovered requester cleanup target phase routing', () => {
         settleRejecters = [];
         for (const reject of rejecters) reject(warnError);
       }),
-    } as Partial<RuntimeFactories>);
+    });
     onTestFinished(async () => { await production.stop(); });
 
     production.start();
