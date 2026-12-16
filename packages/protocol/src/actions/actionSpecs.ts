@@ -1,3 +1,4 @@
+import type { RequesterAccountContentDemand } from '../auth/accountApiTokenCredentialV1.js';
 import { PROJECT_STARTER_ACTION_SPECS_V1 } from './specs/projectStarters.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { lazyActionSpecArray, lazyActionSpecRecord, memoizeActionSpecValue, registerLoadedActionSpecsModule, type ActionSpecArrayConcat } from './lazyActionSpecValue.js';
@@ -2047,12 +2048,16 @@ export const PUBLIC_ACTION_INPUT_SCHEMAS: ActionSchemaCarriersById<PublicActionI
   PUBLIC_ACTION_SPECS,
 ));
 
-/** Delegate Account content access only for a valid, content-consuming public operation. */
-export function doesExternalActionConsumeRequesterAccountContentV1(request: Readonly<{
+type ExternalRequesterContentDemandInput = Readonly<{
   actionId: string;
   input: unknown;
   target?: ExternalActionTargetV1;
-}>): boolean {
+}>;
+
+/** Derive Account content demand only from a valid, content-consuming public operation. */
+export function readExternalActionRequesterAccountContentDemandV1(
+  request: ExternalRequesterContentDemandInput,
+): RequesterAccountContentDemand {
   const actionId = PublicActionIdSchema.safeParse(request.actionId);
   if (!actionId.success) return false;
   const inputSchema: z.ZodMiniType = PUBLIC_ACTION_INPUT_SCHEMAS[actionId.data];
@@ -2061,7 +2066,11 @@ export function doesExternalActionConsumeRequesterAccountContentV1(request: Read
   return getActionSpec(actionId.data).requesterAccountContentDemandForInput?.(input.data, {
     ...(request.target ? { externalActionTarget: request.target } : {}),
     ...(request.target?.kind === 'session' ? { defaultSessionId: request.target.sessionId } : {}),
-  }) === true;
+  }) ?? false;
+}
+
+export function doesExternalActionConsumeRequesterAccountContentV1(request: ExternalRequesterContentDemandInput): boolean {
+  return readExternalActionRequesterAccountContentDemandV1(request) === true;
 }
 
 export const PUBLIC_ACTION_OUTPUT_SCHEMAS: ActionSchemaCarriersById<PublicActionOutputSchemaById> = lazyActionSpecRecord(() => projectPublicActionOutputSchemas(

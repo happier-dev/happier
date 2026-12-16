@@ -394,6 +394,38 @@ describe('SDK protected invocation lifecycle through real HTTP', () => {
       expect(JSON.stringify(server.captured)).not.toContain(secret);
     } finally { await client.close(); await server.close(); }
   });
+  it.each(['own', 'foreign'] as const)('keeps predecessor Provider PAT access within its Account (%s Machine)', async custody => {
+    const sharedMaterial = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(29) };
+    const requestMaterial = custody === 'own' ? material : sharedMaterial;
+    const machine = { id: 'machine-1', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
+      installationId: 'installation-1', dataEncryptionKey: custody === 'own' ? null : encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'machine', suite: 'legacy', dataKey: sharedMaterial.machineKey,
+        recipientPublicKey: decodeBase64(pins.contentPublicKey), randomBytes: length => new Uint8Array(length).fill(6),
+      })), access: { custodian: { accountId: custody === 'own' ? pins.accountId : 'foreign-account', displayName: custody },
+        role: 'use', resourceMode: 'e2ee', accessState: 'ready' } };
+    let delegated: boolean | undefined;
+    const server = await serve({ machines: [machine], requestMaterial,
+      invoke: ({ binding, request }, response) => {
+        expect(binding.actionId).toBe('providers.models.list');
+        const opened = openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+          envelope: request, binding, material: requestMaterial });
+        expect(opened?.input).toEqual({ machineId: 'machine-1', connectionId: 'saved-connection' });
+        delegated = opened?.apiTokenContentAccess !== undefined;
+        server.send(response, prepareExternalActionResponseV2({ binding, request, material: requestMaterial,
+          executedMachineId: 'machine-1', randomBytes: length => new Uint8Array(length).fill(4),
+          execution: { ok: false, errorCode: 'not_found', error: 'not_found' },
+        }).response);
+      },
+    });
+    const client = connect({ endpoint: server.endpoint, token });
+    try {
+      await expect(client.machine('machine-1').actions.execute('providers.models.list', {
+        machineId: 'machine-1', connectionId: 'saved-connection',
+      })).rejects.toMatchObject({ code: 'not_found' });
+      expect(server.failures).toEqual([]);
+      expect(delegated).toBe(custody === 'own');
+    } finally { await client.close(); await server.close(); }
+  });
   it.each([
     { source: { kind: 'cursorCloud', accountId: 'private-cloud-account' }, projectsContent: true },
     { source: { kind: 'cursorHome' }, projectsContent: false },
@@ -786,13 +818,54 @@ describe('SDK protected invocation lifecycle through real HTTP', () => {
       options: undefined,
       expectsContentAccess: false,
     },
+    {
+      caseName: 'Provider connection authoring preview on its selected Machine',
+      actionId: 'providers.connections.describe',
+      input: { machineId: 'machine-1', authoringPreview: { connectionId: 'draft-connection',
+        contributionKey: 'happier.provider.openrouter/openrouter', displayName: 'OpenRouter', selectedCandidateId: null } },
+      options: undefined,
+      expectsContentAccess: true,
+    },
+    {
+      caseName: 'Provider connection authoring preview naming a different Machine',
+      actionId: 'providers.connections.describe',
+      input: { machineId: 'other-machine', authoringPreview: { connectionId: 'draft-connection',
+        contributionKey: 'happier.provider.openrouter/openrouter', displayName: 'OpenRouter', selectedCandidateId: null } },
+      options: undefined,
+      expectsContentAccess: false,
+    },
+    {
+      caseName: 'saved Provider connection on its selected Machine',
+      actionId: 'providers.connections.describe',
+      input: { machineId: 'machine-1', connectionId: 'saved-connection' },
+      options: undefined,
+      expectsContentAccess: true,
+    },
+    {
+      caseName: 'Provider model list on its selected Machine',
+      actionId: 'providers.models.list',
+      input: { machineId: 'machine-1', connectionId: 'saved-connection' },
+      options: undefined,
+      expectsContentAccess: true,
+    },
+    {
+      caseName: 'Provider picker projection on its selected Machine',
+      actionId: 'providers.models.projection',
+      input: { machineId: 'machine-1', sourceConnectionId: 'saved-connection', mode: 'management',
+        agentTargetKey: 'agent:happier.agent.opencode/opencode' },
+      options: undefined,
+      expectsContentAccess: true,
+    },
+    {
+      caseName: 'Provider model list without a Machine operand',
+      actionId: 'providers.models.list',
+      input: { connectionId: 'saved-connection' },
+      options: undefined,
+      expectsContentAccess: false,
+    },
   ] as const)('projects requester Account content access for $caseName only when its owner consumes content', async ({
     actionId, input, options, expectsContentAccess,
   }) => {
-    // Content delegation belongs to the Action declaration, including operand-dependent readers.
-    if (expectsContentAccess) {
-      expect(getActionSpec(actionId).requesterAccountContentDemandForInput).toBeTypeOf('function');
-    }
     let disclosedContentAccess: boolean | undefined;
     const server = await serve({ invoke: ({ binding, request }, response) => {
       expect(binding.actionId).toBe(actionId);

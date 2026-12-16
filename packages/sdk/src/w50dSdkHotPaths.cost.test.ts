@@ -6,7 +6,7 @@ import { sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/session
 
 import { connect } from './index.js';
 import {
-  doesActionSpecConsumeRequesterAccountContent,
+  readActionSpecRequesterAccountContentDemand,
   getPublicActionInputSchema,
   loadSdkActionSpec,
 } from './actions/loadPublicActionSpec.js';
@@ -73,7 +73,7 @@ describe('W50-D External SDK hot-path cost contracts', () => {
     }
   });
 
-  it('skips full Zod input parsing in doesActionSpecConsumeRequesterAccountContent when spec declares no demand hook', async () => {
+  it('skips full Zod input parsing in readActionSpecRequesterAccountContentDemand when spec declares no demand hook', async () => {
     const spec = await loadSdkActionSpec('machines.list');
     expect(spec).toBeDefined();
     expect(spec!.requesterAccountContentDemandForInput).toBeUndefined();
@@ -81,7 +81,7 @@ describe('W50-D External SDK hot-path cost contracts', () => {
     const inputSchema = getPublicActionInputSchema(spec!);
     const safeParseSpy = vi.spyOn(inputSchema, 'safeParse');
     for (let i = 0; i < 20; i += 1) {
-      expect(doesActionSpecConsumeRequesterAccountContent(spec, {})).toBe(false);
+      expect(readActionSpecRequesterAccountContentDemand(spec, {})).toBe(false);
     }
     // BEFORE: 20 redundant Zod safeParse calls whose parsed output is immediately discarded.
     // AFTER: 0 safeParse calls when requesterAccountContentDemandForInput is absent.

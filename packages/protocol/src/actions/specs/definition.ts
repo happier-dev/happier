@@ -1,3 +1,4 @@
+import type { RequesterAccountContentDemand } from '../../auth/accountApiTokenCredentialV1.js';
 import type { ApprovalActionReference, WorkflowTriggerApprovalLabels } from '../actionApprovalPresentation.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ApprovalInputCustodySchema } from '../../approvals/approvalInputCustody.js';
@@ -456,8 +457,8 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
   /** Original explicit execution demand, read once by child preparation; absent on passive reads. Never serialized. */
   machineRuntimeDemandForInput: z.optional(z.custom<(input: unknown, context: ActionExecutorContext) => ActionMachineRuntimeDemandV1 | null>(
     (value) => typeof value === 'function')),
-  /** Requester content read by this input; transport and replay share this host-private declaration. Never serialized. */
-  requesterAccountContentDemandForInput: z.optional(z.custom<(input: unknown, context: ActionExecutorContext) => boolean>(
+  /** Requester content read by this input. `own-account` is limited to sealed PAT transport. Never serialized. */
+  requesterAccountContentDemandForInput: z.optional(z.custom<(input: unknown, context: ActionExecutorContext) => RequesterAccountContentDemand>(
     (value) => typeof value === 'function')),
   /** Host-private Home projection; domain schemas admit its operands before Account capture. Never serialized. */
   invocationServerIdForInput: z.optional(z.custom<(input: unknown) => string | undefined>((value) => typeof value === 'function')),

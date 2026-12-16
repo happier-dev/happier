@@ -1,4 +1,5 @@
 import type { ActionSpec, ExternalActionTargetV1 } from '@happier-dev/protocol/actions';
+import type { RequesterAccountContentDemand } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 
 export type ActionSchemaParser = Readonly<{
   safeParse(value: unknown):
@@ -73,19 +74,19 @@ export function getPublicActionOutputSchema(
     : spec.outputSchema) as unknown as ActionSchemaParser;
 }
 
-/** Matches `doesExternalActionConsumeRequesterAccountContentV1` for a single loaded ActionSpec. */
-export function doesActionSpecConsumeRequesterAccountContent(
+/** Matches `readExternalActionRequesterAccountContentDemandV1` for a single loaded ActionSpec. */
+export function readActionSpecRequesterAccountContentDemand(
   spec: ActionSpec | undefined,
   input: unknown,
   target?: ExternalActionTargetV1,
-): boolean {
+): RequesterAccountContentDemand {
   if (!isPublicActionSpec(spec) || !spec.requesterAccountContentDemandForInput) return false;
   const parsed = getPublicActionInputSchema(spec).safeParse(input);
   if (!parsed.success) return false;
   return spec.requesterAccountContentDemandForInput(parsed.data, {
     ...(target ? { externalActionTarget: target } : {}),
     ...(target?.kind === 'session' ? { defaultSessionId: target.sessionId } : {}),
-  }) === true;
+  });
 }
 
 /** Matches `projectExternalActionMachineRuntimeDemandV1` for a single loaded ActionSpec. */

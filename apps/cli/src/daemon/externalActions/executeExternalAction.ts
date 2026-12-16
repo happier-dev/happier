@@ -3,10 +3,11 @@ import { openInstalledControllerCodec } from '@/daemon/externalActions/openInsta
 import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { readDaemonHostResourceActionFailure } from '@/rpc/handlers/daemonHostResourceRead';
 import { projectContributedActionFailure } from '@/plugins/runtime/invocation/actions/contributedActionFailure';
-import { doesExternalActionConsumeRequesterAccountContentV1, projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { doesExternalActionConsumeRequesterAccountContentV1, projectExternalActionMachineRuntimeDemandV1, readExternalActionRequesterAccountContentDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { projectExternalActionWorkflowSessionLeafContextV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { allowsApiTokenContentDelegation } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { apiTokenEncryptionAccessRequired, retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
 import type { StoredCredentials } from '@/persistence';
 import { prepareApiTokenDeploymentAccountProjection, projectRequesterTelemetryArtifact } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -650,8 +651,10 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     registryThemeContent = opened.registryThemeContent;
     selectedActionInputDigest = opened.selectedActionInputDigest;
     // Whole-Action transport encryption does not imply Account content custody.
-    decodedTokenContentAccess = doesExternalActionConsumeRequesterAccountContentV1({ actionId: actionId.data,
-      input: opened.input, target: binding.target })
+    const contentDemand = readExternalActionRequesterAccountContentDemandV1({ actionId: actionId.data,
+      input: opened.input, target: binding.target });
+    decodedTokenContentAccess = allowsApiTokenContentDelegation(contentDemand,
+      executionAuthorization?.success === true && apiTokenPrincipal?.accountId === executionAuthorization.data.binding.custodianAccountId)
       ? opened.apiTokenContentAccess : undefined;
     if (decodedTokenContentAccess && (!apiTokenPrincipal || !executionAuthorization?.success
       || executionAuthorization.data.binding.accountEncryptionMode !== 'e2ee')) {

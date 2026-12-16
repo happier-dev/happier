@@ -4,7 +4,7 @@ import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionE
 import type { ActionApprovalRequestCreatedResult, ActionSpec } from '@happier-dev/protocol/actions';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionRequestId';
-import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
+import { allowsApiTokenContentDelegation, API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import type { AccountApiTokenChildCreateRequestV1, AccountApiTokenSelfV1, AccountApiTokensCreateActionOutputV1, AccountApiTokensRevokeActionOutputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
@@ -14,7 +14,7 @@ import type { HttpExchange, HttpResponse, HttpResponseBody } from './http/httpEx
 
 import { createGeneratedActions, MUTATING_PUBLIC_ACTION_IDS } from './actions/generated.js';
 import {
-  doesActionSpecConsumeRequesterAccountContent,
+  readActionSpecRequesterAccountContentDemand,
   getPublicActionInputSchema,
   getPublicActionOutputSchema,
   isPublicActionSpec,
@@ -1137,7 +1137,8 @@ function createClient(
                 } }),
               ));
             }
-            const apiTokenContentAccess = doesActionSpecConsumeRequesterAccountContent(actionSpec, requestInput, target.data)
+            const contentDemand = readActionSpecRequesterAccountContentDemand(actionSpec, requestInput, target.data);
+            const apiTokenContentAccess = allowsApiTokenContentDelegation(contentDemand, usingAccountMaterial)
               ? encryption.apiTokenContentAccess(usingAccountMaterial && writePolicy !== 'invocation' && writePolicy.writeRule === 'current')
               : null;
             protectedInvocation = { material, binding, request: sealExternalActionRequestV2({

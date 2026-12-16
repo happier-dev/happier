@@ -117,6 +117,71 @@ describe('paired terminal Action admission', () => {
         });
     });
 
+    it('delivers a selected own-Machine Provider model read through existing CLI Account admission', async () => {
+        await withConfiguredDaemonTestHome({ prefix: 'happier-cli-own-provider-catalog-' }, async () => {
+            const accountId = 'provider-owner';
+            const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
+                provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+            const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
+            const machineId = 'installed-provider-machine';
+            writeDaemonState({ pid: process.pid, httpPort: 43123, startedAt: Date.now(), startedWithCliVersion: 'test',
+                controlToken: 'provider-control-fixture', machineId, accountId });
+            const actionId = 'providers.models.list';
+            const input = { machineId, connectionId: 'pc_owned' };
+            const home = 'https://home.test';
+            const target = { kind: 'machine', machineId } as const;
+            const keys = nacl.sign.keyPair();
+            const machine = { id: machineId, kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
+                installationId: 'provider-installation', installationPublicKey: Buffer.from(keys.publicKey).toString('base64'),
+                dataEncryptionKey: null, runnerContentKeyBinding: null,
+                access: AccessibleMachineAccessV1Schema.parse({ custodian: { accountId, displayName: 'Owner' },
+                    role: 'manage', resourceMode: 'plain', accessState: 'ready' }) };
+            vi.spyOn(axios, 'get').mockImplementation(async url => {
+                if (url === `${home}/v1/account/encryption`) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+                if (url === `${home}/v1/machines/${machineId}`) return { status: 200, data: { machine } };
+                throw new Error(`Unexpected Home read: ${url}`);
+            });
+            const result = { ok: true, result: { status: 'success', connectionId: input.connectionId, connectionRevision: 7,
+                manualModelPolicy: 'allowed', modelLoadAction: 'descriptor_absent',
+                models: [{ id: 'owned-model', source: 'manual', stale: false, loadState: 'unknown', visibility: 'visible' }] } };
+            const actionPath = `${home}/v1/actions/${actionId}`;
+            const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
+                const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+                expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
+                expect(request).toMatchObject({ machineId, envelope: { v: 1, input, target } });
+                const requestId = request.envelope.requestId;
+                if (url === `${actionPath}/execution-authorization`) {
+                    return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({
+                        v: 1, token: 'provider-read-root', binding: { accountId, custodianAccountId: accountId,
+                            authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
+                            serverIdentityId: 'srv_home', machineId, installationId: machine.installationId,
+                            actionId, requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope) },
+                    }) };
+                }
+                expect(url).toBe(actionPath);
+                expect(request.executionAuthorization?.token).toBe('provider-read-root');
+                const opened = openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
+                    purpose: { kind: 'external_action' }, machineId, installationId: machine.installationId,
+                    serverIdentityId: 'srv_home', installationPrivateKey: keys.secretKey, includeInvocation: true });
+                expect(opened).toMatchObject({ credentials: { token }, invocation: { surface: 'cli', authority: 'present_user' } });
+                return { status: 200, data: { v: 1, actionId, requestId, execution: result } };
+            });
+            const loopback = vi.fn(async (url: unknown) => {
+                if (String(url).endsWith('/ping')) return Response.json({ status: 'ok' });
+                throw new Error(`Unexpected direct daemon execution: ${url}`);
+            });
+            vi.stubGlobal('fetch', loopback);
+            const executor = createCliActionExecutorFromCredentials({
+                credentials, externalActionClient: true, serverId: configuration.activeServerId,
+                serverIdentityId: 'srv_home', serverApiUrl: home, machineId,
+                actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) },
+            });
+            expect(await executor.execute(actionId, input, { surface: 'cli', externalActionTarget: target })).toEqual(result);
+            expect(post.mock.calls.map(([url]) => url)).toEqual([`${actionPath}/execution-authorization`, actionPath]);
+            expect(loopback.mock.calls.some(([url]) => String(url).endsWith('/actions/root/execute'))).toBe(false);
+        });
+    });
+
     it('retains the canonical selector refusal when an explicit terminal Machine conflicts with the envelope', async () => {
         await withConfiguredDaemonTestHome({ prefix: 'happier-cli-terminal-selection-' }, async () => {
             const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 4,

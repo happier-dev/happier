@@ -5231,7 +5231,13 @@ Limited grants retain predecessor v1 access. Each reading Action declares the ho
 `requesterAccountContentDemandForInput(input, ctx)` on its spec. The protocol's
 public-schema-checked predicate derives demand only from that declaration,
 including input and target conditions; omission delegates no content access.
-SDK sealing, receiver ingress and approval replay use the same predicate.
+SDK sealing, receiver ingress and approval replay use the same declaration.
+Provider connection descriptions, model lists and picker reads on the selected
+Machine use the requesting Account's encrypted catalog. Their sealed PAT access
+uses the owning Account's frame, including for predecessor v1 credentials. An
+independent shared Machine frame receives no such access. This declaration is
+specific to sealed PAT transport. Local CLI admission and approval replay keep
+their existing content-proof requirements.
 Plain selected transport carries no token content access and skips the Account
 encryption-access round trip. Deploy, template Copy/Update and reviewed setup Apply consume content, as
 do the Artifact-backed template, deployment and Workflow operations that read or

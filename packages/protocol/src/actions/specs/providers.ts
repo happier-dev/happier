@@ -221,8 +221,13 @@ function providerFields(id: ProviderActionIdV1): readonly ActionInputFieldHint[]
 type ProviderActionSpec<Id extends ProviderActionIdV1> = PreNormalizedActionSpec & Readonly<{
   id: Id; inputSchema: (typeof inputs)[Id]; outputSchema: (typeof outputs)[Id];
 }>;
+const machineProviderCatalogContentDemand: NonNullable<PreNormalizedActionSpec['requesterAccountContentDemandForInput']> = (input, context) => {
+  const target = context.externalActionTarget;
+  return target?.kind === 'machine' && input !== null && typeof input === 'object'
+    && 'machineId' in input && input.machineId === target.machineId ? 'own-account' : false;
+};
 function providerSpec<Id extends ProviderActionIdV1>(id: Id, title: string, summary: string, options: Readonly<{
-  danger?: boolean; read?: boolean; external?: boolean; confirm?: boolean;
+  danger?: boolean; read?: boolean; external?: boolean; confirm?: boolean; machineAccountCatalog?: true;
 }>): ProviderActionSpec<Id> {
   const inputHints = { description: summary, fields: providerFields(id) };
   return {
@@ -236,6 +241,7 @@ function providerSpec<Id extends ProviderActionIdV1>(id: Id, title: string, summ
       return Object.keys(parsed.data).every(key => displayKeys.has(key)) ? 'safe' as const : 'danger' as const;
     } } : {}),
     sideEffectClass: options.external ? 'external' : options.read ? 'read' : 'write',
+    ...(options.machineAccountCatalog ? { requesterAccountContentDemandForInput: machineProviderCatalogContentDemand } : {}),
     requiredAuthority: 'account_automation', executionPlacement: isProviderActionMachineRequiredV1({ actionId: id }) ? 'machine' : 'account', placements: [],
     executionPlacementForInput: input => isProviderActionMachineRequiredV1(parseProviderActionRequestV1(id, input)) ? 'machine' : 'account',
     executionPlacements: resolveProviderActionExecutionPlacementsV1(id),
@@ -268,7 +274,7 @@ function createProviderActionSpecsV1() {
   providerSpec('providers.gateways.choose', 'Choose a gateway contribution',
     'Choose an admitted gateway contribution without creating a connection. Several candidates require an explicit qualified contribution key.', { read: true }),
   providerSpec('providers.connections.describe', 'List Provider connections',
-    'See saved Account Providers, with optional setup and readiness on a machine.', { read: true }),
+    'See saved Account Providers, with optional setup and readiness on a machine.', { read: true, machineAccountCatalog: true }),
   providerSpec('providers.connections.create_contribution', 'Add Provider from a plugin',
     'Connect a Provider that an installed plugin offers.', { danger: true }),
   providerSpec('providers.connections.create_custom', 'Add custom Provider',
@@ -290,9 +296,9 @@ function createProviderActionSpecsV1() {
   providerSpec('providers.connections.secrets.bind', 'Choose Provider credential',
     'Choose which saved secret a Provider connection signs in with.', { danger: true }),
   providerSpec('providers.models.list', 'List Provider models',
-    'See the models a Provider connection offers.', { read: true }),
+    'See the models a Provider connection offers.', { read: true, machineAccountCatalog: true }),
   providerSpec('providers.models.projection', 'Read models in the model picker',
-    'See the models the model picker shows for an agent, across its Providers.', { read: true }),
+    'See the models the model picker shows for an agent, across its Providers.', { read: true, machineAccountCatalog: true }),
   providerSpec('providers.models.refresh', 'Refresh Provider models',
     'Ask a Provider for its current list of models.', { danger: true, external: true }),
   providerSpec('providers.models.manual.add', 'Add Provider models by name',
