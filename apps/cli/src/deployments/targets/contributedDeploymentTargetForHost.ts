@@ -76,7 +76,8 @@ type Host = Readonly<{
     resolveRequesterIdentity: import('../readDeploymentSourceIntentForHost').DeploymentSourceRequesterIdentityResolver;
     acquirePluginRuntimeRegistryLease?(): Promise<PluginRuntimeRegistryLease>;
     executeSourceReadAction?: ExecuteScmSourceReadAction;
-    readEnvironment(request: Readonly<{ environmentId: string; targetLinkId?: string; context: ActionExecutorContext }>): Promise<DeploymentEnvironmentDetailV1>;
+    readEnvironment(request: Readonly<{ environmentId: string; targetLinkId?: string; context: ActionExecutorContext }>,
+        metadata?: EnvironmentMetadata): Promise<DeploymentEnvironmentDetailV1>;
     readEnvironmentMetadata(request: Pick<ScopeRequest, 'environmentId' | 'context'>): Promise<EnvironmentMetadata>;
     readTargetLink(link: DeploymentTargetLinkHeaderV1, context: ActionExecutorContext): Promise<DeploymentTargetRoleEnvironment['targetLinks'][number]>;
     readReceipt(request: Readonly<{ environmentId: string; deploymentId: string; context: ActionExecutorContext }>): Promise<DeploymentReceiptDetailV1>;
@@ -505,7 +506,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             const content = readContributedReceiptContent(receipt.content);
             const providerDeploymentId = readProviderDeploymentCancellationIdV1(content);
             if (!providerDeploymentId) return null;
-            const environment = await host.readEnvironment({ environmentId, targetLinkId: link.id, context: request.context });
+            const environment = await host.readEnvironment({ environmentId, targetLinkId: link.id, context: request.context }, metadata);
             return await withRole<HostReviewedChildrenPreparationV1 | null>({ environmentId,
                 targetLinkId: link.id, context: request.context }, environment, 'cancel', async scope => {
                 // Home advances the exact revision once. Its acknowledgement selects the one caller

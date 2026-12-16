@@ -53,7 +53,8 @@ export function createDaemonDeploymentChildExecutor(host: OwnServerDeploymentTar
     domainNative: ReturnType<typeof import('./targets/ownServer/ownServerDomainNative').createOwnServerDomainNative>;
     teardown: ReturnType<typeof import('./targets/ownServer/teardown').createOwnServerTeardownForHost>['executeNative'];
     assertCurrent(context: ActionExecutorContext): Promise<void>;
-    prepareCandidate(request: DaemonDeploymentCandidateRequest): Promise<DaemonDeploymentCandidateResult>;
+    prepareCandidate(request: DaemonDeploymentCandidateRequest,
+        observedEnvironment?: Awaited<ReturnType<OwnServerDeploymentTargetHostInput['readEnvironment']>>): Promise<DaemonDeploymentCandidateResult>;
     dataRole?(job: Extract<DeploymentChildRpcV1, { kind: 'dataRole' }>, context: ActionExecutorContext): Promise<unknown>;
     snapshot?(job: Extract<DeploymentChildRpcV1, { kind: 'snapshot' }>, context: ActionExecutorContext): Promise<unknown>;
 }>) {
@@ -140,7 +141,7 @@ export function createDaemonDeploymentChildExecutor(host: OwnServerDeploymentTar
                     || readInstallationIdentityIfExistsSync()?.installationId !== job.installationId) return failure('target_mismatch');
                 if (semanticRoot && semanticRoot.targetLinkId === undefined
                     && environment.environment.runtimeTargetLinkId !== job.input.targetLinkId) return failure('target_mismatch');
-                return await ports.prepareCandidate({ ...job.input, context });
+                return await ports.prepareCandidate({ ...job.input, context }, environment);
             }
             if (job.kind === 'review') {
                 if (readInstallationIdentityIfExistsSync()?.installationId !== job.installationId) return failure('target_mismatch');

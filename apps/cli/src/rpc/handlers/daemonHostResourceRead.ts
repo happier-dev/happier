@@ -183,10 +183,14 @@ export function createDaemonHostResourceRead(input: Readonly<{
                     await lease?.release();
                     throw new PluginError({ code: 'service_unavailable' });
                 }
+                let lastDigest: string | undefined;
                 const onChange = projection.subscribe(() => {
                     if (signal.aborted) return;
-                    void readAdmitted(reference, machineId, context).then(value => {
-                        if (!signal.aborted) emit(value.digest);
+                    void readAdmitted(reference, machineId, context).then(async value => {
+                        if (signal.aborted || value.digest === lastDigest) return;
+                        lastDigest = value.digest;
+                        await emit(value.digest, [{ contentType: 'application/json',
+                            bytesBase64: value.bytes.toString('base64'), digest: value.digest }]);
                     }).catch(error => {
                         if (!signal.aborted) end({ code: 'unavailable',
                             diagnostics: [isPluginError(error) ? error.code : 'plugin_resource_unavailable'] });
@@ -195,6 +199,7 @@ export function createDaemonHostResourceRead(input: Readonly<{
                     ...(reference.input.domainIds ? { domainIds: reference.input.domainIds } : {}) });
                 try {
                     const initial = await readAdmitted(reference, machineId, context);
+                    lastDigest ??= initial.digest;
                     return { digest: initial.digest, ...initialDelivery(initial),
                         async dispose() { onChange.dispose(); await lease.release(); } };
                 } catch (error) { onChange.dispose(); await lease.release(); throw error; }

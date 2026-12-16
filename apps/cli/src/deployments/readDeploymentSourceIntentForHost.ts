@@ -228,7 +228,9 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
         ...(authorization ? { authorization, effectActionId: readHostAdmittedReviewedChildV1(request.context)?.actionId
             ?? childActionId ?? authorization.binding.actionId } : { credentials: host.credentials }),
         serverId: host.serverId, signal, assertCurrentAuthority: assertAuthority,
-        selection: { kinds: ['workspace-ref'], serverId: host.serverId },
+        selection: folder
+            ? { key: { kind: 'workspace-ref', serverId: host.serverId, id: folder.workspaceId } }
+            : { kinds: ['workspace-ref'], serverId: host.serverId },
     })) : undefined;
     const machineCheckouts = rows?.snapshot.workspaceRefs.filter(ref => ref.serverId === host.serverId
         && ref.machineId === host.machineId) ?? [];

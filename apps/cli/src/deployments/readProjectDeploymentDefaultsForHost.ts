@@ -1,10 +1,11 @@
 import axios from '@/api/client/credentialAxios';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
   ProjectDeploymentDefaultsOutputV1Schema,
   type ProjectDeploymentDefaultsOutputV1,
 } from '@happier-dev/protocol/projects/projectDeploymentDefaultsV1';
+import { readHomeStorageRefusal } from './deploymentFailure';
 
 /** The Source's deployment-defaults reference, read under the invoking Action's own Home authority. */
 export async function readProjectDeploymentDefaultsForHost(
@@ -42,5 +43,28 @@ export async function readProjectDeploymentDefaultsForHost(
     signal: context.signal,
     validateStatus: () => true,
   });
-  return ProjectDeploymentDefaultsOutputV1Schema.parse(response.data);
+  const storageRefusal = readHomeStorageRefusal(response);
+  if (storageRefusal) return storageRefusal;
+  const parsed = ProjectDeploymentDefaultsOutputV1Schema.safeParse(response.data);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      errorCode: 'project_defaults_unavailable',
+      error: 'project_defaults_unavailable',
+    };
+  }
+  if (!parsed.data.ok) {
+    return {
+      ok: false,
+      errorCode: parsed.data.error,
+      error: parsed.data.error,
+      failureCause: readActionFailureCauseV1({
+        phase: 'deployment.project_defaults.read',
+        errorClass: 'HttpStatusError',
+        errorCode: parsed.data.error,
+        httpStatus: response.status,
+      }),
+    };
+  }
+  return parsed.data;
 }

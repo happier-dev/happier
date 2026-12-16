@@ -1,7 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import axios from '@/api/client/credentialAxios';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
-import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { type DeploymentBackupConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createDaemonDeploymentActionDeps } from './createDaemonDeploymentActionDeps';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 
 function fixture() {
@@ -63,5 +68,226 @@ describe('Environment backup occurrence projection', () => {
         f.removeTarget();
         await expect(readDeploymentEnvironmentForHost(f.request, f.host)).rejects.toMatchObject({ code: 'deployment_unavailable' });
         expect(f.counts).toEqual({ metadata: 1, content: 1 });
+    });
+});
+
+describe('F18(1): deployments.environments.get canonical routing across daemon and CLI', () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    it('honors BOTH linkCoordinatesForPlugin and includeTelemetryFunnel through daemon and CLI', async () => {
+        const detail = createDeploymentEnvironmentDetailV1();
+        detail.environment.serverId = 'home';
+        const link = createDeploymentTargetLinkHeaderV1({ activeDeploymentId: 'capture-a' });
+        const pluginLink = createDeploymentTargetLinkHeaderV1({
+            id: 'plugin-link',
+            role: 'data',
+            targetKind: 'platform',
+            machines: [],
+            members: [],
+            contentArtifactId: 'artifact-plugin-link',
+            source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.vercel', localId: 'vercel' } },
+        });
+        detail.environment.runtimeTargetLinkId = link.id;
+        const backup: DeploymentBackupConfigurationV1 = {
+            configRevision: 2, destinationRef: { pluginId: 'example.backups', localId: 'repository' }, occurrenceId: 'installed',
+            config: { path: '/backups/app' }, credentialBindings: [],
+            sources: [{ kind: 'volume', sourceId: 'data', service: 'app', volume: 'data', consistency: 'stopDuringCopy' }],
+            ownership: { environmentId: detail.environment.id, prefix: 'app' }, retention: { kind: 'keepEverything' },
+        };
+        const { configRevision: _configRevision, ...backupPolicy } = backup;
+        detail.content.backup = backup;
+        detail.content.telemetryFunnel = {
+            revision: 1,
+            steps: [{ event: 'page.viewed' }, { event: 'user.signed_up' }],
+        };
+        const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+        const artifactBody = encodePlainArtifactStoredContent({ body: JSON.stringify(detail.content) });
+        const artifactHeader = encodePlainArtifactStoredContent({
+            kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
+            title: detail.content.name,
+        });
+        const encryptionCurrentness = createAccountEncryptionCurrentnessFixture({ mode: 'plain' });
+        vi.spyOn(axios, 'request').mockImplementation(async config => {
+            const url = new URL(String(config.url));
+            if (url.pathname === `/v1/deployments/environments/${detail.environment.id}`) {
+                return {
+                    status: 200,
+                    data: {
+                        ok: true,
+                        environment: detail.environment,
+                        targetLinks: [link, pluginLink],
+                    },
+                };
+            }
+            if (url.pathname === `/v1/artifacts/${pluginLink.contentArtifactId}`) {
+                return {
+                    status: 200,
+                    data: {
+                        id: pluginLink.contentArtifactId,
+                        header: encodePlainArtifactStoredContent({ kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Vercel' }),
+                        headerVersion: 1,
+                        body: encodePlainArtifactStoredContent({
+                            body: JSON.stringify({
+                                credentialPrincipal: {
+                                    kind: 'account',
+                                    accountId: 'owner',
+                                    purpose: {
+                                        consumer: { pluginId: 'happier.deploy.vercel', localId: 'vercel' },
+                                        purpose: 'deploy.manage',
+                                    },
+                                    target: {
+                                        kind: 'account',
+                                        account: {
+                                            service: { pluginId: 'happier.deploy.vercel', localId: 'vercel' },
+                                            accountId: 'provider',
+                                        },
+                                    },
+                                },
+                                providerIdentity: {
+                                    providerAccountId: 'a'.repeat(32),
+                                    providerResourceId: 'prj_vercel_1',
+                                    providerEnvironment: 'production',
+                                },
+                                providerEnvironment: {
+                                    kind: 'native',
+                                    selection: { kind: 'project', projectId: 'prj_vercel_1' },
+                                },
+                            }),
+                        }),
+                        bodyVersion: 1,
+                        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                        seq: 1,
+                        createdAt: 1,
+                        updatedAt: 1,
+                        ownerAccountId: 'owner',
+                        access: 'owner',
+                        publicAudience: 'none',
+                        encryptionMode: 'plain',
+                    },
+                };
+            }
+            if (url.pathname === '/v1/account/encryption/currentness') return { status: 200, data: encryptionCurrentness };
+            if (url.pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
+            throw new Error(`Unexpected axios.request ${url.toString()}`);
+        });
+        vi.spyOn(axios, 'get').mockImplementation(async rawUrl => {
+            const url = new URL(String(rawUrl));
+            if (url.pathname === `/v1/artifacts/${detail.environment.contentArtifactId}`) {
+                return {
+                    status: 200,
+                    data: {
+                        id: detail.environment.contentArtifactId,
+                        header: artifactHeader,
+                        headerVersion: 1,
+                        body: artifactBody,
+                        bodyVersion: 1,
+                        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                        seq: 1,
+                        createdAt: 1,
+                        updatedAt: 1,
+                        ownerAccountId: 'owner',
+                        access: 'owner',
+                        publicAudience: 'none',
+                        encryptionMode: 'plain',
+                    },
+                };
+            }
+            if (url.pathname === `/v1/artifacts/${pluginLink.contentArtifactId}`) {
+                return {
+                    status: 200,
+                    data: {
+                        id: pluginLink.contentArtifactId,
+                        header: encodePlainArtifactStoredContent({ kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Vercel' }),
+                        headerVersion: 1,
+                        body: encodePlainArtifactStoredContent({
+                            body: JSON.stringify({
+                                credentialPrincipal: {
+                                    kind: 'account',
+                                    accountId: 'owner',
+                                    purpose: {
+                                        consumer: { pluginId: 'happier.deploy.vercel', localId: 'vercel' },
+                                        purpose: 'deploy.manage',
+                                    },
+                                    target: {
+                                        kind: 'account',
+                                        account: {
+                                            service: { pluginId: 'happier.deploy.vercel', localId: 'vercel' },
+                                            accountId: 'provider',
+                                        },
+                                    },
+                                },
+                                providerIdentity: {
+                                    providerAccountId: 'a'.repeat(32),
+                                    providerResourceId: 'prj_vercel_1',
+                                    providerEnvironment: 'production',
+                                },
+                                providerEnvironment: {
+                                    kind: 'native',
+                                    selection: { kind: 'project', projectId: 'prj_vercel_1' },
+                                },
+                            }),
+                        }),
+                        bodyVersion: 1,
+                        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                        seq: 1,
+                        createdAt: 1,
+                        updatedAt: 1,
+                        ownerAccountId: 'owner',
+                        access: 'owner',
+                        publicAudience: 'none',
+                        encryptionMode: 'plain',
+                    },
+                };
+            }
+            if (url.pathname === '/v1/account/encryption/currentness') return { status: 200, data: encryptionCurrentness };
+            if (url.pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
+            throw new Error(`Unexpected axios.get ${url.toString()}`);
+        });
+
+        // 1. Daemon path: must forward linkCoordinatesForPlugin AND return telemetryFunnel + targetLinkCoordinates.
+        const daemonDeps = createDaemonDeploymentActionDeps({
+            credentials: { token, encryption: null },
+            serverId: 'home',
+            serverHttpBaseUrl: 'https://home.test',
+            machineId: 'machine-a',
+            resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }),
+            runtime: { async acquire() { throw new Error('unused'); } },
+        });
+        const daemonResult = await daemonDeps.deploymentAction('deployments.environments.get', {
+            serverId: 'home',
+            environmentId: detail.environment.id,
+            backupPolicy,
+            includeTelemetryFunnel: true,
+            linkCoordinatesForPlugin: 'happier.deploy.vercel',
+        }, { runtimeAccountId: 'owner' });
+
+        expect(daemonResult, JSON.stringify(daemonResult)).toMatchObject({
+            ok: true,
+            telemetryFunnel: detail.content.telemetryFunnel,
+            targetLinkCoordinates: [{ targetLinkId: pluginLink.id, providerIdentity: { providerResourceId: 'prj_vercel_1' } }],
+        });
+
+        // 2. CLI path: must honor includeTelemetryFunnel (even without backupPolicy) AND linkCoordinatesForPlugin.
+        const cliDeps = createCliActionDeps({
+            token,
+            credentials: { token, encryption: null },
+            serverHttpBaseUrl: 'https://home.test',
+            serverId: 'home',
+            sessionId: 'cli-test',
+            mode: 'plain',
+            ctx: null,
+        });
+        const cliResult = await cliDeps.deploymentAction!('deployments.environments.get', {
+            serverId: 'home',
+            environmentId: detail.environment.id,
+            includeTelemetryFunnel: true,
+            linkCoordinatesForPlugin: 'happier.deploy.vercel',
+        }, { runtimeAccountId: 'owner' });
+
+        expect(cliResult, JSON.stringify(cliResult)).toMatchObject({
+            ok: true,
+            telemetryFunnel: detail.content.telemetryFunnel,
+            targetLinkCoordinates: [{ targetLinkId: pluginLink.id, providerIdentity: { providerResourceId: 'prj_vercel_1' } }],
+        });
     });
 });

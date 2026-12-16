@@ -161,7 +161,7 @@ import { executePreviewTemplateCreationForHost, type PreviewTemplateCreationPlan
 import type { HostReviewedChildrenPreparationV1 } from '@happier-dev/protocol/actions/executor/types';
 import { readDeploymentTemplateDeployIntentV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { openEnvironmentArtifactWithCustodianFallback } from './openEnvironmentArtifactForHost';
-import { readDeploymentEnvironmentForHost, requireOpenedDeploymentEnvironmentForHost, type OpenedDeploymentEnvironmentDetailV1 } from './readEnvironmentForHost';
+import { executeOpenedDeploymentEnvironmentGetForHost, readDeploymentEnvironmentForHost, requireOpenedDeploymentEnvironmentForHost, type OpenedDeploymentEnvironmentDetailV1 } from './readEnvironmentForHost';
 import {
     readDeploymentEnvironmentListPreviewHeadsForHost,
     readDeploymentPreviewHeadForHost,
@@ -416,8 +416,16 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
     const openReceipt = async (deployment: DeploymentReceiptHeaderV1, context: ActionExecutorContext): Promise<DeploymentReceiptDetailV1> => {
         return openDeploymentReceiptForHost(deployment, context, { open, assertCurrent });
     };
-    const readEnvironmentMetadata = async ({ environmentId, context }: Readonly<{ environmentId: string; context: ActionExecutorContext }>) => {
-        const loaded = await storage('deployments.environments.get', { serverId: host.serverId, environmentId }, context);
+    const readEnvironmentMetadata = async ({ environmentId, linkCoordinatesForPlugin, context }: Readonly<{
+        environmentId: string;
+        linkCoordinatesForPlugin?: string;
+        context: ActionExecutorContext;
+    }>) => {
+        const loaded = await storage('deployments.environments.get', {
+            serverId: host.serverId,
+            environmentId,
+            ...(linkCoordinatesForPlugin === undefined ? {} : { linkCoordinatesForPlugin }),
+        }, context);
         if ('ok' in loaded && !loaded.ok && 'errorCode' in loaded) return refuse(loaded);
         const detail = DeploymentEnvironmentGetResultV1Schema.parse(loaded);
         if (!detail.ok) return refuse(detail.error);
@@ -1549,7 +1557,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         snapshot: nativeSnapshot.executeChild,
         dataRole: dataRoleBindings.executeChild,
         teardown: ownServerTeardown.executeNative,
-        prepareCandidate: (request): Promise<DaemonDeploymentCandidateResult> => deps.prepareDeployCandidate(request) });
+        prepareCandidate: (request, observedEnvironment): Promise<DaemonDeploymentCandidateResult> => deps.prepareDeployCandidate(request, observedEnvironment) });
     const nativeReads = createOwnServerDeploymentReads({ ...targetHost, readEnvironmentMetadata,
         readRetentionHeaders: targetHostReaders.readRetentionHeaders,
         async openReceipt(deployment, context) {
@@ -1741,6 +1749,18 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             ? await host.acquirePluginRuntimeRegistryLease() : tryAcquireAuthoritativePluginRuntimeRegistryLease();
         const current = admitted?.current ?? lease?.registry.currentDomainEdgeObservation;
         const proof = current?.readProof(environment.id, link.id);
+        const validateEdgeProofWithDomain = (candidate: NonNullable<typeof proof>, domain: DeploymentDomainHeaderV1 | undefined) => {
+            let validObservation: typeof candidate.observation | null = candidate.observation;
+            if (environment.ingress?.kind !== 'edgeCaddy'
+                || candidate.observation.machineId !== environment.ingress.edgeMachineId
+                || candidate.observation.targetLinkRevision !== link.revision
+                || !domain || domain.id !== candidate.domainId
+                || domain.environmentId !== environment.id || domain.targetLinkId !== link.id
+                || domain.revision !== candidate.domainRevision
+                || domain.deletedAtMs !== undefined) validObservation = null;
+            if (!validObservation) current?.withdrawDomain(environment.id, candidate.domainId);
+            return { observation: validObservation } as const;
+        };
         const validateEdgeProof = async (candidate: NonNullable<typeof proof>) => {
             let validObservation: typeof candidate.observation | null = candidate.observation;
             if (environment.ingress?.kind !== 'edgeCaddy'
@@ -1757,10 +1777,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         return { error: failure(domain.error) } as const;
                     }
                     validObservation = null;
-                } else if (domain.environmentId !== environment.id || domain.domain.id !== candidate.domainId
-                    || domain.domain.environmentId !== environment.id || domain.domain.targetLinkId !== link.id
-                    || domain.domain.revision !== candidate.domainRevision
-                    || domain.domain.deletedAtMs !== undefined) validObservation = null;
+                } else if (domain.environmentId !== environment.id) validObservation = null;
+                else return validateEdgeProofWithDomain(candidate, domain.domain);
             }
             if (!validObservation) current?.withdrawDomain(environment.id, candidate.domainId);
             return { observation: validObservation } as const;
@@ -1774,32 +1792,51 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             const uniqueDomainIds = [...new Set(request.domainIds)];
             const admittedDomains = admitted?.domains
                 ? new Map(admitted.domains.map(domain => [domain.id, domain])) : undefined;
-            const resolvedDomains = admittedDomains
-                ? uniqueDomainIds.map(domainId => {
-                    const domain = admittedDomains.get(domainId);
-                    return domain ? { kind: 'ok' as const, domainId, domain } : { kind: 'absent' as const, domainId };
-                })
-                : await mapWithConcurrency(uniqueDomainIds, 6, async domainId => {
+            let listedDomains: Map<string, DeploymentDomainHeaderV1> | undefined;
+            let listOutcome: Readonly<{ kind: 'absent' }> | Readonly<{ kind: 'error'; errorCode: string }> | undefined;
+            if (!admittedDomains && (uniqueDomainIds.length > 0 || proof !== undefined)) {
+                const domains = new Map<string, DeploymentDomainHeaderV1>();
+                let cursor: string | undefined;
+                do {
                     context.signal?.throwIfAborted();
-                    const loaded = await storage('deployments.domains.get', { serverId: host.serverId,
-                        environmentId: environment.id, domainId }, context);
-                    if ('errorCode' in loaded) {
-                        current?.withdrawDomain(environment.id, domainId);
-                        return { kind: 'error' as const, domainId, result: loaded };
+                    const raw = await storage('deployments.domains.list', { serverId: host.serverId,
+                        environmentId: environment.id, ...(cursor ? { cursor } : {}) }, context);
+                    if ('errorCode' in raw) {
+                        listOutcome = { kind: 'error', errorCode: raw.errorCode };
+                        break;
                     }
-                    const parsed = DeploymentDomainMutationResultV1Schema.parse(loaded);
-                    if (!parsed.ok) {
-                        current?.withdrawDomain(environment.id, domainId);
-                        if (parsed.error === 'deployment_unavailable') return { kind: 'absent' as const, domainId };
-                        return { kind: 'error' as const, domainId, result: failure(parsed.error) };
+                    const page = DeploymentActionOutputSchemasV1['deployments.domains.list'].parse(raw);
+                    if (!page.ok) {
+                        listOutcome = page.error === 'deployment_unavailable'
+                            ? { kind: 'absent' }
+                            : { kind: 'error', errorCode: failure(page.error).errorCode };
+                        break;
                     }
-                    if (parsed.environmentId !== environment.id) return { kind: 'absent' as const, domainId };
-                    return { kind: 'ok' as const, domainId, domain: parsed.domain };
+                    if (page.environmentId !== environment.id) {
+                        listOutcome = { kind: 'absent' };
+                        break;
+                    }
+                    for (const domain of page.domains) domains.set(domain.id, domain);
+                    cursor = page.nextCursor ?? undefined;
+                } while (cursor);
+                if (!listOutcome) listedDomains = domains;
+            }
+            const knownDomains = admittedDomains ?? listedDomains;
+            const resolvedDomains = listOutcome
+                ? uniqueDomainIds.map(domainId => {
+                    current?.withdrawDomain(environment.id, domainId);
+                    return listOutcome.kind === 'error'
+                        ? { kind: 'error' as const, domainId, errorCode: listOutcome.errorCode }
+                        : { kind: 'absent' as const, domainId };
+                })
+                : uniqueDomainIds.map(domainId => {
+                    const domain = knownDomains?.get(domainId);
+                    return domain ? { kind: 'ok' as const, domainId, domain } : { kind: 'absent' as const, domainId };
                 });
             for (const entry of resolvedDomains) {
                 if (entry.kind === 'error') {
-                    domainHealthRefusals.push({ domainId: entry.domainId, reason: entry.result.errorCode });
-                    if (proof?.domainId === entry.domainId) observationUnavailableReason = entry.result.errorCode;
+                    domainHealthRefusals.push({ domainId: entry.domainId, reason: entry.errorCode });
+                    if (proof?.domainId === entry.domainId) observationUnavailableReason = entry.errorCode;
                     continue;
                 }
                 if (entry.kind === 'absent') {
@@ -1831,9 +1868,16 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     && proof.observation.machineId === environment.ingress.edgeMachineId) observation = proof.observation;
             }
             if (proof && !uniqueDomainIds.includes(proof.domainId)) {
-                const checked = await validateEdgeProof(proof);
-                if ('error' in checked && checked.error !== undefined) observationUnavailableReason = checked.error.errorCode;
-                else observation = checked.observation;
+                if (listOutcome) {
+                    current?.withdrawDomain(environment.id, proof.domainId);
+                    if (listOutcome.kind === 'error') observationUnavailableReason = listOutcome.errorCode;
+                } else if (listedDomains) {
+                    observation = validateEdgeProofWithDomain(proof, listedDomains.get(proof.domainId)).observation;
+                } else {
+                    const checked = await validateEdgeProof(proof);
+                    if ('error' in checked) observationUnavailableReason = checked.error.errorCode;
+                    else observation = checked.observation;
+                }
             }
             await assertHttpAuthority(context);
             return DeploymentActionOutputSchemasV1['deployments.health.current'].parse({ ok: true,
@@ -1844,7 +1888,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         let observation = null;
         if (proof) {
             const checked = await validateEdgeProof(proof);
-            if ('error' in checked && checked.error !== undefined) return checked.error;
+            if ('error' in checked) return checked.error;
             observation = checked.observation;
         }
         await assertHttpAuthority(context);
@@ -2347,19 +2391,14 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             } catch (error) { return failure(request.context.signal?.aborted ? 'cancelled' : errorCode(error), error); }
         },
         deploymentAction: (async (actionId, input, context, creationReview = undefined) => {
-            if (actionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 &&
-                (('backupPolicy' in input && input.backupPolicy !== undefined) ||
-                    ('includeTelemetryFunnel' in input && input.includeTelemetryFunnel === true))) {
-                const selected = DeploymentActionInputSchemasV1[DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1].safeParse(input);
-                if (!selected.success) return failure('invalid_parameters');
-                if (selected.data.serverId !== host.serverId) return failure('server_scope_mismatch');
-                try {
-                    const { content, ...detail } = await readDeploymentEnvironmentForHost({ ...selected.data, context }, {
-                        readMetadata: readEnvironmentMetadata, open, assertCurrent,
-                    });
-                    return DeploymentEnvironmentGetResultV1Schema.parse({ ok: true, ...detail,
-                        ...(selected.data.includeTelemetryFunnel ? { telemetryFunnel: content.telemetryFunnel ?? null } : {}) });
-                } catch (error) { return failure(context.signal?.aborted ? 'cancelled' : errorCode(error), error); }
+            if (actionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1) {
+                const opened = await executeOpenedDeploymentEnvironmentGetForHost(input, context, {
+                    expectedServerId: host.serverId,
+                    readMetadata: request => readEnvironmentMetadata(request),
+                    open,
+                    assertCurrent,
+                });
+                if (opened) return opened;
             }
             if (actionId === DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1) {
                 const selected = DeploymentBackupConfigureInputV1Schema.safeParse(input);

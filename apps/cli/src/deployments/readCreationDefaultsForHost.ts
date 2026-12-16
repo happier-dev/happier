@@ -1,6 +1,5 @@
 import { recordFailureCause } from '@/diagnostics/recordFailureCause';
-import axios from '@/api/client/credentialAxios';
-import { ProjectDeploymentDefaultsOutputV1Schema, ProjectDeploymentDefaultsPayloadV1Schema } from '@happier-dev/protocol/projects/projectDeploymentDefaultsV1';
+import { ProjectDeploymentDefaultsPayloadV1Schema } from '@happier-dev/protocol/projects/projectDeploymentDefaultsV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { DeploymentEnvironmentGetResultV1, DeploymentEnvironmentUpdateInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentTemplateInstantiationReviewV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
@@ -11,10 +10,9 @@ import { getActiveAccountSettingsSnapshot, type ActiveAccountSettingsSnapshot } 
 import type { StoredCredentials } from '@/persistence';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createCliProjectSourceActionDeps } from '@/session/actions/projectSourceActionDeps';
-import { createActionExecuteFailureError, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { createHttpStatusError } from '@/api/client/httpStatusError';
+import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { readHomeStorageRefusal } from './deploymentFailure';
+import { readProjectDeploymentDefaultsForHost } from './readProjectDeploymentDefaultsForHost';
 
 const refuse = (failure: string | ActionExecuteFailure): never => {
     const code = typeof failure === 'string' ? failure : failure.errorCode;
@@ -118,24 +116,17 @@ export async function readDeploymentCreationDefaultInputsForHost(
 ): Promise<DeploymentCreationDefaultInputsForHost> {
     await host.assertCurrent(request.context);
     if (request.context.runtimeAccountId && request.context.runtimeAccountId !== host.accountId) return refuse('action_forbidden');
-    const serverId = request.context.externalActionExecutionAuthorization?.binding.serverIdentityId ?? host.serverId;
     let projectDefaults: DeploymentCreationDefaultInputsForHost['projectDefaults'];
     let account: DeploymentCreationDefaultInputsForHost['account'];
     let reviewBasis: DeploymentCreationDefaultInputsForHost['reviewBasis'];
     if (request.projectSourceId !== undefined) {
-        const path = `/v1/projects/${encodeURIComponent(request.projectSourceId)}/deployment-defaults?serverId=${encodeURIComponent(serverId)}`;
-        const response = await axios.request<unknown>({ method: 'GET', url: `${host.serverHttpBaseUrl}${path}`,
-            headers: await host.headers(request.context, request.actionId ?? 'deployments.templates.instantiate', { method: 'GET', path }),
-            signal: request.context.signal, validateStatus: () => true });
-        const storageRefusal = readHomeStorageRefusal(response);
-        if (storageRefusal) return refuse(storageRefusal);
-        const parsed = ProjectDeploymentDefaultsOutputV1Schema.safeParse(response.data);
-        if (!parsed.success) return refuse('project_defaults_unavailable');
-        if (!parsed.data.ok) return refuse({ ok: false, errorCode: parsed.data.error, error: parsed.data.error,
-            failureCause: projectActionFailureCauseV1(
-                createHttpStatusError(response.status, parsed.data.error, parsed.data.error), 'deployment.project_defaults.read'),
-        });
-        const metadata = parsed.data;
+        const metadata = await readProjectDeploymentDefaultsForHost(
+            { homeId: host.serverId, serverHttpBaseUrl: host.serverHttpBaseUrl, headers: host.headers },
+            request.projectSourceId,
+            request.context,
+            request.actionId ?? 'deployments.templates.instantiate',
+        );
+        if (!metadata.ok) return refuse('errorCode' in metadata ? metadata : metadata.error);
         if (metadata.projectSourceId !== request.projectSourceId || metadata.sourceRevision !== request.sourceRevision) return refuse('project_defaults_conflict');
         if (metadata.content) {
             const artifact = await host.open(metadata.content.contentArtifactId, request.context);

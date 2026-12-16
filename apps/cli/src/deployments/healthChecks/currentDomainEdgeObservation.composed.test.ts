@@ -52,6 +52,9 @@ describe('current Domain edge through the installed Action and Resource watch', 
                 const path = new URL(String(request.url)).pathname;
                 if (path === `/v1/deployments/environments/${environment.id}`) return { status: 200,
                     data: { ok: true, environment, targetLinks: [currentTargetLink] } };
+                if (path === `/v1/deployments/environments/${environment.id}/domains`) return { status: 200,
+                    data: domainRefusal ? { ok: false, error: domainRefusal }
+                        : { ok: true, environmentId: environment.id, revision: environment.revision, domains: [currentDomain], nextCursor: null } };
                 if (path === `/v1/deployments/environments/${environment.id}/domains/${domain.id}`) return { status: 200,
                     data: domainRefusal ? { ok: false, error: domainRefusal }
                         : { ok: true, environmentId: environment.id, revision: environment.revision, domain: currentDomain } };
@@ -161,6 +164,9 @@ describe('current Domain edge through the installed Action and Resource watch', 
                 requestPaths.push(path);
                 if (path === `/v1/deployments/environments/${environment.id}`) return { status: 200,
                     data: { ok: true, environment, targetLinks: [targetLink] } };
+                if (path === `/v1/deployments/environments/${environment.id}/domains`) return { status: 200,
+                    data: refuseSelected ? { ok: false, error: 'deployment_access_denied' }
+                        : { ok: true, environmentId: environment.id, revision: environment.revision, domains: [selectedDomain, offPageDomain], nextCursor: null } };
                 if (path === `/v1/deployments/environments/${environment.id}/domains/${selectedDomain.id}`) return { status: 200,
                     data: refuseSelected ? { ok: false, error: 'deployment_access_denied' }
                         : { ok: true, environmentId: environment.id, revision: environment.revision, domain: selectedDomain } };
@@ -199,11 +205,11 @@ describe('current Domain edge through the installed Action and Resource watch', 
             refuseSelected = true;
             requestPaths.length = 0;
             expect((await resource.read(reference, observer.machineId, context)).value).toMatchObject({
-                ok: true, observation: { status: 'down', machineId: 'machine-edge' }, domainHealth: [],
+                ok: true, observation: null, observationUnavailableReason: 'deployment_access_denied', domainHealth: [],
                 domainHealthRefusals: [{ domainId: selectedDomain.id, reason: 'deployment_access_denied' }],
             });
             expect(requestPaths.map(path => path.split('/').at(-1))).toEqual([
-                environment.id, environment.id, selectedDomain.id, offPageDomain.id,
+                environment.id, environment.id, 'domains',
             ]);
         } finally { signal.abort(); await watch?.dispose(); vi.restoreAllMocks(); await mounted.dispose(); }
     });

@@ -33,6 +33,21 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import type { AccountArtifact } from '@/api/artifacts/accountArtifactStore';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createDaemonDeploymentActionDeps } from './createDaemonDeploymentActionDeps';
+import { createDaemonDeploymentChildExecutor } from './deploymentChild';
+import { readDeploymentSourceIntentForHost } from './readDeploymentSourceIntentForHost';
+import { createDaemonHostResourceRead } from '@/rpc/handlers/daemonHostResourceRead';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { DeploymentDomainHeaderV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { HealthCheckDefinitionV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { finiteHealthCheckResult } from './healthChecks/finiteHealthCheckResult';
+import { createPlainProjectAccountRefRow, mockProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
+import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
+import { withTempDir } from '@/testkit/fs/tempDir';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { validatePendingDeploymentInputForHost } from './pendingDeploy';
 import { createEnvironmentCreatePlannerForHost, resolveEnvironmentCreatePreviewForHost } from './prepareEnvironmentCreateForHost';
 import { createContributedDeploymentTargetForHost } from './targets/contributedDeploymentTargetForHost';
@@ -1411,5 +1426,320 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
             templateRef: { ...templateRef, ref: { kind: 'content', digest: `sha256:${'b'.repeat(64)}` } },
         }), { runtimeAccountId: 'owner' });
         expect(staleSourceAndTemplate).toMatchObject({ ok: false, errorCode: 'source_changed' });
+    });
+
+    it('F01: deployments.health.edge pushes already-read pages and readCurrentHealth lists domains instead of N gets', async () => {
+        const mounted = await createAdmittedPluginRuntimeFixture({
+            controller: pluginReloadController,
+            runtimeOptions: { pluginIds: ['happier.scm.backend.git'] },
+        });
+        const signal = new AbortController();
+        let watch: Awaited<ReturnType<ReturnType<typeof createDaemonHostResourceRead>['observeAdmitted']>> | undefined;
+        try {
+            const observer = { machineId: 'machine-a', installationId: 'installation-a' };
+            const environment = createDeploymentEnvironmentHeaderV1({
+                ingress: { kind: 'edgeCaddy', edgeMachineId: 'machine-edge' },
+            });
+            const targetLink = createDeploymentTargetLinkHeaderV1({
+                machines: ['machine-runtime'],
+                members: [{ machineId: 'machine-runtime', installationId: 'installation-runtime', state: 'active' }],
+            });
+            const domains = ['domain-1', 'domain-2', 'domain-3'].map(id => DeploymentDomainHeaderV1Schema.parse({
+                v: 1, id, environmentId: environment.id, targetLinkId: targetLink.id, revision: 1, state: 'active',
+                contentArtifactId: `artifact-${id}`, contentHeaderVersion: 1, contentBodyVersion: 1,
+                createdByAccountId: 'account-owner', createdAtMs: 1000, updatedAtMs: 1000,
+            }));
+            const check = HealthCheckDefinitionV1Schema.parse({
+                checkId: 'http',
+                kind: { pluginId: 'happier.machine.services', localId: 'http' },
+                binding: { kind: 'environmentHealth', domainId: domains[0]!.id, targetLinkId: targetLink.id },
+                config: {}, periodMs: 1000, consecutiveFailuresBeforeAlerting: 1,
+            });
+            const proof = mounted.registry.currentDomainEdgeObservation;
+            if (!proof) throw new Error('Expected currentDomainEdgeObservation');
+            const publish = (status: 'up' | 'down', observedAt: number) => proof.publish({
+                sourceInstanceId: 'saved', sourceRevision: '1', checkId: check.checkId, kind: 'http',
+                caller: { pluginId: 'happier.machine.services', machineId: observer.machineId, materializationId: 'installed' },
+                occurrenceId: 'occurrence', check, environment, targetLink, domain: domains[0]!, observer,
+                result: finiteHealthCheckResult({ observer, vantage: 'outside' }, 'http', observedAt, observedAt - 5, status),
+            });
+            publish('up', 1000);
+
+            const homePaths: string[] = [];
+            vi.spyOn(axios, 'request').mockImplementation(async request => {
+                const path = new URL(String(request.url)).pathname;
+                homePaths.push(path);
+                if (path === `/v1/deployments/environments/${environment.id}`) {
+                    return { status: 200, data: { ok: true, environment, targetLinks: [targetLink] } };
+                }
+                if (path === `/v1/deployments/environments/${environment.id}/domains`) {
+                    return { status: 200, data: { ok: true, environmentId: environment.id, revision: environment.revision, domains, nextCursor: null } };
+                }
+                const single = domains.find(d => path === `/v1/deployments/environments/${environment.id}/domains/${d.id}`);
+                if (single) {
+                    return { status: 200, data: { ok: true, environmentId: environment.id, revision: environment.revision, domain: single } };
+                }
+                throw new Error(`Unexpected Home request ${path}`);
+            });
+
+            const token = `header.${Buffer.from(JSON.stringify({ sub: 'account-owner' })).toString('base64url')}.signature`;
+            const deps = createDaemonDeploymentActionDeps({
+                credentials: { token, encryption: null },
+                serverId: 'home', serverHttpBaseUrl: 'https://home.test', machineId: observer.machineId,
+                resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }),
+                runtime: { async acquire() { throw new Error('A current read cannot acquire native deployment effects'); } },
+            });
+            vi.spyOn(Date, 'now').mockReturnValue(2000);
+            const executor = createActionExecutor(deps);
+            const resource = createDaemonHostResourceRead({
+                readAccountId: () => 'account-owner',
+                resolveActionExecutor: async () => executor,
+            });
+            const reference = {
+                hostRead: 'deployments.health.edge' as const,
+                input: {
+                    serverId: 'home', machineId: observer.machineId, environmentId: environment.id,
+                    targetLinkId: targetLink.id, domainIds: domains.map(d => d.id),
+                },
+            };
+            const context = {
+                signal: signal.signal,
+                localActionContext: { surface: 'cli' as const, authority: 'present_user' as const, serverId: 'home', runtimeAccountId: 'account-owner' },
+            };
+
+            const emissions: Array<{ digest: string; pages: unknown }> = [];
+            let nextEmit = createDeferred<void>();
+            watch = await resource.observeAdmitted(reference, observer.machineId, context, signal.signal, (digest, pages) => {
+                emissions.push({ digest, pages });
+                nextEmit.resolve();
+            }, () => {}, true);
+
+            // Reset counters after initial baseline read.
+            homePaths.length = 0;
+
+            // Digest-moving change: must push pages directly (0 UI re-reads) using 1 env GET + 1 domains list page (0 domains.get).
+            publish('down', 3000);
+            await nextEmit.promise;
+
+            expect(emissions).toHaveLength(1);
+            expect(emissions[0]!.pages, 'deployments.health.edge must push already-read pages instead of digest-only invalidation').toBeDefined();
+            expect(Array.isArray(emissions[0]!.pages) && emissions[0]!.pages.length).toBe(1);
+            const pushedPage = (emissions[0]!.pages as Array<{ digest: string; bytesBase64: string }>)[0]!;
+            expect(pushedPage.digest).toBe(emissions[0]!.digest);
+            expect(JSON.parse(Buffer.from(pushedPage.bytesBase64, 'base64').toString('utf8'))).toMatchObject({
+                ok: true,
+                observation: { status: 'down', machineId: 'machine-edge' },
+            });
+            expect(homePaths.filter(p => p.includes('/domains/'))).toHaveLength(0);
+            expect(homePaths.filter(p => p === `/v1/deployments/environments/${environment.id}/domains`)).toHaveLength(1);
+            // 1 approval-scope env GET + 1 readCurrentHealth env GET + 1 domains.list page (vs 2*(2+3)=10 before F01).
+            expect(homePaths).toEqual([
+                `/v1/deployments/environments/${environment.id}`,
+                `/v1/deployments/environments/${environment.id}`,
+                `/v1/deployments/environments/${environment.id}/domains`,
+            ]);
+
+            // Unchanged digest: must NOT emit (0 UI reads).
+            homePaths.length = 0;
+            publish('down', 3000);
+            await new Promise(resolve => setTimeout(resolve, 30));
+            expect(emissions).toHaveLength(1);
+        } finally {
+            signal.abort();
+            await watch?.dispose();
+            await mounted.dispose();
+        }
+    });
+
+    it('F02(3): deploymentChild prepare passes already-read Environment to prepareCandidate (1 read instead of 2)', async () => {
+        const identity = await readOrCreateInstallationIdentity();
+        const detail = createDeploymentEnvironmentDetailV1();
+        detail.environment.buildMachineId = 'machine-a';
+        const link = detail.targetLinks[0]!.targetLink;
+        const readEnvironment = vi.fn(async () => detail);
+        const prepareCandidate = vi.fn(async (_request, observedEnvironment?: unknown) => ({
+            ok: true as const,
+            content: createDeploymentReceiptDetailV1().content,
+            input: DeploymentDeployInputV1Schema.parse({
+                serverId: detail.environment.serverId,
+                environmentId: detail.environment.id,
+                targetLinkId: link.id,
+                expectedRevision: detail.environment.revision,
+                expectedTargetLinkRevision: link.revision,
+                requestKey: 'rk-f02-3',
+                contentArtifactId: 'art-1',
+                contentHeaderVersion: 1,
+                contentBodyVersion: 1,
+            }),
+            observedPassed: observedEnvironment !== undefined,
+        }));
+        const child = createDaemonDeploymentChildExecutor({
+            serverId: detail.environment.serverId,
+            machineId: 'machine-a',
+            readEnvironment,
+        } as unknown as Parameters<typeof createDaemonDeploymentChildExecutor>[0], {
+            target: {} as never,
+            open: async () => null,
+            storage: async () => ({ ok: false, errorCode: 'unexpected', error: 'unexpected' }),
+            domainNative: async () => ({ ok: false, errorCode: 'unexpected', error: 'unexpected' }),
+            teardown: async () => ({ ok: false, errorCode: 'unexpected', error: 'unexpected' }),
+            assertCurrent: async () => {},
+            prepareCandidate,
+        });
+
+        await child({
+            v: 1,
+            kind: 'prepare',
+            actionId: 'deployments.deploy',
+            machineId: 'machine-a',
+            installationId: identity.installationId,
+            expectedRevision: detail.environment.revision,
+            expectedTargetLinkRevision: link.revision,
+            input: {
+                serverId: detail.environment.serverId,
+                environmentId: detail.environment.id,
+                targetLinkId: link.id,
+                requestKey: 'rk-f02-3',
+            },
+        }, {});
+
+        expect(readEnvironment).toHaveBeenCalledTimes(1);
+        expect(prepareCandidate).toHaveBeenCalledTimes(1);
+        expect(prepareCandidate.mock.calls[0]![1], 'deploymentChild prepare must forward the already-read Environment').toBe(detail);
+    });
+
+    it('F02(4b): contributed prepareCancellation passes already-read metadata to host.readEnvironment (1 metadata read instead of 2)', async () => {
+        const identity = await readOrCreateInstallationIdentity();
+        const detail = createDeploymentEnvironmentDetailV1();
+        detail.environment.controllerMachineId = 'machine-a';
+        const pluginLink = createDeploymentTargetLinkHeaderV1({
+            id: 'plugin-link',
+            targetKind: 'platform',
+            machines: [],
+            members: [],
+            source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.vercel', localId: 'vercel' } },
+        });
+        detail.environment.runtimeTargetLinkId = pluginLink.id;
+        const metadata = { ok: true as const, environment: detail.environment, targetLinks: [pluginLink] };
+        const readEnvironmentMetadata = vi.fn(async () => metadata);
+        const readEnvironment = vi.fn(async (_request, passedMetadata?: unknown) => {
+            if (!passedMetadata) await readEnvironmentMetadata();
+            return detail;
+        });
+        const receipt = createDeploymentReceiptDetailV1();
+        const receiptHeader = {
+            ...receipt.deployment,
+            operation: 'deploy' as const,
+            targetLinkId: pluginLink.id,
+            state: 'running' as const,
+            revision: 3,
+            acceptedExecution: {
+                controller: { machineId: 'machine-a', installationId: identity.installationId },
+                builder: { machineId: 'machine-a', installationId: identity.installationId },
+            },
+        };
+        const target = createContributedDeploymentTargetForHost({
+            credentials: { token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`, encryption: null },
+            serverId: detail.environment.serverId,
+            serverHttpBaseUrl: 'https://home.test',
+            machineId: 'machine-a',
+            resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }),
+            readEnvironment,
+            readEnvironmentMetadata,
+            readTargetLink: async () => { throw new Error('unused'); },
+            readReceipt: async () => { throw new Error('unused'); },
+            readPreparedDeploymentContent: async () => ({ ok: false, errorCode: 'unused', error: 'unused' }),
+            assertCurrent: async () => {},
+            createCandidate: async () => { throw new Error('unused'); },
+            writeTransition: async () => ({ ok: false, errorCode: 'unused', error: 'unused' }),
+        });
+
+        await target.prepareCancellation({
+            input: {
+                serverId: detail.environment.serverId,
+                environmentId: detail.environment.id,
+                deploymentId: receiptHeader.id,
+                expectedReceiptRevision: receiptHeader.revision,
+            },
+            context: {},
+            readReceiptHeader: async () => receiptHeader,
+            openReceipt: async () => ({
+                deployment: receiptHeader,
+                content: {
+                    sourceIntent: receipt.content.sourceIntent,
+                    sourceMethod: 'upload',
+                    machines: [],
+                    images: [],
+                    machineResults: [],
+                    steps: [],
+                    platform: {
+                        targetLinkRevision: pluginLink.revision,
+                        credentialPrincipal: {
+                            kind: 'account',
+                            accountId: 'owner',
+                            purpose: {
+                                consumer: { pluginId: 'happier.deploy.vercel', localId: 'vercel' },
+                                purpose: 'deploy.manage',
+                            },
+                            target: {
+                                kind: 'account',
+                                account: {
+                                    service: { pluginId: 'happier.deploy.vercel', localId: 'vercel' },
+                                    accountId: 'provider',
+                                },
+                            },
+                        },
+                        providerIdentity: { providerAccountId: 'a'.repeat(32), providerResourceId: 'prj_1', providerEnvironment: 'production' },
+                        providerEnvironment: { kind: 'native', selection: { kind: 'project', projectId: 'prj_1' } },
+                        observation: { v: 1, state: 'running', observedAtMs: 1, providerDeploymentId: 'dpl_cancel_1' },
+                    },
+                } as unknown as typeof receipt.content,
+            }),
+            stop: async () => ({ result: { ok: false, errorCode: 'unused', error: 'unused' }, accepted: false }),
+        });
+
+        expect(readEnvironment).toHaveBeenCalledTimes(1);
+        expect(readEnvironment.mock.calls[0]![1], 'prepareCancellation must pass already-read metadata into host.readEnvironment').toBe(metadata);
+        expect(readEnvironmentMetadata).toHaveBeenCalledTimes(1);
+    });
+
+    it('F02(5a): folder-only deploy uses keyed workspace-ref selection instead of listing all workspace-refs', async () => {
+        await withTempDir('f02-5a-folder-deploy-', async folderDir => {
+            try {
+                await writeFile(join(folderDir, 'index.html'), 'hello');
+                const detail = createDeploymentEnvironmentDetailV1();
+                detail.content.definition = { kind: 'folder', workspaceId: 'ws-folder-target' };
+                const row = createPlainProjectAccountRefRow({
+                    id: 'ws-folder-target',
+                    serverId: 'home',
+                    machineId: 'controller',
+                    rootPath: folderDir,
+                    createdAtMs: 1,
+                });
+                const boundary = mockProjectAccountRowsHttpBoundary([row]);
+                const captured = await readDeploymentSourceIntentForHost({
+                    request: { environment: detail, context: {}, retainFolderExport: true },
+                    host: {
+                        credentials: { token: 'fixture', encryption: null },
+                        serverId: 'home',
+                        serverHttpBaseUrl: 'https://home.test',
+                        machineId: 'controller',
+                        async assertAuthority() {},
+                        async resolveRequesterIdentity() {
+                            return {
+                                kind: 'owner_person' as const,
+                                requester: { serverId: 'home', accountId: 'owner', machineId: 'controller', installationId: 'inst-1' },
+                            };
+                        },
+                    },
+                });
+                await captured.folderExport?.dispose();
+                expect(boundary.mock.calls.map(([, body]) => body)).toEqual([
+                    { key: { kind: 'workspace-ref', serverId: 'home', id: 'ws-folder-target' } },
+                ]);
+            } finally {
+                withdrawActiveProjectAccountRowsSnapshot();
+            }
+        });
     });
 });

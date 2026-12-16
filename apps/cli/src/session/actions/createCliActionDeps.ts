@@ -1723,18 +1723,27 @@ export function createCliActionDeps(params: CliActionDepsParams,
     deploymentAction: withLazyDeploymentRecipientDelivery(async (actionId, input, context, hostChild) => {
       if (actionId === DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1 && 'hostedEvents' in input
         && input.hostedEvents !== undefined) return deploymentStorage(actionId, input, context);
-      if (actionId === 'deployments.environments.get' && 'backupPolicy' in input && input.backupPolicy) {
-        try {
-          const opened = await readOpenedDeploymentEnvironment(input.environmentId, context, input.backupPolicy,
-            input.serverId, 'linkCoordinatesForPlugin' in input && typeof input.linkCoordinatesForPlugin === 'string'
-              ? input.linkCoordinatesForPlugin : undefined);
-          return DeploymentEnvironmentGetResultV1Schema.parse({ ok: true, environment: opened.environment,
-            targetLinks: opened.targetLinks, backupTarget: opened.backupTarget, backupPolicy: opened.backupPolicy,
-            ...(opened.targetLinkCoordinates === undefined ? {} : { targetLinkCoordinates: opened.targetLinkCoordinates }) });
-        } catch (error) {
-          return projectDeploymentFailure(error instanceof Error && 'code' in error && typeof error.code === 'string'
-            ? error.code : 'deployment_content_unavailable', error);
-        }
+      if (actionId === 'deployments.environments.get') {
+        const { executeOpenedDeploymentEnvironmentGetForHost } = await import('@/deployments/readEnvironmentForHost');
+        const opened = await executeOpenedDeploymentEnvironmentGetForHost(input, context, {
+          readMetadata: async request => {
+            await assertDeploymentReadCurrent(request.context);
+            const loaded = await deploymentStorage('deployments.environments.get', {
+              serverId: request.serverId,
+              environmentId: request.environmentId,
+              ...(request.linkCoordinatesForPlugin === undefined ? {} : { linkCoordinatesForPlugin: request.linkCoordinatesForPlugin }),
+            }, request.context);
+            const parsed = DeploymentEnvironmentGetResultV1Schema.safeParse(loaded);
+            if (!parsed.success || !parsed.data.ok) {
+              const code = 'errorCode' in loaded ? loaded.errorCode : parsed.success && !parsed.data.ok ? parsed.data.error : 'invalid_action_output';
+              throw Object.assign(new Error(code), { code });
+            }
+            return parsed.data;
+          },
+          open: openDeploymentArtifact,
+          assertCurrent: assertDeploymentReadCurrent,
+        });
+        if (opened) return opened;
       }
       if (params.deploymentAction) return params.deploymentAction(actionId, input, context, hostChild);
       if (actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1) {

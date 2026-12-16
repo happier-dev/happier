@@ -12,6 +12,7 @@ import type { StoredCredentials } from '@/persistence';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { readDeploymentCreationDefaultInputsForHost } from './readCreationDefaultsForHost';
+import { readProjectDeploymentDefaultsForHost } from './readProjectDeploymentDefaultsForHost';
 import * as creationPreparation from './readCreationDefaultsForHost';
 import { projectDeploymentException, projectDeploymentFailure } from './deploymentFailure';
 
@@ -234,5 +235,41 @@ describe('deployment creation defaults at the captured Account and exact Project
             .rejects.toMatchObject({ code: 'action_forbidden' });
         retire();
         await expect(readDeploymentCreationDefaultInputsForHost(request, host)).rejects.toMatchObject({ code: 'action_forbidden' });
+    });
+
+    it('F18(1): readProjectDeploymentDefaultsForHost shares the canonical HTTP refusal and schema handling', async () => {
+        const host = {
+            homeId: 'home',
+            serverHttpBaseUrl: 'https://home.test',
+            headers: async () => ({ Authorization: 'Bearer fixture' }),
+        };
+        vi.spyOn(axios, 'request')
+            .mockResolvedValueOnce({
+                status: 503,
+                data: { error: 'database_transaction_timeout', statusCode: 503, transactionOutcome: 'rolled_back' },
+            })
+            .mockResolvedValueOnce({
+                status: 200,
+                data: { unexpected: true },
+            })
+            .mockResolvedValueOnce({
+                status: 403,
+                data: { ok: false, error: 'project_defaults_access_denied' },
+            });
+
+        await expect(readProjectDeploymentDefaultsForHost(host, 'source', {}, 'projects.sources.update')).resolves.toMatchObject({
+            ok: false,
+            errorCode: 'database_transaction_timeout',
+            failureCause: { phase: 'home.database.transaction', errorCode: 'database_transaction_timeout', httpStatus: 503 },
+        });
+        await expect(readProjectDeploymentDefaultsForHost(host, 'source', {}, 'projects.sources.update')).resolves.toMatchObject({
+            ok: false,
+            errorCode: 'project_defaults_unavailable',
+        });
+        await expect(readProjectDeploymentDefaultsForHost(host, 'source', {}, 'projects.sources.update')).resolves.toMatchObject({
+            ok: false,
+            errorCode: 'project_defaults_access_denied',
+            failureCause: { phase: 'deployment.project_defaults.read', httpStatus: 403 },
+        });
     });
 });

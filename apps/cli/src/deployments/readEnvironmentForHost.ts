@@ -1,6 +1,7 @@
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
-import type { ActionExecutorContext, DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol';
+import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { projectDeploymentFailure, refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
+import { DeploymentEnvironmentGetInputV1Schema, DeploymentEnvironmentGetResultV1Schema, type ActionExecutorContext } from '@happier-dev/protocol';
 import { readDeploymentEnvironmentArtifactV1, type DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
 import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import { deploymentBackupPolicyV1, type DeploymentBackupPolicyV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
@@ -30,10 +31,18 @@ export function requireOpenedDeploymentEnvironmentForHost<
 
 /** One exact selected Environment opener for native preparation and read-only template demand. */
 export async function readDeploymentEnvironmentForHost(
-    request: Readonly<{ environmentId: string; context: ActionExecutorContext; backupPolicy?: DeploymentBackupPolicyV1 }>,
+    request: Readonly<{
+        environmentId: string;
+        context: ActionExecutorContext;
+        backupPolicy?: DeploymentBackupPolicyV1;
+        linkCoordinatesForPlugin?: string;
+    }>,
     host: Readonly<{
-        readMetadata(request: Readonly<{ environmentId: string; context: ActionExecutorContext }>):
-            Promise<Extract<import('zod/mini').infer<typeof DeploymentEnvironmentGetResultV1Schema>, { ok: true }>>;
+        readMetadata(request: Readonly<{
+            environmentId: string;
+            context: ActionExecutorContext;
+            linkCoordinatesForPlugin?: string;
+        }>): Promise<Extract<import('zod/mini').infer<typeof DeploymentEnvironmentGetResultV1Schema>, { ok: true }>>;
         open(artifactId: string, context: ActionExecutorContext): Promise<DeploymentArtifactDocumentV1 | null>;
         assertCurrent(context: ActionExecutorContext): Promise<void>;
     }>,
@@ -61,4 +70,58 @@ export async function readDeploymentEnvironmentForHost(
         ...(detail.secretScope === undefined ? {} : { secretScope: detail.secretScope }),
         ...(detail.targetLinkCoordinates === undefined ? {} : { targetLinkCoordinates: detail.targetLinkCoordinates }),
         ...(detail.controller ? { controller: detail.controller } : {}) };
+}
+
+/**
+ * Canonical `deployments.environments.get` opener shared by CLI and daemon.
+ * Honors `backupPolicy`, `includeTelemetryFunnel`, and `linkCoordinatesForPlugin` through one owner.
+ */
+export async function executeOpenedDeploymentEnvironmentGetForHost(
+    input: unknown,
+    context: ActionExecutorContext,
+    host: Readonly<{
+        expectedServerId?: string;
+        readMetadata(request: Readonly<{
+            serverId: string;
+            environmentId: string;
+            linkCoordinatesForPlugin?: string;
+            context: ActionExecutorContext;
+        }>): Promise<Extract<import('zod/mini').infer<typeof DeploymentEnvironmentGetResultV1Schema>, { ok: true }>>;
+        open(artifactId: string, context: ActionExecutorContext): Promise<DeploymentArtifactDocumentV1 | null>;
+        assertCurrent(context: ActionExecutorContext): Promise<void>;
+    }>,
+): Promise<import('zod/mini').infer<typeof DeploymentEnvironmentGetResultV1Schema> | ActionExecuteFailure | null> {
+    if (!input || typeof input !== 'object') return null;
+    const wantsBackupPolicy = 'backupPolicy' in input && input.backupPolicy !== undefined;
+    const wantsTelemetryFunnel = 'includeTelemetryFunnel' in input && input.includeTelemetryFunnel === true;
+    if (!wantsBackupPolicy && !wantsTelemetryFunnel) return null;
+    const selected = DeploymentEnvironmentGetInputV1Schema.safeParse(input);
+    if (!selected.success) return projectDeploymentFailure('invalid_parameters');
+    if (host.expectedServerId !== undefined && selected.data.serverId !== host.expectedServerId) {
+        return projectDeploymentFailure('server_scope_mismatch');
+    }
+    try {
+        const { content, ...detail } = await readDeploymentEnvironmentForHost({ ...selected.data, context }, {
+            readMetadata: request => host.readMetadata({
+                serverId: selected.data.serverId,
+                environmentId: request.environmentId,
+                ...(request.linkCoordinatesForPlugin === undefined ? {} : { linkCoordinatesForPlugin: request.linkCoordinatesForPlugin }),
+                context: request.context,
+            }),
+            open: host.open,
+            assertCurrent: host.assertCurrent,
+        });
+        return DeploymentEnvironmentGetResultV1Schema.parse({
+            ok: true,
+            ...detail,
+            ...(selected.data.includeTelemetryFunnel ? { telemetryFunnel: content.telemetryFunnel ?? null } : {}),
+        });
+    } catch (error) {
+        const code = context.signal?.aborted
+            ? 'cancelled'
+            : error instanceof Error && 'code' in error && typeof error.code === 'string'
+                ? error.code
+                : normalizeActionExecutorThrownError(error).errorCode;
+        return projectDeploymentFailure(code, error);
+    }
 }
