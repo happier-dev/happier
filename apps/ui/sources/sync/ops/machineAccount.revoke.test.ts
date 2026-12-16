@@ -32,11 +32,22 @@ describe('machineRevokeFromAccount', () => {
     it('posts to the revoke endpoint', async () => {
         mockServerFetch.mockResolvedValue(makeResponse({ ok: true }));
 
-        await expect(machineRevokeFromAccount('m1')).resolves.toEqual({ ok: true });
+        await expect(machineRevokeFromAccount('m1')).resolves.toEqual({ ok: true, signIn: null });
         expect(mockServerFetch).toHaveBeenCalledWith(
             '/v1/machines/m1/revoke',
             expect.objectContaining({ method: 'POST' }),
         );
+    });
+
+    it.each([
+        ['ended', 'ended'],
+        ['replaced', 'replaced'],
+        ['unknown', 'unknown'],
+        ['something-newer', null],
+    ])('reports what happened to the sign-in (%s)', async (signIn, expected) => {
+        mockServerFetch.mockResolvedValue(makeResponse({ ok: true, json: { machine: {}, signIn } }));
+
+        await expect(machineRevokeFromAccount('m1')).resolves.toEqual({ ok: true, signIn: expected });
     });
 
     it('returns a structured error when the server rejects the request', async () => {

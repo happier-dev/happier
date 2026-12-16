@@ -40,6 +40,8 @@ model Account {
     settingsVersion Int         @default(0)
     encryptionMode  String      @default("e2ee")
     encryptionModeUpdatedAt DateTime @default(now())
+    /// Raised by "Sign out everywhere". A sign-in token issued under a lower number is refused.
+    signInEpoch     Int         @default(0)
 
     // Profile
     firstName String?
@@ -67,6 +69,7 @@ model Account {
     Session                Session[]
     SessionSystemRecord    SessionSystemRecord[]
     AccountPushToken       AccountPushToken[]
+    TerminalSignInMachines TerminalSignInMachine[]
     VoiceSessionLease      VoiceSessionLease[]
     VoiceConversation      VoiceConversation[]
     TerminalAuthRequest    TerminalAuthRequest[]
@@ -298,6 +301,21 @@ model TerminalAuthRequest {
     updatedAt         DateTime @updatedAt
 
     @@index([updatedAt])
+}
+
+/// Which computer uses which paired sign-in, so removing the Machine can end exactly that sign-in.
+/// TerminalAuthRequest rows expire, so this row outlives the pairing it names.
+model TerminalSignInMachine {
+    accountId        String
+    account          Account   @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    /// The TerminalAuthRequest id signed into the token; empty for a sign-in that did not come from pairing.
+    terminalSignInId String
+    machineId        String
+    endedAt          DateTime?
+    createdAt        DateTime  @default(now())
+
+    @@id([accountId, terminalSignInId, machineId])
+    @@index([accountId, machineId])
 }
 
 model AccountAuthRequest {

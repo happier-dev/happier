@@ -7,6 +7,7 @@ import {
 } from "@happier-dev/protocol";
 
 import { createDbMocks, installDbModuleMock } from "../../testkit/dbMocks";
+import { createCurrentSignInTables } from "../../testkit/signInFixtures";
 import { createRouteTestBuilder } from "../../testkit/routeTestBuilder";
 import { createInTxHarness } from "../../testkit/txHarness";
 
@@ -59,12 +60,13 @@ const txDbMocks = createDbMocks({
 } as const);
 
 installDbModuleMock(() => ({
-    db: dbMocks.db,
+    db: { ...createCurrentSignInTables(), ...dbMocks.db },
     isPrismaErrorCode: (error: unknown, code: string) =>
         typeof error === "object" && error !== null && "code" in error && error.code === code,
 }));
 
 const harness = createInTxHarness(() => ({
+    ...createCurrentSignInTables(),
     accessKey: txDbMocks.db.accessKey,
     automationAssignment: txDbMocks.db.automationAssignment,
     machine: txDbMocks.db.machine,

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createDbMocks, installDbModuleMock } from "../../testkit/dbMocks";
+import { createCurrentSignInTables, createTestSignIn } from "../../testkit/signInFixtures";
 import { createRouteTestBuilder } from "../../testkit/routeTestBuilder";
 
 vi.mock("@/utils/logging/log", () => ({ log: vi.fn() }));
@@ -41,7 +42,7 @@ function hasStringCode(error: unknown): error is { code: string } {
 }
 
 installDbModuleMock(() => ({
-    db: dbMocks.db,
+    db: { ...createCurrentSignInTables(), ...dbMocks.db },
     isPrismaErrorCode: (err: unknown, code: string) =>
         hasStringCode(err) && err.code === code,
 }));
@@ -116,6 +117,7 @@ describe("machinesRoutes (update existing machine, tx busy)", () => {
         const response = await route.handler(
                 {
                     userId: "u1",
+                    signIn: createTestSignIn("u1"),
                     body: {
                         id: "m1",
                         metadata: "meta-old",

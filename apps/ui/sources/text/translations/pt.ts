@@ -10512,6 +10512,12 @@ settingsSession: {
     crashReportsEnabled: "Relatórios de falhas são compartilhados",
     dangerZone: "Zona perigosa",
     logout: "Sair",
+    signOutEverywhere: "Sair em todos os lugares",
+    signOutEverywhereSubtitle: "Encerra a sessão em todos os outros dispositivos e computadores. Este dispositivo continua conectado.",
+    signOutEverywhereBody: "Todos os outros telefones, navegadores e computadores serão desconectados e terão que entrar novamente, incluindo o CLI do Happier neste computador. Este dispositivo continua conectado.\n\nSe a sua conta tem uma chave secreta, salve-a antes: os dispositivos desconectados a esquecem. Quem tiver a chave ainda pode entrar.",
+    signOutEverywhereDone: "Sessão encerrada nos outros lugares",
+    signOutEverywhereDoneBody: "Somente este dispositivo continua conectado.",
+    signOutEverywhereFailed: "Não foi possível confirmar que seus outros dispositivos foram desconectados. Verifique sua conexão e tente novamente.",
     logoutSubtitle: "Sair e limpar dados locais",
     logoutConfirm:
       "Tem certeza de que quer sair? Certifique-se de ter feito backup da sua chave secreta!",
@@ -11392,10 +11398,14 @@ settingsSession: {
       renameFailed: "Falha ao renomear a máquina",
       actions: {
         removeMachine: "Remover máquina",
-        removeMachineSubtitle:
-          "Revoga esta máquina e a remove da sua conta.",
-        removeMachineConfirmBody:
-          "Isso revogará o acesso desta máquina (incluindo chaves de acesso e atribuições de automação). Você pode reconectá-la mais tarde entrando novamente pelo CLI.",
+        removeMachineSubtitle: "Desconecta este computador e o remove da sua conta.",
+        removeMachineConfirmBody: "O computador será desconectado da sua conta, e suas chaves de acesso e atribuições de automação serão excluídas. Ele mantém o que já baixou. Para usá-lo novamente, entre pelo CLI.",
+        removeMachineSubtitleStaysSignedIn: "Remove esta máquina da sua lista. Ela continua conectada.",
+        removeMachineConfirmBodyStaysSignedIn: "O computador será removido da sua lista, e suas chaves de acesso e atribuições de automação serão excluídas. Ele não será desconectado e pode reaparecer aqui. Para desconectá-lo, execute antes \"happier auth logout\" nesse computador.",
+        removeMachineStillSignedIn: "Ainda conectado",
+        removeMachineReplacedBody: "Este computador também está na sua lista como a máquina que substituiu esta. Para desconectá-lo, remova também essa máquina.",
+        removeMachineMaybeSignedIn: "Este computador ainda pode estar conectado",
+        removeMachineUnknownBody: "Ele foi removido da sua lista, mas não conseguimos saber quais acessos ele usa. Para ter certeza, saia em todos os lugares: todos os outros telefones, navegadores e computadores terão que entrar novamente, e este dispositivo continua conectado.\n\nSe a sua conta tem uma chave secreta, salve-a antes.",
         removeMachineAlreadyRemoved:
           "Esta máquina já foi removida da sua conta.",
       },

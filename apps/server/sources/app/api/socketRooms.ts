@@ -16,6 +16,19 @@ function userScopedRoom(userId: string): string {
     return `user-scoped:${userId}`;
 }
 
+/** Every socket of the Account: apps and Sessions share the first room, Machine daemons have their own. */
+export function getAccountRooms(userId: string): string[] {
+    return [`user:${userId}`, `user-machines:${userId}`];
+}
+
+export function getMachineRoom(userId: string, machineId: string): string {
+    return `machine:${machineId}:${userId}`;
+}
+
+export function getTerminalSignInRoom(terminalSignInId: string): string {
+    return `terminal-sign-in:${terminalSignInId}`;
+}
+
 function sessionUpdateRoom(userId: string, sessionId: string): string {
     // Update containers carry per-account cursors and can contain recipient-specific data.
     return `session:${sessionId}:${userId}`;
@@ -61,6 +74,7 @@ export function getSocketRooms(params: {
     liveTranscriptDisabled?: boolean | undefined;
     machineId?: string | undefined;
     connectedServiceIds?: unknown;
+    terminalSignInId?: string | null | undefined;
 }): string[] {
     if (!params.userId) {
         throw new Error("getSocketRooms: userId is required");
@@ -100,7 +114,11 @@ export function getSocketRooms(params: {
         // for "all authenticated connections" events, and Bun's long-lived socket clients retain native
         // memory aggressively under websocket churn. Keep machine daemons on the dedicated per-machine room.
         rooms.push(`user-machines:${params.userId}`);
-        rooms.push(`machine:${params.machineId}:${params.userId}`);
+        rooms.push(getMachineRoom(params.userId, params.machineId));
+    }
+
+    if (params.terminalSignInId) {
+        rooms.push(getTerminalSignInRoom(params.terminalSignInId));
     }
 
     // Reader rooms are exclusion cohorts only; emission remains scoped to the

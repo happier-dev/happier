@@ -9,6 +9,10 @@ import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { buildNewMachineUpdate, buildUpdateMachineUpdate } from "@/app/events/eventRouter";
 import { activityCache } from "@/app/presence/sessionCache";
 import { afterTx, inTx } from "@/storage/inTx";
+import { cancelApprovedSignInsInTx } from "@/app/auth/signIn/cancelApprovedSignIns";
+import { endMachineSignInsInTx, linkSignInToMachine, linkSignInToMachineInTx } from "@/app/auth/signIn/machineSignIn";
+import type { SignIn } from "@/app/auth/signIn/signIn";
+import { getMachineRoom, getTerminalSignInRoom } from "@/app/api/socketRooms";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { timingSafeEqual } from "node:crypto";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
@@ -42,6 +46,18 @@ function bytesEqual(a: Uint8Array | null, b: Uint8Array | null) {
     if (!a || !b) return false;
     if (a.length !== b.length) return false;
     return timingSafeEqual(a, b);
+}
+
+async function linkRegisteringSignIn(signIn: SignIn, machineId: string): Promise<boolean> {
+    try {
+        return await linkSignInToMachine(signIn, machineId);
+    } catch (error) {
+        if (!isPrismaErrorCode(error, 'P2028') && !isPrismaErrorCode(error, 'P1008')) throw error;
+        // A busy SQLite must not stop a daemon from starting. Its socket links the sign-in next.
+        log({ module: 'machines', level: 'warn', machineId, error: describeLoggableError(error) },
+            'Linking the sign-in to the machine is deferred due to transaction contention');
+        return true;
+    }
 }
 
 type ExistingMachineInstallationIdentity = Readonly<{
@@ -392,6 +408,10 @@ export function machinesRoutes(app: Fastify) {
             if (!installationIdentityUpdate.ok) {
                 return reply.code(400).send({ error: "invalid-params", reason: installationIdentityUpdate.reason });
             }
+            // Only a registration this Machine accepts ties the sign-in to it.
+            if (!(await linkRegisteringSignIn(request.signIn, id))) {
+                return reply.code(401).send({ error: 'Invalid token', code: 'invalid-token' });
+            }
             if (registrationKeyDiffers) delete installationIdentityUpdate.data.contentPublicKeyFingerprint;
             const wantsInstallationUpdate = Object.keys(installationIdentityUpdate.data).length > 0;
 
@@ -548,6 +568,7 @@ export function machinesRoutes(app: Fastify) {
             log({ module: 'machines', machineId: id, userId }, 'Creating new machine');
 
             let newMachine;
+            let signInEnded = false;
             let machineReplacement: MachineRegistrationReplacementResult | null = null;
             try {
                 newMachine = await inTx(async (tx) => {
@@ -559,6 +580,8 @@ export function machinesRoutes(app: Fastify) {
                         });
                         if (!account || resolveEffectiveAccountEncryptionModeFromAccountRow(account) !== 'plain') return null;
                     }
+                    signInEnded = !(await linkSignInToMachineInTx(tx, request.signIn, id));
+                    if (signInEnded) return null;
                     const created = await tx.machine.create({
                         data: {
                             id,
@@ -632,6 +655,13 @@ export function machinesRoutes(app: Fastify) {
                         if (plainRegistration !== isPlainMachineDataKeyMarker(existingSameAccount.dataEncryptionKey)) {
                             return reply.code(400).send({ error: 'invalid-params', reason: 'machine_storage_mode_mismatch' });
                         }
+                        const concurrentIdentity = resolveInstallationIdentityUpdate(existingSameAccount, verifiedInstallationIdentity);
+                        if (!concurrentIdentity.ok) {
+                            return reply.code(400).send({ error: "invalid-params", reason: concurrentIdentity.reason });
+                        }
+                        if (!(await linkRegisteringSignIn(request.signIn, id))) {
+                            return reply.code(401).send({ error: 'Invalid token', code: 'invalid-token' });
+                        }
                         let concurrentMachineReplacement: MachineRegistrationReplacementResult | null = null;
                         if (verifiedInstallationIdentity?.replacesMachineId) {
                             try {
@@ -674,6 +704,9 @@ export function machinesRoutes(app: Fastify) {
                 throw e;
             }
 
+            if (signInEnded) {
+                return reply.code(401).send({ error: 'Invalid token', code: 'invalid-token' });
+            }
             if (!newMachine) {
                 return reply.code(400).send({ error: 'invalid-params', reason: 'machine_storage_mode_mismatch' });
             }
@@ -686,7 +719,7 @@ export function machinesRoutes(app: Fastify) {
         }
     });
 
-    // POST /v1/machines/:id/revoke - revoke/forget a machine and invalidate its access.
+    // POST /v1/machines/:id/revoke - remove a machine, end the sign-ins seen on it and invalidate its access.
     app.post('/v1/machines/:id/revoke', {
         preHandler: app.authenticate,
         schema: {
@@ -697,6 +730,11 @@ export function machinesRoutes(app: Fastify) {
     }, async (request, reply) => {
         const userId = request.userId;
         const { id } = request.params;
+
+        // Removing a Machine signs it out. A lost or stolen computer must not be able to do that to the others.
+        if (request.signIn.terminalSignInId) {
+            return reply.code(403).send({ error: 'computer_sign_in_not_allowed' });
+        }
 
         const result = await inTx(async (tx) => {
             const machine = await tx.machine.findFirst({
@@ -731,9 +769,16 @@ export function machinesRoutes(app: Fastify) {
                 },
             });
 
+            const removal = await endMachineSignInsInTx(tx, { accountId: userId, machine, endedAt: now });
+            await cancelApprovedSignInsInTx(tx, userId);
+
             const cursor = await markAccountChanged(tx, { accountId: userId, kind: 'machine', entityId: updated.id });
 
             afterTx(tx, () => {
+                eventRouter.disconnectSockets([
+                    getMachineRoom(userId, updated.id),
+                    ...removal.terminalSignInIds.map(getTerminalSignInRoom),
+                ]);
                 const updatePayload = buildUpdateMachineUpdate(
                     updated.id,
                     cursor,
@@ -751,14 +796,14 @@ export function machinesRoutes(app: Fastify) {
                 invalidateSessionRelayAuthorizationForMachine(updated.id);
             });
 
-            return { kind: 'ok' as const, machine: updated };
+            return { kind: 'ok' as const, machine: updated, signIn: removal.result };
         });
 
         if (result.kind === 'not_found') {
             return reply.code(404).send({ error: 'machine_not_found' });
         }
 
-        return reply.send({ machine: serializeMachineRow(result.machine) });
+        return reply.send({ machine: serializeMachineRow(result.machine), signIn: result.signIn });
     });
 
     registerMachineReplacementRoutes(app);

@@ -5,6 +5,8 @@ import { serializerCompiler, validatorCompiler, ZodTypeProvider } from 'fastify-
 import type { Socket } from 'socket.io';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import type { SignIn } from '@/app/auth/signIn/signIn';
+import { createTestSignIn } from '@/app/api/testkit/signInFixtures';
 import { createFakeSocket, getSocketHandler } from '@/app/api/testkit/socketHarness';
 import { machinesRoutes } from './machinesRoutes';
 import { machineUpdateHandler } from '@/app/api/socket/machineUpdateHandler';
@@ -28,7 +30,10 @@ describe('machine plaintext storage (SQLite route and socket integration)', () =
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-machine-plain-' });
         app.setValidatorCompiler(validatorCompiler);
         app.setSerializerCompiler(serializerCompiler);
-        app.decorate('authenticate', async (request: { userId: string }) => { request.userId = userId; });
+        app.decorate('authenticate', async (request: { userId: string; signIn: SignIn }) => {
+            request.userId = userId;
+            request.signIn = createTestSignIn(userId);
+        });
         machinesRoutes(app as Parameters<typeof machinesRoutes>[0]);
         await app.ready();
     }, 120_000);

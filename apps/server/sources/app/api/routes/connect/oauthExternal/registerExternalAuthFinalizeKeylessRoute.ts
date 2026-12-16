@@ -4,7 +4,7 @@ import { z } from "zod";
 
 import { type Fastify } from "../../../types";
 import { connectExternalIdentity } from "@/app/auth/providers/identity";
-import { auth } from "@/app/auth/auth";
+import { issueSignInToken } from "@/app/auth/signIn/signIn";
 import { Context } from "@/context";
 import { decryptString } from "@/modules/encrypt";
 import { findOAuthProviderById } from "@/app/oauth/providers/registry";
@@ -136,7 +136,7 @@ export function registerExternalAuthFinalizeKeylessRoute(app: Fastify) {
                 return reply.code(409).send({ error: "restore-required" });
             }
             await db.repeatKey.deleteMany({ where: { key: pendingKey } });
-            const token = await auth.createToken(existingIdentity.accountId);
+            const token = await issueSignInToken(existingIdentity.accountId);
             return reply.send({ success: true, token });
         }
 
@@ -201,7 +201,7 @@ export function registerExternalAuthFinalizeKeylessRoute(app: Fastify) {
             throw error;
         }
 
-        const token = await auth.createToken(account.id);
+        const token = await issueSignInToken(account.id);
         return reply.send({ success: true, token });
     });
 }

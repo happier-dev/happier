@@ -235,6 +235,9 @@ export function resolveAuthFeature(env: NodeJS.ProcessEnv): FeaturesPayloadDelta
                         enabled: keyChallengeLoginEnabled,
                     },
                 },
+                signOutEverywhere: {
+                    enabled: true,
+                },
                 pairing: {
                     desktopQrMobileScan: {
                         enabled: featureEnv.pairingDesktopQrMobileScanEnabled,

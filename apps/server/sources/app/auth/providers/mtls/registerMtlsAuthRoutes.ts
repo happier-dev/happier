@@ -2,7 +2,7 @@ import { z } from "zod";
 
 import type { Fastify } from "@/app/api/types";
 import { db } from "@/storage/db";
-import { auth } from "@/app/auth/auth";
+import { issueSignInToken } from "@/app/auth/signIn/signIn";
 import { readAuthMtlsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { resolveMtlsIdentityFromForwardedHeaders } from "@/app/auth/providers/mtls/mtlsIdentity";
 import { resolveKeylessAutoProvisionEligibility } from "@/app/auth/keyless/resolveKeylessAutoProvisionEligibility";
@@ -373,7 +373,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                 return reply.code(403).send({ error: account.error });
             }
 
-            const token = await auth.createToken(account.accountId);
+            const token = await issueSignInToken(account.accountId);
             return reply.send({ success: true, token });
         },
     );
@@ -407,7 +407,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
             if (mode === "e2ee") {
                 return reply.code(409).send({ error: "restore-required" });
             }
-            const token = await auth.createToken(verified.userId);
+            const token = await issueSignInToken(verified.userId);
             return reply.send({ success: true, token });
         },
     );

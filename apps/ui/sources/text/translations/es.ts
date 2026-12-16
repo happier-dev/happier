@@ -10406,6 +10406,12 @@ settingsSession: {
     crashReportsEnabled: "Se comparten informes de fallos",
     dangerZone: "Zona peligrosa",
     logout: "Cerrar sesión",
+    signOutEverywhere: "Cerrar sesión en todas partes",
+    signOutEverywhereSubtitle: "Cierra la sesión en todos los demás dispositivos y ordenadores. Este dispositivo sigue conectado.",
+    signOutEverywhereBody: "Se cerrará la sesión en todos los demás teléfonos, navegadores y ordenadores, incluido el CLI de Happier en este ordenador, y tendrán que volver a iniciarla. Este dispositivo sigue conectado.\n\nSi tu cuenta tiene una clave secreta, guárdala antes: los dispositivos sin sesión la olvidan. Quien tenga la clave puede seguir iniciando sesión.",
+    signOutEverywhereDone: "Sesión cerrada en todos los demás",
+    signOutEverywhereDoneBody: "Solo este dispositivo sigue conectado.",
+    signOutEverywhereFailed: "No pudimos confirmar que se cerró la sesión en tus otros dispositivos. Comprueba tu conexión e inténtalo de nuevo.",
     logoutSubtitle: "Cerrar sesión y limpiar datos locales",
     logoutConfirm:
       "¿Seguro que quieres cerrar sesión? ¡Asegúrate de haber guardado tu clave secreta!",
@@ -11286,10 +11292,14 @@ settingsSession: {
       renameFailed: "No se pudo renombrar la máquina",
       actions: {
         removeMachine: "Eliminar máquina",
-        removeMachineSubtitle:
-          "Revoca esta máquina y la elimina de tu cuenta.",
-        removeMachineConfirmBody:
-          "Esto revocará el acceso de esta máquina (incluidas las claves de acceso y asignaciones de automatización). Puedes volver a conectarla iniciando sesión de nuevo desde el CLI.",
+        removeMachineSubtitle: "Cierra la sesión de este ordenador y lo elimina de tu cuenta.",
+        removeMachineConfirmBody: "Se cerrará la sesión de tu cuenta en el ordenador y se eliminarán sus claves de acceso y asignaciones de automatización. Conserva lo que ya haya descargado. Para volver a usarlo, inicia sesión desde el CLI.",
+        removeMachineSubtitleStaysSignedIn: "Elimina esta máquina de tu lista. Sigue con la sesión iniciada.",
+        removeMachineConfirmBodyStaysSignedIn: "El ordenador se eliminará de tu lista, junto con sus claves de acceso y asignaciones de automatización. No se cierra su sesión y puede volver a aparecer aquí. Para cerrarla, ejecuta antes \"happier auth logout\" en ese ordenador.",
+        removeMachineStillSignedIn: "Sigue con la sesión iniciada",
+        removeMachineReplacedBody: "Este ordenador también está en tu lista como la máquina que reemplazó a esta. Para cerrar su sesión, elimina también esa máquina.",
+        removeMachineMaybeSignedIn: "Puede que este ordenador siga con la sesión iniciada",
+        removeMachineUnknownBody: "Se eliminó de tu lista, pero no podemos saber qué sesiones iniciadas usa. Para estar seguro, cierra sesión en todas partes: todos los demás teléfonos, navegadores y ordenadores tendrán que volver a iniciarla, y este dispositivo sigue conectado.\n\nSi tu cuenta tiene una clave secreta, guárdala antes.",
         removeMachineAlreadyRemoved:
           "Esta máquina ya se ha eliminado de tu cuenta.",
       },

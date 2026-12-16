@@ -19,6 +19,9 @@ export function registerMachineReplacementRoutes(app: Fastify): void {
             }),
         },
     }, async (request, reply) => {
+        if (request.signIn.terminalSignInId) {
+            return reply.code(403).send({ error: "computer_sign_in_not_allowed" });
+        }
         const userId = request.userId;
         const { oldMachineId } = request.params;
         const { replacementMachineId, confirmActiveOldMachine } = request.body;
@@ -82,6 +85,9 @@ export function registerMachineReplacementRoutes(app: Fastify): void {
             }),
         },
     }, async (request, reply) => {
+        if (request.signIn.terminalSignInId) {
+            return reply.code(403).send({ error: "computer_sign_in_not_allowed" });
+        }
         const userId = request.userId;
         const { oldMachineId } = request.params;
 

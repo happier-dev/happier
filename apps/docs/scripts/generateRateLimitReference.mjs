@@ -52,7 +52,7 @@ export function parseRateLimitCatalog(source) {
 
 export async function renderRateLimitReferenceMarkdown({ catalogPath = CATALOG } = {}) {
   const entries = parseRateLimitCatalog(readFileSync(catalogPath, 'utf8'));
-  const byUser = entries.filter((e) => e.keyMode === 'user').length;
+  const byUser = entries.filter((e) => e.keyMode !== 'ip').length;
 
   const rows = entries
     .slice()
@@ -60,7 +60,7 @@ export async function renderRateLimitReferenceMarkdown({ catalogPath = CATALOG }
     .map((e) => [
       `\`${e.id}\``,
       `${e.defaultMax} / ${e.defaultWindow}`,
-      e.keyMode === 'ip' ? 'IP address' : 'Account',
+      { ip: 'IP address', 'sign-in': 'Sign-in' }[e.keyMode] ?? 'Account',
       `\`${e.maxEnvKey}\`<br />\`${e.windowEnvKey}\``,
     ]);
 
@@ -83,6 +83,8 @@ The window accepts the same duration strings the defaults use (\`1 minute\`,
 
 **What it counts against** matters more than the number. \`Account\` limits are
 per signed-in account, so one busy user cannot exhaust another's budget.
+\`Sign-in\` limits count each device and computer of an account on its own, so
+one that was signed out cannot use up the budget of the one recovering the account.
 \`IP address\` limits apply before Happier knows who is calling — they protect
 unauthenticated routes, and behind a reverse proxy they are only as accurate as
 the forwarded client address your proxy sets. ${byUser} of the ${entries.length} limits are

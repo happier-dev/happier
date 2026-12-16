@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { type Fastify } from "../../../types";
-import { auth } from "@/app/auth/auth";
+import { issueSignInToken } from "@/app/auth/signIn/signIn";
 import { enforceLoginEligibility } from "@/app/auth/enforceLoginEligibility";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import { readAuthOauthKeylessFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
@@ -92,7 +92,7 @@ export function registerExternalAuthTokenExchangeRoute(app: Fastify) {
             return reply.code(403).send({ error: eligibility.error });
         }
 
-        const token = await auth.createToken(identity.accountId);
+        const token = await issueSignInToken(identity.accountId);
         return reply.send({ success: true, token });
     });
 }

@@ -1,7 +1,10 @@
 import { serverFetch } from '@/sync/http/client';
 
+/** What the server did with the computer's sign-in; null from servers that don't end it. */
+export type MachineSignInRemoval = 'ended' | 'replaced' | 'unknown' | null;
+
 export type MachineRevokeFromAccountResult =
-    | { ok: true }
+    | { ok: true; signIn: MachineSignInRemoval }
     | { ok: false; status: number; error: string };
 
 export type MachineReplacementAccountResult =
@@ -20,6 +23,11 @@ async function readMachineAccountError(response: Response): Promise<{ ok: false;
     }
 }
 
+function readMachineSignInRemoval(body: unknown): MachineSignInRemoval {
+    const signIn = body !== null && typeof body === 'object' ? (body as Record<string, unknown>).signIn : null;
+    return signIn === 'ended' || signIn === 'replaced' || signIn === 'unknown' ? signIn : null;
+}
+
 export async function machineRevokeFromAccount(machineId: string): Promise<MachineRevokeFromAccountResult> {
     const id = String(machineId ?? '').trim();
     if (!id) return { ok: false, status: 400, error: 'machine_id_required' };
@@ -29,7 +37,7 @@ export async function machineRevokeFromAccount(machineId: string): Promise<Machi
     });
 
     if (response.ok) {
-        return { ok: true };
+        return { ok: true, signIn: readMachineSignInRemoval(await response.json().catch(() => null)) };
     }
 
     return readMachineAccountError(response);

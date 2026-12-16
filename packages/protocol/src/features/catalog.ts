@@ -291,6 +291,12 @@ const FEATURE_CATALOG_DEFINITION = {
     dependencies: [],
     representation: 'server',
   },
+  'auth.signOutEverywhere': {
+    description: 'Ending every other sign-in of the Account from a signed-in app.',
+    defaultFailMode: 'fail_closed',
+    dependencies: [],
+    representation: 'server',
+  },
   'auth.pairing.desktopQrMobileScan': {
     description: 'Pairing session support for desktop/web QR → logged-out mobile scan sign-in.',
     defaultFailMode: 'fail_closed',

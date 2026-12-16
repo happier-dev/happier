@@ -1,4 +1,5 @@
 import { resolveAuthPolicyFromEnv } from "@/app/auth/authPolicy";
+import { isTerminalSignInEnded, type SignIn } from "@/app/auth/signIn/signIn";
 import type { LoginEligibilityResult } from "@/app/auth/loginEligibilityResult";
 import { isAccountDisabled } from "@/app/auth/accountDisable";
 import { findIdentityProviderById } from "@/app/auth/providers/identityProviders/registry";
@@ -9,17 +10,24 @@ export async function enforceLoginEligibility(params: {
     accountId: string;
     env: NodeJS.ProcessEnv;
     now?: Date;
+    /** The presented token's sign-in. Every caller that admits a token must pass it; issuing a new one has none yet. */
+    signIn?: SignIn;
 }): Promise<LoginEligibilityResult> {
     const accountId = params.accountId.toString().trim();
     if (!accountId) return { ok: false, statusCode: 401, error: "invalid-token" };
 
     const policy = resolveAuthPolicyFromEnv(params.env);
-    let account: { id: string } | null = null;
+    let account: { id: string; signInEpoch: number } | null = null;
+    let signInEnded = false;
     try {
         account = await db.account.findUnique({
             where: { id: accountId },
-            select: { id: true },
+            select: { id: true, signInEpoch: true },
         });
+        if (account && params.signIn) {
+            signInEnded = account.signInEpoch !== params.signIn.epoch
+                || await isTerminalSignInEnded(db, params.signIn);
+        }
     } catch (error) {
         log(
             { module: "auth-login-eligibility", level: "error" },
@@ -29,6 +37,7 @@ export async function enforceLoginEligibility(params: {
         return { ok: false, statusCode: 503, error: "upstream_error" };
     }
     if (!account) return { ok: false, statusCode: 401, error: "invalid-token" };
+    if (signInEnded) return { ok: false, statusCode: 401, error: "sign-in-ended" };
     let disabled = false;
     try {
         disabled = await isAccountDisabled({ accountId: account.id });

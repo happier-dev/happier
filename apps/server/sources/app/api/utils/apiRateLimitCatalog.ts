@@ -4,9 +4,10 @@ type ApiRateLimitDefaults = Readonly<{
     defaultMax: number;
     defaultWindow: string;
     /**
-     * How to key the rate limit. Defaults to `user` (verified user id with IP fallback).
+     * How to key the rate limit. Defaults to `user` (verified user id with IP fallback). `sign-in` keys each sign-in
+     * of a user apart, so an ended one can't use up the budget of the device recovering the account.
      */
-    keyMode?: "user" | "ip";
+    keyMode?: "user" | "ip" | "sign-in";
 }>;
 
 const API_HOT_ENDPOINT_RATE_LIMIT_DEFAULTS = {
@@ -32,6 +33,7 @@ const API_HOT_ENDPOINT_RATE_LIMIT_DEFAULTS = {
     "diagnostics.bugReportSnapshot": { defaultMax: 30, defaultWindow: "1 minute", keyMode: "user" },
     "voice.token": { defaultMax: 10, defaultWindow: "1 minute", keyMode: "user" },
     "voice.sessionComplete": { defaultMax: 60, defaultWindow: "1 minute", keyMode: "user" },
+    "auth.signOutEverywhere": { defaultMax: 10, defaultWindow: "1 minute", keyMode: "sign-in" },
     "auth.pairing.start": { defaultMax: 60, defaultWindow: "1 minute", keyMode: "user" },
     "auth.pairing.status": { defaultMax: 240, defaultWindow: "1 minute", keyMode: "user" },
     "auth.pairing.consume": { defaultMax: 60, defaultWindow: "1 minute", keyMode: "user" },
@@ -81,7 +83,7 @@ export function resolveApiHotEndpointRateLimit(
         opts?.keyGenerator ??
         (defaults.keyMode === "ip"
             ? createApiRateLimitKeyGenerator(env, { strategy: "ip-only" })
-            : createApiRateLimitKeyGenerator(env, { scope: "route" }));
+            : createApiRateLimitKeyGenerator(env, { scope: "route", perSignIn: defaults.keyMode === "sign-in" }));
 
     return resolveRouteRateLimit(env, {
         maxEnvKey: keys.maxEnvKey,

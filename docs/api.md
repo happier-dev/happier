@@ -45,6 +45,18 @@ Auth flows:
   - The provider owns the token check (`OAuthFlowProvider.verifyExternalAccessToken`; OIDC: allowlisted client claim, then `/userinfo` with the token's subject claim as the expected `sub`). The route only signs in to an account already linked to that identity, refuses E2EE accounts (`409 restore-required`), and applies `enforceLoginEligibility`.
   - Response: `{ success, token }`.
 
+### What ends a sign-in
+Sign-in tokens have no expiry. A token names its Account, and for a paired terminal also the pairing (`extras.session`). `app/auth/signIn/**` owns whether that sign-in still counts. HTTP, the socket handshake and the optional sign-in on public links all ask it, and refuse an ended one with `401 invalid-token`.
+
+- **One computer:** `TerminalSignInMachine` records which pairing is used on which Machine. A row is written only once the Machine accepts the pairing: at registration after the installation identity check, and at the `machine-scoped` handshake after the socket owns the Machine. `POST /v1/machines/:id/revoke` sets `endedAt` on those rows.
+- **What a computer approved:** a paired terminal may approve another pairing (`POST /v1/auth/response`, used by `happier auth approve`, `pair-remote` and SSH setup). The new pairing is recorded on the approver's Machines, so removing the approver ends it too, even after it registered a Machine of its own: otherwise a stolen computer could approve itself a second sign-in and keep it. A paired terminal not yet tied to any Machine gets `403 computer_sign_in_not_allowed` there.
+- **Everything:** `POST /v1/auth/sign-out-everywhere` raises `Account.signInEpoch`. A token carries the number it was issued under (`extras.tokenEpoch`, absent means 0) and is refused when it differs. The response is a new token for the device that asked: `{ token }`. It also deletes the Account's push tokens. `features.auth.signOutEverywhere.enabled` tells the app that the server has both.
+- Both cancel approved pairings and device links that were not collected yet, and close the open sockets. Closing sockets on other server processes needs the Redis adapter; HTTP is refused everywhere at once.
+- A paired terminal's own token gets `403 computer_sign_in_not_allowed` from both routes, from device-link approval (`POST /v1/auth/account/response`) and from both `/v1/machines/:id/replacement` routes. A stolen computer can't sign the others out, mint a sign-in that outlives it, or name the owner's live computer as its replacement.
+- The `auth.signOutEverywhere` rate limit counts each sign-in on its own (pairing and `tokenEpoch`), so an ended token can't stop the owner from signing everyone out. Other per-user limits stay per Account.
+- Neither changes the Account's recovery secret or linked login providers. Whoever holds those can sign in again; a computer set up with `legacy` credentials holds the recovery secret.
+- Rolling the server back to a release without these checks accepts ended tokens again.
+
 ## Endpoint catalog
 ### Sessions
 - `GET /v1/sessions`
@@ -105,6 +117,9 @@ read proves the Session is already absent.
 - `POST /v1/machines` (create or load by id)
 - `GET /v1/machines`
 - `GET /v1/machines/:id`
+- `POST /v1/machines/:id/revoke`
+  - Response: `{ machine, signIn }`. `signIn` is `ended`; `replaced` when a Machine that replaced this one, proved by the computer's installation key, still uses the sign-in (a replacement set by hand doesn't count); or `unknown` when the server can't tie every sign-in seen there to this Machine.
+- `POST|DELETE /v1/machines/:oldMachineId/replacement` (set or clear a replacement by hand; not for a paired terminal's token)
 
 ### Artifacts
 - `GET /v1/artifacts`

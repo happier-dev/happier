@@ -1,7 +1,8 @@
 import { z } from "zod";
 import * as privacyKit from "privacy-kit";
 import { db } from "@/storage/db";
-import { auth } from "@/app/auth/auth";
+import { approveWhileSignedIn } from "@/app/auth/signIn/approveWhileSignedIn";
+import { issueApprovedSignInToken } from "@/app/auth/signIn/signIn";
 import { type Fastify } from "../../types";
 import { resolveAccountAuthRequestPolicyFromEnv } from "./accountAuthRequestPolicy";
 
@@ -64,7 +65,15 @@ export function registerAccountAuthRoutes(app: Fastify): void {
             }
 
             if (answer.response && answer.responseAccountId) {
-                const token = await auth.createToken(answer.responseAccountId!);
+                const token = await issueApprovedSignInToken({
+                    accountId: answer.responseAccountId,
+                    terminalSignInId: null,
+                    isStillApproved: async () => await db.accountAuthRequest.findUnique({
+                        where: { id: answer.id },
+                        select: { id: true },
+                    }) !== null,
+                });
+                if (!token) return reply.send({ state: 'requested' });
                 if (version === 'v1') {
                     return reply.send({
                         state: 'authorized',
@@ -130,6 +139,10 @@ export function registerAccountAuthRoutes(app: Fastify): void {
             })
         }
     }, async (request, reply) => {
+        // A linked device gets a sign-in with no pairing to end, so a computer could use it to outlive its removal.
+        if (request.signIn.terminalSignInId) {
+            return reply.code(403).send({ error: 'computer_sign_in_not_allowed' });
+        }
         const tweetnacl = (await import("tweetnacl")).default;
         if (String(request.body.publicKey).length > 512) {
             return reply.code(401).send({ error: 'Invalid public key' });
@@ -159,10 +172,14 @@ export function registerAccountAuthRoutes(app: Fastify): void {
         }
 
         if (!authRequest.response) {
-            await db.accountAuthRequest.update({
-                where: { id: authRequest.id },
-                data: { response: request.body.response, responseAccountId: request.userId }
+            const approval = await approveWhileSignedIn(request.signIn, async (tx) => {
+                await tx.accountAuthRequest.updateMany({
+                    where: { id: authRequest.id, response: null },
+                    data: { response: request.body.response, responseAccountId: request.userId },
+                });
+                return true;
             });
+            if (approval !== "approved") return reply.code(401).send({ error: 'Invalid token', code: 'invalid-token' });
         }
         return reply.send({ success: true });
     });
