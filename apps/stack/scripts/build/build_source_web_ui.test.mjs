@@ -596,8 +596,8 @@ await writeFile(join(web,'app.js'),await readFile(join(process.cwd(),'sources/ap
     HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer', HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'),
     // The fixture borrows the host's installed dependencies; pnpm installation is outside this contract.
     HAPPIER_STACK_SKIP_REFRESH_DEPS: '1' };
-  const { installIdentity } = await inspectDependencyRefresh({ installDir: repoDir, env });
-  await writeFile(resolveDependencyRefreshMarkerPath(repoDir), JSON.stringify({ version: 7, identity: installIdentity }));
+  const { installIdentity } = await inspectDependencyInputs({ installDir: repoDir });
+  await publishDependencyRefreshMarker({ installDir: repoDir, identity: installIdentity });
   const producerBaseDir = fixture.path('stacks/producer');
   const exports = async () => JSON.parse(await readFile(counter, 'utf8').catch(() => '[]')).length;
   const publish = async rev => publishProducerSourceWebUi({ repoDir, stackBaseDir: producerBaseDir, revision: { revision: rev },
@@ -705,7 +705,8 @@ await writeFile(join(web,'app.js'),await readFile(join(process.cwd(),'sources/ap
   assert.equal(adoptedTree.built.uiDir, fromTree.uiDir, 'the consumer serves the producer directory');
   assert.equal((await lstat(adoptedTree.built.uiDir)).mode & 0o222, 0, 'the published directory is read-only');
   const differentOverlay = await adoptTreeExport('a'.repeat(64));
-  assert.deepEqual(differentOverlay, { mode: 'borrowed', built: null }, 'a different overlay cannot adopt the unoverlaid export');
+  assert.deepEqual(differentOverlay, { mode: 'borrowed', built: null, reason: 'source_web_publication_missing' },
+    'a different overlay cannot adopt the unoverlaid export');
   assert.equal(await exports(), 4, 'neither adoption attempt starts a per-Stack export');
 });
 
