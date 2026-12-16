@@ -58,7 +58,10 @@ export function isRuntimeActionExecutorReal(actionId: RuntimeActionIdV1): boolea
 }
 
 export function resolveRuntimeActionSurfaces(actionId: RuntimeActionIdV1): PreNormalizedActionSurfaces {
-  if (ACTION_ID_FAMILIES_V1.browser_diagnostics.some((id) => id === actionId)) {
+  if (ACTION_ID_FAMILIES_V1.browser_control.some((id) => id === actionId)
+    || ACTION_ID_FAMILIES_V1.browser_automation.some((id) => id === actionId)
+    || ACTION_ID_FAMILIES_V1.browser_context.some((id) => id === actionId)
+    || ACTION_ID_FAMILIES_V1.browser_diagnostics.some((id) => id === actionId)) {
     return { ...RUNTIME_ACTION_ENABLED_SURFACES, cli: true };
   }
   if (actionId === 'projects.service.relocate' && isRuntimeActionExecutorReal(actionId)) {

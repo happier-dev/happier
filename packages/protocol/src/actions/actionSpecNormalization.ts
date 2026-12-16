@@ -49,7 +49,7 @@ import {
   isMachineTerminalOpenOrRestartActionIdV1,
 } from './specs/machineTerminalActionIdsV1.js';
 import { ACTION_VOICE_ARGS_EXAMPLES } from './specs/voiceExamples.js';
-import { isRuntimeActionExecutorReal } from './surfaces.js';
+import { isRuntimeActionExecutorReal, resolveRuntimeActionSurfaces } from './surfaces.js';
 
 // Coordination ruling, 2026-10-14: this plugin-originated request is not a
 // user UI capability. Grant/dismiss remain human-owned approval proposals;
@@ -228,7 +228,8 @@ export function normalizeActionPublicExposure(spec: PreNormalizedActionSpec): No
   const isPluginSurfaceExcluded = isPluginSurfaceExcludedActionId(spec.id);
   const executionPlacement = resolveActionExecutionPlacement(spec);
   const requiredAuthority = resolveActionRequiredAuthority(spec);
-  const canExposeCli = !isPluginProvenanceOnly && (executionPlacement !== 'client' || spec.cli !== undefined);
+  const canExposeCli = !isPluginProvenanceOnly && (executionPlacement !== 'client' || spec.cli !== undefined
+    || (isRuntimeActionIdV1(spec.id) && resolveRuntimeActionSurfaces(spec.id).cli === true));
   const clientRouted = executionPlacement === 'client' || spec.executionPlacements?.includes('client');
   const routeSurface = <T extends { inputSchema?: z.ZodMiniType; bindInput?: ActionSurfaceBindingTransform }>(binding: T): T => {
     const bind = binding.bindInput;
