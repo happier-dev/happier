@@ -48,6 +48,7 @@ export type DiscussionActionInputById = {
         project?: ActionDtoShape_6f16229b29f8ee2d;
     };
     readonly "discussion.list": {
+        scope?: 'myWork' | undefined;
         sharedWithTeamId?: string | undefined;
         state?: 'active' | 'archived' | undefined;
         cursor?: string | undefined;

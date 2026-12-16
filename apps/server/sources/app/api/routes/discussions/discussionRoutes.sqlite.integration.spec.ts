@@ -3,7 +3,7 @@ import Fastify, { type FastifyRequest } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 
 import { DISCUSSION_HTTP_PATHS_V1 } from "@happier-dev/protocol";
-import { DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionAttentionResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostResponseV1Schema, DiscussionReadBatchResponseV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionAttentionResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostResponseV1Schema, DiscussionReadBatchResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { prepareVerifiedOtherResourceRecipientEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import tweetnacl from 'tweetnacl';
@@ -16,6 +16,12 @@ import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { makeShareEligibleForTest } from "@/testkit/shareEligibility.testkit";
 import { createDiscussion } from "@/app/discussions/mutations";
+import { auth } from "@/app/auth/auth";
+import { inviteDiscussionParticipant } from "@/app/discussions/accessService";
+import { listDiscussions } from "@/app/discussions/queries";
+import { createMaterializedEphemeralRunnerFixture } from "@/app/ephemeralRunner/materializedRunner.testkit";
+import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
+import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { registerDiscussionRoutes } from "./registerDiscussionRoutes";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
@@ -44,7 +50,7 @@ describe("Session discussion HTTP transport (SQLite)", () => {
     let replyStatements: string[] | undefined;
 
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-discussion-routes-", initAuth: false, initEncrypt: true,
+        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-discussion-routes-", initAuth: true, initEncrypt: true,
             onSqliteStatementAttempt: sql => replyStatements?.push(sql) });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
@@ -67,6 +73,101 @@ describe("Session discussion HTTP transport (SQLite)", () => {
             if (previous === undefined) delete process.env[key];
             else process.env[key] = previous;
         }
+    });
+
+    it('pages My work across owned and direct-invite Discussions, skipping newer Team- and Group-only access', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const viewer = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await makeShareEligibleForTest(owner.id, [viewer.id]);
+        const team = await db.team.create({ data: { name: 'My work discussion audience' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
+        const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: viewer.id, role: 'member' } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel('My work Group') } });
+        await db.teamGroupMembership.create({ data: { teamId: team.id, teamGroupId: group.id,
+            teamMembershipId: membership.id, nativeContribution: true } });
+        const create = async (accountId: string, lastMessageTime: number, invitedAccountId?: string) => {
+            const result = await createDiscussion({ authentication, actorAccountId: accountId, request: {
+                creationLocalId: crypto.randomUUID(), titleContent: plainTitle('Planning'),
+                participants: invitedAccountId ? [{ kind: 'account', accountId: invitedAccountId }] : [],
+                firstMessage: { localId: crypto.randomUUID(), content: plainBody('Initial'), mentionedAccountIds: [] },
+            } });
+            if (!result.ok) throw new Error(result.error);
+            const id = result.value.discussion.id;
+            await db.discussion.update({ where: { id }, data: { lastMessageAt: new Date(lastMessageTime) } });
+            return id;
+        };
+        const owned = await create(viewer.id, 1000);
+        const direct = await create(owner.id, 2000, viewer.id);
+        const teamOnly = await create(owner.id, 3000);
+        await db.discussionGrant.create({ data: { principalKind: 'team', discussionId: teamOnly,
+            teamId: team.id, createdByAccountId: owner.id, accessLevel: 'view' } });
+        const groupOnly = await create(owner.id, 4000);
+        await db.discussionGrant.create({ data: { principalKind: 'group', discussionId: groupOnly,
+            teamGroupId: group.id, createdByAccountId: owner.id, accessLevel: 'view' } });
+        const { app, actor } = createApp(viewer.id);
+        try {
+            const read = async (query: string) => {
+                const response = await app.inject({ method: 'GET', url: `/v1/discussions?${query}` });
+                expect(response.statusCode, response.body).toBe(200);
+                return DiscussionListResponseV1Schema.parse(response.json());
+            };
+            expect((await read('limit=2')).discussions.map(row => row.id)).toEqual([groupOnly, teamOnly]);
+            const page = await read('scope=myWork&limit=1');
+            expect(page.discussions.map(row => row.id)).toEqual([direct]);
+            if (!page.nextCursor) throw new Error('Expected the owned Discussion on the next page');
+            const next = await read(`scope=myWork&limit=1&cursor=${encodeURIComponent(page.nextCursor)}`);
+            expect(next.discussions.map(row => row.id)).toEqual([owned]);
+            expect(next.nextCursor).toBeNull();
+            const left = await app.inject({ method: 'POST', url: DISCUSSION_HTTP_PATHS_V1.leave.replace(':discussionId', direct) });
+            expect(left.statusCode, left.body).toBe(200);
+            expect(left.json()).toMatchObject({ discussionId: direct, changed: true, access: null });
+            expect((await read('scope=myWork')).discussions.map(row => row.id)).toEqual([owned]);
+            actor.accountId = outsider.id;
+            expect((await read('scope=myWork')).discussions).toEqual([]);
+        } finally { await app.close(); }
+    });
+
+    it('lists My work for a verified agent Session using its requester and live Discussion participation', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const runner = await createMaterializedEphemeralRunnerFixture();
+        await makeShareEligibleForTest(owner.id, runner.accountId);
+        const create = async () => {
+            const result = await createDiscussion({ authentication, actorAccountId: owner.id, request: {
+                creationLocalId: crypto.randomUUID(), titleContent: plainTitle('Planning'),
+                participants: [{ kind: 'account', accountId: runner.accountId }],
+                firstMessage: { localId: crypto.randomUUID(), content: plainBody('Initial'), mentionedAccountIds: [] },
+            } });
+            if (!result.ok) throw new Error(result.error);
+            return result.value.discussion.id;
+        };
+        const participating = await create();
+        await create(); // A direct grant without this Session's participation must stay outside the result.
+        const invited = await inviteDiscussionParticipant({ authentication, actorAccountId: runner.accountId,
+            discussionId: participating, request: { participant: { kind: 'session', sessionId: runner.sessionId } } });
+        expect(invited).toMatchObject({ ok: true, value: { changed: true } });
+
+        const credential = await auth.verifyToken(runner.token);
+        if (!credential?.ephemeralSessionRunnerPrincipal) throw new Error('Expected a verified Runner credential');
+        const runnerAuthentication = readSessionAccessAuthenticationFromRequest({
+            authAuthority: 'account_automation', authTokenKind: credential.authTokenKind,
+            sessionRuntimePrincipal: credential.ephemeralSessionRunnerPrincipal,
+        });
+        // The public route denies restricted Runner bearers. Compose at the shared reader
+        // with the authenticated runtime principal, leaving currentness and disclosure real.
+        const read = (actorAccountId: string) => listDiscussions({ actorAccountId, authentication: runnerAuthentication, scope: 'myWork' });
+        expect(await read(credential.userId)).toMatchObject({ ok: true, value: { discussions: [{ id: participating }], nextCursor: null } });
+        expect(await read(owner.id)).toMatchObject({ ok: true, value: { discussions: [], nextCursor: null } });
+    });
+
+    it('refuses archived Canvas preparation at the Discussion collection boundary', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const { app } = createApp(owner.id);
+        try {
+            const response = await app.inject({ method: 'GET', url: '/v1/discussions?anchorCanvasArtifactId=canvas&state=archived' });
+            expect(response.statusCode).toBe(400);
+            expect(response.json()).toEqual({ error: 'discussion_invalid_content' });
+        } finally { await app.close(); }
     });
 
     it('reads cold proposal attention independently of the read cursor and clears it only at the Doc disposition owner', async () => {
@@ -789,6 +890,12 @@ describe("Session discussion HTTP transport (SQLite)", () => {
             const ordinary = await app.inject({ method: "GET", url });
             expect(ordinary.statusCode, ordinary.body).toBe(200);
             expect(ordinary.json()).not.toHaveProperty("keyContext");
+
+            const scoped = await app.inject({ method: "GET", url: "/v1/discussions?scope=myWork" });
+            expect(scoped.statusCode, scoped.body).toBe(200);
+            expect(DiscussionListResponseV1Schema.parse(scoped.json()).discussions).toMatchObject([{
+                id: discussion.id, encryptionMode: "e2ee", titleContent: { t: "encrypted", c: "sealed-title" },
+            }]);
             const empty = await app.inject({ method: "GET", url: `${url}?afterSeq=${firstMessage.seq}`, headers: reactions });
             expect(empty.statusCode, empty.body).toBe(200);
             expect(DiscussionMessagesResponseV1Schema.parse(empty.json())).toEqual({ messages: [], hasMoreOlder: false, messageSeq: firstMessage.seq });

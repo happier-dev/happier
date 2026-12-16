@@ -209,6 +209,7 @@ export function registerDiscussionRoutes(app: Fastify) {
         const result = await listDiscussions({
             actorAccountId: request.userId,
             includeArchivedExistence: request.headers.accept === DISCUSSION_LIST_ARCHIVE_ACCEPT_V1,
+            ...(request.query.scope === undefined ? {} : { scope: request.query.scope }),
             ...(request.query.state === undefined ? {} : { state: request.query.state }),
             ...(request.query.cursor === undefined ? {} : { cursor: request.query.cursor }),
             ...(request.query.anchorKinds === undefined ? {} : { anchorKinds: request.query.anchorKinds }),

@@ -16,6 +16,7 @@ export const DISCUSSION_DEFAULT_PAGE_SIZE_V1 = 30;
 export const DISCUSSION_MAX_PAGE_SIZE_V1 = 100;
 
 export const DiscussionListQueryV1Schema = lazyZodSchema(() => z.strictObject({
+  scope: z.optional(z.literal('myWork')),
   sharedWithTeamId: z.optional(DiscussionIdSchema),
   state: z.optional(z.enum(['active', 'archived'])),
   cursor: z.optional(z.string().check(z.minLength(1), z.maxLength(512))),
@@ -41,7 +42,11 @@ z.refine(value => value.anchorDocArtifactId === undefined || value.anchorCanvasA
 z.refine(value => !value.anchorTask || (value.anchorSessionId === undefined && value.anchorDocArtifactId === undefined
   && value.anchorCanvasArtifactId === undefined && value.publicReviewArtifactId === undefined
   && value.anchorKinds === undefined && value.creationLocalId === undefined && value.sharedWithTeamId === undefined
-  && value.cursor === undefined && value.limit === undefined), 'A Task anchor selects one Discussion')));
+  && value.cursor === undefined && value.limit === undefined), 'A Task anchor selects one Discussion'),
+z.refine(value => value.scope === undefined || (value.anchorSessionId === undefined && value.anchorDocArtifactId === undefined
+  && value.anchorCanvasArtifactId === undefined && value.publicReviewArtifactId === undefined && value.anchorTask === undefined
+  && value.creationLocalId === undefined && value.sharedWithTeamId === undefined && value.anchorKinds === undefined),
+  'My work selects the ordinary Discussion listing')));
 export type DiscussionListQueryV1 = z.infer<typeof DiscussionListQueryV1Schema>;
 
 /** Exact selectors narrow a read; they cannot also select a history page. */

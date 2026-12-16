@@ -508,11 +508,12 @@ export async function readDiscussionTeamScopedIdsInTx(tx: Tx, input: Readonly<{
 }
 
 /** Indexed structural discovery for raw Discussion readers. Live admission still owns access. */
-export function discussionCandidateSql(accountId: string, includeTaskGrants = false): Prisma.Sql {
-    return sql.sql`d.${name('id')} IN (${discussionCandidateIdsSql(accountId, includeTaskGrants)})`;
+export function discussionCandidateSql(accountId: string, includeTaskGrants = false, directOnly = false): Prisma.Sql {
+    return sql.sql`d.${name('id')} IN (${discussionCandidateIdsSql(accountId, includeTaskGrants, undefined, false, directOnly)})`;
 }
 
-export function discussionCandidateIdsSql(accountId: string, includeTaskGrants: boolean, discussionId?: string, sharedOnly = false): Prisma.Sql {
+export function discussionCandidateIdsSql(accountId: string, includeTaskGrants: boolean, discussionId?: string, sharedOnly = false,
+    directOnly = false): Prisma.Sql {
     // Each discovery arm has a leading Account, Team or Group index. UNION
     // collapses overlapping grants before any message joins.
     const memberScope = (principal: 'team' | 'member') => resourceGrantMembershipSqlPredicate({
@@ -522,8 +523,10 @@ export function discussionCandidateIdsSql(accountId: string, includeTaskGrants: 
         JOIN ${name('Team')} t ON t.${name('id')} = m.${name('teamId')}`;
     const grants = (table: 'DiscussionGrant' | 'TaskGrant', id: 'discussionId' | 'taskId', target?: string) => {
         const scope = target === undefined ? sql.empty : sql.sql`AND g.${name(id)} = ${target}`;
+        const account = sql.sql`SELECT g.${name(id)} AS id FROM ${name(table)} g WHERE g.${name('accountId')} = ${accountId} ${scope}`;
+        if (directOnly) return [sql.sql`${account} AND g.${name('principalKind')} = 'account'`];
         return [
-            sql.sql`SELECT g.${name(id)} AS id FROM ${name(table)} g WHERE g.${name('accountId')} = ${accountId} ${scope}`,
+            account,
             sql.sql`SELECT g.${name(id)} AS id FROM ${name('TeamMembership')} m
                 ${membershipAuthority}
                 JOIN ${name(table)} g ON g.${name('teamId')} = m.${name('teamId')}
@@ -540,7 +543,7 @@ export function discussionCandidateIdsSql(accountId: string, includeTaskGrants: 
     const taskId = getDbProviderFromEnv(process.env, 'postgres') === 'mysql'
         ? sql.sql`CONCAT(${TASK_DISCUSSION_ID_PREFIX}, task_ids.id)`
         : sql.sql`${TASK_DISCUSSION_ID_PREFIX} || task_ids.id`;
-    const taskArms = includeTaskGrants && targetTask !== null
+    const taskArms = !directOnly && includeTaskGrants && targetTask !== null
         ? [sql.sql`SELECT ${taskId} AS id
             FROM (${sql.join(grants('TaskGrant', 'taskId', targetTask), ' UNION ALL ')}) task_ids`]
         : [];

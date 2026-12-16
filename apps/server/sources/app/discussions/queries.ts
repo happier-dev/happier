@@ -491,6 +491,7 @@ export async function listDiscussions(input: Reader & Readonly<DiscussionListQue
     }).success) return discussionFailure('discussion_invalid_content');
     const cursor = input.cursor === undefined ? null : decodeDiscussionListCursorV1(input.cursor);
     if (input.cursor !== undefined && !cursor) return discussionFailure('discussion_invalid_content');
+    const directOnly = input.scope === 'myWork';
     return inReadSnapshot(async tx => {
         const scope = input.sharedWithTeamId === undefined ? null : await readDiscussionTeamScopedIdsInTx(tx, {
             ...input, sharedWithTeamId: input.sharedWithTeamId,
@@ -523,7 +524,7 @@ export async function listDiscussions(input: Reader & Readonly<DiscussionListQue
                     SELECT d.${name('id')} AS id, d.${name('lastMessageAt')} AS ${name('lastMessageAt')} FROM ${name('Discussion')} d
                     WHERE ${candidateIds ? sql.sql`d.${name('id')} IN (${sql.join([...candidateIds])})`
                         : input.creationLocalId ? sql.sql`d.${name('createdByAccountId')} = ${input.actorAccountId}`
-                            : discussionCandidateSql(input.actorAccountId, input.anchorKinds?.includes('task') === true)}
+                            : discussionCandidateSql(input.actorAccountId, input.anchorKinds?.includes('task') === true, directOnly)}
                         AND d.${name('archivedAt')} ${state === 'archived' ? sql.sql`IS NOT NULL` : sql.sql`IS NULL`}
                         ${kindPredicate}
                         ${artifactAnchor === undefined ? sql.empty : sql.sql`AND ${anchorKind} = ${artifactAnchor.kind}

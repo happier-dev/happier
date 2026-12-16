@@ -1243,4 +1243,117 @@ export function discussionReadCostContracts() {
         expect(quoteAncestryWaveStats.waves).toBe(1);
         expect(quoteAncestryWaveStats.maxInFlight).toBe(1);
     });
+
+    it('keeps My work candidate windows and round trips bounded as non-My-work Discussions grow', async () => {
+        const owner = await account();
+        const viewer = await account();
+        const outsider = await account();
+        const team = await db.team.create({ data: { name: 'Discussion list cost readers' } });
+        try {
+            const member = await db.teamMembership.create({ data: { teamId: team.id, accountId: viewer.id, role: 'member' } });
+            const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel('Discussion list cost Group') } });
+            await db.teamGroupMembership.create({ data: { teamId: team.id, teamGroupId: group.id,
+                teamMembershipId: member.id, nativeContribution: true } });
+
+            const [first, second] = await seedDiscussions(owner.id, 2, { lastMessageAt: new Date(2_000) });
+            const [owned, archived] = await seedDiscussions(viewer.id, 2);
+            await db.discussion.update({ where: { id: first }, data: { lastMessageAt: new Date(3_000) } });
+            await db.discussion.update({ where: { id: archived }, data: { archivedAt: new Date(4_000) } });
+            await db.discussionGrant.createMany({ data: [first, second].map(discussionId => ({
+                discussionId, createdByAccountId: owner.id, principalKind: 'account', accountId: viewer.id, accessLevel: 'view',
+            })) });
+            await db.discussionMessage.createMany({ data: [first, second, owned].map(discussionId => ({
+                discussionId, seq: 1, localId: randomUUID(), authorAccountId: owner.id, requestEqualityEvidenceV1: evidence, content: body,
+            })) });
+
+            const seedExcluded = async (count: number) => {
+                const teamOnly = await seedDiscussions(owner.id, count, { lastMessageAt: new Date(6_000) });
+                const groupOnly = await seedDiscussions(owner.id, count, { lastMessageAt: new Date(5_000) });
+                await seedDiscussions(outsider.id, count, { lastMessageAt: new Date(7_000) });
+                await db.discussionGrant.createMany({ data: [
+                    ...teamOnly.map(discussionId => ({ discussionId, createdByAccountId: owner.id,
+                        principalKind: 'team', teamId: team.id, accessLevel: 'view' as const })),
+                    ...groupOnly.map(discussionId => ({ discussionId, createdByAccountId: owner.id,
+                        principalKind: 'group', teamGroupId: group.id, accessLevel: 'view' as const })),
+                ] });
+            };
+            const input = { actorAccountId: viewer.id, authentication, scope: 'myWork', limit: 1 } as const;
+            const candidateWindow = (sql: string) => /^\s*SELECT d\."id" AS id, d\."lastMessageAt" AS /i.test(sql);
+            const postgres = storage.getDbProviderFromEnv(process.env, 'postgres') === 'postgres';
+            const observe = (cursor?: string, includeArchivedExistence = false, explain = false) => sqlProfile.measure(
+                () => listDiscussions({ ...input, ...(cursor ? { cursor } : {}), includeArchivedExistence }),
+                explain ? candidateWindow : undefined,
+            );
+            const sample = async (size: number, explain: boolean) => {
+                const page = await observe(undefined, false, explain);
+                expect(page.result).toMatchObject({ ok: true, value: { discussions: [{ id: first }], nextCursor: expect.any(String) } });
+                if (!page.result.ok || !page.result.value.nextCursor) throw new Error('Expected the direct invite and a continuation');
+                const continuation = await observe(page.result.value.nextCursor, false, explain);
+                expect(continuation.result).toMatchObject({ ok: true, value: {
+                    discussions: [{ id: second }], nextCursor: expect.any(String),
+                } });
+                if (!continuation.result.ok || !continuation.result.value.nextCursor) throw new Error('Expected an owned third page');
+                expect(await listDiscussions({ ...input, cursor: continuation.result.value.nextCursor })).toMatchObject({
+                    ok: true, value: { discussions: [{ id: owned }], nextCursor: null },
+                });
+                const withArchive = await observe(undefined, true, explain);
+                expect(withArchive.result).toEqual({ ok: true, value: { ...page.result.value, hasArchived: true } });
+                const profiles = [page, continuation, withArchive].map(profile => ({
+                    roundTrips: profile.statements.length,
+                    windows: profile.statements.filter(({ sql }) => candidateWindow(sql)),
+                }));
+                expect(profiles.map(profile => profile.windows.map(window => window.rows))).toEqual([[2], [2], [2, 1]]);
+
+                type ExplainNode = {
+                    'Node Type': string; 'Index Name'?: string; 'Index Cond'?: string;
+                    'Relation Name'?: string; 'Actual Rows': number;
+                    'Actual Loops': number; 'Rows Removed by Filter'?: number; Plans?: ExplainNode[];
+                };
+                const nodesIn = (node: ExplainNode): ExplainNode[] => [node, ...(node.Plans ?? []).flatMap(nodesIn)];
+                const plans = profiles.slice(0, 2).flatMap(profile => profile.windows).flatMap(window => {
+                    if (!explain) return [];
+                    const raw = window.plan?.[0]?.[0];
+                    expect(typeof raw).toBe('string');
+                    const [{ Plan: plan }] = JSON.parse(String(raw)) as [{ Plan: ExplainNode }];
+                    const scans = nodesIn(plan).filter(node => node['Node Type'].includes('Scan'));
+                    const indexes = scans.map(node => node['Index Name']).filter(name => name !== undefined);
+                    const discussionReads = scans.filter(node => node['Relation Name'] === 'Discussion');
+                    // The ordered page must not traverse excluded rows through a corpus-wide timestamp scan.
+                    const visitedDiscussionRows = discussionReads.reduce((total, node) => total
+                        + node['Actual Loops'] * (node['Actual Rows'] + (node['Rows Removed by Filter'] ?? 0)), 0);
+                    // The public Review index also leads with ownerAccountId and covers id.
+                    // PostgreSQL may choose either covering owner index for the candidate arm.
+                    const usesOwnerIndex = scans.some(node => (
+                        node['Index Name'] === 'Discussion_ownerAccountId_archivedAt_lastMessageAt_id_idx'
+                        || node['Index Name'] === 'Discussion_publicReviewArtifact_idx'
+                    ) && node['Index Cond']?.includes('"ownerAccountId"'));
+                    const usesAccountGrantIndex = scans.some(node => node['Index Name'] === 'DiscussionGrant_accountId_discussionId_idx'
+                        && node['Index Cond']?.includes('"accountId"'));
+                    const discussionSeqScans = discussionReads.filter(node => node['Node Type'] === 'Seq Scan').length;
+                    return [{ indexes, visitedDiscussionRows, usesOwnerIndex, usesAccountGrantIndex, discussionSeqScans }];
+                });
+                const counts = profiles.map(profile => profile.roundTrips);
+                console.info('DISCUSSION_MY_WORK_READ_COST', JSON.stringify({
+                    newerPerKind: size, roundTrips: counts, candidateRows: profiles.map(profile => profile.windows.map(window => window.rows)),
+                    plans,
+                }));
+                expect(profiles[1]!.roundTrips).toBe(profiles[0]!.roundTrips);
+                for (const plan of plans) {
+                    expect(plan).toMatchObject({ usesOwnerIndex: true, usesAccountGrantIndex: true, discussionSeqScans: 0 });
+                    expect(plan.visitedDiscussionRows).toBeLessThan(size);
+                }
+                return counts;
+            };
+            await seedExcluded(2);
+            // Initialize the process-wide PostgreSQL transaction budget before comparing pages.
+            // The first snapshot discovers the operator timeout and applies it in a separate statement.
+            if (postgres) await inReadSnapshot(async () => undefined);
+            const small = await sample(2, false);
+            await seedExcluded(600);
+            if (postgres) await db.$executeRawUnsafe('ANALYZE "Discussion", "DiscussionGrant"');
+            expect(await sample(602, postgres)).toEqual(small);
+        } finally {
+            await db.team.delete({ where: { id: team.id } });
+        }
+    }, 120_000);
 }
