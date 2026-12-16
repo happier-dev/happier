@@ -28,8 +28,11 @@ export async function observeBuild(value: unknown, context: DeploymentContext,
         case 'cancelled': case 'terminated': state = 'cancelled'; break;
         case 'success': {
           // A failed follow-up read leaves the acknowledged write available for recovery.
-          const unconfirmed = (error: unknown): DeploymentTargetRoleResultV1 => ({ v: 1, state: 'outcome_unknown',
-            providerDeploymentId, observedAtMs: context.now(), failureCause: projectActionFailureCauseV1(error, 'deployment.cloudflare.observe') });
+          const unconfirmed = (error: Readonly<{ code: string }>): DeploymentTargetRoleResultV1 => {
+            const failureCause = projectActionFailureCauseV1(error, 'deployment.cloudflare.observe');
+            return { v: 1, state: 'outcome_unknown', providerDeploymentId, observedAtMs: context.now(),
+              failureCause: { ...failureCause, errorCode: failureCause.errorCode ?? error.code } };
+          };
           let proof: Awaited<ReturnType<ServingProof>>;
           try { proof = await serving(providerDeploymentId, value); }
           catch (error) {

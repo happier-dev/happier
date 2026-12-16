@@ -71,13 +71,17 @@ it('carries a provider 503 while verifying the serving Preview', async () => {
   expect(h.request.mock.calls.every(([request]) => request.method === 'GET')).toBe(true);
 });
 
-it.each([403, 503])('retains the accepted Preview build when its serving read returns %s', async status => {
+it.each([
+  [403, 'deployment_access_denied'],
+  [503, 'provider_request_failed'],
+] as const)('retains the accepted Preview build and typed refusal when its serving read returns %s', async (status, errorCode) => {
   const h = fixture([completedBuild]);
   h.request.mockImplementationOnce(h.request.getMockImplementation()!);
   h.request.mockImplementationOnce(async () => ({ status, headers: {}, body: new Uint8Array() }));
   const outcome = await entry.deployPreview({ sourceIntent }, preview, h.context);
   expect(DeploymentTargetRoleResultV1ProtocolSchema.parse(outcome)).toMatchObject({
-    state: 'outcome_unknown', providerDeploymentId: 'build-1', failureCause: { phase: 'deployment.provider.observe', httpStatus: status },
+    state: 'outcome_unknown', providerDeploymentId: 'build-1',
+    failureCause: { phase: 'deployment.provider.observe', errorCode, httpStatus: status },
   });
   expect(h.request.mock.calls.map(([request]) => request.method)).toEqual(['POST', 'GET']);
 });
