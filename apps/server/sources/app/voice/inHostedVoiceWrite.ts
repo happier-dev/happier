@@ -58,14 +58,22 @@ async function runAccountWrite<T>(account: AccountWrites, capped: boolean, write
  */
 export async function inHostedVoiceWrite<T>(
     write: (tx: Tx) => Promise<T>,
-    { accountId, globalMintCap = false, locksLease = false }: {
+    { accountId, globalMintCap = false, leaseId, locksLease = false }: {
         accountId: string | null;
         globalMintCap?: boolean;
-        locksLease?: boolean;
-    },
+    } & ({ leaseId: string; locksLease?: never } | { leaseId?: never; locksLease?: boolean }),
 ): Promise<ResolvedTransactionResult<T>> {
     const postgres = getDbProviderFromEnv(process.env, "postgres") === "postgres";
-    const transact = () => inTx(write, { isolationLevel: postgres && locksLease ? "ReadCommitted" : "Serializable" });
+    const transact = () => {
+        if (postgres && leaseId !== undefined) {
+            // Settlement reads the lease and its conversation after taking the same row lock as bridge reports.
+            return inTx<T>(async tx => {
+                await tx.$queryRaw`SELECT "id" FROM "VoiceSessionLease" WHERE "id" = ${leaseId} FOR NO KEY UPDATE`;
+                return write(tx);
+            }, { isolationLevel: "ReadCommitted" });
+        }
+        return inTx(write, { isolationLevel: postgres && locksLease ? "ReadCommitted" : "Serializable" });
+    };
     if (accountId === null || !postgres) return transact();
 
     const existing = accountWrites.get(accountId);
