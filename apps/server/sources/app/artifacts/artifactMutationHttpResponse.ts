@@ -1,4 +1,5 @@
 import type { ReviewMetadataWriteV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { ReviewWorkflowLinkArtifactMutationV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { createHash } from 'node:crypto';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -180,7 +181,13 @@ export async function updateArtifactHttpMutation(userId: string, artifactId: str
                 ? { bytes: privacyKit.decodeBase64(body), expectedVersion: expectedBodyVersion }
                 : undefined;
 
-            if (!headerParam && !bodyParam && ((input.kind === undefined && input.approvalState === undefined && input.approvalSessionId === undefined) || expectedHeaderVersion === undefined)) {
+            const link = !headerParam && !bodyParam ? ReviewWorkflowLinkArtifactMutationV1Schema.safeParse(input) : undefined;
+            const workflowRunId = link?.success ? link.data.reviewMetadata.workflowRunId : undefined;
+            const reviewWorkflowLink = link?.success && workflowRunId !== undefined ? {
+                roundOrdinal: link.data.reviewMetadata.currentRoundOrdinal, runId: workflowRunId,
+                revision: { headerVersion: link.data.expectedHeaderVersion, bodyVersion: link.data.expectedBodyVersion },
+            } : undefined;
+            if (!reviewWorkflowLink && !headerParam && !bodyParam && ((input.kind === undefined && input.approvalState === undefined && input.approvalSessionId === undefined) || expectedHeaderVersion === undefined)) {
                 return { statusCode: 400 as const, body: { error: 'Invalid parameters' as const } };
             }
 
@@ -194,7 +201,8 @@ export async function updateArtifactHttpMutation(userId: string, artifactId: str
                 artifactId: id,
                 mutationGuard,
                 kind: input.kind,
-                reviewMetadata: input.reviewMetadata,
+                reviewMetadata: reviewWorkflowLink ? undefined : input.reviewMetadata,
+                reviewWorkflowLink,
                 approvalState: input.approvalState, approvalSessionId: input.approvalSessionId,
                 expectedHeaderVersion,
                 header: headerParam,
@@ -220,6 +228,9 @@ export async function updateArtifactHttpMutation(userId: string, artifactId: str
                             currentBody: Buffer.from(result.current.body).toString('base64'),
                         }),
                     } };
+                }
+                if (reviewWorkflowLink && result.error === 'invalid-params') {
+                    return { statusCode: 400 as const, body: { error: 'invalid-params' as const } };
                 }
                 return artifactUpdateHttpRefusal(result);
             }

@@ -6,7 +6,7 @@ import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScoped
 import { createRecoverySelectedResealHistoryReader } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { readCliAccountPredecessorHistory } from '@/api/client/accountKvJsonTransport';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
-import type { ReviewArtifactTransportV1, ReviewMetadataWriteV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import type { ReviewArtifactTransportV1, ReviewMetadataWriteV1, ReviewWorkflowLinkV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import axios from '@/api/client/credentialAxios';
 import type { ArtifactTemplateAcceptedVersionInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { artifactAccessUrl as accessUrl, requireArtifactAccessResponse as requireAccessResponse,
@@ -43,7 +43,7 @@ import { ArtifactAccessGrantsListResponseV1Schema, ArtifactAccessGrantMutationRe
 import { completeArtifactAccessMutationPreparationV1, runArtifactRecipientKeyPreparationV1, sealArtifactRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import type { ProjectSourceArtifactReadOptionsV1 } from '@happier-dev/protocol/projects/sources/projectSourceAttachmentAdmissionV1';
 import type { ArtifactCallerAccessV1, ArtifactAccessGrantSetInputV1, ArtifactAccessGrantRemoveInputV1, ArtifactPublicLinkActionIdV1, ArtifactPublicLinkIssuedV1, ArtifactSavedByV1, ArtifactWorkspaceSourceV1, ArtifactRevisionProvenanceV1, ArtifactBodyV1, ArtifactBlobWriteV1, ArtifactListSelectionOptionsV1 } from '@happier-dev/protocol';
-import { ArtifactJsonUpdateHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
+import { ArtifactJsonUpdateHttpInputV1Schema, bindReviewWorkflowLinkArtifactMutationV1, readReviewWorkflowLinkArtifactResultV1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { ScheduledMediaWorkerRecipientSchema } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 import { ArtifactHeaderMetadataV1Schema, ArtifactPublicAudienceV1ReadSchema, type ArtifactPublicAudienceV1, ArtifactQuotaExceededV1Schema,
   ArtifactRevisionHeadersResponseV1Schema, ArtifactStoredBodyRevisionV1Schema, ArtifactRevisionListResponseV1Schema, ArtifactRevisionTrimResultV1Schema, readArtifactRevisionTrimHttpFailureV1, createStorageInventoryQueryV1, parseStorageInventoryResultV1, readStorageInventoryHttpRefusalV1, storageInventoryAcceptV1,
@@ -1994,6 +1994,14 @@ export function createAccountArtifactStore(params: Readonly<{
       return listHeaderPage(options, readAccountMode, authorizationHeaders);
     },
     create: (input: Parameters<typeof create>[0]) => create(input),
+    linkWorkflowRun: async (input: ReviewWorkflowLinkV1) => {
+      input.signal?.throwIfAborted();
+      const { path, body } = bindReviewWorkflowLinkArtifactMutationV1(input);
+      const response = await axios.post<unknown>(`${resolveServerHttpBaseUrl()}${path}`, body, {
+        headers: headers(), ...(input.signal ? { signal: input.signal } : {}), validateStatus: () => true,
+      });
+      return readWriteFailure(response) ?? readReviewWorkflowLinkArtifactResultV1(response.status, response.data);
+    },
     update: (input: Parameters<typeof update>[0]) => update(input),
     delete: async (artifactId: string, options?: Readonly<{ signal?: AbortSignal; expectedRevision?: AccountArtifactRevision;
       authorizationHeaders?: ArtifactRequestAuthorizationHeaders }>) => {
@@ -2452,12 +2460,13 @@ export function createCredentialedAccountArtifactStore(credentials: StoredCreden
 
 /** Content owners consume the acknowledged resource, including a same-id incumbent. */
 export function createAcknowledgedAccountArtifactTransport(
-  transport: Pick<ReturnType<typeof createAccountArtifactStore>, 'read' | 'create' | 'update'> & Partial<Pick<ReturnType<typeof createAccountArtifactStore>, 'list' | 'delete' | 'withUpdate'>>,
+  transport: Pick<ReturnType<typeof createAccountArtifactStore>, 'read' | 'create' | 'update'> & Partial<Pick<ReturnType<typeof createAccountArtifactStore>, 'list' | 'delete' | 'withUpdate' | 'linkWorkflowRun'>>,
 ): HomeHubArtifactTransportV1 & ReviewArtifactTransportV1 & Partial<Pick<ReturnType<typeof createAccountArtifactStore>, 'list' | 'delete'>> {
   return {
     read: transport.read,
     update: transport.update,
     ...(transport.withUpdate ? { withUpdate: transport.withUpdate } : {}),
+    ...(transport.linkWorkflowRun ? { linkWorkflowRun: transport.linkWorkflowRun } : {}),
     ...(transport.list ? { list: transport.list } : {}),
     ...(transport.delete ? { delete: transport.delete } : {}),
     create: async input => {

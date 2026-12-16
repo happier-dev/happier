@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture,
+    createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { storage } from '@/sync/domains/state/storage';
 import { getActiveServerSnapshot, setActiveServer } from '@/sync/domains/server/serverRuntime';
 import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
@@ -112,13 +114,15 @@ it.each(['inventory', 'launcher'] as const)('publishes %s catalog replies only i
 
 let homes: Awaited<ReturnType<typeof serveAccountHomes>>;
 let accountMode: 'plain' | 'e2ee';
+const encryptedReviewHomeId = 'srv_review_carrier_home_e';
+const encryptedHomeSecret = Buffer.alloc(32, 7);
 const network = vi.fn<(url: URL, init?: RequestInit) => Promise<Response>>();
 beforeEach(async () => {
     retireActiveServerAccountScopeLifetime();
     accountMode = 'plain';
     homes = await serveAccountHomes({ homes: [
-        { key: 'e', serverUrl: 'https://home-e.example.test', accountId: 'account-a', accountMode: 'e2ee',
-            credentials: { token: createAccountTokenForTests('account-a'), secret: Buffer.alloc(32, 7).toString('base64url') } },
+        { key: 'e', serverUrl: 'https://home-e.example.test', serverIdentityId: encryptedReviewHomeId, accountId: 'account-a', accountMode: 'e2ee',
+            credentials: { token: createAccountTokenForTests('account-a'), secret: encryptedHomeSecret.toString('base64url') } },
         { key: 'c', serverUrl: 'https://home-c.example.test', accountId: 'account-a' },
         { key: 'b', serverUrl: 'https://home-b.example.test', accountId: 'account-a' },
         { key: 'a', serverUrl: 'https://home-a.example.test', accountId: 'account-a' },
@@ -141,10 +145,23 @@ it.each(['plain', 'e2ee'] as const)('persists Review start and settlement metada
     const reviewId = '00000000-0000-4000-8000-000000000017';
     const writes: Array<{ origin: string; payload: Record<string, unknown> }> = [];
     let contentReads = 0;
+    // The test transport can play either Home contract. The legacy fixture rejects
+    // metadata-only writes before mutation, just as a Home without support does.
+    const supportsMetadataLink = mode === 'plain';
+    const currentness = mode === 'e2ee' ? await createSealingLegacyAccountEncryptionCurrentnessFixture({
+        secret: encryptedHomeSecret, homeId: encryptedReviewHomeId, accountId: 'account-a',
+    }) : null;
     network.mockImplementation(async (url, init) => {
+        if (currentness && url.origin === home.serverUrl && `${url.pathname}${url.search}` === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1) {
+            return Response.json(currentness);
+        }
         if (url.pathname === `/v1/artifacts/${reviewId}` && (!init?.method || init.method === 'GET')) contentReads += 1;
         if ((url.pathname === '/v1/artifacts' || url.pathname === `/v1/artifacts/${reviewId}`) && init?.method === 'POST') {
-            writes.push({ origin: url.origin, payload: JSON.parse(String(init.body)) });
+            const payload = JSON.parse(String(init.body));
+            writes.push({ origin: url.origin, payload });
+            if (supportsMetadataLink && payload.reviewMetadata?.workflowRunId && payload.header === undefined && payload.body === undefined) {
+                return Response.json({ success: true });
+            }
         }
         return await artifacts.handle(url.pathname, init) ?? homes.fetch(url, init);
     });
@@ -162,11 +179,19 @@ it.each(['plain', 'e2ee'] as const)('persists Review start and settlement metada
         contentReads = 0;
         await records.linkWorkflowRun({ ...startInput, ...round, workflowRunId: 'workflow', updateHandle: started.updateHandle });
         expect(contentReads, 'link consumes the captured create receipt').toBe(0);
+        expect(writes[1]).toMatchObject({ origin: home.serverUrl, payload: {
+            expectedHeaderVersion: 1, expectedBodyVersion: 1, reviewMetadata: { currentRoundOrdinal: 1, workflowRunId: 'workflow' },
+        } });
+        expect(writes[1]?.payload).not.toHaveProperty('header');
+        expect(writes[1]?.payload).not.toHaveProperty('body');
+        if (!supportsMetadataLink) {
+            expect(writes[2]).toMatchObject({ origin: home.serverUrl, payload: { header: expect.any(String), body: expect.any(String) } });
+        }
         await records.settle({ ...round, outcome: 'completed', finishedAt: 200, runs: [],
             reviewerOutcomes: [{ key: 'codex', outcome: 'completed', materialization: { kind: 'complete' } }] });
-        expect(writes[2]).toMatchObject({ origin: home.serverUrl, payload: { reviewMetadata: {
+        expect(writes.at(-1)).toMatchObject({ origin: home.serverUrl, payload: { reviewMetadata: {
             currentRoundOrdinal: 1, state: 'completed', finishedAt: 200,
-        }, expectedBodyVersion: 2 } });
+        }, expectedBodyVersion: supportsMetadataLink ? 1 : 2 } });
         expect(await records.read(round.reviewId)).toMatchObject({ title: 'Captured Review', rounds: [
             { ordinal: 1, state: 'completed', finishedAt: 200 },
         ] });

@@ -6,6 +6,7 @@ import { ed25519, x25519 } from '@noble/curves/ed25519';
 import { z } from 'zod/mini';
 
 import { createReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, decodePlainArtifactStoredContent,
   encodeBase64, decodeBase64, signAccountContentKeyBindingV1, computeContentPublicKeyFingerprint,
@@ -1018,18 +1019,31 @@ describe('createAccountArtifactStore', () => {
 
   it.each(['plain', 'e2ee'] as const)('admits each Review mutation once and reuses its resource read (%s)', async mode => {
     const machineKey = new Uint8Array(randomBytes(32));
-    const credentials = mode === 'plain' ? { token: 'token', encryption: null }
-      : { token: 'token', encryption: { type: 'dataKey' as const, machineKey, publicKey: x25519.getPublicKey(machineKey) } };
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+    const credentials = mode === 'plain' ? { token, encryption: null }
+      : { token, encryption: { type: 'dataKey' as const, machineKey, publicKey: x25519.getPublicKey(machineKey),
+        contentRoot: deriveAccountContentRootV2(machineKey) } };
+    const serverIdentityId = 'srv_review_admission';
+    const currentness = mode === 'e2ee' ? await createAccountSealCurrentnessFixture(credentials, serverIdentityId) : null;
     const getAccountEncryptionMode = vi.fn(async () => mode);
-    const store = createAccountArtifactStore({ credentials, getAccountEncryptionMode });
+    const store = createAccountArtifactStore({ credentials, serverIdentityId, getAccountEncryptionMode });
     let row: Record<string, unknown> | undefined;
-    mockGet.mockImplementation(async (url: string) => ({ status: row ? 200 : 404,
-      data: url.endsWith('/recipients') ? ArtifactAccessRecipientCensusResponseV1Schema.parse({
-        artifactId: 'review-admission', ownerAccountId: 'owner', access: 'owner', encryptionMode: mode,
-        dataEncryptionKey: row?.dataEncryptionKey, callerDataEncryptionKey: row?.dataEncryptionKey, recipients: [],
-      }) : row }));
+    mockGet.mockImplementation(async (url: string) => {
+      const target = new URL(url);
+      if (`${target.pathname}${target.search}` === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 && currentness) {
+        return { status: 200, data: currentness };
+      }
+      return { status: row ? 200 : 404,
+        data: url.endsWith('/recipients') ? ArtifactAccessRecipientCensusResponseV1Schema.parse({
+          artifactId: 'review-admission', ownerAccountId: 'owner', access: 'owner', encryptionMode: mode,
+          dataEncryptionKey: row?.dataEncryptionKey, callerDataEncryptionKey: row?.dataEncryptionKey, recipients: [],
+        }) : row };
+    });
     mockPost.mockImplementation(async (_url: string, wire: unknown) => {
       const input = readCarrierMutation(wire);
+      if (row && input.reviewMetadata && input.header === undefined && input.body === undefined) {
+        return { status: 200, data: { success: true } };
+      }
       const version = row ? Number(row.bodyVersion) + 1 : 1;
       row = { ...row, ...input, id: 'review-admission', ownerAccountId: 'owner', access: 'owner', encryptionMode: mode,
         headerVersion: version, bodyVersion: version, seq: version, createdAt: 1, updatedAt: version };
@@ -1045,10 +1059,15 @@ describe('createAccountArtifactStore', () => {
     expect(mockGet.mock.calls.filter(([url]) => url.endsWith('/v1/artifacts/review-admission'))).toHaveLength(0);
     getAccountEncryptionMode.mockClear(); mockGet.mockClear(); mockPost.mockClear();
     await records.linkWorkflowRun({ ...input, ...binding, workflowRunId: 'workflow', updateHandle: started.updateHandle });
-    expect(getAccountEncryptionMode, 'link admits Account mode once').toHaveBeenCalledTimes(1);
+    expect(getAccountEncryptionMode, 'a contentless link leaves mode admission to Home').not.toHaveBeenCalled();
     expect(mockGet.mock.calls.filter(([url]) => url.endsWith('/v1/artifacts/review-admission')),
       'link consumes its acknowledged create basis').toHaveLength(0);
     expect(mockPost).toHaveBeenCalledTimes(1);
+    const linkPayload = readCarrierMutation(mockPost.mock.calls[0]?.[1]);
+    expect(linkPayload).toMatchObject({ expectedHeaderVersion: 1, expectedBodyVersion: 1,
+      reviewMetadata: { currentRoundOrdinal: 1, workflowRunId: 'workflow' } });
+    expect(linkPayload).not.toHaveProperty('header');
+    expect(linkPayload).not.toHaveProperty('body');
     for (const mutate of [
       () => records.settle({ ...binding, outcome: 'completed', finishedAt: 2, runs: [] }),
       () => records.start({ ...input, startedAt: 3, newRound: true }),

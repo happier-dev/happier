@@ -630,17 +630,37 @@ describe('createActionExecutor (review.start)', () => {
     expect(review?.sourceSessionId).toBe(caller === 'detached workflow' ? undefined : 's1');
     if (caller !== 'direct') expect(childRunId).not.toBe('visible-run');
   });
-  it.each([false, true])('preserves the committed Workflow start when link failure is %s', async linkFails => {
-    const records = createInMemoryReviewRecordPortV1();
-    const starts = vi.spyOn(records, 'start');
+  it.each([false, true])('keeps the committed Workflow and exposes a typed link refusal (refused=%s)', async linkFails => {
+    let row: Awaited<ReturnType<ReviewArtifactTransportV1['read']>> = null;
+    let metadata: unknown;
     let committedRunId: string | undefined;
-    if (linkFails) vi.spyOn(records, 'linkWorkflowRun').mockRejectedValue(new Error('link_failed'));
+    let updates = 0;
+    const refusal = { ok: false, errorCode: 'quota_exceeded', error: 'quota_exceeded', effectAttempted: false,
+      details: { budget: 'account', limitBytes: 100, usedBytes: 98 },
+      failureCause: { phase: 'action.review.link_workflow_run', errorClass: 'HttpStatusError', errorCode: 'quota_exceeded', httpStatus: 413 },
+    } as const;
+    const records = createReviewRecordPortV1({
+      read: async () => row,
+      create: async input => {
+        metadata = input.reviewMetadata;
+        return (row = { ...input, revision: { headerVersion: 1, bodyVersion: 1 } });
+      },
+      update: async input => {
+        updates++;
+        if (linkFails) return refusal;
+        const revision = { headerVersion: 2, bodyVersion: 2 };
+        row = { ...input, revision };
+        metadata = input.reviewMetadata;
+        return { ok: true, revision };
+      },
+    });
+    const starts = vi.spyOn(records, 'start');
     const executor = createActionExecutor({ reviewRecords: () => records,
       workflowAction: async invocation => {
         const request = WorkflowRunStartRequestV1Schema.parse(invocation.input);
         const admission = starts.mock.calls[0]?.[0];
         if (!admission) throw new Error('Expected Review publication before Workflow launch');
-        expect(records.readMetadata(admission.reviewId)?.workflowRunId).toBeUndefined();
+        expect(metadata).not.toHaveProperty('workflowRunId');
         committedRunId = request.runId;
         return WorkflowRunStartResultV1Schema.parse({ admission: 'created', run: {
           id: request.runId, sourceArtifactId: null, ownerAccountId: 'account-1', visibleTeamId: null,
@@ -655,11 +675,13 @@ describe('createActionExecutor (review.start)', () => {
     } as ActionExecutorDeps);
     const result = await executor.execute('review.start', { sessionId: 's1', scope: 'repository', instructions: 'Review.',
       reviewers: [{ kind: 'engine', engineId: 'codex' }, { kind: 'engine', engineId: 'claude' }] }, { surface: 'ui' });
-    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    if (linkFails) expect(result).toHaveProperty('details', refusal.details);
+    expect(result, JSON.stringify(result)).toMatchObject(linkFails ? { ...refusal, effectAttempted: true } : { ok: true });
     const admission = starts.mock.calls[0]?.[0];
     if (!admission || !committedRunId) throw new Error('Expected committed Workflow');
-    expect(records.readMetadata(admission.reviewId)?.workflowRunId).toBe(linkFails ? undefined : committedRunId);
-    expect(records.readTransportCounts()).toEqual({ reads: 0, creates: 1, updates: linkFails ? 0 : 1 });
+    if (linkFails) expect(metadata).not.toHaveProperty('workflowRunId');
+    else expect(metadata).toMatchObject({ workflowRunId: committedRunId });
+    expect(updates).toBe(1);
     expect((await records.read(admission.reviewId))?.rounds).toHaveLength(1);
   });
   it.each([

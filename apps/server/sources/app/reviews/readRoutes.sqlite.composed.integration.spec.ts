@@ -6,6 +6,9 @@ import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { computeReviewContentArtifactTagV1, ReviewListResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
+import { ArtifactJsonCreateHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
+import { decodeArtifactKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListPageV1';
 import { createAccountServerActionDeps } from '../../../../cli/src/api/accountServerActionDeps';
 import { auth } from '@/app/auth/auth';
@@ -15,6 +18,7 @@ import type { Fastify as AppFastify } from '@/app/api/types';
 import { db } from '@/storage/db';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { registerReviewReadRoutes } from './readRoutes';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
@@ -90,16 +94,32 @@ import * as machineRpc from '../../../../cli/src/session/transport/rpc/machineRp
 import { ScmComparisonSchema } from '@happier-dev/protocol/scm/comparison';
 import { ScmComparisonCaptureInputSchema, ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
+import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
+import { createSignedDiscussionHttpFixture } from '@/app/api/routes/actions/discussionExecutionAuthorization.testkit';
+import { projectExternalActionRequesterHttpAuthorization } from '../../../../cli/src/api/externalActionExecutionAuthorization';
 
 describe('Review read Actions through authenticated HTTP', () => {
     let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
     let app: AppFastify;
     let origin: string;
+    const observedArtifactWrites = new Map<string, Readonly<{ headerBytes: number; bodyBytes: number }>[]>();
     beforeAll(async () => {
         harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'happier-review-read-actions-', initAuth: true, initEncrypt: true });
         app = Fastify().withTypeProvider<ZodTypeProvider>();
         enableSchemaValidation(app);
         enableAuthentication(app);
+        app.addHook('preHandler', async request => {
+            if (request.method !== 'POST' || request.routeOptions.url !== '/v1/artifacts/:id') return;
+            const params = request.params;
+            if (!params || typeof params !== 'object' || !('id' in params) || typeof params.id !== 'string') return;
+            const writes = observedArtifactWrites.get(params.id);
+            if (!writes) return;
+            const payload = request.body;
+            const header = payload && typeof payload === 'object' && 'header' in payload ? payload.header : undefined;
+            const body = payload && typeof payload === 'object' && 'body' in payload ? payload.body : undefined;
+            writes.push({ headerBytes: typeof header === 'string' ? Buffer.byteLength(header) : 0,
+                bodyBytes: typeof body === 'string' ? Buffer.byteLength(body) : 0 });
+        });
         registerReviewReadRoutes(app);
         artifactsRoutes(app);
         registerAccountEncryptionRoutes(app);
@@ -692,6 +712,175 @@ describe('Review read Actions through authenticated HTTP', () => {
         expect(await reviewIdsFor(outsiderToken, originalWorkflowRunId)).toEqual([]);
         expect(await reviewIdsFor(outsiderToken, nextWorkflowRunId)).toEqual([]);
         expect(await reviewIdsFor(ownerToken, nextWorkflowRunId)).toEqual([reviewId]);
+    });
+
+    it.each(['linked', 'refused'] as const)('writes a signed requester Review through its own Home result (%s)', async outcome => {
+        const installed = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const reviewId = randomUUID();
+        const workflowRunId = randomUUID();
+        const writes: Array<{ status: number; reply: unknown; signed: boolean }> = [];
+        const creates: Array<{ status: number; kind: string | null; invalidFields: string[] }> = [];
+        const fixture = await createSignedDiscussionHttpFixture(undefined, [], false, installed.id, {
+            artifactReads: true,
+            configureApp: fixtureApp => {
+                fixtureApp.addHook('onSend', async (request, reply, payload) => {
+                    if (request.method === 'POST' && request.url === '/v1/artifacts') {
+                        const create = ArtifactJsonCreateHttpInputV1Schema.safeParse(request.body);
+                        creates.push({ status: reply.statusCode,
+                            kind: create.success ? decodeArtifactKindV1(create.data.kind).kindHint : null,
+                            invalidFields: create.success ? [] : create.error.issues.map(issue => issue.path.join('.')),
+                        });
+                    }
+                    if (request.method === 'POST' && request.url === `/v1/artifacts/${reviewId}`) {
+                        writes.push({ status: reply.statusCode, reply: typeof payload === 'string' ? JSON.parse(payload) : payload,
+                            signed: typeof request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === 'string' });
+                    }
+                });
+            },
+        });
+        onTestFinished(() => fixture.app.close());
+        expect(fixture.account.id).not.toBe(fixture.machine.accountId);
+        const signedOrigin = await fixture.app.listen({ host: '127.0.0.1', port: 0 });
+        const installedToken = await auth.createToken(installed.id, undefined, {
+            signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+        });
+        const issued = await fixture.mint('review.start', { scope: 'repository', instructions: 'Review the selected changes.',
+            reviewers: [{ kind: 'engine', engineId: 'codex' }, { kind: 'engine', engineId: 'claude' }] }, true);
+        const homeId = issued.binding.serverIdentityId;
+        const installationId = fixture.machine.installationId;
+        if (!installationId) throw new Error('Expected the installed Machine identity');
+        const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: issued,
+            serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: signedOrigin, target: issued.binding.target,
+            installationId, privateKey: fixture.keyPair.secretKey });
+        if (!authorization) throw new Error('Expected current signed requester authorization');
+        const deps = createCliActionDeps({ mode: 'plain', ctx: null, sessionId: '', serverId: homeId,
+            token: installedToken, credentials: { token: installedToken, encryption: null }, serverHttpBaseUrl: signedOrigin,
+            serverIdentityId: homeId,
+            resolveServerFeaturesSnapshot: async () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+                features: { artifacts: { queryHints: { enabled: true } } }, capabilities: {},
+            }) }),
+            externalActionMachineRequestPrivateKey: fixture.keyPair.secretKey,
+            externalActionMachineInstallationId: installationId });
+        const records = deps.reviewRecords?.({ surface: 'cli', authority: 'present_user', runtimeAccountId: fixture.account.id,
+            externalActionExecutionAuthorization: authorization, externalActionTarget: authorization.binding.target });
+        if (!records) throw new Error('Expected the signed CLI Review record transport');
+        const start = { reviewId, title: 'Signed Workflow pairing', startedAt: 1000, sourceKind: 'direct' as const,
+            subjectKind: 'repository' as const, reviewerIds: ['engine-slot'], roundWorkflowRunId: workflowRunId };
+        const admitted = await records.start(start).catch(error => {
+            throw new Error(`Signed Review fixture failed before the link: ${JSON.stringify(creates)}`, { cause: error });
+        });
+        expect(creates).toEqual([{ status: 200, kind: REVIEW_ARTIFACT_KIND_V1, invalidFields: [] }]);
+        expect((await db.artifact.findUniqueOrThrow({ where: { id: reviewId } })).accountId).toBe(fixture.account.id);
+        const link = { ...start, ...admitted.reviewRound, workflowRunId, updateHandle: admitted.updateHandle };
+        if (outcome === 'linked') {
+            await expect(records.linkWorkflowRun(link)).resolves.toBeUndefined();
+            expect(writes).toEqual([{ status: 200, reply: { success: true, headerVersion: 2, bodyVersion: 2 }, signed: true }]);
+            expect(await db.reviewWorkflowRun.count({ where: { reviewId, runId: workflowRunId } })).toBe(1);
+        } else {
+            // A stale basis for a different Workflow may not attach it through the receipt-race recovery.
+            const otherRun = randomUUID();
+            const staleBasis = { ...admitted.updateHandle, revision: { headerVersion: 2, bodyVersion: 2 } };
+            await expect(records.linkWorkflowRun({ ...link, workflowRunId: otherRun, updateHandle: staleBasis }))
+                .rejects.toMatchObject({ errorCode: 'version_mismatch' });
+            expect(writes).toEqual([{ status: 200, reply: { success: false, error: 'version-mismatch', currentHeaderVersion: 1,
+                currentHeader: expect.any(String), currentBodyVersion: 1, currentBody: expect.any(String) }, signed: true }]);
+            expect(await db.reviewWorkflowRun.count({ where: { reviewId, runId: otherRun } })).toBe(0);
+            expect(await db.reviewWorkflowRun.count({ where: { reviewId, runId: workflowRunId } })).toBe(0);
+        }
+        console.info('[review-workflow-link-signed]', { outcome, statuses: writes.map(write => write.status) });
+    });
+
+    it.each(['plain', 'e2ee'] as const)('links a confirmed Workflow without writing Review content again (%s)', async encryptionMode => {
+        const rotated = encryptionMode === 'e2ee' ? await createRotatedE2eeAccount() : null;
+        const ownerId = rotated?.accountId ?? (await db.account.create({ data: { encryptionMode: 'plain' } })).id;
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const tokenFor = (id: string) => auth.createToken(id, undefined, {
+            signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+        });
+        const token = await tokenFor(ownerId);
+        const outsiderToken = await tokenFor(outsider.id);
+        const reviewId = randomUUID();
+        const workflowRunId = randomUUID();
+        const writes: { headerBytes: number; bodyBytes: number }[] = [];
+        observedArtifactWrites.set(reviewId, writes);
+        onTestFinished(() => { observedArtifactWrites.delete(reviewId); });
+        const readLinked = async (bearer: string) => {
+            const response = await app.inject({ method: 'POST', url: '/v1/reviews/list',
+                headers: { authorization: `Bearer ${bearer}` }, payload: { workflowRunId, limit: 1 } });
+            expect(response.statusCode, response.body).toBe(200);
+            return ReviewListResponseV1Schema.parse(response.json()).items.map(item => item.reviewId);
+        };
+        const contentRevision = () => db.artifact.findUniqueOrThrow({ where: { id: reviewId },
+            select: { headerVersion: true, bodyVersion: true } });
+
+        await runWithServerHttpBaseUrl(origin, async () => {
+            const transport = createAcknowledgedAccountArtifactTransport(createCredentialedAccountArtifactStore({ token,
+                encryption: rotated ? { type: 'dataKey', publicKey: rotated.retiredContent.publicKey,
+                    machineKey: rotated.retiredContent.secretKey, contentRoot: rotated.rotatedRoot } : null,
+            }));
+            const records = createReviewRecordPortV1(transport);
+            const start = { reviewId, title: 'Mixed Review with an accepted Workflow', startedAt: 1000,
+                sourceKind: 'direct' as const, subjectKind: 'repository' as const, reviewerIds: ['engine-slot'],
+                roundWorkflowRunId: workflowRunId };
+            const admitted = await records.start(start);
+            const original = await contentRevision();
+            const link = { ...start, ...admitted.reviewRound, workflowRunId, updateHandle: admitted.updateHandle };
+            const readArtifactCursor = async () => (await db.accountChange.findUniqueOrThrow({
+                where: { accountId_kind_entityId: { accountId: ownerId, kind: 'artifact', entityId: reviewId } },
+                select: { cursor: true },
+            })).cursor;
+            const beforeLink = await readArtifactCursor();
+            expect(await readLinked(token)).toEqual([]);
+
+            const refusal = await app.inject({ method: 'POST', url: `/v1/artifacts/${reviewId}`,
+                headers: { authorization: `Bearer ${outsiderToken}` }, payload: {
+                    expectedHeaderVersion: original.headerVersion, expectedBodyVersion: original.bodyVersion,
+                    reviewMetadata: { currentRoundOrdinal: 1, projectSourceId: null, workflowId: null, subjectKind: start.subjectKind,
+                        sourceKind: start.sourceKind, state: 'running', startedAt: start.startedAt, finishedAt: null, workflowRunId },
+                } });
+            expect(refusal.statusCode, refusal.body).toBe(404);
+            expect(await readLinked(token)).toEqual([]);
+            expect(await readArtifactCursor()).toBe(beforeLink);
+            writes.length = 0;
+
+            const countPrisma = async (operation: () => Promise<void>) => {
+                let requests = 0;
+                const stop = observePrismaRequests(db, { before: () => { requests++; } });
+                try { await operation(); } finally { stop(); }
+                return requests;
+            };
+            const firstRequestCount = await countPrisma(() => records.linkWorkflowRun(link));
+            const linkedCursor = await readArtifactCursor();
+            expect(linkedCursor).toBeGreaterThan(beforeLink);
+            const replayRequestCount = await countPrisma(() => records.linkWorkflowRun(link));
+            expect(await readArtifactCursor()).toBe(linkedCursor);
+            const linkedRevision = await contentRevision();
+            const decoded = await records.read(reviewId);
+            expect(decoded?.rounds[0]?.runs).toEqual([{ kind: 'workflow', runId: workflowRunId }]);
+            expect(await readLinked(token)).toEqual([reviewId]);
+            expect(await readLinked(outsiderToken)).toEqual([]);
+            expect(await db.reviewWorkflowRun.count({ where: { reviewId, runId: workflowRunId } })).toBe(1);
+
+            console.info('[review-workflow-link-cost]', JSON.stringify({ encryptionMode, writes, original, linkedRevision,
+                firstRequestCount, replayRequestCount, publications: linkedCursor > beforeLink ? 1 : 0 }));
+            expect(writes).toEqual([{ headerBytes: 0, bodyBytes: 0 }, { headerBytes: 0, bodyBytes: 0 }]);
+            expect(linkedRevision).toEqual(original);
+            expect(replayRequestCount).toBeLessThan(firstRequestCount);
+
+            const lateReviewId = randomUUID();
+            const lateRunId = randomUUID();
+            const lateStart = { ...start, reviewId: lateReviewId, roundWorkflowRunId: lateRunId };
+            const late = await records.start(lateStart);
+            const summary = 'The Workflow settled before its launch acknowledgement';
+            await records.settle({ ...late.reviewRound, outcome: 'completed', finishedAt: 2000, summary, runs: [],
+                reviewerOutcomes: [{ key: 'engine-slot', outcome: 'completed', materialization: { kind: 'complete' } }] });
+            const settled = await transport.read(lateReviewId);
+            expect(settled?.revision.bodyVersion).toBeGreaterThan(late.updateHandle.revision.bodyVersion);
+            await records.linkWorkflowRun({ ...lateStart, ...late.reviewRound, workflowRunId: lateRunId, updateHandle: late.updateHandle });
+            expect(await transport.read(lateReviewId)).toMatchObject({ revision: settled?.revision, body: settled?.body });
+            expect((await records.read(lateReviewId))?.rounds[0]).toMatchObject({ state: 'completed', summary });
+            expect(await db.reviewWorkflowRun.count({ where: { reviewId: lateReviewId, runId: lateRunId } })).toBe(1);
+        });
     });
 
     it.each(['plain', 'e2ee'] as const)('reads the admitted aggregate and refuses another Account (%s)', async encryptionMode => {

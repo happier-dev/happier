@@ -8,7 +8,7 @@ import { ArtifactStoredKindV1Schema } from './artifactKindV1.js';
 import { CoordinationMessageRefV1Schema } from '../discussions/messageRefs.js';
 import { ArtifactIdScopeV1Schema } from './idScope.js';
 import { ApprovalTranscriptVisualPublicationV1Schema } from '../sessions/messages/transcriptObservationV1.js';
-import { ReviewRoundStartMetadataV1Schema, ReviewMetadataWriteV1Schema } from '../reviews/reviewArtifactV1.js';
+import { ReviewRoundStartMetadataV1Schema, ReviewMetadataWriteV1Schema, type ReviewWorkflowLinkV1, type ReviewWorkflowLinkResultV1 } from '../reviews/reviewArtifactV1.js';
 export { ArtifactIdScopeV1Schema, deriveAccountScopedArtifactIdV1, resolveAccountScopedArtifactIdV1, artifactIdScopeMatchesAccountV1, type ArtifactIdScopeV1 } from './idScope.js';
 
 type MemoryDecisionSourceSchema<Required extends boolean> = Required extends true
@@ -73,3 +73,28 @@ export const ArtifactJsonUpdateHttpInputV1Schema = createArtifactUpdateHttpInput
     requiresMemoryDecisionSource: false,
 });
 export type ArtifactJsonUpdateHttpInputV1 = z.infer<typeof ArtifactJsonUpdateHttpInputV1Schema>;
+
+/** The existing Artifact mutation can link the acknowledged Workflow without content or hints. */
+export const ReviewWorkflowLinkArtifactMutationV1Schema = lazyZodSchema(() => z.strictObject({
+    expectedHeaderVersion: z.nonoptional(ArtifactJsonUpdateHttpInputV1Schema.shape.expectedHeaderVersion),
+    expectedBodyVersion: z.nonoptional(ArtifactJsonUpdateHttpInputV1Schema.shape.expectedBodyVersion),
+    reviewMetadata: ReviewRoundStartMetadataV1Schema,
+}).check(z.refine(value => value.reviewMetadata.workflowRunId !== undefined)));
+
+export function bindReviewWorkflowLinkArtifactMutationV1(input: ReviewWorkflowLinkV1) {
+    return { path: `/v1/artifacts/${encodeURIComponent(input.artifactId)}`, body: {
+        expectedHeaderVersion: input.expectedRevision.headerVersion,
+        expectedBodyVersion: input.expectedRevision.bodyVersion,
+        reviewMetadata: input.reviewMetadata,
+    } };
+}
+
+export function readReviewWorkflowLinkArtifactResultV1(status: number, payload: unknown): ReviewWorkflowLinkResultV1 {
+    const body = payload && typeof payload === 'object' ? payload as Readonly<{ success?: unknown; error?: unknown }> : null;
+    if (status === 200 && body?.success === true) return { ok: true };
+    if (status === 200 && body?.success === false && body.error === 'version-mismatch') return { ok: false, errorCode: 'version_mismatch' };
+    // This older response comes from the absent-content guard, before dispatch to storage.
+    if (status === 400 && body?.error === 'Invalid parameters') return 'unsupported';
+    if (status === 404 && body?.error === 'Artifact not found') return { ok: false, errorCode: 'not_found' };
+    return { ok: false, errorCode: typeof body?.error === 'string' ? body.error : 'update_failed' };
+}

@@ -7,6 +7,7 @@ import type { AdmittedActionInputById } from '../../actionSpecs.js';
 import type { ReviewCommentV1 } from '../../../reviews/comments/v1.js';
 import { reviewCommentFindingScopeV1 } from '../../../reviews/comments/findingIdentity.js';
 import { readActionFailureEnvelope } from '../actionFailureEnvelope.js';
+import { normalizeActionExecutorThrownError } from '../normalizeActionExecutorThrownError.js';
 import { ReviewCommentGetResponseV1Schema } from '../../../reviews/comments/actions.js';
 import { buildAcceptedReviewFindingsForVerifyV1, REVIEW_FINDINGS_VERIFY_AND_FIX_INSTRUCTIONS_V1, renderReviewFindingsForVerifyV1 } from '../../../reviews/reviewFindingsApplyInputV1.js';
 import { ReviewWalkthroughRequestSchema, ReviewExplainFindingsRequestSchema, ReviewExplainFindingsRefinementSchema } from '../../../reviews/reviewNarration.js';
@@ -559,7 +560,11 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             try {
               await records.linkWorkflowRun({ ...reviewStart, ...reviewRound,
                 workflowRunId: composedRunId, startedAt, signal: ctx.signal, updateHandle: updateHandle! });
-            } catch { /* The committed Workflow and Review binding remain the result if linkage fails. */ }
+            } catch (error) {
+              const failure = normalizeActionExecutorThrownError(error, 'action.review.link_workflow_run', ctx.signal?.aborted ? 'cancelled' : 'action_failed');
+              // The Workflow has already committed. A failed link does not certify the start had no effect.
+              return { ok: false, ...failure, effectAttempted: true };
+            }
           }
           return { ok: true, result: { ...readRecord(started.result), ...privateTarget, reviewRound } };
         }

@@ -1,5 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { readActionErrorCodeV1 } from '../actions/actionErrorClassV1.js';
+import { createActionExecuteFailureError } from '../actions/actionExecutionResult.js';
 import { ActionActorV1Schema, type ActionActorV1 } from '../actions/actionActorV1.js';
 import { REVIEW_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
 import {
@@ -179,12 +180,21 @@ type Opened = Readonly<{ artifactId: string; header: Readonly<Record<string, unk
 export type ReviewRecordStartResultV1 = Readonly<{ reviewRound: ReviewRoundBindingV1;
   retryFromRuns?: Readonly<Record<string, string>>;
   updateHandle: Opened & Readonly<{ body: string }> }>;
+export type ReviewWorkflowLinkV1 = Readonly<{
+  artifactId: string;
+  expectedRevision: Revision;
+  reviewMetadata: ReviewRoundStartMetadataV1 & Readonly<{ workflowRunId: string }>;
+  signal?: AbortSignal;
+}>;
+export type ReviewWorkflowLinkResultV1 = Readonly<{ ok: true } | { ok: false; errorCode: string }> | 'unsupported';
 export interface ReviewArtifactTransportV1 {
   read(artifactId: string, options?: Readonly<{ signal?: AbortSignal }>): Promise<Opened | null>;
   /** One bounded read/transform/CAS operation reuses its admitted resource and Account mode. */
   withUpdate?<T>(artifactId: string, operation: (row: Opened | null, update: ReviewArtifactTransportV1['update']) => Promise<T>,
     options?: Readonly<{ signal?: AbortSignal }>): Promise<T>;
   create(input: Readonly<{ artifactId: string; header: Readonly<Record<string, unknown>>; body: string; reviewMetadata: ReviewMetadataWriteV1; signal?: AbortSignal }>): Promise<Opened>;
+  /** Older Homes reject the metadata-only form before applying an effect. */
+  linkWorkflowRun?(input: ReviewWorkflowLinkV1): Promise<ReviewWorkflowLinkResultV1>;
   update(input: Readonly<{ artifactId: string; expectedRevision: Revision; header: Readonly<Record<string, unknown>>; body: string; reviewMetadata: ReviewMetadataWriteV1; signal?: AbortSignal }>): Promise<Readonly<{ ok: true; revision: Revision } | { ok: false; errorCode: string }>>;
 }
 export type ReviewRoundStartV1 = Readonly<{ reviewId: string; title: string; subjectKind: ReviewSubjectKindV1;
@@ -361,22 +371,29 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
     /** The composed Workflow exists before its identity becomes visible in the Review. */
     async linkWorkflowRun(input: Omit<ReviewRoundStartV1, 'title'> & ReviewRoundBindingV1
       & Readonly<{ workflowRunId: string; updateHandle: ReviewRecordStartResultV1['updateHandle'] }>): Promise<void> {
+      function refuseLink(result: Readonly<{ ok: false; errorCode: string; error?: string }>): never {
+        throw createActionExecuteFailureError({ ...result, error: result.error ?? result.errorCode });
+      }
       const row = input.updateHandle;
-      const reviewMetadata = reviewRoundStartMetadata(input, input.roundOrdinal);
-      const result = await (row.update ?? transport.update)({ artifactId: input.reviewId, expectedRevision: row.revision,
-        header: row.header, body: row.body, reviewMetadata, signal: input.signal });
+      const reviewMetadata = { ...reviewRoundStartMetadata(input, input.roundOrdinal), workflowRunId: input.workflowRunId };
+      const link = async (basis: Opened, body: string, update: ReviewArtifactTransportV1['update']) => {
+        const request = { artifactId: input.reviewId, expectedRevision: basis.revision, reviewMetadata, signal: input.signal };
+        const projected = await transport.linkWorkflowRun?.(request);
+        if (projected !== undefined && projected !== 'unsupported') return projected;
+        return update({ ...request, header: basis.header, body });
+      };
+      const result = await link(row, row.body, row.update ?? transport.update);
       if (result.ok) return;
-      if (result.errorCode !== 'version_mismatch' || input.roundOrdinal !== 1) refused(result.errorCode);
+      if (result.errorCode !== 'version_mismatch' || input.roundOrdinal !== 1) refuseLink(result);
       // The Workflow can settle before the start acknowledgment. Link the original
       // run against the current revision while preserving the settled content.
       await withUpdate(input.reviewId, async (current, update) => {
-        if (!current || typeof current.body !== 'string') refused(result.errorCode);
+        if (!current || typeof current.body !== 'string') refuseLink(result);
         const round = openReviewArtifactV1(current).rounds.at(-1);
         if (round?.ordinal !== input.roundOrdinal
-          || !round.runs.some(run => run.kind === 'workflow' && run.runId === input.workflowRunId)) refused(result.errorCode);
-        const linked = await update({ artifactId: input.reviewId, expectedRevision: current.revision,
-          header: current.header, body: current.body, reviewMetadata, signal: input.signal });
-        if (!linked.ok) refused(linked.errorCode);
+          || !round.runs.some(run => run.kind === 'workflow' && run.runId === input.workflowRunId)) refuseLink(result);
+        const linked = await link(current, current.body, update);
+        if (!linked.ok) refuseLink(linked);
       }, input.signal);
     },
     async settle(input: ReviewRoundSettlementV1): Promise<ReviewArtifactBodyV1['rounds'][number]> {

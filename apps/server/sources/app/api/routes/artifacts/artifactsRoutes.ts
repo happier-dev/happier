@@ -770,7 +770,7 @@ export function artifactsRoutes(app: Fastify) {
                     })
                 ]),
                 400: z.object({
-                    error: z.literal('Invalid parameters')
+                    error: z.enum(['Invalid parameters', 'invalid-params'])
                 }),
                 403: z.object({ error: z.string() }),
                 404: z.object({ error: z.enum(['Artifact not found', 'memory_decision_source_unavailable']) }),

@@ -1,6 +1,6 @@
 import { removeHostedDataViewsForArtifactInTx } from '@/app/dataViews/hostedDataViewRemovalService';
 import { REVIEW_ARTIFACT_KIND_V1, type ReviewMetadataWriteV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
-import { InvalidReviewRoundStateError, writeReviewRoundState } from '@/app/reviews/reviewRecordService';
+import { InvalidReviewRoundStateError, linkReviewWorkflowRunInTx, writeReviewRoundState } from '@/app/reviews/reviewRecordService';
 import { resolveReviewCreationPolicyInTx } from '@/app/reviews/reviewCreationPolicy';
 import { isTransactionStorageError } from '@/storage/transactionErrors';
 import { readArtifactReviewGraphsInTx, artifactReviewGraphMatches, artifactReviewGraphReplacementValid, writeArtifactReviewGraphInTx } from './artifactReviewGraphAccountEncryptionMigration';
@@ -1363,7 +1363,14 @@ export type UpdateArtifactResult =
         };
       };
 
+type ArtifactReviewWorkflowLink = Readonly<{
+    roundOrdinal: number;
+    runId: string;
+    revision: Readonly<{ headerVersion: number; bodyVersion: number }>;
+}>;
+
 export async function updateArtifact(params: {
+    reviewWorkflowLink?: ArtifactReviewWorkflowLink;
     updateOperationKey?: string;
     transcriptVisualPublication?: ApprovalTranscriptVisualPublicationV1;
     actorUserId: string;
@@ -1389,7 +1396,7 @@ export async function updateArtifact(params: {
     if (!actorUserId || !artifactId) {
         return { ok: false, error: "invalid-params" };
     }
-    if (!header && !body && ((params.kind === undefined && params.approvalState === undefined && params.approvalSessionId === undefined) || params.expectedHeaderVersion === undefined)) {
+    if (!params.reviewWorkflowLink && !header && !body && ((params.kind === undefined && params.approvalState === undefined && params.approvalSessionId === undefined) || params.expectedHeaderVersion === undefined)) {
         return { ok: false, error: "invalid-params" };
     }
     if (params.blob !== undefined && !body) return { ok: false, error: "invalid-params" };
@@ -1438,7 +1445,9 @@ export async function updateArtifact(params: {
                 mutationGuard: params.mutationGuard,
                 kind: params.kind,
                 reviewMetadata: params.reviewMetadata,
+                reviewWorkflowLink: params.reviewWorkflowLink,
                 approvalState: params.approvalState, approvalSessionId: params.approvalSessionId,
+                expectedRevision: params.reviewWorkflowLink?.revision,
                 expectedHeaderVersion: params.expectedHeaderVersion,
                 header,
                 body,
@@ -1486,6 +1495,7 @@ const artifactUpdateRevisionSelect = (includeBody: boolean) => ({
 } as const);
 
 type ArtifactUpdateParams = {
+    reviewWorkflowLink?: ArtifactReviewWorkflowLink;
     hostedDeploymentContent?: true;
     updateOperationKey?: string;
     transcriptVisualPublication?: ApprovalTranscriptVisualPublicationV1;
@@ -1665,6 +1675,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
 ): Promise<UpdateArtifactResult> {
     const hasQueryHints = params.kind !== undefined || params.approvalState !== undefined || params.approvalSessionId !== undefined;
     const kindOnly = hasQueryHints && !params.header && !params.body;
+    const contentless = kindOnly || params.reviewWorkflowLink !== undefined;
     // A hint without replacement header bytes must describe this exact header revision.
     if (hasQueryHints && !params.header && params.expectedHeaderVersion === undefined && params.expectedRevision === undefined) {
         return { ok: false, error: "invalid-params" };
@@ -1684,7 +1695,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
         tx.account.findUnique({ where: { id: ownerAccountId }, select: artifactUpdateEncryptionSelect }),
         tx.artifact.findFirst({
             where: { id: params.artifactId, accountId: ownerAccountId, ...artifactVisibleWhere },
-            select: { ...artifactUpdateRevisionSelect(!kindOnly), accountId: true, createdAt: true,
+            select: { ...artifactUpdateRevisionSelect(!contentless), accountId: true, createdAt: true,
                 keyEnvelopes: artifactRecipientEnvelopesSelect(params.actorUserId) },
         }),
     ]);
@@ -1698,7 +1709,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
             stored ? [stored] : [], new Map([[current.id, access]]));
         admittedHeader = headers.get(current.id);
         if (!admittedHeader) return { ok: false, error: 'not-found' };
-        if (!kindOnly) {
+        if (!contentless) {
             if (!access.encryptionMode) return { ok: false, error: 'not-found' };
             admittedBody = openArtifactStoredContentBytes({ accountId: ownerAccountId, artifactId: current.id,
                 mode: access.encryptionMode, dataEncryptionKey: current.dataEncryptionKey, content: current.body, field: 'body' }) ?? undefined;
@@ -1733,7 +1744,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
         mode,
         dataEncryptionKey: current.dataEncryptionKey,
         header: current.header,
-        ...(kindOnly ? {} : { body: current.body }),
+        ...(contentless ? {} : { body: current.body }),
     });
     if (!openedCurrent) {
         return { ok: false, error: "internal" };
@@ -1852,6 +1863,15 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
         accountRecipientAdmitted: initializesProtectedProvenance || current.provenanceDataEncryptionKey !== null,
     })) return { ok: false, error: "invalid-params" };
 
+    if (params.reviewWorkflowLink) {
+        if (currentKind !== REVIEW_ARTIFACT_KIND_V1 || (publication.requiredStoredKind !== undefined
+            && publication.requiredStoredKind !== current.kind)) return { ok: false, error: 'invalid-params' };
+        const { runId, roundOrdinal } = params.reviewWorkflowLink;
+        if (!await linkReviewWorkflowRunInTx(tx, { reviewId: current.id, roundOrdinal, runId })) {
+            return { ok: true, didWrite: false, legacySocketPublication: false, recipientUpdates: [] };
+        }
+    }
+
     const updateData: {
         lastUpdateOperation: string | null;
         updatedAt: Date;
@@ -1868,7 +1888,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
         approvalSessionId?: string | null;
         writtenByOthers?: true;
     } = {
-        lastUpdateOperation: params.updateOperationKey ?? null,
+        lastUpdateOperation: params.reviewWorkflowLink ? current.lastUpdateOperation : params.updateOperationKey ?? null,
         // Prisma's @updatedAt must be set explicitly for an index-only label.
         updatedAt: kindOnly ? current.updatedAt : new Date(),
         seq: kindOnly ? current.seq : current.seq + 1,
@@ -1929,7 +1949,8 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
     const nextApprovalState = params.actorUserId !== ownerAccountId ? null
         : nextKind ? nextKind.approvalState : current.approvalState;
     const pinnedBodyVersions = params.body ? await readProjectPinnedArtifactBodyVersionsInTx(tx, current.id, currentKind) : [];
-    const quota = await checkArtifactStorageBudgetInTx(tx, { accountId: ownerAccountId, artifactId: current.id,
+    // Linking the Workflow preserves stored content, history and billing.
+    const quota = params.reviewWorkflowLink ? undefined : await checkArtifactStorageBudgetInTx(tx, { accountId: ownerAccountId, artifactId: current.id,
         currentKind: current.kind, nextKind: nextKind === undefined ? current.kind : nextKind.kind, approvalState: nextApprovalState,
         ...(kindOnly ? { kindOnly: true } : {
             nextHeaderBytes: (updateData.header ?? current.header).byteLength,
@@ -1969,6 +1990,8 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
 
     if (count === 0) {
         if (batch) throw new TransactionReplayRequiredError('artifact-hint-revision-changed');
+        // A projected link already wrote its relation in this transaction.
+        if (params.reviewWorkflowLink) throw new TransactionReplayRequiredError('artifact-review-link-revision-changed');
         const fresh = await tx.artifact.findFirst({
             where: {
                 id: params.artifactId,

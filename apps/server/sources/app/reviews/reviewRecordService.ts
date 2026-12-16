@@ -38,6 +38,20 @@ async function readSourceSessionPosition(tx: Tx, input: Readonly<{ metadata: Rev
     return { sourceSessionId: sessionId, sourceSessionSeq: session.seq };
 }
 
+/** The Artifact update holds its parent lock before attaching the acknowledged Workflow. */
+export async function linkReviewWorkflowRunInTx(tx: Tx, input: Readonly<ReviewRoundBindingV1 & { runId: string }>): Promise<boolean> {
+    await assertReviewRoundBindingInTx(tx, input);
+    return writeReviewWorkflowRunLinkInTx(tx, input);
+}
+
+async function writeReviewWorkflowRunLinkInTx(tx: Tx, input: Readonly<ReviewRoundBindingV1 & { runId: string }>): Promise<boolean> {
+    const { reviewId, roundOrdinal, runId } = input;
+    const where = { reviewId_roundOrdinal: { reviewId, roundOrdinal } };
+    if (await tx.reviewWorkflowRun.findUnique({ where, select: { runId: true } })) return false;
+    await tx.reviewWorkflowRun.create({ data: { reviewId, roundOrdinal, runId } });
+    return true;
+}
+
 /** The existing Artifact mutation calls this once inside its content/publication transaction.
  * Later rounds advance lifecycle state and the covered Session position while retaining the Review's original source identity.
  */
@@ -54,14 +68,7 @@ export async function writeReviewRoundState(tx: Tx, input: Readonly<{ isCreate?:
             : null;
         if (current?.currentRoundOrdinal === metadata.currentRoundOrdinal) {
             // A directly started Review can link its Workflow after launch commits.
-            if (!workflowRun) return false;
-            const key = { reviewId, roundOrdinal: workflowRun.roundOrdinal };
-            const linked = await tx.reviewWorkflowRun.findUnique({
-                where: { reviewId_roundOrdinal: key }, select: { runId: true },
-            });
-            if (linked) return false;
-            await tx.reviewWorkflowRun.create({ data: { reviewId, ...workflowRun } });
-            return true;
+            return workflowRun ? writeReviewWorkflowRunLinkInTx(tx, { reviewId, ...workflowRun }) : false;
         }
         if (metadata.currentRoundOrdinal !== (current?.currentRoundOrdinal ?? 0) + 1) notAdmitted();
         const data = { state: metadata.state, currentRoundOrdinal: metadata.currentRoundOrdinal,

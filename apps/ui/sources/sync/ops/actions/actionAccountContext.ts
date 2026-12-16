@@ -28,7 +28,8 @@ import type { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { HomeHubArtifactTransportV1 } from '@happier-dev/protocol/home';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ReviewHumanResourceV1 } from '@happier-dev/protocol/reviews/reviewHumanTransportV1';
-import type { ReviewMetadataWriteV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { bindReviewWorkflowLinkArtifactMutationV1, readReviewWorkflowLinkArtifactResultV1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
+import type { ReviewArtifactTransportV1, ReviewMetadataWriteV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
 import { fetchAccountEncryptionMode, fetchBorrowedAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -1094,7 +1095,13 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 return { ...acknowledged, update: (operation: ArtifactUpdateOperation) => updateArtifactDocument(operation, artifact) };
             },
             update: updateArtifactDocument,
-        } satisfies HomeHubArtifactTransportV1 & Pick<WorkflowDefinitionArtifactOperations, 'list' | 'delete'>;
+            linkWorkflowRun: async input => {
+                const { path, body } = bindReviewWorkflowLinkArtifactMutationV1(input);
+                return requestEffectReceipt(path, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body), signal: input.signal }, {},
+                    async response => readReviewWorkflowLinkArtifactResultV1(response.status, await response.json().catch(() => undefined)));
+            },
+        } satisfies HomeHubArtifactTransportV1 & Pick<ReviewArtifactTransportV1, 'linkWorkflowRun'> & Pick<WorkflowDefinitionArtifactOperations, 'list' | 'delete'>;
         const readLaunchProfileSnapshot = async (rawProfiles: unknown) => {
             const artifactsById = await loadAiLaunchProfileArtifacts(rawProfiles, workflowArtifacts, signal);
             assertCurrent();

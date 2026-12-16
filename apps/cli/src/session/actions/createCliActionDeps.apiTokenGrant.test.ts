@@ -3,7 +3,7 @@ import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testki
 import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { API_TOKEN_FULL_GRANT_V1, ApprovalRequestV2Schema, type ActionExecutorContext } from '@happier-dev/protocol';
+import { API_TOKEN_FULL_GRANT_V1, ApprovalRequestV2Schema, FeaturesResponseSchema, type ActionExecutorContext } from '@happier-dev/protocol';
 import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
@@ -62,10 +62,16 @@ describe('CLI grant source attribution', () => {
         ...readCarrierMutation(body), id, ownerAccountId: 'requester', access: 'owner', encryptionMode: 'plain',
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
       } };
+      const payload = readCarrierMutation(body);
+      expect(payload).toMatchObject({ kind: expect.any(String), header: expect.any(String), body: expect.any(String),
+        expectedHeaderVersion: 1, expectedBodyVersion: 1, reviewMetadata: { workflowRunId: 'workflow' } });
       return { status: 200, data: { success: true, headerVersion: 2, bodyVersion: 2 } };
     });
     const deps = createCliActionDeps({ token: 'custodian-token', credentials: { token: 'custodian-token', encryption: null },
       sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: 'review-home', serverHttpBaseUrl: home, serverIdentityId: 'review-home',
+      resolveServerFeaturesSnapshot: async () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+        features: { artifacts: { queryHints: { enabled: true } } }, capabilities: {},
+      }) }),
       externalActionMachineRequestPrivateKey: keys.secretKey, externalActionMachineInstallationId: 'installation' });
     const records = deps.reviewRecords?.(context);
     if (!records) throw new Error('missing Review record owner');
@@ -73,9 +79,9 @@ describe('CLI grant source attribution', () => {
       reviewerIds: ['codex'], startedAt: 1 };
     const started = await records.start(input);
     get.mockClear(); post.mockClear();
-    await runWithServerHttpBaseUrl('https://other-home.example', () => records.linkWorkflowRun({
+    await expect(runWithServerHttpBaseUrl('https://other-home.example', () => records.linkWorkflowRun({
       ...input, ...started.reviewRound, workflowRunId: 'workflow', updateHandle: started.updateHandle,
-    }));
+    }))).resolves.toBeUndefined();
     expect(get).not.toHaveBeenCalled();
     expect(post).toHaveBeenCalledTimes(1);
     const outsider = deps.reviewRecords?.({ ...context,
