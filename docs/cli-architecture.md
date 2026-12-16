@@ -6550,6 +6550,9 @@ Successful assignment reads arm no periodic reconciliation. Push carries assignm
 changes; reconnect and changes-feed recovery request authoritative catch-up. The
 worker's single claim timer serves scheduled assignment deadlines, retained direct
 Run lease deadlines, and error-triggered recovery through the incumbent retry policy.
+The worker tracks requester-specific Run wakes separately from custodian wakes.
+Each claim consumes work for its own authority. A requester custody release
+failure is logged and the claim loop can still service the next wake.
 
 An Automation-origin Run with an accepted Workflow snapshot can reclaim its
 expired lease after its causal Session or turn disappears. Claim admission reads

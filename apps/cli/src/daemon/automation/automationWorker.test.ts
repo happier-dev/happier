@@ -34,7 +34,7 @@ import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowRead
   emptyConnectedAccountCatalogRecordV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { startAutomationWorker } from './automationWorker';
 import { acquireWorkflowRequesterCredentials, listWorkflowRequesterCredentialScopes, reconcileWorkflowRequesterCredentialScope,
-  retainWorkflowRequesterCredentials } from '../workflows/requesterCustody';
+  retainWorkflowRequesterCredentials, retireWorkflowRequesterCredentials } from '../workflows/requesterCustody';
 import { createMachineAccessReadFixture } from '../workflows/machineAccessRead.testkit';
 import { writePrivateOwnerFile } from '../privateBearerFile';
 import { requesterSessionCredentialPath } from '../sessionEncryption/requesterSessionCustody';
@@ -357,8 +357,6 @@ describe('automationWorker', () => {
     const now = Date.now();
     mockGet.mockResolvedValue({ data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } });
     mockPost.mockResolvedValue({ data: { run: null, automation: null, accountCurrentness: null } });
-    const admissionDrain = createDaemonAdmissionDrain();
-    const releaseDrain = admissionDrain.beginTemporaryDrain();
     const claimTeamArmedStart: NonNullable<Parameters<typeof startAutomationWorker>[0]['claimTeamArmedStart']> =
       async ({ runId, claimRun, leaseDurationMs }) => {
         await claimRun({ machineId: 'machine-1', scope: 'workflow', teamArmedRunId: runId, leaseDurationMs });
@@ -366,10 +364,11 @@ describe('automationWorker', () => {
       };
     const worker = startCapacityAutomationWorker({
       token: 'custodian-token', credentials: { token: 'custodian-token', encryption: null },
-      admissionDrain, machineId: 'machine-1', claimTeamArmedStart,
+      machineId: 'machine-1', claimTeamArmedStart,
     });
     try {
       await worker.catchUp();
+      await waitForCondition(() => mockPost.mock.calls.some(([url]) => String(url).endsWith('/runs/claim')));
       await settleRequestDispatch();
       mockPost.mockClear();
       worker.handleServerUpdate({ id: 'team-first-start', seq: 1, createdAt: now, body: {
@@ -377,14 +376,13 @@ describe('automationWorker', () => {
         state: 'queued', attempt: 0, scheduledAt: now, updatedAt: now, targetMachineId: 'machine-1',
         teamArmedFirstStart: true,
       } } satisfies Update);
-      releaseDrain();
       await waitForCondition(() => mockPost.mock.calls.some(([url]) => String(url).endsWith('/runs/claim')));
       expect(mockPost.mock.calls).toEqual([[
         expect.stringContaining('/runs/claim'),
         expect.objectContaining({ machineId: 'machine-1', scope: 'workflow', teamArmedRunId: 'exact-team-run' }),
         expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer custodian-token' }) }),
       ]]);
-    } finally { await worker.stop(); releaseDrain(); }
+    } finally { await worker.stop(); }
   });
 
   it.each(['queued', 'succeeded'] as const)('reports missing requester custody without claiming or reading Workflow content with the custodian bearer (%s)', async state => {
@@ -396,13 +394,12 @@ describe('automationWorker', () => {
     mockGet.mockResolvedValue({ data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } });
     mockPost.mockImplementation(async (url: string) => ({ data: url.endsWith('/requester-custody-unavailable')
       ? { recorded: true } : { run: null, automation: null, accountCurrentness: null } }));
-    const admissionDrain = createDaemonAdmissionDrain();
-    const releaseDrain = admissionDrain.beginTemporaryDrain();
     const worker = startCapacityAutomationWorker({ token: 'custodian-token', credentials: { token: 'custodian-token', encryption: null },
-      admissionDrain, machineId: 'machine-1', requesterHomeServerIdentityId: 'srv_guest_home', requesterWorkAttributionV1: {
+      machineId: 'machine-1', requesterHomeServerIdentityId: 'srv_guest_home', requesterWorkAttributionV1: {
         serverId: configuration.activeServerId, accountId: 'custodian', machineId: 'machine-1', installationId: 'installation' } });
     try {
       await worker.catchUp();
+      await waitForCondition(() => mockPost.mock.calls.some(([url]) => String(url).endsWith('/runs/claim')));
       await settleRequestDispatch();
       mockPost.mockClear();
       worker.handleServerUpdate({ id: 'missing-guest-wake', seq: 1, createdAt: now, body: {
@@ -410,13 +407,12 @@ describe('automationWorker', () => {
         state, scheduledAt: now, startedAt: null, finishedAt: state === 'succeeded' ? now : null,
         updatedAt: now, machineId: null, targetMachineId: 'machine-1',
       } } satisfies Update);
-      if (state === 'queued') releaseDrain();
       await waitForCondition(() => mockPost.mock.calls.some(([url]) => String(url).endsWith('/requester-custody-unavailable')));
       expect(mockPost.mock.calls).toEqual([[
         expect.stringContaining('/runs/guest-run/requester-custody-unavailable'), { machineId: 'machine-1' },
         expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer custodian-token' }) }),
       ]]);
-    } finally { worker.stop(); releaseDrain(); }
+    } finally { await worker.stop(); }
   });
 
   it.each(['matching', 'different'] as const)('binds pre-retained guest trigger catch-up to the captured Home (%s identity)', async homeIdentity => {
@@ -650,6 +646,83 @@ describe('automationWorker', () => {
       }
     } finally { worker.stop(); vi.unstubAllGlobals(); vi.useRealTimers(); }
   });
+
+  it.each(['queued before the guest claim', 'received after failed guest custody release'] as const)(
+    'claims custodian work %s', async mode => {
+      const now = Date.now();
+      const machineId = 'machine-1';
+      const scopeId = 'guest-trigger';
+      const homeServerIdentityId = 'srv_guest_home';
+      process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-claim-release-${now}-${Math.random()}`);
+      reloadCapacityConfiguration();
+      const { configuration } = await import('@/configuration');
+      const attribution = { serverId: configuration.activeServerId, accountId: 'guest', machineId, installationId: 'installation' };
+      const admissionDrain = createDaemonAdmissionDrain();
+      let reopen: (() => void) | undefined;
+      const finishGuestClaim = createDeferred<void>();
+      let retiredCustodyRead = false;
+      const claims: { scope: string | undefined; bearer: string }[] = [];
+      mockGet.mockImplementation(async (url: string) => ({ status: 200, data: url.endsWith('/profile') ? { id: 'guest' }
+        : url.endsWith('/currentness') ? { mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null }
+        : { assignments: [], settings: DEFAULT_WORKER_SETTINGS } }));
+      mockPost.mockImplementation(async (url: string, body: { scope?: string }, options: { headers: { Authorization: string } }) => {
+        if (url.endsWith('/workflow-storage')) {
+          retiredCustodyRead = true;
+          throw new Error('Requester custody inventory unavailable');
+        }
+        if (url.endsWith('/runs/claim')) {
+          const bearer = options.headers.Authorization;
+          claims.push({ scope: body.scope, bearer });
+          if (bearer === 'Bearer guest-token') {
+            await finishGuestClaim.promise;
+          }
+        }
+        return { data: { run: null, automation: null, accountCurrentness: null } };
+      });
+      const worker = startCapacityAutomationWorker({ machineId, token: 'custodian-token', admissionDrain,
+        credentials: { token: 'custodian-token', encryption: null }, requesterHomeServerIdentityId: homeServerIdentityId,
+        requesterWorkAttributionV1: { ...attribution, accountId: 'custodian' } });
+      const wake = (runId: string, seq: number, guest = false) => worker.handleServerUpdate({ id: runId, seq, createdAt: now, body: {
+        t: 'automation-run-updated', runId, automationId: guest ? 'automation' : null,
+        ...(guest ? { requesterScope: { kind: 'workflow_trigger', id: scopeId } } : {}),
+        state: 'queued', scheduledAt: now, startedAt: null, finishedAt: null,
+        updatedAt: now, machineId: null, targetMachineId: machineId,
+      } } satisfies Update);
+      try {
+        await worker.catchUp();
+        await expect.poll(() => claims).toContainEqual({ scope: 'execution', bearer: 'Bearer custodian-token' });
+        await settleRequestDispatch();
+        claims.length = 0;
+        reopen = admissionDrain.beginTemporaryDrain();
+        await retainWorkflowRequesterCredentials({ happyHomeDir: configuration.happyHomeDir, scopeId, homeServerIdentityId,
+          attribution, credentials: { token: 'guest-token', encryption: null } });
+        wake('guest-run', 1, true);
+        if (mode === 'queued before the guest claim') wake('custodian-run', 2);
+        reopen();
+        await expect.poll(() => claims).toEqual([{ scope: 'workflow', bearer: 'Bearer guest-token' }]);
+        if (mode === 'received after failed guest custody release') {
+          await retireWorkflowRequesterCredentials({ ...attribution, happyHomeDir: configuration.happyHomeDir, scopeId });
+          finishGuestClaim.resolve();
+          await expect.poll(() => retiredCustodyRead).toBe(true);
+          await settleRequestDispatch();
+          wake('custodian-run', 2);
+        } else {
+          finishGuestClaim.resolve();
+        }
+        await expect.poll(() => claims).toEqual([
+          { scope: 'workflow', bearer: 'Bearer guest-token' }, { scope: 'execution', bearer: 'Bearer custodian-token' },
+        ]);
+        if (mode === 'received after failed guest custody release') {
+          expect(mockWarn).toHaveBeenCalledWith(expect.stringMatching(/requester.*release failed/i), expect.anything());
+        }
+      } finally {
+        finishGuestClaim.resolve();
+        reopen?.();
+        // A stuck baseline claim also prevents graceful stop from resolving.
+        void worker.stop();
+      }
+    },
+  );
 
   it('claims the next guest occurrence when its wake arrives during an older empty claim', async () => {
     const now = Date.now();

@@ -531,6 +531,13 @@ export function startAutomationWorker(params: {
       : acquireWorkflowRequesterCredentials({ ...binding, scopeId: scope.id, accountId });
   };
 
+  const releaseRequester = async (release?: () => Promise<void>, runId?: string) => {
+    try { await release?.(); }
+    catch (error) {
+      logAutomationWarn('Workflow requester custody release failed', error, { machineId: params.machineId, runId });
+    }
+  };
+
   const recoverWorkflowCustody = (runId: string, scope?: RequesterScope) => {
     void (async () => {
       const retainedRun = scope ? await acquireRequester({ kind: 'exact', id: runId },
@@ -804,9 +811,8 @@ export function startAutomationWorker(params: {
       if (!hasClaimCapacity()) {
         return;
       }
-      pendingQueuedWake = false;
       if (stopped || paused || params.admissionDrain?.isQuiescing()) {
-        pendingQueuedWake = true;
+        if (!requesterWake) pendingQueuedWake = true;
         return;
       }
       if (requesterWake?.teamArmed) {
@@ -831,6 +837,7 @@ export function startAutomationWorker(params: {
       }
       const selectedCredentials = requester?.credentials ?? params.credentials;
       const selectedClaimClient = requester ? createAutomationClaimClient({ token: selectedCredentials.token }) : claimClient;
+      if (!requesterWake) pendingQueuedWake = false;
       const claimResult = await selectedClaimClient.claimRun({
         machineId: params.machineId,
         leaseDurationMs: scheduler.leaseDurationMs,
@@ -865,9 +872,9 @@ export function startAutomationWorker(params: {
         }
         return;
       }
-      pendingKnownQueuedRunIds.delete(claimed.run.id);
-      if (pendingKnownQueuedRunIds.size === 0 && !hasUnknownQueueDepth) {
-        pendingQueuedWake = false;
+      if (!requesterWake) {
+        pendingKnownQueuedRunIds.delete(claimed.run.id);
+        if (pendingKnownQueuedRunIds.size === 0 && !hasUnknownQueueDepth) pendingQueuedWake = false;
       }
 
       logger.infoFile('[WORKFLOW] Run phase', { event: 'workflow_run_phase', runId: claimed.run.id,
@@ -886,7 +893,7 @@ export function startAutomationWorker(params: {
         }
         const previousRequester = requester;
         requester = claimedRequester;
-        await previousRequester.release();
+        await releaseRequester(previousRequester.release, requesterWake.runId);
       }
       if (stopped) return;
       const executionCredentials = requester?.credentials ?? selectedCredentials;
@@ -1019,11 +1026,11 @@ export function startAutomationWorker(params: {
                 releasedRequester = true;
                 try { await params.recoverWorkflowRuns?.(claimed.run.id,
                   { ...admittedRequester, machineAdmission: claimed.run.machineAdmission }, workerCancellation.signal); }
-                finally { await releaseClaimedScope?.(); }
+                finally { await releaseRequester(releaseClaimedScope, claimed.run.id); }
               } else recoverWorkflowCustody(claimed.run.id);
             }
           }
-          if (!releasedRequester) await releaseClaimedScope?.();
+          if (!releasedRequester) await releaseRequester(releaseClaimedScope, claimed.run.id);
           if (!stopped && !paused) {
             if ((wasAtCapacity || pendingQueuedWake || pendingKnownQueuedRunIds.size > 0 || hasUnknownQueueDepth || requesterWakes.size > 0)
               && hasClaimCapacity()) {
@@ -1053,9 +1060,12 @@ export function startAutomationWorker(params: {
         assignmentCount: assignments.size,
       });
     } finally {
-      if (!executionOwnsRequester) await requester?.release();
-      claimInFlight = null;
-      releaseClaim();
+      try {
+        if (!executionOwnsRequester) await releaseRequester(requester?.release, requesterWake?.runId);
+      } finally {
+        claimInFlight = null;
+        releaseClaim();
+      }
 
       if (claimedRunStarted) {
         if (hasPendingQueuedWork() && hasClaimCapacity()) {
@@ -1259,13 +1269,11 @@ export function startAutomationWorker(params: {
         if (requesterScope) {
           const key = requesterScope.kind === 'exact' ? requesterScope.id : body.runId;
           requesterWakes.set(key, { key, scope: requesterScope, runId: body.runId, nextClaimAt: Date.now() });
-        }
-        if (typeof body.runId === 'string' && body.runId.length > 0) {
-          pendingKnownQueuedRunIds.add(body.runId);
         } else {
-          hasUnknownQueueDepth = true;
+          if (typeof body.runId === 'string' && body.runId.length > 0) pendingKnownQueuedRunIds.add(body.runId);
+          else hasUnknownQueueDepth = true;
+          pendingQueuedWake = true;
         }
-        pendingQueuedWake = true;
         scheduleClaimSoon('socket-run-queued');
       }
     },
