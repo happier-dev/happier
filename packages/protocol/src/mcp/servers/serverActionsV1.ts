@@ -1,6 +1,6 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { ActionExecuteFailureSchema, ClientActionRpcFailureCodeV1Schema, parseActionExecuteFailure, projectActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1, type ActionExecuteFailure, type ActionExecuteResult } from '../../actions/actionExecutionResult.js';
-import { readRpcErrorCode } from '../../rpc/errors.js';
+import { isRpcError, readRpcErrorCode } from '../../rpc/errors.js';
 import { readActionErrorCodeV1 } from '../../actions/actionErrorClassV1.js';
 import { SavedSecretOperationAdmissionFailureReasonV1Schema } from '../../account/settings/savedSecretReferenceV1.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from '../../actions/executor/types.js';
@@ -107,9 +107,13 @@ const catalogFailureCodes = new Set<string>([
 
 /** Domain/transport causes can contain literal credentials; expose only owned refusal codes. */
 export function projectMcpServerActionFailureV1(cause: unknown, signInStage?: McpSignInFailureStageV1): ActionExecuteFailure {
-  const refusal = parseActionExecuteFailure(cause);
-  // An owner's typed refusal (e.g. a Machine Action's admission) passes through with its
-  // code, phase and effect fact; its prose stays behind like every other cause.
+  const refusal = parseActionExecuteFailure(cause) ?? (isRpcError(cause) && cause.failureCause
+    ? parseActionExecuteFailure({ ok: false, errorCode: cause.rpcErrorCode, error: cause.rpcErrorCode, failureCause: cause.failureCause,
+      ...('effectAttempted' in cause && typeof cause.effectAttempted === 'boolean' ? { effectAttempted: cause.effectAttempted } : {}) })
+    : null);
+  // An owner's typed refusal (e.g. a Machine Action's admission, received as a returned
+  // envelope or a typed RPC error) passes through with its code, phase and effect fact;
+  // its prose stays behind like every other cause.
   if (refusal?.failureCause && !signInStage && readActionErrorCodeV1({ code: refusal.errorCode }) === refusal.errorCode) return { ok: false, errorCode: refusal.errorCode, error: refusal.errorCode,
     failureCause: refusal.failureCause, ...(refusal.effectAttempted === undefined ? {} : { effectAttempted: refusal.effectAttempted }) };
   const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined;

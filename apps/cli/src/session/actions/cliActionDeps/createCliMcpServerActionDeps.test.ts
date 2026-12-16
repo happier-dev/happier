@@ -32,6 +32,9 @@ import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalA
 import { decodeExternalActionHttpBodyV1, EXTERNAL_ACTION_HTTP_BODY_HEADER_V1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { absentAccountPluginAvailabilityHttpResponse } from '@/testkit/http/accountPluginAvailability';
 import { resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { refuseMcpExecutionSource } from '@/mcp/runtime/mcpExecutionSource';
 const servers: Server[] = [];
 
 afterEach(async () => {
@@ -397,6 +400,32 @@ describe('MCP Machine Action transport disposition', () => {
       controller.abort();
       expect(await pending).toEqual({ ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' });
       reply.resolve({ ok: true, result: { ok: true, toolCount: 1, durationMs: 1 } });
+    });
+  });
+  it('passes the Machine’s typed MCP admission refusal through found-server discovery', async () => {
+    const base = 'https://mcp-machine.example.test';
+    await runWithServerHttpBaseUrl(base, async () => {
+      const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'mcp-machine-account' })).toString('base64url')}.signature`, encryption: null };
+      // The Machine owner's refusal, serialized as RpcHandlerManager serializes a handler exception.
+      const produced = (() => { try { return refuseMcpExecutionSource('requester_authority_unavailable'); } catch (error) { return error; } })();
+      const failureCause = projectActionFailureCauseV1(produced, 'rpc.handler');
+      const refusal = { error: 'MCP execution cannot use the current requester transport', errorCode: readRpcErrorCode(produced), failureCause };
+      expect(failureCause).toMatchObject({ errorCode: 'agent_isolation_unavailable' });
+      // The Home relays the RpcHandlerManager's serialized refusal as a failed ACK, or, for plain
+      // content, as the delivered result. Both name the Machine owner's refusal, not a catalog failure.
+      for (const ack of [{ ok: false, ...refusal }, { ok: true, result: refusal }]) {
+        setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
+          settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
+        const execute = createCliMcpServerActionExecuteV1({ credentials, serverId: 'home', serverHttpBaseUrl: base,
+          callMachineAction: input => callSocketRpc({ target: { kind: 'machine', id: input.machineId },
+            method: input.method, params: input.request, content: { mode: 'plain' },
+            randomBytes: length => new Uint8Array(length), socket: { connected: true, emit: () => {},
+              emitWithAck: async () => ack } }),
+        });
+        expect(await execute({ actionId: 'mcp.found.list', input: { machineId: 'exact-machine', directory: '/project' },
+          context: { surface: 'cli', authority: 'present_user', serverId: 'home', actionCaller: { kind: 'host' } } }))
+          .toEqual({ ok: false, errorCode: 'agent_isolation_unavailable', error: 'agent_isolation_unavailable', failureCause });
+      }
     });
   });
   it('retains an acknowledged process-test receipt but refuses probe content after Account retirement', async () => {

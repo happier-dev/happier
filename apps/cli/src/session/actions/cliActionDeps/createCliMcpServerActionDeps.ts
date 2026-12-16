@@ -3,6 +3,7 @@ import { USAGE_COACH_APPLY_ACTION_ID, USAGE_COACH_UNDO_ACTION_ID } from '@happie
 import { requireSignedRequesterAccountContentCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { createMcpServerActionExecuteV1, projectMcpServerActionFailureV1,
   MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -197,7 +198,8 @@ export function createCliMcpServerActionExecuteV1(params: Readonly<{
             }
             throw cause;
           }
-          const parsed = MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1[actionId].safeParse(response);
+          // A plain-content handler refusal arrives as the delivered result; admit it as that refusal.
+          const parsed = MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1[actionId].safeParse(readMachineActionRpcResult(response));
           if (!parsed.success) throw Object.assign(new Error('Invalid MCP Machine receipt'), {
             code: actionId === 'mcp.servers.test' ? 'outcome_unknown' : 'invalid_action_output' });
           if (actionId === 'mcp.found.list') {
