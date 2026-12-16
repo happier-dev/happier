@@ -28,7 +28,7 @@ import type { PluginMarketplaceCatalogEntry } from '../readPluginMarketplaceCata
 export type OpenPluginAddModalParams = Readonly<{
     host?: PluginsSurfaceHost;
     initialSelection?: RegistryItemPointerV1;
-    onInstallGit?: (source: PluginGitSourceV1) => boolean;
+    onInstallGit?: (source: PluginGitSourceV1, onAccepted: () => void) => Promise<void>;
     /** Reads what a Git link resolves to before Review (`plugins.git.preview`); absent where the host has no Machine. */
     onPreviewGit?: (source: PluginGitSourceV1) => Promise<PluginGitSourcePreviewResult | null>;
 }>;
@@ -77,8 +77,11 @@ export function PluginAddModal(props: CustomModalInjectedProps & Readonly<{ para
         modes: [{ key: 'catalog', kind: 'catalog', label: t('settingsPlugins.catalog.browse'), icon: 'cube' },
             ...(props.params.onInstallGit ? [{ key: 'git', kind: 'input' as const, label: t('settingsPlugins.gitInstall.mode'), icon: 'link' as const,
                 ownsTools: true,
-                renderBody: (ctx: CapabilityAddInputContext) => <PluginGitSourceInput ctx={ctx} onPreview={props.params.onPreviewGit} onInstall={source => {
-                    if (catalog.execution.isCurrent() && props.params.onInstallGit?.(source)) props.onClose();
+                renderBody: (ctx: CapabilityAddInputContext) => <PluginGitSourceInput ctx={ctx} onPreview={props.params.onPreviewGit} onInstall={async source => {
+                    if (!catalog.execution.isCurrent()) return;
+                    await props.params.onInstallGit?.(source, () => {
+                        if (catalog.execution.isCurrent()) props.onClose();
+                    });
                 }} /> }] : [])],
         sources: slot.sources,
         ...(seedEntry ? { initialItemKey: keyOf(seedEntry) } : {}),
@@ -123,7 +126,7 @@ export function PluginAddModal(props: CustomModalInjectedProps & Readonly<{ para
  */
 function PluginGitSourceInput({ ctx, onInstall, onPreview }: Readonly<{
     ctx: CapabilityAddInputContext;
-    onInstall: (source: PluginGitSourceV1) => void;
+    onInstall: (source: PluginGitSourceV1) => Promise<void>;
     onPreview?: (source: PluginGitSourceV1) => Promise<PluginGitSourcePreviewResult | null>;
 }>) {
     const edge = useAddDialogEdge();
@@ -143,7 +146,16 @@ function PluginGitSourceInput({ ctx, onInstall, onPreview }: Readonly<{
         void onPreview(parsed.data).then((result) => setPreview((now) => now?.key === key
             ? (result ? { key, result } : null) : now));
     };
-    const review = () => { if (parsed.success) onInstall(parsed.data); };
+    const [reviewing, setReviewing] = React.useState(false);
+    const review = async () => {
+        if (!parsed.success || reviewing) return;
+        setReviewing(true);
+        try {
+            await onInstall(parsed.data);
+        } finally {
+            setReviewing(false);
+        }
+    };
     const ready = onPreview ? current !== null && current !== 'loading' && current.kind === 'preview' : parsed.success;
     const previewed = current && current !== 'loading' && current.kind === 'preview' ? current.preview : null;
     // A link resolves to one plugin, so its details are the answer: they open as each preview lands (a phone pushes them).
@@ -158,7 +170,7 @@ function PluginGitSourceInput({ ctx, onInstall, onPreview }: Readonly<{
                     <FieldTextInput testID={`${TEST_ID}.git.url`} value={locator} onChangeText={setLocator}
                         accessibilityLabel={t('settingsPlugins.gitInstall.repository')} placeholder={t('settingsPlugins.gitInstall.repository')}
                         inputMode="url" autoCapitalize="none" autoFocus monospace returnKeyType="go"
-                        onSubmitEditing={onPreview ? requestPreview : review} />
+                        onSubmitEditing={onPreview ? requestPreview : () => { void review(); }} />
                 </View>
                 {onPreview ? (
                     <RoundButton testID={`${TEST_ID}.git.preview`} size="normal" display="secondary"
@@ -168,7 +180,7 @@ function PluginGitSourceInput({ ctx, onInstall, onPreview }: Readonly<{
             </View>
             <FieldTextInput testID={`${TEST_ID}.git.subdirectory`} value={subdirectory} onChangeText={setSubdirectory}
                 accessibilityLabel={t('settingsPlugins.gitInstall.subdirectory')} placeholder={t('settingsPlugins.gitInstall.subdirectory')}
-                autoCapitalize="none" monospace onSubmitEditing={onPreview ? requestPreview : review} />
+                autoCapitalize="none" monospace onSubmitEditing={onPreview ? requestPreview : () => { void review(); }} />
         </View>
     );
     // Before a preview the body under the link says only what is happening or what to fix.
@@ -197,7 +209,7 @@ function PluginGitSourceInput({ ctx, onInstall, onPreview }: Readonly<{
             <CapabilityAddFooter testID={`${TEST_ID}.git.footer`}
                 start={<Text variant="meta" style={{ color: theme.colors.text.secondary }}>{t('settingsPlugins.gitInstall.latestNote')}</Text>}>
                 <RoundButton testID={`${TEST_ID}.git.review`} size="normal" title={t('settingsPlugins.pendingChangeReviewAction')}
-                    disabled={!ready} onPress={review} />
+                    disabled={!ready} loading={reviewing} onPress={() => { void review(); }} />
             </CapabilityAddFooter>
         ),
     });

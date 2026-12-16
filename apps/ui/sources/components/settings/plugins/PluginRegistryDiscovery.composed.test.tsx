@@ -609,7 +609,7 @@ it('previews a Git link before Review and installs only from Review (Add from Gi
     const onPreviewGit = vi.fn(() => new Promise<{ kind: 'preview'; preview: typeof preview }>((resolve) => {
         finishPreview = () => resolve({ kind: 'preview', preview });
     }));
-    const onInstallGit = vi.fn(() => true);
+    const onInstallGit = vi.fn(async (_source: unknown, accept: () => void) => { accept(); });
     const screen = await renderAddDialog({ onInstallGit, onPreviewGit });
     const gitTab = screen.findAll(node => typeof node.props.testID === 'string' && node.props.testID.endsWith(':mode:git'))[0];
     await screen.pressByTestIdAsync(gitTab!.props.testID);
@@ -637,6 +637,6 @@ it('previews a Git link before Review and installs only from Review (Add from Gi
     expect(screen.findByTestId('plugins.add.git.footer')?.findAll(node => node.props.testID === 'plugins.add.git.review').length)
         .toBeGreaterThan(0);
     await screen.pressByTestIdAsync('plugins.add.git.review');
-    expect(onInstallGit).toHaveBeenCalledExactlyOnceWith({ locator: 'https://github.com/acme/tools' });
+    expect(onInstallGit).toHaveBeenCalledExactlyOnceWith({ locator: 'https://github.com/acme/tools' }, expect.any(Function));
     await screen.unmount();
 });

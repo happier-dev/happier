@@ -4,7 +4,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { PluginDevelopmentStatusV1Schema } from '@happier-dev/protocol/capabilities';
@@ -113,6 +113,7 @@ async function renderRemovalOwner(
     options: Readonly<{ initiallyEnabled?: boolean; readbackEnabled?: boolean; development?: boolean;
         developmentRoot?: string; actionFailure?: boolean;
         beforeActionResponse?: (signal: AbortSignal | null | undefined) => Promise<void>;
+        gitActionResult?: (actionId: 'plugins.git.preview' | 'plugins.install') => Promise<ActionExecuteResult>;
         actionError?: string; catalog?: boolean; browse?: boolean; management?: boolean; focused?: boolean; installOutcomeUnknown?: boolean; declineInstall?: boolean; noTarget?: boolean;
         deferredInstall?: boolean; installErrorsByMachine?: Readonly<Record<string, string>>;
         installRegistryRequirement?: Readonly<{ registryOrigin: string; packageName: string; registryProfileId: string | null }>;
@@ -361,6 +362,10 @@ async function renderRemovalOwner(
                 const envelope = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init?.body)));
                 actionRequests.push({ actionId, envelope });
                 await options.beforeActionResponse?.(init?.signal);
+                if (options.gitActionResult && (actionId === 'plugins.git.preview' || actionId === 'plugins.install')) {
+                    return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId,
+                        requestId: envelope.requestId, execution: await options.gitActionResult(actionId) }));
+                }
                 if (options.deferredInstall && (actionId === 'plugins.install' || actionId === 'approval.request.create')) {
                     const execution = await nativeExecutor.execute(actionId, envelope.input,
                     { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
@@ -1330,6 +1335,53 @@ describe('local plugin removal at the actual settings hook and machine RPC bound
     });
 });
 
+it('keeps the Git source in Settings through a refused install and closes after the retry queues its approval', async () => {
+    const locator = 'https://github.com/acme/example-compute';
+    let rejectInstall!: () => void;
+    const firstInstall = new Promise<ActionExecuteResult>(resolve => {
+        rejectInstall = () => resolve({ ok: false, errorCode: 'machine_unreachable', error: 'Machine is offline' });
+    });
+    let installAttempts = 0;
+    const { actionRequests } = await renderRemovalOwner('disable', [], { gitActionResult: async actionId => {
+        if (actionId === 'plugins.git.preview') return { ok: true, result: {
+            ok: true, source: { locator }, resolvedCommit: 'a'.repeat(40),
+            release: { kind: 'stableRelease', tag: 'v1.2.3' },
+            summary: { sourceId: 'git-preview', kind: 'plugin', itemId: 'example.compute', title: 'Example compute' },
+        } };
+        return ++installAttempts === 1 ? firstInstall : { ok: true, result: {
+            kind: 'approval_request_created', actionId: 'plugins.install', artifactId: 'git-install-approval',
+        } };
+    } });
+    const { ModalProvider } = await import('@/modal');
+    const { PluginSettingsHomeScreen } = await import('../PluginSettingsHomeScreen');
+    const screen = await renderSettingsView(React.createElement(ModalProvider, null,
+        React.createElement(AppPaneProvider, null, React.createElement(PluginSettingsHomeScreen))),
+    { wrapper: CatalogPresentation });
+    try {
+        await screen.pressByTestIdAsync('settings.plugins.add');
+        await waitForControl(screen, 'plugins.add:collection');
+        const gitTab = screen.findAll(node => typeof node.props.testID === 'string' && node.props.testID.endsWith(':mode:git'))[0]!;
+        await screen.pressByTestIdAsync(gitTab.props.testID);
+        await waitForControl(screen, 'plugins.add.git.url');
+        await act(async () => { screen.changeTextByTestId('plugins.add.git.url', locator); });
+        await screen.pressByTestIdAsync('plugins.add.git.preview');
+        await vi.waitFor(() => expect(screen.findByTestId('plugins.add.git.review')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('plugins.add.git.review');
+        await vi.waitFor(() => expect(installAttempts).toBe(1));
+        expect(screen.findByTestId('plugins.add.git.url')?.props.value).toBe(locator);
+        await act(async () => { rejectInstall(); });
+        await vi.waitFor(() => expect(boundary.alert).toHaveBeenCalledWith('common.error', 'Machine is offline'));
+        expect(screen.findByTestId('plugins.add.git.url')?.props.value).toBe(locator);
+        await screen.pressByTestIdAsync('plugins.add.git.review');
+        await vi.waitFor(() => expect(screen.findByTestId('plugins.add.git.url')).toBeNull());
+        expect(actionRequests.filter(request => request.actionId === 'plugins.install').map(request => request.envelope.input))
+            .toEqual(Array(2).fill({ machineId: 'controller-1', source: { kind: 'git', locator } }));
+    } finally {
+        rejectInstall();
+        await screen.unmount();
+    }
+});
+
 describe('Add from Git preview refusal through the Machine Action boundary', () => {
     async function openPreview(options: Parameters<typeof renderRemovalOwner>[2]) {
         const { hook, actionRequests } = await renderRemovalOwner('disable', [], options);
@@ -1338,7 +1390,7 @@ describe('Add from Git preview refusal through the Machine Action boundary', () 
         // The dialog consumes the real settings owner's preview, whose Action answer comes from the network boundary.
         const screen = await renderSettingsView(React.createElement(CorePluginUiPresentationScope, null,
             React.createElement(PluginAddModal, { onClose: () => {}, params: {
-                onInstallGit: () => true, onPreviewGit: source => hook.getCurrent().previewGitSource(source),
+                onInstallGit: async () => {}, onPreviewGit: source => hook.getCurrent().previewGitSource(source),
             } })), { wrapper: CatalogPresentation });
         const gitTab = screen.findAll(node => typeof node.props.testID === 'string' && node.props.testID.endsWith(':mode:git'))[0];
         await screen.pressByTestIdAsync(gitTab!.props.testID);

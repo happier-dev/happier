@@ -260,7 +260,7 @@ export type PluginSettingsScreenState = Readonly<{
     }>) => Promise<DevelopmentCreateSettlement>;
     resolveDevelopmentEditTarget: (pluginId: string) => Promise<DevelopmentEditTargetSettlement>;
     runDevelopmentSourceInstall: (sourceRootPath: string) => void;
-    runGitSourceInstall: (source: PluginGitSourceV1) => boolean;
+    runGitSourceInstall: (source: PluginGitSourceV1, onAccepted: () => void) => Promise<void>;
     /** What a Git link resolves to on the selected Machine (`plugins.git.preview`), before Review; nothing installs. */
     previewGitSource: (source: PluginGitSourceV1) => Promise<PluginGitSourcePreviewResult | null>;
     runDevelopmentAction: (action: 'test' | 'pack' | 'unregister', sourceRootPath: string) => void;
@@ -856,11 +856,12 @@ export function usePluginSettingsScreenState(params: Readonly<{
         input: unknown,
         target: FreshMachineAdministrationExecutionTargetV1,
         isAuthorityCurrent: () => boolean,
+        onApprovalPending?: () => void,
     ): Promise<boolean> => {
         if (!isAuthorityCurrent()) return false;
         try {
             const response = await installedExecution.execute(actionId, input, {
-                executionRunTargetMachineId: target.machine.id,
+                executionRunTargetMachineId: target.machine.id, onApprovalPending,
             });
             if (!isAuthorityCurrent()) return false;
             if (!response.ok) {
@@ -1079,20 +1080,27 @@ export function usePluginSettingsScreenState(params: Readonly<{
             }
         })();
     }, [developmentSourceInstallAvailable, executionTarget, invokeDevelopmentAction, isPluginActionInFlight, markPluginActionFinished, markPluginActionStarted, selectedMachineScopeKey, captureMutationPublication, refreshPluginTruth, resolveCurrentExecutionTarget]);
-    const runGitSourceInstall = React.useCallback((source: PluginGitSourceV1) => {
+    const runGitSourceInstall = React.useCallback(async (source: PluginGitSourceV1, onAccepted: () => void) => {
         const target = resolveCurrentExecutionTarget(executionTarget);
         const isAuthorityCurrent = captureMutationPublication();
-        if (!target || !isAuthorityCurrent() || !selectedMachineScopeKey || isPluginActionInFlight(source.locator)) return false;
-        void (async () => {
-            markPluginActionStarted(selectedMachineScopeKey, source.locator);
-            try {
-                if (await invokeDevelopmentAction('plugins.install', { machineId: target.machine.id, source: { kind: 'git', ...source } },
-                    target, isAuthorityCurrent)) refreshPluginTruth();
-            } finally {
-                markPluginActionFinished(selectedMachineScopeKey, source.locator);
+        if (!target || !isAuthorityCurrent() || !selectedMachineScopeKey || isPluginActionInFlight(source.locator)) return;
+        let accepted = false;
+        const accept = () => {
+            if (accepted || !isAuthorityCurrent()) return;
+            accepted = true;
+            onAccepted();
+        };
+        markPluginActionStarted(selectedMachineScopeKey, source.locator);
+        try {
+            const installed = await invokeDevelopmentAction('plugins.install', { machineId: target.machine.id, source: { kind: 'git', ...source } },
+                target, isAuthorityCurrent, accept);
+            if (installed) {
+                accept();
+                refreshPluginTruth();
             }
-        })();
-        return true;
+        } finally {
+            markPluginActionFinished(selectedMachineScopeKey, source.locator);
+        }
     }, [captureMutationPublication, executionTarget, invokeDevelopmentAction, isPluginActionInFlight, markPluginActionFinished,
         markPluginActionStarted, refreshPluginTruth, resolveCurrentExecutionTarget, selectedMachineScopeKey]);
     const previewGitSource = React.useCallback(async (source: PluginGitSourceV1): Promise<PluginGitSourcePreviewResult | null> => {
