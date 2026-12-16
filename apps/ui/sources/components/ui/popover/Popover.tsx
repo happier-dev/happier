@@ -245,9 +245,10 @@ type PopoverCommonProps = Readonly<{
     /**
      * A view whose width the popover stays within, while `boundaryRef` (or the window) still sets its
      * vertical room: a picker opened from a chip near the end of a composer slides back inside the
-     * composer's width instead of running past it.
+     * composer's width instead of running past it. Omitted, a width-only `PopoverBoundaryProvider` in context
+     * applies; `null` opts out of it: a menu row's submenu opens beside that menu, not within it.
      */
-    horizontalBoundaryRef?: React.RefObject<any>;
+    horizontalBoundaryRef?: React.RefObject<any> | null;
     /**
      * Web-only: scroll container to subscribe to for anchor-tracking recomputes.
      *
@@ -735,8 +736,9 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
     const contextBoundary = usePopoverBoundary();
     // A width-only boundary (a panel that keeps its menus inside its edges) leaves the vertical room to the window.
     const boundaryFromContext = contextBoundary?.axis === 'both' ? contextBoundary.ref : null;
-    const horizontalBoundaryRef = props.horizontalBoundaryRef
-        ?? (contextBoundary?.axis === 'horizontal' ? contextBoundary.ref : undefined);
+    const horizontalBoundaryRef = props.horizontalBoundaryRef === undefined
+        ? (contextBoundary?.axis === 'horizontal' ? contextBoundary.ref : undefined)
+        : props.horizontalBoundaryRef;
     const scrollSourceFromContext = usePopoverScrollSourceRef();
     // `boundaryRef` can be provided explicitly (including `null`) to override any boundary from context.
     // This is useful when a PopoverBoundaryProvider is present (e.g. inside an Expo Router modal) but a

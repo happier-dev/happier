@@ -1,4 +1,5 @@
 import { AutomationTriggerDefinitionInputSchema, type AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import type { SyncedSessionAuthoringValueV2 } from '@happier-dev/protocol/sessions/authoring/index';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import {
     createAutomationEditorAutomationId,
@@ -73,6 +74,46 @@ export function replaceExactTurnAutomationRowsWithCurrentTurns(params: Readonly<
         automation: changed ? { ...params.automation, triggers } : params.automation,
         changed,
         canReplace,
+    };
+}
+
+/**
+ * The synchronized `automation` field for this draft: its enabled schedule, or `null` (the field's clear) once it is
+ * off. The draft's entry intent is stored on the device and stays out of the synchronized row.
+ */
+export function projectSyncedSessionAutomation(draft: NewSessionAutomationDraft) {
+    if (!draft.enabled) return null;
+    return {
+        enabled: true,
+        name: draft.name,
+        description: draft.description,
+        // The released row keeps `enabled` beside the definition, not in it.
+        triggers: draft.triggers.map(({ clientId, definition: { enabled, ...definition } }) => ({
+            clientId, kind: definition.kind, persisted: null, enabled, definition,
+        })),
+    };
+}
+
+/**
+ * The local entry intent distinguishes schedules added in the Composer from older inline Automation drafts.
+ * On the authoring device the first row names the Composer-created definition (`replaceTriggers`).
+ */
+export function readSyncedSessionAutomationDraft(
+    value: NonNullable<SyncedSessionAuthoringValueV2['automation']>,
+    fromComposer: boolean,
+): NewSessionAutomationDraft {
+    const draft = sanitizeNewSessionAutomationDraft({
+        ...value,
+        triggers: value.triggers.map(({ clientId, enabled, definition }) => ({
+            clientId, definition: definition && { ...definition, enabled },
+        })),
+    });
+    const first = draft.triggers[0];
+    if (!fromComposer || !draft.enabled || !first) return draft;
+    return {
+        ...draft,
+        creationMode: 'composer',
+        pendingAutomationId: first.clientId,
     };
 }
 

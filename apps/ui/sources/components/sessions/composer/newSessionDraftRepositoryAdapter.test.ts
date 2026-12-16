@@ -1086,6 +1086,48 @@ describe('newSessionDraftRepositoryAdapter', () => {
         });
     });
 
+    it('restores a composer schedule on its device and opens the same synced schedule as a legacy automation elsewhere', () => {
+        const draftId = 'composer-automation-draft';
+        const triggerId = 'fd1fc5cb-2371-49f7-86b4-40acf2881841';
+        const automationDraft: NonNullable<NewSessionDraft['automationDraft']> = {
+            creationMode: 'composer', pendingAutomationId: triggerId, enabled: true, name: '', description: '',
+            triggers: [{ clientId: triggerId, definition: { kind: 'schedule', enabled: true,
+                schedule: { kind: 'cron', scheduleExpr: '0 9 * * 1-5', everyMs: null, timezone: 'Europe/Zurich' } } }],
+        };
+        writeNewSessionAuthoringDraftToRepository({ scope, draftId, draft: authoringDraft({ automationDraft }) });
+        expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({ automationDraft, entryIntent: 'composer' });
+
+        // Another device receives only the synchronized fields, not this device's local choices.
+        const automation = cataloguedNewSessionAuthoring(getSessionDraftSnapshot(scope, { kind: 'newSession', draftId }))?.automation?.value;
+        writeNewSessionDraft({ scope, draftId: 'synced-automation-draft', patch: { authoring: { automation } }, materializationIntent: 'userEdit' });
+        const received = readNewSessionDraftFromRepository({ scope, draftId: 'synced-automation-draft' });
+        expect(received).toMatchObject({ entryIntent: 'session',
+            automationDraft: { enabled: true, triggers: automationDraft.triggers } });
+        expect(received?.automationDraft?.creationMode).toBeUndefined();
+
+        writeNewSessionAuthoringDraftToRepository({ scope, draftId, draft: authoringDraft({ automationDraft: {
+            pendingAutomationId: null, enabled: false, name: '', description: '', triggers: [],
+        } }) });
+        expect(readNewSessionDraftFromRepository({ scope, draftId })?.automationDraft).toBeUndefined();
+    });
+
+    it('keeps a legacy schedule eligible for the shared editor with an ordinary local session intent', () => {
+        const draftId = 'legacy-inline-schedule';
+        const triggers: NonNullable<NewSessionDraft['automationDraft']>['triggers'] = [{
+            clientId: 'schedule-1',
+            definition: { kind: 'schedule', enabled: true,
+                schedule: { kind: 'cron', scheduleExpr: '0 9 * * 1-5', everyMs: null, timezone: 'Europe/Zurich' } },
+        }];
+        writeNewSessionDraftToRepository({ scope, draftId, draft: authoringDraft({
+            entryIntent: 'session',
+            automationDraft: { enabled: true, name: 'Legacy Automation', description: '', triggers },
+        }) });
+
+        const reopened = readNewSessionDraftFromRepository({ scope, draftId });
+        expect(reopened).toMatchObject({ automationDraft: { enabled: true, name: 'Legacy Automation', triggers } });
+        expect(reopened?.automationDraft?.creationMode).toBeUndefined();
+    });
+
     it('retains the full writer for an initial seed before the composer mounts', () => {
         writeNewSessionDraftToRepository({
             scope,

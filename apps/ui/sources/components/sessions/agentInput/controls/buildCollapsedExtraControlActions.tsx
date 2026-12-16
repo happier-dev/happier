@@ -31,7 +31,11 @@ export function buildCollapsedExtraControlActions(params: Readonly<{
                 tint: params.tint,
                 dismiss: params.dismiss,
                 blurInput: params.blurInput,
-                openCollapsedPopover: params.openCollapsedOptionsPopover,
+                // As for every row's picker: the menu is then held open only by the picker beside it, so a choice closes both.
+                openCollapsedPopover: (chipKey) => {
+                    params.dismiss();
+                    params.openCollapsedOptionsPopover(chipKey);
+                },
                 ...(params.focusReturnRef ? { focusReturnRef: params.focusReturnRef } : {}),
             });
         } else if (

@@ -4,6 +4,7 @@ import { SyncedSessionAuthoringValueV1Schema } from '@happier-dev/protocol/sessi
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 
 import { resolveAgentExecutionTargetForPersistedSelection } from '@/agents/backendCatalog/resolveAgentExecutionTargetForBackendTarget';
+import { projectSyncedSessionAutomation } from '@/sync/domains/automations/automationDraft';
 import type { NewSessionDraft } from '@/sync/domains/state/persistence';
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -146,6 +147,6 @@ export function projectNewSessionDraftSyncedAuthoringFields(params: Readonly<{
         ...(draft.capabilitySelection !== undefined ? { capabilitySelection: draft.capabilitySelection } : {}),
         ...(draft.runtimeDescriptorV1 !== undefined ? { runtimeDescriptorV1: draft.runtimeDescriptorV1 } : {}),
         acpSessionModeId: draft.acpSessionModeId,
-        ...(draft.automationDraft ? { automation: draft.automationDraft } : {}),
+        ...(draft.automationDraft ? { automation: projectSyncedSessionAutomation(draft.automationDraft) } : {}),
     });
 }

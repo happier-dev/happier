@@ -4334,6 +4334,50 @@ describe('multi-Home Session creation composition', () => {
         }
     });
 
+    it('opens a pre-sentence schedule from the mounted composer in the Workflow editor', async () => {
+        const { writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const { readNewSessionAutomationHandoffSeed } = await import('@/sync/domains/workflows/newSessionAutomationHandoffSeed');
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        sessionHttpBoundary = (url) => coreHttp(new URL(url).pathname);
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('legacy-automation', { applyConnectionManager: true }));
+        const scope = { serverId: homeAScopeId, accountId: 'account-a' };
+        const draftId = crypto.randomUUID();
+        const clientId = crypto.randomUUID();
+        const trigger = { clientId, definition: { kind: 'schedule', enabled: true,
+            schedule: { kind: 'cron', scheduleExpr: '0 9 * * 1-5', everyMs: null, timezone: 'Europe/Zurich' } } } as const;
+        routeBoundary.params = {
+            machineId: 'machine-b', directory: '/workspace/project', spawnServerId: scope.serverId,
+            draftServerId: scope.serverId, draftAccountId: scope.accountId,
+            backendTargetKey: 'agent:happier.agent.codex/codex',
+        };
+        writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'seeded', draft: {
+            input: 'Keep my old schedule', selectedMachineId: 'machine-b', selectedPath: '/workspace/project',
+            selectedProfileId: null, selectedSecretId: null, agentType: 'codex', permissionMode: 'default',
+            targetServerId: scope.serverId, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            executionTarget: { kind: 'machine', target: { serverId: scope.serverId, machineId: 'machine-b' } },
+            acpSessionModeId: null, updatedAt: 1, entryIntent: 'session',
+            automationDraft: { enabled: true, name: 'Old schedule', description: '', triggers: [trigger] },
+        } });
+        routeBoundary.push.mockClear();
+        const hook = await renderProductionCreateCaller({ activeServerId: scope.serverId, targetServerId: scope.serverId, draftId });
+        try {
+            const model = hook.getCurrent();
+            const props = model.variant === 'simple' ? model.simpleProps : model.wizardProps.footer;
+            expect(props.automationSubmit).toBeUndefined();
+            await vi.waitFor(() => expect(routeBoundary.push).toHaveBeenCalledWith(expect.objectContaining({
+                pathname: '/workflows/new',
+                params: expect.objectContaining({ newSessionDraftSeedId: expect.any(String), serverId: scope.serverId }),
+            })));
+            const route = routeBoundary.push.mock.lastCall?.[0] as { params: { newSessionDraftSeedId: string } };
+            expect(readNewSessionAutomationHandoffSeed(route.params.newSessionDraftSeedId, scope)).toMatchObject({
+                kind: 'ready', name: 'Old schedule', triggers: [trigger],
+                project: { machineId: 'machine-b', directory: '/workspace/project' },
+            });
+            expect(routeBoundary.push).toHaveBeenCalledOnce();
+            expect(sessionSpawnCalls()).toHaveLength(0);
+        } finally { await hook.unmount(); }
+    });
+
     it('preserves the creator after an accepted spawn when attachment follow-up fails', async () => {
         ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA());
         await arrangeHomeB();

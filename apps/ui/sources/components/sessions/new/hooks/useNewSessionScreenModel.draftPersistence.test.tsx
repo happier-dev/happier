@@ -29,6 +29,7 @@ import type { PluginUiSessionPlacementCandidateV1 } from '@happier-dev/protocol/
 import type { SessionModelProjectionGroup } from '@/components/sessions/modelPicker/buildSessionModelPickerSections';
 import { ModalPortalTargetProvider } from '@/modal/portal/ModalPortalTarget';
 import type { NewSessionAutomationDraft } from '@/sync/domains/automations/automationDraft';
+import type { NewSessionAutomationControls } from './screenModel/useNewSessionAutomationCreation';
 import {
     findCheckoutChip as findSelectionListCheckoutChip,
     findCheckoutChipOptionFromChip,
@@ -1438,6 +1439,62 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         expect(saveNewSessionDraftMock).toHaveBeenLastCalledWith(expect.objectContaining({
             input: 'hello wor',
         }));
+    });
+
+    it('keeps an automation added in the composer when its host remounts, and forgets one that was removed', async () => {
+        useRealDraftRepository.value = true;
+        featureFlags.automationsEnabled = true;
+        const adapter = await vi.importActual<typeof import('@/components/sessions/composer/newSessionDraftRepositoryAdapter')>(
+            '@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const scope = activeServerAccountScopeState.value;
+        if (!scope) throw new Error('Expected the automation fixture Account scope');
+        // Home and the phone page are two hosts of one draft: crossing the phone width unmounts one and mounts the other.
+        const draftId = 'pc-c1-automation-remount';
+        adapter.writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'seeded', draft: {
+            input: persistedDraft.input, selectedMachineId: persistedDraft.selectedMachineId,
+            selectedPath: persistedDraft.selectedPath, selectedProfileId: null, selectedSecretId: null,
+            agentType: 'claude', permissionMode: 'yolo', acpSessionModeId: persistedDraft.acpSessionModeId,
+            updatedAt: persistedDraft.updatedAt,
+        } });
+        let model!: ReturnType<typeof useNewSessionScreenModel>;
+        const mount = () => renderNewSessionScreenModel((next) => { model = next as typeof model; }, { draftId });
+        const composer = () => {
+            if (model.variant !== 'simple') throw new Error('Expected a mounted simple composer');
+            return model.simpleProps;
+        };
+        // What the Automations popover is given: the same controls its Add automation and Remove press.
+        const controls = () => {
+            const chip = composer().agentInputExtraActionChips?.find((candidate) => candidate.controlId === 'automation');
+            const popover = chip?.renderCollapsedPopover?.({ anchorRef: { current: null }, onRequestClose: () => {} });
+            if (!React.isValidElement<{ newSessionAutomation?: NewSessionAutomationControls }>(popover)
+                || !popover.props.newSessionAutomation?.replaceTriggers) throw new Error('Expected the Automations popover');
+            return { ...popover.props.newSessionAutomation, replaceTriggers: popover.props.newSessionAutomation.replaceTriggers };
+        };
+        const weekdays = { clientId: 'weekdays-9', definition: { kind: 'schedule' as const, enabled: true,
+            schedule: { kind: 'cron' as const, scheduleExpr: '0 9 * * 1-5', everyMs: null, timezone: 'Europe/Zurich' } } };
+
+        const desktop = await mount();
+        await act(async () => { controls().replaceTriggers([weekdays]); });
+        expect(composer().automationSubmit).toBeDefined();
+        await act(async () => { persistDraftNowRef.current?.(); });
+        const savedId = adapter.readNewSessionDraftFromRepository({ scope, draftId })?.automationDraft?.pendingAutomationId;
+        expect(savedId).toBeTruthy();
+        await desktop.unmount();
+
+        const phone = await mount();
+        expect(controls().triggers).toEqual([weekdays]);
+        // Send still reads Create automation, for the same definition identity.
+        expect(composer().automationSubmit).toBeDefined();
+        await act(async () => { persistDraftNowRef.current?.(); });
+        expect(adapter.readNewSessionDraftFromRepository({ scope, draftId })?.automationDraft?.pendingAutomationId).toBe(savedId);
+        await act(async () => { controls().replaceTriggers([]); });
+        await act(async () => { persistDraftNowRef.current?.(); });
+        await phone.unmount();
+
+        const cleared = await mount();
+        expect(controls().triggers).toEqual([]);
+        expect(composer().automationSubmit).toBeUndefined();
+        await cleared.unmount();
     });
 
     it('keeps real repository keystrokes in the composer leaf and reads live launch text', async () => {

@@ -49,7 +49,9 @@ export function buildNewSessionDraftLocalState(draft: NewSessionDraft): NewSessi
         ...(draft.placementExplicit === true ? { placementExplicit: true } : {}),
         ...(draft.permissionModeExplicit === true ? { permissionModeExplicit: true } : {}),
         ...(draft.instructionsDraft === undefined ? {} : { instructionsDraft: readSessionInstructionsAuthoringDraft(draft.instructionsDraft) }),
-        entryIntent: draft.entryIntent ?? null,
+        entryIntent: draft.automationDraft?.enabled && draft.automationDraft.creationMode === 'composer'
+            ? 'composer'
+            : draft.entryIntent === 'composer' ? 'session' : draft.entryIntent ?? null,
         selectedSecretId: draft.selectedSecretId ?? null,
         selectedSecretIdByProfileIdByEnvVarName: draft.selectedSecretIdByProfileIdByEnvVarName ?? null,
         sessionOnlySecretValueEncByProfileIdByEnvVarName: draft.sessionOnlySecretValueEncByProfileIdByEnvVarName ?? null,

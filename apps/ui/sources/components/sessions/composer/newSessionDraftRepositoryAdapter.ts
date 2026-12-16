@@ -32,7 +32,7 @@ import {
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { PluginUiSessionPlacementProjectQueryV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { buildNewSessionDraftLocalState } from '@/sync/ops/sessionDrafts/newSessionDraftLocalState';
-import { sanitizeNewSessionAutomationDraft } from '@/sync/domains/automations/automationDraft';
+import { readSyncedSessionAutomationDraft } from '@/sync/domains/automations/automationDraft';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { PluginUiNewSessionActionDefaultV1Schema, PluginUiNewSessionCreationReviewV1Schema, PluginUiNewSessionSeedV1Schema, StoredPluginUiNewSessionSeedOriginV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { readSessionInstructionsAuthoringDraft } from '@/sync/domains/state/sessionInstructionsDraft';
@@ -148,6 +148,9 @@ export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
         && typeof localState?.targetServerId === 'string'
         ? localState.targetServerId
         : null;
+    const automationDraft = authoring.automation
+        ? readSyncedSessionAutomationDraft(authoring.automation, localState?.entryIntent === 'composer')
+        : undefined;
     const draft: NewSessionDraft = {
         ...(localState?.intro === undefined ? {} : { intro: localState.intro }),
         ...(typeof sessionName === 'string' ? { sessionName } : {}),
@@ -210,7 +213,7 @@ export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
         ...(localState?.windowsRemoteSessionLaunchModeOverride
             ? { windowsRemoteSessionLaunchModeOverride: localState.windowsRemoteSessionLaunchModeOverride }
             : {}),
-        entryIntent: localState?.entryIntent ?? (authoring.automation ? 'automation' : 'session'),
+        entryIntent: localState?.entryIntent ?? 'session',
         selectedProfileId: authoring.profileId ?? null,
         ...(authoring.approvalProfileId === undefined ? {} : { approvalProfileId: authoring.approvalProfileId }),
         ...(authoring.multiProviderPoolId === undefined ? {} : { multiProviderPoolId: authoring.multiProviderPoolId }),
@@ -231,9 +234,7 @@ export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
         sessionConfigOptionOverrides: localState?.sessionConfigOptionOverrides ?? null,
         backendNewSessionOptionStateByTargetKey: localState?.backendNewSessionOptionStateByTargetKey ?? null,
         ...(authoring.resumeSessionId ? { resumeSessionId: authoring.resumeSessionId } : {}),
-        ...(authoring.automation
-            ? { automationDraft: sanitizeNewSessionAutomationDraft(authoring.automation) }
-            : {}),
+        ...(automationDraft ? { automationDraft } : {}),
         updatedAt: snapshot.updatedAt,
     };
     const projection = { draft, revision: snapshot.revision, conflict: snapshot.conflict };
@@ -342,6 +343,8 @@ export function writeNewSessionAuthoringDraftToRepository(input: Readonly<{
         creationReview: live?.creationReview,
         // The post-create checkpoint consumes this seed field. Autosave cannot restore it.
         postCreateAction: live?.postCreateAction,
+        // Removing the automation clears the saved one; a draft that never had one writes no automation field.
+        automationDraft: input.draft.automationDraft?.enabled || live?.automationDraft ? input.draft.automationDraft : null,
         ...(input.preserveLiveSessionName && live ? {
             sessionName: live.sessionName,
             instructionsDraft: live.instructionsDraft,

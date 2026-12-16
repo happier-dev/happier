@@ -38,7 +38,7 @@ export type NewSessionAutomationWhen =
 
 type SentenceWord = 'runThisPrompt' | 'followUp' | 'at' | 'in' | 'everyHour' | 'everyDay' | 'everyWeekday' | 'everyWeek'
     | 'once' | 'onEvent' | 'newSession' | 'thisSession' | 'notForCloud' | 'thenSend' | 'thenSendPlaceholder'
-    | 'writePromptFirst' | 'add' | 'openEditor' | 'editorNeedsTarget' | 'editorCannotOpen';
+    | 'writePromptFirst' | 'add' | 'openEditor' | 'needsAgent' | 'needsMachine' | 'editorCannotOpen';
 const word = (key: SentenceWord): string => t(`workflows.triggers.composerSentence.${key}`);
 
 const REPEATS: readonly NewSessionAutomationRepeat[] = ['hourly', 'daily', 'weekdays', 'weekly', 'once'];
@@ -85,8 +85,8 @@ export function toNewSessionAutomationTriggerWhen(when: NewSessionAutomationWhen
 }
 
 function editorRefusal(result: NewSessionAutomationIncomplete): string {
-    return result.reason === 'agent_required' || result.reason === 'placement_required'
-        ? word('editorNeedsTarget') : word('editorCannotOpen');
+    return result.reason === 'agent_required' ? word('needsAgent')
+        : result.reason === 'placement_required' ? word('needsMachine') : word('editorCannotOpen');
 }
 
 /** One choice of the sentence and the menu it opens: the shared sentence chip over the app's dropdown. */

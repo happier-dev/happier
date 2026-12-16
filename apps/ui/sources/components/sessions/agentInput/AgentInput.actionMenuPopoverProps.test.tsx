@@ -888,6 +888,34 @@ describe('AgentInput (action menu popover props)', () => {
         expect(menuExpanded()).toBe(false);
     });
 
+    it('closes the + menu with the choice made in a chip\'s own popover opened from its row (Add automation)', async () => {
+        capturedActionMenuContent.last = null;
+        const { AgentInput } = await import('./AgentInput');
+        let choose: (() => void) | undefined;
+        const screen = await renderScreen(<AgentInput value="" placeholder="Type" onChangeText={() => {}} onSend={() => {}}
+            autocompleteKinds={[]} autocompleteSuggestions={async () => []}
+            extraActionChips={[{
+                key: 'triggers',
+                controlId: 'automation',
+                placement: { id: 'automation:triggers', title: 'Automations', defaultPlacement: 'overflow' },
+                collapsedAction: ({ openCollapsedPopover }) => ({ id: 'triggers', label: 'Automations', onPress: () => openCollapsedPopover('triggers') }),
+                renderCollapsedPopover: ({ onRequestClose }) => {
+                    choose = onRequestClose;
+                    return React.createElement('View', { testID: 'automation-sentence' });
+                },
+                render: () => null,
+            }]} />);
+        await screen.pressByTestIdAsync('agent-input-action-menu-button');
+        const menuExpanded = () => screen.findByTestId('agent-input-action-menu-button')?.props.accessibilityState?.expanded;
+        act(() => getCapturedActionMenuActions().find((action) => action.id === 'triggers')?.onPress?.());
+        expect(screen.findByTestId('automation-sentence')).toBeTruthy();
+        // The menu stays beside the open picker, and the choice closes both onto the composer.
+        expect(menuExpanded()).toBe(true);
+        act(() => choose?.());
+        expect(screen.findByTestId('automation-sentence')).toBeNull();
+        expect(menuExpanded()).toBe(false);
+    });
+
     it('sizes the + menu from the room above its anchor rather than a fixed height cap (fPlus at 1440x900 and 390)', async () => {
         captured.last = null;
         capturedActionMenuContent.last = null;

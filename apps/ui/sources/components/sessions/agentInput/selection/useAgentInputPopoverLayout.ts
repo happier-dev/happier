@@ -69,8 +69,11 @@ export type AgentInputPopoverLayout = Readonly<{
     edgePadding: Readonly<{ horizontal: number; vertical: number; top?: number }>;
     portal: PopoverPortalOptions;
     clearanceRef?: React.RefObject<any>;
-    /** Chip pickers stay within the composer's width: a chip near its end does not hang a wide picker past it. */
-    horizontalBoundaryRef?: React.RefObject<any>;
+    /**
+     * Chip pickers stay within the composer's width: a chip near its end does not hang a wide picker past it.
+     * `null`: a + menu row's picker opens beside the menu it renders in, not within that menu's width.
+     */
+    horizontalBoundaryRef?: React.RefObject<any> | null;
 }>;
 
 export function useAgentInputPopoverLayout(input: Readonly<{
@@ -204,6 +207,8 @@ export function useAgentInputPopoverLayout(input: Readonly<{
             gap: SUBMENU_POPOVER_GAP_PX,
             edgePadding,
             portal,
+            // It renders inside the + menu, whose width bounds the menus opened within it, but opens beside it.
+            horizontalBoundaryRef: null,
         };
     }
 

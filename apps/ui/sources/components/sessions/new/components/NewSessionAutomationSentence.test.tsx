@@ -122,10 +122,10 @@ describe('NewSessionAutomationSentence', () => {
 
     it('hands the time it shows to the workflow editor and says why when the editor cannot open', async () => {
         const { screen, state } = await renderChip({ availability: 'available', prompt: 'Check the inbox' });
-        vi.mocked(state.controls!.openEditor).mockReturnValueOnce({ kind: 'incomplete', reason: 'agent_required' });
+        vi.mocked(state.controls!.openEditor).mockReturnValueOnce({ kind: 'incomplete', reason: 'placement_required' });
         await screen.pressByTestIdAsync('new-session-automation-editor');
         expect(vi.mocked(state.controls!.openEditor).mock.calls[0]?.[0]).toMatchObject([{ definition: { kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '0 9 * * 1-5' } } }]);
-        expect(screen.getTextContent()).toContain('composerSentence.editorNeedsTarget');
+        expect(screen.getTextContent()).toContain('composerSentence.needsMachine');
         expect(state.closed).toBe(0);
     });
 

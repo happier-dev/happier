@@ -5210,6 +5210,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const { status, openCreated, runCreated, runPending, runRejoin, dismissStatus } = newSessionAutomation;
     const automationStatus = status === null ? undefined : {
         status, onOpen: openCreated, onRunNow: () => void runCreated(), runNowPending: runPending, runNowRejoin: runRejoin, onDismiss: dismissStatus,
+        onChoosePlacement: (kind: 'machine' | 'folder') => setComposerPickerRequest({ kind, key: randomUUID() }),
     };
 
     const {

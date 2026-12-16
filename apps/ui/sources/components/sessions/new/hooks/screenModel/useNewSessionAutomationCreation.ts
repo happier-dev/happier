@@ -14,6 +14,7 @@ import { DEFAULT_NEW_SESSION_AUTOMATION_DRAFT, type NewSessionAutomationDraft, t
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import {
     buildNewSessionAutomationHandoffSeed,
+    readNewSessionAutomationCreatePrerequisite,
     storeNewSessionAutomationHandoffSeed,
     type NewSessionAutomationComposerCapture,
     type NewSessionAutomationHandoffResult,
@@ -90,10 +91,10 @@ export function useNewSessionAutomationCreation(params: Readonly<{
         handoff({ ...draft, triggers, enabled: true })
     ), [draft, handoff]);
     const replaceTriggers = React.useCallback((triggers: readonly NewSessionAutomationTriggerDraft[]) => {
-        const definitionId = randomUUID();
         setDraft((current) => triggers.length === 0 ? DEFAULT_NEW_SESSION_AUTOMATION_DRAFT : {
             ...current, triggers, enabled: true, creationMode: 'composer',
-            pendingAutomationId: current.pendingAutomationId ?? definitionId,
+            // The saved draft keeps the rows, so the definition's identity comes from the first one (`readSyncedSessionAutomationDraft`).
+            pendingAutomationId: current.pendingAutomationId ?? triggers[0]?.clientId ?? null,
         });
     }, [setDraft]);
     const readPrompt = React.useCallback(() => readComposer()?.text ?? '', [readComposer]);
@@ -102,6 +103,10 @@ export function useNewSessionAutomationCreation(params: Readonly<{
         ...(availability === 'available' || draft.creationMode === 'composer' ? { replaceTriggers } : {}),
     }), [availability, draft.creationMode, draft.triggers, openEditor, readPrompt, replaceTriggers]);
 
+    // Read from the same draft Create builds, so the composer says what's missing before the press.
+    const composerAutomation = draft.creationMode === 'composer' && draft.triggers.length > 0;
+    const missing = React.useMemo(() => composerAutomation ? readNewSessionAutomationCreatePrerequisite(buildAuthoringDraft(draft)) : null,
+        [buildAuthoringDraft, composerAutomation, draft]);
     const [created, setCreated] = React.useState<CreatedAutomation | null>(null);
     const [failure, setFailure] = React.useState<string | null>(null);
     const [pending, setPending] = React.useState(false);
@@ -109,7 +114,7 @@ export function useNewSessionAutomationCreation(params: Readonly<{
     const lastAcceptedId = React.useRef<string | null>(null);
     const submit = React.useCallback<NewSessionAutomationSubmit['submit']>(async (input) => {
         const definitionId = draft.pendingAutomationId;
-        if (inFlight.current || !definitionId || lastAcceptedId.current === definitionId
+        if (inFlight.current || !definitionId || lastAcceptedId.current === definitionId || missing !== null
             || availability !== 'available' || !accountLifetime?.isCurrent() || !composerDocument.isCurrent()) return;
         setCreated(null);
         setFailure(null);
@@ -124,7 +129,7 @@ export function useNewSessionAutomationCreation(params: Readonly<{
         }
         const seed = buildSeed(draft, snapshot);
         if (seed.kind === 'incomplete' || seed.project === null || !isWorkflowProjectTarget(seed.project)) {
-            setFailure(t('workflows.triggers.composerSentence.editorNeedsTarget'));
+            setFailure(t('workflows.triggers.composerSentence.editorCannotOpen'));
             return;
         }
         const validation = validateWorkflowEditorDraft(seed.draft);
@@ -165,9 +170,9 @@ export function useNewSessionAutomationCreation(params: Readonly<{
             inFlight.current = false;
             setPending(false);
         }
-    }, [accountLifetime, availability, buildSeed, composerDocument, draft, setDraft]);
-    const automationSubmit: NewSessionAutomationSubmit | undefined = draft.creationMode === 'composer' && draft.triggers.length > 0
-        ? { label: t('workflows.triggers.composerSentence.createAutomation'), disabled: availability !== 'available'
+    }, [accountLifetime, availability, buildSeed, composerDocument, draft, missing, setDraft]);
+    const automationSubmit: NewSessionAutomationSubmit | undefined = composerAutomation
+        ? { label: t('workflows.triggers.composerSentence.createAutomation'), disabled: missing !== null || availability !== 'available'
             || !accountLifetime?.isCurrent(), pending, submit }
         : undefined;
     const confirmation = created?.lifetime === accountLifetime && accountLifetime?.isCurrent() ? created : null;
@@ -190,7 +195,8 @@ export function useNewSessionAutomationCreation(params: Readonly<{
     };
     const status = confirmation
         ? { kind: 'created' as const, when: formatTriggerSetSummary(confirmation.triggers.map(({ definition }) => definition), { form: 'clause' }) }
-        : automationSubmit && failure ? { kind: 'failed' as const, message: failure } : null;
+        : automationSubmit && missing ? { kind: 'needs' as const, missing }
+            : automationSubmit && failure ? { kind: 'failed' as const, message: failure } : null;
     return { controls, handoff, automationSubmit, status, openCreated, runCreated, runPending: runNow.pendingRunId !== null && runNow.isPending(runNow.pendingRunId),
         runRejoin: runNow.retainedRequest?.unresolved === true,
         dismissStatus: () => { setCreated(null); setFailure(null); } };

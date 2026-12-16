@@ -299,7 +299,8 @@ export function useNewSessionAuthoringState(params: Readonly<{
         // Rebuild from the live composer text rather than the last-rendered draft: the model
         // no longer re-renders per keystroke, so `currentAuthoringDraft` can lag the input.
         let draft = buildCurrentAuthoringDraft(agentEnvironment ? params.automationDraft : effectiveAutomationDraft);
-        if (params.automationDraft.creationMode === 'composer') {
+        // An automation that is off is written too, so removing it clears the saved one.
+        if (params.automationDraft.creationMode === 'composer' || !params.automationDraft.enabled) {
             draft = { ...draft, automation: params.automationDraft };
         }
         if (agentEnvironment) {

@@ -231,7 +231,7 @@ export interface NewSessionDraft {
         machineId: string;
         mode: WindowsRemoteSessionLaunchMode;
     }> | null;
-    entryIntent?: 'session' | 'automation' | null;
+    entryIntent?: 'session' | 'automation' | 'composer' | null;
     checkoutCreationDraft?: NewSessionCheckoutCreationDraft | null;
     selectedProfileId: string | null;
     approvalProfileId?: SessionAuthoringValueV1['approvalProfileId'];
@@ -422,7 +422,7 @@ function parseDraftRuntimeDescriptorV1(record: Readonly<Record<string, unknown>>
 }
 
 function parseDraftEntryIntent(value: unknown): NewSessionDraft['entryIntent'] {
-    return value === 'automation' || value === 'session' ? value : null;
+    return value === 'automation' || value === 'session' || value === 'composer' ? value : null;
 }
 
 export function loadDeviceAnalyticsId(): string | null {

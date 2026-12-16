@@ -65,7 +65,7 @@ export type NewSessionAutomationHandoffSeed = Readonly<{
 
 export type NewSessionAutomationHandoffResult =
     | (NewSessionAutomationHandoffSeed & Readonly<{ kind: 'ready' }>)
-    | Readonly<{ kind: 'incomplete'; reason: 'agent_required' | 'placement_required' | 'selection_unrepresentable' }>;
+    | Readonly<{ kind: 'incomplete'; reason: NewSessionAutomationPrerequisite | 'selection_unrepresentable' }>;
 
 /**
  * Replaces the projected one-step prompt with exactly what the composer holds.
@@ -106,6 +106,26 @@ function withCapturedDocument(
     };
 }
 
+export type NewSessionAutomationPrerequisite = 'agent_required' | 'placement_required';
+export type NewSessionAutomationCreatePrerequisite = NewSessionAutomationPrerequisite | 'folder_required';
+
+/** What the draft still needs before any Workflow surface can take it, in the order the person chooses it. */
+export function readNewSessionAutomationPrerequisite(
+    authoring: Pick<SessionAuthoringDraft, 'agentTarget' | 'executionTarget'>,
+): NewSessionAutomationPrerequisite | null {
+    if (!authoring.agentTarget) return 'agent_required';
+    if (authoring.executionTarget?.kind !== 'machine') return 'placement_required';
+    return null;
+}
+
+/** Create automation also needs a project folder; the editor can open without one and ask there. */
+export function readNewSessionAutomationCreatePrerequisite(
+    authoring: Pick<SessionAuthoringDraft, 'agentTarget' | 'executionTarget' | 'directoryKind'>,
+): NewSessionAutomationCreatePrerequisite | null {
+    return readNewSessionAutomationPrerequisite(authoring)
+        ?? (authoring.directoryKind === 'managed' ? 'folder_required' : null);
+}
+
 export function buildNewSessionAutomationHandoffSeed(params: Readonly<{
     draftId: string;
     authoring: SessionAuthoringDraft;
@@ -122,8 +142,8 @@ export function buildNewSessionAutomationHandoffSeed(params: Readonly<{
         triggers: params.automation.triggers,
     };
 
-    if (!params.authoring.agentTarget) return { kind: 'incomplete', reason: 'agent_required' };
-    if (params.authoring.executionTarget?.kind !== 'machine') return { kind: 'incomplete', reason: 'placement_required' };
+    const missing = readNewSessionAutomationPrerequisite(params.authoring);
+    if (missing) return { kind: 'incomplete', reason: missing };
 
     let target: Extract<AutomationRunExecutionTargetV1, { kind: 'newSession' }>;
     try {
