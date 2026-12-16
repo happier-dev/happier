@@ -114,7 +114,7 @@ export async function waitForExecutionRunTerminal<TData, TFailure extends Execut
   condition?: ExecutionRunWaitCondition;
   /** The last owner snapshot for passive state observation, not an event-history cursor. */
   after?: unknown;
-  readRun: (request: Readonly<{ runId: string }>) => Promise<ExecutionRunWaitReadResult<TData, TFailure>>;
+  readRun: (request: Readonly<{ runId: string }>, signal: AbortSignal) => Promise<ExecutionRunWaitReadResult<TData, TFailure>>;
   waitForTerminal: (runId: string, signal?: AbortSignal) => Promise<void>;
   /** Registration must happen before this function returns its promise. */
   waitForChange?: (runId: string, signal?: AbortSignal) => Promise<void>;
@@ -149,129 +149,99 @@ export async function waitForExecutionRunTerminal<TData, TFailure extends Execut
   };
 
   args.signal?.throwIfAborted();
-  const terminalObserverAbort = new AbortController();
-  // Register the change observer before the initial read so an unmatched wait
-  // parks directly on that observation instead of issuing an immediate second
-  // readRun before any change occurs.
-  const preArmChange = condition !== 'terminal'
-    && !(condition === 'change' && args.after === undefined)
-    && args.waitForChange !== undefined;
-  let pendingChange: Promise<void> | null = preArmChange
-    ? args.waitForChange!(args.runId, terminalObserverAbort.signal)
-    : null;
-  void pendingChange?.catch(() => {});
+  const observer = new AbortController();
+  const signal = observer.signal;
+  let latest: TData | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
 
-  let initial: ExecutionRunWaitReadResult<TData, TFailure>;
-  let initialMatch: ExecutionRunWaitLoopResult<TData, TFailure> | null;
-  try {
-    initial = await args.readRun({ runId: args.runId });
-    if (!initial.ok) {
-      terminalObserverAbort.abort(createAbortError());
-      return initial;
+  const read = async () => {
+    signal.throwIfAborted();
+    const result = await args.readRun({ runId: args.runId }, signal);
+    signal.throwIfAborted();
+    if (result.ok) latest = result.data;
+    return result;
+  };
+  const waitForChange = args.waitForChange;
+  const armChange = () => {
+    signal.throwIfAborted();
+    if (!waitForChange) throw new Error('Execution-run condition observation requires the owner change source');
+    const changed = waitForChange(args.runId, signal);
+    // A snapshot can match before its armed notification comes in.
+    void changed.catch(() => {});
+    return changed;
+  };
+  const readSettled = async () => {
+    signal.throwIfAborted();
+    await args.waitForTerminal(args.runId, signal);
+    const settled = await read();
+    if (!settled.ok) return settled;
+    const matched = match(settled.data);
+    if (!matched) throw new Error('Execution-run terminal signal resolved before its canonical state became terminal');
+    return matched;
+  };
+  const observe = async (): Promise<ExecutionRunWaitLoopResult<TData, TFailure>> => {
+    // Pre-arm before reading to cover writes between reading and subscribing.
+    // A passive first snapshot does not need a change subscription.
+    let changed = condition !== 'terminal' && !(condition === 'change' && args.after === undefined) && waitForChange
+      ? armChange()
+      : undefined;
+    while (true) {
+      const current = await read();
+      if (!current.ok) return current;
+      const matched = match(current.data);
+      if (matched && 'disposition' in matched) return matched;
+      // The public terminal projection can precede retained completion custody.
+      if (condition === 'terminal' || matched) return readSettled();
+      if (!changed) throw new Error('Execution-run condition observation requires the owner change source');
+      await changed;
+      changed = armChange();
     }
-    initialMatch = match(initial.data);
-    // A public terminal projection can precede transcript/retained completion
-    // custody. Only passive snapshots and attention bypass that host barrier.
-    if (initialMatch && 'disposition' in initialMatch) {
-      terminalObserverAbort.abort(createAbortError());
-      return initialMatch;
-    }
-    // The initial snapshot is asynchronous. Re-check before creating the terminal
-    // observation so an abort delivered during that read cannot be lost before
-    // the listener below is attached.
-    args.signal?.throwIfAborted();
-  } catch (error) {
-    terminalObserverAbort.abort(createAbortError());
-    throw error;
-  }
+  };
 
-  let conditionResult: ExecutionRunWaitLoopResult<TData, TFailure> | null = null;
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  let onAbort: (() => void) | null = null;
-  const terminal = condition === 'terminal' || initialMatch !== null
-    ? args.waitForTerminal(args.runId, terminalObserverAbort.signal).then(() => 'terminal' as const)
-    : (async () => {
-        if (!args.waitForChange) throw new Error('Execution-run condition observation requires the owner change source');
-        while (true) {
-          terminalObserverAbort.signal.throwIfAborted();
-          if (pendingChange !== null) {
-            const armed = pendingChange;
-            pendingChange = null;
-            await armed;
-            continue;
-          }
-          const change = args.waitForChange(args.runId, terminalObserverAbort.signal);
-          // Keep an abort rejection handled even when the re-read matches first.
-          void change.catch(() => {});
-          const current = await args.readRun({ runId: args.runId });
-          conditionResult = current.ok ? match(current.data) : current;
-          if (conditionResult) {
-            if (conditionResult.ok && !('disposition' in conditionResult)) {
-              // A combined wait must preserve the same completion/custody
-              // barrier as a terminal-only wait, not stop at an early projection.
-              await args.waitForTerminal(args.runId, terminalObserverAbort.signal);
-              const settled = await args.readRun({ runId: args.runId });
-              conditionResult = settled.ok ? match(settled.data) : settled;
-              if (!conditionResult) throw new Error('Execution-run terminal owner resolved without matching state');
-            }
-            return 'terminal' as const;
-          }
-          await change;
+  const observationEnd = deadlineMs !== null || args.signal
+    ? new Promise<null>((resolve, reject) => {
+        if (deadlineMs !== null) {
+          const arm = () => {
+            const remainingMs = deadlineMs - now();
+            // The signed 32-bit timer delay bounds one chunk, not the wait.
+            timer = setTimeout(() => {
+              if (now() < deadlineMs) arm();
+              else resolve(null);
+            }, Math.min(2_147_483_647, Math.max(0, remainingMs)));
+          };
+          arm();
         }
-      })();
-  const observationEnd = new Promise<'timeout'>((resolve, reject) => {
-    if (timeoutMs !== null) {
-      const arm = () => {
-        const remainingMs = deadlineMs! - now();
-        // Node uses a signed 32-bit timer delay. This chunks scheduling only;
-        // it never caps the caller's observation duration.
-        timer = setTimeout(() => {
-          if (now() < deadlineMs!) arm();
-          else resolve('timeout');
-        }, Math.min(2_147_483_647, Math.max(0, remainingMs)));
-      };
-      arm();
-    }
-    if (args.signal) {
-      onAbort = () => reject(createAbortError());
-      args.signal.addEventListener('abort', onAbort, { once: true });
-      if (args.signal.aborted) onAbort();
-    }
-  });
+        if (args.signal) {
+          onAbort = () => {
+            const error = createAbortError();
+            reject(error);
+            observer.abort(error);
+          };
+          args.signal.addEventListener('abort', onAbort, { once: true });
+        }
+      })
+    : null;
 
-  let disposition: 'terminal' | 'timeout';
   try {
-    disposition = timeoutMs === null && !args.signal
-      ? await terminal
-      : await Promise.race([terminal, observationEnd]);
+    const result = await (observationEnd ? Promise.race([observe(), observationEnd]) : observe());
+    args.signal?.throwIfAborted();
+    if (result) return result;
   } finally {
-    terminalObserverAbort.abort(createAbortError());
-    if (timer !== null) clearTimeout(timer);
-    if (onAbort && args.signal) args.signal.removeEventListener('abort', onAbort);
+    observer.abort(createAbortError());
+    if (timer !== undefined) clearTimeout(timer);
+    if (onAbort) args.signal?.removeEventListener('abort', onAbort);
   }
 
-  args.signal?.throwIfAborted();
-  // Attention can clear again before an asynchronous second read. Return the
-  // actual owner snapshot that satisfied the requested condition.
-  if (disposition === 'terminal' && conditionResult) return conditionResult;
-  const final = await args.readRun({ runId: args.runId });
-  if (!final.ok) return final;
-  const finalMatch = match(final.data);
-  // Expiration while custody is pending ends observation, even if the public
-  // snapshot already projects a terminal status. It cannot certify completion.
-  if (finalMatch && (disposition === 'terminal' || 'disposition' in finalMatch)) return finalMatch;
-
-  if (disposition === 'terminal') {
-    throw new Error('Execution-run terminal signal resolved before its canonical state became terminal');
-  }
   if (deadlineMs === null || timeoutMs === null) {
     throw new Error('Execution-run wait timed out without an observation deadline');
   }
-
+  // Report only a completed observation. A new read after expiration would
+  // have no deadline left, and only the host barrier certifies completion.
   const observedAtMs = now();
-  const finalStatus = readExecutionRunStatus(final.data);
-  if (isExecutionRunTerminalStatus(finalStatus)) {
-    return { ok: true, status: finalStatus, disposition: 'observation_timeout', result: final.data,
+  const finalStatus = readExecutionRunStatus(latest);
+  if (latest !== undefined && isExecutionRunTerminalStatus(finalStatus)) {
+    return { ok: true, status: finalStatus, disposition: 'observation_timeout', result: latest,
       runId: args.runId, timeoutMs, observedAtMs, deadlineAtMs: deadlineMs };
   }
   return {

@@ -7,6 +7,71 @@ import {
 import { waitForExecutionRunTerminal } from './waitForTerminal.js';
 
 describe('waitForExecutionRunTerminal', () => {
+  it.each(['initial', 'event-driven', 'final'] as const)('ends at the observation deadline while the %s read is blocked', async (phase) => {
+    vi.useFakeTimers();
+    const snapshot = { ok: true as const, data: { run: { status: 'running' } } };
+    let unblock!: (result: typeof snapshot) => void;
+    const blocked = new Promise<typeof snapshot>(resolve => { unblock = resolve; });
+    const readRun = vi.fn(async () => snapshot);
+    if (phase === 'initial') readRun.mockImplementationOnce(() => blocked);
+    else readRun.mockImplementationOnce(async () => snapshot).mockImplementationOnce(() => blocked);
+    const waitForChange = vi.fn()
+      .mockResolvedValueOnce(undefined)
+      .mockImplementation(() => new Promise<void>(() => {}));
+    let observed: unknown;
+    try {
+      const wait = waitForExecutionRunTerminal({
+        runId: 'run_1', timeoutMs: 50, readRun,
+        waitForTerminal: async () => {},
+        ...(phase === 'event-driven' ? { condition: 'needs_attention' as const, waitForChange } : {}),
+      }).then(result => { observed = result; }, error => { observed = error; });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(readRun).toHaveBeenCalledTimes(phase === 'initial' ? 1 : 2);
+      await vi.advanceTimersByTimeAsync(50);
+      expect(observed).toMatchObject({
+        status: 'running', disposition: 'observation_timeout', timeoutMs: 50,
+      });
+      unblock(snapshot);
+      await wait;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(readRun).toHaveBeenCalledTimes(phase === 'initial' ? 1 : 2);
+    } finally {
+      unblock({ ok: true, data: { run: { status: 'succeeded' } } });
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels a blocked initial read and closes its pre-armed change listener', async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const snapshot = { ok: true as const, data: { run: { status: 'running' } } };
+    let unblock!: (result: typeof snapshot) => void;
+    const readRun = vi.fn(() => new Promise<typeof snapshot>(resolve => { unblock = resolve; }));
+    const waitForChange = vi.fn((_id: string, signal?: AbortSignal) =>
+      new Promise<void>((_resolve, reject) =>
+        signal?.addEventListener('abort', () => reject(signal.reason), { once: true })));
+    let failure: unknown;
+    try {
+      const wait = waitForExecutionRunTerminal({
+        runId: 'run_1', timeoutMs: null, signal: controller.signal, condition: 'needs_attention',
+        readRun, waitForChange, waitForTerminal: async () => {},
+      }).catch(error => { failure = error; });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(readRun).toHaveBeenCalledOnce();
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(failure).toMatchObject({ name: 'AbortError' });
+      expect(waitForChange.mock.calls[0]?.[1]?.aborted).toBe(true);
+      unblock(snapshot);
+      await wait;
+      expect(readRun).toHaveBeenCalledOnce();
+      expect(waitForChange).toHaveBeenCalledOnce();
+    } finally {
+      unblock(snapshot);
+      vi.useRealTimers();
+    }
+  });
+
   it('times out observation rather than claiming initial terminal success while custody is pending', async () => {
     vi.useFakeTimers();
     try {
@@ -181,8 +246,8 @@ describe('waitForExecutionRunTerminal', () => {
       result: { run: { status: 'succeeded', result: { ok: true } } },
     });
 
-    expect(readRun).toHaveBeenNthCalledWith(1, { runId: 'run_1' });
-    expect(readRun).toHaveBeenNthCalledWith(2, { runId: 'run_1' });
+    expect(readRun).toHaveBeenNthCalledWith(1, { runId: 'run_1' }, expect.any(AbortSignal));
+    expect(readRun).toHaveBeenNthCalledWith(2, { runId: 'run_1' }, expect.any(AbortSignal));
     expect(waitForTerminal).toHaveBeenCalledOnce();
     expect(waitForTerminal).toHaveBeenCalledWith('run_1', expect.any(AbortSignal));
   });
@@ -203,7 +268,7 @@ describe('waitForExecutionRunTerminal', () => {
     now = 1_000;
     await vi.advanceTimersByTimeAsync(1_000);
     await expect(wait).resolves.toMatchObject({ status: 'running', disposition: 'observation_timeout' });
-    expect(readRun).toHaveBeenCalledTimes(2);
+    expect(readRun).toHaveBeenCalledOnce();
     expect(waitForTerminal).toHaveBeenCalledOnce();
     expect(waitForTerminal.mock.calls[0]?.[1]?.aborted).toBe(true);
     vi.useRealTimers();
@@ -233,7 +298,7 @@ describe('waitForExecutionRunTerminal', () => {
       observedAtMs: 51,
       deadlineAtMs: 50,
     });
-    expect(runningRead).toHaveBeenCalledTimes(2);
+    expect(runningRead).toHaveBeenCalledOnce();
     vi.useRealTimers();
 
     expect(ExecutionRunWaitResultSchema.safeParse({

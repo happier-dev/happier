@@ -1250,8 +1250,9 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           await params.manager.waitForTerminal(observedRunId, { signal });
         },
         waitForChange: (observedRunId, signal) => params.manager.waitForRunStateChange(observedRunId, signal),
-        readRun: async ({ runId: observedRunId }) => {
+        readRun: async ({ runId: observedRunId }, signal) => {
           const run = await readObservedRun(observedRunId, sessionId, opts);
+          signal.throwIfAborted();
           if (!run) {
             return { ok: false, code: 'execution_run_not_found', message: 'Not found' } as const;
           }
