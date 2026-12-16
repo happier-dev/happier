@@ -664,6 +664,7 @@ export function classifyPrimarySessionRuntimeIssue(
     ? readSessionPreparationFailureCode(failureCause.data.code) : null;
   const preparationFailureCode = !teamCredentialDenial && input.cause === 'session_error'
     && errorCode.kind === 'string' ? brokerStartupCode ?? carriedPreparationCode
+      ?? failureCause.data?.connectedServicesDefault?.reason
       ?? (brokerCode?.success ? null : readSessionPreparationFailureCode(errorCode.value)) : null;
   const sessionPreparationFailureCode = preparationFailureCode === 'mcp_catalog_unavailable'
     && (!failureCause.success || failureCause.data.phase !== 'client_start') ? null : preparationFailureCode;

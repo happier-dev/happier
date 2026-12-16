@@ -9,6 +9,7 @@ import { createRunnerDaemonPluginServicesPreparationError } from '@/daemon/agent
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { ExecutionRunErrorSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ConnectedServicesDefaultUnavailableError } from '@/session/services/spawnConnectedServicesDefaults';
 
 describe('Run startup failure redaction', () => {
     it.each(['seed_budget_too_small', 'summary_refused', 'unavailable'])('keeps the Replay refusal %s through public projection', reason => {
@@ -18,6 +19,33 @@ describe('Run startup failure redaction', () => {
         const projected = ExecutionRunErrorSchema.parse(projectExecutionRunError(sanitizeExecutionRunError(failure, value => value)));
         expect(projected).toMatchObject({ code: 'execution_run_context_unavailable', details: { reason } });
         expect(projected.details).toEqual({ reason });
+    });
+
+    it.each([
+        { route: 'raw', catalogReason: 'forbidden' },
+        { route: 'redacted', catalogReason: 'scope-retired' },
+    ] as const)('publishes the Account default catalog refusal $catalogReason in the $route Run projection', ({ route, catalogReason }) => {
+        const reason = 'connected_account_purpose_catalog_unavailable';
+        const privateText = 'private account catalog evidence';
+        const failure = new ConnectedServicesDefaultUnavailableError(reason, 'purpose_binding', catalogReason);
+        Object.assign(failure, { message: privateText, headers: { authorization: privateText } });
+
+        const error = route === 'raw' ? failure
+            : sanitizeExecutionRunError(failure, value => value.replaceAll(privateText, '[redacted]'));
+        const projected = ExecutionRunErrorSchema.parse(projectExecutionRunError(error));
+
+        expect(projected).toMatchObject({
+            code: 'connected_services_default_unavailable',
+            runtimeIssueV1: {
+                code: reason,
+                failureCause: {
+                    code: reason,
+                    phase: 'authentication',
+                    connectedServicesDefault: { v: 1, source: 'account_default', reason, phase: 'purpose_binding', catalogReason },
+                },
+            },
+        });
+        expect(JSON.stringify(projected)).not.toContain(privateText);
     });
 
     it('preserves a closed Team credential refusal in the terminal Run without copying private details', () => {

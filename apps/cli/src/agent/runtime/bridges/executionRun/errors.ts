@@ -7,7 +7,7 @@ import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '@happier-
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { AgentIdV1Schema } from '@happier-dev/protocol/agents/agentIdV1';
 import { ExecutionRunContextRefusalReasonSchema, withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { readAgentStartupFailureDetails, readSessionRuntimeFailureCause, sanitizeSessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { readAgentStartupFailureDetails, readSessionRuntimeFailureCause, sanitizeSessionRuntimeIssueV1, SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { ProviderErrorV1Schema, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { readRuntimeTurnFailureAlreadySurfacedEvent } from '@/agent/runtime/turns/runtimeTurnOperations';
@@ -104,10 +104,16 @@ export function readExecutionRunRuntimeIssue(error: unknown): NonNullable<Execut
     return classifyPrimarySessionRuntimeIssue({ cause: 'session_error', startupPhase: 'client_start', error: provider.data });
   }
   const details = 'details' in error && error.details && typeof error.details === 'object' ? error.details : null;
-  if (details && 'failureCause' in details) {
+  const diagnosticDetails = details && 'failureCause' in details ? details : null;
+  const ownCause: unknown = Object.getOwnPropertyDescriptor(error, 'failureCause')?.value;
+  if (diagnosticDetails || (ownCause !== undefined && SessionRuntimeFailureCauseV1Schema.safeParse(ownCause).success)) {
     const agent = AgentIdV1Schema.safeParse(details && 'agentId' in details ? details.agentId : undefined);
-    const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider: agent.success ? agent.data : undefined,
-      error: { code: readExecutionRunErrorCode(error), severity: 'error', message: 'Agent runtime failed.', details } });
+    const issue = classifyPrimarySessionRuntimeIssue({
+      cause: 'session_error', provider: agent.success ? agent.data : undefined,
+      error: diagnosticDetails
+        ? { code: readExecutionRunErrorCode(error), severity: 'error', message: 'Agent runtime failed.', details: diagnosticDetails }
+        : error,
+    });
     if (issue.failureCause) return issue;
   }
   const event = readRuntimeTurnFailureAlreadySurfacedEvent(error);
