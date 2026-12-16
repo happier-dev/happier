@@ -9,9 +9,6 @@ import { initDbSqlite } from "@/storage/db";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { projectWorkflowRunKeysFromOwnerInTx, readWorkflowRunKeyProjectionsInTx } from "./workflowRunAccess";
 import { createPluginPermissionGrantOperations } from "../plugins/permissions/operations";
-import { readReviewSeenBeforeInTx } from "../reviews/reviewListService";
-
-const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 beforeAll(async () => {
     process.env.HAPPIER_DB_PROVIDER = "sqlite";
@@ -104,35 +101,5 @@ describe("W80 Corridors 2 & 3 — Workflows, Permissions & Reviews cost contract
         } finally {
             parseSpy.mockRestore();
         }
-    });
-
-    it("overlaps readArtifactCandidateAccessInTx and selected artifact lookup in readReviewSeenBeforeInTx", async () => {
-        let inFlight = 0;
-        let peakInFlight = 0;
-        const track = async <T>(fn: () => Promise<T>): Promise<T> => {
-            inFlight += 1;
-            if (inFlight > peakInFlight) peakInFlight = inFlight;
-            await delay(15);
-            try { return await fn(); } finally { inFlight -= 1; }
-        };
-        const tx = {
-            $queryRaw: vi.fn((() => { let call = 0; return () => { call += 1; return call === 1 ? Promise.resolve([{ id: "rev-1" }]) : track(async () => []); }; })()),
-            teamMembership: { findMany: vi.fn(() => track(async () => [])) },
-            teamGroupMembership: { findMany: vi.fn(() => track(async () => [])) },
-            artifactGrant: { findMany: vi.fn(() => track(async () => [])) },
-            artifactSharedFolder: { findMany: vi.fn(() => track(async () => [])) },
-            artifact: {
-                findFirst: vi.fn(() => track(async () => null)),
-                findMany: vi.fn(async () => []),
-            },
-        } as any;
-
-        const result = await readReviewSeenBeforeInTx(tx, {
-            actorAccountId: "acc-1",
-            reviewId: "rev-1",
-            findingIdentity: "finding-1",
-        });
-        expect(result.matches).toEqual([]);
-        expect(peakInFlight).toBeGreaterThanOrEqual(2);
     });
 });

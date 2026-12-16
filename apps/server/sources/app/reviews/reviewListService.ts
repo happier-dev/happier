@@ -343,41 +343,32 @@ export async function readReviewSeenBeforeInTx(tx: Tx, input: ReviewSeenBeforeRe
     const admitted = await readAccessibleArtifactIdsInTx(tx, { actorAccountId: input.actorAccountId, artifactIds: [input.reviewId] });
     if (!admitted.has(input.reviewId)) return { matches: [] };
     const root: Prisma.ReviewCommentWhereInput = { findingIdentity: input.findingIdentity, parentCommentId: null, tombstoneJson: null };
-    const access = await readArtifactCandidateAccessInTx(tx, input.actorAccountId);
     const selected = await tx.artifact.findFirst({
         where: { ...artifactVisibleWhere, id: input.reviewId, reviewMetadata: { isNot: null } },
         select: { id: true, createdAt: true, reviewMetadata: { select: { projectSourceId: true } },
             reviewComments: { where: root, take: 1, select: { workspaceJson: true, projectId: true } } },
     });
     if (!selected) return { matches: [] };
-    const arms = [...(access.owned ? [access.owned] : []), ...artifactReceivedCandidateArms(access, input.actorAccountId, 12)];
     const projectSourceId = selected.reviewMetadata!.projectSourceId;
     const context = selected.reviewComments[0];
     if (projectSourceId === null && !context?.workspaceJson && !context?.projectId) return { matches: [] };
-    const matchingRoot: Prisma.ReviewCommentWhereInput = projectSourceId !== null ? root
-        : { ...root, ...(context?.workspaceJson ? { workspaceJson: context.workspaceJson } : { projectId: context!.projectId }) };
-    const earlier: Prisma.ArtifactWhereInput = { OR: [{ createdAt: { lt: selected.createdAt } },
-        { createdAt: selected.createdAt, id: { lt: selected.id } }] };
-    const rows: Array<{ id: string; accountId: string; createdAt: Date; reviewComments: Array<{ id: string }> }> = [];
-    for (const arm of arms) {
-        rows.push(...await tx.artifact.findMany({
-            where: { ...artifactVisibleWhere, AND: [earlier, arm],
-                reviewMetadata: projectSourceId === null ? { isNot: null } : { is: { projectSourceId } },
-                reviewComments: { some: matchingRoot } },
-            select: { id: true, accountId: true, createdAt: true, reviewComments: { where: matchingRoot, select: { id: true } } },
-        }));
-    }
-    if (rows.length === 0) return { matches: [] };
-    const sharedIds = rows.filter(row => row.accountId !== input.actorAccountId).map(row => row.id);
-    const earlierSharedIds = sharedIds.length === 0
-        ? null
-        : await readAccessibleArtifactIdsInTx(tx, { actorAccountId: input.actorAccountId, artifactIds: sharedIds });
-    const byReview = new Map(
-        rows
-            .filter(row => row.accountId === input.actorAccountId || earlierSharedIds!.has(row.id))
-            .map(row => [row.id, row]),
-    );
-    return { matches: [...byReview.values()]
-        .sort((left, right) => right.createdAt.getTime() - left.createdAt.getTime() || right.id.localeCompare(left.id))
-        .flatMap(row => row.reviewComments.map(comment => ({ reviewId: row.id, commentId: comment.id, createdAt: row.createdAt.getTime() }))) };
+
+    const { col, identifier } = dialect();
+    const matchingContext = projectSourceId !== null ? sql`${col('m', 'projectSourceId')} = ${projectSourceId}`
+        : context?.workspaceJson ? sql`${col('c', 'workspace_json')} = ${context.workspaceJson}`
+            : sql`${col('c', 'project_id')} = ${context!.projectId}`;
+    // Start from the exact finding index and admit its earlier Review matches once,
+    // including the Artifact owner's kind policy for inherited folder grants.
+    const rows = await tx.$queryRaw<Array<{ reviewId: string; commentId: string; createdAt: Date | string }>>(sql`
+        SELECT ${col('a', 'id')} AS ${identifier('reviewId')}, ${col('c', 'id')} AS ${identifier('commentId')},
+            ${col('a', 'createdAt')} AS ${identifier('createdAt')}
+        FROM review_comments c
+        JOIN ${identifier('Artifact')} a ON ${col('a', 'id')} = ${col('c', 'review_id')}
+        JOIN ${identifier('ReviewMetadata')} m ON ${col('m', 'artifactId')} = ${col('a', 'id')}
+        WHERE ${col('c', 'finding_identity')} = ${input.findingIdentity} AND ${roots('c')}
+            AND ${matchingContext} AND ${authorized(input.actorAccountId)}
+            AND (${col('a', 'createdAt')} < ${selected.createdAt}
+                OR (${col('a', 'createdAt')} = ${selected.createdAt} AND ${col('a', 'id')} < ${selected.id}))`);
+    return { matches: rows.map(row => ({ ...row, createdAt: millis(row.createdAt) }))
+        .sort((left, right) => right.createdAt - left.createdAt || right.reviewId.localeCompare(left.reviewId)) };
 }
