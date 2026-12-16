@@ -6,6 +6,7 @@ import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import { PluginUiProvider } from '../../components/PluginUiProvider.js';
 import { createHostApiStub, createSurfaceContext } from '../../surfaceFixture.testSupport.js';
 import { HappierMaterialSurface } from '../layout/Surface.js';
+import { happierMaterialBackgroundColor } from '../layout/material.js';
 import { readHitAreaReach } from './hitArea.testSupport.js';
 import {
   HappierSelectionActionBar,
@@ -288,7 +289,23 @@ describe('HappierSelectionActionBar', () => {
     const paints = () => [...mounted.container.querySelectorAll<HTMLElement>('[data-testid="bar"], [data-testid="bar"] *')]
       .filter(node => getComputedStyle(node).backgroundImage.includes('linear-gradient'));
     expect(paints()).toHaveLength(1);
-    expect(getComputedStyle(paints()[0]!).backgroundColor).toContain('black var(--happier-glass-floating-opacity');
+    // The host writes each material group's opacity on the document root (apps/ui glassDocumentPresentation). The
+    // inverted fill takes it through the material owner's un-nested floating paint: its alpha follows the token.
+    const root = document.documentElement;
+    const fillAlpha = () => {
+      const fill = getComputedStyle(paints()[0]!).backgroundColor;
+      const probe = mounted.container.appendChild(document.createElement('div'));
+      probe.style.backgroundColor = happierMaterialBackgroundColor(COLORS.background, 'floating', true);
+      try { expect(fill).toBe(getComputedStyle(probe).backgroundColor); } finally { probe.remove(); }
+      const alpha = /\/\s*([\d.]+)\)$/u.exec(fill)?.[1];
+      return alpha === undefined ? 1 : Number(alpha);
+    };
+    try {
+      for (const opacity of [0.72, 0.4]) {
+        root.style.setProperty('--happier-glass-floating-opacity', `${opacity * 100}%`);
+        expect(fillAlpha()).toBeCloseTo(opacity, 3);
+      }
+    } finally { root.style.removeProperty('--happier-glass-floating-opacity'); }
     const action = buttonNamed(mounted.container, 'Ask Agent');
     await mounted.render(scene(false));
     expect(paints()).toHaveLength(0);
