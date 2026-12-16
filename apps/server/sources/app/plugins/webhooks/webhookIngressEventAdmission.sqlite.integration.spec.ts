@@ -352,11 +352,12 @@ describe("verified webhook/channel ingress -> admitAutomationEventV1 (Gate 2 pt 
             sourceClass: "registryPackage", portableRelease: true, archiveDigestSha256: release.archiveDigestSha256,
             uiArtifacts: [], enabled: true, trustState: "trusted", observedAt: now,
         } });
-        const provider = TELEGRAM_MANIFEST.contributes.targetedPluginContributions[0]!;
+        const provider = TELEGRAM_MANIFEST.contributes.targetedPluginContributions?.[0];
+        if (!provider) throw new Error("Missing Telegram provider contribution");
         const targetCustody = { kind: "managed", immutableGenerationId: "channels-test-generation", installSource: "archive" } as const;
         const providerCustody = { kind: "managed", immutableGenerationId: "telegram-test-generation", installSource: "archive" } as const;
         const executionOrigin = { serverIdentityId: HOME_ID, materializationRef: authoringRef };
-        const operations = Object.fromEntries(Object.entries(provider.operations).map(([role, localId]) => [role, {
+        const operations = Object.fromEntries(Object.entries(provider.operations ?? {}).map(([role, localId]) => [role, {
             identity: { target: { pluginId: "happier.channels" }, point: { pointId: "providers", protocol: provider.protocol },
                 contributor: { pluginId: TELEGRAM_MANIFEST.id, contributionId: provider.id, immutableGenerationId: providerCustody.immutableGenerationId }, role },
             localId,
@@ -412,6 +413,8 @@ describe("verified webhook/channel ingress -> admitAutomationEventV1 (Gate 2 pt 
             ensured = PluginWebhookEndpointEnsureResultV1Schema.parse(response.json());
         } finally { await app.close(); }
         const endpoint = await db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: ensured.webhookEndpointId } });
+        if (!endpoint.sourceInstanceId) throw new Error("Expected endpoint.sourceInstanceId");
+        const sourceInstanceId = endpoint.sourceInstanceId;
         const route = await db.pluginWebhookRoute.findUniqueOrThrow({ where: { id: endpoint.routeId } });
         const secret = ensured.oneTimeGeneratedSecret!;
         expect(endpoint.executionTarget).toEqual({ kind: "managedPreset", homeId: HOME_ID, presetId });
@@ -506,7 +509,7 @@ describe("verified webhook/channel ingress -> admitAutomationEventV1 (Gate 2 pt 
                     pluginId: "happier.channel.telegram",
                     verifierKind: "telegram_secret_token_v1",
                     providerInstallationId: null,
-                    sourceInstanceId: endpoint.sourceInstanceId,
+                    sourceInstanceId,
                     receivedAt: now,
                 },
             });
@@ -520,7 +523,7 @@ describe("verified webhook/channel ingress -> admitAutomationEventV1 (Gate 2 pt 
                     routeId: route.id,
                     endpointId: endpoint.id,
                     providerInstallationId: null,
-                    sourceInstanceId: endpoint.sourceInstanceId,
+                    sourceInstanceId,
                     providerDeliveryId: "90001",
                 }),
             });
