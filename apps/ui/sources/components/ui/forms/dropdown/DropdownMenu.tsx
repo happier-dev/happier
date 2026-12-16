@@ -418,6 +418,11 @@ function withExpandedTriggerState(trigger: React.ReactNode, open: boolean): Reac
 }
 
 const NO_SELECTABLE_ITEMS: ReadonlyArray<SelectableMenuItem> = Object.freeze([]);
+/**
+ * The open menu a dropdown is drawn inside (a page control folded into a phone's `⋯`): a choice that closes the
+ * inner menu closes this one too, as a choice in its own submenu does. A row that keeps its menu open keeps both.
+ */
+const EnclosingMenuCloseContext = React.createContext<(() => void) | null>(null);
 const TRIGGER_WRAPPER_STYLE: ViewStyle = { position: 'relative' };
 
 /** A content submenu's surface: Left from inside it returns to its row (`handleSubmenuBackKey`). */
@@ -752,6 +757,13 @@ function DropdownMenuOpenPopover(hostProps: Readonly<{
     const closeOnSelect = props.closeOnSelect !== false;
     const onRequestClose = React.useCallback(() => props.onOpenChange(false), [props]);
     const requestPopoverCloseRef = React.useRef<PopoverRenderProps['requestClose']>(onRequestClose);
+    const closeEnclosingMenu = React.useContext(EnclosingMenuCloseContext);
+    // Restore through the same owner as Escape, before a chosen item's deferred action can deliberately move
+    // focus into its own dialog or pane; a menu this one is drawn inside closes with it.
+    const closeForChoice = React.useCallback(() => {
+        requestPopoverCloseRef.current('selection');
+        closeEnclosingMenu?.();
+    }, [closeEnclosingMenu]);
     const isSubmenuAnchorReady = React.useCallback((itemAnchorRef: React.RefObject<unknown>) => {
         const current = itemAnchorRef.current as { getBoundingClientRect?: () => { width?: number; height?: number } } | null;
         if (!current) return false;
@@ -864,20 +876,18 @@ function DropdownMenuOpenPopover(hostProps: Readonly<{
     const handleCreate = React.useCallback(() => {
         const query = searchQuery.trim();
         if (!query || !props.onCreateItem) return;
-        requestPopoverCloseRef.current('selection');
+        closeForChoice();
         schedule(() => props.onCreateItem?.(query), DROPDOWN_ACTION_FRAME_FALLBACK_MS);
-    }, [props, schedule, searchQuery]);
+    }, [closeForChoice, props, schedule, searchQuery]);
     const commitSelection = React.useCallback((itemId: string, primaryModifier?: true) => {
         const source = primaryModifier ? { ...selection, primaryModifier } : selection;
         if (!closeOnSelect || findMenuItem(itemId)?.keepMenuOpen) {
             props.onSelect(itemId, source);
             return;
         }
-        // Restore through the same owner as Escape, before the item's deferred action
-        // can deliberately move focus into its own dialog or pane.
-        requestPopoverCloseRef.current('selection');
+        closeForChoice();
         schedule(() => props.onSelect(itemId, source), DROPDOWN_ACTION_FRAME_FALLBACK_MS);
-    }, [closeOnSelect, findMenuItem, props, schedule, selection]);
+    }, [closeForChoice, closeOnSelect, findMenuItem, props, schedule, selection]);
 
     // Assigned once handleOpenSubmenu exists below; keyboard opening uses the pointer's own anchor.
     const handleOpenSubmenuRef = React.useRef<(itemId: string, anchorRef: React.RefObject<unknown>) => void>(() => undefined);
@@ -1061,6 +1071,7 @@ function DropdownMenuOpenPopover(hostProps: Readonly<{
                         submenuHover.scheduleClose(event);
                     } : undefined}
                 >
+                <EnclosingMenuCloseContext.Provider value={closeForChoice}>
                 <FloatingOverlay
                     themeSurface={{ surface: 'menu', part: 'root' }}
                     // The search field stays pinned above the scrolling results, so a long list scrolled to
@@ -1130,8 +1141,11 @@ function DropdownMenuOpenPopover(hostProps: Readonly<{
                         />
                     </View>}
                 </FloatingOverlay>
+                </EnclosingMenuCloseContext.Provider>
                 </View>
+                {/* This menu closes itself and its enclosing menu for a submenu's choice (`handleSubmenuSelect`). */}
                 {activeSubmenu && activeSubmenuItem?.submenu ? (
+                    <EnclosingMenuCloseContext.Provider value={null}>
                     <DropdownMenu
                         open={true}
                         onOpenChange={(next) => {
@@ -1166,6 +1180,7 @@ function DropdownMenuOpenPopover(hostProps: Readonly<{
                         onKeyboardBack={() => setActiveSubmenu(null)}
                         onSurfacePointerChange={handleSubmenuSurfacePointerChange}
                     />
+                    </EnclosingMenuCloseContext.Provider>
                 ) : null}
             </>;
             }}
