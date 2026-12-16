@@ -35,7 +35,7 @@ export const DiscussionListQueryV1Schema = lazyZodSchema(() => z.strictObject({
   }), asProtocolZod(TriageEntryRefV1Schema))),
   /** Reconciliation is always bound to the authenticated original creator. */
   creationLocalId: z.optional(DiscussionLocalIdSchema),
-}).check(z.refine(value => (value.anchorDocArtifactId === undefined && value.anchorCanvasArtifactId === undefined) || value.state !== 'archived',
+}).check(z.refine(value => value.anchorDocArtifactId === undefined || value.state !== 'archived',
   'Artifact preparation lists active Discussions only'),
 z.refine(value => value.anchorDocArtifactId === undefined || value.anchorCanvasArtifactId === undefined,
   'Select one Artifact source'),

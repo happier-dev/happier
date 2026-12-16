@@ -16,9 +16,17 @@ import {
   designColorLabel,
   designDefaultModeId,
   designNextViewports,
+  designWorkWithEffectiveViewports,
 } from './designWorkProjection.js';
 
 describe('Design work projection', () => {
+  it('keeps the active Work for an inherited breakpoint update that leaves its explicit viewports unchanged', () => {
+    const work = createPricingWork();
+    expect(designWorkWithEffectiveViewports(work, { breakpoints: [640, 960], personalBreakpoints: [] })).toBe(work);
+    const projected = designWorkWithEffectiveViewports(work, { breakpoints: [640, 960], personalBreakpoints: [640] });
+    expect(projected.viewports.map((viewport) => viewport.width)).toEqual([...work.viewports.map((viewport) => viewport.width), 640]);
+  });
+
   it('labels a colour as hex with its opacity, uppercased, and leaves other values alone', () => {
     expect(designColorLabel('rgba(30, 43, 37, 0.10)')).toBe('#1E2B25 · 10%');
     expect(designColorLabel('rgb(45, 74, 62)')).toBe('#2D4A3E');

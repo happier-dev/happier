@@ -26,6 +26,7 @@ export {
 export type { PrepareCanvasEditCandidateV1 } from './canvasCollaboration.js';
 export {
     DiscussionCreateResultV1Schema,
+    DiscussionDetailsResultV1Schema,
     DiscussionListResultV1Schema,
     DiscussionMessageRefV1Schema,
     DiscussionPostResultV1Schema,

@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react';
+import { DiscussionListQueryV1Schema } from '@happier-dev/protocol/discussions/query';
+import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { mountedRenderMethodV1, PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY } from '@happier-dev/plugin-sdk/ui/client';
 import type { HostedMountedRenderGuestMessageV1, MountedRenderGuestTransport } from '@happier-dev/plugin-sdk/ui/client';
@@ -30,6 +32,142 @@ import { mountDesignEditor, type DesignArtifactEditorOpened } from './mountDesig
 const emptyDiscussions = { v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [] };
 
 describe('hosted Design editor mounted observation', () => {
+    it('preserves typed code and token Export refusals through the existing failure presenter', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        document.body.append(host);
+        const lifetime = new AbortController();
+        const refusal = new PluginError({ code: 'forbidden', message: 'Export permission was withdrawn.' });
+        const presentFailure = vi.fn(async () => 'Ask the Work owner for export access.');
+        const onStatus = vi.fn();
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); host.remove(); vi.unstubAllGlobals(); });
+        await act(async () => { detach = mountDesignEditor({
+            element: host, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
+            opened: { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Pricing', work: createPricingWork() },
+            onStatus, presentFailure,
+            async executeAction(id) {
+                if (id === 'discussion.list') return emptyDiscussions;
+                if (id === DESIGN_ACTION_IDS.exportCode || id === DESIGN_ACTION_IDS.exportTokens) throw refusal;
+                throw new Error(id);
+            },
+        }); });
+        await act(async () => [...host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Export / Code')!.click());
+        expect(presentFailure).toHaveBeenLastCalledWith(refusal, lifetime.signal);
+        expect(onStatus).toHaveBeenLastCalledWith('Ask the Work owner for export access.');
+        expect(host.querySelector('[role="alert"]')?.textContent).toContain('Ask the Work owner for export access.');
+        await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Export format"]')!.click());
+        await act(async () => [...host.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find(button => button.textContent === 'tokens-json')!.click());
+        expect(presentFailure).toHaveBeenCalledTimes(2);
+        expect(host.querySelector('[role="alert"]')?.textContent).toContain('Ask the Work owner for export access.');
+    });
+
+    it.each([true, false])('retrieves resolved discussions and follows the owner restore capability (%s)', async canRestore => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        document.body.append(host);
+        const lifetime = new AbortController();
+        const work = createPricingWork();
+        const revision = { headerVersion: 1, bodyVersion: 1 };
+        const ref = { serverId: 'home', artifactId: 'work' };
+        const discussionId = 'resolved-design-thread';
+        const target = { v: 1, ref, baseRevision: revision, frameId: 'pricing-page', frameRevision: work.frames['pricing-page']!.frameRevision,
+            nodeId: layerIdByName(work, 'pricing-page', 'Start a Team') };
+        const firstMessage = { id: 'comment', seq: 1, discussionId, createdAt: 1, localId: null, authorAccountId: 'designer', accountActor: null,
+            producerV1: null, mentionedAccountIds: [], messageRef: { kind: 'discussion', discussion: { serverId: 'home', discussionId }, messageId: 'comment' },
+            content: { kind: 'canvas_node_comment', node: target, content: { v: 1, parts: [{ t: 'text', text: 'Keep this decision available.' }] } } };
+        const proposal = { ...firstMessage, id: 'resolved-proposal', seq: 2,
+            messageRef: { ...firstMessage.messageRef, messageId: 'resolved-proposal' },
+            content: { kind: 'canvas_edit_proposal', proposal: { v: 1, target,
+                operations: [{ op: 'set_styles', nodeId: target.nodeId, styles: { color: '#000000' } }], rationale: 'Restore contrast' } },
+            docEditProposalDispositionV1: { state: 'open' } };
+        let archivedAt: number | null = 20;
+        let failArchived = true;
+        let outcome: 'approval' | 'refused' | 'restored' = 'approval';
+        const onStatus = vi.fn();
+        const executeAction = vi.fn(async (id: string, value: JsonValue) => {
+            if (id === 'discussion.list') {
+                const archived = DiscussionListQueryV1Schema.parse(value).state === 'archived';
+                if (archived && failArchived) { failArchived = false; throw new Error('Resolved comments unavailable.'); }
+                const row = {
+                    firstMessage, id: discussionId, ownerAccountId: 'designer', encryptionMode: 'plain', title: 'Design comments',
+                    anchor: { kind: 'canvas', canvas: { ref, revision } }, access: 'owner', keyReadiness: true, dataEncryptionKey: null,
+                    creationLocalId: null, messageSeq: 1, lastReadSeq: null, unreadCount: 0, unreadMentionCount: 0,
+                    recentAuthorAccountIds: [], archivedAt, capabilities: { postMessages: archivedAt === null, rename: true,
+                        archive: archivedAt === null, restore: archivedAt !== null && canRestore, askAgent: true, sendToSession: true, manageAccess: true, leave: false },
+                    latestMessage: { id: 'comment', seq: 1, localId: null, authorAccountId: 'designer', accountActor: null, producerV1: null, createdAt: 1 },
+                };
+                const { messageRef: originalReference, ...activeMessage } = { ...firstMessage, id: 'active-comment', discussionId: 'active-design-thread',
+                    content: { ...firstMessage.content, content: { v: 1, parts: [{ t: 'text', text: 'An active decision.' }] } } };
+                const active = { ...row, id: activeMessage.discussionId, archivedAt: null,
+                    latestMessage: { ...row.latestMessage, id: activeMessage.id }, firstMessage: { ...activeMessage,
+                        messageRef: createDiscussionMessageRefV1({ serverId: originalReference.discussion.serverId, discussionId: activeMessage.discussionId },
+                            { ...activeMessage, content: { t: 'plain', v: activeMessage.content } }),
+                    } };
+                return { ...emptyDiscussions, nextCursor: archived ? 'archived-next' : 'active-next', discussions: archived ? (archivedAt === null ? [] : [row]) : [active, ...(archivedAt === null ? [row] : [])] };
+            }
+            if (id === 'discussion.read') return { v: 1, serverId: 'home', discussionId, messages: [firstMessage, proposal],
+                hasMoreOlder: false, messageSeq: 2, incomplete: false };
+            if (id === 'discussion.restore') {
+                if (outcome === 'approval') return { kind: 'approval_request_created', artifactId: 'restore-approval', actionId: id };
+                if (outcome === 'refused') throw new PluginError({ code: 'forbidden', message: 'Reopening was refused.' });
+                archivedAt = null;
+                return { discussion: { id: discussionId, archivedAt } };
+            }
+            throw new Error(id);
+        });
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); host.remove(); vi.unstubAllGlobals(); });
+        await act(async () => { detach = mountDesignEditor({ element: host, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
+            opened: { artifactId: 'work', revision, title: 'Pricing', work }, executeAction, onStatus }); });
+        const click = async (label: string) => {
+            const button = [...host.querySelectorAll<HTMLButtonElement>('button')].find(button => (button.getAttribute('aria-label') ?? button.textContent?.trim()) === label);
+            expect(button, label).toBeDefined();
+            await act(async () => button!.click());
+        };
+        expect(host.querySelectorAll('.dce-pin')).toHaveLength(1);
+        await act(async () => [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+            .find(button => button.textContent?.trim().startsWith('Comments'))!.click());
+        expect(executeAction.mock.calls.filter(([id]) => id === 'discussion.list')).toEqual([
+            ['discussion.list', { state: 'active', anchorCanvasArtifactId: 'work' }, expect.anything()],
+        ]);
+        await click('Resolved');
+        expect(host.querySelector('.dce-cms')?.textContent).toContain('Resolved comments unavailable.');
+        expect(host.querySelector('.dce-cms')?.textContent).not.toContain('No resolved discussions.');
+        expect(host.querySelectorAll('.dce-pin')).toHaveLength(1);
+        await click('Retry discussions');
+        expect(executeAction.mock.calls.filter(([id]) => id === 'discussion.list').at(-1)).toEqual(
+            ['discussion.list', { state: 'archived', anchorCanvasArtifactId: 'work' }, expect.anything()],
+        );
+        expect(host.querySelector('.dce-cms')?.textContent).toContain('Keep this decision available.');
+        if (!canRestore) {
+            expect(host.querySelector('[aria-label="Reopen discussion"]')).toBeNull();
+            return;
+        }
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-cm')!.click());
+        expect(executeAction).toHaveBeenLastCalledWith('discussion.read', { discussionId }, expect.anything());
+        expect(host.querySelector('.dce-propchip')).toBeNull();
+        await click('Reopen discussion');
+        expect(host.querySelector('.dce-cms')?.textContent).toContain('Keep this decision available.');
+        outcome = 'refused';
+        await click('Reopen discussion');
+        expect(onStatus).toHaveBeenLastCalledWith(expect.stringContaining('Reopening was refused.'));
+        expect(host.querySelector('.dce-cms')?.textContent).toContain('Keep this decision available.');
+        outcome = 'restored';
+        await click('Reopen discussion');
+        expect(executeAction).toHaveBeenLastCalledWith('discussion.restore', { discussionId }, expect.anything());
+        expect(host.querySelector('.dce-cms')?.textContent).not.toContain('Keep this decision available.');
+        await click('Open');
+        expect(executeAction.mock.calls.filter(([id]) => id === 'discussion.list').at(-1)).toEqual(
+            ['discussion.list', { state: 'active', anchorCanvasArtifactId: 'work', cursor: 'active-next' }, expect.anything()],
+        );
+        expect(host.querySelector('.dce-cms')?.textContent).toContain('Keep this decision available.');
+        expect(host.querySelector('.dce-pin')).not.toBeNull();
+        // The very same proposal becomes reviewable after restoring its owning Discussion.
+        expect(host.querySelector('.dce-propchip')).not.toBeNull();
+    });
+
+
     it('edits typed parameters on only the selected Library placement and undoes the layer edit', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
@@ -796,9 +934,10 @@ describe('hosted Design editor mounted observation', () => {
         const remoteOpen = { ...declined, docEditProposalDispositionV1: { state: 'open' } };
         const remote = message('remote', 6, { v: 1, parts: [{ t: 'text', text: 'An answer from the thread.' }] });
         let archiveRequiresApproval = true;
+        let archivedAt: number | null = null;
         let restoreRequiresApproval = true;
         const showStatus = vi.fn<Parameters<typeof mountDesignEditor>[0]['onStatus']>();
-        let pushDiscussion: (() => void) | undefined;
+        let pushDiscussion: ((sequences?: readonly number[]) => void) | undefined;
         const disposeDiscussion = vi.fn();
         const watchDiscussion = vi.fn<NonNullable<Parameters<typeof mountDesignEditor>[0]['watchDiscussion']>>(async (_id, listener) => {
             pushDiscussion = listener;
@@ -818,6 +957,18 @@ describe('hosted Design editor mounted observation', () => {
                     latestMessage: { id: 'open', seq: 4, localId: null, authorAccountId: 'designer', accountActor: null, producerV1: null, createdAt: 1 },
                 }],
             };
+            if (id === 'discussion.get') {
+                return { v: 1, serverId: 'home', discussion: {
+                    id: discussionId, ownerAccountId: 'designer', encryptionMode: 'plain', title: 'Design comments',
+                    anchor: { kind: 'canvas', canvas: { ref, revision } }, access: 'owner', keyReadiness: true, dataEncryptionKey: null,
+                    creationLocalId: null, archivedAt, messageSeq: 7, lastReadSeq: null, unreadCount: 0,
+                    unreadMentionCount: 0, recentAuthorAccountIds: [],
+                    latestMessage: { id: 'sticker', seq: 7, localId: null, authorAccountId: 'designer',
+                        accountActor: null, producerV1: null, createdAt: 1 },
+                    capabilities: { postMessages: archivedAt === null, rename: true, archive: archivedAt === null,
+                        restore: archivedAt !== null, askAgent: true, sendToSession: true, manageAccess: true, leave: false },
+                } };
+            }
             if (id === 'discussion.read') {
                 if (input && typeof input === 'object' && 'afterSeq' in input) {
                     const messages = input.afterSeq === 2 ? [declined, open, remote, sticker] : input.afterSeq === 5 ? [remote, sticker] : [];
@@ -876,7 +1027,8 @@ describe('hosted Design editor mounted observation', () => {
         expect(formatMessageTime).toHaveBeenCalledTimes(1);
         expect(host.querySelector('.dce-thread')?.textContent).toContain('Looks clearer now.');
         expect(watchDiscussion).toHaveBeenCalledTimes(1);
-        await act(async () => pushDiscussion?.());
+        await act(async () => pushDiscussion?.([6, 7]));
+        expect(executeAction.mock.calls.some(([id]) => id === 'discussion.get')).toBe(false);
         expect(executeAction).toHaveBeenLastCalledWith('discussion.read', { discussionId, afterSeq: 2 }, expect.anything());
         expect(historyReads()).toBe(3);
         expect(host.querySelector('.dce-thread')?.textContent).toContain('An answer from the thread.');
@@ -927,6 +1079,41 @@ describe('hosted Design editor mounted observation', () => {
         restoreRequiresApproval = false;
         await act(async () => undo!.run());
         expect(executeAction).toHaveBeenLastCalledWith('discussion.restore', { discussionId }, expect.anything());
+        expect(host.querySelector('.dce-pin')).not.toBeNull();
+
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-pin')!.click());
+        archiveRequiresApproval = true;
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Resolve"]')!.click());
+        expect(host.querySelector('.dce-thread')).not.toBeNull();
+        const unfinishedReply = 'Keep this unfinished reply.';
+        const typeReply = async () => {
+            const field = host.querySelector<HTMLInputElement>('.dce-thread input')!;
+            await act(async () => {
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, unfinishedReply);
+                field.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+        };
+        await typeReply();
+        archivedAt = 50;
+        await act(async () => pushDiscussion?.());
+        expect(host.querySelector('.dce-thread')).not.toBeNull();
+        expect(host.querySelector('.dce-thread input')).toBeNull();
+        expect(host.querySelector('.dce-pin')).toBeNull();
+        const undoRemoteResolution = showStatus.mock.lastCall?.[1];
+        expect(undoRemoteResolution?.label).toBe('Undo');
+        await act(async () => undoRemoteResolution!.run());
+        expect(host.querySelector<HTMLInputElement>('.dce-thread input')?.value).toBe(unfinishedReply);
+
+        // A teammate can resolve and reopen without adding a message; the summary push must redraw both transitions.
+        archivedAt = 60;
+        await act(async () => pushDiscussion?.());
+        expect(host.querySelector('.dce-thread input')).toBeNull();
+        const readsBeforeReopen = historyReads();
+        archivedAt = null;
+        await act(async () => pushDiscussion?.());
+        expect(executeAction).toHaveBeenLastCalledWith('discussion.read', { discussionId, afterSeq: 7 }, expect.anything());
+        expect(historyReads()).toBe(readsBeforeReopen + 1);
+        expect(host.querySelector<HTMLInputElement>('.dce-thread input')?.value).toBe(unfinishedReply);
         expect(host.querySelector('.dce-pin')).not.toBeNull();
     });
 

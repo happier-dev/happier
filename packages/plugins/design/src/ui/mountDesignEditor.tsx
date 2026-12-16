@@ -16,7 +16,7 @@ import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 import type { PluginUiHostApi, RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { ArtifactActionOutputSchemasV1, ArtifactRevisionV1Schema, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, PublicShareReviewOwnerOpenedCommentsV1Schema,
   type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
-import { DiscussionCreateResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema,
+import { DiscussionCreateResultV1Schema, DiscussionDetailsResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema,
   DiscussionReadResultV1Schema, type DiscussionOpenedMessageV1, type DiscussionReadInputV1 } from '@happier-dev/plugin-sdk/actions';
 
 import { CanvasEditDecisionInputV1Schema, DocEditDecisionResultV1Schema, prepareCanvasDiscussionMutationV1 } from '@happier-dev/plugin-sdk/actions';
@@ -313,11 +313,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     first: DiscussionOpenedMessageV1;
     messages: Map<string, ReturnType<typeof projectDesignDiscussionMessage>>;
     throughSeq?: number;
+    resolved: boolean;
+    canRestore: boolean;
     projection: ReturnType<typeof projectDesignDiscussionRead>;
   };
   const discussions = new Map<string, Discussion>();
   let selectedThread: ReturnType<typeof DiscussionMessageRefV1Schema.parse> | undefined;
-  let cursor: string | null = null;
+  const cursors: Record<'active' | 'archived', string | null> = { active: null, archived: null };
+  const discussionErrors: Partial<Record<'active' | 'archived', string>> = {};
+  let discussionState: 'active' | 'archived' = 'active';
   let loadingPage = false;
   const emptyProjection = { comments: [] as NonNullable<Parameters<typeof DesignCanvasEditor>[0]['comments']>,
     proposals: [] as NonNullable<Parameters<typeof DesignCanvasEditor>[0]['proposals']> };
@@ -353,10 +357,18 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         : undefined;
     return {
       openThread,
+      ...(artifact && !input.frozenPreview ? {
+        state: discussionState,
+        selectState: selectDiscussionState,
+        loading: loadingPage,
+        error: discussionErrors[discussionState],
+        retry: loadMoreDiscussions,
+        ...(!input.readOnly ? { reopenThread: reopenDiscussion } : {}),
+      } : {}),
       viewerAccountId: input.selfAccountId ?? null,
       ...(artifact && input.selfAccountId && input.expressionHost?.mutateDiscussionReaction && !input.frozenPreview && !input.readOnly
         ? { changeReaction } : {}),
-      ...(cursor && !loadingPage ? { loadMore: loadMoreDiscussions } : {}),
+      ...(cursors[discussionState] && !loadingPage ? { loadMore: loadMoreDiscussions } : {}),
       ...linkReviewDemand,
       ...(previousLinkReviews ? { previousLinkReviews } : {}),
     };
@@ -369,11 +381,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     projected = undefined;
   }
 
-  function addDiscussion(first: DiscussionOpenedMessageV1) {
-    if (discussions.has(first.discussionId)) return;
+  function addDiscussion(first: DiscussionOpenedMessageV1, resolved = false, canRestore = false) {
+    const existing = discussions.get(first.discussionId);
+    if (existing) { existing.resolved = resolved; existing.canRestore = canRestore; projected = undefined; return; }
     const { ref, revision } = artifactBasis();
     const message = projectDesignDiscussionMessage(first);
-    const discussion: Discussion = { first, messages: new Map([[first.id, message]]), projection: projectDesignDiscussionRead(first, [message], ref, work, revision) };
+    const discussion: Discussion = { first, resolved, canRestore, messages: new Map([[first.id, message]]), projection: projectDesignDiscussionRead(first, [message], ref, work, revision) };
     discussions.set(first.discussionId, discussion);
     projected = undefined;
   }
@@ -382,24 +395,41 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (!artifact || loadingPage || !root || input.signal.aborted) return;
     const { ref } = artifact;
     loadingPage = true;
+    const state = discussionState;
+    delete discussionErrors[state];
+    render();
     try {
       const page = DiscussionListResultV1Schema.parse(await input.executeAction('discussion.list', {
-        state: 'active', anchorCanvasArtifactId: ref.artifactId, ...(cursor === null ? {} : { cursor }),
+        state, anchorCanvasArtifactId: ref.artifactId, ...(cursors[state] === null ? {} : { cursor: cursors[state] }),
       }, { signal: observationSignal }));
       if (!root || input.signal.aborted || page.serverId !== ref.serverId) return;
       for (const thread of page.discussions) {
         const canvas = thread.anchor?.kind === 'canvas' ? thread.anchor.canvas : null;
         if (canvas?.ref.serverId === ref.serverId && canvas.ref.artifactId === ref.artifactId && thread.firstMessage) {
-          addDiscussion(thread.firstMessage);
+          addDiscussion(thread.firstMessage, thread.archivedAt !== null, thread.capabilities.restore);
         }
       }
-      cursor = page.nextCursor;
+      cursors[state] = page.nextCursor;
     } catch (error) {
-      if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'Design discussions could not be read.');
+      if (root && !input.signal.aborted) {
+        discussionErrors[state] = errorMessage(error, 'Design discussions could not be read.');
+        input.onStatus(discussionErrors[state]!);
+      }
     } finally {
       loadingPage = false;
-      if (root && !input.signal.aborted) render();
+      if (root && !input.signal.aborted) {
+        if (state !== discussionState) void loadDiscussions();
+        render();
+      }
     }
+  }
+
+  function selectDiscussionState(state: 'active' | 'archived') {
+    if (discussionState === state) return;
+    discussionState = state;
+    projected = undefined;
+    void loadDiscussions();
+    render();
   }
 
   function openThread(discussionId: string) {
@@ -415,11 +445,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     let dispose: (() => void | Promise<void>) | undefined;
     let reading = false;
     let invalidated = false;
+    let summaryInvalidated = false;
 
-    async function refresh() {
+    async function refresh(readSummary = false) {
       if (!active()) return;
+      summaryInvalidated ||= readSummary;
       if (reading) { invalidated = true; return; }
       reading = true;
+      const checkSummary = summaryInvalidated;
+      summaryInvalidated = false;
       let afterSeq = discussion.throughSeq;
       if (afterSeq !== undefined) {
         // A decision updates the proposal in place. The host watch does not identify changed rows.
@@ -431,6 +465,21 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       let throughSeq: number | undefined;
       const messages: DiscussionOpenedMessageV1[] = [];
       try {
+        if (checkSummary) {
+          const summary = DiscussionDetailsResultV1Schema.parse(await input.executeAction('discussion.get', { discussionId }, { signal }));
+          if (!active() || summary.serverId !== ref.serverId || summary.discussion.id !== discussionId) return;
+          discussion.canRestore = summary.discussion.capabilities.restore;
+          const resolved = summary.discussion.archivedAt !== null;
+          if (resolved && !discussion.resolved) {
+            finishThreadResolution(discussionId);
+            return;
+          }
+          if (discussion.resolved !== resolved) {
+            discussion.resolved = resolved;
+            projected = undefined;
+            render();
+          }
+        }
         for (;;) {
           const page = DiscussionReadResultV1Schema.parse(await input.executeAction('discussion.read', selection, { signal }));
           if (!active() || page.serverId !== ref.serverId || page.discussionId !== discussionId) return;
@@ -468,7 +517,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     };
     if (input.watchDiscussion) {
       void input.watchDiscussion(discussionId, (sequences) => {
-        if (!sequences || discussion.throughSeq === undefined || sequences.some(seq => seq > discussion.throughSeq!)) void refresh();
+        if (!sequences) void refresh(true);
+        else if (discussion.throughSeq === undefined || sequences.some(seq => seq > discussion.throughSeq!)) void refresh();
         const held = sequences?.filter(seq => discussion.throughSeq !== undefined && seq <= discussion.throughSeq);
         if (held?.length) void refreshEditedMessages(held);
       }, { signal }).then(subscription => {
@@ -476,7 +526,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         else finish(subscription);
       }).catch(error => {
         if (active()) input.onStatus(error instanceof Error ? error.message : 'This discussion could not be watched.');
-      }).then(refresh);
+      }).then(() => refresh());
     } else {
       void refresh();
     }
@@ -498,7 +548,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
     }
   }
-  function loadMoreDiscussions() { if (cursor) void loadDiscussions(); }
+  function loadMoreDiscussions() { void loadDiscussions(); }
 
   async function changeReaction(discussionId: string, messageId: string, change: DesignReactionChange) {
     const discussion = discussions.get(discussionId);
@@ -709,12 +759,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (linkReviewInvalidated) { linkReviewInvalidated = false; openLinkReview(); }
     });
   }
-  async function presentCommentFailure(error: unknown, fallback: string) {
+  async function presentActionFailure(error: unknown, fallback: string) {
     if (!root || input.signal.aborted) return;
     const presented = isPluginError(error)
       ? await input.presentFailure?.(error, input.signal).catch(() => undefined)
       : undefined;
-    if (root && !input.signal.aborted) input.onStatus(presented ?? errorMessage(error, fallback));
+    const message = presented ?? errorMessage(error, fallback);
+    if (root && !input.signal.aborted) input.onStatus(message);
+    return message;
   }
   let preparedComment: { key: string; action: ReturnType<typeof prepareCanvasDiscussionMutationV1> } | undefined;
   let preparedLinkReply: { key: string; action: JsonValue } | undefined;
@@ -747,7 +799,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       openLinkReview();
       return { accepted: true };
     } catch (error) {
-      await presentCommentFailure(error, 'The reply was not posted.');
+      await presentActionFailure(error, 'The reply was not posted.');
     }
   }
   function moderateLinkComment(thread: DesignCommentThread, commentId: string, change: DesignCommentModeration) {
@@ -763,6 +815,58 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'The comment could not be changed.');
     });
   }
+  async function restoreDiscussion(discussionId: string, discussion: Discussion,
+    retry?: Readonly<{ label: string; run(): Promise<void> }>) {
+    const restored = await input.executeAction('discussion.restore', { discussionId }, options);
+    if (!root || input.signal.aborted) return;
+    if (isPluginActionApprovalRequestCreated(restored)) {
+      input.onStatus('Approve the request to reopen this discussion.', retry);
+      return;
+    }
+    discussion.resolved = false;
+    discussion.canRestore = false;
+    discussions.set(discussionId, discussion);
+    projectDiscussion(discussion);
+    projected = undefined;
+    render();
+    input.onStatus('');
+  }
+
+  async function reopenDiscussion(discussionId: string) {
+    const discussion = discussions.get(discussionId);
+    if (!discussion?.canRestore) return;
+    try {
+      await restoreDiscussion(discussionId, discussion);
+    } catch (error) {
+      await presentActionFailure(error, 'The discussion could not be reopened.');
+    }
+  }
+
+  function finishThreadResolution(discussionId: string) {
+    const discussion = discussions.get(discussionId);
+    if (discussion) discussion.resolved = true;
+    if (selectedThread?.discussion.discussionId === discussionId) {
+      selectedThread = undefined;
+      input.onProposalThread?.(null);
+    }
+    projected = undefined;
+    render();
+    if (discussion) {
+      const undo = {
+        label: 'Undo',
+        async run() {
+          if (!root || input.signal.aborted || !discussion.resolved) return;
+          try {
+            await restoreDiscussion(discussionId, discussion, undo);
+          } catch (error) {
+            if (root && !input.signal.aborted) input.onStatus(errorMessage(error, 'The discussion could not be reopened.'), undo);
+          }
+        },
+      };
+      input.onStatus('Discussion resolved.', undo);
+    }
+  }
+
   async function resolveThread(discussionId: string): Promise<boolean> {
     try {
       const result = await input.executeAction('discussion.archive', { discussionId }, options);
@@ -771,39 +875,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         input.onStatus('Approve the request to resolve this discussion.');
         return false;
       }
-      const discussion = discussions.get(discussionId);
-      discussions.delete(discussionId);
-      if (selectedThread?.discussion.discussionId === discussionId) {
-        selectedThread = undefined;
-        input.onProposalThread?.(null);
-      }
-      projected = undefined;
-      render();
-      if (discussion) {
-        const undo = {
-          label: 'Undo',
-          async run() {
-            if (!root || input.signal.aborted || discussions.has(discussionId)) return;
-            try {
-              const restored = await input.executeAction('discussion.restore', { discussionId }, options);
-              if (!root || input.signal.aborted) return;
-              if (isPluginActionApprovalRequestCreated(restored)) {
-                input.onStatus('Approve the request to reopen this discussion.', undo);
-                return;
-              }
-              if (!discussions.has(discussionId)) {
-                discussions.set(discussionId, discussion);
-                projectDiscussion(discussion);
-              }
-              render();
-              input.onStatus('');
-            } catch (error) {
-              if (root && !input.signal.aborted) input.onStatus(errorMessage(error, 'The discussion could not be reopened.'), undo);
-            }
-          },
-        };
-        input.onStatus('Discussion resolved.', undo);
-      }
+      finishThreadResolution(discussionId);
       return true;
     } catch (error) {
       if (root && !input.signal.aborted) input.onStatus(errorMessage(error, 'The discussion could not be resolved.'));
@@ -868,7 +940,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       render();
       return { accepted: true, ...(created ? { threadId: created.discussion.id, messageRef: created.firstMessage.messageRef } : {}) };
     } catch (error) {
-      await presentCommentFailure(error, 'The comment was not posted.');
+      await presentActionFailure(error, 'The comment was not posted.');
     }
   }
   function openAgent(prompt: string, detail?: Readonly<Record<string, JsonValue>>) {
@@ -905,7 +977,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         });
         if (root && !input.signal.aborted) return { accepted: true };
       } catch (error) {
-        await presentCommentFailure(error, 'Could not open Side Chat.');
+        await presentActionFailure(error, 'Could not open Side Chat.');
       }
       return undefined;
     }
@@ -920,7 +992,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         });
         result.accepted = Boolean(root && !input.signal.aborted);
       } catch (error) {
-        await presentCommentFailure(error, 'Could not open Side Chat.');
+        await presentActionFailure(error, 'Could not open Side Chat.');
       }
     }
     return result;
@@ -1649,6 +1721,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
   }
 
+  const presentExportFailure = (error: unknown) => presentActionFailure(error, 'The export could not be generated.');
   const readCode: Parameters<typeof DesignCanvasEditor>[0]['readCode'] = async (frameId, format, modeId, viewportId, nodeId) => {
     const frameFormat = DESIGN_CODE_EXPORT_FORMATS.some(candidate => candidate === format);
     const result = await input.executeAction(
@@ -1823,15 +1896,24 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const framesWithMarkup = unconfirmedMarkup.length
       ? new Set(unconfirmedMarkup.flatMap(item => item.frameId === undefined ? [] : [item.frameId])) : undefined;
     if (displayBasis !== work || displayRepoTokenModes !== repoTokenModes) {
+      const refreshingProjection = displayBasis === undefined;
       displayBasis = work;
       displayRepoTokenModes = repoTokenModes;
-      displayWork = designWorkWithEffectiveTokens(
+      const nextDisplayWork = designWorkWithEffectiveTokens(
         designWorkWithEffectiveViewports(work, breakpointProjection),
         repoTokenModes,
       );
+      // A refresh can recreate the same Work. Keep its active checks and previews attached.
+      if (!refreshingProjection || (displayWork !== nextDisplayWork && !pluginJsonValuesEqual(displayWork, nextDisplayWork))) {
+        displayWork = nextDisplayWork;
+      }
     }
     if (!projected) {
-      const projection = Array.from(discussions.values(), discussion => discussion.projection);
+      const projection = Array.from(discussions.values(), discussion => ({
+        ...discussion.projection,
+        proposals: discussion.resolved ? [] : discussion.projection.proposals,
+        thread: discussion.projection.thread ? { ...discussion.projection.thread, resolved: discussion.resolved, canRestore: discussion.canRestore } : null,
+      }));
       projected = {
         comments: [...projection.flatMap(item => item.thread ? [item.thread] : []),
           ...linkReview.flatMap(review => projectDesignLinkReview(review.comments, review.link, work, review.discussionId))],
@@ -1877,6 +1959,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             onEdit={edit}
             onEditError={input.onStatus}
             readCode={readCode}
+            presentExportFailure={presentExportFailure}
             {...(!input.frozenPreview ? { renderExports } : {})}
             {...(input.figmaImport && !input.readOnly ? { onImportFigma: (file: File) => { void importFigma(file); } } : {})}
             exportRevision={artifact?.revision.bodyVersion ?? repo?.basis}

@@ -71,31 +71,35 @@ function DownloadMenu({ files, download }: {
   );
 }
 
-export function DesignCodeSection({ frameId, modeId, viewportId, nodeId, revision, readCode, download }: {
+export function DesignCodeSection({ frameId, modeId, viewportId, nodeId, revision, readCode, presentFailure, download }: {
   frameId: string;
   modeId?: string;
   viewportId?: string;
   nodeId?: string;
   revision?: DesignCanvasEditorProps['exportRevision'];
   readCode: DesignCanvasEditorProps['readCode'];
+  presentFailure?: DesignCanvasEditorProps['presentExportFailure'];
   download?(file: DownloadFile): Promise<void>;
 }) {
   const [format, setFormat] = useState<DesignEditorExportFormat>('react-tailwind');
-  const [state, setState] = useState<{ key: string; revision: typeof revision; code: string | null; failed: boolean }>(
-    { key: '', revision, code: null, failed: false },
+  const [state, setState] = useState<{ key: string; revision: typeof revision; code: string | null; failure: string | null }>(
+    { key: '', revision, code: null, failure: null },
   );
   const [copyFailed, setCopyFailed] = useState(false);
   const key = JSON.stringify([frameId, format, modeId, viewportId, nodeId]);
   useEffect(() => {
     let live = true;
     readCode(frameId, format, modeId, viewportId, nodeId).then(
-      (code) => live && setState({ key, revision, code, failed: false }),
-      () => live && setState({ key, revision, code: null, failed: true }),
+      (code) => live && setState({ key, revision, code, failure: null }),
+      async (error: unknown) => {
+        const failure = await presentFailure?.(error) ?? (error instanceof Error ? error.message : 'The export could not be generated.');
+        if (live) setState({ key, revision, code: null, failure });
+      },
     );
     return () => {
       live = false;
     };
-  }, [frameId, format, modeId, viewportId, nodeId, key, readCode, revision]);
+  }, [frameId, format, modeId, viewportId, nodeId, key, readCode, revision, presentFailure]);
   const current = state.key === key && state.revision === revision;
   const code = current ? state.code : null;
   const copy = async () => {
@@ -126,8 +130,8 @@ export function DesignCodeSection({ frameId, modeId, viewportId, nodeId, revisio
         {download ? <DownloadMenu files={DESIGN_DOWNLOADS.filter(file => 'format' in file)} download={download} /> : null}
       </div>
         {copyFailed && <p role="status">Clipboard access failed. Select and copy the code below.</p>}
-      {current && state.failed
-        ? <p role="alert">The export could not be generated.</p>
+      {current && state.failure
+        ? <p role="alert">{state.failure}</p>
         : <pre className="dce-code" aria-busy={state.key !== key}>{code ?? ''}</pre>}
     </section>
   );
@@ -152,7 +156,7 @@ function RasterPreview({ image, width, height }: { image: Blob; width: number; h
 type ExportPane = 'Code' | 'Image' | 'Send to Social';
 
 
-export function DesignExport({ work, placement, modeId, revision, readCode, rasterMedia, repoTokenModes,
+export function DesignExport({ work, placement, modeId, revision, readCode, presentFailure, rasterMedia, repoTokenModes,
   renderExports, nodeId, onIssue, canFixAlt, onFixAlt, onUndo }: {
   work: DesignWorkV1;
   placement: DesignFramePlacement;
@@ -160,6 +164,7 @@ export function DesignExport({ work, placement, modeId, revision, readCode, rast
   nodeId?: string;
   revision?: DesignCanvasEditorProps['exportRevision'];
   readCode: DesignCanvasEditorProps['readCode'];
+  presentFailure?: DesignCanvasEditorProps['presentExportFailure'];
   rasterMedia?: DesignCanvasEditorProps['rasterMedia'];
   repoTokenModes?: DesignCanvasEditorProps['repoTokenModes'];
   renderExports?: DesignRenderExports;
@@ -200,7 +205,7 @@ export function DesignExport({ work, placement, modeId, revision, readCode, rast
       const issues = result || undefined;
       setStatus({ work, key, message: success, issues, failed: issues?.some(({ issue }) => issue.severity === 'error') });
     } catch (error) {
-      setStatus({ work, key, failed: true, message: error instanceof Error ? error.message : 'The Design action could not be completed.' });
+      setStatus({ work, key, failed: true, message: await presentFailure?.(error) ?? (error instanceof Error ? error.message : 'The Design action could not be completed.') });
     } finally {
       setChecking(false);
     }
@@ -276,7 +281,7 @@ export function DesignExport({ work, placement, modeId, revision, readCode, rast
             </div>
           ) : null}
           <DesignCodeSection frameId={frameId} revision={revision} viewportId={viewport.id} modeId={modeId}
-            nodeId={scope === 'selection' ? nodeId : undefined} readCode={readCode} download={download} />
+            nodeId={scope === 'selection' ? nodeId : undefined} readCode={readCode} presentFailure={presentFailure} download={download} />
         </>
       ) : pane === 'Image' ? (
         <>

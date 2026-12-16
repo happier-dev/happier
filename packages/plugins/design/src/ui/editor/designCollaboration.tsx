@@ -7,7 +7,7 @@
  * before and after, side by side or with a slider; only a person decides it, through `proposals/decide`, and a
  * proposal made against an older revision can be declined or sent back, never accepted.
  */
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Fragment, createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { formatExpressionFallbackV1, type DiscussionMessagePartV1, type readDiscussionMessageExpressionV1 } from '@happier-dev/plugin-sdk/protocol';
@@ -156,6 +156,7 @@ export type DesignCommentThread = Readonly<{
     nodeId: string;
     where: string;
     resolved: boolean;
+    canRestore?: boolean;
     messages: readonly DesignCommentMessage[];
     parent: unknown;
     /** Guest review on the Work's preview link rather than a Work Discussion. */
@@ -170,6 +171,12 @@ export type DesignCommentModeration = 'hide' | 'show' | 'delete';
 
 export const DesignDiscussionDemand = createContext<Readonly<{
     openThread(threadId: string): (() => void) | undefined;
+    state?: 'active' | 'archived';
+    loading?: boolean;
+    error?: string;
+    retry?: () => void;
+    selectState?: (state: 'active' | 'archived') => void;
+    reopenThread?: (threadId: string) => Promise<void>;
     viewerAccountId?: string | null;
     changeReaction?: (threadId: string, messageId: string, change: DesignReactionChange) => Promise<void>;
     loadMore?: () => void;
@@ -206,18 +213,34 @@ export function DesignCommentsList(props: { threads: readonly DesignCommentThrea
     const demand = useContext(DesignDiscussionDemand);
     const openLinkReview = demand?.openLinkReview;
     useEffect(() => { openLinkReview?.(); }, [openLinkReview]);
-    const open = props.threads.filter((thread) => !thread.resolved && !thread.earlier);
-    const earlier = props.threads.filter((thread) => !thread.resolved && thread.earlier);
+    const resolved = demand?.state === 'archived';
+    const shown = props.threads.filter(thread => thread.resolved === resolved);
+    const open = shown.filter(thread => !thread.earlier);
+    const earlier = shown.filter(thread => thread.earlier);
+    const row = (thread: DesignCommentThread, index: number | null) => (
+        <Fragment key={thread.id}>
+            <DesignCommentRow thread={thread} index={index} onOpen={props.onOpen} />
+            {thread.resolved && thread.canRestore && demand?.reopenThread ? <button type="button" className="dce-btn ghost sm" aria-label="Reopen discussion"
+                onClick={() => void demand.reopenThread?.(thread.id)}>Reopen</button> : null}
+        </Fragment>
+    );
     const previousReviews = demand?.previousLinkReviews;
     const hasPreviousReviews = Boolean(previousReviews && (previousReviews.entries.length > 0 || previousReviews.hasMore || previousReviews.loading || previousReviews.error));
-    if (!open.length && !earlier.length && !demand?.loadMore && !hasPreviousReviews) return <div className="dce-empty">No comments yet. Press C and click a layer to leave one.</div>;
+    if (!demand?.selectState && !open.length && !earlier.length && !demand?.loadMore && !hasPreviousReviews) return <div className="dce-empty">No comments yet. Press C and click a layer to leave one.</div>;
     let pinned = 0;
     return (
         <div className="dce-cms" role="list">
-            {open.map((thread) => <DesignCommentRow key={thread.id} thread={thread} index={thread.unpinned ? null : ++pinned} onOpen={props.onOpen} />)}
+            {demand?.selectState ? <div className="dce-seg" role="group" aria-label="Discussion state">
+                <button type="button" aria-pressed={!resolved} onClick={() => demand.selectState?.('active')}>Open</button>
+                <button type="button" aria-pressed={resolved} onClick={() => demand.selectState?.('archived')}>Resolved</button>
+            </div> : null}
+            {demand?.loading ? <div role="status" className="dce-empty">Loading discussions…</div> : demand?.error ? <div role="alert" className="dce-empty">{demand.error}<button type="button" className="dce-btn ghost" aria-label="Retry discussions" onClick={demand.retry}>Retry</button></div> : null}
+            {!demand?.loading && !demand?.error && !open.length && !earlier.length && !demand?.loadMore && !hasPreviousReviews
+                ? <div className="dce-empty">{resolved ? 'No resolved discussions.' : 'No comments yet. Press C and click a layer to leave one.'}</div> : null}
+            {open.map((thread) => row(thread, thread.unpinned || resolved ? null : ++pinned))}
             {demand?.loadMore ? <button type="button" className="dce-btn ghost" onClick={demand.loadMore}>Load more comments</button> : null}
             {earlier.length ? <div className="dce-cmh" role="presentation">On an earlier version</div> : null}
-            {earlier.map((thread) => <DesignCommentRow key={thread.id} thread={thread} index={null} onOpen={props.onOpen} />)}
+            {earlier.map((thread) => row(thread, null))}
             {previousReviews ? (
                 <DesignPreviousLinkReviews
                     entries={previousReviews.entries}
@@ -479,7 +502,7 @@ export function DesignCommentPopover(props: {
                 </div>
             ) : null}
             {pickerFailed ? <div role="status">Expressions are unavailable. Try again.</div> : null}
-            <div className="compose">
+            {!props.thread?.resolved ? <div className="compose">
                 <input ref={composer} className="dce-prompt" value={draft} disabled={submitting} autoFocus={!props.thread} placeholder={props.thread ? 'Reply or @mention' : 'Add a comment'}
                     onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') send(false); if (event.key === 'Escape') props.onClose(); }} />
                 {canAttachExpression ? (
@@ -489,7 +512,7 @@ export function DesignCommentPopover(props: {
                 ) : null}
                 {props.canAskAgent ? <button type="button" className="dce-btn ghost sm" disabled={submitting || (!threadId && !hasContent)} onClick={() => send(true)}><DesignIcon name="sparkle" size={14} />Ask agent</button> : null}
                 <button type="button" className="send" aria-label="Send" disabled={submitting || !hasContent} onClick={() => send(false)}><DesignIcon name="arrowUp" size={15} /></button>
-            </div>
+            </div> : null}
         </div>
     );
 }

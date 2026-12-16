@@ -79,7 +79,12 @@ export function designViewports(work: DesignWorkV1, projection?: DesignBreakpoin
 
 /** Materialize viewer widths for each consumer of the same opened Work. */
 export function designWorkWithEffectiveViewports(work: DesignWorkV1, projection?: DesignBreakpointProjection): DesignWorkV1 {
-  return projection ? { ...work, viewports: [...designViewports(work, projection)] } : work;
+  if (!projection) return work;
+  const viewports = designViewports(work, projection);
+  if (viewports.length === work.viewports.length && viewports.every((viewport, index) => viewport === work.viewports[index])) {
+    return work;
+  }
+  return { ...work, viewports: [...viewports] };
 }
 
 /** One frame drawn at one viewport, placed on the page in design pixels. */

@@ -21,6 +21,8 @@ export type DesignGradient =
       center: DesignGradientPoint;
       /** Pixels, or `null` for CSS's farthest-corner circle (`circle at x y`), which stays relative to the box. */
       radius: number | null;
+      /** CSS's default ellipse scales its two farthest-corner radii with the box. */
+      shape?: 'ellipse';
       stops: readonly DesignGradientStop[];
     }>
   | Readonly<{
@@ -217,10 +219,16 @@ function parseStops(
   parts: readonly string[],
 ): DesignGradientStop[] | undefined {
   const stops = parts.map((part) => {
-    const [, color, at] = /^(.*?)(?:\s+(-?[\d.]+)%)?$/u.exec(part.trim()) ?? [];
-    return color
-      ? { color: color.trim(), at: at === undefined ? Number.NaN : Number(at) }
-      : undefined;
+    const tokens = valueParser(part).nodes.filter(node => node.type !== 'space');
+    const [color, position] = tokens;
+    if (!color || tokens.length > 2) return undefined;
+    const colorToken = color.type === 'word'
+      ? /^(?:#[\da-f]{3,4}|#[\da-f]{6}|#[\da-f]{8}|[a-z][a-z-]*)$/iu.test(color.value)
+      : color.type === 'function' && !color.unclosed
+        && /^(?:var|rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix)$/iu.test(color.value);
+    if (!colorToken) return undefined;
+    if (position && (position.type !== 'word' || !/^[+-]?(?:\d*\.)?\d+%$/u.test(position.value))) return undefined;
+    return { color: valueParser.stringify(color), at: position ? Number(position.value.slice(0, -1)) : Number.NaN };
   });
   if (stops.length < 2 || stops.some((stop) => !stop)) return undefined;
   // Unpositioned stops spread evenly between their positioned neighbours, as CSS does.
@@ -288,14 +296,23 @@ export function parseDesignGradient(
     return { kind: 'linear', start: at(0), end: at(1), stops };
   }
   if (name === 'radial-gradient') {
-    const head = /^circle(?:\s+([\d.]+)px)?\s+at\s+(\S+)\s+(\S+)$/u.exec(text[0]!);
-    const stops = parseStops(head ? text.slice(1) : text);
+    const prelude = text[0]!;
+    const hasHead = /^(?:circle|ellipse|at|closest-|farthest-)/u.test(prelude);
+    const head = /^(?:(circle|ellipse)(?:\s+([\d.]+)px)?)?(?:\s*at\s+(.+))?$/u.exec(prelude);
+    if (hasHead && (!head || (head[1] === 'ellipse' && head[2] !== undefined))) return undefined;
+    const words = head?.[3]?.trim().split(/\s+/u) ?? ['center'];
+    const horizontal: Record<string, number> = { left: 0, center: 0.5, right: 1 };
+    const vertical: Record<string, number> = { top: 0, center: 0.5, bottom: 1 };
+    const x = words.length === 1 && (words[0] === 'top' || words[0] === 'bottom') ? 0.5
+      : percent(words[0]) ?? horizontal[words[0]!];
+    const y = words.length === 1 ? vertical[words[0]!] ?? 0.5 : percent(words[1]) ?? vertical[words[1]!];
+    if (hasHead && (words.length > 2 || x === undefined || y === undefined)) return undefined;
+    const stops = parseStops(hasHead ? text.slice(1) : text);
     if (!stops) return undefined;
     return {
-      kind: 'radial',
-      center: head ? parsePosition([head[2]!, head[3]!]) : { x: 0.5, y: 0.5 },
-      radius: head?.[1] === undefined ? null : Number(head[1]),
-      stops,
+      kind: 'radial', center: hasHead ? { x: x!, y: y! } : { x: 0.5, y: 0.5 },
+      radius: hasHead && head?.[2] !== undefined ? Number(head[2]) : null,
+      ...(!hasHead || head?.[1] !== 'circle' ? { shape: 'ellipse' as const } : {}), stops,
     };
   }
   if (name === 'conic-gradient') {
@@ -337,7 +354,7 @@ export function serializeDesignGradient(
 ): string {
   if (gradient.kind === 'radial') {
     const size = gradient.radius === null ? '' : ` ${round(gradient.radius)}px`;
-    return `radial-gradient(circle${size} at ${pct(gradient.center.x)} ${pct(gradient.center.y)}, ${stopList(gradient.stops)})`;
+    return `radial-gradient(${gradient.shape ?? 'circle'}${size} at ${pct(gradient.center.x)} ${pct(gradient.center.y)}, ${stopList(gradient.stops)})`;
   }
   if (gradient.kind === 'conic') {
     return `conic-gradient(from ${normalizeDesignAngle(gradient.angle)}deg at ${pct(gradient.center.x)} ${pct(gradient.center.y)}, ${stopList(gradient.stops)})`;
@@ -366,11 +383,12 @@ export function serializeDesignGradient(
 }
 
 /** A radial gradient's radius in box pixels: its own, or CSS's farthest-corner distance from the centre. */
-function designGradientRadius(gradient: Extract<DesignGradient, { kind: 'radial' }>, { width, height }: DesignGradientBox) {
+export function designGradientRadius(gradient: Extract<DesignGradient, { kind: 'radial' }>, { width, height }: DesignGradientBox) {
   if (gradient.radius !== null) return gradient.radius;
   const x = gradient.center.x * width;
   const y = gradient.center.y * height;
-  return Math.hypot(Math.max(x, width - x), Math.max(y, height - y));
+  return gradient.shape === 'ellipse' ? Math.max(x, width - x) * Math.SQRT2
+    : Math.hypot(Math.max(x, width - x), Math.max(y, height - y));
 }
 
 /** Where each handle is drawn, as fractions of the box. */
@@ -519,8 +537,9 @@ export function dragDesignGradient(
     };
   }
   if (gradient.kind === 'radial' && handle === 'radius') {
+    const { shape: _shape, ...circle } = gradient;
     return {
-      ...gradient,
+      ...circle,
       radius: round(
         Math.max(
           1,

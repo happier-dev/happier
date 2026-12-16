@@ -89,3 +89,21 @@ describe('design gradient vector', () => {
     expect(serializeDesignGradient(setDesignGradientKind(conic, 'linear', box), box)).toBe('linear-gradient(135deg, red 0%, blue 100%)');
   });
 });
+
+it.each(['circle', 'circle at center', 'ellipse', 'ellipse at center', 'at 25% 50%'])('reads the radial prelude %s without making it a color stop', prelude => {
+  const gradient = parseDesignGradient(`radial-gradient(${prelude}, red, blue)`, box);
+  expect(gradient).toMatchObject({ kind: 'radial', stops: [{ color: 'red', at: 0 }, { color: 'blue', at: 100 }] });
+  expect(parseDesignGradient(serializeDesignGradient(gradient!, box), box)).toEqual(gradient);
+});
+it('does not present unsupported radial sizing as a color stop', () => {
+  expect(parseDesignGradient('radial-gradient(closest-side at center, red, blue)', box)).toBeUndefined();
+});
+
+it.each([
+  ['rgb(255 0 0 / 50%)', 'hsl(240 100% 50%)'],
+  ['var(--sc-primary)', 'color-mix(in srgb, red, blue)'],
+])('retains the single colour expressions %s and %s as percentage-positioned gradient stops', (start, end) => {
+  expect(parseDesignGradient(`linear-gradient(90deg, ${start} 10%, ${end} 60%)`, box)?.stops).toEqual([
+    { color: start, at: 10 }, { color: end, at: 60 },
+  ]);
+});

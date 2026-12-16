@@ -2070,6 +2070,27 @@ describe('Inspector v2: arrange, vectors, image framing and layer shortcuts', ()
     } finally { await view.unmount(); }
   });
 
+  it('phone Ask chooses the active thread when a resolved thread precedes it on the same layer', async () => {
+    const work = createPricingWork();
+    const hero = name(work, 'Hero');
+    const onAskAgent = vi.fn(async () => ({ accepted: true }));
+    const activeParent = { kind: 'discussion', discussion: { serverId: 'home', discussionId: 'active' }, messageId: 'active-root' };
+    const editor = await mount({ work, chrome: 'touch', initialSelection: { frameId, layerId: hero }, onAskAgent,
+      comments: [true, false].map(resolved => ({ id: resolved ? 'resolved' : 'active', frameId, nodeId: hero, resolved,
+        where: 'Pricing › Hero', parent: resolved ? { ...activeParent, discussion: { serverId: 'home', discussionId: 'resolved' } } : activeParent,
+        messages: [{ id: resolved ? 'resolved-root' : 'active-root', author: { name: 'Pat', initials: 'PA', color: '#446688' },
+          at: 'just now', text: resolved ? 'An old resolved decision.' : 'The active decision.' }],
+      })) });
+    try {
+      await act(async () => editor.button('Ask agent')!.click());
+      const thread = editor.container.querySelector('[aria-label="Comment thread"]')!;
+      expect(thread.textContent).toContain('The active decision.');
+      expect(thread.textContent).not.toContain('An old resolved decision.');
+      await act(async () => [...thread.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.trim() === 'Ask agent')!.click());
+      expect(onAskAgent).toHaveBeenCalledWith({ frameId, nodeId: hero }, '', activeParent);
+    } finally { await editor.unmount(); }
+  });
+
   it('offers private Ask agent on a Studio link-review thread without exposing Resolve', async () => {
     const work = createPricingWork();
     const hero = name(work, 'Hero');
@@ -2231,4 +2252,30 @@ describe('Duplicate a read-only Work', () => {
       expect(duplicateButton(viewer.container)!.disabled).toBe(false);
     } finally { await viewer.unmount(); }
   });
+});
+
+it.each([
+  ['conic-gradient(red, blue)', true],
+  ['repeating-linear-gradient(red, blue)', true],
+  ['radial-gradient(circle closest-side, red, blue)', true],
+  ['linear-gradient(0.25turn, red, blue)', true],
+  ['linear-gradient(red 10px, blue 60px)', true],
+  ['radial-gradient(40px at center, red, blue)', true],
+  ['radial-gradient(circle at center, red, blue)', false],
+  ['linear-gradient(90deg, red, blue)', false],
+] as const)('warns only when %s cannot be painted as a mask', async (background, warning) => {
+  const work = createPricingWork();
+  const frameId = 'pricing-page';
+  work.frames[frameId]!.layerTree = { roots: ['source', 'target'], nodes: {
+    source: { kind: 'element', namespace: 'html', tag: 'div', children: [], attributes: {}, styles: { width: '100px', height: '100px', background } },
+    target: { kind: 'element', namespace: 'html', tag: 'div', children: [], attributes: {}, styles: {} },
+  } };
+  const onEditError = vi.fn();
+  const studio = await mount({ work, chrome: 'studio', initialSelection: { frameId, layerId: 'source' }, onEditError });
+  try {
+    await act(async () => studio.container.querySelector('.dce')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', ctrlKey: true, metaKey: true, bubbles: true, cancelable: true })));
+    expect(studio.onEdit).toHaveBeenCalled();
+    if (warning) expect(onEditError).toHaveBeenCalledWith(expect.stringMatching(/gradient.*mask/iu));
+    else expect(onEditError).not.toHaveBeenCalled();
+  } finally { await studio.unmount(); }
 });

@@ -563,7 +563,7 @@ export async function listDiscussions(input: Reader & Readonly<DiscussionListQue
                         if (!row) return [];
                         if (!artifactAnchor) return [row];
                         const anchor = DiscussionAnchorV1Schema.safeParse(row.anchorV1);
-                        if (row.archivedAt !== null || !anchor.success) return [];
+                        if ((artifactAnchor.kind === 'doc' && row.archivedAt !== null) || !anchor.success) return [];
                         const value = anchor.data;
                         if (value.kind !== artifactAnchor.kind) return [];
                         const candidate = value.kind === 'doc' ? value.doc : value.canvas;

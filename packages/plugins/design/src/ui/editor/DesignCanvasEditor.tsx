@@ -295,6 +295,7 @@ export type DesignCanvasEditorProps = Readonly<{
   /** Library updates for placed blocks and Save to library; absent where blocks cannot be written (a checkout, a viewer). */
   library?: DesignLibraryControls;
   /** The selection's code and Work tokens are read through the Design Export Actions. */
+  presentExportFailure?: (error: unknown) => Promise<string | undefined>;
   readCode: (frameId: string, format: DesignEditorExportFormat, modeId?: string, viewportId?: string, nodeId?: string) => Promise<string>;
   rasterMedia?: Pick<Parameters<typeof rasterizeMountedDesignFrame>[1], 'assets' | 'fontFaces'>;
   exportRevision?: number | DesignRepoSaveBasis;
@@ -832,10 +833,18 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const onMaskLayer = (frameId: string, layerId: string, use: boolean) => {
     const tree = work.frames[frameId]?.layerTree;
     if (!editable || !tree) return false;
-    const operations = use ? useDesignLayerAsMask(tree, layerId, undefined, undefined, ids => canvasCommands.current.measure(ids))
-      : releaseDesignLayerMask(tree, layerId);
+    const source = tree.nodes[layerId];
+    const paint = source?.kind === 'element' ? stylesOf(frameId)(layerId, source) : {};
+    const operations = use ? useDesignLayerAsMask(tree, layerId, undefined, undefined,
+      ids => canvasCommands.current.measure(ids)) : releaseDesignLayerMask(tree, layerId);
     if (!operations) return false;
     onEdit(frameId, operations);
+    const background = (paint['background-image'] ?? paint.background ?? '').replace(/\s*!important\s*$/iu, '');
+    // Parsing in a unit box asks only which paint model the projector can consume.
+    const gradient = use ? parseDesignGradient(background, { width: 1, height: 1 }) : undefined;
+    if (use && /gradient\(/iu.test(background) && (!gradient || gradient.kind === 'conic')) {
+      props.onEditError?.('This gradient cannot be painted as a mask yet. Use a linear or radial gradient.');
+    }
     return true;
   };
 
@@ -1238,7 +1247,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     chrome === 'touch');
 
   const exportBody = () => exportPlacement && (
-    <DesignExport work={work} placement={exportPlacement} readCode={props.readCode} revision={props.exportRevision}
+    <DesignExport work={work} placement={exportPlacement} readCode={props.readCode} presentFailure={props.presentExportFailure} revision={props.exportRevision}
       modeId={modeId ?? undefined} rasterMedia={props.rasterMedia} repoTokenModes={props.repoTokenModes}
       nodeId={activeFrameId === exportPlacement.frameId ? selectedId ?? undefined : undefined}
       renderExports={props.renderExports} onIssue={({ issue, viewportId }) => {
@@ -1361,6 +1370,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       onMode={setModeId}
       onEdit={editable ? countedEdit : null}
       readCode={live ? props.readCode : undefined}
+      presentExportFailure={props.presentExportFailure}
       resolveAsset={props.resolveAsset}
       exportRevision={props.exportRevision}
       viewportId={exportPlacement?.viewport.id}
@@ -1406,7 +1416,10 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     const frame = work.frames[thread.frameId];
     return `${work.nodes[thread.frameId]?.title ?? 'Frame'} › ${frame ? designLayerName(frame, thread.nodeId) : 'Layer'}`;
   })();
-  const threadPopover = thread ? (
+  useEffect(() => {
+    if (thread?.threadId && !openedThread) setThread(current => current === thread ? null : current);
+  }, [openedThread, thread]);
+  const threadPopover = thread && (thread.threadId === null || openedThread) ? (
     <DesignCommentPopover
       key={`${thread.frameId}:${thread.openingThreadId ?? 'new'}:${thread.nodeId}`}
       thread={openedThread}
@@ -1430,7 +1443,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         if (threadId) setThread(current => current === thread ? { ...current, threadId } : current);
         return result;
       }}
-      {...(props.onResolveThread && openedThread && openedThread.source !== 'link' ? { onResolve: async () => {
+      {...(props.onResolveThread && openedThread && !openedThread.resolved && openedThread.source !== 'link' ? { onResolve: async () => {
         if (await props.onResolveThread?.(openedThread.id)) setThread(current => current === thread ? null : current);
       } } : {})}
       {...(props.onModerateComment && openedThread?.source === 'link'
@@ -1550,13 +1563,13 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   }
   if (chrome === 'touch') {
     const pillActive = sheet === 'layers' ? 'layers' : sheet === 'inspector' && inspectorTab === 'tokens' ? 'tokens' : tool;
-    const threadOpen = Boolean(thread) && !sheet;
+    const threadOpen = Boolean(threadPopover) && !sheet;
     const quickBar = selectedId && !sheet && !threadOpen && !inserting && !strokes.length && live;
     const canExport = Boolean(live && exportPlacement);
     const openMore = canExport || props.onDuplicate || props.history || share || props.onRegenerate || figmaInput || libraryBehind || checkoutRefresh
       ? () => setSheet('more') : undefined;
     function askAboutSelection(frameId: string, nodeId: string) {
-      const existing = comments.find(comment => comment.frameId === frameId && comment.nodeId === nodeId);
+      const existing = comments.find(comment => !comment.resolved && comment.frameId === frameId && comment.nodeId === nodeId);
       openThread(existing?.id ?? null, frameId, nodeId, { x: -1, y: -1 });
     }
     return (
@@ -3754,6 +3767,7 @@ type InspectorProps = {
   onSetTokens: ((tokens: Readonly<Record<string, string>>) => void) | undefined;
   onPreviewToken: (token: string, value: string) => void;
   readCode: DesignCanvasEditorProps['readCode'] | undefined;
+  presentExportFailure?: DesignCanvasEditorProps['presentExportFailure'];
   exportRevision?: DesignCanvasEditorProps['exportRevision'];
   viewportId: string | undefined;
   /** The active mode's tokens, to paint swatches outside the frames' shadow roots. */
@@ -3835,7 +3849,7 @@ function InspectorBody(props: InspectorProps) {
         {props.tab === 'code' && props.readCode && frameId && frame && (props.exportFrame || layer) ? (
           <DesignCodeSection frameId={frameId} nodeId={layer ? layerId ?? undefined : undefined}
             modeId={props.modeId ?? undefined} viewportId={props.viewportId}
-            revision={props.exportRevision} readCode={props.readCode} />
+            revision={props.exportRevision} readCode={props.readCode} presentFailure={props.presentExportFailure} />
         ) : props.tab === 'tokens' ? (
           <DesignTokensBody
             work={work}

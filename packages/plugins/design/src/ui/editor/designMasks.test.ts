@@ -4,6 +4,7 @@ import {
   editDesignWorkLayers,
   type DesignWorkV1,
 } from '../../artifacts/designWorkV1.js';
+import { importDesignHtml } from '../../artifacts/designMarkup.js';
 import { serializeDesignMarkup } from '../../artifacts/designCode.js';
 import { DESIGN_CODE_EXPORT_FORMATS, exportDesignCode } from '../../artifacts/designExport.js';
 import { compileDesignRenderDocument, compileDesignRenderSvg } from '../../render/compileDesignRenderDocument.js';
@@ -281,4 +282,64 @@ describe('Use as mask / Release mask (one atomic layers/edit each)', () => {
     expect(new Set(ids).size).toBe(2);
     expect(refs).toEqual(ids);
   });
+});
+
+
+describe('HTML mask paint survives export', () => {
+  function maskFromHtml(html: string) {
+    const work = heroArt();
+    const frame = work.frames.card!;
+    frame.layerTree = importDesignHtml(`${html}<div style="width:200px;height:100px;background:red"></div>`);
+    const sourceId = frame.layerTree.roots[0]!;
+    const original = structuredClone(frame.layerTree);
+    const operations = useDesignLayerAsMask(frame.layerTree, sourceId, 'luminance', () => 'paint-mask')!;
+    expect(operations).toBeDefined();
+    const masked = editDesignWorkLayers(work, 'card', operations, 2);
+    return { frame: masked.work.frames.card!, original, sourceId };
+  }
+
+  it('keeps nested inline text and its authored paint inside the SVG mask', () => {
+    const { frame, original, sourceId } = maskFromHtml('<h1 style="width:200px;height:100px;color:white">Hello <span style="font-weight:700;color:gray">nested <em>letters</em></span>!</h1>');
+    const input = { frame, viewport: { width: 200, height: 100 }, tokens: {} };
+    for (const code of [compileDesignRenderDocument(input), compileDesignRenderSvg(input), serializeDesignMarkup(frame.layerTree, { referenceScope: 'card' })]) {
+      const mask = /<mask\b[^>]*>([\s\S]*?)<\/mask>/u.exec(code)?.[1];
+      expect(mask).toBeDefined();
+      expect(mask).toContain('Hello ');
+      expect(mask).toContain('nested ');
+      expect(mask).toContain('letters');
+      expect(mask).toContain('fill:gray');
+      expect(mask).not.toMatch(/<(?:span|em)\b/u);
+    }
+    expect(editDesignWorkLayers({ ...heroArt(), frames: { card: frame } }, 'card', releaseDesignLayerMask(frame.layerTree, sourceId)!, 3).work.frames.card!.layerTree).toEqual(original);
+  });
+
+  it.each([
+    ['linear-gradient(90deg, transparent 0%, white 100%)', 'linearGradient'],
+    ['radial-gradient(circle 40px at 25% 50%, transparent 0%, white 100%)', 'radialGradient'],
+    ['radial-gradient(circle at center, transparent, white)', 'radialGradient'],
+    ['radial-gradient(ellipse at 25% 50%, transparent, white)', 'radialGradient'],
+  ])('exports %s as a referenced SVG paint server', (css, tag) => {
+    const { frame } = maskFromHtml(`<div style="width:200px;height:100px;background-color:black;background-image:${css}"></div>`);
+    const input = { frame, viewport: { width: 200, height: 100 }, tokens: {} };
+    for (const code of [compileDesignRenderDocument(input), compileDesignRenderSvg(input), serializeDesignMarkup(frame.layerTree, { referenceScope: 'card' })]) {
+      const mask = /<mask\b[^>]*>([\s\S]*?)<\/mask>/u.exec(code)?.[1];
+      expect(mask).toBeDefined();
+      expect(mask).toContain(`<${tag}`);
+      const definition = /<(?:linearGradient|radialGradient)\b[^>]*id="([^"]+)"/u.exec(mask!)?.[1];
+      expect(definition).toBeDefined();
+      expect(mask).toContain(`url(#${definition})`);
+      expect(mask).toContain('stop-color:transparent');
+      expect(mask).toContain('stop-color:white');
+      expect(mask).not.toMatch(/fill:(?:linear|radial)-gradient/u);
+    }
+  });
+  it('fills nested gradient-clipped text glyphs without a rectangular mask background', () => {
+    const { frame } = maskFromHtml('<h1 style="width:200px;height:100px;background-image:linear-gradient(90deg, transparent, white);background-clip:text;color:transparent">Hello <span>nested</span></h1>');
+    const code = compileDesignRenderDocument({ frame, viewport: { width: 200, height: 100 }, tokens: {} });
+    const mask = /<mask\b[^>]*>([\s\S]*?)<\/mask>/u.exec(code)?.[1];
+    expect(mask).toContain('nested');
+    expect(mask).toMatch(/<text[^>]+style="[^"]*fill:url\(#/u);
+    expect(mask).not.toContain('<rect');
+  });
+
 });

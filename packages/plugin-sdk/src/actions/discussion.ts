@@ -1,5 +1,6 @@
 export {
     DiscussionCreateResultV1Schema,
+    DiscussionDetailsResultV1Schema,
     DiscussionListResultV1Schema,
     DiscussionPostResultV1Schema,
     DiscussionReadResultV1Schema,
