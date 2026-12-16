@@ -1291,10 +1291,17 @@ function runtimeGenerationScope(selected, standalone, paths) {
       || path.startsWith('apps/docs/content/docs/')) ? 'scoped' : 'full';
 }
 
-function runtimeInputScope({ repo, base, tree, paths, inputs = [], git = gitAt(repo), conservative }) {
+const isPluginSource = path => /^packages\/plugins\/[a-z0-9-]+\/src\//u.test(path);
+
+function runtimeInputScope({ repo, base, tree, paths, inputs = [], git = gitAt(repo), conservative, inlinePaths }) {
   if (recordedGeneratedInputsChanged(inputs, paths)) return 'full';
-  return runtimeGenerationScope(runtimeGeneratedSelection(repo, git, base, tree, paths, conservative),
-    selectStandaloneProductProjections(git, tree, paths), paths);
+  const selected = runtimeGeneratedSelection(repo, git, base, tree, paths, conservative);
+  // An unrelated parent's plugin edit can trigger its own translations. Only
+  // invalidate inline writers if this packet can also select translations.
+  if (inlinePaths && selected.translations && paths.every(isPluginSource)) {
+    selected.translations = runtimeGeneratedSelection(repo, git, base, tree, inlinePaths, true).translations;
+  }
+  return runtimeGenerationScope(selected, selectStandaloneProductProjections(git, tree, paths), paths);
 }
 
 export function runtimeGeneratedInputsChanged(options) {
@@ -1417,7 +1424,7 @@ export const isRollingDeferredPluginOutput = isPluginProductOutput;
 export async function publicationRenderScope({ repo, base, tree, paths }) {
   const git = gitAt(repo);
   const { selected, sharedRoots, generatorChanged } = selectBundledManifestChecks(paths);
-  if (selected.size === 1 && paths.every(path => /^packages\/plugins\/[a-z0-9-]+\/src\//u.test(path))) {
+  if (selected.size === 1 && paths.every(isPluginSource)) {
     // Ask the renderer's own membership resolver. A retired or unbundled
     // workspace can fall back to a full projection even with one source edit.
     const publication = await planBundledManifestPublication({ repo, base, tree, paths, selection: { selected } });

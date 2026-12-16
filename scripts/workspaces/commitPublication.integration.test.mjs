@@ -901,14 +901,20 @@ for (const scenario of ['source only', 'stale copies', 'reuse bundle', 'rerender
   });
 }
 
-for (const mode of ['source only', 'stale copies', 'generated-only repair', 'workspace test', 'workspace helper']) {
+for (const mode of ['source only', 'stale copies', 'generated-only repair', 'workspace test', 'workspace helper',
+  'plugin parent', 'plugin dependency', 'plugin and new SDK writer']) {
   test('an Action source packet publishes its generated DTO and type map or names stale copies (' + mode + ')', async t => {
     allowFixtureCapture(t);
     const input = 'packages/protocol/src/actions/specs/example.ts';
     const dto = 'packages/plugin-sdk/src/actions/dtos/example.generated.ts';
     const helper = 'scripts/workspaces/lock.mjs';
     const testFile = 'scripts/workspaces/lock.test.mjs';
-    const replay = mode.startsWith('workspace ');
+    const plugin = 'packages/plugins/design/src/manifest.ts';
+    const pluginParent = mode.startsWith('plugin ');
+    const readsPlugin = mode === 'plugin dependency';
+    const newWriter = mode === 'plugin and new SDK writer';
+    const sdkOutput = 'packages/sdk/src/actions/generated.ts';
+    const replay = mode.startsWith('workspace ') || pluginParent;
     const routingLog = replay && join(mkdtempSync(join(tmpdir(), 'happier-routing-')), 'runs');
     if (replay) t.after(() => rmSync(dirname(routingLog), { recursive: true, force: true }));
     const map = 'packages/plugin-sdk/src/actions/actionTypeMap.generated.ts';
@@ -919,9 +925,17 @@ for (const mode of ['source only', 'stale copies', 'generated-only repair', 'wor
       [map]: source('before'),
       'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
       'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
-      'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+      'packages/protocol/package.json': JSON.stringify({ name: '@happier-dev/protocol',
+        ...(readsPlugin && { dependencies: { '@happier-dev/plugins-design': '0.0.0' } }) }),
       'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
       'packages/plugin-sdk/package.json': '{"name":"@happier-dev/plugin-sdk"}',
+      ...(pluginParent && {
+        [plugin]: ' /* original */',
+        'packages/plugins/design/package.json': '{"name":"@happier-dev/plugins-design"}',
+        'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': 'throw Error("unexpected plugin generation");',
+        'apps/ui/sources/text/bundledPluginTranslationKeys.generated.ts': 'export {};',
+      }),
+      ...(newWriter && { [sdkOutput]: source('before') }),
       ...(replay && {
         ...Object.fromEntries(actionFamiliesOutputs.map(path => [path, source('before')])),
         [actionFamiliesWriter]: `
@@ -931,7 +945,8 @@ for (const mode of ['source only', 'stale copies', 'generated-only repair', 'wor
           export function renderCatalogOutputs() {
             appendFileSync(${JSON.stringify(routingLog)}, 'render\\n');
             const bytes = readFileSync(path(${JSON.stringify(input)}), 'utf8');
-            return new Map(${JSON.stringify(actionFamiliesOutputs)}.map(file => [path(file), bytes]));
+            const plugin = ${readsPlugin} ? readFileSync(path(${JSON.stringify(plugin)}), 'utf8') : '';
+            return new Map(${JSON.stringify(actionFamiliesOutputs)}.map(file => [path(file), bytes + plugin]));
           }
         `,
       }),
@@ -966,9 +981,17 @@ for (const mode of ['source only', 'stale copies', 'generated-only repair', 'wor
     let parent = base;
     if (replay) {
       git('read-tree', base);
-      parent = mode === 'workspace test'
-        ? commit(testFile, 'export const sample = 2;')
-        : commit(helper, 'export const suffix = " /* updated */";');
+      if (pluginParent) {
+        parent = commit(plugin, ' /* revised */');
+        if (newWriter) parent = commit('packages/sdk/scripts/generateActions.ts', `
+          import { copyFileSync } from 'node:fs';
+          copyFileSync('${input}', '${sdkOutput}');
+        `);
+      } else {
+        parent = mode === 'workspace test'
+          ? commit(testFile, 'export const sample = 2;')
+          : commit(helper, 'export const suffix = " /* updated */";');
+      }
     }
     const log = t.mock.method(console, 'error');
     let turns = 0;
@@ -987,9 +1010,12 @@ for (const mode of ['source only', 'stale copies', 'generated-only repair', 'wor
       for (const path of [dto, map]) assert.equal(git('show', result.commit + ':' + path), source('after') + suffix);
       if (replay) {
         const renders = log.mock.calls.filter(({ arguments: [line] }) => String(line).includes('"segment":"runtime-generated"'));
-        assert.equal(renders.length, mode === 'workspace helper' ? 2 : 1);
-        for (const path of actionFamiliesOutputs) assert.equal(git('show', result.commit + ':' + path), source('after'));
-        assert.equal(readFileSync(routingLog, 'utf8'), 'render\n', 'DTO helper changes must not repeat Action routing');
+        assert.equal(renders.length, mode === 'workspace test' ? 1 : 2);
+        for (const path of actionFamiliesOutputs) {
+          assert.equal(git('show', result.commit + ':' + path), source('after') + (readsPlugin ? ' /* revised */' : ''));
+        }
+        if (newWriter) assert.equal(git('show', result.commit + ':' + sdkOutput), source('after'));
+        assert.equal(readFileSync(routingLog, 'utf8'), 'render\n'.repeat(readsPlugin || newWriter ? 2 : 1));
       }
     }
   });

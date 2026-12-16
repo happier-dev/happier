@@ -445,6 +445,7 @@ async function finalizeAdmittedCommit({
             moved.push(...paths.symmetricDifference(previousInline.paths));
             if (!runtimeGeneratedInputsChanged({
               repo, base: previousInline.tree, tree: bundledTree, paths: moved, inputs: previousInline.inputs, git,
+              inlinePaths: [...paths],
             })) inline = previousInline;
           }
           if (!inline) {
