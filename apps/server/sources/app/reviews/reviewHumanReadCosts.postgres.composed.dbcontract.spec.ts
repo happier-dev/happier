@@ -4,12 +4,15 @@ import type { Prisma } from '@prisma/client';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1, ReviewListResponseV1Schema, ReviewSeenBeforeResponseV1Schema,
     ReviewWorkflowHistoryResponseV1Schema, type ReviewHistoryRequestV1, type ReviewListItemV1,
     type ReviewListRequestV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { sealReviewCommentSensitiveEnvelopeV1, splitReviewCommentV1, type ReviewCommentV1 } from '@happier-dev/protocol';
 import { createAccountServerActionDeps } from '../../../../cli/src/api/accountServerActionDeps';
+import { setArtifactAccessGrantInTx } from '@/app/artifacts/artifactAccessService';
 import { auth } from '@/app/auth/auth';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
@@ -18,6 +21,7 @@ import { inTx } from '@/storage/inTx';
 import { portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { createDbMaintenanceClient, type PrismaClientType } from '@/storage/prisma';
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { recordDriverStatements } from '@/testkit/driverStatements';
 import { ReviewVerdictContentV1Schema } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
@@ -130,6 +134,62 @@ it('batches human reviewer admission and writes while reusing mutation round fac
         expect((await mutate('verdicts', { roundOrdinal: 1, verdict: 'approve' })).verdicts).toEqual(verdict.verdicts);
         expect(sqlFor('INSERT|UPDATE', 'ReviewVerdict')).toHaveLength(0);
         console.info(`[review-human-mutation] reviewers=${reviewers.length} membershipReads=2 admissionInserts=2 requiredUpdates=2 metadataReads=1`);
+    }
+});
+
+it('refuses stale and unrequested verdicts before reading retained prose or finding counts', async () => {
+    const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const viewer = await db.account.create({ data: { encryptionMode: 'plain' } });
+    await makeShareEligibleForTest(owner.id, [viewer.id]);
+    const reviewId = randomUUID();
+    const bytes = (value: unknown) => Buffer.from(encodePlainArtifactStoredContent(value), 'base64');
+    await db.artifact.create({ data: {
+        id: reviewId, accountId: owner.id, kind: encodeArtifactKindV1({ kind: 'other', kindHint: 'review.v1' }),
+        header: bytes({ kind: 'review.v1', v: 1, reviewId, title: 'Review verdict read cost' }),
+        body: bytes({ body: JSON.stringify({ v: 1, rounds: [] }) }),
+        dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64'),
+        reviewMetadata: { create: { subjectKind: 'repository', sourceKind: 'direct',
+            state: 'completed', currentRoundOrdinal: 2, startedAt: new Date(2) } },
+    } });
+    const grant = await inTx(tx => setArtifactAccessGrantInTx(tx, {
+        actorAccountId: owner.id, artifactId: reviewId, principal: { kind: 'account', accountId: viewer.id }, accessLevel: 'view',
+    }));
+    expect(grant, JSON.stringify(grant)).toMatchObject({ ok: true });
+    const token = (accountId: string) => auth.createToken(accountId, undefined, {
+        signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+    });
+    const [ownerToken, viewerToken] = await Promise.all([token(owner.id), token(viewer.id)]);
+    const post = (bearer: string, operation: 'reviewers' | 'verdicts', payload: object) => app.inject({
+        method: 'POST', url: `/v1/reviews/${reviewId}/${operation}`,
+        headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' }, payload,
+    });
+    const historicalBody = 'Historical verdict from the earlier round.';
+    await db.reviewVerdict.create({ data: { reviewId, roundOrdinal: 1, accountId: owner.id, verdict: 'request_changes',
+        content: { t: 'plain', v: ReviewVerdictContentV1Schema.parse({ reviewId, roundOrdinal: 1,
+            accountId: owner.id, revision: 1, body: historicalBody }) } } });
+    const requested = await post(ownerToken, 'reviewers', { roundOrdinal: 2,
+        reviewers: [{ principal: { kind: 'account', accountId: owner.id }, required: true }] });
+    expect(requested.statusCode, requested.body).toBe(200);
+    statements.length = 0;
+    const relevantReads = () => statements.filter(query => /^\s*SELECT\b/i.test(query)
+        && /"ReviewVerdict"|\breview_comments\b/i.test(query));
+    const accepted = await post(ownerToken, 'verdicts', { roundOrdinal: 2, verdict: 'approve' });
+    expect(accepted.statusCode, accepted.body).toBe(200);
+    expect(ReviewHumanStateV1Schema.parse(accepted.json()).verdicts).toMatchObject([
+        { roundOrdinal: 1, verdict: 'request_changes', content: { t: 'plain', v: { body: historicalBody } } },
+        { roundOrdinal: 2, verdict: 'approve', revision: 1 },
+    ]);
+    expect(relevantReads().some(query => query.includes('"ReviewVerdict"'))).toBe(true);
+    expect(relevantReads().some(query => /\breview_comments\b/i.test(query))).toBe(true);
+    for (const [bearer, roundOrdinal, status, code] of [
+        [ownerToken, 1, 400, 'review_round_not_admitted'],
+        [viewerToken, 2, 404, 'review_reviewer_not_requested'],
+    ] as const) {
+        statements.length = 0;
+        const refused = await post(bearer, 'verdicts', { roundOrdinal, verdict: 'comment' });
+        expect(refused.statusCode, refused.body).toBe(status);
+        expect(refused.json()).toMatchObject({ error: code });
+        expect.soft(relevantReads(), code).toEqual([]);
     }
 });
 

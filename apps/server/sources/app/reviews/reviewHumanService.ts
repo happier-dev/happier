@@ -381,21 +381,21 @@ export async function submitAdmittedReviewVerdictInTx(tx: Tx, input: Readonly<{
     const metadata = input.access.currentRoundOrdinal !== undefined
         ? { currentRoundOrdinal: input.access.currentRoundOrdinal }
         : await tx.reviewMetadata.findUnique({ where: { artifactId: input.request.reviewId }, select: { currentRoundOrdinal: true } });
+    if (!metadata || metadata.currentRoundOrdinal !== input.request.roundOrdinal) throw Object.assign(new Error('review_round_not_admitted'), { code: 'review_round_not_admitted' });
     const requestRows = await tx.reviewRequestedReviewer.findMany({
         where: { reviewId: input.request.reviewId, roundOrdinal: input.request.roundOrdinal },
         orderBy: reviewRequestedReviewerAdmissionOrder,
         select: { reviewId: true, id: true, roundOrdinal: true, principal: true, required: true,
             eligibleAccounts: { select: { accountId: true } } },
     });
+    const isRequested = requestRows.some(row => row.eligibleAccounts.some(account => account.accountId === input.actorAccountId));
+    if (!isRequested) throw Object.assign(new Error('review_reviewer_not_requested'), { code: 'review_reviewer_not_requested' });
     const verdictRows = await tx.reviewVerdict.findMany({
         where: { reviewId: input.request.reviewId },
         orderBy: [{ roundOrdinal: 'asc' }, { accountId: 'asc' }],
         select: { reviewId: true, accountId: true, roundOrdinal: true, verdict: true, content: true, revision: true, submittedAt: true },
     });
     const counts = await readAdmittedReviewCountsInTx(tx, [input.request.reviewId]);
-    if (!metadata || metadata.currentRoundOrdinal !== input.request.roundOrdinal) throw Object.assign(new Error('review_round_not_admitted'), { code: 'review_round_not_admitted' });
-    const isRequested = requestRows.some(row => row.eligibleAccounts.some(account => account.accountId === input.actorAccountId));
-    if (!isRequested) throw Object.assign(new Error('review_reviewer_not_requested'), { code: 'review_reviewer_not_requested' });
     const previous = verdictRows.find(row => row.roundOrdinal === input.request.roundOrdinal && row.accountId === input.actorAccountId);
     const revision = previous?.revision ?? 0;
     if (input.request.expectedRevision !== undefined && input.request.expectedRevision !== revision) throw Object.assign(new Error('review_verdict_revision_mismatch'), { code: 'review_verdict_revision_mismatch' });
