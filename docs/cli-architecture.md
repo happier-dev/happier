@@ -2258,20 +2258,21 @@ describe the released plain/sealed wire shapes and mixed-version limits.
 
 ### Connected-service refresh failure classification (development)
 
-A profile's credential health lives on the server, so one machine's refresh
-failure is what every machine and the app read. `needs_reauth` is therefore
-reserved for answers about the grant itself: `invalid_grant` or `invalid_client`
-from the token endpoint, any token-endpoint 401 (OpenAI Codex reports
-`refresh_token_invalidated` that way), a missing refresh token, or a provider
-post-refresh check such as Claude's missing Claude Code scope.
+A profile's credential health is shared through the server. Confirmed refresh
+failures, including `invalid_grant`, `invalid_client`, a token-endpoint 401,
+and a missing refresh token, can mark the profile `needs_reauth`. Provider
+checks can also establish that reconnect is required, for example when a
+Claude credential lacks the Claude Code scope.
 
-OAuth reports a dead grant as a 400 or 401 error (RFC 6749 §5.2). A token-endpoint
-403 without `invalid_grant` or `invalid_client` usually comes from an edge or
-policy block on the calling machine's network, so it is classified `unknown` and stored as
-`refresh_failed_retryable` with its HTTP status and provider code. Other machines
-keep refreshing the profile on their normal schedule, and a later conclusive
-answer settles it. Unless the quota fetcher marks it terminal (Claude's missing
-scope), a quota 403 forces a refresh probe and follows that probe's verdict.
+A token-endpoint 403 without `invalid_grant` or `invalid_client` leaves the
+grant's status uncertain. An edge or network policy can return that status.
+The refresh classifier reports `unknown` and records `refresh_failed_retryable`
+with the HTTP status and provider code. Other machines remain eligible to
+refresh the profile. A forced reprobe preserves an existing reconnect latch
+when its result is inconclusive. A successful eligible refresh or a reconnect
+can clear the latch. A quota-endpoint 403 still triggers a refresh probe. The
+quota coordinator can also require reconnect when the provider marks the quota
+failure itself as terminal.
 
 ### Claude pool launch settings (development)
 

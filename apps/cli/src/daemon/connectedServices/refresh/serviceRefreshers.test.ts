@@ -161,12 +161,7 @@ describe('serviceRefreshers', () => {
 
   it('treats a token-endpoint 403 as inconclusive while a 401 grant rejection still requires reauth', async () => {
     const refreshFailure = async (serviceId: 'claude-subscription' | 'openai-codex', status: number, body: unknown) => {
-      vi.stubGlobal('fetch', vi.fn(async () => ({
-        ok: false,
-        status,
-        statusText: 'error',
-        text: async () => JSON.stringify(body),
-      })) as unknown as typeof fetch);
+      vi.stubGlobal('fetch', vi.fn(async () => Response.json(body, { status })));
       try {
         await refreshConnectedAccountOauthTokens({ serviceId, refreshToken: 'old-refresh', now: 1000 });
       } catch (error) {
@@ -175,8 +170,6 @@ describe('serviceRefreshers', () => {
       throw new Error('expected the refresh to fail');
     };
 
-    // RFC 6749 §5.2 reports a dead grant as invalid_grant/invalid_client; a bare 403 is an edge or
-    // policy block that another machine may not see.
     expect(await refreshFailure('claude-subscription', 403, { error: 'forbidden' })).toMatchObject({
       category: 'unknown',
       status: 403,

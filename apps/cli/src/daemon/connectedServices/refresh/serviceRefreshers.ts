@@ -28,8 +28,8 @@ function classifyProviderRefreshFailure(params: Readonly<{
   if (params.providerErrorCode === 'invalid_grant') return 'invalid_grant';
   if (params.providerErrorCode === 'invalid_client') return 'invalid_client';
   if (params.status === 401) return 'provider_401';
-  // RFC 6749 §5.2 token-endpoint errors are 400/401; a 403 without a grant verdict is an edge or
-  // policy block seen by this caller only, so it must not latch reconnect for every machine.
+  // A token-endpoint 403 without a recognized OAuth error code can come from an edge or policy
+  // block. Keep it inconclusive so HTTP 403 alone cannot latch reconnect for the shared profile.
   return 'unknown';
 }
 

@@ -32,6 +32,7 @@ import {
   type RuntimeRecoverySelection,
 } from './resolveConnectedServiceRuntimeAuthRecoverySelection';
 import type { ConnectedServiceRuntimeAuthApplyCapability } from '../credentials/lifecycleTypes';
+import { isReauthRequiredFailure } from '../refresh/refreshDiagnostics';
 import { resolveSwitchAttemptEventOutcomeForFailure } from '../sessionAuthSwitch/events/resolveSwitchAttemptEventOutcome';
 import { isTemporaryRetryOwnedConnectedServiceRuntimeFailure } from './ConnectedServiceRecoveryPolicy';
 import type { ConnectedServiceProviderAdoptedGenerationTarget } from '../sessionAuthSwitch/connectedServiceAuthSwitchOutcome';
@@ -773,16 +774,6 @@ function isRuntimeCredentialFailure(classification: ConnectedServiceRuntimeFailu
     || classification.kind === 'permission_denied';
 }
 
-function isReconnectRequiredRefreshResult(result: ConnectedServiceCredentialRefreshResult): boolean {
-  const category = result.diagnostic.category;
-  return result.status === 'credential_missing'
-    || category === 'invalid_grant'
-    || category === 'invalid_client'
-    || category === 'provider_401'
-    || category === 'provider_403'
-    || category === 'missing_refresh_token';
-}
-
 function normalizeNullableProfileId(value: unknown): string | null {
   const normalized = normalizeSessionId(value);
   return normalized.length > 0 ? normalized : null;
@@ -1361,7 +1352,7 @@ async function maybeRefreshCredentialBeforeRuntimeRecovery(input: Readonly<{
       restartRequested: false,
     };
   }
-  if (result.status === 'refresh_failed' && !isReconnectRequiredRefreshResult(result)) {
+  if (result.status === 'refresh_failed' && !isReauthRequiredFailure(result.diagnostic.category ?? 'unknown')) {
     return null;
   }
   return buildReconnectProfileAfterRepeatedCredentialRefresh({
