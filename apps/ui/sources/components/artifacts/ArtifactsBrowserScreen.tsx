@@ -14,12 +14,11 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { TactilePressable } from '@/components/ui/interactions/TactilePressable';
 import { StorageSizeCell } from '@/components/storage/StorageSizeBar';
-import { useStorageReadCommand } from '@/components/storage/StorageReadRetryLine';
+import { StorageReadRetryLine } from '@/components/storage/StorageReadRetryLine';
 import { projectArtifactLimit, type StorageQuotaState } from '@/components/storage/storageQuotaState';
 import { usageSignatureAccent } from '@/components/settings/usage/usageAccent';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
-import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { SelectionListFilterChip } from '@/components/ui/selectionList';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -596,17 +595,14 @@ function BrowserHeader(props: Readonly<{
     const openStorage = useOpenArtifactStorage(shownUsage !== null || overQuota, t('artifacts.browser.storageView.openStorage'));
     const usageAction = { label: t('artifacts.browser.storageView.seeUsage'), onPress: openStorage };
     const hasPendingStorageSlot = props.usage === null && (props.showPresent || props.reservePresent);
-    const retryStorage = hasPendingStorageSlot && props.storageStatus === 'failed' && props.storageFailure
-        ? props.onStorageRetry ?? null : null;
-    const retryLabel = t('common.retry');
-    const retryId = 'artifacts:storageRead:retry';
-    useStorageReadCommand(retryId, retryLabel, retryStorage);
+    const storageFailure = hasPendingStorageSlot && props.storageStatus === 'failed' ? props.storageFailure : null;
+    const retryStorage = storageFailure ? props.onStorageRetry : null;
     const meter = shownUsage !== null
         ? limit !== null
             ? <StorageMeter usedBytes={limit.usedBytes} limitBytes={limit.limitBytes} state={limit.state} usageAction={usageAction} />
             : <StorageTotal inventory={shownUsage} onOpenStorage={openStorage} />
-        : retryStorage ? <SurfaceStateCard testID="artifacts:storageRead" kind="error" size="line" lineLayout="after"
-            title={t('artifacts.browser.storageView.say.failed')} action={{ label: retryLabel, onPress: retryStorage, testID: retryId }} />
+        : storageFailure && retryStorage ? <StorageReadRetryLine testID="artifacts:storageRead"
+            reason={t('artifacts.browser.storageView.say.failed')} failure={storageFailure} onRetry={retryStorage} />
             : hasPendingStorageSlot ? <StorageLinePending /> : null;
     return (
         // The main-screen head (owner 11-11): the title row ends with the magnifier and the "+" (the bar's "+" runs the

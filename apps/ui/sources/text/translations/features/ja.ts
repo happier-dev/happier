@@ -4192,7 +4192,8 @@ const artifactsBrowserTranslations = { ja: {
                 fullOf: ({ limit }) => `/ ${limit} · 上限に達しました`,
                 left: ({ size }) => `空き ${size}`,
                 nothingLeft: '空きなし',
-                note: 'アーティファクトとその古いバージョンが対象です。ペットとプラグインのデータには別の上限があります。',
+                counted: '上限の対象',
+                note: '対象のアーティファクトとその古いバージョンが上限に含まれます。アカウントの使用量には承認記録も含まれます。ペットとプラグインのデータには別の上限があります。',
                 barLabel: ({ used, limit }) => `アーティファクトの上限: ${limit} のうち ${used} を使用`,
             },
             kinds: {
@@ -4273,6 +4274,7 @@ const artifactsBrowserTranslations = { ja: {
                 nameNotReadable: 'このデバイスでは名前を読めません',
                 moreFailed: '残りを読み込めませんでした。',
                 namesFailed: '一部の名前を読み込めませんでした。',
+                readFailed: '項目を読み込めませんでした。',
                 messageUnavailable: '利用できません',
                 where: 'アーティファクト',
                 mapHint: '面積は保存サイズ · タイルを押すと開きます',

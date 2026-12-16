@@ -4247,7 +4247,8 @@ const artifactsBrowserTranslations = { de: {
                 fullOf: ({ limit }) => `von ${limit} · voll`,
                 left: ({ size }) => `${size} frei`,
                 nothingLeft: 'Nichts mehr frei',
-                note: 'Artefakte und ihre alten Versionen zählen dazu. Pets und Plugin-Daten haben eigene Limits.',
+                counted: 'Zählt zum Limit',
+                note: 'Anrechenbare Artefakte und ihre alten Versionen zählen zum Limit. Dein Account enthält auch Genehmigungseinträge. Pets und Plugin-Daten haben eigene Limits.',
                 barLabel: ({ used, limit }) => `Artefakt-Limit: ${used} von ${limit} belegt`,
             },
             kinds: {
@@ -4328,6 +4329,7 @@ const artifactsBrowserTranslations = { de: {
                 nameNotReadable: 'Name auf diesem Gerät nicht lesbar',
                 moreFailed: 'Der Rest konnte nicht gelesen werden.',
                 namesFailed: 'Einige Namen konnten nicht gelesen werden.',
+                readFailed: 'Die Einträge konnten nicht gelesen werden.',
                 messageUnavailable: 'Für dich nicht verfügbar',
                 where: 'Artefakte',
                 mapHint: 'Die Fläche ist die gespeicherte Größe · tippe auf eine Kachel, um sie zu öffnen',

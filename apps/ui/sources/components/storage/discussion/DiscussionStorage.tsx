@@ -114,7 +114,8 @@ function OwnedDiscussionStoragePane(props: Readonly<{ source: DiscussionStorageS
     const retryScope = props.read.retry;
     const changed = React.useCallback(() => { retryScope(); retryAccount(); }, [retryAccount, retryScope]);
     return <DiscussionStorage source={props.source} read={props.read} presentation="pane"
-        accountTotalBytes={account.inventory?.totalBytes ?? null} accountFailure={account.failure} onChanged={changed} />;
+        accountTotalBytes={account.inventory?.totalBytes ?? null} accountFailure={account.failure}
+        onAccountRetry={retryAccount} onChanged={changed} />;
 }
 
 /** The view bound to the Discussion: its files named from loaded messages, Show in the message, and Remove where admitted. */
@@ -124,6 +125,7 @@ function DiscussionStorage(props: Readonly<{
     presentation: 'pane' | 'page';
     accountTotalBytes: number | null;
     accountFailure?: ArtifactActionFailure | null;
+    onAccountRetry?: () => void;
     onChanged: () => void;
 }>): React.ReactElement {
     const router = useRouter();
@@ -154,12 +156,15 @@ function DiscussionStorage(props: Readonly<{
             discussionId: item.location.discussionId, messageId: item.location.messageId } }) as Href);
     }, [read.items, router, source.scope.serverId]);
     const failure = read.failure ?? props.accountFailure;
+    const retryScope = read.failure ? read.retry : null;
+    const retryAccount = props.accountFailure ? props.onAccountRetry : null;
+    const retry = React.useCallback(() => { retryScope?.(); retryAccount?.(); }, [retryAccount, retryScope]);
     return (
         <DiscussionStorageView totalBytes={read.inventory?.totalBytes ?? null} accountTotalBytes={props.accountTotalBytes}
             fileCount={read.inventory?.kinds?.discussionAttachments?.itemCount ?? null}
             files={files} presentation={props.presentation} discussionTitle={title}
             participant={source.ownerAccountId === null ? undefined : source.ownerAccountId !== source.scope.accountId}
-            onRetry={failure ? props.onChanged : null} failure={failure} retainedReadFailure={read.status === 'ready'}
+            onRetry={failure ? retry : null} failure={failure} retainedReadFailure={read.status === 'ready'}
             onMore={read.more} loadingMore={read.loadingMore} moreFailure={read.moreFailure} namesFailure={exact.failure} onRetryNames={exact.retry}
             busy={removal.busy} onShowInMessage={showInMessage} onRemove={remove} />
     );

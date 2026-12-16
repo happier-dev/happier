@@ -4158,7 +4158,8 @@ const artifactsBrowserTranslations = { 'zh-Hant': {
                 fullOf: ({ limit }) => `/ ${limit} · 已滿`,
                 left: ({ size }) => `剩餘 ${size}`,
                 nothingLeft: '已無剩餘',
-                note: '成品及其舊版本計入此上限。寵物和外掛資料有各自的上限。',
+                counted: '計入上限',
+                note: '符合條件的成品及其舊版本計入上限。你的帳戶儲存空間也包含核准記錄。寵物和外掛資料有各自的上限。',
                 barLabel: ({ used, limit }) => `成品上限：已用 ${used}，共 ${limit}`,
             },
             kinds: {
@@ -4239,6 +4240,7 @@ const artifactsBrowserTranslations = { 'zh-Hant': {
                 nameNotReadable: '此裝置無法讀取名稱',
                 moreFailed: '其餘內容無法讀取。',
                 namesFailed: '部分名稱無法讀取。',
+                readFailed: '無法讀取項目。',
                 messageUnavailable: '你無法存取',
                 where: '成品',
                 mapHint: '面積代表儲存大小 · 點按方塊即可打開',

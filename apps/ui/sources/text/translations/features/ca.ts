@@ -4234,7 +4234,8 @@ const artifactsBrowserTranslations = { ca: {
                 fullOf: ({ limit }) => `de ${limit} · ple`,
                 left: ({ size }) => `${size} lliures`,
                 nothingLeft: 'No en queda res',
-                note: 'Els artefactes i les seves versions antigues hi compten. Els Pets i les dades de connectors tenen els seus propis límits.',
+                counted: 'Compta per al límit',
+                note: 'Els artefactes elegibles i les seves versions antigues compten per al límit. El teu compte també inclou els registres d’aprovació. Els Pets i les dades de connectors tenen els seus propis límits.',
                 barLabel: ({ used, limit }) => `Límit d’artefactes: ${used} de ${limit} utilitzats`,
             },
             kinds: {
@@ -4315,6 +4316,7 @@ const artifactsBrowserTranslations = { ca: {
                 nameNotReadable: 'Nom no llegible en aquest dispositiu',
                 moreFailed: 'No s’ha pogut llegir la resta.',
                 namesFailed: 'No s’han pogut llegir alguns noms.',
+                readFailed: 'No s’han pogut llegir els elements.',
                 messageUnavailable: 'No disponible per a tu',
                 where: 'Artefactes',
                 mapHint: 'L’àrea és la mida emmagatzemada · prem una rajola per obrir-la',

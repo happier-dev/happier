@@ -185,6 +185,7 @@ export type ArtifactsBrowserTranslations = Readonly<{
             fullOf: (params: Readonly<{ limit: string }>) => string;
             left: (params: Readonly<{ size: string }>) => string;
             nothingLeft: string;
+            counted: string;
             note: string;
             barLabel: (params: Readonly<{ used: string; limit: string }>) => string;
         }>;
@@ -263,6 +264,7 @@ export type ArtifactsBrowserTranslations = Readonly<{
             moreFailed: string;
             /** A Discussion file's message read failed (not left out): one line offers Retry. */
             namesFailed: string;
+            readFailed: string;
             /** The Home left a Discussion file's message out for this viewer; never says why. */
             messageUnavailable: string;
             where: string;
@@ -596,7 +598,8 @@ export const artifactsBrowserTranslationsEnglish = { en: {
                 fullOf: ({ limit }) => `of ${limit} · full`,
                 left: ({ size }) => `${size} left`,
                 nothingLeft: 'Nothing left',
-                note: 'Artifacts and their old versions count toward it. Pets and plugin data have their own limits.',
+                counted: 'Counts toward limit',
+                note: 'Eligible artifacts and their old versions count toward the limit. Your Account also includes approval records. Pets and plugin data have their own limits.',
                 barLabel: ({ used, limit }) => `Artifact limit: ${used} of ${limit} used`,
             },
             kinds: {
@@ -677,6 +680,7 @@ export const artifactsBrowserTranslationsEnglish = { en: {
                 nameNotReadable: 'Name not readable on this device',
                 moreFailed: 'The rest couldn’t be read.',
                 namesFailed: 'Some names couldn’t be read.',
+                readFailed: 'Items couldn’t be read.',
                 messageUnavailable: 'Not available to you',
                 where: 'Artifacts',
                 mapHint: 'Area is stored size · press a tile to open it',

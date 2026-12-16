@@ -4137,7 +4137,8 @@ const artifactsBrowserTranslations = { 'zh-Hans': {
                 fullOf: ({ limit }) => `/ ${limit} · 已满`,
                 left: ({ size }) => `剩余 ${size}`,
                 nothingLeft: '已无剩余',
-                note: '工件及其旧版本计入此上限。宠物和插件数据有各自的上限。',
+                counted: '计入上限',
+                note: '符合条件的工件及其旧版本计入上限。你的账户存储还包括审批记录。宠物和插件数据有各自的上限。',
                 barLabel: ({ used, limit }) => `工件上限：已用 ${used}，共 ${limit}`,
             },
             kinds: {
@@ -4218,6 +4219,7 @@ const artifactsBrowserTranslations = { 'zh-Hans': {
                 nameNotReadable: '此设备无法读取名称',
                 moreFailed: '其余内容无法读取。',
                 namesFailed: '部分名称无法读取。',
+                readFailed: '无法读取项目。',
                 messageUnavailable: '你无法访问',
                 where: '工件',
                 mapHint: '面积代表存储大小 · 点按方块即可打开',

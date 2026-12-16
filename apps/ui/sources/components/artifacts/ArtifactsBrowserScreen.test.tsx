@@ -606,6 +606,11 @@ describe('Artifacts browser recovery', () => {
                 expect(screen.findHostByTestId('artifacts:storagePending'), 'a settled Storage refusal is no longer pending').toBeNull();
                 expect(screen.findHostByTestId('artifacts:storageTotal')).toBeNull();
                 expect(screen.findByTestId('artifacts:storageRead:retry')).not.toBeNull();
+                expect(screen.findHostByTestId('artifacts:storageRead:details')).not.toBeNull();
+                await screen.pressByTestIdAsync('artifacts:storageRead:details');
+                expect(readActionFailureDetails(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1])).toMatchObject({
+                    code: 'database_connection_unavailable', httpStatus: '503',
+                });
                 expect(inventoryReads).toBe(1);
                 await screen.pressByTestIdAsync('artifacts:storageRead:retry');
                 await vi.waitFor(() => expect(screen.findHostByTestId('artifacts:storageTotal')).not.toBeNull());

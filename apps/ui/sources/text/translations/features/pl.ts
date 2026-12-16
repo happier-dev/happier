@@ -4246,7 +4246,8 @@ const artifactsBrowserTranslations = { pl: {
                 fullOf: ({ limit }) => `z ${limit} · pełne`,
                 left: ({ size }) => `Wolne: ${size}`,
                 nothingLeft: 'Brak wolnego miejsca',
-                note: 'Liczą się artefakty i ich stare wersje. Pety i dane wtyczek mają własne limity.',
+                counted: 'Wlicza się do limitu',
+                note: 'Do limitu wliczają się kwalifikujące się artefakty i ich stare wersje. Twoje konto obejmuje też zapisy zatwierdzeń. Pety i dane wtyczek mają własne limity.',
                 barLabel: ({ used, limit }) => `Limit artefaktów: wykorzystano ${used} z ${limit}`,
             },
             kinds: {
@@ -4327,6 +4328,7 @@ const artifactsBrowserTranslations = { pl: {
                 nameNotReadable: 'Nazwa nieczytelna na tym urządzeniu',
                 moreFailed: 'Nie udało się odczytać reszty.',
                 namesFailed: 'Nie udało się odczytać niektórych nazw.',
+                readFailed: 'Nie udało się odczytać elementów.',
                 messageUnavailable: 'Niedostępne dla ciebie',
                 where: 'Artefakty',
                 mapHint: 'Powierzchnia to zapisany rozmiar · naciśnij kafelek, aby go otworzyć',

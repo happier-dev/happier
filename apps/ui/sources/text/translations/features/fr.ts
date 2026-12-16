@@ -4271,7 +4271,8 @@ const artifactsBrowserTranslations = { fr: {
                 fullOf: ({ limit }) => `sur ${limit} · plein`,
                 left: ({ size }) => `${size} restants`,
                 nothingLeft: 'Plus rien',
-                note: 'Les artefacts et leurs anciennes versions comptent. Les Pets et les données de plugins ont leurs propres limites.',
+                counted: 'Compte dans la limite',
+                note: 'Les artefacts admissibles et leurs anciennes versions comptent dans la limite. Votre compte inclut aussi les enregistrements d’approbation. Les Pets et les données de plugins ont leurs propres limites.',
                 barLabel: ({ used, limit }) => `Limite d’artefacts : ${used} utilisés sur ${limit}`,
             },
             kinds: {
@@ -4352,6 +4353,7 @@ const artifactsBrowserTranslations = { fr: {
                 nameNotReadable: 'Nom illisible sur cet appareil',
                 moreFailed: 'Le reste n’a pas pu être lu.',
                 namesFailed: 'Certains noms n’ont pas pu être lus.',
+                readFailed: 'Les éléments n’ont pas pu être lus.',
                 messageUnavailable: 'Non disponible pour vous',
                 where: 'Artefacts',
                 mapHint: 'La surface est la taille stockée · appuie sur une tuile pour l’ouvrir',

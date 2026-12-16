@@ -689,13 +689,6 @@ function MachineApprovalReview(
               showChevron={false}
             />
           ))}
-          {review.automaticChecks && readApprovalAutomaticChecksShown(review.automaticChecks) ? (
-            <Item
-              testID={`settings.plugins.installOnMachines.review.${row.target.machineId}`}
-              title={t('approvals.review')}
-              onPress={openReview}
-            />
-          ) : null}
           {withheldReason ? (
             <Item
               testID={`settings.plugins.installOnMachines.withheld.${row.target.machineId}`}
@@ -703,6 +696,13 @@ function MachineApprovalReview(
               subtitleLines={0}
               mode="info"
               showChevron={false}
+            />
+          ) : null}
+          {review.automaticChecks && readApprovalAutomaticChecksShown(review.automaticChecks) ? (
+            <Item
+              testID={`settings.plugins.installOnMachines.review.${row.target.machineId}`}
+              title={t('approvals.review')}
+              onPress={openReview}
             />
           ) : null}
           {approvable ? (

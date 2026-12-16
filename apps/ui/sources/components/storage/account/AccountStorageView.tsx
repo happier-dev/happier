@@ -33,6 +33,7 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { confirmTrimOldVersions } from '@/components/storage/storageConfirmations';
 import { useRemoveDiscussionFile } from '@/components/storage/useRemoveDiscussionFile';
+import { useStorageExactDemand, type StorageExactBatch } from '@/components/storage/useStorageExactDemand';
 import {
   useDiscussionStorageAuthorLabel,
   useDiscussionStorageExactMessages,
@@ -77,6 +78,7 @@ import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useArtifactRows } from '@/sync/store/hooks';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
@@ -132,6 +134,19 @@ const formatBytes = (bytes: number) =>
 
 const selectFolders = (snapshot: PromptLibraryCatalogValueSnapshot<'folders'>) => snapshot.value;
 
+async function readArtifactHeaders(
+  _scope: ServerAccountScope,
+  ids: readonly string[],
+  signal: AbortSignal,
+): Promise<StorageExactBatch<never, ArtifactActionFailure>> {
+  try {
+    await sync.refreshArtifactsByIds(ids, { signal });
+    return { kind: 'answered' };
+  } catch (error) {
+    return { kind: 'failed', failure: readArtifactActionFailure(error) };
+  }
+}
+
 /**
  * The Account's Storage view (owner 11-19/11-20, lab `storage-view-1119` scenes 1–3): one view, built once, opened
  * from Settings with no filter and from the Artifacts page and the quota notices filtered to Artifacts. It binds the
@@ -154,34 +169,19 @@ export function AccountStorageView(props: Readonly<{ initialFilter: AccountStora
     { rowOnly: true, enabled: artifactIds.length > 0 });
   // One exact-id header batch for the page's Artifacts this device has not read yet (the Artifacts read owner's
   // `refreshArtifactsByIds`); rows already in the store are not read again.
-  const missing = artifactIds.filter((_, index) => rows[index] === null).join('\u0000');
+  const missing = React.useMemo(() => artifactIds.filter((_, index) => rows[index] === null), [artifactIds, rows]);
   const scope = useActiveServerAccountScope();
-  const [headerAttempt, setHeaderAttempt] = React.useState(0);
-  const headerDemand = React.useMemo(() => ({ scope, missing, attempt: headerAttempt }), [headerAttempt, missing, scope]);
-  const [settledHeaders, setSettledHeaders] = React.useState<{ demand: typeof headerDemand; failure: ArtifactActionFailure | null } | null>(null);
-  React.useEffect(() => {
-    const { scope, missing } = headerDemand;
-    if (!scope || !missing) return;
-    const controller = new AbortController();
-    const settle = (failure: ArtifactActionFailure | null) => {
-      if (!controller.signal.aborted) setSettledHeaders({ demand: headerDemand, failure });
-    };
-    void sync.refreshArtifactsByIds(missing.split('\u0000'), { signal: controller.signal }).then(
-      () => settle(null), error => settle(readArtifactActionFailure(error)),
-    );
-    return () => controller.abort();
-  }, [headerDemand]);
-  const headersSettled = settledHeaders?.demand === headerDemand;
-  const headerFailure = headersSettled ? settledHeaders.failure : null;
+  const { answers: settledHeaders, failed: failedHeaders, failure: headerFailure, retry: retryHeaders } =
+    useStorageExactDemand(scope, missing, readArtifactHeaders);
   // A Discussion file's name and where it lives are in its message: one exact read for the page's messages, never one
   // per file or per Discussion, and no Discussion is opened for it.
   const exact = useDiscussionStorageExactMessages(scope, read.items);
   const retryExact = exact.retry;
   const exactFailure = exact.failure;
   const retryNames = React.useCallback(() => {
-    if (headerFailure) setHeaderAttempt(attempt => attempt + 1);
-    if (exactFailure) retryExact?.();
-  }, [exactFailure, headerFailure, retryExact]);
+    retryHeaders?.();
+    retryExact?.();
+  }, [retryExact, retryHeaders]);
   const authorLabel = useDiscussionStorageAuthorLabel(scope);
   const accountId = scope?.accountId ?? null;
   const files = React.useMemo(() => ({
@@ -194,13 +194,13 @@ export function AccountStorageView(props: Readonly<{ initialFilter: AccountStora
     const headers = new Map(artifactIds.flatMap((id, index) => {
       const header = rows[index];
       // A completed batch can leave an id without a readable header. Its row then uses the kind label.
-      return header || headersSettled ? [[id, header ?? null] as const] : [];
+      return header || settledHeaders.has(id) || failedHeaders.has(id) ? [[id, header ?? null] as const] : [];
     }));
     return projectAccountStorageItems(read.items, headers, folders, files);
-  }, [artifactIds, files, folders, headersSettled, read.items, rows]);
+  }, [artifactIds, failedHeaders, files, folders, read.items, rows, settledHeaders]);
   return (
     <AccountStorageBody inventory={read.inventory} status={read.status} failure={read.failure} onRetry={read.retry} items={items}
-      itemsLoaded={read.status === 'ready'} filter={availableFilter} onFilter={setFilter} onMore={read.more} loadingMore={read.loadingMore}
+      filter={availableFilter} onFilter={setFilter} onMore={read.more} loadingMore={read.loadingMore}
       moreFailure={read.moreFailure} namesFailure={headerFailure ?? exactFailure} onRetryNames={retryNames} onChanged={read.retry}
       history={<PlanHistorySection />} />
   );
@@ -215,7 +215,6 @@ export function AccountStorageBody(
     onRetry: () => void;
     /** The owner's page(s), in its order, joined with the Artifact headers this device read. */
     items: readonly AccountStorageItem[];
-    itemsLoaded: boolean;
     filter: AccountStorageItemFilter;
     onFilter: (filter: AccountStorageItemFilter) => void;
     /** Reads the owner's next page; `null` when it has none. */
@@ -265,7 +264,8 @@ export function AccountStorageBody(
   const chooseShape = React.useCallback((value: 'list' | 'map') => { void commands.invoke(STORAGE_SHAPE_COMMAND, { value }); }, [commands]);
   const chooseFilter = React.useCallback((value: AccountStorageItemFilter) => { void commands.invoke(STORAGE_FILTER_COMMAND, { value }); }, [commands]);
   const limit = projectArtifactLimit(inventory);
-  const empty = inventory !== null && isAccountStorageEmpty(inventory) && props.items.length === 0;
+  const coldFailure = status === 'failed' && inventory === null;
+  const empty = status === 'ready' && inventory !== null && isAccountStorageEmpty(inventory) && props.items.length === 0;
   const showBiggest = React.useCallback(() => chooseFilter('artifacts'), [chooseFilter]);
   // A kind's row narrows the list to it (lab: "A row filters the collection below").
   const openKind = chooseFilter;
@@ -295,12 +295,9 @@ export function AccountStorageBody(
           }}
         />
       ) : null}
-      <AccountStorageSay
-        inventory={inventory}
-        status={status}
-        failure={props.failure}
-        onRetry={props.onRetry}
-      />
+      {coldFailure ? (
+        <StorageFirstReadFailureSection testID="storage" failure={props.failure} onRetry={props.onRetry} />
+      ) : <AccountStorageSay inventory={inventory} />}
       <ItemGroup testID="storage:capacity">
         {status === 'ready' && props.failure ? (
           <StorageReadRetryLine testID="storage:refresh-failed" failure={props.failure} onRetry={props.onRetry}
@@ -308,7 +305,7 @@ export function AccountStorageBody(
         ) : null}
         <AccountCapacityRow
           inventory={inventory}
-          unread={status === 'failed'}
+          unread={coldFailure}
           showDivider={limit !== null}
         />
         {limit ? <ArtifactLimitRow limit={limit} /> : null}
@@ -333,14 +330,16 @@ export function AccountStorageBody(
         <>
           <AccountStorageKinds
             inventory={inventory}
-            unread={status === 'failed'}
+            unread={coldFailure}
             compact={phone}
             filter={filter}
             onOpen={openKind}
           />
-          <AccountStorageItems
+          {coldFailure ? null : <AccountStorageItems
             items={props.items}
-            loaded={props.itemsLoaded}
+            loading={status === 'loading'}
+            readFailure={status === 'failed' ? props.failure ?? null : null}
+            onRetry={props.onRetry}
             kinds={listAccountStorageItemKinds(inventory)}
             filter={filter}
             onFilter={chooseFilter}
@@ -353,7 +352,7 @@ export function AccountStorageBody(
             onRetryNames={props.onRetryNames ?? null}
             compact={phone}
             onSelectionStore={setSelectionStore}
-          />
+          />}
           <AccountStorageAsk />
         </>
       )}
@@ -365,19 +364,9 @@ export function AccountStorageBody(
   );
 }
 
-/** The opening sentence: near the limit leads with it; over it or empty says nothing; a failed read offers Try again. */
-function AccountStorageSay(
-  props: Readonly<{
-    inventory: StorageInventoryV1 | null;
-    status: 'loading' | 'ready' | 'failed';
-    failure?: ArtifactActionFailure | null;
-    onRetry: () => void;
-  }>,
-) {
-  if (props.status === 'failed') {
-    return <StorageFirstReadFailureSection testID="storage" failure={props.failure} onRetry={props.onRetry} />;
-  }
-  if (props.inventory === null) {
+/** The opening sentence leads with the limit when it is near. */
+function AccountStorageSay({ inventory }: Readonly<{ inventory: StorageInventoryV1 | null }>) {
+  if (inventory === null) {
     // The sentence's line is reserved while the read is out, so nothing under it moves when it lands.
     return (
       <ItemGroup surface="none" header="none">
@@ -392,7 +381,7 @@ function AccountStorageSay(
       </ItemGroup>
     );
   }
-  const say = describeAccountStorage(props.inventory);
+  const say = describeAccountStorage(inventory);
   if (say.kind === 'none') return null;
   if (say.kind === 'near') {
     return (
@@ -506,7 +495,7 @@ function ArtifactLimitRow(props: Readonly<{ limit: ArtifactLimitStanding }>) {
     (): CompositionSegment[] => [
       {
         id: 'artifacts',
-        label: t('artifacts.browser.storageView.kinds.shortNames.artifacts'),
+        label: t('artifacts.browser.storageView.limit.counted'),
         value: counted,
         color: fill,
       },
@@ -523,7 +512,7 @@ function ArtifactLimitRow(props: Readonly<{ limit: ArtifactLimitStanding }>) {
     (): CompositionSegment[] => [
       {
         id: 'artifacts',
-        label: t('artifacts.browser.storageView.kinds.shortNames.artifacts'),
+        label: t('artifacts.browser.storageView.limit.counted'),
         value: limit.usedBytes,
         color: fill,
       },
@@ -727,7 +716,9 @@ function StorageItemCommandsProvider({ children, limit, onChanged }: React.Props
 function AccountStorageItems(
   props: Readonly<{
     items: readonly AccountStorageItem[];
-    loaded: boolean;
+    loading: boolean;
+    readFailure: ArtifactActionFailure | null;
+    onRetry: () => void;
     /** The kinds the owner reports holding anything, with their counts: the filter's choices. */
     kinds: readonly AccountStorageKind[];
     filter: AccountStorageItemFilter;
@@ -934,6 +925,10 @@ function AccountStorageItems(
       </ItemGroup>
       {/* The Map and the table share one sheet (lab scene 1 Map): the picture, its key, then the same rows. */}
       <ItemGroup header="none">
+        {props.readFailure ? (
+          <StorageReadRetryLine testID="storage:items:read-failed" failure={props.readFailure} onRetry={props.onRetry}
+            reason={t('artifacts.browser.storageView.items.readFailed')} />
+        ) : <>
         {/* A failed name read heads the rows it leaves on the kind's label, on their sheet, as the foot's line does. */}
         {props.namesFailure && props.onRetryNames ? (
           <StorageReadRetryLine testID="storage:items:names-failed" failure={props.namesFailure} onRetry={props.onRetryNames}
@@ -962,7 +957,7 @@ function AccountStorageItems(
               minListWidth={LIST_MIN_WIDTH_PX}
               minDetailWidth={LIST_MIN_WIDTH_PX}
               preferredListRatio={1}
-              loading={!props.loaded && props.items.length === 0}
+              loading={props.loading}
               loadingRows={LOADING_ROWS}
               empty={
                 <EmptyState
@@ -979,6 +974,7 @@ function AccountStorageItems(
         ) : props.onMore ? (
           <StorageShowMoreLink testID="storage:items:more" onPress={props.onMore} disabled={props.loadingMore} />
         ) : null}
+        </>}
       </ItemGroup>
     </>
   );

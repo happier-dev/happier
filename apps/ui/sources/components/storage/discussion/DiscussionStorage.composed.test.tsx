@@ -428,7 +428,7 @@ async function invokeDiscussionStorageCommand(title: string) {
 }
 
 describe('Storage from a Discussion’s Details (storage-view lab scene 5 A)', () => {
-  it.each(['discussion', 'account'] as const)('retries both inventory reads after a successful file removal and a %s refusal', async (failedRead) => {
+  it.each(['discussion', 'account'] as const)('retries only the failed %s inventory after a successful file removal', async (failedRead) => {
     const disconnect = await serve({ refuseRefreshOnce: failedRead });
     const inventoryFetch = vi.spyOn(await import('@/sync/api/artifacts/apiArtifacts'), 'fetchStorageInventory');
     const screen = await renderScreen(
@@ -479,8 +479,8 @@ describe('Storage from a Discussion’s Details (storage-view lab scene 5 A)', (
         expect(shareFigure()).toContain(storage(1_830.2 * MB));
         expect(screen.findHostByTestId(`${prefix}:retry`)).toBeNull();
       });
-      expect(scopedReads).toHaveLength(3);
-      expect(accountReads).toHaveLength(3);
+      expect(scopedReads).toHaveLength(failedRead === 'discussion' ? 3 : 2);
+      expect(accountReads).toHaveLength(failedRead === 'account' ? 3 : 2);
       expect(removals).toHaveLength(1);
     } finally { retireActiveServerAccountScopeLifetime(); await screen.unmount(); await disconnect(); }
   });

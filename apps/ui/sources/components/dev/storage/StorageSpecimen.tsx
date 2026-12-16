@@ -28,7 +28,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
  * Dev-only specimen of the Account's Storage view (lab `storage-view-1119`) drawn through the real `AccountStorageBody`
  * with the lab's Account (1.84 GB stored), so lab and app compare side by side. States: `settings` (scene 1 A, a 5 GB
  * Artifact limit), `map` (scene 1 Map), `art` (scene 1 opened from Artifacts), `nolimit`, `near`, `over`, `loading`,
- * `empty`, `unknown` (the read failed; one Artifact this device cannot decrypt) — scene 2. `discussionPane` and
+ * `empty`, `unknown` (the inventory loaded, with one Artifact name this device cannot read) — scene 2. `discussionPane` and
  * `discussionPage`: the view scoped to one Discussion (scene 5 A, the Details pane at its width, and the phone's pushed
  * page). `recovery` and `discussionRecovery`: a refused next page and a failed name read, each with its Retry, beside a
  * file whose message the Home left out. `deleteVersions` and `deleteAttachment`: the scene 3 confirmations over the view. Rows carry the server's
@@ -267,11 +267,10 @@ export function StorageSpecimen(
     });
   }, [now, props.state]);
   const body = (
-    inventory: StorageInventoryV1 | null,
+    inventory: StorageInventoryV1,
     options: Readonly<{
       filter?: AccountStorageItemFilter;
       shape?: 'map';
-      failed?: boolean;
       loading?: boolean;
       empty?: boolean;
       /** A refused next page and a failed name read, each with its Retry. */
@@ -281,12 +280,9 @@ export function StorageSpecimen(
     <SpecimenBody
       initialFilter={options.filter ?? 'all'}
       inventory={inventory}
-      status={
-        options.failed ? 'failed' : inventory === null ? 'loading' : 'ready'
-      }
+      status={options.loading ? 'loading' : 'ready'}
       onRetry={NOOP}
       items={options.loading || options.empty ? [] : items}
-      itemsLoaded={!options.loading}
       {...(options.shape ? { initialShape: options.shape } : {})}
       {...(options.recovery ? { onMore: NOOP, moreFailure: SPECIMEN_MORE_FAILURE, namesFailure: SPECIMEN_NAMES_FAILURE,
         onRetryNames: NOOP } : {})}
@@ -306,11 +302,11 @@ export function StorageSpecimen(
     case 'over':
       return body({ ...LAB, artifactLimitBytes: 1_600_000_000 });
     case 'loading':
-      return body(null, { loading: true });
+      return body(LAB, { loading: true });
     case 'empty':
       return body(EMPTY, { empty: true });
     case 'unknown':
-      return body(null, { failed: true });
+      return body(LAB);
     case 'discussionPane':
       return <DiscussionPaneSpecimen now={now} />;
     case 'discussionPage':

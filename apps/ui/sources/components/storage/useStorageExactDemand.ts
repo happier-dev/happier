@@ -1,0 +1,96 @@
+import * as React from 'react';
+
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+
+export type StorageExactBatch<Value, Failure> =
+  | Readonly<{ kind: 'answered'; answers?: ReadonlyMap<string, Value> }>
+  | Readonly<{ kind: 'failed'; failure: Failure }>;
+
+type Demand = Readonly<{
+  scope: ServerAccountScope;
+  controller: AbortController;
+  asked: Set<string>;
+}>;
+
+type FailedRead<Failure> = Readonly<{ keys: readonly string[]; failure: Failure }>;
+
+type SettledReads<Value, Failure> = Readonly<{
+  demand: Demand;
+  answers: ReadonlyMap<string, Value | null>;
+  failedReads: readonly FailedRead<Failure>[];
+}>;
+
+const NO_ANSWERS: ReadonlyMap<string, never> = new Map<string, never>();
+const NO_FAILED_READS: readonly never[] = [];
+const NO_FAILED: ReadonlySet<string> = new Set();
+
+/** Keep exact reads for the mounted scope. An answer settles every key, including any the Home omitted. */
+export function useStorageExactDemand<Value, Failure>(
+  scope: ServerAccountScope | null,
+  keys: readonly string[],
+  readBatch: (scope: ServerAccountScope, keys: readonly string[], signal: AbortSignal) => Promise<StorageExactBatch<Value, Failure>>,
+) {
+  const active = React.useRef<Demand | null>(null);
+  const [settled, setSettled] = React.useState<SettledReads<Value, Failure> | null>(null);
+  const [retried] = React.useState(() => new WeakSet<FailedRead<Failure>>());
+
+  React.useEffect(() => {
+    setSettled(null);
+    if (!scope) return;
+    const demand = { scope, controller: new AbortController(), asked: new Set<string>() };
+    active.current = demand;
+    return () => {
+      active.current = null;
+      demand.asked.clear();
+      demand.controller.abort();
+    };
+  }, [scope]);
+
+  const read = React.useCallback((demand: Demand, batch: readonly string[]) => {
+    const { signal } = demand.controller;
+    void readBatch(demand.scope, batch, signal).then(result => {
+      if (signal.aborted) return;
+      setSettled(previous => {
+        const base = previous?.demand === demand ? previous : null;
+        const failedReads = base?.failedReads ?? NO_FAILED_READS;
+        if (result.kind === 'failed') {
+          return { demand, answers: base?.answers ?? NO_ANSWERS, failedReads: [...failedReads, { keys: batch, failure: result.failure }] };
+        }
+        const answers = new Map(base?.answers);
+        for (const key of batch) answers.set(key, result.answers?.get(key) ?? null);
+        return { demand, answers, failedReads };
+      });
+    });
+  }, [readBatch]);
+
+  React.useEffect(() => {
+    const demand = active.current;
+    if (!demand) return;
+    const batch: string[] = [];
+    for (const key of keys) {
+      if (demand.asked.has(key)) continue;
+      demand.asked.add(key);
+      batch.push(key);
+    }
+    if (batch.length > 0) read(demand, batch);
+  }, [keys, read, scope]);
+
+  const current = settled?.demand.scope === scope ? settled : null;
+  const demand = current?.demand;
+  const answers = current?.answers ?? NO_ANSWERS;
+  const failedReads = current?.failedReads ?? NO_FAILED_READS;
+  const retry = React.useCallback(() => {
+    if (!demand || active.current !== demand) return;
+    const again = failedReads.filter(entry => !retried.has(entry));
+    if (again.length === 0) return;
+    for (const entry of again) retried.add(entry);
+    setSettled(previous => previous?.demand === demand
+      ? { ...previous, failedReads: previous.failedReads.filter(entry => !again.includes(entry)) }
+      : previous);
+    for (const entry of again) read(demand, entry.keys);
+  }, [demand, failedReads, read, retried]);
+  const failed = React.useMemo(() => failedReads.length > 0
+    ? new Set(failedReads.flatMap(entry => entry.keys)) : NO_FAILED, [failedReads]);
+
+  return { answers, failed, failure: failedReads[0]?.failure ?? null, retry: failedReads.length > 0 ? retry : null };
+}

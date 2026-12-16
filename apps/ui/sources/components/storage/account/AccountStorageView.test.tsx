@@ -80,6 +80,7 @@ const LARGE = '22222222-2222-4222-8222-00000000000a';
 const SMALL = '22222222-2222-4222-8222-00000000000b';
 const UNKNOWN = '22222222-2222-4222-8222-00000000000c';
 const SHARED = '22222222-2222-4222-8222-00000000000d';
+const ABSENT = '22222222-2222-4222-8222-00000000000e';
 const storage = (bytes: number) =>
   formatHappierDataBytes(bytes, { kind: 'storage' });
 
@@ -267,6 +268,7 @@ async function serve(limit: number | null, options: Readonly<{
   summary?: StorageInventoryV1;
   refuseRemovalBlob?: string;
   refuseFirstOnce?: boolean;
+  refuseFilterOnce?: boolean;
   refuseNamesOnce?: boolean;
   /** The Home refuses the first ask for the next page with its typed cursor refusal. */
   refuseNextOnce?: boolean;
@@ -274,14 +276,17 @@ async function serve(limit: number | null, options: Readonly<{
   totalAfterMutation?: number;
   refuseRefreshOnce?: boolean;
   refuseHeadersOnce?: boolean;
+  refuseHeaderBatchOnceFor?: string;
   headerRetry?: Promise<void>;
   trimLastHistory?: boolean;
 }> = {}) {
   let refuseFirst = options.refuseFirstOnce === true;
+  let refuseFilter = options.refuseFilterOnce === true;
   let refuseNext = options.refuseNextOnce === true;
   let refuseNames = options.refuseNamesOnce === true;
   let refuseRefresh = options.refuseRefreshOnce === true;
   let refuseHeaders = options.refuseHeadersOnce === true;
+  let refuseHeaderBatchFor = options.refuseHeaderBatchOnceFor;
   inventoryReads = [];
   inventoryAccepts = [];
   headerReads = [];
@@ -330,6 +335,10 @@ async function serve(limit: number | null, options: Readonly<{
           return Response.json({ error: 'invalid_storage_inventory_cursor' }, { status: 400 });
         }
         const kinds = request.url.searchParams.get('kinds');
+        if (kinds && refuseFilter) {
+          refuseFilter = false;
+          return Response.json({ error: 'storage_size_out_of_range' }, { status: 503 });
+        }
         const items = next ? second : options.trimLastHistory && kinds
           ? first.filter(row => (row as { kind: string }).kind === kinds) : first;
         const page = next || options.trimLastHistory ? { items } : { items, nextCursor: 'page-2' };
@@ -358,8 +367,9 @@ async function serve(limit: number | null, options: Readonly<{
         const input = ArtifactReadBatchHttpInputV1Schema.parse(request.body);
         if ('projection' in input) {
           headerReads.push(input.artifactIds);
-          if (refuseHeaders) {
+          if (refuseHeaders || (refuseHeaderBatchFor && input.artifactIds.includes(refuseHeaderBatchFor))) {
             refuseHeaders = false;
+            refuseHeaderBatchFor = undefined;
             return Response.json({ error: 'database_connection_unavailable' }, { status: 503 });
           }
         }
@@ -643,9 +653,8 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
       await act(async () => {
         await expect(inventoryFetch.mock.results[1]?.value).rejects.toMatchObject({ code: 'storage_size_out_of_range' });
       });
-      await vi.waitFor(() => expect(headerReads).toEqual([[LARGE, SMALL], [LARGE]]));
       await vi.waitFor(() => {
-        expect(screen.findHostByTestId(`storage:item:${LARGE}:title-pending`), 'The completed header read has no name for the deleted row').toBeNull();
+        expect(screen.findHostByTestId(`storage:item:${LARGE}:title-pending`), 'The held inventory row has no name after deletion').toBeNull();
         expect(textOf(screen.findHostByTestId(`storage:item:${LARGE}`))).toContain('artifacts.browser.storageView.kinds.itemNames.artifacts');
       });
       expect(itemOrder(screen)).toContain(LARGE);
@@ -661,6 +670,7 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
       expect(screen.findHostByTestId('storage:refresh-failed:retry')).toBeNull();
       expect(itemOrder(screen)).not.toContain(LARGE);
       expect(inventoryReads.map(url => url.searchParams.get('cursor'))).toEqual([null, null, null]);
+      expect(headerReads).toEqual([[LARGE, SMALL]]);
       expect(mutations).toEqual([write]);
     } finally { retireActiveServerAccountScopeLifetime(); await screen.unmount(); await disconnect(); }
   });
@@ -728,6 +738,8 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
         await vi.waitFor(() => expect(screen.findHostByTestId('storage:retry')).not.toBeNull());
         const details = screen.findHostByTestId('storage:first-failed:details');
         expect(details).not.toBeNull();
+        expect(screen.findHostByTestId('storage:collection:stage')).toBeNull();
+        expect(screen.findHostByTestId('storage:items:none')).toBeNull();
         const { Modal } = await import('@/modal');
         await act(async () => { invokeTestInstanceHandler(details, 'onPress'); });
         expect(JSON.stringify(vi.mocked(Modal.alert).mock.calls.at(-1))).toContain('storage_size_out_of_range');
@@ -737,11 +749,38 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
         await vi.waitFor(() => expect(itemOrder(screen)).toContain(LARGE));
         expect(inventoryReads.map((url) => url.searchParams.get('cursor'))).toEqual([null, null]);
       } finally {
+        retireActiveServerAccountScopeLifetime();
         await screen.unmount();
       }
     } finally {
       await disconnect();
     }
+  });
+
+  it('keeps the summary and offers Retry where a refused kind would list its items', async () => {
+    const disconnect = await serve(null, { counts: true, refuseFilterOnce: true });
+    const screen = await renderScreen(<AppPaneProvider><StorageSettingsRoute /></AppPaneProvider>);
+    try {
+      await vi.waitFor(() => expect(screen.findHostByTestId('storage:collection:stage')).not.toBeNull());
+      await layOut(screen, 'storage:collection:stage');
+      await vi.waitFor(() => expect(itemOrder(screen)).toContain(LARGE));
+      await act(async () => { filterBar(screen).props.onSelectTab('artifacts'); });
+      await vi.waitFor(() => expect(
+        screen.findHostByTestId('storage:items:read-failed:retry') ?? screen.findHostByTestId('storage:first-failed:details'),
+      ).not.toBeNull());
+      expect(screen.findHostByTestId('storage:items:read-failed:retry')).not.toBeNull();
+      expect(screen.findHostByTestId('storage:first-failed:details')).toBeNull();
+      expect(screen.findHostByTestId('storage:say')).not.toBeNull();
+      expect(textOf(screen.findHostByTestId('storage:account-figure'))).toContain(storage(265_000_000));
+      expect(textOf(screen.findHostByTestId('storage:kind:artifacts'))).toContain(storage(192_000_000));
+      expect(filterTabs(screen)).toContainEqual(expect.objectContaining({ id: 'artifacts' }));
+      expect(screen.findHostByTestId('storage:items:none')).toBeNull();
+      await screen.pressByTestIdAsync('storage:items:read-failed:retry');
+      await vi.waitFor(() => expect(screen.findHostByTestId('storage:collection:stage')).not.toBeNull());
+      await layOut(screen, 'storage:collection:stage');
+      await vi.waitFor(() => expect(itemOrder(screen)).toContain(LARGE));
+      expect(inventoryReads.map(url => url.searchParams.get('kinds'))).toEqual([null, 'artifacts', 'artifacts']);
+    } finally { retireActiveServerAccountScopeLifetime(); await screen.unmount(); await disconnect(); }
   });
 
   it('keeps the listed items when the Home refuses the next page, says so with its typed cause, and Retry asks for that page again', async () => {
@@ -808,6 +847,52 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
     } finally {
       await disconnect();
     }
+  });
+
+  it('settles an omitted Artifact header once and retries only the refused next page batch', async () => {
+    const absent = { ...PAGE_2[0]!, id: ABSENT, location: { kind: 'artifact' as const, artifactId: ABSENT } };
+    const disconnect = await serve(null, { pages: [[...PAGE_1, absent], PAGE_2], refuseHeaderBatchOnceFor: UNKNOWN });
+    const screen = await renderScreen(<AppPaneProvider><StorageSettingsRoute /></AppPaneProvider>);
+    try {
+      await vi.waitFor(() => expect(screen.findHostByTestId('storage:collection:stage')).not.toBeNull());
+      await layOut(screen, 'storage:collection:stage');
+      await vi.waitFor(() => {
+        expect(textOf(screen.findHostByTestId(`storage:item:${LARGE}`))).toContain('Q4 launch plan');
+        expect(screen.findHostByTestId(`storage:item:${ABSENT}`)).not.toBeNull();
+        expect(screen.findHostByTestId(`storage:item:${ABSENT}:title-pending`)).toBeNull();
+      });
+      await screen.pressByTestIdAsync('storage:items:more');
+      await vi.waitFor(() => expect(screen.findHostByTestId('storage:items:names-failed:retry')).not.toBeNull());
+      expect(screen.findHostByTestId(`storage:item:${ABSENT}:title-pending`)).toBeNull();
+      await screen.pressByTestIdAsync('storage:items:names-failed:retry');
+      await vi.waitFor(() => expect(textOf(screen.findHostByTestId(`storage:item:${UNKNOWN}`))).toContain('Pricing page copy'));
+      expect(headerReads).toEqual([[LARGE, SMALL, ABSENT], [UNKNOWN], [UNKNOWN]]);
+      expect(inventoryReads).toHaveLength(2);
+    } finally { retireActiveServerAccountScopeLifetime(); await screen.unmount(); await disconnect(); }
+  });
+
+  it('settles both Artifact header batches when Show more is pressed during the first read', async () => {
+    const headerRetry = createDeferred<void>();
+    const absent = { ...PAGE_2[0]!, id: ABSENT, location: { kind: 'artifact' as const, artifactId: ABSENT } };
+    const disconnect = await serve(null, { pages: [[...PAGE_1, absent], PAGE_2], headerRetry: headerRetry.promise });
+    const screen = await renderScreen(<AppPaneProvider><StorageSettingsRoute /></AppPaneProvider>);
+    try {
+      await vi.waitFor(() => expect(screen.findHostByTestId('storage:collection:stage')).not.toBeNull());
+      await layOut(screen, 'storage:collection:stage');
+      await vi.waitFor(() => expect(headerReads).toEqual([[LARGE, SMALL, ABSENT]]));
+      expect(screen.findHostByTestId(`storage:item:${LARGE}:title-pending`)).not.toBeNull();
+      await screen.pressByTestIdAsync('storage:items:more');
+      await vi.waitFor(() => expect(headerReads.some(ids => ids.includes(UNKNOWN))).toBe(true));
+      headerRetry.resolve(undefined);
+      await vi.waitFor(() => {
+        expect(textOf(screen.findHostByTestId(`storage:item:${LARGE}`))).toContain('Q4 launch plan');
+        expect(textOf(screen.findHostByTestId(`storage:item:artifactOldVersions-${SMALL}`))).toContain('Staging release checklist');
+        expect(textOf(screen.findHostByTestId(`storage:item:${UNKNOWN}`))).toContain('Pricing page copy');
+        expect(screen.findHostByTestId(`storage:item:${ABSENT}:title-pending`)).toBeNull();
+      });
+      expect(headerReads).toEqual([[LARGE, SMALL, ABSENT], [UNKNOWN]]);
+      expect(inventoryReads).toHaveLength(2);
+    } finally { headerRetry.resolve(undefined); retireActiveServerAccountScopeLifetime(); await screen.unmount(); await disconnect(); }
   });
 
   it('recovers a refused Artifact title batch with an exact header read and keeps the inventory', async () => {
