@@ -19,6 +19,7 @@ import {
 import {
   openExternalActionResponseV2, sealExternalActionRequestV2,
 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import {
   ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1,
@@ -296,6 +297,37 @@ describe('encrypted Neon callers', () => {
         });
       } finally {
         await sdk.close();
+      }
+    });
+  }, 0);
+
+  it('reopens an encrypted Resource only with proven API-token content custody', async () => {
+    const owner = await home.createAccount('resource-owner');
+    const endpoint = home.actionServerApiUrl;
+    const machine = await home.enrollDaemon(owner);
+    const cli = await owner.actionsFromEnrolledCli(machine);
+    const body = `Published Resource ${randomUUID()}`;
+    const actionId = 'artifact.create';
+    const created = await cli.execute(actionId, { header: { title: 'Published Resource' }, body }, {
+      presentUserConfirmation: { actionId },
+    });
+    if (!created.ok) throw new Error(`Resource creation failed (${created.errorCode})`);
+    const { artifactId } = ArtifactActionOutputSchemasV1[actionId].parse(created.result);
+    const target = { kind: 'machine', machineId: machine.target.machineId } as const;
+
+    await withEncryptedMint(home, owner, async ({ tokenId, label, access, formatCredential }) => {
+      const { token } = AccountApiTokensCreateActionOutputV1Schema.parse(await readJson(
+        endpoint, owner.auth.token, ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, { tokenId, label, encryption: { access } },
+      ));
+      const bearerOnly = connect({ endpoint, token });
+      const protectedSdk = connect({ endpoint, token: formatCredential(token) });
+      try {
+        await expect(bearerOnly.actions.execute('artifact.get', { artifactId }, { target }))
+          .rejects.toMatchObject({ code: 'client_required' });
+        await expect(protectedSdk.actions.execute('artifact.get', { artifactId }, { target }))
+          .resolves.toMatchObject({ artifact: { artifactId, body } });
+      } finally {
+        await Promise.all([bearerOnly.close(), protectedSdk.close()]);
       }
     });
   }, 0);

@@ -133,7 +133,10 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
       ? { approvalPolicy: { uiConfirmation: 'direct' as const, mountedHostedUiDirect: true as const } } : {}),
     ...(id === 'artifact.public_link.join' ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
     // A mounted Resource can borrow this read through its authenticated plugin caller.
-    ...(id === 'artifact.get' ? { pluginCallerPolicy: { kind: 'caller' as const } } : {}),
+    ...(id === 'artifact.get' ? {
+      pluginCallerPolicy: { kind: 'caller' as const },
+      requesterAccountContentDemandForInput: () => true,
+    } : {}),
     ...(id === ARTIFACT_CREATE_ACTION_ID_V1 || id === ARTIFACT_UPDATE_ACTION_ID_V1
       ? { approvalPolicy: { uiConfirmation: 'direct' as const, mountedHostedUiDirect: true as const } } : {}),
     // Publishing from a file creates a private Account document.
