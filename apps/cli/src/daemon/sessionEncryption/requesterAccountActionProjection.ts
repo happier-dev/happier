@@ -37,7 +37,7 @@ import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { recordRequesterCurrentnessRefusal, rethrowRequesterHomeReadFailure } from "@/daemon/sessionEncryption/requesterCurrentness";
 import { type AdmittedRequesterSessionBootstrap } from "./requesterSessionCredentials";
 import { restoreLocalRequesterAccountContentRoot } from './restoreLocalRequesterAccountContentRoot';
-import { bindRequesterSessionCredentialScope, decodeStoredCredentials, encodeRequesterCredentials, type Credentials, type StoredCredentials } from '@/persistence';
+import { bindRequesterSessionCredentialScope, decodeStoredCredentials, encodeRequesterCredentials, readAccountE2eeCustody, type Credentials, type StoredCredentials } from '@/persistence';
 import { fetchAccountProfile } from '@/api/accountProfile';
 import { createAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveAccountSettingsCachePath } from '@/settings/accountSettings/accountSettingsCache';
@@ -936,6 +936,16 @@ export function resetVerifiedRequesterAccountSettingsCacheForTests(): void {
   verifiedRequesterAccountSettingsCache.clear();
 }
 
+/** A Plain Account may keep keys this computer explicitly marked historical. They still read
+ * older content elsewhere, but a Plain call runs without them. Unmarked keys stay in place, so
+ * the mode check still refuses a Home that reports Plain for an Account with active keys. */
+function withoutHistoricalAccountKeys(credentials: StoredCredentials): StoredCredentials {
+  const { encryption: _keys, accountE2eeCustody: _custody, ...signIn } = Object.getOwnPropertyDescriptors(
+    credentials as StoredCredentials & Pick<Credentials, 'accountE2eeCustody'>);
+  // Descriptors keep the private Session scope, which an object spread would drop.
+  return Object.defineProperties({ encryption: null }, signIn) as StoredCredentials;
+}
+
 export async function admitRequesterAccountActionContext(input: RequesterAccountActionAdmissionInput): Promise<RequesterAccountActionContext | null> {
   return await admitRequesterAccountActionContextForAccount(input);
 }
@@ -1001,6 +1011,9 @@ async function admitRequesterAccountActionContextForAccount(
       },
     });
     if (input.signal?.aborted) return refused('cancelled');
+    if (parsed.data.binding.accountEncryptionMode === 'plain' && readAccountE2eeCustody(credentials) === 'historical') {
+      credentials = withoutHistoricalAccountKeys(credentials);
+    }
     phase = 'requester_encryption_currentness';
     bindRequesterSessionCredentialScope(credentials, { serverId: input.serverId, serverHttpBaseUrl: input.serverHttpBaseUrl });
     observation = acquireRequesterAccountEncryptionCurrentness({ accountId: parsed.data.binding.accountId,

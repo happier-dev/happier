@@ -2116,15 +2116,21 @@ describe('admitted requester Action projection', () => {
     } finally { await prepared?.dispose(); }
   });
 
-  it.each(['plain', 'e2ee'] as const)('scopes borrowed own-Account credentials without retiring installed custody (%s)', async mode => {
+  it.each([
+    { name: 'plain', mode: 'plain', keys: false },
+    { name: 'e2ee', mode: 'e2ee', keys: true },
+    // The person moved to Plain and confirmed keeping the old keys on this computer.
+    { name: 'plain with kept historical keys', mode: 'plain', keys: true },
+  ] as const)('scopes borrowed own-Account credentials without retiring installed custody ($name)', async ({ mode, keys }) => {
     const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'own-account-root', binding: {
       accountId: 'bob', custodianAccountId: 'bob', authentication: { kind: 'account', tokenEpoch: 1 },
       accountEncryptionMode: mode, serverIdentityId: 'stable-home', machineId: 'machine', installationId: 'installation',
       actionId: 'projects.context.update', requestId: 'request', requestEnvelopeDigest: 'a'.repeat(43),
       target: { kind: 'machine', machineId: 'machine' },
     } });
+    const encryption = { type: 'legacy' as const, secret: new Uint8Array(32).fill(8) };
     const credentials: StoredCredentials = { token: 'own-account', credentialProvenance: 'stored_session',
-      encryption: mode === 'plain' ? null : { type: 'legacy', secret: new Uint8Array(32).fill(8) } };
+      ...(keys ? { encryption, ...(mode === 'plain' ? { accountE2eeCustody: 'historical' as const } : {}) } : { encryption: null }) };
     const installed = { ...credentials };
     // HTTP is the system boundary; admission, provenance, scoping and projection stay real.
     vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
@@ -2149,6 +2155,10 @@ describe('admitted requester Action projection', () => {
     expect(sameStoredCredentials(credentials, installed)).toBe(true);
     expect(credentials.requesterSessionCredentialScope).toBeUndefined();
     const requester = requesterAccountOwner.readRequesterAccountActionContext(prepared?.authorization);
+    expect(requester?.credentials.encryption).toEqual(mode === 'plain' ? null : encryption);
+    // A Home reporting Plain for an Account whose keys are still active stays refused.
+    if (mode === 'plain') expect(await requesterAccountOwner.prepareRequesterAccountActionContext({ ...input,
+      ownCredentials: { token: 'own-account', credentialProvenance: 'stored_session', encryption } })).toBeNull();
     expect(requester?.credentials).toMatchObject({ credentialProvenance: 'stored_session', requesterSessionCredentialScope: {
       serverId: 'home-profile', serverHttpBaseUrl: 'https://requester-home.test',
     } });
