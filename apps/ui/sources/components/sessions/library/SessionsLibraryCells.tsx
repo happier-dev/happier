@@ -2,9 +2,12 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { CollectionCellText } from '@happier-dev/plugin-ui';
+import { HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 import { resolveSessionListRowIdentityMetrics } from '@/components/sessions/shell/resolveSessionListDensityViewState';
 import { SessionListIdentity } from '@/components/sessions/shell/SessionListIdentity';
+import { resolveSessionSectionIcon } from '@/components/sessions/organization/sessionSectionIcons';
+import { Icon } from '@/components/ui/icons/Icon';
 import { SessionRowProgressChip } from '@/components/sessions/shell/row/SessionRowReportsChip';
 import { useSessionRowActivityAge } from '@/components/sessions/shell/row/SessionRowActivityTime';
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
@@ -73,6 +76,18 @@ export function SessionsLibraryGlyph({
       avatarSize={IDENTITY.slotSize}
       agentLogoSize={IDENTITY.agentLogoSize}
       connected={connected}
+    />
+  );
+}
+
+/** A folder row's mark: the folder glyph the column's Folder rows draw (lab fFolders), in the row's glyph slot. */
+export function SessionsLibraryFolderGlyph() {
+  const { theme } = useUnistyles();
+  return (
+    <Icon
+      name={resolveSessionSectionIcon(null, { folder: true })}
+      size={HAPPIER_COLLECTION_LIST_METRICS.rowGlyph}
+      color={theme.colors.text.tertiary}
     />
   );
 }

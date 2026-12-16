@@ -56,7 +56,7 @@ import { composeSessionsLibraryScene, type SessionsLibraryTab } from './sessions
 import { SESSIONS_LIBRARY_VIEW, useSessionsLibraryCoverage } from './useSessionsLibraryCoverage';
 import { formatSessionPath } from '@/utils/sessions/formatPathRelativeToHome';
 import { SessionsLibraryUsage } from './SessionsLibraryUsage';
-import { SessionsLibraryAge, SessionsLibraryGlyph, SessionsLibraryLeadStatus, SessionsLibraryMachine, SessionsLibraryStatus, readSessionsLibraryEngine } from './SessionsLibraryCells';
+import { SessionsLibraryAge, SessionsLibraryGlyph, SessionsLibraryLeadStatus, SessionsLibraryMachine, SessionsLibraryStatus, readSessionsLibraryEngine, SessionsLibraryFolderGlyph } from './SessionsLibraryCells';
 
 const COLLECTION_ID = 'happier.sessions';
 const EMPTY = Object.freeze([]);
@@ -178,7 +178,9 @@ export function SessionsLibrary() {
         return {
         title: titleOf,
         accessibilityLabel: titleOf,
-        glyph: row => row.session ? <SessionsLibraryGlyph session={row.session} serverId={row.item.serverId ?? null} /> : null,
+        // Only folder headings become rows here (Sections and Projects are groups), so a heading row is a folder.
+        glyph: row => row.session ? <SessionsLibraryGlyph session={row.session} serverId={row.item.serverId ?? null} />
+            : row.item.type === 'header' ? <SessionsLibraryFolderGlyph /> : null,
         columnTitles: { title: t('sessionsList.library.session') },
         byline: row => row.session?.metadata?.path ? formatSessionPath(row.session.metadata.path, row.session.metadata.homeDir ?? undefined)
             : row.session ? t(row.session.active ? 'common.active' : 'common.inactive') : null,
