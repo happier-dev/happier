@@ -1,3 +1,8 @@
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
 import { AGENT_IDS } from '../types.js';
@@ -14,6 +19,24 @@ import { getProviderCliManualInstallSummaryLines } from './providerCliInstallGui
 const cursorAgentId = 'cursor' as AgentId;
 
 describe('PROVIDER_CLI_RUNTIME_SPECS', () => {
+  it.skipIf(process.platform === 'win32')('propagates a failed vendor download through the Bash pipeline', () => {
+    const root = mkdtempSync(join(tmpdir(), 'happier-vendor-bash-'));
+    try {
+      const startupFile = join(root, 'bash-env');
+      // Replace the external download while letting both real Bash processes run.
+      writeFileSync(startupFile, 'curl() { return 22; }\n');
+      const recipe = getProviderCliRuntimeSpec('droid').manualInstallRecipes?.linux?.[0];
+      if (!recipe) throw new Error('Droid must declare a Bash install recipe');
+      const result = spawnSync(recipe.cmd, recipe.args, {
+        env: { ...process.env, BASH_ENV: startupFile },
+      });
+      expect(result.error).toBeUndefined();
+      expect(result.status).toBe(22);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('marks backend CLIs as system-first by default', () => {
     expect(getProviderCliRuntimeSpec('codex').sourcePreferenceDefault).toBe('system-first');
     expect(getProviderCliRuntimeSpec('gemini').sourcePreferenceDefault).toBe('system-first');

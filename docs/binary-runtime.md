@@ -89,6 +89,12 @@ environment's `Path` spelling; cloning that environment and replacing it with an
 empty `PATH` prevents executable resolution. Only POSIX recipes prepend user
 install directories. Windows recipes declare `powershell.exe` in the shared
 provider catalog, which also supplies the copyable installation guidance.
+The catalog's Bash recipes propagate download and installer failures. The shared
+installer confirms that the provider CLI resolves in the caller's environment
+before reporting success. A recipe's nonzero exit can still succeed when it
+makes a previously unavailable CLI resolvable, with the exit status recorded
+in the install log. The Goose resolver checks `GOOSE_BIN_DIR` before the
+default `~/.local/bin` location when PATH has no matching executable.
 
 In current development source, the managed OpenAI Codex installer checks the
 release archive against the publisher's required SHA-256 digest before extraction.

@@ -497,11 +497,13 @@ test('ensureManagedJavaScriptRuntimeCommand serializes concurrent first-run boot
   }
 });
 
-test('installProviderCli runs vendor recipe commands on Windows', async () => {
+test('installProviderCli runs vendor recipe commands with Windows command resolution', {
+  skip: process.platform === 'win32',
+}, async () => {
   const fixture = await createWindowsCommandShimFixture({
-    commandName: 'powershell',
+    commandName: 'powershell.exe',
     commandBody: `#!${process.execPath.replace(/\\/g, '\\\\')}
-process.exit(0);
+require('node:fs').writeFileSync(process.env.VENDOR_FIXTURE_CLI, 'fixture');
 `,
   });
   try {
@@ -515,9 +517,11 @@ process.exit(0);
           PATH: fixture.binDir,
           PATHEXT: '.CMD;.EXE',
           ComSpec: 'cmd.exe',
+          HAPPIER_HOME_DIR: fixture.dir,
+          VENDOR_FIXTURE_CLI: join(fixture.binDir, 'claude.exe'),
         },
       });
-      assert.equal(res.ok, true);
+      assert.equal(res.ok, true, res.ok ? undefined : res.errorMessage);
     });
   } finally {
     await fixture.cleanup();
@@ -543,7 +547,8 @@ test('installProviderCli gives vendor recipes a managed scratch TMPDIR on Unix',
       bashPath,
       `#!/bin/sh
 printf '%s\\n' "${'${TMPDIR:-}'}" > ${JSON.stringify(envLogPath)}
-exit 0
+printf '#!/bin/sh\\nexit 0\\n' > "$VENDOR_FIXTURE_CLI"
+chmod +x "$VENDOR_FIXTURE_CLI"
 `,
       'utf8',
     );
@@ -557,6 +562,7 @@ exit 0
       env: {
         ...process.env,
         HAPPIER_HOME_DIR: homeDir,
+        VENDOR_FIXTURE_CLI: join(binDir, 'claude'),
         PATH: `${binDir}${process.platform === 'win32' ? ';' : ':'}/bin`,
       },
     });
@@ -587,7 +593,8 @@ test('installProviderCli prepends common user bin dirs for vendor recipes on Uni
       bashPath,
       `#!/bin/sh
 printf '%s\\n' "${'${PATH:-}'}" > ${JSON.stringify(envLogPath)}
-exit 0
+printf '#!/bin/sh\\nexit 0\\n' > "$VENDOR_FIXTURE_CLI"
+chmod +x "$VENDOR_FIXTURE_CLI"
 `,
       'utf8',
     );
@@ -601,6 +608,7 @@ exit 0
       env: {
         ...process.env,
         HAPPIER_HOME_DIR: homeDir,
+        VENDOR_FIXTURE_CLI: join(binDir, 'claude'),
         HOME: homeDir,
         PATH: `${binDir}:/bin`,
       },
@@ -722,7 +730,10 @@ test('installProviderCli writes default install logs under HAPPIER_HOME instead 
     await mkdir(binDir, { recursive: true });
 
     const bashPath = join(binDir, 'bash');
-    await writeFile(bashPath, '#!/bin/sh\nexit 0\n', 'utf8');
+    await writeFile(bashPath, `#!/bin/sh
+printf '#!/bin/sh\\nexit 0\\n' > "$VENDOR_FIXTURE_CLI"
+chmod +x "$VENDOR_FIXTURE_CLI"
+`, 'utf8');
     await chmod(bashPath, 0o755);
 
     const res = await installProviderCli({
@@ -733,6 +744,7 @@ test('installProviderCli writes default install logs under HAPPIER_HOME instead 
       env: {
         ...process.env,
         HAPPIER_HOME_DIR: homeDir,
+        VENDOR_FIXTURE_CLI: join(binDir, 'claude'),
         PATH: `${binDir}:/bin`,
       },
     });

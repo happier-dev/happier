@@ -35,6 +35,42 @@ function runCommandFrom(mock: SpawnSyncShapedMock): typeof runCommandCapture {
 const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
 
 describe('installProviderCli vendor_recipe execution gating', () => {
+  it.each([
+    { existing: false, status: 0, installs: false, succeeds: false },
+    { existing: true, status: 22, installs: false, succeeds: false },
+    { existing: false, status: 1, installs: true, succeeds: true },
+  ])('checks vendor installation availability ($existing/$status/$installs)', async ({ existing, status, installs, succeeds }) => {
+    const home = await mkdtemp(join(tmpdir(), 'happier-vendor-install-result-'));
+    try {
+      const platform = resolvePlatformFromNodePlatform(process.platform);
+      if (!platform) throw new Error('Unsupported provider install platform');
+      const bin = join(home, '.local', 'bin');
+      const installer = join(bin, platform === 'win32' ? 'powershell.exe' : 'bash');
+      const cli = join(bin, platform === 'win32' ? 'goose.exe' : 'goose');
+      mkdirSync(bin, { recursive: true });
+      await writeFile(installer, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      if (existing) await writeFile(cli, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+      const result = await installProviderCli({
+        providerId: 'goose', platform, skipIfInstalled: false, allowVendorRecipeExecution: true,
+        env: { HOME: home, USERPROFILE: home, PATH: bin, HAPPIER_HOME_DIR: home },
+        deps: {
+          // Substitute the vendor installer process and let the real resolver recheck its output.
+          runCommand: async () => {
+            if (installs) await writeFile(cli, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+            return { kind: 'exited', status, signal: null, stdout: '', stderr: status === 22 ? 'download failed' : '' };
+          },
+        },
+      });
+      expect(result).toMatchObject(succeeds
+        ? { ok: true, alreadyInstalled: false }
+        : { ok: false, errorCode: 'command-failed' });
+      if (existing) expect(result).toMatchObject({ errorMessage: expect.stringContaining('download failed') });
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it.skipIf(process.platform === 'win32')('preserves a Windows Path-only environment when executing a vendor recipe', async () => {
     const homeDir = await mkdtemp(join(tmpdir(), 'happier-vendor-windows-path-'));
     if (!originalPlatformDescriptor) throw new Error('Expected configurable platform');
@@ -43,13 +79,13 @@ describe('installProviderCli vendor_recipe execution gating', () => {
       // A real harmless executable stands in for the vendor's OS process. The
       // install owner, PATH resolution and child-process capture remain real.
       const executable = join(homeDir, 'powershell.exe');
-      await writeFile(executable, '#!/bin/sh\nprintf vendor-process-started\n', 'utf8');
+      await writeFile(executable, '#!/bin/sh\nprintf vendor-process-started\nprintf fixture > "$VENDOR_FIXTURE_CLI"\n', 'utf8');
       await chmod(executable, 0o755);
       delete process.env.PATH;
       Object.defineProperty(process, 'platform', { ...originalPlatformDescriptor, value: 'win32' });
       const result = await installProviderCli({
         providerId: 'droid', platform: 'win32',
-        env: { Path: homeDir, HAPPIER_HOME_DIR: homeDir },
+        env: { Path: homeDir, HAPPIER_HOME_DIR: homeDir, VENDOR_FIXTURE_CLI: join(homeDir, 'droid.exe') },
         logDir: homeDir, skipIfInstalled: false, allowVendorRecipeExecution: true,
       });
       expect(result.ok, result.ok ? undefined : result.errorMessage).toBe(true);

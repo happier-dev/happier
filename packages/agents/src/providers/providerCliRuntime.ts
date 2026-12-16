@@ -118,8 +118,9 @@ export type ProviderCliRuntimeSpec = Readonly<{
   nativeUpdate?: ProviderCliNativeUpdateSpec | null;
 }>;
 
-function bashCurlPipe(url: string): ProviderCliInstallCommand {
-  return { cmd: 'bash', args: ['-lc', `curl -fsSL ${url} | bash`] };
+function bashCurlPipe(url: string, installerShell = 'bash'): ProviderCliInstallCommand {
+  // An empty input after a failed download can otherwise look like a successful install.
+  return { cmd: 'bash', args: ['-lc', `set -o pipefail; curl -fsSL ${url} | ${installerShell}`] };
 }
 
 function powershellInstall(command: string): ProviderCliInstallCommand {
@@ -129,12 +130,10 @@ function powershellInstall(command: string): ProviderCliInstallCommand {
   };
 }
 
-// pipefail: a failed download otherwise leaves `bash` reading nothing and exiting 0, which the
-// installer would report as a successful install.
-const GOOSE_UNIX_INSTALL: ProviderCliInstallCommand = {
-  cmd: 'bash',
-  args: ['-lc', 'set -o pipefail; curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | CONFIGURE=false bash'],
-};
+const GOOSE_UNIX_INSTALL = bashCurlPipe(
+  'https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh',
+  'CONFIGURE=false bash',
+);
 
 export const PROVIDER_CLI_RUNTIME_SPECS: Readonly<Record<AgentId, ProviderCliRuntimeSpec>> = {
   claude: {
@@ -568,9 +567,11 @@ export const PROVIDER_CLI_RUNTIME_SPECS: Readonly<Record<AgentId, ProviderCliRun
     id: 'goose',
     title: 'goose CLI',
     binaryName: 'goose',
-    // The official installers place the binary in ~/.local/bin (download_cli.sh) and
-    // %USERPROFILE%\.local\bin (download_cli.ps1).
-    knownCommandCandidates: [{ kind: 'homeBinDir', relativeDir: '.local/bin' }],
+    // Both official installers honor GOOSE_BIN_DIR and default to the user's .local/bin.
+    knownCommandCandidates: [
+      { kind: 'envBinDir', envVar: 'GOOSE_BIN_DIR', relativeDir: '.' },
+      { kind: 'homeBinDir', relativeDir: '.local/bin' },
+    ],
     sourcePreferenceDefault: 'system-first',
     managedInstall: null,
     manualInstallKind: 'vendor_recipe',

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -58,6 +58,29 @@ describe('resolveProviderCliManagedCommandPath', () => {
 });
 
 describe('resolveProviderCliCommandCandidates', () => {
+  it('finds a Goose executable or symlink in its configured installer directory outside PATH', () => {
+    const root = mkdtempSync(join(tmpdir(), 'happier-goose-vendor-resolution-'));
+    const binDir = join(root, 'vendor bin');
+    const launcher = join(binDir, process.platform === 'win32' ? 'goose.exe' : 'goose');
+    try {
+      mkdirSync(launcher, { recursive: true });
+      const env = { HOME: root, USERPROFILE: root, PATH: '', GOOSE_BIN_DIR: binDir };
+      expect(resolveProviderCliCommand('goose', { processEnv: env })).toBeNull();
+
+      rmSync(launcher, { recursive: true });
+      writeFileSync(launcher, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      expect(resolveProviderCliCommand('goose', { processEnv: env })).toEqual({ source: 'system', command: launcher });
+      if (process.platform !== 'win32') {
+        const target = join(root, 'goose executable');
+        renameSync(launcher, target);
+        symlinkSync(target, launcher);
+        expect(resolveProviderCliCommand('goose', { processEnv: env })).toEqual({ source: 'system', command: launcher });
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('finds Pi vendor-managed launchers outside PATH and preserves source selection', () => {
     const root = mkdtempSync(join(tmpdir(), 'happier-pi-managed-resolution-'));
     const binaryName = process.platform === 'win32' ? 'pi.cmd' : 'pi';
