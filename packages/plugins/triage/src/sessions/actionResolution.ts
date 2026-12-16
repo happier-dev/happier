@@ -1,6 +1,6 @@
 import { isPluginError, type JsonValue, type PluginCancellationOptions, type PluginContributionRef } from '@happier-dev/plugin-sdk';
 import { ProtocolLaunchProfilePlacementPreferenceV1Schema, ProtocolLaunchProfileCheckoutPreferenceV1Schema } from '@happier-dev/plugin-sdk/protocol';
-import type { TriageSourceWorkflowSubjectV1, TriageSessionHandoffInputV1 } from '@happier-dev/triage-protocol/v1';
+import type { TriageSourceInstanceRefV1, TriageSourceWorkflowSubjectV1, TriageSessionHandoffInputV1 } from '@happier-dev/triage-protocol/v1';
 import { TriageReadActionsResultV1Schema } from '../actions/actionsCatalogProtocol.js';
 import { TRIAGE_READ_SESSION_HANDOFF_CHOICES_ACTION_REF_V1 } from '@happier-dev/triage-protocol/v1';
 import { planTriageOfferableActionsV1, planTriageOfferedActionsV1, type TriageActionV1 } from '../settings/actions.js';
@@ -17,13 +17,23 @@ export function resolveTriageActionPlacementFromRegistryV1(
     profile: TriageActionProfilePreferencesV1 | undefined,
     repository: TriageForgeIdentityV1 | undefined,
     registry: Awaited<ReturnType<typeof readTriageProjectRegistryV1>> | undefined,
+    reviewSource?: TriageSourceInstanceRefV1['source'],
 ) {
     const projects = registry?.status === 'read' ? registry.projects : [];
-    return { ...resolveTriageActionPlacementV1({
+    const placement = resolveTriageActionPlacementV1({
         workspaceMode: action.workspaceMode, profile, forge: repository,
         projects,
         registryComplete: registry?.status === 'read' && registry.complete,
-    }), ...(registry?.status === 'unavailable' && registry.failure !== undefined ? { failure: registry.failure } : {}) };
+    });
+    const repositoryIdentificationFailure = placement.kind === 'prefill' && placement.candidates.length === 0
+        && registry?.status === 'read' && repository !== undefined && reviewSource !== undefined
+        ? registry.repositoryIdentificationFailures?.find((failure) => failure.providerKind === repository.kind
+            && failure.hostingSignIn.purpose.consumer.pluginId === reviewSource.pluginId)
+        : undefined;
+    return { ...placement,
+        ...(registry?.status === 'unavailable' && registry.failure !== undefined ? { failure: registry.failure } : {}),
+        ...(repositoryIdentificationFailure === undefined ? {} : { repositoryIdentificationFailure }),
+    };
 }
 
 /** All configured starts consult the same current project/placement owner. */
@@ -33,12 +43,13 @@ export async function readTriageActionPlacementV1(
     profile: TriageActionProfilePreferencesV1 | undefined,
     repository: TriageForgeIdentityV1 | undefined,
     options?: PluginCancellationOptions,
+    reviewSource?: TriageSourceInstanceRefV1['source'],
 ) {
     // Manual choices are loaded by the host picker. Automatic placement needs a repository.
     const registry = repository === undefined
         ? undefined
         : await readTriageProjectRegistryV1(host, options);
-    return resolveTriageActionPlacementFromRegistryV1(action, profile, repository, registry);
+    return resolveTriageActionPlacementFromRegistryV1(action, profile, repository, registry, reviewSource);
 }
 
 /**

@@ -5549,6 +5549,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.rejected.preparedWorkspaceEntryMismatch": "L’espai de treball de revisió seleccionat no pertanyia a aquesta pull request; per això no s’ha iniciat res.",
   "plugins.triage.surface.session.rejected.referenceOnly": "Aquesta acció no funciona en una còpia de treball, així que no s’hi ha iniciat.",
   "plugins.triage.surface.session.rejected.selectedProject": "Aquesta acció necessita el projecte que has seleccionat, i amb la teva tria no n’ha tornat cap.",
+  "plugins.triage.surface.session.repositoryHostingSignIn": "Tria un compte",
+  "plugins.triage.surface.session.repositoryHostingSignInRequired": "Happier no pot trobar una còpia de treball d’aquest repositori fins que no triïs un compte per a l’accés als repositoris. Tria’n un i torna a començar.",
   "plugins.triage.surface.session.resumeFailedIn": "No s’ha pogut lliurar a {session}: no s’ha pogut reprendre. Torna-ho a enviar quan s’estigui executant.",
   "plugins.triage.surface.session.review": "Revisa",
   "plugins.triage.surface.session.reviewLinkPending": "L’enllaç de la sol·licitud de canvis encara no s’ha adjuntat. Torneu a prémer l’acció de revisió per adjuntar-lo.",

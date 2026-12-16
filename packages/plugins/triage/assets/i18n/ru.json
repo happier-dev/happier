@@ -92,6 +92,8 @@
   "plugins.triage.surface.session.creationFailed": "Не удалось создать сессию.",
   "plugins.triage.surface.session.workspaceUnavailable": "Сейчас не удалось подготовить рабочую область для проверки. Ничего не создано.",
   "plugins.triage.surface.session.workspaceRefused": "Для этой записи не удалось подготовить рабочую область для проверки, поэтому ничего не создано.",
+  "plugins.triage.surface.session.repositoryHostingSignInRequired": "Happier не найдёт рабочую копию этого репозитория, пока вы не выберете аккаунт для доступа к репозиториям. Выберите его и начните снова.",
+  "plugins.triage.surface.session.repositoryHostingSignIn": "Выбрать аккаунт",
   "plugins.triage.surface.session.newSessionUnsupported": "Этот экран не может открыть окно новой сессии, поэтому ничего не запущено.",
   "plugins.triage.surface.session.newSessionUnavailable": "Окно новой сессии не выбрало то, с чего можно начать сессию.",
   "plugins.triage.surface.session.dispatchFailed": "Ничего не запущено: этот экран не смог связаться с запрошенной сессией.",

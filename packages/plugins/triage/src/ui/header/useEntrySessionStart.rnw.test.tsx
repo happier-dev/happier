@@ -263,6 +263,13 @@ async function mountProbe(input: Readonly<{
     linkedSession?: Readonly<{ sessionId: string; serverId?: string; machineId: string; path: string }>;
     projects?: readonly TriageProjectCandidateV1[];
     cancelPlacement?: boolean;
+    repositoryIdentificationFailures?: readonly Readonly<{
+        providerKind: string;
+        code: string;
+        requestId?: string;
+        hostingSignIn: Readonly<{ service: Readonly<{ pluginId: string; localId: string }>;
+            purpose: Readonly<{ consumer: Readonly<{ pluginId: string; localId: string }>; purpose: string }> }>;
+    }>[];
     cancelDraft?: boolean;
     missingRevisionRead?: 'ready' | 'refused';
     profilePlacement?: TriageActionProfilePreferencesV1['placement'];
@@ -329,7 +336,10 @@ async function mountProbe(input: Readonly<{
                 if (actionId === 'entries/read-detail-v1' && input.missingRevisionRead) {
                     return { kind: 'read', instance: testkitConfiguredInstance(), linkedSessions: [] };
                 }
-                if (actionId === 'projects.list') return { items: projects, truncated: false };
+                if (actionId === 'projects.list') return { items: projects, truncated: false,
+                    ...(input.repositoryIdentificationFailures === undefined ? {}
+                        : { repositoryIdentificationFailures: input.repositoryIdentificationFailures }),
+                };
                 if (actionId === 'session.open') {
                     comparisonOpens.push(actionInput);
                     return null;
@@ -780,6 +790,42 @@ describe('single-entry compose checkout handoff', () => {
         expect(seeds).toEqual([]);
         expect(startInputs).toEqual([]);
         expect(phase).toEqual({ kind: 'idle' });
+    });
+
+    it('offers the separate hosting sign-in when Review Start cannot identify a checkout', async () => {
+        const repository = { kind: 'gitlab', deployment: 'https://gitlab.example.test', repository: 'qa/fixture' } as const;
+        const service = { pluginId: 'happier.scm.forge.gitlab', localId: 'gitlab-account' };
+        const hostingSignIn = { service, purpose: {
+            consumer: { pluginId: service.pluginId, localId: 'gitlab' },
+            purpose: 'authentication',
+        } };
+        const code = 'plugin_host_access_resource_not_selected';
+        const source = { pluginId: service.pluginId, localId: 'gitlab-forge' };
+        const entryRef = { ...ENTRY_REF, source, collisionScope: 'qa/fixture', entryId: '7' };
+        const { fixture, actionCalls } = await mountProbe({
+            request: { ...PREPARED_REVIEW_SEND_REQUEST, repository, entryRef,
+                sourceInstance: { ...START_REQUEST.sourceInstance, source },
+                action: { ...PREPARED_REVIEW_SEND_REQUEST.action,
+                    actionId: 'review', target: { kind: 'reviewStart', promptInvocationId: null,
+                        seededFallbackInstruction: 'Review this change.' } },
+            },
+            projects: [{ projectKey: { id: 'existing-checkout' }, serverId: 'server-a', machineId: 'machine-a',
+                rootPath: '/workspaces/fixture', worktrees: [], reachable: true }],
+            repositoryIdentificationFailures: [
+                { providerKind: 'gitlab', code, requestId: 'scm-identification-7', hostingSignIn },
+            ],
+        });
+        await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Compose in worktree' })); });
+        await settle();
+        expect(actionCalls).toEqual(['sessions.spawn.profiles.list', 'projects.list']);
+        expect(phase).toMatchObject({
+            kind: 'unavailable', reason: 'repositoryHostingSignInRequired',
+            failure: { codes: [code], requestId: 'scm-identification-7', hostingSignIn },
+        });
+        expect(draftRequests).toEqual([]);
+        expect(preparedSelections).toEqual([]);
+        expect(startInputs).toEqual([]);
+        expect(seeds).toEqual([]);
     });
 
     it('keeps preparation diagnostic identifiers in the mounted unavailable phase', async () => {

@@ -14,6 +14,7 @@ import type {
     SessionRuntimeIssueV1} from "@happier-dev/protocol/sessions/control/runtimeIssueV1";
 import type {
     ScmBackendId} from "@happier-dev/protocol/scm";
+import type { ScmRepositoryIdentificationFailureV1 } from '@happier-dev/protocol/scm/workingSnapshot';
 import type {
     ScmHostingProviderRef,
     ScmPullRequestStatusProjection} from "@happier-dev/protocol/scm/pullRequests";
@@ -544,6 +545,7 @@ export interface ScmWorkingSnapshot {
     stashCount?: number;
     operationState?: ScmOperationState | null;
     hostingProvider?: ScmHostingProviderRef | null;
+    repositoryIdentificationFailures?: readonly ScmRepositoryIdentificationFailureV1[];
     pullRequestStatus?: ScmPullRequestStatusProjection | null;
     hasConflicts: boolean;
     entries: ScmWorkingEntry[];

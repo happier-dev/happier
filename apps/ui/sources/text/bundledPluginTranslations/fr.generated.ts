@@ -5549,6 +5549,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.rejected.preparedWorkspaceEntryMismatch": "L’espace de travail de revue sélectionné n’appartenait pas à cette pull request ; rien n’a donc été lancé.",
   "plugins.triage.surface.session.rejected.referenceOnly": "Cette action ne fonctionne pas dans une copie de travail, elle n’y a donc pas été lancée.",
   "plugins.triage.surface.session.rejected.selectedProject": "Cette action a besoin du projet que tu as sélectionné, et aucun n’est revenu avec ton choix.",
+  "plugins.triage.surface.session.repositoryHostingSignIn": "Choisir un compte",
+  "plugins.triage.surface.session.repositoryHostingSignInRequired": "Happier ne peut pas trouver de copie de travail de ce dépôt tant que vous n’avez pas choisi de compte pour l’accès aux dépôts. Choisissez-en un, puis relancez.",
   "plugins.triage.surface.session.resumeFailedIn": "Impossible de livrer à {session} : elle n’a pas pu reprendre. Renvoyez-le une fois qu’elle tourne.",
   "plugins.triage.surface.session.review": "Relire",
   "plugins.triage.surface.session.reviewLinkPending": "Le lien de la demande de fusion n’est pas encore joint. Relancez l’action de revue pour le joindre.",

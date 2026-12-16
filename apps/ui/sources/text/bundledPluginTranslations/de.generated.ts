@@ -5549,6 +5549,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.rejected.preparedWorkspaceEntryMismatch": "Der ausgewählte Review-Arbeitsbereich gehörte nicht zu diesem Pull Request. Es wurde nichts gestartet.",
   "plugins.triage.surface.session.rejected.referenceOnly": "Diese Aktion funktioniert nicht in einem Checkout und wurde deshalb auch nicht in einem gestartet.",
   "plugins.triage.surface.session.rejected.selectedProject": "Diese Aktion benötigt das ausgewählte Projekt, aber zu deiner Auswahl wurde kein Projekt zurückgegeben.",
+  "plugins.triage.surface.session.repositoryHostingSignIn": "Konto wählen",
+  "plugins.triage.surface.session.repositoryHostingSignInRequired": "Happier findet keinen Checkout dieses Repositorys, bis du ein Konto für den Repository-Zugriff wählst. Wähle eins und starte dann erneut.",
   "plugins.triage.surface.session.resumeFailedIn": "Zustellung an {session} fehlgeschlagen: Sie konnte nicht fortgesetzt werden. Sende es erneut, sobald sie läuft.",
   "plugins.triage.surface.session.review": "Review",
   "plugins.triage.surface.session.reviewLinkPending": "Der Pull-Request-Link ist noch nicht angehängt. Wähle die Review-Aktion erneut, um ihn anzuhängen.",

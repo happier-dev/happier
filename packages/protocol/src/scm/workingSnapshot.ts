@@ -1,9 +1,14 @@
+import { ExternalActionRequestIdV1Schema } from '../actions/externalActionRequestId.js';
+import { QualifiedConnectedAccountPurposeV1Schema } from '../connect/connectedAccountPurposeIdentity.js';
+import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
 import { ScmBackendIdSchema } from './backendIdentity.js';
 import { ScmDefaultBranchPushPolicySchema } from './defaultBranchPushPolicy.js';
 import { ScmDiffAreaSchema } from './diffArea.js';
+import { ScmHostingProviderKindSchema } from './hostingProviderKind.js';
 import { ScmOperationStateSchema } from './operationState.js';
 import { ScmWorktreeMergeStatusSchema } from './worktrees.js';
 export * from './operationState.js';
@@ -170,6 +175,23 @@ export type ScmRemoteInfo = z.infer<typeof ScmRemoteInfoSchema>;
 export const ScmSnapshotDetailSchema = lazyZodSchema(() => z.enum(['summary', 'facts']));
 export type ScmSnapshotDetail = z.infer<typeof ScmSnapshotDetailSchema>;
 
+/** The already declared Connected Accounts destination for the missing SCM selection. */
+const repositoryHostingSignIn = lazyZodSchema(() => z.strictObject({
+  service: asProtocolZod(PluginContributionIdentityV1Schema),
+  purpose: QualifiedConnectedAccountPurposeV1Schema,
+}));
+export type ScmRepositoryHostingSignInV1 = z.infer<typeof repositoryHostingSignIn>;
+export const ScmRepositoryHostingSignInV1Schema = projectZodProtocolSchema(repositoryHostingSignIn);
+
+/** This does not identify a remote. The configured deployment inventory was unavailable. */
+export const ScmRepositoryIdentificationFailureV1Schema = lazyZodSchema(() => z.strictObject({
+  providerKind: ScmHostingProviderKindSchema,
+  code: z.literal('plugin_host_access_resource_not_selected'),
+  requestId: z.optional(ExternalActionRequestIdV1Schema),
+  hostingSignIn: repositoryHostingSignIn,
+}));
+export type ScmRepositoryIdentificationFailureV1 = z.infer<typeof ScmRepositoryIdentificationFailureV1Schema>;
+
 export const ScmWorkingSnapshotSchema = lazyZodSchema(() => z.object({
   projectKey: z.string(),
   fetchedAt: z.number().check(z.int()),
@@ -199,6 +221,7 @@ export const ScmWorkingSnapshotSchema = lazyZodSchema(() => z.object({
   operationState: z.optional(z.nullable(ScmOperationStateSchema)),
   operationStateVersion: z.optional(z.literal(1)),
   hostingProvider: z.optional(z.nullable(ScmHostingProviderRefSchema)),
+  repositoryIdentificationFailures: z.optional(z.array(ScmRepositoryIdentificationFailureV1Schema)),
   pullRequestStatus: z.optional(z.nullable(ScmPullRequestStatusProjectionSchema)),
   hasConflicts: z.boolean(),
   entries: z.array(ScmWorkingEntrySchema),

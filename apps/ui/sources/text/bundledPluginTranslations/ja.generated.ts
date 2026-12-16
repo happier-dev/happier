@@ -5549,6 +5549,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.rejected.preparedWorkspaceEntryMismatch": "選択したレビュー用ワークスペースはこのプルリクエストのものではなかったため、何も開始されませんでした。",
   "plugins.triage.surface.session.rejected.referenceOnly": "このアクションは作業コピーでは動作しないため、その中では開始されませんでした。",
   "plugins.triage.surface.session.rejected.selectedProject": "このアクションには選択したプロジェクトが必要ですが、その選択でプロジェクトは返りませんでした。",
+  "plugins.triage.surface.session.repositoryHostingSignIn": "アカウントを選択",
+  "plugins.triage.surface.session.repositoryHostingSignInRequired": "リポジトリへのアクセスに使うアカウントを選ぶまで、Happier はこのリポジトリのチェックアウトを見つけられません。アカウントを選んでから、もう一度開始してください。",
   "plugins.triage.surface.session.resumeFailedIn": "{session} に届けられませんでした: 再開できませんでした。実行中になったらもう一度送信してください。",
   "plugins.triage.surface.session.review": "レビュー",
   "plugins.triage.surface.session.reviewLinkPending": "プルリクエストのリンクはまだ添付されていません。レビューアクションをもう一度押して添付してください。",

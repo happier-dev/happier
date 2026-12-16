@@ -103,6 +103,8 @@ export function mapProtocolSnapshotToUiSnapshot(
         stashCount: snapshot.stashCount ?? 0,
         operationState: snapshot.operationState ?? null,
         hostingProvider: snapshot.hostingProvider == null ? null : ScmHostingProviderRefSchema.parse(snapshot.hostingProvider),
+        ...(snapshot.repositoryIdentificationFailures === undefined ? {}
+            : { repositoryIdentificationFailures: snapshot.repositoryIdentificationFailures }),
         pullRequestStatus: snapshot.pullRequestStatus == null ? null : ScmPullRequestStatusProjectionSchema.parse(snapshot.pullRequestStatus),
         hasConflicts: snapshot.hasConflicts,
         entries: snapshot.entries.map(mapProtocolEntryToUiEntry),

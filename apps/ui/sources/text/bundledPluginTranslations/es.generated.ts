@@ -5549,6 +5549,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.rejected.preparedWorkspaceEntryMismatch": "El espacio de trabajo de revisión seleccionado no pertenecía a esta pull request, así que no se inició nada.",
   "plugins.triage.surface.session.rejected.referenceOnly": "Esta acción no funciona en una copia de trabajo, así que no se inició en una.",
   "plugins.triage.surface.session.rejected.selectedProject": "Esta acción necesita el proyecto que seleccionaste, y no volvió ninguno con tu elección.",
+  "plugins.triage.surface.session.repositoryHostingSignIn": "Elegir cuenta",
+  "plugins.triage.surface.session.repositoryHostingSignInRequired": "Happier no puede encontrar una copia de trabajo de este repositorio hasta que elijas una cuenta para el acceso a repositorios. Elige una y vuelve a empezar.",
   "plugins.triage.surface.session.resumeFailedIn": "No se pudo entregar a {session}: no pudo reanudarse. Vuelve a enviarlo cuando esté en marcha.",
   "plugins.triage.surface.session.review": "Revisar",
   "plugins.triage.surface.session.reviewLinkPending": "El enlace de la solicitud de cambios aún no está adjunto. Pulsa de nuevo la acción de revisión para adjuntarlo.",

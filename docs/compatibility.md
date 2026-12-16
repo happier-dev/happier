@@ -12724,6 +12724,14 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, a working SCM snapshot and its Projects List projection can
+carry a typed repository-identification refusal and the Connected Accounts
+purpose that can resolve it. Review Start carries the same purpose in its
+existing failure response. The SCM addition is optional. The closed Projects
+List and Triage Action replies use matching Protocol, SDK, plugin, and App
+versions under the unpublished direct cut. The observation is transient and
+does not change Project records or stored Review data.
+
 In unreleased 0.3, the closed private requester invocation can carry the
 existing Agent Session caller identity, with Account automation authority.
 The CLI preserves that caller through requester Settings admission and child

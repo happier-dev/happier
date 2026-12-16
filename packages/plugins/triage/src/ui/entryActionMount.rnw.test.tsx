@@ -268,8 +268,8 @@ type Harness = Readonly<{
     /** Set false to make the reader close the host's New Session surface. */
     setDraftSettles: (settles: boolean) => void;
     draftSettles: () => boolean;
-    /** What `projects.list` answers, and whether it admits it truncated. */
-    setRegistry: (registry: Readonly<{ items: readonly unknown[]; truncated: boolean }>) => void;
+    /** What `projects.list` answers, whether it admits it truncated, and any checkout it could not identify. */
+    setRegistry: (registry: Readonly<{ items: readonly unknown[]; truncated: boolean; repositoryIdentificationFailures?: readonly unknown[] }>) => void;
     /** The configured catalogue this mount reads, when the test pins one. */
     setActions: (actions: readonly unknown[] | null) => void;
     /** What the Launch Profile catalogue answers. */
@@ -315,7 +315,7 @@ function createHarness(options: Readonly<{
     const comparisonOpens: unknown[] = [];
     const formalReviewReady = options.formalReviewReady === true;
     let draftSettles = true;
-    let registry: Readonly<{ items: readonly unknown[]; truncated: boolean }> = {
+    let registry: Readonly<{ items: readonly unknown[]; truncated: boolean; repositoryIdentificationFailures?: readonly unknown[] }> = {
         items: [],
         truncated: false,
     };
@@ -541,6 +541,8 @@ let draftsOpened = 0;
 let draftSeeds: unknown[] = [];
 /** Seeds handed to the host-owned New Session authoring surface. */
 let newSessionSeeds: unknown[] = [];
+/** Every request this mount made to the host's Connected Accounts surface. */
+let connectedAccountOpens: unknown[] = [];
 
 async function mountShell(harness: Harness, hostedDetail: boolean | Readonly<{ available: boolean }> = false, chooseDraft?: (signal: AbortSignal) => Promise<SessionServerStartSpawnDraftV1 | null>,
     page?: Readonly<{ launchInput?: Parameters<typeof createPluginUiTestkit>[0]['launchInput']; opens?: PluginUiTestkitOpenSurfaceInput[] }>): Promise<PluginUiTestkit> {
@@ -696,6 +698,11 @@ async function mountShell(harness: Harness, hostedDetail: boolean | Readonly<{ a
                 openNewSession: async ({ request }) => {
                     newSessionSeeds.push(request);
                 },
+                // The host-owned Connected Accounts sheet; the reader dismisses it.
+                openConnectedAccounts: async ({ request }) => {
+                    connectedAccountOpens.push(request);
+                    return null;
+                },
                 replacePageLocation: ({ subPath }) => subPath,
                 ...(page?.opens === undefined ? {} : { openSurface: (input: PluginUiTestkitOpenSurfaceInput) => { page.opens!.push(input); } }),
             },
@@ -752,6 +759,7 @@ afterEach(async () => {
     draftsOpened = 0;
     draftSeeds = [];
     newSessionSeeds = [];
+    connectedAccountOpens = [];
     for (const fixture of mounted.splice(0)) await fixture.dispose();
 });
 
@@ -2092,6 +2100,44 @@ describe('the entry action controls on the mounted detail header', () => {
         expect(draftsOpened).toBe(0);
         expect(harness.startRequests).toEqual([]);
         expect(newSessionSeeds).toHaveLength(1);
+    });
+
+    it('offers the separate repository sign-in when a formal review cannot identify any checkout', async () => {
+        const harness = createHarness({ formalReviewReady: true });
+        harness.setActions([{
+            actionId: 'formal-review',
+            label: 'Formal review',
+            enabled: true,
+            appliesTo: ['pullRequest'],
+            profileId: 'profile-1',
+            workspaceMode: 'pull_request',
+            target: { kind: 'reviewStart', promptInvocationId: 'review-prompt' },
+        }]);
+        resolveDirectStart(harness);
+        const hostingSignIn = {
+            service: { pluginId: SOURCE.pluginId, localId: 'example-account' },
+            purpose: { consumer: { pluginId: SOURCE.pluginId, localId: 'example-hosting' }, purpose: 'authentication' },
+        };
+        // The clone is registered, but without its hosting sign-in nothing can say which repository it is.
+        harness.setRegistry({
+            items: [{ projectKey: { id: 'workspace-1' }, serverId: 'server-a', machineId: 'machine-a',
+                rootPath: '/checkouts/repository', label: 'repository', reachable: true, worktrees: [] }],
+            truncated: false,
+            repositoryIdentificationFailures: [{ providerKind: REPOSITORY.kind,
+                code: 'plugin_host_access_resource_not_selected', requestId: 'scm-identification-7', hostingSignIn }],
+        });
+        const shell = await mountShell(harness);
+        await openTheRow(shell);
+
+        await pressAction(shell, 'Formal review');
+        const chooseAccount = await shell.queryByRole('button', { name: 'Choose account' });
+        expect(chooseAccount).toBeDefined();
+        if (!chooseAccount) return;
+        await act(async () => { await shell.press(chooseAccount); });
+
+        expect(connectedAccountOpens).toEqual([hostingSignIn]);
+        expect(harness.startRequests).toEqual([]);
+        expect(draftsOpened).toBe(0);
     });
 
     it('retains the resolved review instructions when a pending formal start is resumed', async () => {

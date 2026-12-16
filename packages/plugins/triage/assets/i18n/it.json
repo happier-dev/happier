@@ -92,6 +92,8 @@
   "plugins.triage.surface.session.creationFailed": "Non è stato possibile creare questa sessione.",
   "plugins.triage.surface.session.workspaceUnavailable": "Al momento non è stato possibile preparare lo spazio di revisione. Non è stato creato nulla.",
   "plugins.triage.surface.session.workspaceRefused": "Non è stato possibile preparare uno spazio di revisione per questa voce, quindi non è stato creato nulla.",
+  "plugins.triage.surface.session.repositoryHostingSignInRequired": "Happier non trova un checkout di questo repository finché non scegli un account per l’accesso ai repository. Scegline uno, poi avvia di nuovo.",
+  "plugins.triage.surface.session.repositoryHostingSignIn": "Scegli account",
   "plugins.triage.surface.session.newSessionUnsupported": "Questa schermata non può aprire la schermata Nuova sessione, quindi non è stato avviato nulla.",
   "plugins.triage.surface.session.newSessionUnavailable": "La schermata Nuova sessione non ha definito nulla da cui avviare una sessione.",
   "plugins.triage.surface.session.dispatchFailed": "Non è stato avviato nulla: questa schermata non è riuscita a raggiungere la sessione richiesta.",

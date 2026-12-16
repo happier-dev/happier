@@ -303,6 +303,7 @@ function renderEntrySessionNotice(
   notice: TriageEntrySessionNoticeV1 | null,
   text: ReturnType<typeof usePluginTranslation>,
   failure = notice?.failure,
+  openHostingSignIn?: (signIn: NonNullable<TriageEntrySessionNoticeV1['hostingSignIn']>) => void,
 ) {
   if (notice === null) return null;
   const label = text(notice.labelKey, notice.label, notice.labelParams);
@@ -314,7 +315,14 @@ function renderEntrySessionNotice(
   // A failure's codes sit behind the line's own quiet Details, so the sentence leads and nothing below outweighs it (N13).
   const details = failure === undefined || failure.codes.length === 0 ? undefined : [...new Set(failure.codes),
     ...(failure.requestId === undefined ? [] : [`${text('plugins.triage.sourceFailure.requestId', 'Request ID')}: ${failure.requestId}`])].join('\n');
-  if (notice.tone === 'attention') return <SurfaceState kind="warning" size="line" title={label} details={details} />;
+  if (notice.tone === 'attention') {
+    const signIn = notice.hostingSignIn;
+    return <SurfaceState kind="warning" size="line" title={label} details={details}
+      {...(signIn === undefined || openHostingSignIn === undefined ? {} : { action: {
+        label: text('plugins.triage.surface.session.repositoryHostingSignIn', 'Choose account'),
+        onPress: () => openHostingSignIn(signIn),
+      } })} />;
+  }
   return details === undefined ? <Status tone={notice.tone} label={label} />
     : <ErrorState layout="line" title={label} details={details} />;
 }
@@ -670,7 +678,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
           onFinished={retireReviewChooser}
         />
       )}
-      {renderEntrySessionNotice(notice, text, sessionFailure)}
+      {renderEntrySessionNotice(notice, text, sessionFailure, (signIn) => { void host.openConnectedAccounts(signIn); })}
       {renderEntrySessionNotice(retainedNotice, text)}
       {sessionFailure === undefined || (notice !== null && (notice.failureCode === undefined || notice.failureDetails !== undefined)) ? null : (
         <PullRequestFailureDetails codes={sessionFailure.codes} requestId={sessionFailure.requestId} />

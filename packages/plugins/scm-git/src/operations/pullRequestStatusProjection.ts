@@ -20,7 +20,8 @@ import type { ResolvedScmHostingProviderRegistry } from '../hostingProviders/typ
 
 type ReadWorktreePullRequestStatuses = NonNullable<WorkspaceIntegrationHandlers['readWorktreePullRequestStatuses']>;
 
-export type PullRequestStatusProjectionRegistry = Pick<ResolvedScmHostingProviderRegistry, 'detectRemote' | 'buildCompareUrl'>;
+export type PullRequestStatusProjectionRegistry = Pick<ResolvedScmHostingProviderRegistry, 'detectRemote' | 'buildCompareUrl'>
+    & Partial<Pick<ResolvedScmHostingProviderRegistry, 'diagnostics'>>;
 
 export async function resolveDefaultPullRequestStatusProjectionRegistry(): Promise<ResolvedScmHostingProviderRegistry> {
     const currentServices = readCurrentScmHostingProviderRuntimeServices();
@@ -93,9 +94,16 @@ export function projectPullRequestStatus(input: Readonly<{
         repoRootPath: input.snapshot.repo.rootPath ?? input.snapshot.projectKey,
         provider,
     }, scope) : null);
-    const snapshot = defaultBranch && !input.snapshot.repo.defaultBranch
-        ? { ...input.snapshot, repo: { ...input.snapshot.repo, defaultBranch } }
-        : input.snapshot;
+    let snapshot = input.snapshot;
+    if (snapshot.repositoryIdentificationFailures !== undefined) {
+        const { repositoryIdentificationFailures: _previousFailures, ...current } = snapshot;
+        snapshot = current;
+    }
+    if (defaultBranch && !snapshot.repo.defaultBranch) {
+        snapshot = { ...snapshot, repo: { ...snapshot.repo, defaultBranch } };
+    }
+    const repositoryIdentificationFailures = provider === null && snapshot.repo.remotes.some(readRemoteUrl)
+        ? registry?.diagnostics?.flatMap((diagnostic) => diagnostic.repositoryIdentificationFailure ?? []) : undefined;
     const headBranch = snapshot.branch.head;
     const baseBranch = resolvePullRequestBaseBranch(snapshot);
 
@@ -103,6 +111,7 @@ export function projectPullRequestStatus(input: Readonly<{
         return {
             ...snapshot,
             hostingProvider: provider,
+            ...(!repositoryIdentificationFailures?.length ? {} : { repositoryIdentificationFailures }),
             pullRequestStatus: {
                 provider,
                 headBranch,

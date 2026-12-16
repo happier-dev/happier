@@ -25,16 +25,18 @@ function workspaceRef(overrides: Partial<WorkspaceRefV1> = {}): WorkspaceRefV1 {
 
 function stateWith(input: Readonly<{
     refs: WorkspaceRefV1[];
-    snapshotByRoot: Readonly<Record<string, { hostingProvider: ScmHostingProviderRef; repo: object }>>;
+    snapshotByRoot: Readonly<Record<string, { hostingProvider: ScmHostingProviderRef | null; repo: object;
+        repositoryIdentificationFailures?: readonly unknown[] }>>;
 }>) {
     applyProjectAccountRowsFixture(storage, { workspaceRefs: input.refs });
-    for (const [rootPath, { hostingProvider }] of Object.entries(input.snapshotByRoot)) {
+    for (const [rootPath, { hostingProvider, repositoryIdentificationFailures }] of Object.entries(input.snapshotByRoot)) {
         const snapshot = ScmWorkingSnapshotSchema.parse({
             projectKey: `machine-1:${rootPath}`, fetchedAt: 1,
             repo: { isRepo: true, rootPath, backendId: 'git', mode: '.git' },
             capabilities: createScmCapabilities(),
             branch: { head: 'main', upstream: null, ahead: 0, behind: 0, detached: false },
             hasConflicts: false, entries: [],
+            ...(repositoryIdentificationFailures === undefined ? {} : { repositoryIdentificationFailures }),
             totals: { includedFiles: 0, pendingFiles: 0, untrackedFiles: 0, includedAdded: 0,
                 includedRemoved: 0, pendingAdded: 0, pendingRemoved: 0 },
         });
@@ -97,6 +99,30 @@ describe('projects.list forge identity', () => {
      * deployments that both hold `DefaultCollection/api/web` are one identity
      * and a one-click launch lands in the wrong company's checkout.
      */
+    it('forwards a checkout identification refusal and drops it after the Project reopens with a resolved repository', async () => {
+        const checkout = workspaceRef();
+        const service = { pluginId: 'happier.scm.forge.gitlab', localId: 'gitlab-account' };
+        const failure = { providerKind: 'gitlab', code: 'plugin_host_access_resource_not_selected',
+            hostingSignIn: { service, purpose: { consumer: { pluginId: service.pluginId, localId: 'gitlab' },
+                purpose: 'authentication' } },
+        };
+        stateWith({ refs: [checkout], snapshotByRoot: {
+            [checkout.rootPath]: { hostingProvider: null, repo: {}, repositoryIdentificationFailures: [failure] },
+        } });
+        const before = await listProjectsForActions({ includeUnlisted: true });
+        expect(before.items[0]?.forge).toBeUndefined();
+        expect(before).toMatchObject({ repositoryIdentificationFailures: [failure] });
+        const deployment = 'https://gitlab.example.test:39763';
+        stateWith({ refs: [checkout], snapshotByRoot: {
+            [checkout.rootPath]: { hostingProvider: hostingProvider({ id: 'happier.scm.forge.gitlab/gitlab',
+                kind: 'gitlab', displayName: 'GitLab', baseUrl: deployment, nameWithOwner: 'qa/fixture',
+            }), repo: {} },
+        } });
+        const after = await listProjectsForActions({ includeUnlisted: true });
+        expect(after).not.toHaveProperty('repositoryIdentificationFailures');
+        expect(after.items[0]?.forge).toEqual({ kind: 'gitlab', deployment, repository: 'qa/fixture' });
+    });
+
     it('reports the canonical deployment beside the provider id and repository', async () => {
         stateWith({
             refs: [workspaceRef()],

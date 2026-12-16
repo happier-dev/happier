@@ -92,6 +92,8 @@
   "plugins.triage.surface.session.creationFailed": "このセッションを作成できませんでした。",
   "plugins.triage.surface.session.workspaceUnavailable": "現在レビュー用ワークスペースを準備できませんでした。何も作成されていません。",
   "plugins.triage.surface.session.workspaceRefused": "この項目のレビュー用ワークスペースを準備できなかったため、何も作成されていません。",
+  "plugins.triage.surface.session.repositoryHostingSignInRequired": "リポジトリへのアクセスに使うアカウントを選ぶまで、Happier はこのリポジトリのチェックアウトを見つけられません。アカウントを選んでから、もう一度開始してください。",
+  "plugins.triage.surface.session.repositoryHostingSignIn": "アカウントを選択",
   "plugins.triage.surface.session.newSessionUnsupported": "この画面では新規セッション画面を開けないため、何も開始されませんでした。",
   "plugins.triage.surface.session.newSessionUnavailable": "新規セッション画面は、セッションを開始できる対象を確定しませんでした。",
   "plugins.triage.surface.session.dispatchFailed": "何も開始されませんでした: この画面は要求したセッションに到達できませんでした。",

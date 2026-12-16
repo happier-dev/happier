@@ -10,6 +10,7 @@ import { ScmHostingProviderKindSchema } from '@happier-dev/protocol/scm/pullRequ
 import type { ScmHostingProviderContribution, ScmHostingProviderKind } from '@happier-dev/protocol';
 import type {
     HostingProviderResolvedRemote,
+    HostingProviderRegistryDiagnostic,
     HostingProviderPullRequestCheckoutCapability,
     HostingProviderPullRequestsCapability,
     HostingProviderRepositoryCloneCapability,
@@ -38,12 +39,7 @@ export type ScmHostingProviderRuntimeBinding = Readonly<{
     registration: ScmHostingProviderRuntimeRegistration;
 }>;
 
-type ScmHostingProviderRegistryDiagnostic = Readonly<{
-    code: string;
-    message: string;
-    pluginId?: string;
-    providerId?: string;
-}>;
+type ScmHostingProviderRegistryDiagnostic = HostingProviderRegistryDiagnostic;
 
 type ResolvedScmHostingProvider = ScmHostingProviderDescriptor & Readonly<{
     runtime?: ScmHostingProviderRuntimeBinding;
@@ -67,6 +63,7 @@ type ResolvedScmHostingProvider = ScmHostingProviderDescriptor & Readonly<{
 export type ScmHostingProviderConfiguredDeployments = Readonly<{
     bases: readonly string[];
     status: 'complete' | 'truncated' | 'unavailable';
+    repositoryIdentificationFailure?: HostingProviderRegistryDiagnostic['repositoryIdentificationFailure'];
 }>;
 
 type ScmHostingProviderRemoteDetectionInput = Readonly<{
@@ -186,6 +183,7 @@ function createIncompleteScmHostingProviderConfiguredDeploymentsDiagnostic(param
     pluginId?: string;
     providerId: string;
     status: 'truncated' | 'unavailable';
+    repositoryIdentificationFailure?: HostingProviderRegistryDiagnostic['repositoryIdentificationFailure'];
 }>): ScmHostingProviderRegistryDiagnostic {
     const pluginId = params.pluginId?.trim() || 'unknown';
     return params.status === 'truncated'
@@ -200,6 +198,8 @@ function createIncompleteScmHostingProviderConfiguredDeploymentsDiagnostic(param
             pluginId,
             providerId: params.providerId,
             message: `SCM hosting provider '${params.providerId}' from plugin '${pluginId}' could not read its configured Connected Account deployments`,
+            ...(params.repositoryIdentificationFailure === undefined ? {}
+                : { repositoryIdentificationFailure: params.repositoryIdentificationFailure }),
         };
 }
 
@@ -541,6 +541,7 @@ export function createScmHostingProviderRegistry(params: Readonly<{
                 pluginId: provider.pluginId,
                 providerId: provider.id,
                 status: configuredDeployments.status,
+                repositoryIdentificationFailure: configuredDeployments.repositoryIdentificationFailure,
             }));
         }
         providersById.set(qualifiedId, Object.freeze({

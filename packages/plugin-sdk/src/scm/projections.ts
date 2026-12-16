@@ -43,6 +43,18 @@ export const ScmFileAtRevisionResponseSchema: {
 import type { ScmComparisonSource, ScmRevisionRangeV1 } from './comparisonSource.js';
 export type { ScmComparisonSource, ScmRevisionRangeV1 } from './comparisonSource.js';
 import type { ProtocolComposableSchema } from '../protocol/protocolFacade.js';
+import {
+    ScmRepositoryHostingSignInV1Schema as canonicalRepositoryHostingSignIn,
+    ScmRepositoryIdentificationFailureV1Schema as canonicalRepositoryIdentificationFailure,
+    type ScmRepositoryHostingSignInV1,
+    type ScmRepositoryIdentificationFailureV1,
+} from '@happier-dev/protocol/scm/workingSnapshot';
+export type { ScmRepositoryIdentificationFailureV1, ScmRepositoryHostingSignInV1 };
+export const ScmRepositoryHostingSignInV1Schema: ProtocolComposableSchema<ScmRepositoryHostingSignInV1> = canonicalRepositoryHostingSignIn;
+export const ScmRepositoryIdentificationFailureV1Schema: {
+    parse(value: unknown): ScmRepositoryIdentificationFailureV1;
+    safeParse(value: unknown): { success: true; data: ScmRepositoryIdentificationFailureV1 } | { success: false; error: unknown };
+} = canonicalRepositoryIdentificationFailure;
 export const ScmFileViewedStateV1Schema: ProtocolComposableSchema<ScmFileViewedStateV1> = canonicalFileViewedState;
 export const ScmFileViewedReadResultV1Schema: ProtocolComposableSchema<ScmFileViewedReadResultV1> = canonicalFileViewedRead;
 export const ScmFileViewedSetResultV1Schema: ProtocolComposableSchema<ScmFileViewedSetResultV1> = canonicalFileViewedSet;

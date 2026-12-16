@@ -8,6 +8,7 @@ import type {
     ScmPullRequestReference,
     ScmPullRequestState,
     ScmPullRequestSummary,
+    ScmRepositoryIdentificationFailureV1,
 } from './projections.js';
 import type { PluginJsonValueV2 } from '../identity.js';
 import type { ConnectedAccountRef } from '../connectedAccounts.js';
@@ -150,6 +151,7 @@ export type HostingProviderRegistryDiagnostic = Readonly<{
     message: string;
     pluginId?: string;
     providerId?: string;
+    repositoryIdentificationFailure?: ScmRepositoryIdentificationFailureV1;
 }>;
 
 export type HostingProviderResolvedProvider = HostingProviderDescriptor;

@@ -4,7 +4,7 @@ import { projectWorkspaceRefV1, workspaceAddressFromRefV2, type SessionProjectKe
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from '../workspaces/workspaceSyncTopology.js';
 import { isManagedWorkspaceRefV2, QualifiedProjectKeyV1Schema, WorkspaceAddressV2Schema, WorkspaceRefV2MachineWriteSchema } from '../workspaces/workspaceRefV1.js';
 import { ProjectAccountWorkspaceRefKeyV1Schema } from './workspaceRefKeyV1.js';
-import { ScmWorktreeSchema } from '../scm/workingSnapshot.js';
+import { ScmRepositoryIdentificationFailureV1Schema, ScmWorktreeSchema } from '../scm/workingSnapshot.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js';
@@ -28,6 +28,7 @@ export const ProjectsListOutputV1Schema = lazyZodSchema(() => {
       worktrees: z.array(z.strictObject({ path: worktree.path, branch: worktree.branch,
         isCurrent: worktree.isCurrent, isMain: z.nonoptional(worktree.isMain) })),
     })),
+    repositoryIdentificationFailures: z.optional(z.array(ScmRepositoryIdentificationFailureV1Schema)),
     truncated: z.boolean(),
     coverage: z.enum(['complete', 'partial', 'unknown']),
   });

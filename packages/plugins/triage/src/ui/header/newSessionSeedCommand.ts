@@ -3,6 +3,7 @@ import type {
     OpenNewSessionOptions,
 } from '@happier-dev/plugin-sdk/ui';
 import { defineProtocolArray, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
+import { ScmRepositoryHostingSignInV1Schema } from '@happier-dev/plugin-sdk/scm';
 import { openSessionInputAuthoringV1, projectSessionInputLifecycleFailureV1 } from '@happier-dev/plugin-sdk/sessions';
 import { TriageSourceFailureV1Schema } from '@happier-dev/triage-protocol/v1';
 
@@ -28,6 +29,7 @@ export type TriageNewSessionSeedV1 = Readonly<OpenNewSessionRequest>;
 
 export const TriageNewSessionFailureV1Schema = defineProtocolObject({
     codes: defineProtocolArray(defineProtocolString()), requestId: defineProtocolString().optional(),
+    hostingSignIn: ScmRepositoryHostingSignInV1Schema.optional(),
 }, { policy: 'closed' });
 export type TriageNewSessionFailureV1 = ReturnType<typeof TriageNewSessionFailureV1Schema.parse>;
 

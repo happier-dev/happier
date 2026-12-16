@@ -92,6 +92,8 @@
   "plugins.triage.surface.session.creationFailed": "Diese Session konnte nicht erstellt werden.",
   "plugins.triage.surface.session.workspaceUnavailable": "Der Review-Arbeitsbereich konnte gerade nicht vorbereitet werden. Es wurde nichts erstellt.",
   "plugins.triage.surface.session.workspaceRefused": "Für diesen Eintrag konnte kein Review-Arbeitsbereich vorbereitet werden. Es wurde nichts erstellt.",
+  "plugins.triage.surface.session.repositoryHostingSignInRequired": "Happier findet keinen Checkout dieses Repositorys, bis du ein Konto für den Repository-Zugriff wählst. Wähle eins und starte dann erneut.",
+  "plugins.triage.surface.session.repositoryHostingSignIn": "Konto wählen",
   "plugins.triage.surface.session.newSessionUnsupported": "Diese Ansicht kann New Session nicht öffnen. Es wurde nichts gestartet.",
   "plugins.triage.surface.session.newSessionUnavailable": "In New Session wurde nichts ausgewählt, womit eine Session gestartet werden kann.",
   "plugins.triage.surface.session.dispatchFailed": "Es wurde nichts gestartet: Diese Ansicht konnte die angeforderte Session nicht erreichen.",

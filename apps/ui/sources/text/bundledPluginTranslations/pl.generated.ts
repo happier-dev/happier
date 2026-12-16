@@ -5549,6 +5549,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.rejected.preparedWorkspaceEntryMismatch": "Wybrany obszar roboczy przeglądu nie należał do tego pull requesta, więc nic nie uruchomiono.",
   "plugins.triage.surface.session.rejected.referenceOnly": "Ta akcja nie działa w kopii roboczej, więc nie została w niej uruchomiona.",
   "plugins.triage.surface.session.rejected.selectedProject": "Ta akcja potrzebuje wybranego przez Ciebie projektu, a z Twoim wyborem żaden nie wrócił.",
+  "plugins.triage.surface.session.repositoryHostingSignIn": "Wybierz konto",
+  "plugins.triage.surface.session.repositoryHostingSignInRequired": "Happier nie znajdzie kopii roboczej tego repozytorium, dopóki nie wybierzesz konta do dostępu do repozytoriów. Wybierz je, a potem zacznij ponownie.",
   "plugins.triage.surface.session.resumeFailedIn": "Nie udało się dostarczyć do: {session} — sesji nie udało się wznowić. Wyślij ponownie, gdy będzie działać.",
   "plugins.triage.surface.session.review": "Przejrzyj",
   "plugins.triage.surface.session.reviewLinkPending": "Link do pull requesta nie jest jeszcze dołączony. Użyj ponownie akcji przeglądu, aby go dołączyć.",

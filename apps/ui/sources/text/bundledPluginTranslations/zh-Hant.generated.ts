@@ -5549,6 +5549,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.rejected.preparedWorkspaceEntryMismatch": "所選審查工作區不屬於此提取要求，因此未啟動任何項目。",
   "plugins.triage.surface.session.rejected.referenceOnly": "此操作不在工作副本中執行，因此沒有在其中啟動。",
   "plugins.triage.surface.session.rejected.selectedProject": "此操作需要你選擇的專案，但你的選擇沒有帶回任何專案。",
+  "plugins.triage.surface.session.repositoryHostingSignIn": "選擇帳號",
+  "plugins.triage.surface.session.repositoryHostingSignInRequired": "在你為儲存庫存取選擇帳號之前，Happier 找不到此儲存庫的簽出。請選擇一個帳號，然後重新開始。",
   "plugins.triage.surface.session.resumeFailedIn": "無法送達 {session}：它未能恢復。待它執行後再傳送一次。",
   "plugins.triage.surface.session.review": "審查",
   "plugins.triage.surface.session.reviewLinkPending": "提取要求連結尚未附加。再次點選審查動作即可附加。",

@@ -5549,6 +5549,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.rejected.preparedWorkspaceEntryMismatch": "The selected review workspace did not belong to this pull request, so nothing was started.",
   "plugins.triage.surface.session.rejected.referenceOnly": "This action does not work in a checkout, so it was not started in one.",
   "plugins.triage.surface.session.rejected.selectedProject": "This action needs the project you selected, and no project came back with your choice.",
+  "plugins.triage.surface.session.repositoryHostingSignIn": "Choose account",
+  "plugins.triage.surface.session.repositoryHostingSignInRequired": "Happier can’t find a checkout of this repository until you choose an account for repository access. Choose one, then start again.",
   "plugins.triage.surface.session.resumeFailedIn": "Couldn’t deliver to {session}: it could not resume. Send it again once it’s running.",
   "plugins.triage.surface.session.review": "Review",
   "plugins.triage.surface.session.reviewLinkPending": "The pull request link is not attached yet. Press the Review action again to attach it.",

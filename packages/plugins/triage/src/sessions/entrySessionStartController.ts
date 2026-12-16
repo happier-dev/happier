@@ -204,6 +204,7 @@ const mintRandomCreationKey: TriageSessionCreationKeyMintV1 = mintTriageOpaqueId
  */
 export type TriageEntrySessionStartUnavailableReasonV1 =
     | 'handoffOutcomeUnknown'
+    | 'repositoryHostingSignInRequired'
     /** This mount cannot open the host's New Session surface at all. */
     | 'newSessionUnsupported'
     /** It could not be opened, or settled something no start can be built from. */
@@ -589,7 +590,8 @@ export function createTriageEntrySessionStartController(
         request: TriageEntrySessionStartRequestV1,
         preferences: Parameters<typeof resolveTriageActionPlacementV1>[0]['profile'],
     ) => {
-        return readTriageActionPlacementV1(host, request.action, preferences, request.repository);
+        return readTriageActionPlacementV1(host, request.action, preferences, request.repository, undefined,
+            request.action.target.kind === 'reviewStart' ? request.sourceInstance.source : undefined);
     };
 
     /**
@@ -957,9 +959,18 @@ export function createTriageEntrySessionStartController(
                 const placement = preference.directory
                     ? null
                     : prefetchedRegistry !== undefined || request.repository === undefined
-                        ? resolveTriageActionPlacementFromRegistryV1(action, preferences, request.repository, prefetchedRegistry)
+                        ? resolveTriageActionPlacementFromRegistryV1(action, preferences, request.repository, prefetchedRegistry,
+                            action.target.kind === 'reviewStart' ? request.sourceInstance.source : undefined)
                         : await resolvePlacement({ ...request, action }, preferences);
                 if (retired.current) return;
+                const identificationFailure = placement?.repositoryIdentificationFailure;
+                if (request.settlement === undefined && identificationFailure !== undefined) {
+                    const { code, requestId, hostingSignIn } = identificationFailure;
+                    setPhase(unavailable('repositoryHostingSignInRequired', {
+                        codes: [code], ...(requestId === undefined ? {} : { requestId }), hostingSignIn,
+                    }));
+                    return;
+                }
 
                 // 3. The one-click launch (`PLAN.md` §0a A5). A resolved place
                 //    to run plus a profile whose Agent the host inventory

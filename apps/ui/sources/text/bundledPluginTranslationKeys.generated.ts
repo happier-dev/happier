@@ -5547,6 +5547,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.session.rejected.preparedWorkspaceEntryMismatch'
     | 'plugins.triage.surface.session.rejected.referenceOnly'
     | 'plugins.triage.surface.session.rejected.selectedProject'
+    | 'plugins.triage.surface.session.repositoryHostingSignIn'
+    | 'plugins.triage.surface.session.repositoryHostingSignInRequired'
     | 'plugins.triage.surface.session.resumeFailedIn'
     | 'plugins.triage.surface.session.review'
     | 'plugins.triage.surface.session.reviewLinkPending'
@@ -11475,6 +11477,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.session.rejected.preparedWorkspaceEntryMismatch",
   "plugins.triage.surface.session.rejected.referenceOnly",
   "plugins.triage.surface.session.rejected.selectedProject",
+  "plugins.triage.surface.session.repositoryHostingSignIn",
+  "plugins.triage.surface.session.repositoryHostingSignInRequired",
   "plugins.triage.surface.session.resumeFailedIn",
   "plugins.triage.surface.session.review",
   "plugins.triage.surface.session.reviewLinkPending",

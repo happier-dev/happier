@@ -5549,6 +5549,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.rejected.preparedWorkspaceEntryMismatch": "Выбранная рабочая область для проверки не относилась к этому pull request, поэтому ничего не запущено.",
   "plugins.triage.surface.session.rejected.referenceOnly": "Это действие не работает в рабочей копии, поэтому оно не было в ней запущено.",
   "plugins.triage.surface.session.rejected.selectedProject": "Этому действию нужен выбранный вами проект, но с вашим выбором проект не вернулся.",
+  "plugins.triage.surface.session.repositoryHostingSignIn": "Выбрать аккаунт",
+  "plugins.triage.surface.session.repositoryHostingSignInRequired": "Happier не найдёт рабочую копию этого репозитория, пока вы не выберете аккаунт для доступа к репозиториям. Выберите его и начните снова.",
   "plugins.triage.surface.session.resumeFailedIn": "Не удалось доставить в «{session}»: сеанс не возобновился. Отправьте снова, когда он будет запущен.",
   "plugins.triage.surface.session.review": "Проверить",
   "plugins.triage.surface.session.reviewLinkPending": "Ссылка на пул-реквест ещё не прикреплена. Нажмите кнопку проверки ещё раз, чтобы прикрепить её.",

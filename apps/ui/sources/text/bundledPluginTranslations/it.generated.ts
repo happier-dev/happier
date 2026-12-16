@@ -5549,6 +5549,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.rejected.preparedWorkspaceEntryMismatch": "Lo spazio di lavoro di revisione selezionato non apparteneva a questa pull request, quindi non è stato avviato nulla.",
   "plugins.triage.surface.session.rejected.referenceOnly": "Questa azione non funziona in una copia di lavoro, quindi non è stata avviata in una.",
   "plugins.triage.surface.session.rejected.selectedProject": "Questa azione ha bisogno del progetto che hai selezionato, e con la tua scelta non ne è tornato nessuno.",
+  "plugins.triage.surface.session.repositoryHostingSignIn": "Scegli account",
+  "plugins.triage.surface.session.repositoryHostingSignInRequired": "Happier non trova un checkout di questo repository finché non scegli un account per l’accesso ai repository. Scegline uno, poi avvia di nuovo.",
   "plugins.triage.surface.session.resumeFailedIn": "Impossibile consegnare a {session}: non è riuscita a riprendere. Invialo di nuovo quando è in esecuzione.",
   "plugins.triage.surface.session.review": "Rivedi",
   "plugins.triage.surface.session.reviewLinkPending": "Il link della pull request non è ancora allegato. Premi di nuovo l’azione di revisione per allegarlo.",

@@ -1,4 +1,6 @@
 export type { GitFileLineage } from './comparisonOutput.js';
+export type { ScmRepositoryIdentificationFailureV1, ScmRepositoryHostingSignInV1 } from './projections.js';
+export { ScmRepositoryIdentificationFailureV1Schema, ScmRepositoryHostingSignInV1Schema } from './projections.js';
 export { gitlabRepositoryEventSourceInstanceId } from './projections.js';
 export type { ScmFileViewedFile, ScmFileViewedSnapshot, ScmFileViewedSource, ScmFileViewedRequest } from './fileViewedSource.js';
 export { UNKNOWN_SCM_FILE_VIEWED, IDLE_SCM_FILE_VIEWED } from './fileViewedSource.js';

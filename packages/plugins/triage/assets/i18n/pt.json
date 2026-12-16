@@ -92,6 +92,8 @@
   "plugins.triage.surface.session.creationFailed": "Não foi possível criar esta sessão.",
   "plugins.triage.surface.session.workspaceUnavailable": "Não foi possível preparar o espaço de revisão neste momento. Nada foi criado.",
   "plugins.triage.surface.session.workspaceRefused": "Não foi possível preparar um espaço de revisão para esta entrada, por isso nada foi criado.",
+  "plugins.triage.surface.session.repositoryHostingSignInRequired": "O Happier não consegue encontrar uma cópia de trabalho deste repositório até escolher uma conta para o acesso aos repositórios. Escolha uma e comece de novo.",
+  "plugins.triage.surface.session.repositoryHostingSignIn": "Escolher conta",
   "plugins.triage.surface.session.newSessionUnsupported": "Este ecrã não pode abrir o ecrã de nova sessão, por isso nada foi iniciado.",
   "plugins.triage.surface.session.newSessionUnavailable": "O ecrã de nova sessão não definiu nada a partir do qual iniciar uma sessão.",
   "plugins.triage.surface.session.dispatchFailed": "Nada foi iniciado: este ecrã não conseguiu alcançar a sessão que pediu.",

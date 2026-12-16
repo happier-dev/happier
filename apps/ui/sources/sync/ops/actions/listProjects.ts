@@ -2,6 +2,7 @@ import { readProjectRepositoryIdentityV1 } from '@/sync/domains/widgets/projectW
 import { projectProjectListV1 } from '@happier-dev/protocol/workspaces';
 import type { ScmHostingRepositoryIdentityV1 } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
+import type { ScmRepositoryIdentificationFailureV1 } from '@happier-dev/protocol/scm/workingSnapshot';
 import type { ProjectsListOutputV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
 
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -91,6 +92,7 @@ function readProjects(params: Parameters<typeof listProjectsForActions>[0], open
         : null;
 
     const items: ProjectsListItem[] = [];
+    let identificationFailures: Map<string, ScmRepositoryIdentificationFailureV1> | undefined;
     const rows = openedRows ?? readCurrentProjectAccountRows(state);
     const home = params.serverId ?? rows?.scope.serverId ?? activeServerId;
     if (rows && resolveServerProfileScopeIdForIdentifier(rows.scope.serverId) !== resolveServerProfileScopeIdForIdentifier(home)) {
@@ -119,6 +121,13 @@ function readProjects(params: Parameters<typeof listProjectsForActions>[0], open
         const snapshot = scope && readSnapshot ? readSnapshot(scope) : null;
         const forge = readProjectRepositoryIdentityV1({ checkout: ref, snapshot });
         if (placementPage?.repository !== undefined && !sameScmHostingRepositoryIdentity(placementPage.repository, forge)) continue;
+        if (!placementPage && forge === null && snapshot?.repositoryIdentificationFailures) {
+            for (const failure of snapshot.repositoryIdentificationFailures) {
+                const { consumer } = failure.hostingSignIn.purpose;
+                identificationFailures ??= new Map();
+                identificationFailures.set(`${consumer.pluginId}/${consumer.localId}`, failure);
+            }
+        }
         items.push({
             ...item,
             reachable: scope ? isWorkspaceScopeReachableFromState(state, scope, activeServerId, rows?.scope ?? null) : null,
@@ -127,5 +136,6 @@ function readProjects(params: Parameters<typeof listProjectsForActions>[0], open
         });
     }
     return { items, truncated: projected.truncated, coverage: projected.coverage,
+        ...(identificationFailures === undefined ? {} : { repositoryIdentificationFailures: [...identificationFailures.values()] }),
         ...(nextOffset === undefined ? {} : { nextOffset }) };
 }

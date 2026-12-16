@@ -49,6 +49,8 @@ export type TriageEntrySessionNoticeV1 = Readonly<{
   failureCode?: string;
   failureDetails?: ProtocolJsonValue;
   failure?: TriageNewSessionFailureV1;
+  /** The separate repository-hosting sign-in the notice offers to open; pressing the action again then retries. */
+  hostingSignIn?: NonNullable<TriageNewSessionFailureV1['hostingSignIn']>;
 }>;
 
 /** Who a send went to, so its notice can name the Session (N13); the caller resolves the name from it. */
@@ -367,6 +369,16 @@ function unavailableNotice(reason: string, failure?: Extract<TriageEntrySessionS
     case 'handoffOutcomeUnknown':
       return notice('warning', 'plugins.triage.surface.session.handoffOutcomeUnknown',
         'Happier could not confirm this action’s outcome. Check your Sessions for any work already started.');
+    case 'repositoryHostingSignInRequired': {
+      // Repository hosting signs in apart from the PRs & Issues connection, and nothing finds this pull request's
+      // checkout until it does. The notice opens that one sign-in; the reader presses the action again afterwards.
+      const described = notice(
+        'attention',
+        'plugins.triage.surface.session.repositoryHostingSignInRequired',
+        'Happier can\u2019t find a checkout of this repository until you choose an account for repository access. Choose one, then start again.',
+      );
+      return failure?.hostingSignIn === undefined ? described : Object.freeze({ ...described, hostingSignIn: failure.hostingSignIn });
+    }
     case 'newSessionUnsupported':
       return notice(
         'warning',

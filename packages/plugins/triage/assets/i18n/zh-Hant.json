@@ -92,6 +92,8 @@
   "plugins.triage.surface.session.creationFailed": "無法建立此工作階段。",
   "plugins.triage.surface.session.workspaceUnavailable": "目前無法準備審查工作區。未建立任何內容。",
   "plugins.triage.surface.session.workspaceRefused": "無法為此項目準備審查工作區，因此未建立任何內容。",
+  "plugins.triage.surface.session.repositoryHostingSignInRequired": "在你為儲存庫存取選擇帳號之前，Happier 找不到此儲存庫的簽出。請選擇一個帳號，然後重新開始。",
+  "plugins.triage.surface.session.repositoryHostingSignIn": "選擇帳號",
   "plugins.triage.surface.session.newSessionUnsupported": "此畫面無法開啟新增工作階段畫面，因此未啟動任何內容。",
   "plugins.triage.surface.session.newSessionUnavailable": "新增工作階段畫面未決定可用於啟動工作階段的內容。",
   "plugins.triage.surface.session.dispatchFailed": "未啟動任何內容：此畫面無法連上它請求的工作階段。",

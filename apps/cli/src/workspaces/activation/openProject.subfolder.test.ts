@@ -1,4 +1,13 @@
 import axios from 'axios';
+import { writeConnectedAccountPurposeDefault } from '@happier-dev/protocol/account/settings/connected-services';
+import type { QualifiedConnectedAccountPurposeBindingsV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
+import { resolveScmHostingConnectedAccountPurposeV1 } from '@happier-dev/protocol/plugins/contributions/scmHostingProviders';
+import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
+import { GITHUB_SCM_HOSTING_PROVIDER_ID, githubHostingProviderAdapter, PLUGIN_MANIFEST as GITHUB_MANIFEST } from '@happier-dev/plugins-scm-github';
+import { getGitlabSourceEntryAction, GITLAB_TRIAGE_ACTION_IDS, GITLAB_SCM_HOSTING_PROVIDER_ID, gitlabHostingProviderAdapter, PLUGIN_MANIFEST as GITLAB_MANIFEST } from '@happier-dev/plugins-scm-gitlab';
+import { createStubGitlabTransport, GITLAB_TEST_ACCOUNT, gitlabTestConfiguredInstance } from '../../../../../packages/plugins/scm-gitlab/src/triage/testkit/gitlabTriage.test-support';
+import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
+import { createHostScmHostingProviderRuntimeServices } from '@/scm/hostingProviders/runtimeServices';
 import tweetnacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -37,6 +46,7 @@ import {
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { createRegisteredScmBackendAdapter } from '@/scm/pluginBackends/registeredScmBackendAdapter';
 import { createScmBackendRegistry } from '@/scm/registry';
+import { resolveScmSelectionOutcome } from '@/scm/resolveScmSelection';
 import { resolveWorkspaceReplicationSourceInputsWithScmWorkspace } from '@/scm/workspace/workspaceTransferResolution';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { createExternalActionMachineRpcExecution, projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
@@ -317,6 +327,160 @@ describe('openProject with a subfolder the repository lacks', () => {
     } } });
     expect(JSON.stringify(result)).not.toContain('secret');
     OpenProjectResultV1Schema.parse(result);
+  });
+
+  it('identifies a self-managed GitLab MR checkout only after the hosting sign-in is selected and the Project reopens', async () => {
+    const deployment = 'https://gitlab.example.test:39763';
+    const repository = 'qa/fixture';
+    const source = gitlabTestConfiguredInstance({ localInstanceKey: deployment });
+    const transport = createStubGitlabTransport({ origin: deployment, respond: request => {
+      const path = new URL(request.url).pathname;
+      if (path.endsWith('/user')) return { status: 200, body: { id: 8, username: 'viewer' } };
+      if (path.endsWith('/pipelines')) return { status: 200, body: [] };
+      if (path.endsWith('/projects/3/merge_requests/7')) return { status: 200, body: {
+        id: 22, iid: 7, project_id: 3, title: 'Review the registered checkout', state: 'opened',
+        web_url: `${deployment}/${repository}/-/merge_requests/7`, references: { full: `${repository}!7` },
+        source_branch: 'fix-login-padding', target_branch: 'main', author: { id: 8, username: 'viewer' },
+      } };
+      return undefined;
+    } });
+    const entry = await getGitlabSourceEntryAction({ v: 1, instance: source, localRef: {
+      kindId: 'merge-request', collisionScope: `gitlab:${Buffer.from(deployment).toString('base64url')}:3`, entryId: '7',
+    } }, transport.context);
+    expect(entry).toMatchObject({ kind: 'present', repository: { kind: 'gitlab', deployment, repository } });
+    if (entry.kind !== 'present' || !entry.repository) throw new Error('GitLab MR lacks its repository identity');
+
+    const discoveryAccount = GITLAB_TEST_ACCOUNT;
+    const hostingAccount = { ...discoveryAccount, accountId: 'repository-hosting-account' };
+    let persistedBindings: QualifiedConnectedAccountPurposeBindingsV1 = { v: 1, bindings: [{
+      purpose: { consumer: { pluginId: discoveryAccount.service.pluginId, localId: GITLAB_TRIAGE_ACTION_IDS.listInstances },
+        purpose: source.binding.purpose },
+      target: { kind: 'account', account: discoveryAccount },
+    }] };
+    const owner = createConnectedAccountPurposeBindingOwner({
+      store: { read: async () => persistedBindings,
+        update: async () => { throw new Error('Opening a checkout cannot change its sign-in selection'); },
+        subscribe: () => ({ dispose() {} }) },
+      selectTarget: async () => { throw new Error('Opening a checkout cannot select credentials'); },
+      resolveTarget: async target => target.kind === 'account' ? { displayName: 'Connected GitLab', account: target.account } : null,
+      materializeAccount: async () => { throw new Error('Opening an existing checkout cannot materialize credentials'); },
+      assertTargetAccountMaterializable: async () => undefined,
+      projectTargetAccounts: async ({ target }) => {
+        if (target.kind !== 'account' || target.account.accountId !== hostingAccount.accountId) {
+          throw new Error('Checkout inspection requested metadata through the wrong sign-in');
+        }
+        return {
+          status: 'complete', accounts: [{ account: target.account, displayName: 'Connected GitLab', state: 'connected',
+            connectedAccountOrigins: [deployment], connectedAccountBases: [deployment] }],
+        };
+      },
+    });
+    const providers = [
+      { manifest: PluginManifestV2Schema.parse(GITHUB_MANIFEST), id: GITHUB_SCM_HOSTING_PROVIDER_ID, routing: githubHostingProviderAdapter },
+      { manifest: PluginManifestV2Schema.parse(GITLAB_MANIFEST), id: GITLAB_SCM_HOSTING_PROVIDER_ID, routing: gitlabHostingProviderAdapter },
+    ].map(provider => {
+      const definition = provider.manifest.contributes.scmHostingProviders?.[0];
+      if (!definition) throw new Error('Checkout placement requires the declared hosting provider');
+      return { ...provider, definition };
+    });
+    const hostingProviderRuntimeServices = createHostScmHostingProviderRuntimeServices({
+      contributes: {
+        scmHostingProviders: providers.map(({ manifest, definition }) => ({
+          pluginId: manifest.id, id: definition.id, provenance: 'external' as const, source: { kind: 'path' as const }, definition,
+        })),
+        connectedAccountDescriptors: providers.flatMap(({ manifest }) => (manifest.contributes.connectedAccountDescriptors ?? []).map(definition => ({
+          pluginId: manifest.id, provenance: 'external' as const, source: { kind: 'path' as const }, definition,
+        }))),
+      },
+      scmHostingProvidersById: new Map(providers.map(({ manifest, definition, id, routing }) => [id, { pluginId: manifest.id,
+        occurrenceId: 'checkout-placement-fixture', registration: {
+          id: definition.id, adapter: { routing },
+        } }])),
+      resolveConnectedAccountPurposeBindingOwner: () => owner,
+    });
+    const registration = createGitScmBackendRuntimeRegistration();
+    if (!registration.runtime) throw new Error('Git SCM test runtime is unavailable');
+    const registry = createScmBackendRegistry([createRegisteredScmBackendAdapter({
+      definition: { id: 'git', kind: 'git' }, qualifiedId: 'happier.scm.git/git',
+      executableDefinition: registration.runtime, registration, hostingProviderRuntimeServices,
+    })]);
+    const serverId = 'srv_test_home';
+    const machineId = 'machine';
+    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`, encryption: null };
+    const rows: ProjectAccountRowV1[] = [];
+    vi.spyOn(axios, 'get').mockImplementation(plainAccountRead);
+    vi.spyOn(axios, 'post').mockImplementation(createProjectAccountRowsHttpBoundary(rows));
+    const runtime = { serverId, serverHttpBaseUrl: 'https://home.example', machineId, accountId: 'account',
+      registry, readCredentials: async () => credentials };
+    const context: RpcHandlerContext = { signal: new AbortController().signal, callerAuthority: 'present_user',
+      machineAdmission: { actorAccountId: 'account', custodianAccountId: 'account', machineId,
+        installationId: 'installation', role: 'manage', encryptionMode: 'plain' },
+      verifyMachineAdmissionCurrent: async () => true };
+    const checkouts = [
+      { remote: 'https://github.com/qa/fixture.git',
+        repositoryIdentity: { kind: 'github', deployment: 'https://github.com', repository } },
+      { remote: `${deployment}/${repository}.git`, repositoryIdentity: entry.repository },
+    ];
+    const expected = [];
+    for (const checkout of checkouts) {
+      const rootPath = await realpath(await mkdtemp(join(tmpdir(), 'happier-project-mr-placement-')));
+      temporaryRoots.push(rootPath);
+      runGit(rootPath, ['init', '-b', 'fix-login-padding']);
+      runGit(rootPath, ['-c', 'user.name=Test', '-c', 'user.email=test@example.test', 'commit', '--allow-empty', '-m', 'fixture']);
+      runGit(rootPath, ['remote', 'add', 'origin', checkout.remote]);
+      const opened = await runWithRealGitScmRuntime(() => openProject({ serverId, machineId,
+        source: { kind: 'folder', path: rootPath }, materialization: { kind: 'attach' },
+      }, runtime, context));
+      expect(opened).toMatchObject({ kind: 'opened', directory: rootPath });
+      expected.push({ rootPath, machineId, repositoryIdentity: checkout.repositoryIdentity });
+    }
+    const reopened = await readProjectAccountRows({ serverId, serverHttpBaseUrl: runtime.serverHttpBaseUrl,
+      credentials, selection: { kinds: ['workspace-ref'], serverId } });
+    const github = expected[0]!;
+    expect(reopened.workspaceRefs).toContainEqual(expect.objectContaining(github));
+    const gitlab = expected[1]!;
+    const readGitlab = (refs: typeof reopened.workspaceRefs) =>
+      refs.find(ref => ref.rootPath === gitlab.rootPath && ref.machineId === machineId);
+    const before = readGitlab(reopened.workspaceRefs);
+    expect(before).toBeDefined();
+    expect(before?.repositoryIdentity).toBeUndefined();
+
+    const provider = providers.find(candidate => candidate.id === GITLAB_SCM_HOSTING_PROVIDER_ID);
+    if (!provider?.definition.authService) throw new Error('GitLab has no repository hosting sign-in');
+    const { purpose, serviceRefs: [service] } = resolveScmHostingConnectedAccountPurposeV1({ pluginId: provider.manifest.id,
+      localId: provider.definition.id }, provider.definition.authService);
+    async function readStatus(rootPath: string) {
+      return await runWithRealGitScmRuntime(async () => {
+        const selection = await resolveScmSelectionOutcome({ workingDirectory: rootPath, cwd: rootPath, registry });
+        if (selection.kind !== 'selected') throw new Error('Registered Git checkout was not selected');
+        const status = await selection.selection.backend.statusSnapshot({
+          context: selection.context, request: { cwd: rootPath, includeWorktreeStatus: false },
+        });
+        expect(status.success).toBe(true);
+        return status.snapshot;
+      });
+    }
+    const beforeStatus = await readStatus(gitlab.rootPath);
+    expect(beforeStatus).toMatchObject({ repo: { isRepo: true, rootPath: gitlab.rootPath }, hostingProvider: null });
+    expect(await readStatus(github.rootPath)).toMatchObject({ hostingProvider: { kind: 'github' } });
+    expect(beforeStatus).toMatchObject({ repositoryIdentificationFailures: expect.arrayContaining([{
+      code: 'plugin_host_access_resource_not_selected', providerKind: 'gitlab', hostingSignIn: { service, purpose },
+    }]) });
+
+    persistedBindings = writeConnectedAccountPurposeDefault({ purposeBindings: persistedBindings,
+      purpose, target: { kind: 'account', account: hostingAccount },
+    }).connectedAccountPurposeBindingsV1;
+    const reopenedProject = await runWithRealGitScmRuntime(() => openProject({ serverId, machineId,
+      source: { kind: 'folder', path: gitlab.rootPath }, materialization: { kind: 'attach' },
+    }, runtime, context));
+    expect(reopenedProject).toMatchObject({ kind: 'opened', directory: gitlab.rootPath });
+    const after = await readProjectAccountRows({ serverId, serverHttpBaseUrl: runtime.serverHttpBaseUrl,
+      credentials, selection: { kinds: ['workspace-ref'], serverId } });
+    expect(readGitlab(after.workspaceRefs)?.repositoryIdentity).toEqual(entry.repository);
+    const afterStatus = await readStatus(gitlab.rootPath);
+    expect(afterStatus).toMatchObject({ hostingProvider: { kind: 'gitlab', baseUrl: deployment, nameWithOwner: repository } });
+    expect(afterStatus).not.toHaveProperty('repositoryIdentificationFailures');
+    expect(after.workspaceRefs).toContainEqual(expect.objectContaining(github));
   });
 
   it('retains the preparation owner refusal code when Open accepts a checkout with invalid setup', async () => {

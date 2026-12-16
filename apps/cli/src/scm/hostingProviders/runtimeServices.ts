@@ -24,7 +24,8 @@ import {
     sessionProcessEnvironment,
 } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { StablePluginManagedDependenciesHost } from '@/plugins/runtime/invocation/services/managedDependencies';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError, readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
+import { ScmRepositoryIdentificationFailureV1Schema } from '@happier-dev/protocol/scm/workingSnapshot';
 
 import {
     deriveScmHostingProviderConnectedAccountPurposeAuthorization,
@@ -261,13 +262,24 @@ async function resolveScmHostingConfiguredDeployments(
                 ))]),
                 status: listed.status,
             }));
-        } catch {
+        } catch (error) {
             signal.throwIfAborted();
+            const [service] = authorization.serviceRefs;
+            const requestId = readPluginErrorRequestIdV1(error);
+            const recovery = isPluginError(error) && service !== undefined
+                ? ScmRepositoryIdentificationFailureV1Schema.safeParse({
+                    providerKind: provider.definition.kind,
+                    code: error.code,
+                    ...(requestId === undefined ? {} : { requestId }),
+                    hostingSignIn: { service, purpose: authorization.purpose },
+                })
+                : undefined;
             // One provider's unavailable account listing must not fail the whole registry or let
             // another provider inherit its bases — and it must not be read as an empty inventory.
             deploymentsByProviderId.set(providerId, Object.freeze({
                 bases: Object.freeze([]),
                 status: 'unavailable',
+                ...(recovery?.success ? { repositoryIdentificationFailure: recovery.data } : {}),
             }));
         }
     }));

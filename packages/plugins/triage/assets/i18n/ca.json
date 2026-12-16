@@ -92,6 +92,8 @@
   "plugins.triage.surface.session.creationFailed": "No s’ha pogut crear aquesta sessió.",
   "plugins.triage.surface.session.workspaceUnavailable": "Ara mateix no s’ha pogut preparar l’espai de revisió. No s’ha creat res.",
   "plugins.triage.surface.session.workspaceRefused": "No s’ha pogut preparar un espai de revisió per a aquesta entrada, així que no s’ha creat res.",
+  "plugins.triage.surface.session.repositoryHostingSignInRequired": "Happier no pot trobar una còpia de treball d’aquest repositori fins que no triïs un compte per a l’accés als repositoris. Tria’n un i torna a començar.",
+  "plugins.triage.surface.session.repositoryHostingSignIn": "Tria un compte",
   "plugins.triage.surface.session.newSessionUnsupported": "Aquesta pantalla no pot obrir la pantalla de sessió nova, així que no s’ha iniciat res.",
   "plugins.triage.surface.session.newSessionUnavailable": "La pantalla de sessió nova no ha decidit res des d’on iniciar una sessió.",
   "plugins.triage.surface.session.dispatchFailed": "No s’ha iniciat res: aquesta pantalla no ha pogut arribar a la sessió que ha demanat.",

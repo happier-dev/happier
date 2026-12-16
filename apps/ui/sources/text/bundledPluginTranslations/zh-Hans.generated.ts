@@ -5549,6 +5549,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.rejected.preparedWorkspaceEntryMismatch": "所选审查工作区不属于此拉取请求，因此未启动任何内容。",
   "plugins.triage.surface.session.rejected.referenceOnly": "该操作不在工作副本中运行，因此没有在其中启动。",
   "plugins.triage.surface.session.rejected.selectedProject": "该操作需要你选择的项目，但你的选择没有带回任何项目。",
+  "plugins.triage.surface.session.repositoryHostingSignIn": "选择账号",
+  "plugins.triage.surface.session.repositoryHostingSignInRequired": "在你为仓库访问选择账号之前，Happier 找不到此仓库的检出。请选择一个账号，然后重新开始。",
   "plugins.triage.surface.session.resumeFailedIn": "无法送达 {session}：它未能恢复。待它运行后再发送一次。",
   "plugins.triage.surface.session.review": "评审",
   "plugins.triage.surface.session.reviewLinkPending": "拉取请求链接尚未附加。再次点击审查操作即可附加。",

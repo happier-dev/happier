@@ -1,4 +1,5 @@
 import type { JsonValue, PluginCancellationOptions } from '@happier-dev/plugin-sdk';
+import { ScmRepositoryIdentificationFailureV1Schema, type ScmRepositoryIdentificationFailureV1 } from '@happier-dev/plugin-sdk/scm';
 import { ProjectKeyV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import { TriageEntryRepositoryRefV1Schema } from '@happier-dev/triage-protocol/v1';
 
@@ -39,6 +40,7 @@ export type TriageProjectRegistryReadV1 =
     | Readonly<{
         status: 'read';
         projects: readonly TriageProjectCandidateV1[];
+        repositoryIdentificationFailures?: readonly ScmRepositoryIdentificationFailureV1[];
         /**
          * Whether `projects` is the WHOLE registry rather than part of it.
          *
@@ -170,5 +172,11 @@ export async function readTriageProjectRegistryV1(
         if (project === null) dropped = true;
         else projects.push(project);
     }
-    return { status: 'read', projects, complete: result.truncated === false && !dropped };
+    const repositoryIdentificationFailures = Array.isArray(result.repositoryIdentificationFailures)
+        ? result.repositoryIdentificationFailures.flatMap((item) => {
+            const parsed = ScmRepositoryIdentificationFailureV1Schema.safeParse(item);
+            return parsed.success ? [parsed.data] : [];
+        }) : [];
+    return { status: 'read', projects, complete: result.truncated === false && !dropped,
+        ...(repositoryIdentificationFailures.length === 0 ? {} : { repositoryIdentificationFailures }) };
 }
