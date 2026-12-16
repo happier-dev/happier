@@ -112,6 +112,7 @@ export async function persistAcceptedSpawnMarker(params: Readonly<{
       : {}),
     ...(trackedSession.spawnOptions.requesterWorkAttributionV1
       ? { requesterWorkAttributionV1: trackedSession.spawnOptions.requesterWorkAttributionV1 } : {}),
+    ...(trackedSession.scopedSessionRequester ? { scopedSessionRequester: trackedSession.scopedSessionRequester } : {}),
     ...(trackedSession.agentRuntimeDaemonServiceAuthorityFilePath
       ? {
           agentRuntimeDaemonServiceAuthorityFilePath:

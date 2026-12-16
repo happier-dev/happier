@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import { logger } from '@/ui/logger';
 import type { SessionInputLiveWork } from '@/agent/runtime/session/input/_types';
 import type { TrackedSession } from '../types';
@@ -16,7 +18,6 @@ type CachedProjectedSessionItems = Readonly<{
   sessionId: string | undefined;
   activity: SessionInputLiveWork;
   attribution: LiveWorkItemV1['attribution'];
-  attributionMachineId: string | undefined;
   metadata: TrackedSession['happySessionMetadataFromLocalWebhook'];
   metadataPath: string | undefined;
   metadataMachineId: string | undefined;
@@ -28,6 +29,8 @@ type CachedProjectedSessionItems = Readonly<{
 /** Queries the live host rather than deriving idle from a nullable turn marker or process presence. */
 export function createSessionLiveWorkProducer(params: Readonly<{
   readSessions: () => readonly TrackedSession[];
+  /** Whom a tracked Session runs for, when the caller also hosts scoped Sessions. */
+  readRequester?: (tracked: TrackedSession) => TrackedSession['requesterWorkAttributionV1'];
   /** The daemon composition owns exact current requester-safe Session transport. */
   readActivity: (tracked: TrackedSession) => Promise<SessionInputLiveWork>;
   startup?: Pick<ReturnType<typeof createSpawnRequestCoalescer>, 'readInFlightRequests' | 'subscribeChanges'>;
@@ -58,8 +61,8 @@ export function createSessionLiveWorkProducer(params: Readonly<{
   let invalidatedAll = true;
   const projectSessionItems = (tracked: TrackedSession, activity: SessionInputLiveWork): readonly LiveWorkItemV1[] => {
     const sessionId = tracked.happySessionId;
-    const attribution = tracked.requesterWorkAttributionV1 ?? UNKNOWN_ATTRIBUTION;
-    const attributionMachineId = tracked.requesterWorkAttributionV1?.machineId;
+    const requester = params.readRequester ? params.readRequester(tracked) : tracked.requesterWorkAttributionV1;
+    const attribution = requester ?? UNKNOWN_ATTRIBUTION;
     const metadata = tracked.happySessionMetadataFromLocalWebhook;
     const metadataPath = metadata?.path;
     const metadataMachineId = metadata?.machineId;
@@ -70,8 +73,7 @@ export function createSessionLiveWorkProducer(params: Readonly<{
       cached
       && cached.sessionId === sessionId
       && cached.activity === activity
-      && cached.attribution === attribution
-      && cached.attributionMachineId === attributionMachineId
+      && isDeepStrictEqual(cached.attribution, attribution)
       && cached.metadata === metadata
       && cached.metadataPath === metadataPath
       && cached.metadataMachineId === metadataMachineId
@@ -81,7 +83,7 @@ export function createSessionLiveWorkProducer(params: Readonly<{
       return cached.items;
     }
     const candidatePath = metadataPath ?? directory;
-    const machineId = attributionMachineId ?? metadataMachineId;
+    const machineId = requester?.machineId ?? metadataMachineId;
     const workspacePath = candidatePath && machineId
       ? resolveSessionWorkspaceRootForMachine({ metadata, machineId, candidatePath }).machinePath
       : candidatePath;
@@ -93,7 +95,6 @@ export function createSessionLiveWorkProducer(params: Readonly<{
       sessionId,
       activity,
       attribution,
-      attributionMachineId,
       metadata,
       metadataPath,
       metadataMachineId,

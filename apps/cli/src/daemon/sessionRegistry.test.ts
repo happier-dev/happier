@@ -193,6 +193,21 @@ describe('sessionRegistry', () => {
     expect((await listSessionMarkers())[0]).not.toHaveProperty('requesterWorkAttributionV1');
   });
 
+  it('keeps the person a scoped Session runs for through same-process marker rewrites only', async () => {
+    const { listSessionMarkers, writeSessionMarker } = await import('./sessionRegistry');
+    const scopedSessionRequester = { homeServerIdentityId: 'home',
+      attribution: { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'installation' } };
+    const ownership = { trackingKey: legacyPidSessionTrackingKey(12350), pid: 12350, happySessionId: 'scoped-session', processStartTimeMs: 1234 };
+    await writeSessionMarker({ ...ownership, scopedSessionRequester });
+    await writeSessionMarker(ownership);
+    expect((await listSessionMarkers())[0]).toMatchObject({ scopedSessionRequester });
+    await expect(writeSessionMarker({ ...ownership, scopedSessionRequester: { ...scopedSessionRequester,
+      attribution: { ...scopedSessionRequester.attribution, accountId: 'another-guest' } } })).rejects.toThrow('session_marker_requester_attribution_conflict');
+    // Another process under the same key is another Session start.
+    await writeSessionMarker({ ...ownership, processStartTimeMs: 1235 });
+    expect((await listSessionMarkers())[0]).not.toHaveProperty('scopedSessionRequester');
+  });
+
   it('drops retired nested admission fields while preserving the Session marker across an update', async () => {
     const { listSessionMarkers, writeSessionMarker } = await import('./sessionRegistry');
     const ownership = { trackingKey: legacyPidSessionTrackingKey(12348), pid: 12348, happySessionId: 'session', processStartTimeMs: 1234 };

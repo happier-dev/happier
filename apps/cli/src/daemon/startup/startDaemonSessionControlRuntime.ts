@@ -111,7 +111,7 @@ import { readTrackedSessionMaterializedStateObservationBinding } from '../sessio
 import { rm } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { createRequesterSessionAccountContextCustody, findTrackedSessionByHappySessionId, type RequesterSessionAccountContextCustody } from '../sessionEncryption/requesterSessionAccountContextCustody';
+import { createRequesterSessionAccountContextCustody, findTrackedSessionByHappySessionId, readTrackedRequester, type RequesterSessionAccountContextCustody } from '../sessionEncryption/requesterSessionAccountContextCustody';
 
 import { createSessionStartupReadinessHandler } from './sessionStartupReadiness';
 import { CALLER_MACHINE_DRIVE_REACH_PATH_V1, MachineReachV1Schema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
@@ -13250,6 +13250,7 @@ export async function startDaemonSessionControlRuntime(
   };
   const sessionLiveWorkProducer = createSessionLiveWorkProducer({
     startup: spawnRequestCoalescer,
+    readRequester: tracked => readTrackedRequester(tracked, params.serverId),
     readSessions: () => [...params.trackedSessionsByKey.values()],
     readActivity: tracked => readSessionRunnerLiveWork(tracked, shutdownCancellationDomains.daemonWorkSignal),
   });

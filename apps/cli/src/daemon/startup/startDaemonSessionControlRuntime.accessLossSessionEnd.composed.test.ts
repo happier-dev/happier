@@ -14,7 +14,13 @@ import type { StoredCredentials } from '@/persistence';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { withConfiguredDaemonTestHome } from '../testkit/fakeDaemonLifecycle.testkit';
 import { readProcessIdentityByPid } from '../processIdentity';
-import { hashProcessCommand, writeSessionMarker } from '../sessionRegistry';
+import { hashProcessCommand, readSessionMarker, writeSessionMarker } from '../sessionRegistry';
+import { createRunnerIsolationIdentity } from '../agentRuntime/runnerIsolationIdentity';
+import { readOrCreateDeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
+import { createLiveWorkProducerGroup, createManagedActivityInventory, type LiveWorkProducerV1 } from '../lifecycle/managedActivity';
+import { buildTrackedSessionFromMarker } from '../sessions/trackedSessionFromMarker';
+import { persistAcceptedSpawnMarker } from '../spawn/persistAcceptedSpawnMarker';
+import { readScopedSessionRequester } from '../spawn/scopedSessionLaunch';
 import type { TrackedSession } from '../types';
 import { readOrCreateInstallationIdentity } from '../identity/store';
 import { registerSessionLifecycleRpcHandlers } from '@/rpc/handlers/sessionLifecycle';
@@ -60,20 +66,30 @@ it.each([
   // This Machine never held the guest's sign-in: the start their Home signed names them.
   { turn: 'idle', encryptionMode: 'plain', scoped: true },
   { turn: 'stopped', encryptionMode: 'e2ee', scoped: true },
+  // The daemon restarted while the share was withdrawn: the process marker is all that still names them.
+  { turn: 'idle', encryptionMode: 'plain', scoped: true, restartedOn: 'restricted' },
+  { turn: 'stopped', encryptionMode: 'plain', scoped: true, restartedOn: 'full' },
 ] as const)(
-  'ends a withdrawn guest Session ($turn, $encryptionMode Machine, scoped $scoped) without the guest authority the withdrawal removed',
-  async ({ turn, encryptionMode, scoped = false }: Readonly<{
-    turn: 'idle' | 'running' | 'stopped'; encryptionMode: 'plain' | 'e2ee'; scoped?: boolean }>) => {
+  'ends a withdrawn guest Session ($turn, $encryptionMode Machine, scoped $scoped, restarted on $restartedOn) without the guest authority the withdrawal removed',
+  async ({ turn, encryptionMode, scoped = false, restartedOn }: Readonly<{
+    turn: 'idle' | 'running' | 'stopped'; encryptionMode: 'plain' | 'e2ee'; scoped?: boolean; restartedOn?: 'restricted' | 'full' }>) => {
     await withConfiguredDaemonTestHome(
       { prefix: 'access-loss-session-end-' },
       async ({ homeDir }) => {
         const sessions = new Map<SessionTrackingKey, TrackedSession>();
+        const installation = await readOrCreateInstallationIdentity();
         const credentials = {
-          token: 'fixture-owner',
+          token: restartedOn === 'restricted' ? `header.${Buffer.from(JSON.stringify({ sub: 'owner', sid: 'installation-sign-in',
+            restrictedMachine: { v: 1, homeId: 'home-identity', machineId: 'machine', installationId: installation.installationId },
+            provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' } })).toString('base64url')}.signature`
+            : 'fixture-owner',
           encryption: null,
         } satisfies StoredCredentials;
         const custody = createDaemonSessionMutationCustody({ credentials });
-        const installation = await readOrCreateInstallationIdentity();
+        let liveWork: LiveWorkProducerV1 | null = null;
+        const managedActivity = createManagedActivityInventory({ producers: [
+          createLiveWorkProducerGroup(() => liveWork ? [liveWork] : null),
+        ] });
         const sessionId = 'guest-session';
         let raw: ReturnType<typeof createSessionRecordFixture> | undefined;
         vi.spyOn(axios, 'get').mockImplementation(async (url) => {
@@ -142,7 +158,9 @@ it.each([
             receiverOptions = options;
           },
           processEnv: { HAPPIER_DAEMON_SESSION_RESPAWN_ENABLED: '0' },
+          readLiveWorkInventory: managedActivity.read,
         });
+        liveWork = runtime.sessionLiveWorkProducer;
         const rpc = new RpcHandlerManager({
           scopePrefix: 'machine',
           localMachineId: 'machine',
@@ -242,7 +260,7 @@ it.each([
             machineId: 'machine',
             installationId: installation.installationId,
           };
-          const tracked: TrackedSession = {
+          let tracked: TrackedSession = {
             trackingKey: legacyPidSessionTrackingKey(pid),
             pid,
             childProcess: child,
@@ -254,8 +272,34 @@ it.each([
               attribution: { ...requester, serverId: 'home-identity' } } } : { requesterWorkAttributionV1: requester }),
             spawnOptions: { directory: homeDir },
           };
+          if (restartedOn) {
+            // The start the guest's Home signed, and the marker the daemon that ran it left behind.
+            const scopedSessionRequester = readScopedSessionRequester({ token: credentials.token, options: { spawnActionContext: {
+              externalActionExecutionAuthorization: { v: 1, token: 'home-signed-spawn', binding: {
+                actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
+                accountId: 'guest', custodianAccountId: 'owner', serverIdentityId: 'home-identity', machineId: 'machine',
+                installationId: installation.installationId, requestId: 'guest-start', requestEnvelopeDigest: 'a'.repeat(64),
+                target: { kind: 'machine', machineId: 'machine' }, restrictedTarget: true,
+              } } } } });
+            await persistAcceptedSpawnMarker({
+              trackedSession: { ...tracked, scopedSessionRequester, spawnOptions: { directory: homeDir,
+                backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } } },
+              deviceLocalSecretStorage: await readOrCreateDeviceLocalSecretStorage({ path: join(homeDir, 'fixture-secret.key') }),
+            });
+            const marker = await readSessionMarker(tracked.trackingKey);
+            if (!marker) throw new Error('Missing Session marker');
+            tracked = buildTrackedSessionFromMarker({ marker, startedByFallback: 'reattached', reattachedFromDiskMarker: true });
+            const origin = { serverIdentityId: 'home-identity', machineId: 'machine' };
+            // Its next native launch still runs as the guest, with no Home to ask.
+            expect(await createRunnerIsolationIdentity({ signal: new AbortController().signal, serverId: configuration.activeServerId,
+              serverBaseUrl: configuration.apiServerUrl, machineId: 'machine', sessionId, credentials, custodianAccountId: 'owner',
+              tracked, origin, readOrigin: async () => origin, isCurrent: () => true,
+              resolveRuntime: async () => null, releaseRuntime: async () => {},
+            }).resolve()).toEqual({ kind: 'isolated', separationRequired: true,
+              requester: { ...requester, serverId: 'home-identity' } });
+          }
           sessions.set(tracked.trackingKey, tracked);
-          await writeSessionMarker({
+          if (!restartedOn) await writeSessionMarker({
             trackingKey: tracked.trackingKey,
             pid,
             happySessionId: sessionId,
@@ -287,10 +331,10 @@ it.each([
             expect(child.exitCode === null && child.signalCode === null).toBe(true);
             sessions.set(tracked.trackingKey, tracked);
           }
-          const withdrawal = rpc.handleRequest({
+          const askAsHome = (params: object) => rpc.handleRequest({
             method: `machine:${RPC_METHODS.DAEMON_MACHINE_ACCESS_LOSS}`,
             authorization: MACHINE_ACCESS_LOSS_SERVER_ORIGIN,
-            params: { v: 1, subjectAccountId: 'guest' },
+            params: { v: 1, ...params },
             machineAdmission: {
               actorAccountId: 'owner',
               custodianAccountId: 'owner',
@@ -300,6 +344,11 @@ it.each([
               encryptionMode,
             },
           });
+          if (restartedOn) {
+            // On reconnect the Home withdraws from whoever is named here. This stand-in runner answers no read, so coverage stays open.
+            expect(await askAsHome({ kind: 'requesters' })).toMatchObject({ kind: 'requesters', accountIds: ['guest'] });
+          }
+          const withdrawal = askAsHome({ subjectAccountId: 'guest' });
           if (turn === 'stopped') {
             expect(await stopAs('another-guest')).not.toMatchObject({
               status: 'stopped',

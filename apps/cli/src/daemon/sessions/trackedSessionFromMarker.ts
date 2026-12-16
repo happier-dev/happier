@@ -78,6 +78,7 @@ export function buildTrackedSessionFromMarker(params: Readonly<{
     ...(marker.linuxLaunchUnit ? { linuxLaunchUnit: marker.linuxLaunchUnit } : {}),
     ...(marker.requesterWorkAttributionV1
       ? { requesterWorkAttributionV1: marker.requesterWorkAttributionV1 } : {}),
+    ...(marker.scopedSessionRequester ? { scopedSessionRequester: marker.scopedSessionRequester } : {}),
     ...(marker.activeTurnId
       ? { reattachedInterruptedTurnId: marker.activeTurnId }
       : {}),

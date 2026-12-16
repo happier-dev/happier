@@ -64,6 +64,10 @@ const DaemonSessionMarkerSchema = lazyZodSchema(() => z.object({
   cwd: z.optional(z.string()),
   linuxLaunchUnit: z.optional(z.string().check(z.refine(unit => unit.startsWith('happier-') && !unit.includes('/') && unit.endsWith('.scope')))),
   requesterWorkAttributionV1: z.optional(RequesterWorkAttributionStoredReadV1Schema),
+  // The person a scoped Session runs for; this Machine holds no sign-in of theirs.
+  scopedSessionRequester: z.optional(z.strictObject({
+    attribution: RequesterWorkAttributionV1Schema, homeServerIdentityId: z.string().check(z.minLength(1)),
+  })),
   // Legacy positive-classification witness and diagnostic snapshot. Mutable command text is not process generation.
   processCommandHash: z.optional(z.string().check(z.regex(/^[a-f0-9]{64}$/))),
   // Canonical OS process-generation witness paired with the PID.
@@ -536,6 +540,17 @@ async function writeSessionMarkerUnlocked(
     throw new Error('session_marker_requester_attribution_conflict');
   }
   const requesterWorkAttributionV1 = incomingRequesterAttribution ?? existingRequesterAttribution;
+  const existingScopedSessionRequester = existingMarkerFromDisk?.scopedSessionRequester
+    && marker.processStartTimeMs !== undefined
+    && (canonicalAdoptionRequested || sessionMarkerProcessOwnershipMatches(existingMarkerFromDisk, {
+      happySessionId: marker.happySessionId, processStartTimeMs: marker.processStartTimeMs,
+    }))
+      ? existingMarkerFromDisk.scopedSessionRequester : undefined;
+  if (marker.scopedSessionRequester && existingScopedSessionRequester
+    && !isDeepStrictEqual(marker.scopedSessionRequester, existingScopedSessionRequester)) {
+    throw new Error('session_marker_requester_attribution_conflict');
+  }
+  const scopedSessionRequester = marker.scopedSessionRequester ?? existingScopedSessionRequester;
   const retainedLinuxLaunchUnit = existingMarkerFromDisk?.linuxLaunchUnit
     && marker.processStartTimeMs !== undefined
     && (canonicalAdoptionRequested || sessionMarkerProcessOwnershipMatches(existingMarkerFromDisk, {
@@ -567,6 +582,7 @@ async function writeSessionMarkerUnlocked(
     ...(controllerWorkspaceRelaySocketPath ? { controllerWorkspaceRelaySocketPath } : {}),
     ...(marker.linuxLaunchUnit ?? retainedLinuxLaunchUnit ? { linuxLaunchUnit: marker.linuxLaunchUnit ?? retainedLinuxLaunchUnit } : {}),
     ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
+    ...(scopedSessionRequester ? { scopedSessionRequester } : {}),
     ...(preservedConnectedServiceRestartIntent
       ? { connectedServiceRestartIntent: preservedConnectedServiceRestartIntent }
       : {}),
