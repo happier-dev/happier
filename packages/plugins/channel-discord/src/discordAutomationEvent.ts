@@ -7,7 +7,7 @@ import {
   CONVERSATION_CORE_PLUGIN_ID_V1,
   CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
   ConversationProviderConnectionsSnapshotV1Schema,
-  hasCurrentConversationProviderConnectionV1,
+  findCurrentConversationProviderConnectionV1,
 } from '@happier-dev/channels-protocol/v1';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { QualifiedConnectedAccountRefJsonSchema } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -405,11 +405,12 @@ export async function setupDiscordAutomationMessageSource(
       remediation: { kind: 'retry' },
     });
   }
-  if (!hasCurrentConversationProviderConnectionV1({
+  const currentConnection = findCurrentConversationProviderConnectionV1({
     connections: connections.data,
     credentialRef: input.credentialRef,
     providerConnectionKey: createDiscordConnectionKey(identity.applicationId),
-  })) {
+  });
+  if (!currentConnection) {
     throw new PluginError({
       code: 'discord_automation_channels_connection_required',
       message: 'Set up and enable this Discord bot in Channels before watching one of its channels.',
@@ -446,6 +447,7 @@ export async function setupDiscordAutomationMessageSource(
   const label = channel.label?.trim();
   return {
     v: 1,
+    ...(currentConnection.webhookEndpoint ? { webhookDelivery: 'required' as const, webhookEndpoint: currentConnection.webhookEndpoint } : { webhookDelivery: 'disabled' as const }),
     sourceInstanceId: createDiscordAutomationMessageSourceInstanceId(sourceConfig),
     sourceContractVersion: DISCORD_AUTOMATION_MESSAGE_SOURCE_CONTRACT_VERSION,
     sourceConfig,

@@ -103,7 +103,9 @@ export async function checkCurrentPluginWebhookEndpointCorrespondenceTxV1(params
     tx: Tx;
     serverIdentityId: string;
     accountId: string;
-    input: PluginWebhookEndpointCheckCorrespondenceInputV1;
+    input: Omit<PluginWebhookEndpointCheckCorrespondenceInputV1, "setup"> & Readonly<{
+        setup?: PluginWebhookEndpointCheckCorrespondenceInputV1["setup"];
+    }>;
     publicBaseUrl?: string;
 }>): Promise<PluginWebhookEndpointCheckCorrespondenceResultV1> {
     const { tx, accountId, input } = params;
@@ -143,7 +145,7 @@ export async function checkCurrentPluginWebhookEndpointCorrespondenceTxV1(params
                 enabled: true,
                 revokedAt: true,
                 providerConfirmedAt: true,
-                telegramStatusNoticeBinding: input.setup.kind === "accountEndpointV1",
+                telegramStatusNoticeBinding: input.setup?.kind === "accountEndpointV1",
                 routingPolicy: true,
                 route: { select: { enabled: true, revokedAt: true, opaqueRouteId: true } },
             },
@@ -167,7 +169,7 @@ export async function checkCurrentPluginWebhookEndpointCorrespondenceTxV1(params
                 contribution: input.webhookContribution,
                 targetMaterialization: input.targetMaterialization,
                 sourceInstanceId: input.sourceInstanceId,
-                ...(params.publicBaseUrl && input.includePublicUrl && input.setup.kind === "accountEndpointV1"
+                ...(params.publicBaseUrl && input.includePublicUrl && input.setup?.kind === "accountEndpointV1"
                     ? { publicUrl: formatPluginWebhookEndpointPublicUrlV1(params.publicBaseUrl, endpoint.route.opaqueRouteId) }
                     : {}),
                 ...(endpoint.revokedAt ? { revokedAt: endpoint.revokedAt.getTime() } : {}),
@@ -179,7 +181,7 @@ export async function checkCurrentPluginWebhookEndpointCorrespondenceTxV1(params
                     targetStatus: "current",
                     providerConfirmedAt: endpoint.providerConfirmedAt,
                     oneTimeCredentialDisclosureLost: false,
-                    receiptOnly: input.setup.kind === "capabilityUrlV1",
+                    receiptOnly: input.setup?.kind === "capabilityUrlV1",
                 }),
             }
             : UNAVAILABLE);

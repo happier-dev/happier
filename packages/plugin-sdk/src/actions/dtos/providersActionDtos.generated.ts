@@ -74,8 +74,8 @@ export type ProvidersActionInputById = {
             revision: number;
             endpointOverrides?: ActionDtoShape_62ef66ea8ab71b8d;
         };
-        deployment?: ActionDtoShape_8a38464082810d9b;
         roleModels?: Record<string, string> | null | undefined;
+        deployment?: ActionDtoShape_8a38464082810d9b;
         gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
     };
     readonly "providers.connections.create_custom": {
@@ -104,11 +104,11 @@ export type ProvidersActionInputById = {
     readonly "providers.connections.update": {
         expectedRevision: number;
         displayName?: string | undefined;
-        deployment?: ActionDtoShape_8a38464082810d9b;
         connectionId: string;
         action: 'update';
         roleModels?: Record<string, string> | null | undefined;
         template?: undefined | ActionDtoShape_606eac3cdd2b56d4;
+        deployment?: ActionDtoShape_8a38464082810d9b;
         gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
         modelSettings?: Record<string, null | ActionDtoShape_4a95f1a3d7d7acd2> | undefined;
         displayNameMode?: 'automatic' | 'custom' | undefined;

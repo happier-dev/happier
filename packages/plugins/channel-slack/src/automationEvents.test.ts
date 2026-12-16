@@ -50,7 +50,7 @@ describe('Slack Workflow Events', () => {
     try {
       const b = boundary();
       await expect(kit.invokeAction(setupId, { credentialRef, channelId: 'C1' }, { surface: 'ui', services: b.context.services })).resolves.toEqual({
-        v: 1, sourceInstanceId, sourceContractVersion: 1, sourceConfig, displayLabel: '#deploys',
+        v: 1, sourceInstanceId, sourceContractVersion: 1, sourceConfig, displayLabel: '#deploys', webhookDelivery: 'disabled',
       });
       expect(b.materialize).toHaveBeenCalledWith('slack-credentials', expect.anything(), expect.objectContaining({ expectedAccount: credentialRef }));
       const disabled = boundary(false);

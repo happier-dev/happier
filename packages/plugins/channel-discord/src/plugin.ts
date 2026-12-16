@@ -477,7 +477,8 @@ function createDiscordPlugin() {
             // has no ordered provider pull checkpoint, so `checkpointedPull`
             // would falsely claim checkpoint coverage the Gateway cannot
             // deliver (an unresumable session reports a history gap).
-            supportedObservationTransports: ['socket'],
+            supportedObservationTransports: ['socket', 'durablePush'],
+            webhookContributionRef: { pluginId: DISCORD_PLUGIN_ID, localId: DISCORD_HOME_GATEWAY_WEBHOOK_ID },
             sourceConfigSchema: DISCORD_AUTOMATION_MESSAGE_SOURCE_CONFIG_SCHEMA,
             setupActionRef: {
               pluginId: DISCORD_PLUGIN_ID,

@@ -113,12 +113,22 @@ export async function ensurePluginEventAutomationWebhookEndpoint(params: Readonl
     eligibleEvent: DaemonContributionRegistryProjectionAutomationEligibleEventV1;
     origin: FreshPluginMachineExecutionOriginV1;
     sourceInstanceId: string;
+    existingEndpoint?: Readonly<{ webhookEndpointId: string; sourceInstanceId: string }>;
     executionTarget?: ExecutionTargetV1;
     webhookRoutingPolicy?: PluginWebhookRoutingPolicyV1;
     accountLifetime: ActiveServerAccountScopeLifetime;
     signal?: AbortSignal;
     executeAction?: PluginWebhookEndpointUiActionExecutor;
 }>): Promise<PluginEventAutomationWebhookEndpointResult> {
+    if (params.existingEndpoint) {
+        const existing = await readPluginEventAutomationWebhookEndpoint({
+            webhookEndpointId: params.existingEndpoint.webhookEndpointId,
+            expectedPluginId: params.eligibleEvent.event.identity.pluginId,
+            expectedSourceInstanceId: params.existingEndpoint.sourceInstanceId,
+            accountLifetime: params.accountLifetime, signal: params.signal, executeAction: params.executeAction,
+        });
+        return existing.kind === 'available' ? { kind: 'available', endpoint: existing.binding.endpoint } : existing;
+    }
     const webhookContribution = params.eligibleEvent.event.automation.source.webhookContributionRef;
     const materializationRef = resolvePluginEventAutomationObserverMaterialization(params.eligibleEvent, params.origin.origin);
     const declaredSetup = resolvePluginWebhookEndpointAuthoringSetupV1(params.eligibleEvent.webhookEndpointSetup, params.sourceInstanceId);
@@ -217,7 +227,6 @@ export async function readPluginEventAutomationWebhookEndpoint(params: Readonly<
     if (
         aborted()
         || !params.accountLifetime.isCurrent()
-        || result.routing !== 'accountEndpoint'
         || result.revokedAt !== undefined
         || result.readiness === 'targetUnavailable'
         || result.readiness === 'routeUnavailable'

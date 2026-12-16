@@ -7,8 +7,10 @@ import { formatPluginWebhookEndpointIdV1 } from "@happier-dev/protocol/plugins/w
 import type { PluginInvocationContext } from "@happier-dev/plugin-sdk";
 import { createConversationConnectionForInvocation } from "../../../../../../packages/plugins/channels/src/management";
 import { buildConversationConnectionWebhookEndpointEnsureInput } from "../../../../../../packages/plugins/channels/src/connectionWebhookEndpoint";
+import { listConversationProviderConnectionsForCaller } from "../../../../../../packages/plugins/channels/src/reconciliation";
+import { PluginEventAutomationSetupResultV1Schema } from "@happier-dev/protocol/automations/event-setup-result";
 import { MemoryCollection } from "../../../../../../packages/plugins/channels/src/testkit/memoryCollection";
-import { setupTelegramChannels, testTelegramConnection } from "../../../../../../packages/plugins/channel-telegram/src/channelActions";
+import { setupTelegramChatEventSource, setupTelegramChannels, testTelegramConnection } from "../../../../../../packages/plugins/channel-telegram/src/channelActions";
 import { registerPluginWebhookEndpointRoutes } from "@/app/api/routes/plugins/webhooks/registerPluginWebhookEndpointRoutes";
 import { PluginWebhookActionHttpPathsV1, PluginWebhookEndpointEnsureResultV1Schema } from "@happier-dev/protocol/plugins/webhooks/endpointV1";
 import { machinesRoutes } from "@/app/api/routes/machines/machinesRoutes";
@@ -19,9 +21,10 @@ import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { bindPresetAcquiredMachineToAutomationRunInTx } from "@/app/machines/managed/managedWake";
 import { claimAutomationRun } from "@/app/automations/automationClaimService";
-import { startAutomationRun, succeedAutomationRun } from "@/app/automations/automationRunService";
+import { initializeWorkflowRunExecution, transitionWorkflowRun } from "@/app/workflows/workflowRunService";
+import { sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from "@happier-dev/protocol/workflows";
 import { claimPluginWebhookDeliveryV1, renewPluginWebhookDeliveryV1, completePluginWebhookDeliveryV1 } from "./claimStore";
-import { normalizePluginReleaseFactsV1 } from "@happier-dev/protocol";
+import { MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodePlainMachineStoredContent, normalizePluginReleaseFactsV1 } from "@happier-dev/protocol";
 import { PLUGIN_MANIFEST as TELEGRAM_MANIFEST } from "@happier-dev/plugins-channel-telegram/manifest";
 import { TELEGRAM_CHANNEL_ACTION_IDS, TELEGRAM_UPDATES_WEBHOOK_ID, TELEGRAM_AUTOMATION_MESSAGE_EVENT_ID } from "../../../../../../packages/plugins/channel-telegram/src/constants";
 import { readDeclaredPackageAssetsV1 } from "@happier-dev/protocol/plugins/availability/packageAssetV1";
@@ -419,11 +422,32 @@ describe("verified webhook/channel ingress -> admitAutomationEventV1 (Gate 2 pt 
         const secret = ensured.oneTimeGeneratedSecret!;
         expect(endpoint.executionTarget).toEqual({ kind: "managedPreset", homeId: HOME_ID, presetId });
         expect(await db.machine.count({ where: { active: true } })).toBe(0);
-        // Home's durable-push trigger is constructed here: current product authoring does not create it.
+        const snapshots = listConversationProviderConnectionsForCaller({
+            caller: { kind: 'plugin', pluginId: TELEGRAM_MANIFEST.id, executionOrigin, materialization: authoringRef,
+                contribution: { id: 'automation-setup', qualifiedId: `${TELEGRAM_MANIFEST.id}/actions/automation-setup` },
+                occurrenceId: providerCustody.immutableGenerationId, sourceCustody: providerCustody },
+            bindingPolicies: [], connections: [{
+                v: 1, connectionId: planned.connectionId, providerPluginId: TELEGRAM_MANIFEST.id,
+                providerConnectionKey: 'telegram-bot:123', providerConfigVersion: 1, providerConfig: {}, credentialRef,
+                authorityEpoch: 1, enabled: true, deletionState: 'none', overlapSafety: 'providerExclusive', historyGap: null,
+                transportOrigin: { serverIdentityId: HOME_ID, machineId: authoring.id },
+                transport: { kind: 'durablePush', webhookEndpointId: endpoint.id, webhookSourceInstanceId: endpoint.sourceInstanceId },
+            }],
+        });
+        const source = PluginEventAutomationSetupResultV1Schema.parse(await setupTelegramChatEventSource(
+            { credentialRef, chatId: '101' }, { ...telegramContext, services: { ...telegramContext.services,
+                actions: { execute: async () => snapshots },
+            } } as unknown as PluginInvocationContext,
+        ));
+        expect(source).toMatchObject({ webhookDelivery: 'required', webhookEndpoint: {
+            webhookEndpointId: endpoint.id, sourceInstanceId: endpoint.sourceInstanceId,
+        } });
+        expect(await db.pluginWebhookEndpoint.count()).toBe(1);
+        if (!source.webhookEndpoint) throw new Error('Automation source did not reuse the Channels endpoint');
         const { automation } = await seedPresetBackedAutomationAndTrigger({
             accountId: account.id,
             presetId,
-            endpointId: endpoint.id,
+            endpointId: source.webhookEndpoint.webhookEndpointId,
             pluginId: "happier.channel.telegram",
             eventLocalId: TELEGRAM_AUTOMATION_MESSAGE_EVENT_ID,
             name: "Telegram Offline Always-On",
@@ -536,7 +560,10 @@ describe("verified webhook/channel ingress -> admitAutomationEventV1 (Gate 2 pt 
             // The sandbox enrollment/materialization is the external compute/installation boundary.
             // Its admitted request is the Run id, not the webhook Delivery id.
             const enrolledMachine = await db.machine.create({ data: {
-                id: randomUUID(), accountId: account.id, installationId: randomUUID(), active: true, metadata: "{}",
+                id: randomUUID(), accountId: account.id, installationId: randomUUID(), active: true,
+                metadata: encodePlainMachineStoredContent({ host: "preset-sandbox", platform: "linux", happyCliVersion: "test", homeDir: "/home/sandbox", happyHomeDir: "/home/sandbox/.happier" }),
+                installationPublicKey: new Uint8Array(randomBytes(32)),
+                dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, "base64")),
                 pluginMaterializationRevision: 1n,
                 operationProtocolCapabilities: { pluginWebhookClaim: { protocolVersions: [1] } },
                 operationProtocolCapabilitiesRevision: 1,
@@ -591,15 +618,40 @@ describe("verified webhook/channel ingress -> admitAutomationEventV1 (Gate 2 pt 
             });
             expect(runClaim.run?.id).toBe(run.id);
             if (!runClaim.run || !runClaim.accountCurrentness) throw new Error("Bound Run was not claimable");
-            const running = await startAutomationRun({
+            const rootId = randomUUID();
+            const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+                mode: "plain",
+                binding: { v: 1, purpose: "checkpoint", accountId: account.id, runId: run.id },
+                checkpoint: {
+                    kind: "happier.workflow-checkpoint.v1", rootRecordId: rootId, nextSequence: "1",
+                    frontier: { nextBlockOrdinal: 0, paused: false },
+                },
+            }));
+            const rootEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+                mode: "plain",
+                binding: {
+                    v: 1, purpose: "invocation_progress", accountId: account.id, runId: run.id,
+                    recordId: rootId, sequence: "0", parentRecordId: null, memberOrdinal: "0", attempt: "0",
+                },
+                progress: {
+                    kind: "happier.workflow-progress.v1", invocationPath: { blockId: "$root", scope: [] },
+                    blockKind: "root", attempt: "0", logicalInvocationRecordId: rootId,
+                },
+            }));
+            await db.automationRun.update({ where: { id: run.id }, data: { workflowAcceptedSnapshotEnvelope: "{}" } });
+            const running = await initializeWorkflowRunExecution({
                 accountId: account.id, runId: run.id, machineId: enrolledMachine.id,
-                attempt: runClaim.run.attempt, accountCurrentness: runClaim.accountCurrentness,
+                parentAttempt: runClaim.run.attempt, expectedRevision: runClaim.run.revision,
+                checkpointEnvelope, rootInvocation: { id: rootId, contentEnvelope: rootEnvelope }, rootLifecycle: "running",
+                accountCurrentness: runClaim.accountCurrentness,
             });
-            expect(running?.run.state).toBe("running");
-            if (!running) throw new Error("Run did not start");
-            expect(await succeedAutomationRun({
+            expect(running.run.state).toBe("running");
+            expect(await transitionWorkflowRun({
                 accountId: account.id, runId: run.id, machineId: enrolledMachine.id,
-                attempt: running.run.attempt, accountCurrentness: running.accountCurrentness,
+                parentAttempt: runClaim.run.attempt, expectedRevision: running.run.revision,
+                state: "succeeded", checkpointEnvelope, custodyState: "settled",
+                invocationTransitions: [{ id: rootId, expectedLifecycle: "running", lifecycle: "completed", expectedContentRevision: 0n }],
+                accountCurrentness: runClaim.accountCurrentness,
             })).toMatchObject({ state: "succeeded" });
 
             // Confirmed reply receipts are idempotent; this does not claim a composed outward-delivery journey.

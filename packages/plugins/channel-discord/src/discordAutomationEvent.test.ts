@@ -38,7 +38,7 @@ describe('Discord Automation Event contribution', () => {
         eligible: true,
         source: {
           sourceContractVersion: DISCORD_AUTOMATION_MESSAGE_SOURCE_CONTRACT_VERSION,
-          supportedObservationTransports: ['socket'],
+          supportedObservationTransports: ['socket', 'durablePush'],
           setupActionRef: {
             pluginId: DISCORD_PLUGIN_ID,
             localId: DISCORD_AUTOMATION_MESSAGE_SETUP_ACTION_ID,

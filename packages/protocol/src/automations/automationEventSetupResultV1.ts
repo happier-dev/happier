@@ -1,3 +1,4 @@
+import { PluginWebhookEndpointIdV1Schema } from '../plugins/webhooks/endpointV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import type { HomeReachabilityV1 } from '../home/governance/reachability.js';
@@ -94,7 +95,10 @@ export function createPluginEventAutomationSetupResultV1JsonSchema(
       displayLabel: { type: 'string', minLength: 1, maxLength: 256 },
       observationOnly: embedProtocolJsonSchema(projectZodProtocolSchema(AutomationObservationOnlyIntentV1Schema).jsonSchema,
         ['properties', 'observationOnly']),
-      webhookDelivery: { type: 'string', enum: ['automatic', 'required'] },
+      webhookDelivery: { type: 'string', enum: ['automatic', 'required', 'disabled'] },
+      webhookEndpoint: embedProtocolJsonSchema(projectZodProtocolSchema(z.strictObject({
+        webhookEndpointId: PluginWebhookEndpointIdV1Schema, sourceInstanceId: AutomationEventSourceInstanceIdV1Schema,
+      })).jsonSchema, ['properties', 'webhookEndpoint']),
     },
     required: ['v', 'sourceInstanceId', 'sourceContractVersion', 'sourceConfig', 'displayLabel'],
   };
@@ -110,7 +114,11 @@ export const PluginEventAutomationSetupResultV1Schema = lazyZodSchema(() => z.st
   sourceConfig: asProtocolZod(AutomationEventSourceConfigV1Schema),
   displayLabel: AutomationEventSourceDisplayLabelV1Schema,
   observationOnly: z.optional(AutomationObservationOnlyIntentV1Schema),
-  webhookDelivery: z.optional(z.enum(['automatic', 'required'])),
+  webhookDelivery: z.optional(z.enum(['automatic', 'required', 'disabled'])),
+  webhookEndpoint: z.optional(z.strictObject({
+    webhookEndpointId: PluginWebhookEndpointIdV1Schema,
+    sourceInstanceId: AutomationEventSourceInstanceIdV1Schema,
+  })),
 }));
 export type PluginEventAutomationSetupResultV1 = z.infer<
   typeof PluginEventAutomationSetupResultV1Schema

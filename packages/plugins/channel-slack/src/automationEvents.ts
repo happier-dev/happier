@@ -1,7 +1,7 @@
 import {
   parseConversationProviderAutomationEventObservationV1, assertConversationChannelsCoreCallerV1,
   CONVERSATION_CORE_PLUGIN_ID_V1, CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
-  ConversationProviderConnectionsSnapshotV1Schema, hasCurrentConversationProviderConnectionV1,
+  ConversationProviderConnectionsSnapshotV1Schema, findCurrentConversationProviderConnectionV1,
   type ConversationProviderAutomationEventAdmitResultV1,
 } from '@happier-dev/channels-protocol/v1';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
@@ -81,8 +81,9 @@ export async function setupSlackAutomationMessageSource(input: unknown, context:
   if ('kind' in identity) throw new PluginError({ code: `slack_bot_${identity.reason}`, message: identity.diagnostic ?? 'Slack identity could not be verified.' });
   if (connectionsOutcome.status === 'rejected') throw connectionsOutcome.reason;
   const connections = ConversationProviderConnectionsSnapshotV1Schema.parse(connectionsOutcome.value);
-  if (!hasCurrentConversationProviderConnectionV1({ connections, credentialRef,
-    providerConnectionKey: createSlackConnectionKey(identity) })) {
+  const currentConnection = findCurrentConversationProviderConnectionV1({ connections, credentialRef,
+    providerConnectionKey: createSlackConnectionKey(identity) });
+  if (!currentConnection) {
     throw new PluginError({ code: 'slack_automation_channels_connection_required',
       message: 'Set up and enable this Slack app in Channels before watching a conversation.',
       remediation: { kind: 'openSettings', path: '/settings/plugins/happier.channels/connections' } });
@@ -92,7 +93,7 @@ export async function setupSlackAutomationMessageSource(input: unknown, context:
   if ('kind' in channel) throw new PluginError({ code: `slack_channel_${channel.reason}`, message: channel.diagnostic ?? 'Slack did not return the selected conversation.' });
   if (channel.id !== channelId || channel.isArchived) throw new PluginError({ code: 'slack_automation_source_channel_unavailable', message: 'Choose an active Slack conversation the bot can read.' });
   const sourceConfig = { v: 1, teamId: identity.teamId, appId: identity.appId, channelId: channel.id };
-  return { v: 1, sourceInstanceId: createSlackAutomationMessageSourceInstanceId(sourceConfig),
+  return { v: 1, ...(currentConnection.webhookEndpoint ? { webhookDelivery: 'required' as const, webhookEndpoint: currentConnection.webhookEndpoint } : { webhookDelivery: 'disabled' as const }), sourceInstanceId: createSlackAutomationMessageSourceInstanceId(sourceConfig),
     sourceContractVersion: SLACK_AUTOMATION_MESSAGE_SOURCE_CONTRACT_VERSION, sourceConfig,
     displayLabel: channel.name ? `#${channel.name}` : 'Selected Slack conversation' };
 }

@@ -26,6 +26,7 @@ import {
   ConversationProviderSetupResultV1Schema,
   ConversationProvidersContributionProtocolV1,
   ConversationProviderConnectionsSnapshotV1Schema,
+  findCurrentConversationProviderConnectionV1,
   hasCurrentConversationProviderConnectionV1,
   type ConversationConnectionTestResultV1,
   type ConversationAttachmentFetchResultV1,
@@ -966,12 +967,12 @@ export async function setupTelegramChatEventSource(
       remediation: { kind: 'retry' },
     });
   }
-  const hasCurrentConnection = hasCurrentConversationProviderConnectionV1({
+  const currentConnection = findCurrentConversationProviderConnectionV1({
     connections: connections.data,
     providerConnectionKey: `${TELEGRAM_CONNECTION_KEY_PREFIX}${identity.id}`,
     credentialRef,
   });
-  if (!hasCurrentConnection) {
+  if (!currentConnection) {
     throw new PluginError({
       code: 'telegram_automation_channels_connection_required',
       message: 'Set up and enable this Telegram bot in Channels before watching one of its chats.',
@@ -995,11 +996,11 @@ export async function setupTelegramChatEventSource(
       message: 'Telegram channel posts are not supported as Workflow message sources.',
     });
   }
-  return buildTelegramChatEventSourceSetupResult({
+  return { ...await buildTelegramChatEventSourceSetupResult({
     botId: identity.id,
     chatId: chat.id,
     label: chat.label,
-  });
+  }), ...(currentConnection.webhookEndpoint ? { webhookDelivery: 'required' as const, webhookEndpoint: currentConnection.webhookEndpoint } : { webhookDelivery: 'disabled' as const }) };
 }
 
 /** The activated plugin owns identity reuse; credential acquisition stays invocation-scoped. */

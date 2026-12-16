@@ -79,7 +79,7 @@ export function supportsPluginEventAutomationObservationTransport(
 ): boolean {
     const source = eligibleEvent.event.automation.source;
     return source.supportedObservationTransports.includes(kind)
-        && (kind !== 'durablePush' || (source.webhookContributionRef !== undefined && eligibleEvent.webhookEndpointSetup !== undefined));
+        && (kind !== 'durablePush' || source.webhookContributionRef !== undefined);
 }
 
 function isExactEligibleEventForDraft(
@@ -115,8 +115,8 @@ function normalizeObservationDraft(
 /**
  * Projects the authored transport into the strict writer input. Both arms
  * name the same selected origin, and the push arm reuses the setup result's
- * own source instance as the endpoint routing instance, so the request can
- * never disagree with the endpoint the composer ensured.
+ * routing instance or the existing Channels endpoint routing instance. Reused
+ * endpoints retain their stored setup and installation consent.
  */
 function buildObservationTransportInput(
     draft: PluginEventAutomationAuthoringDraft,
@@ -129,14 +129,16 @@ function buildObservationTransportInput(
     if (draft.observation.kind === 'socket') {
         return { kind: 'socket', watcherMaterializationRef: materializationRef };
     }
-    const setup = resolvePluginWebhookEndpointAuthoringSetupV1(webhookEndpointSetup, draft.source.sourceInstanceId);
-    return setup ? {
+    const routingSourceInstanceId = draft.source.webhookEndpoint?.sourceInstanceId ?? draft.source.sourceInstanceId;
+    const setup = resolvePluginWebhookEndpointAuthoringSetupV1(webhookEndpointSetup, routingSourceInstanceId);
+    if (!setup && !draft.source.webhookEndpoint) return null;
+    return {
         kind: 'durablePush',
         webhookEndpointId: draft.observation.webhookEndpointId,
         endpointMaterializationRef: materializationRef,
-        webhookRoutingSourceInstanceId: draft.source.sourceInstanceId,
-        setup,
-    } : null;
+        webhookRoutingSourceInstanceId: routingSourceInstanceId,
+        ...(!draft.source.webhookEndpoint && setup ? { setup } : {}),
+    };
 }
 
 function parseMaximumObservationAgeMs(value: unknown): number | null {

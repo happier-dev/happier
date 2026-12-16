@@ -2433,13 +2433,12 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
   "deployments": {
     "hasRootCommand": false,
     "secondWords": [
-      "health",
       "environments",
       "domains",
       "data",
       "publish",
       "templates",
-      "prepare",
+      "health",
       "drift",
       "logs",
       "targets",
@@ -2940,7 +2939,6 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
       "open",
       "fork",
       "authoring",
-      "input",
       "send",
       "exchange",
       "compact",
@@ -3106,7 +3104,6 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
       "open",
       "preview",
       "export_file",
-      "instantiate",
       "updates",
       "follow"
     ]

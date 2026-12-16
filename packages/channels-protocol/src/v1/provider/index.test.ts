@@ -109,6 +109,7 @@ describe('Channels V1 provider barrel', () => {
             'getConversationAttachmentIdRepresentationsV1',
             'hasCanonicalConversationResolutionCandidateOrderV1',
             'hasCurrentConversationProviderConnectionV1',
+            'findCurrentConversationProviderConnectionV1',
             'parseConversationProviderAutomationEventObservationV1',
             'readConversationAttachmentIdV1',
             'rethrowConversationProviderLifecycleFailureV1',

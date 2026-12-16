@@ -107,6 +107,7 @@ export type {
 
 export {
     hasCurrentConversationProviderConnectionV1,
+    findCurrentConversationProviderConnectionV1,
     ConversationProviderConnectionInputV1JsonSchema,
     ConversationProviderConnectionInputV1Schema,
     ConversationProviderConnectionReadInputV1JsonSchema,

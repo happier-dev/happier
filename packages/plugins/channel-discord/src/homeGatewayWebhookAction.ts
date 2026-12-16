@@ -1,3 +1,5 @@
+import { createDiscordAutomationEventCandidate } from './discordAutomationEvent.js';
+import { readDiscordConnectionConfiguration } from './discordActions.js';
 import {
   CONVERSATION_CORE_PLUGIN_ID_V1,
   CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
@@ -46,10 +48,12 @@ export async function receiveDiscordHomeGatewayDelivery(rawInput: unknown, conte
   }, { connectionId, webhookEndpointId }, { signal }));
   const connection = snapshots[connectionId];
   if (!connection?.enabled) return ignored;
+  const configuration = readDiscordConnectionConfiguration(connection);
+  if ('kind' in configuration) return { kind: 'deadLetter', code: configuration.reason };
   try {
     await services.actions.execute({
       pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.observationIngest,
-    }, { connectionId, authorityEpoch: connection.authorityEpoch, entry: { observation, eventCandidate: null } }, { signal });
+    }, { connectionId, authorityEpoch: connection.authorityEpoch, entry: { observation, eventCandidate: createDiscordAutomationEventCandidate({ applicationId: configuration.applicationId, observation }) } }, { signal });
   } catch (error) {
     if (signal.aborted || !isPluginError(error)) throw error;
     return error.retryable || error.code === 'channels_ingress_stale_authority'

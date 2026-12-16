@@ -79,7 +79,7 @@ export type ConversationReconciliationConnectionStateV1 =
   WithoutReconciliationDemand<ConversationProviderConnectionReconciliationSnapshotV1> & Readonly<{
     providerPluginId: string;
     overlapSafety: 'safe' | 'providerExclusive';
-    transport: Readonly<{ kind: ConversationTransportKindV1 }>;
+    transport: Readonly<{ kind: ConversationTransportKindV1; webhookEndpointId?: string; webhookSourceInstanceId?: string }>;
     transportOrigin: ConversationConnectionTransportOriginV1;
     historyGap: JsonValue | null;
   }>;
@@ -242,7 +242,7 @@ function projectProviderConnectionInput(
 /**
  * The sole list/read projection gate. The persisted current row and the
  * immediate host-stamped caller must carry the same Home/Machine/plugin route;
- * output deliberately retains neither transport nor provenance authority.
+ * output retains the existing webhook binding for Automation source authoring, never transport provenance authority.
  *
  * Eligibility does not depend on the connection's persisted transport kind:
  * every truthful kind (checkpointedPull, socket, durablePush) is listable so
@@ -258,6 +258,8 @@ function projectReconciliationSnapshotForVerifiedConnection(
     ...projectProviderConnectionInput(connection),
     authorityEpoch: connection.authorityEpoch,
     requiresFullSharedMessageContent: derivedDemand,
+    ...(connection.transport.kind === 'durablePush' && connection.transport.webhookEndpointId && connection.transport.webhookSourceInstanceId
+      ? { webhookEndpoint: { webhookEndpointId: connection.transport.webhookEndpointId, sourceInstanceId: connection.transport.webhookSourceInstanceId } } : {}),
   };
   return connection.deletionState === 'none'
     ? { ...snapshot, enabled: connection.enabled, deletionState: 'none' }

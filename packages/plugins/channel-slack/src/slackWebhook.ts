@@ -16,7 +16,7 @@ import {
 } from '@happier-dev/plugin-sdk/webhooks';
 import { materializeExactSlackCredentials, readSlackConnectionConfiguration } from './slackActions.js';
 import { createSlackApi } from './slackApi.js';
-import { mapSlackMessageCallbackToIngress, readSlackMessageCallback } from './slackObservation.js';
+import { createSlackAutomationEventCandidate, mapSlackMessageCallbackToIngress, readSlackMessageCallback } from './slackObservation.js';
 import {
   SLACK_EVENTS_OBSERVE_ACTION_ID,
   SLACK_EVENTS_WEBHOOK_ACTION_ID,
@@ -100,7 +100,7 @@ export async function observeSlackWebhook(
   try {
     await services.actions.execute({
       pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.observationIngest,
-    }, { connectionId: connection.connectionId, authorityEpoch: connection.authorityEpoch, entry: { observation, eventCandidate: null } }, { signal });
+    }, { connectionId: connection.connectionId, authorityEpoch: connection.authorityEpoch, entry: { observation, eventCandidate: createSlackAutomationEventCandidate({ identity, observation, originalText: typeof callback.event.text === 'string' ? callback.event.text : undefined }) } }, { signal });
   } catch (error) {
     if (signal.aborted || !isPluginError(error)) throw error;
     if (error.code === 'channels_ingress_stale_authority') return { kind: 'retry', code: error.code };

@@ -25,6 +25,7 @@ import {
     CONVERSATION_BINDING_INPUT_MODES_V1,
     CONVERSATION_TRANSPORT_KINDS_V1,
     MAX_CONVERSATION_PROVIDER_CONNECTION_KEY_UTF8_BYTES,
+    MAX_CONVERSATION_AUTOMATION_EVENT_SOURCE_INSTANCE_ID_UTF8_BYTES,
 } from '../bounds.js';
 import {
     ConversationConnectionIdV1ProtocolSchema,
@@ -143,6 +144,10 @@ const reconciliationSnapshotFields = {
     ...ConversationProviderConnectionInputV1Fields,
     authorityEpoch: positiveSafeInteger,
     requiresFullSharedMessageContent: protocolBoolean,
+    webhookEndpoint: defineProtocolObject({
+        webhookEndpointId: defineProtocolString(PluginWebhookEndpointIdV1JsonSchema),
+        sourceInstanceId: defineProtocolUtf8String({ minLength: 1, maxUtf8Bytes: MAX_CONVERSATION_AUTOMATION_EVENT_SOURCE_INSTANCE_ID_UTF8_BYTES }),
+    }, { policy: 'closed' }).optional(),
 } as const;
 
 /** @internal Relative-only reconciliation projection returned only by core list/read Actions. */
@@ -191,12 +196,12 @@ export const ConversationProviderConnectionsSnapshotV1JsonSchema: PluginJsonSche
  * of independently deciding whether a retained, disabled, or deleting row can
  * actually observe the selected credential identity.
  */
-export function hasCurrentConversationProviderConnectionV1(input: Readonly<{
+export function findCurrentConversationProviderConnectionV1(input: Readonly<{
     connections: ConversationProviderConnectionsSnapshotV1;
     providerConnectionKey: string;
     credentialRef: ConversationQualifiedConnectedAccountRefV1 | null;
-}>): boolean {
-    return Object.values(input.connections).some((connection) => {
+}>): ConversationProviderConnectionReconciliationSnapshotV1 | undefined {
+    return Object.values(input.connections).find((connection) => {
         if (
             !connection.enabled
             || connection.deletionState !== 'none'
@@ -256,3 +261,10 @@ export const ConversationProviderConnectionReadResultV1Schema =
 export type ConversationProviderConnectionReadResultV1 = ConversationProviderConnectionsSnapshotV1;
 export const ConversationProviderConnectionReadResultV1JsonSchema: PluginJsonSchema =
     ConversationProviderConnectionsSnapshotV1JsonSchema;
+
+/** Boolean compatibility consumer of the canonical current-connection matcher. */
+export function hasCurrentConversationProviderConnectionV1(
+    input: Parameters<typeof findCurrentConversationProviderConnectionV1>[0],
+): boolean {
+    return findCurrentConversationProviderConnectionV1(input) !== undefined;
+}

@@ -405,7 +405,8 @@ function createTelegramPluginDefinition() {
           eligible: true,
           source: {
             sourceContractVersion: TELEGRAM_AUTOMATION_MESSAGE_SOURCE_CONTRACT_VERSION,
-            supportedObservationTransports: ['checkpointedPull'],
+            supportedObservationTransports: ['checkpointedPull', 'durablePush'],
+            webhookContributionRef: { pluginId: TELEGRAM_CHANNEL_PLUGIN_ID, localId: TELEGRAM_UPDATES_WEBHOOK_ID },
             sourceConfigSchema: TELEGRAM_AUTOMATION_MESSAGE_SOURCE_CONFIG_SCHEMA,
             setupActionRef: {
               pluginId: TELEGRAM_CHANNEL_PLUGIN_ID,

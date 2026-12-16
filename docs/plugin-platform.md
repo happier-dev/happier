@@ -1,5 +1,22 @@
 # Plugin platform and SDK ownership
 
+## Channels Automation ingress (unreleased 0.3)
+
+Telegram, Slack and Discord Automation source setup reuses the webhook endpoint
+from the matching enabled Channels connection. The caller-filtered connection
+projection carries its endpoint id and routing source instance; source setup
+returns these separately from the native chat or conversation source identity.
+The composer reads that endpoint rather than ensuring another one. A reused
+endpoint retains its stored setup, routing policy and installation consent;
+Automation persistence checks its Account, contribution, source and current
+materialization through the canonical webhook correspondence owner. Pull and
+socket connections keep their existing observation transports.
+
+Controllerless durable-push delivery uses Home's existing managed wake and
+webhook claim owners. Provider push handlers forward their Automation candidate
+to Channels observation ingress; Email declares no Automation Event source.
+
+
 ## Plugin flow sheet presentation (unreleased 0.3)
 
 Plugin UI's additive `FlowSheet` component delegates to the optional

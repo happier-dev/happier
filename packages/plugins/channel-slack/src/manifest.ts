@@ -199,7 +199,8 @@ function createSlackPlugin() {
         payloadSchema: SLACK_AUTOMATION_MESSAGE_PAYLOAD_SCHEMA,
         automation: { v: 1, eligible: true, source: {
           sourceContractVersion: SLACK_AUTOMATION_MESSAGE_SOURCE_CONTRACT_VERSION,
-          supportedObservationTransports: ['socket'], sourceConfigSchema: SLACK_AUTOMATION_MESSAGE_SOURCE_CONFIG_SCHEMA,
+          supportedObservationTransports: ['socket', 'durablePush'],
+          webhookContributionRef: { pluginId: SLACK_PLUGIN_ID, localId: SLACK_EVENTS_WEBHOOK_ID }, sourceConfigSchema: SLACK_AUTOMATION_MESSAGE_SOURCE_CONFIG_SCHEMA,
           setupActionRef: { pluginId: SLACK_PLUGIN_ID, localId: SLACK_AUTOMATION_MESSAGE_SETUP_ACTION_ID },
         } },
       } },

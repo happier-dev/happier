@@ -142,7 +142,8 @@ export const AutomationPluginEventObservationTransportInputSchema = lazyZodSchem
     webhookEndpointId: PluginWebhookEndpointIdV1Schema,
     endpointMaterializationRef: PluginMachineMaterializationRefV1Schema,
     webhookRoutingSourceInstanceId: AutomationEventSourceInstanceIdV1Schema,
-    setup: PluginWebhookEventEndpointSetupV1Schema,
+    // Existing owned endpoints reuse their stored setup and installation consent.
+    setup: PluginWebhookEventEndpointSetupV1Schema.optional(),
   }),
 ]));
 export type AutomationPluginEventObservationTransportInput = z.infer<

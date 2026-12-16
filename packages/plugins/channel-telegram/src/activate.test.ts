@@ -117,7 +117,7 @@ describe('Telegram Channel plugin activation', () => {
         eligible: true,
         source: expect.objectContaining({
           sourceContractVersion: TELEGRAM_AUTOMATION_MESSAGE_SOURCE_CONTRACT_VERSION,
-          supportedObservationTransports: ['checkpointedPull'],
+          supportedObservationTransports: ['checkpointedPull', 'durablePush'],
           setupActionRef: {
             pluginId: 'happier.channel.telegram',
             localId: TELEGRAM_AUTOMATION_MESSAGE_SETUP_ACTION_ID,

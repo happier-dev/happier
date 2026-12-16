@@ -584,12 +584,17 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
         const parsedRoutingPolicy = rawRoutingPolicy === undefined ? null
             : PluginWebhookRoutingPolicyV1Schema.safeParse(rawRoutingPolicy);
         if (parsedRoutingPolicy && !parsedRoutingPolicy.success) return { kind: 'unavailable' };
-        const webhookEndpointResult = params.observationTransport === 'durablePush' || source.result.webhookDelivery !== undefined
+        if (source.result.webhookDelivery === 'disabled' && params.observationTransport === 'durablePush') {
+            return { kind: 'unavailable', code: 'webhook_endpoint_unavailable', reason: 'webhook_endpoint_unavailable' };
+        }
+        const sourceUsesWebhook = source.result.webhookDelivery === 'automatic' || source.result.webhookDelivery === 'required';
+        const webhookEndpointResult = params.observationTransport === 'durablePush' || sourceUsesWebhook
             ? await (params.ensureWebhookEndpoint ?? ensurePluginEventAutomationWebhookEndpoint)({
                 eligibleEvent: current.event,
                 origin: current.origin,
                 ...(params.executionTarget === undefined ? {} : { executionTarget: params.executionTarget }),
                 sourceInstanceId: source.result.sourceInstanceId,
+                existingEndpoint: source.result.webhookEndpoint,
                 webhookRoutingPolicy: parsedRoutingPolicy?.success ? parsedRoutingPolicy.data : undefined,
                 accountLifetime: params.accountLifetime,
                 signal: operationScope.signal,
@@ -604,7 +609,7 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
         // The setup Action's delivery intent selects the existing push arm,
         // retaining the very same selected origin as its endpoint target.
         const selectsDurablePush = params.observationTransport === 'durablePush'
-            || (source.result.webhookDelivery !== undefined
+            || (sourceUsesWebhook
                 && supportsPluginEventAutomationObservationTransport(current.event, 'durablePush'));
         const selectedCheck = submitted.check;
         const savedCheck = selectedCheck ? SavedHealthTransitionSourceV1Schema.safeParse(source.result.sourceConfig) : null;
