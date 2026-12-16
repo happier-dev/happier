@@ -26,6 +26,8 @@ import {
   resolveHappierListRowRuleShown,
 } from './CollectionList.js';
 import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
+import { useHappierHostFontScale } from '../text/hostFontScale.js';
+import { useHappierTextPresentation } from '../text/Text.js';
 import { useHappierMaterialColorResolver } from '../layout/Surface.js';
 
 /**
@@ -478,13 +480,18 @@ export function HappierCollectionRowContent(
   const touchCompact =
     props.touchCompact === true && props.density === 'compact';
   const height = resolveHappierCollectionRowHeight(props.density, touchCompact, props.sidebar === true);
-  const textScale =
+  const inAppScale =
     typeof props.textScale === 'number' && Number.isFinite(props.textScale)
       ? Math.max(1, props.textScale)
       : 1;
+  // The row's lines are as tall as the words they hold: the in-app size (up to its 2.5 bound) times the system text size
+  // a native host applies on top of it. Without the second factor the largest system size clipped line 2 and the age.
+  const hostFontScale = useHappierHostFontScale();
+  const hostScales = useHappierTextPresentation({ textScale: props.textScale }).allowHostFontScaling;
+  const growth = Math.min(inAppScale, 2.5) * (hostScales ? Math.max(1, hostFontScale) : 1);
   const beneath = props.trailingBeneath === true;
   const wraps = props.wraps === true;
-  const grows = textScale > 1.1 || beneath || wraps;
+  const grows = growth > 1.1 || beneath || wraps;
   // Fills resolve through the plane's material, so a glass sidebar keeps its coat under the row's chip.
   const paintColor = useHappierMaterialColorResolver();
   const fill =
@@ -497,7 +504,7 @@ export function HappierCollectionRowContent(
     rowBase,
     { paddingHorizontal: M.padding[props.density] },
     grows
-      ? { minHeight: Math.ceil(height * Math.min(textScale, 2.5)) }
+      ? { minHeight: Math.ceil(height * growth) }
       : { height },
     beneath
       ? { flexDirection: 'column', alignItems: 'stretch', justifyContent: 'center', paddingVertical: M.padding[props.density] } as const
@@ -529,7 +536,7 @@ export function HappierCollectionRowContent(
     : 0;
   if (lines) {
     // The title line keeps the one-line row's place (same top inset); each detail line adds its pitch below it.
-    const scale = Math.min(textScale, 2.5);
+    const scale = growth;
     const identitySlot = props.identity != null ? resolveHappierCollectionRowIdentityMetrics(props.density, touchCompact).slotSize : 0;
     const titleLinePx = Math.max(identitySlot,
       Math.ceil(resolveHappierCollectionRowTitleMetrics(props.density, Platform.OS, touchCompact).lineHeight * scale));
