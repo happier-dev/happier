@@ -11,18 +11,13 @@ import { ConnectedAccountCatalogRowMutationV1Schema, ConnectedPurposeCatalogV1Sc
 import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, ConnectedAccountAuthenticationCommandRequestSchema, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, ConnectedAccountControlCommandRequestSchema, ConnectedAccountRevokeResponseV1Schema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
-import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { captureLazyActionAccountContext } from './actionAccountContext';
 import { storage } from '@/sync/domains/state/storage';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { getConnectedAccountCatalogValue } from '@/sync/store/settings/connectedAccountCatalogSnapshot';
-import { apiSocket } from '@/sync/api/session/apiSocket';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
-import { serverScopedRpcSocketPool } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool';
-import { resetScopedMachineTransportCacheForTests } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 
 // This suite imports scoped transport eagerly. The external SDK boundary must
 // be installed before that owner captures the factory, not after Account setup.
@@ -41,95 +36,79 @@ async function signInSuccessor(home: Readonly<{ id: string; serverUrl: string }>
         { token: `e30.${Buffer.from(JSON.stringify({ sub: 'successor' })).toString('base64url')}.signature` })).toBe(true);
 }
 
-it.each(['retired-before-issue', 'cancelled-before-issue', 'retired-after-ack', 'cancelled-after-ack'] as const)(
-    'keeps reset-credit custody at actual issuance while preserving an acknowledged receipt (%s)', async disposition => {
+it.each(['retired-before-issue', 'cancelled-before-issue', 'retired-during-receipt', 'cancelled-during-receipt'] as const)(
+    'keeps the signed reset in its captured Account and reports the receipt disposition (%s)', async disposition => {
+        const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const bridge = await loadSyncSingletonForTests();
         const previous = storage.getState();
-        let setupReady!: () => void;
-        const ready = new Promise<void>(resolve => { setupReady = resolve; });
-        let releaseSetup!: () => void;
-        const setup = new Promise<void>(resolve => { releaseSetup = resolve; });
-        const http = createHomeHubArtifactHttpBoundary('reset-custody');
-        const connection = await restoreServerAccountForTest({ serverUrl: 'https://reset-custody.test', accountId: 'reset-custody', request: async (input, init) => {
-            const path = new URL(String(input)).pathname;
-            if (path === '/v1/machines/controller' || (path === '/v1/machines/read-batch' && init?.method === 'POST')) {
-                setupReady();
-                await setup;
-                const machine = createPlainMachineRowFixture({ id: 'controller', accountId: 'reset-custody' });
-                return path === '/v1/machines/read-batch'
-                    ? createMachineReadBatchResponseFixture(init?.body, id => id === machine.id ? machine : null)
-                    : Response.json({ machine });
-            }
-            return http.request(input, init);
-        } });
-        const scope = { serverId: connection.home.id, accountId: 'reset-custody' };
-        storage.setState({ profileScope: scope, profile: AccountProfileSchema.parse({ id: scope.accountId }), isDataReady: true });
-        storage.getState().applyMachines([createMachineFixture({ id: 'controller', activeAt: Date.now() })], true, { sourceServerId: scope.serverId });
+        let admitStarted!: () => void;
+        const admissionStarted = new Promise<void>(resolve => { admitStarted = resolve; });
+        let releaseAdmission!: () => void;
+        const admission = new Promise<void>(resolve => { releaseAdmission = resolve; });
+        const accountId = 'reset-custody';
+        const serverUrl = 'https://reset-custody.test';
+        const serverIdentityId = 'srv_reset_custody';
         const controller = new AbortController();
-        const account = await captureLazyActionAccountContext(scope.serverId, controller.signal);
-        let retirement: Promise<void> | undefined;
-        const retire = () => {
-            if (disposition.startsWith('cancelled')) controller.abort();
-            else retirement = signInSuccessor(connection.home);
-            return retirement;
-        };
-        let issued = false;
         const receipt = { ok: true, receipt: { idempotencyKey: 'acknowledged-reset', status: 'consumed' }, snapshot: null };
-        // Exact Account custody uses a scoped socket. Hold its HTTP machine admission;
-        // transport acquisition, issuance guards, the ACK codec and settlement stay real.
-        installDisconnectedServerSocketBoundary(socket => {
-            configureConnectedServerSocketBoundary(socket);
-            vi.spyOn(socket, 'emitWithAck').mockImplementation(async (event, payload: unknown) => {
-                if (event !== SOCKET_RPC_EVENTS.CALL) return { v: 1, ok: true, admittedSessionIds: [] };
-                if (!payload || typeof payload !== 'object' || !('method' in payload)
-                    || payload.method !== `controller:${RPC_METHODS.DAEMON_CONNECTED_SERVICE_QUOTA_RECOVERY_CREDIT_CONSUME}`) {
-                    throw new Error('Unexpected scoped reset RPC');
-                }
-                issued = true;
-                return { ok: true, get result() {
-                    // callSocketRpc has accepted this ACK before decoding its result.
-                    if (disposition.endsWith('after-ack')) retire();
-                    return receipt;
-                } };
-            });
+        const effect = vi.fn(() => receipt);
+        const boundary = await createExternalActionAccountHttpBoundary({
+            serverUrl, serverIdentityId, accountId, machineId: 'controller',
+            actionId: 'connectedServices.quota.reset', tokenEpoch: 0, execute: effect,
         });
-        // The incumbent active-socket edge remains available to expose the pre-fix bypass.
-        const rpc = vi.spyOn(apiSocket, 'machineRPC').mockImplementation(async (_machineId, method, _payload, options) => {
-            if (method !== RPC_METHODS.DAEMON_CONNECTED_SERVICE_QUOTA_RECOVERY_CREDIT_CONSUME) throw new Error(`Unexpected machine RPC ${method}`);
-            setupReady();
-            await setup;
-            options?.signal?.throwIfAborted();
-            options?.onIssued?.();
-            issued = true;
-            if (disposition.endsWith('after-ack')) retire();
-            return receipt;
-        });
+        const http = createHomeHubArtifactHttpBoundary(accountId);
+        let retire = async () => { controller.abort(); };
+        const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
+        const connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId, accountId, credentials, request: async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/v1/machines/controller' || (url.pathname === '/v1/machines/read-batch' && init?.method === 'POST')) {
+                admitStarted();
+                await admission;
+            }
+            const response = await boundary.handle(url, init);
+            if (url.pathname === '/v1/actions/connectedServices.quota.reset' && response?.ok && disposition.endsWith('during-receipt')) {
+                const readReceipt = response.text.bind(response);
+                vi.spyOn(response, 'text').mockImplementation(async () => {
+                    const body = await readReceipt();
+                    await retire();
+                    return body;
+                });
+            }
+            return response ?? http.request(input, init);
+        } });
+        const scope = { serverId: connection.home.id, accountId };
+        storage.setState({ profileScope: scope, profile: AccountProfileSchema.parse({ id: accountId }), isDataReady: true });
+        const account = await captureLazyActionAccountContext(scope.serverId, controller.signal);
+        if (disposition.startsWith('retired')) retire = async () => await signInSuccessor(connection.home);
         let operation: Promise<unknown> | undefined;
         try {
             operation = createUiConnectedServiceAction(account)({ actionId: 'connectedServices.quota.reset',
                 input: { machineId: 'controller', serviceId: 'openai-codex', profileId: 'work', providerCreditId: 'credit-1', sourceSnapshotFetchedAtMs: 123 },
-                context: { surface: 'ui', authority: 'present_user' }, signal: controller.signal,
-            });
-            await Promise.race([ready, operation.then(result => {
-                throw new Error(`Reset settled before socket setup: ${JSON.stringify(result)}`);
+                context: { surface: 'ui', authority: 'present_user', actionRequestId: 'reset-credit-fixture' },
+                signal: controller.signal,
+            }).catch(error => ({ ok: false, errorCode: error.code }));
+            await Promise.race([admissionStarted, operation.then(result => {
+                throw new Error(`Reset settled before Machine admission: ${JSON.stringify(result)}`);
             })]);
             if (disposition.endsWith('before-issue')) await retire();
-            releaseSetup();
+            releaseAdmission();
             const result = await operation;
-            await retirement;
             if (disposition.endsWith('before-issue')) {
-                expect(issued).toBe(false);
-                expect(result).toMatchObject({ ok: false, errorCode: 'machine_rpc_failed' });
+                expect(effect).not.toHaveBeenCalled();
+                expect(result).toMatchObject({ ok: false });
             } else {
-                expect(issued, JSON.stringify(result)).toBe(true);
-                expect(result).toEqual(receipt);
+                expect(effect, JSON.stringify(result)).toHaveBeenCalledTimes(1);
+                if (disposition === 'retired-during-receipt') {
+                    // Retiring the Account closes its HTTP reader before it can accept the body.
+                    expect(result).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+                } else {
+                    // Caller cancellation cannot discard the issued response while the Account stays current.
+                    expect(result).toEqual(receipt);
+                }
             }
         } finally {
-            releaseSetup();
+            releaseAdmission();
             await operation?.catch(() => {});
-            await serverScopedRpcSocketPool.stopAll(); resetScopedMachineTransportCacheForTests();
-            installDisconnectedServerSocketBoundary();
-            rpc.mockRestore(); account.dispose(); storage.setState(previous, true); await connection.dispose(); bridge.dispose();
+            account.dispose(); storage.setState(previous, true); await connection.dispose(); bridge.dispose();
         }
     },
 );

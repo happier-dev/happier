@@ -6,23 +6,17 @@ import type {
 import type {
     ConnectedServiceQuotaSnapshotV1,
 } from '@happier-dev/protocol/connect/connected-service-schemas';
-import type { connectedServiceQuotaRecoveryCreditConsume } from '@/sync/ops/connectedServiceQuotaRecoveryCredits';
 
 const {
     getConnectedServiceQuotaSnapshotPlainSpy,
     getConnectedServiceQuotaSnapshotSealedSpy,
     requestConnectedServiceQuotaSnapshotRefreshSpy,
     requestConnectedServiceQuotaSnapshotRefreshV3Spy,
-    connectedServiceQuotaRecoveryCreditConsumeSpy,
 } = vi.hoisted(() => ({
     getConnectedServiceQuotaSnapshotPlainSpy: vi.fn(),
     getConnectedServiceQuotaSnapshotSealedSpy: vi.fn(),
     requestConnectedServiceQuotaSnapshotRefreshSpy: vi.fn(),
     requestConnectedServiceQuotaSnapshotRefreshV3Spy: vi.fn(),
-    connectedServiceQuotaRecoveryCreditConsumeSpy: vi.fn<
-        (...args: Parameters<typeof connectedServiceQuotaRecoveryCreditConsume>) =>
-            ReturnType<typeof connectedServiceQuotaRecoveryCreditConsume>
-    >(),
 }));
 
 vi.mock('@/sync/api/account/apiConnectedServicesQuotasV2', () => ({
@@ -38,14 +32,6 @@ vi.mock('@/sync/api/account/apiConnectedServicesQuotasV3', () => ({
 vi.mock('@/sync/domains/connectedServices/openConnectedServiceQuotaViewSnapshot', () => ({
     openConnectedServiceQuotaViewSnapshot: vi.fn(() => null),
 }));
-
-vi.mock('@/sync/ops/connectedServiceQuotaRecoveryCredits', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@/sync/ops/connectedServiceQuotaRecoveryCredits')>();
-    return {
-        ...actual,
-        connectedServiceQuotaRecoveryCreditConsume: connectedServiceQuotaRecoveryCreditConsumeSpy,
-    };
-});
 
 function buildSnapshot(fetchedAt = 1_234): ConnectedServiceQuotaSnapshotV1 {
     return ConnectedServiceQuotaSnapshotV1Schema.parse({
@@ -82,15 +68,6 @@ describe('connectedServiceQuotaSnapshotStore', () => {
         getConnectedServiceQuotaSnapshotSealedSpy.mockResolvedValue(null);
         requestConnectedServiceQuotaSnapshotRefreshSpy.mockResolvedValue(true);
         requestConnectedServiceQuotaSnapshotRefreshV3Spy.mockResolvedValue(true);
-        connectedServiceQuotaRecoveryCreditConsumeSpy.mockResolvedValue({
-            ok: true,
-            receipt: {
-                idempotencyKey: 'receipt-key',
-                providerCreditId: 'credit-1',
-                status: 'consumed',
-            },
-            snapshot: buildSnapshot(1_235),
-        });
     });
 
     it('keeps shared daemon admission until its final observer leaves, then permits a fresh refresh', async () => {
@@ -130,65 +107,9 @@ describe('connectedServiceQuotaSnapshotStore', () => {
         releaseRetry();
     });
 
-    it('consumes settings reset credits through the connected-service recovery-credit operation', async () => {
+    it('reads the server without daemon admission and admits a quota refresh before its effect', async () => {
         const {
             buildQuotaSnapshotScopeKey,
-            consumeQuotaRecoveryCredit,
-            getQuotaSnapshotEntry,
-            retainQuotaSnapshotPolling,
-        } = await import('./connectedServiceQuotaSnapshotStore');
-        const ctx = {
-            credentials: { token: 't', secret: 's' },
-            credentialScope: 'scope',
-            serverBasis: {
-                serverId: 'server-a',
-                generation: 3,
-            },
-            serviceId: 'openai-codex',
-            profileId: 'work',
-            resolveAccountMode: async () => 'plain' as const,
-            assertOperationAllowed: async () => {},
-        } as const;
-        const key = buildQuotaSnapshotScopeKey(ctx.credentialScope, ctx.serviceId, ctx.profileId);
-        const release = retainQuotaSnapshotPolling(key, ctx);
-        await flushAsyncTurns();
-
-        expect(getQuotaSnapshotEntry(key).snapshot?.fetchedAt).toBe(1_234);
-
-        const result = await consumeQuotaRecoveryCredit(key, {
-            ...ctx,
-            machineId: 'machine-1',
-            providerCreditId: 'credit-1',
-        });
-
-        release();
-        expect(result).toEqual({
-            ok: true,
-            receipt: {
-                idempotencyKey: 'receipt-key',
-                providerCreditId: 'credit-1',
-                status: 'consumed',
-            },
-        });
-        expect(connectedServiceQuotaRecoveryCreditConsumeSpy).toHaveBeenCalledWith({
-            machineId: 'machine-1',
-            serverId: 'server-a',
-            expectedActiveServer: {
-                serverId: 'server-a',
-                generation: 3,
-            },
-            serviceId: 'openai-codex',
-            profileId: 'work',
-            providerCreditId: 'credit-1',
-            sourceSnapshotFetchedAtMs: 1_234,
-        });
-        expect(getQuotaSnapshotEntry(key).snapshot?.fetchedAt).toBe(1_235);
-    });
-
-    it('reads the server without a daemon admission, and admits the daemon-executed refresh and recovery before their effects', async () => {
-        const {
-            buildQuotaSnapshotScopeKey,
-            consumeQuotaRecoveryCredit,
             refreshQuotaSnapshot,
             retainQuotaSnapshotPolling,
         } = await import('./connectedServiceQuotaSnapshotStore');
@@ -220,17 +141,12 @@ describe('connectedServiceQuotaSnapshotStore', () => {
         const release = retainQuotaSnapshotPolling(key, ctx);
         await flushAsyncTurns();
         await refreshQuotaSnapshot(key, ctx);
-        await consumeQuotaRecoveryCredit(key, {
-            ...ctx,
-            machineId: 'machine-1',
-        });
         release();
 
         expect(assertOperationAllowed.mock.calls.map(([operation]) => (
             operation
         ))).toEqual([
             'quota_refresh',
-            'recovery_credit_consume',
         ]);
         // The read is the server's GET: the server decides the route and storage mode.
         expect(getConnectedServiceQuotaSnapshotPlainSpy).toHaveBeenCalled();
@@ -240,9 +156,6 @@ describe('connectedServiceQuotaSnapshotStore', () => {
         ).not.toHaveBeenCalled();
         expect(
             requestConnectedServiceQuotaSnapshotRefreshV3Spy,
-        ).not.toHaveBeenCalled();
-        expect(
-            connectedServiceQuotaRecoveryCreditConsumeSpy,
         ).not.toHaveBeenCalled();
     });
 

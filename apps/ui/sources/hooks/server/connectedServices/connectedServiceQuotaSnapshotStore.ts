@@ -10,9 +10,6 @@ import { openConnectedServiceQuotaViewSnapshot } from '@/sync/domains/connectedS
 import { connectedServiceProfileKey } from '@/sync/domains/connectedServices/connectedServiceProfilePreferences';
 import { isConnectedServiceQuotaObservationFresh } from '@happier-dev/protocol/connect/quotaObservationTime';
 import { observeUsageProjection } from '@/sync/api/account/usageQueryInvalidation';
-import {
-    connectedServiceQuotaRecoveryCreditConsume,
-} from '@/sync/ops/connectedServiceQuotaRecoveryCredits';
 import { sanitizeEndpointErrorMessage } from '@/sync/runtime/connectivity/sanitizeEndpointErrorMessage';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type {
@@ -23,8 +20,6 @@ import type {
     BuiltInLegacyConnectedAccountOperation} from '@happier-dev/protocol/connect/generatedBuiltInLegacyConnectedAccountCompatibility';
 import type {
     ConnectedServiceId} from '@happier-dev/protocol/connect/connected-service-bindings';
-import type {
-    ConnectedServiceQuotaRecoveryCreditConsumeReceiptV1} from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import type {
     ConnectedServiceQuotaSnapshotV1,
 } from '@happier-dev/protocol/connect/connected-service-schemas';
@@ -78,17 +73,6 @@ export type QuotaSnapshotRefreshContext = QuotaSnapshotLoadContext & Readonly<{
         signal?: AbortSignal,
     ): Promise<void>;
 }>;
-
-export type QuotaRecoveryConsumeContext =
-    QuotaSnapshotRefreshContext & Readonly<{
-    machineId: string;
-    providerCreditId?: string | null;
-    signal?: AbortSignal;
-}>;
-
-export type QuotaRecoveryConsumeResult =
-    | Readonly<{ ok: true; receipt: ConnectedServiceQuotaRecoveryCreditConsumeReceiptV1 }>
-    | Readonly<{ ok: false; error: string; receipt?: ConnectedServiceQuotaRecoveryCreditConsumeReceiptV1 }>;
 
 type InternalEntry = {
     snapshot: ConnectedServiceQuotaSnapshotV1 | null;
@@ -468,45 +452,6 @@ export async function refreshQuotaSnapshot(key: string, ctx: QuotaSnapshotRefres
             publish(key, entry);
             reconcilePolling(key, entry.refreshSinceFetchedAt !== null && entry.error === null);
         }
-    }
-}
-
-export async function consumeQuotaRecoveryCredit(
-    key: string,
-    ctx: QuotaRecoveryConsumeContext,
-): Promise<QuotaRecoveryConsumeResult> {
-    const entry = getOrCreateEntry(key);
-    try {
-        await ctx.assertOperationAllowed('recovery_credit_consume', ctx.signal);
-        if (!isScopeActive(ctx.credentialScope)) {
-            return {
-                ok: false,
-                error: t('common.error'),
-            };
-        }
-        const result = await connectedServiceQuotaRecoveryCreditConsume({
-            machineId: ctx.machineId,
-            ...(ctx.signal ? { signal: ctx.signal } : {}),
-            serverId: ctx.serverBasis.serverId,
-            expectedActiveServer: ctx.serverBasis,
-            serviceId: ctx.serviceId,
-            profileId: ctx.profileId,
-            sourceSnapshotFetchedAtMs: entry.snapshot?.fetchedAt ?? null,
-            ...(ctx.providerCreditId ? { providerCreditId: ctx.providerCreditId } : {}),
-        });
-        if (result.ok) {
-            entry.snapshot = result.snapshot;
-            entry.error = null;
-            publish(key, entry);
-            return { ok: true, receipt: result.receipt };
-        }
-        return {
-            ok: false,
-            error: result.error || result.errorCode,
-            ...(result.receipt ? { receipt: result.receipt } : {}),
-        };
-    } catch (error) {
-        return { ok: false, error: sanitizeEndpointErrorMessage(error) ?? t('common.error') };
     }
 }
 

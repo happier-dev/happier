@@ -141,7 +141,7 @@ describe('connected services UI performance cost contracts (W30-D)', () => {
         });
 
         try {
-            expect(rendered.getCurrent()).toBe(machineA.id);
+            expect(rendered.getCurrent()).toEqual({ machineId: machineA.id, sessionId: boundSession.id });
             const rendersAfterMount = renders;
 
             // 40 unrelated session updates (streaming seq/thinking/inactive churn) must cause 0 re-renders.
@@ -162,7 +162,7 @@ describe('connected services UI performance cost contracts (W30-D)', () => {
                 });
             }
             expect(renders - rendersAfterMount).toBe(0);
-            expect(rendered.getCurrent()).toBe(machineA.id);
+            expect(rendered.getCurrent()).toEqual({ machineId: machineA.id, sessionId: boundSession.id });
 
             // Real change: bound session moves to machineB -> must re-render and reflect machineB.
             await act(async () => {
@@ -180,8 +180,20 @@ describe('connected services UI performance cost contracts (W30-D)', () => {
                     },
                 });
             });
-            expect(rendered.getCurrent()).toBe(machineB.id);
+            expect(rendered.getCurrent()).toEqual({ machineId: machineB.id, sessionId: boundSession.id });
             expect(renders - rendersAfterMount).toBe(1);
+
+            // A different matching Session on the same Machine must replace the Action witness.
+            const replacementSession = makeSession({ id: 'session-replacement', machineId: machineB.id,
+                serviceKey: CODEX_SERVICE_KEY, profileId: 'work' });
+            await act(async () => {
+                storage.setState({ sessions: {
+                    [unrelatedSession.id]: unrelatedSession,
+                    [replacementSession.id]: replacementSession,
+                } });
+            });
+            expect(rendered.getCurrent()).toEqual({ machineId: machineB.id, sessionId: replacementSession.id });
+            expect(renders - rendersAfterMount).toBe(2);
         } finally {
             await rendered.unmount();
             browserStorage.restore();

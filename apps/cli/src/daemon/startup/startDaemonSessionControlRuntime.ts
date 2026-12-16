@@ -203,7 +203,8 @@ import { createDaemonQualifiedRequestAuthCallbacks } from '../connectedServices/
 import { resolveRequesterSessionRuntimeDirectories } from '../sessionEncryption/createRequesterSessionRuntimeContext';
 import { assertRequesterSessionAccountContextCurrent, findRequesterSessionCredentialBinding, listRequesterSessionCredentialBindings } from "../sessionEncryption/requesterSessionCredentials";
 import { captureOrdinaryRequesterSessionAccountCustodyForHost, readOrdinaryRequesterSessionAccountCustodyForHost, readOrdinaryRequesterSessionAccountOperationContextForHost } from '../sessionEncryption/ordinaryRequesterSessionAccountCustody';
-import { resolveRequesterLaunchAdmissionFailure } from '../lifecycle/requesterWorkAttribution';
+import { hasInstalledRuntimeAccountCustody, projectRpcRequesterWorkAttribution, resolveRequesterLaunchAdmissionFailure } from '../lifecycle/requesterWorkAttribution';
+import { canTargetConnectedServiceQuotaResetV1 } from '@happier-dev/protocol/connect/configurationActionsV1';
 import { captureRequesterCurrentnessRefusal, readRequesterHomeActionFailure, readRequesterHomeWithinActionLifetime, readRequesterSessionCustodyRefusalCode,
   type RequesterSessionCustodyRefusalCode } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { buildRuntimeAuthUsageLimitRecoveryProjection } from '@/daemon/connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoveryUsageLimitMetadata';
@@ -632,7 +633,7 @@ import {
   type SessionRunnerRespawnTerminalReason,
 } from '../processSupervision/sessionRunnerRespawn';
 import type { ConnectedServiceRefreshCoordinator } from '../connectedServices/refresh/ConnectedServiceRefreshCoordinator';
-import type { ConnectedServiceQuotasCoordinator } from '../connectedServices/quotas/ConnectedServiceQuotasCoordinator';
+import type { ConnectedServiceQuotaRecoveryCreditConsumeResult, ConnectedServiceQuotasCoordinator } from '../connectedServices/quotas/ConnectedServiceQuotasCoordinator';
 import { ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore } from '../connectedServices/accountGroups/quotas/ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore';
 import { ConnectedServiceAuthGroupGenerationConsumer } from '../connectedServices/accountGroups/generation/ConnectedServiceAuthGroupGenerationConsumer';
 import { readConnectedServiceProviderAdoptedAuthGroupGenerationsFromMetadata } from '../connectedServices/accountGroups/generation/pendingGenerationMetadata';
@@ -12573,8 +12574,50 @@ export async function startDaemonSessionControlRuntime(
         }), request.signal),
     };
   };
+  const quotaRecoveryCreditUnavailable = {
+    ok: false,
+    errorCode: 'connected_service_quota_recovery_credit_unavailable',
+    error: 'connected_service_quota_recovery_credit_unavailable',
+  } as const;
+  const consumeInstalledRecoveryCredit = async (input: Parameters<ConnectedServiceQuotasCoordinator['consumeRecoveryCreditForProfile']>[0]) => {
+    const coordinator = params.getConnectedServiceQuotasCoordinator('manual_recovery_credit');
+    return coordinator ? await coordinator.consumeRecoveryCreditForProfile(input) : quotaRecoveryCreditUnavailable;
+  };
   const externalActionExecutionInput: Parameters<typeof createDaemonExternalActionExecution>[0] = {
     restartSessionWithConnectedAccount,
+    consumeConnectedServiceRecoveryCredit: async ({ sessionId, request, context }) => {
+      const authorization = context.externalActionExecutionAuthorization;
+      const binding = authorization?.binding;
+      if (!binding || !('authentication' in binding)) return quotaRecoveryCreditUnavailable;
+      const { signal } = context;
+      signal?.throwIfAborted();
+      const isCustodian = hasInstalledRuntimeAccountCustody(context.machineAdmission, authorization);
+      if (!canTargetConnectedServiceQuotaResetV1({ isCustodian, sessionId, providerCreditId: request.providerCreditId })) {
+        return quotaRecoveryCreditUnavailable;
+      }
+      if (isCustodian) return await consumeInstalledRecoveryCredit(request);
+      const attribution = projectRpcRequesterWorkAttribution({ callerInputAuthorization: authorization }, params.requesterSessionCustodyServerId);
+      if (!attribution) return quotaRecoveryCreditUnavailable;
+      let settled: ConnectedServiceQuotaRecoveryCreditConsumeResult | undefined;
+      try {
+        return await withSessionAccountContext(sessionId ?? null, async requester => {
+          const coordinator = requester?.connectedServiceQuotasCoordinator;
+          if (!coordinator) return quotaRecoveryCreditUnavailable;
+          signal?.throwIfAborted();
+          settled = await withSessionAccountHome(requester, () => coordinator.consumeRecoveryCreditForProfile(request));
+          return settled;
+        }, attribution, signal);
+      } catch (error) {
+        if (settled !== undefined) {
+          logger.warn('[DAEMON] Connected Account recovery credit requester retirement incomplete');
+          return settled;
+        }
+        if (isPluginError(error) && error.code === 'requester_session_not_current') {
+          return { ok: false, errorCode: error.code, error: error.code };
+        }
+        throw error;
+      }
+    },
     openTeamCredentialQuotaTunnel: params.openTeamCredentialQuotaTunnel,
     resolveTransitionConnectedServiceAdmission: (credentials, requester, { sessionId, signal }) =>
       sessionId ? resolveConnectedServiceAdmission(credentials, requester, { sessionId, signal }) : Promise.resolve(undefined),
@@ -16216,17 +16259,7 @@ export async function startDaemonSessionControlRuntime(
           pendingTurnBegins.delete(pendingBegin);
         }
       },
-      handleConnectedServiceQuotaRecoveryCreditConsume: async (input) => {
-        const coordinator = params.getConnectedServiceQuotasCoordinator('manual_recovery_credit');
-        if (!coordinator) {
-          return {
-            ok: false as const,
-            errorCode: 'connected_service_quota_recovery_credit_unavailable',
-            error: 'connected_service_quota_recovery_credit_unavailable',
-          };
-        }
-        return await coordinator.consumeRecoveryCreditForProfile(input);
-      },
+      handleConnectedServiceQuotaRecoveryCreditConsume: consumeInstalledRecoveryCredit,
       handleProviderAccountUsageSnapshot: async (input) => {
         const snapshot = normalizeAcquiredProviderAccountUsageSnapshot(input.snapshot, {
           kind: 'acquired', acquiredAtMs: Date.now(),

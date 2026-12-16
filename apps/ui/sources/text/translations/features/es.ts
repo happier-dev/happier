@@ -5403,7 +5403,7 @@ const es: ConnectedServicesCollectionCopy = {
     useOne: 'Usar uno',
     useOneReset: 'Usar un restablecimiento de uso',
     usageResetWaitExplanation: 'Al cancelar dejarás de esperar. El restablecimiento de uso todavía puede completarse.',
-    usageResetOutcomeUnknown: 'No se pudo confirmar el restablecimiento de uso',
+    usageResetOutcomeUnknown: 'Es posible que ya se haya usado el restablecimiento. Comprueba el uso antes de volver a intentarlo.',
     checkUsageResetOutcome: 'Comprobar',
     usageResetsTitle: 'Restablecimientos de uso',
     usageResetsDescription: 'Cada uno empieza una ventana nueva al instante. Guárdalos para cuando un límite te bloquee; los que no uses caducan.',

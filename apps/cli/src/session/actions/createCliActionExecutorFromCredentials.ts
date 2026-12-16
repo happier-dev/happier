@@ -469,6 +469,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   admittedAccountEncryptionMode?: Parameters<typeof createCliActionDeps>[0]['admittedAccountEncryptionMode'];
   decisionApprovalStore?: Parameters<typeof createCliActionDeps>[0]['decisionApprovalStore'];
   connectedAccountAuthenticationHost?: Parameters<typeof createCliActionDeps>[0]['connectedAccountAuthenticationHost'];
+  consumeConnectedServiceRecoveryCredit?: Parameters<typeof createCliActionDeps>[0]['consumeConnectedServiceRecoveryCredit'];
   openTeamCredentialQuotaTunnel?: Parameters<typeof createCliActionDeps>[0]['openTeamCredentialQuotaTunnel'];
   executeTeamCredentialBrokerAction?: Parameters<typeof CreateCliActionExecutor>[0]['executeTeamCredentialBrokerAction'];
   requesterSessionBootstrap?: Parameters<typeof createCliActionDeps>[0]['requesterSessionBootstrap'];
@@ -915,6 +916,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         ? { admittedAccountEncryptionMode: params.admittedAccountEncryptionMode } : {}),
       ...(params.decisionApprovalStore ? { decisionApprovalStore: params.decisionApprovalStore } : {}),
       ...(params.connectedAccountAuthenticationHost ? { connectedAccountAuthenticationHost: params.connectedAccountAuthenticationHost } : {}),
+      ...(params.consumeConnectedServiceRecoveryCredit ? { consumeConnectedServiceRecoveryCredit: params.consumeConnectedServiceRecoveryCredit } : {}),
       ...(params.executeTeamCredentialBrokerAction ? { executeTeamCredentialBrokerAction: params.executeTeamCredentialBrokerAction } : {}),
       ...(routeHostChildAction ? { routeHostChildAction } : {}),
       ...(readAdmittedInputTypeOptions ? { readAdmittedInputTypeOptions } : {}),

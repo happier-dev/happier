@@ -1,5 +1,6 @@
 import 'fake-indexeddb/auto';
 import * as React from 'react';
+import nacl from 'tweetnacl';
 import { createReactNavigationNativeMock } from '@/dev/testkit/mocks/reactNavigation';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -10,6 +11,16 @@ import {
 import {
   buildProviderAccountUsageRecordId,
   ProviderAccountUsageSnapshotV1Schema} from '@happier-dev/protocol/connect/account-usage-primitives';
+import { getActionSpec, type PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
+import {
+  bindExternalActionExecutionAuthorizationHttpPathV1,
+  EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1,
+  ExternalActionExecutionAuthorizationRequestV1Schema,
+  ExternalActionExecutionAuthorizationV1Schema,
+} from '@happier-dev/protocol/actions/externalActionApi';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import {
   buildSystemSessionMetadataV1} from '@happier-dev/protocol/sessions/control/contract';
 import {
@@ -67,6 +78,7 @@ import {
   computeExistingSessionComposerPanelMaxHeight,
 } from '@/components/sessions/agentInput/inputMaxHeight';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -231,35 +243,6 @@ const sessionUsageLimitConsumeResetCreditSpy = vi.hoisted(() => vi.fn(async () =
   ok: true,
   status: 'ready',
 })));
-const connectedServiceQuotaRecoveryCreditConsumeSpy = vi.hoisted(() => vi.fn(async (params: any) => ({
-  ok: true,
-  receipt: {
-    idempotencyKey: 'test-reset-credit',
-    status: 'consumed',
-  },
-  snapshot: {
-    v: 1,
-    serviceId: params.serviceId,
-    profileId: params.profileId,
-    fetchedAt: 3_000,
-    staleAfterMs: 60_000,
-    planLabel: null,
-    accountLabel: null,
-    recoveryCredits: { availableCount: 0, credits: [] },
-    meters: [{
-      meterId: 'weekly',
-      label: 'Weekly',
-      used: 20,
-      limit: 100,
-      unit: 'count',
-      utilizationPct: null,
-      resetsAt: null,
-      status: 'ok',
-      details: {},
-    }],
-  },
-})));
-
 vi.mock('./view/WarningActionBanner', () => ({
   WarningActionBanner: (props: any) => {
     warningActionBannerPropsSpy(props);
@@ -523,6 +506,7 @@ vi.mock('@/hooks/server/connectedServices/useConnectedServiceQuotaSnapshots', as
         profiles: normalizeConnectedServiceQuotaProfileRefs((profiles ?? []) as any),
         snapshotsByKey: connectedServiceQuotaSnapshotsState.current,
         loadingByKey: {},
+        errorsByKey: {},
       };
     },
   };
@@ -568,9 +552,6 @@ vi.mock('@/components/sessions/model/useSessionMachineReachability', async (impo
     useSessionReachableMachineTarget: () => null,
   };
 });
-vi.mock('@/sync/ops/connectedServiceQuotaRecoveryCredits', () => ({
-  connectedServiceQuotaRecoveryCreditConsume: connectedServiceQuotaRecoveryCreditConsumeSpy,
-}));
 vi.mock('@/sync/ops/sessionUsageLimitRecovery', () => ({
   sessionUsageLimitCheckNow: vi.fn(async () => ({ ok: true, status: 'ready' })),
   sessionUsageLimitConsumeResetCredit: sessionUsageLimitConsumeResetCreditSpy,
@@ -752,6 +733,12 @@ const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 let shellCredentials: import('@/auth/storage/tokenStorage').AuthCredentials | null = null;
 let wireSession: ReturnType<typeof SessionCurrentProjectionRecordV1Schema.parse> | null = null;
 const wireMachines = new Map<string, FetchedMachineRow>();
+const resetActionId = CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1;
+const resetHomeIdentity = 'srv_external_session_home';
+const resetMintPath = bindExternalActionExecutionAuthorizationHttpPathV1(resetActionId);
+const resetDispatchPath = `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${resetActionId}`;
+let resetAuthorization: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse> | undefined;
+const resetDispatches: PublicActionInputById[typeof resetActionId][] = [];
 const { composerStructuredMentionsFromReferences, placePositionlessComposerReferences } = await import('@/components/sessions/composer/composerScopeAdapters');
 
 /** The Session header composes its own controls around the resolved right element, so search the whole tree. */
@@ -782,6 +769,7 @@ function syncShellStorageStore() {
   for (const machine of machines) {
     wireMachines.set(machine.id, {
       ...createPlainMachineRowFixture({ id: machine.id, accountId: 'account-canonical' }),
+      ...(machine.installationPublicKey ? { installationPublicKey: machine.installationPublicKey } : {}),
       seq: machine.seq, createdAt: machine.createdAt, updatedAt: machine.updatedAt,
       active: machine.active, activeAt: machine.activeAt,
       metadata: encodePlainMachineStoredContent(machine.metadata), metadataVersion: machine.metadataVersion,
@@ -835,6 +823,74 @@ describe('SessionView (direct sessions)', () => {
     serverId: 'server-canonical',
     accountId: 'account-canonical',
   };
+
+  function installConnectedQuotaResetFixture() {
+    (featureEnabledState as Record<string, boolean>)['connectedServices.quotas'] = true;
+    const pluginId = 'happier.agent.codex';
+    const service = { pluginId, localId: 'openai-codex' };
+    storageState.sessions.s1.metadata = {
+      ...storageState.sessions.s1.metadata,
+      connectedServices: {
+        v: 2,
+        bindingsByServiceId: {
+          [`${service.pluginId}/${service.localId}`]: { source: 'connected', selection: 'profile', profileId: 'work' },
+        },
+      },
+    };
+    publishUsageRecoveryAgentFixture('codex', pluginId);
+    const projection = daemonMergedProjectionState.current.inputs.pluginProjectionV2 as PluginProjectionV2;
+    daemonMergedProjectionState.current.inputs.pluginProjectionV2 = PluginProjectionV2Schema.parse({
+      ...projection,
+      agentsById: {
+        ...projection.agentsById,
+        codex: { ...projection.agentsById.codex, connectedAccounts: [{ purpose: 'primary', service }] },
+      },
+    });
+    const machine = createPlainMachineRowFixture({ id: 'machine-1', accountId: canonicalDraftScope.accountId });
+    storageState.machines[machine.id] = createMachineFixture({
+      id: machine.id, storageMode: 'plain', activeAt: Date.now(), access: machine.access, installationId: machine.installationId,
+      installationPublicKey: encodeBase64(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).publicKey),
+    });
+  }
+
+  function answerConnectedQuotaReset(path: string, init: RequestInit) {
+    const { envelope, machineId, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init.body)));
+    if (envelope.v !== 1) throw new Error('Expected the plain quota reset envelope');
+    const actionInput = getActionSpec(resetActionId).inputSchema.parse(envelope.input);
+    const machine = wireMachines.get(machineId);
+    if (!machine?.installationId || !machine.access) throw new Error('Missing quota reset Machine');
+    if (path === resetMintPath) {
+      resetAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+        v: 1, token: 'external-session-quota-reset-fixture',
+        binding: {
+          accountId: canonicalDraftScope.accountId, authentication: { kind: 'account', tokenEpoch: 0 },
+          serverIdentityId: resetHomeIdentity, machineId, installationId: machine.installationId,
+          custodianAccountId: machine.access.custodian.accountId, accountEncryptionMode: 'plain', actionId: resetActionId,
+          requestId: envelope.requestId, target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+        },
+      });
+      return Response.json(resetAuthorization);
+    }
+    if (!resetAuthorization) throw new Error('The reset must be admitted by its Home before dispatch');
+    expect(executionAuthorization).toMatchObject(resetAuthorization);
+    resetDispatches.push(actionInput);
+    return Response.json({ v: 1, actionId: resetActionId, requestId: envelope.requestId, execution: { ok: true, result: {
+      ok: true, receipt: { idempotencyKey: 'test-reset-credit', status: 'consumed', providerCreditId: actionInput.providerCreditId },
+      snapshot: {
+        v: 1, serviceId: 'openai-codex', profileId: actionInput.profileId, fetchedAt: 3_000, staleAfterMs: 60_000,
+        planLabel: null, accountLabel: null, recoveryCredits: { availableCount: 0, credits: [] },
+        meters: [{ meterId: 'weekly', label: 'Weekly', used: 20, limit: 100, unit: 'count', utilizationPct: null,
+          resetsAt: null, status: 'ok', details: {} }],
+      },
+    } } });
+  }
+
+  function expectDispatchedQuotaReset(sourceSnapshotFetchedAtMs: number) {
+    expect(resetDispatches, JSON.stringify(modalAlertSpy.mock.calls)).toEqual([expect.objectContaining({
+      machineId: 'machine-1', sessionId: 's1', serviceId: 'openai-codex', profileId: 'work',
+      providerCreditId: 'reset-credit-1', sourceSnapshotFetchedAtMs,
+    })]);
+  }
 
   function useCanonicalDraftScope() {
     activeServerAccountScopeState.current = canonicalDraftScope;
@@ -979,9 +1035,12 @@ describe('SessionView (direct sessions)', () => {
       .find((props) => props?.testID === testID);
   }
 
-  beforeEach(async () => {
+  beforeEach(async ({ task }) => {
+    const signedResetHome = task.name.startsWith('applies connected-service reset credits');
     wireSession = null;
     wireMachines.clear();
+    resetAuthorization = undefined;
+    resetDispatches.length = 0;
     machineProjectionReplies.clear();
     daemonMergedProjectionState.useTransport = false;
     storageState.profile = {
@@ -998,8 +1057,13 @@ describe('SessionView (direct sessions)', () => {
     pendingHttpSpy.mockResolvedValue(Response.json({ error: 'Session input refused', code: 'session_input_target_unavailable' }, { status: 409 }));
     const connection = await restoreServerAccountForTest({
       serverUrl: 'https://server-canonical', accountId: 'account-canonical',
+      ...(signedResetHome ? {
+        serverIdentityId: resetHomeIdentity,
+        credentials: { token: createAccountTokenForTests('account-canonical', { currentAccount: true }) },
+      } : {}),
       request: createSessionReadBatchFetchBoundary(async (url, init) => {
         const path = new URL(String(url)).pathname;
+        if (init?.method === 'POST' && (path === resetMintPath || path === resetDispatchPath)) return answerConnectedQuotaReset(path, init);
         if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
         if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
         if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
@@ -1074,7 +1138,6 @@ describe('SessionView (direct sessions)', () => {
     useProviderAccountUsageSnapshotsSpy.mockReset();
     sessionUsageLimitConsumeResetCreditSpy.mockClear();
     sessionUsageLimitConsumeResetCreditSpy.mockResolvedValue({ ok: true, status: 'ready' });
-    connectedServiceQuotaRecoveryCreditConsumeSpy.mockClear();
     modalAlertSpy.mockReset();
     modalConfirmSpy.mockReset();
     modalConfirmSpy.mockResolvedValue(false);
@@ -2049,16 +2112,7 @@ describe('SessionView (direct sessions)', () => {
 
   it('applies connected-service reset credits from the AgentInput provider usage gauge', async () => {
     modalConfirmSpy.mockResolvedValueOnce(true);
-    (featureEnabledState as Record<string, boolean>)['connectedServices.quotas'] = true;
-    storageState.sessions.s1.metadata = {
-      ...storageState.sessions.s1.metadata,
-      connectedServices: {
-        v: 1,
-        bindingsByServiceId: {
-          'openai-codex': { source: 'connected', profileId: 'work' },
-        },
-      },
-    };
+    installConnectedQuotaResetFixture();
     connectedServiceQuotaSnapshotsState.current = {
       'openai-codex/work': {
         v: 1,
@@ -2105,41 +2159,15 @@ describe('SessionView (direct sessions)', () => {
       await agentInput.props.instrumentQuota.onRecoveryCreditPress();
     });
 
-    expect(connectedServiceQuotaRecoveryCreditConsumeSpy).toHaveBeenCalledWith(expect.objectContaining({
-      machineId: 'machine-1',
-      serverId: 'server-canonical',
-      accountId: 'account-canonical',
-      assertCurrent: expect.any(Function),
-      serviceId: 'openai-codex',
-      profileId: 'work',
-      sourceSnapshotFetchedAtMs: 1,
-      signal: expect.any(AbortSignal),
-    }));
+    expectDispatchedQuotaReset(1);
     expect(findAgentInput(screen).props.instrumentQuota?.viewModel.recoveryCreditSummary).toBeNull();
     expect(findAgentInput(screen).props.instrumentQuota?.onRecoveryCreditPress).toBeUndefined();
   });
 
   it('applies connected-service reset credits from the usage-limit recovery banner', async () => {
     modalConfirmSpy.mockResolvedValueOnce(true);
-    daemonMergedProjectionState.current = { phase: 'ready', inputs: {
-      pluginProjectionById: {},
-      pluginProjectionV2: PluginProjectionV2Schema.parse({ v: 2, generation: 1, agentsById: {
-        codex: { id: 'codex', identity: { pluginId: 'happier.codex', localId: 'codex' }, capabilities: {
-          sessions: { open: ['resume'], delivery: ['newTurn'], cancel: true, usageLimitRecovery: { active: ['checkNow'] } },
-        } },
-      } }),
-    } };
-    (featureEnabledState as Record<string, boolean>)['connectedServices.quotas'] = true;
+    installConnectedQuotaResetFixture();
     (featureEnabledState as Record<string, boolean>)['sessions.usageLimitRecovery'] = true;
-    storageState.sessions.s1.metadata = {
-      ...storageState.sessions.s1.metadata,
-      connectedServices: {
-        v: 1,
-        bindingsByServiceId: {
-          'openai-codex': { source: 'connected', profileId: 'work' },
-        },
-      },
-    };
     storageState.sessions.s1.lastRuntimeIssue = {
       v: 1,
       scope: 'primary_session',
@@ -2209,16 +2237,7 @@ describe('SessionView (direct sessions)', () => {
     });
     await settleExternalSessionView();
 
-    expect(connectedServiceQuotaRecoveryCreditConsumeSpy).toHaveBeenCalledWith(expect.objectContaining({
-      machineId: 'machine-1',
-      serverId: 'server-canonical',
-      accountId: 'account-canonical',
-      assertCurrent: expect.any(Function),
-      serviceId: 'openai-codex',
-      profileId: 'work',
-      sourceSnapshotFetchedAtMs: 1000,
-      signal: expect.any(AbortSignal),
-    }));
+    expectDispatchedQuotaReset(1_000);
     expect(sessionUsageLimitConsumeResetCreditSpy).not.toHaveBeenCalled();
     expect(findAgentInput(screen).props.instrumentQuota?.viewModel.recoveryCreditSummary).toBeNull();
     expect(findAgentInput(screen).props.instrumentQuota?.onRecoveryCreditPress).toBeUndefined();
@@ -2294,16 +2313,7 @@ describe('SessionView (direct sessions)', () => {
 
   it('applies connected-service reset credits when runtime usage evidence is selected for the same connected profile', async () => {
     modalConfirmSpy.mockResolvedValueOnce(true);
-    (featureEnabledState as Record<string, boolean>)['connectedServices.quotas'] = true;
-    storageState.sessions.s1.metadata = {
-      ...storageState.sessions.s1.metadata,
-      connectedServices: {
-        v: 1,
-        bindingsByServiceId: {
-          'openai-codex': { source: 'connected', profileId: 'work' },
-        },
-      },
-    };
+    installConnectedQuotaResetFixture();
     storageState.sessions.s1.lastRuntimeIssue = {
       v: 1,
       scope: 'primary_session',
@@ -2375,16 +2385,7 @@ describe('SessionView (direct sessions)', () => {
       await agentInput.props.instrumentQuota.onRecoveryCreditPress();
     });
 
-    expect(connectedServiceQuotaRecoveryCreditConsumeSpy).toHaveBeenCalledWith(expect.objectContaining({
-      machineId: 'machine-1',
-      serverId: 'server-canonical',
-      accountId: 'account-canonical',
-      assertCurrent: expect.any(Function),
-      serviceId: 'openai-codex',
-      profileId: 'work',
-      sourceSnapshotFetchedAtMs: 2000,
-      signal: expect.any(AbortSignal),
-    }));
+    expectDispatchedQuotaReset(2_000);
     expect(findAgentInput(screen).props.instrumentQuota?.viewModel.recoveryCreditSummary).toBeNull();
     expect(findAgentInput(screen).props.instrumentQuota?.onRecoveryCreditPress).toBeUndefined();
   });

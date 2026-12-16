@@ -5427,7 +5427,7 @@ const zhHant: ConnectedServicesCollectionCopy = {
     useOne: '使用一次',
     useOneReset: '使用一次用量重置',
     usageResetWaitExplanation: '取消會停止等待，用量重置仍可能完成。',
-    usageResetOutcomeUnknown: '無法確認用量已重置',
+    usageResetOutcomeUnknown: '本次重設可能已經使用。請先查看用量，再重試。',
     checkUsageResetOutcome: '查看',
     usageResetsTitle: '用量重置',
     usageResetsDescription: '每次都會立即開啟新的時段。留到被限額擋住時再用；未使用的會到期。',

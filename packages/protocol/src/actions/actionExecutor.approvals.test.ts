@@ -711,6 +711,34 @@ function createExecutor(overrides: Partial<ActionExecutorDeps> = {}, options?: P
   };
 }
 
+it.each([
+  ['an API token', { surface: 'api', externalActionCredential: {
+    accountId: 'owner', principalId: 'token', credentialId: 'token', grant: API_TOKEN_FULL_GRANT_V1,
+  } }],
+  ['a daemon plugin', { surface: 'plugin', actionCaller: { kind: 'plugin', pluginId: 'example.agent', contributionLocalId: 'quota' } }],
+  ['a Workflow', { surface: 'agent', runtimeAccountId: 'owner', actionCaller: {
+    kind: 'workflowRun', runId: 'workflow-run',
+    authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+    authenticatedStarterV1: { requestRef: 'workflow-invocation', requester: { accountId: 'owner', serverId: 'server-1' } },
+  } }],
+  ['an automation', { surface: 'agent', actionCaller: {
+    kind: 'automationRun', runId: 'automation-run', automationId: 'automation',
+    cause: { kind: 'manual', invokedAt: 1 },
+  } }],
+] satisfies readonly (readonly [string, ActionExecutorContext])[])(
+  'refuses a Connected Account reset from %s before asking a person to approve',
+  async (_caller, context) => {
+    const approvalsCreate = vi.fn(async () => ({ artifactId: 'unexpected-approval' }));
+    const executor = createExecutor({ approvalsCreate, readActionsSettings: () => defaultActionsSettings });
+    expect(await executor.execute('connectedServices.quota.reset', {
+      machineId: 'machine-1', serviceId: 'openai-codex', profileId: 'work',
+    }, { authority: 'account_automation', ...context })).toMatchObject({
+      ok: false, errorCode: 'connected_service_quota_recovery_credit_unavailable',
+    });
+    expect(approvalsCreate).not.toHaveBeenCalled();
+  },
+);
+
 describe('Environment binding pending-input hold', () => {
   it('keeps person_selects despite a waiver and executes the choice once on the verified phone Home', async () => {
     let request: ApprovalRequest | null = null;

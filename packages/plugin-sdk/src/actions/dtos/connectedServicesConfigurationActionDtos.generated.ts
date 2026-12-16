@@ -331,6 +331,7 @@ export type ConnectedServicesConfigurationActionInputById = {
         machineId: string;
         serviceId: string;
         profileId: string;
+        sessionId?: string | undefined;
         providerCreditId?: string | undefined;
         sourceSnapshotFetchedAtMs?: null | number | undefined;
     };

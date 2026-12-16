@@ -5515,7 +5515,7 @@ const it: ConnectedServicesCollectionCopy = {
     useOne: 'Usane uno',
     useOneReset: 'Usa un reset di utilizzo',
     usageResetWaitExplanation: 'Annullare interrompe l’attesa. Il reset di utilizzo può comunque completarsi.',
-    usageResetOutcomeUnknown: 'Impossibile confermare il reset di utilizzo',
+    usageResetOutcomeUnknown: 'Il reset potrebbe essere già stato utilizzato. Controlla l’utilizzo prima di riprovare.',
     checkUsageResetOutcome: 'Controlla',
     usageResetsTitle: 'Reset di utilizzo',
     usageResetsDescription: 'Ognuno avvia subito una nuova finestra. Tienili per quando un limite ti blocca; quelli non usati scadono.',

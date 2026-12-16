@@ -5521,7 +5521,7 @@ const de: ConnectedServicesCollectionCopy = {
     useOne: 'Einen nutzen',
     useOneReset: 'Einen Nutzungs-Reset nutzen',
     usageResetWaitExplanation: 'Abbrechen beendet das Warten. Der Nutzungs-Reset kann trotzdem abgeschlossen werden.',
-    usageResetOutcomeUnknown: 'Nutzungs-Reset konnte nicht bestätigt werden',
+    usageResetOutcomeUnknown: 'Der Reset wurde möglicherweise bereits verwendet. Prüfe deinen Verbrauch, bevor du es erneut versuchst.',
     checkUsageResetOutcome: 'Prüfen',
     usageResetsTitle: 'Nutzungs-Resets',
     usageResetsDescription: 'Jeder startet sofort ein neues Fenster. Heb sie für den Fall auf, dass dich ein Limit blockiert; ungenutzte verfallen.',

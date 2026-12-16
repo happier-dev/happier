@@ -94,7 +94,7 @@ describe('connected-service machine targeting', () => {
             sessions: [session({ id: 'bound', machineId: owner.id, serviceId: CODEX_SERVICE_KEY,
                 binding: { source: 'connected', selection: 'profile', profileId: 'work' } })],
             machines: [owner], connectedServicesV2: [],
-        })).toBe(owner.id);
+        })).toEqual({ machineId: owner.id, sessionId: 'bound' });
     });
     it.each([
         [CODEX_LEGACY_SERVICE_ID, CODEX_SERVICE_KEY, 1],
@@ -122,7 +122,7 @@ describe('connected-service machine targeting', () => {
             ],
             machines: [machine('machine-arbitrary'), machine('machine-owner')],
             connectedServicesV2: [],
-        })).toBe('machine-owner');
+        })).toEqual({ machineId: 'machine-owner', sessionId: 'owner' });
     });
 
     it('resolves a group-bound owner through the released V2 group facts after qualified resolution', () => {
@@ -157,7 +157,7 @@ describe('connected-service machine targeting', () => {
                     memberProfileIds: ['work', 'oncall'],
                 }],
             }],
-        })).toBe('machine-pool');
+        })).toEqual({ machineId: 'machine-pool', sessionId: 'pool-owner' });
     });
 
     it('fails closed for a service without a canonical qualified binding key', () => {

@@ -87,7 +87,7 @@ export const en = {
     useOne: 'Use one',
     useOneReset: 'Use a usage reset',
     usageResetWaitExplanation: 'Cancel stops waiting. The usage reset may still finish.',
-    usageResetOutcomeUnknown: 'Couldn’t confirm the usage reset',
+    usageResetOutcomeUnknown: 'The reset may already have been used. Check usage before trying again.',
     checkUsageResetOutcome: 'Check',
     usageResetsTitle: 'Usage resets',
     usageResetsDescription: 'Each starts a fresh window at once. Keep them for when a limit blocks you; unused ones expire.',

@@ -140,8 +140,10 @@ export function offersAccountPluginRealm(actionId: string, knownExecutionPlaceme
 
 export function createDaemonExternalActionExecution({
   readGuestHomeHostIdentity,
+  consumeConnectedServiceRecoveryCredit,
   params, requiresPortableSessionSpawnServerIdentity, requesterAccountOperationContext, acquireDaemonPluginRuntimeRegistryLease, shutdownCancellationDomains, isSessionCallerCurrent, externalActionApprovalExecutionOriginCurrentness, externalActionIngressOwner, externalActionContributedApprovalReplay, observeContributedPluginExecution, relayDiscussionAgentPublication, externalActionInstallationIdentity, ownerRemainder, isRuntimePublicationQuiescing, pluginRuntimeController, connectedAccountRequestAuthRegistry, requireConnectedAccountRequestAuthHttpPort, localServicesActionFeatureGate, localServicesRuntimeActionRoutes, localServicesRuntime, externalActionContributedInvoker, externalActionContributedDefinitionLister, externalActionTranscriptFollowLeaseRegistry, resolveTransitionConnectedServiceAdmission, restartSessionWithConnectedAccount,
 }: Readonly<{
+  consumeConnectedServiceRecoveryCredit?: Parameters<typeof createCliActionExecutorFromCredentials>[0]['consumeConnectedServiceRecoveryCredit'];
   restartSessionWithConnectedAccount?: (
     request: Parameters<NonNullable<ActionExecutorDeps['sessionRuntimeRefresh']>>[0],
     owner: Readonly<{
@@ -1247,6 +1249,7 @@ resolveServerFeaturesSnapshot?: () =>
         typeof createCliActionExecutorFromCredentials
       > = await trace('daemon.cli_factory', () => createCliActionExecutorFromCredentials({
         usageHistoryPort,
+        consumeConnectedServiceRecoveryCredit,
         ...(decisionApprovalStore ? { decisionApprovalStore } : {}),
         readRequesterWorkspaceScope: async () => {
           const ingress = resolveRequesterIngress(executionContext);

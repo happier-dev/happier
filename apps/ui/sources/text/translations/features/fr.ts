@@ -5545,7 +5545,7 @@ const fr: ConnectedServicesCollectionCopy = {
     useOne: 'En utiliser une',
     useOneReset: 'Utiliser une réinitialisation',
     usageResetWaitExplanation: 'Annuler met fin à l’attente. La réinitialisation de l’utilisation peut quand même aboutir.',
-    usageResetOutcomeUnknown: 'Impossible de confirmer la réinitialisation de l’utilisation',
+    usageResetOutcomeUnknown: 'La réinitialisation a peut-être déjà été utilisée. Vérifiez votre utilisation avant de réessayer.',
     checkUsageResetOutcome: 'Vérifier',
     usageResetsTitle: 'Réinitialisations',
     usageResetsDescription: 'Chacune démarre aussitôt une nouvelle fenêtre. Garde-les pour quand une limite te bloque ; celles non utilisées expirent.',

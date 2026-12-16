@@ -19,7 +19,8 @@ import { ConnectedServiceCredentialRevisionV1Schema } from './connectedServiceSc
 import { ConnectedAccountServiceConfigurationEntryV1Schema } from '../account/settings/connectedAccountServiceConfigurationsV1.js';
 import { PluginConnectedAccountAuthenticationModeV2Schema } from './pluginConnectedAccountAuthenticationV2.js';
 import { ConnectedMetadataCleanupV1Schema } from './connectedAccountPresentationSchemasV1.js';
-import { CONNECTED_SERVICE_CONFIGURATION_ACTION_IDS_V1, CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1 } from './configurationActionIdsV1.js';
+import { CONNECTED_SERVICE_CONFIGURATION_ACTION_IDS_V1, CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1,
+  CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from './configurationActionIdsV1.js';
 import { ConnectedServiceQuotaGetInputV1Schema, ConnectedServiceQuotaGetResultV1Schema } from './providerAccountUsageHistorySchemasV1.js';
 import { TeamCredentialQuotaWindowV4Schema } from '../providers/brokerRouteGrantV1.js';
 import { ConnectedServicePoolSelectionGetRequestV1Schema, ConnectedServicePoolSelectionGetResponseV1Schema } from './connectedServicePoolSelection.js';
@@ -34,6 +35,15 @@ import { ProviderGatewayContributionV1Schema } from '../providers/gatewayContrib
 import { SharedSavedSecretReferenceSelectionV1Schema } from '../account/settings/savedSecretReferenceV1.js';
 export { CONNECTED_SERVICE_CONFIGURATION_ACTION_IDS_V1, CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1 } from './configurationActionIdsV1.js';
 export { CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION } from './configurationActionIdsV1.js';
+
+/** A shared Machine needs requester Session custody and an exact credit for a reset. */
+export function canTargetConnectedServiceQuotaResetV1(input: Readonly<{
+  isCustodian: boolean;
+  sessionId?: string | null;
+  providerCreditId?: string | null;
+}>): boolean {
+  return input.isCustodian || Boolean(input.sessionId && input.providerCreditId);
+}
 
 export const ConnectedServiceConfigurationActionIdV1Schema = lazyZodSchema(() => z.enum(CONNECTED_SERVICE_CONFIGURATION_ACTION_IDS_V1));
 export type ConnectedServiceConfigurationActionIdV1 = z.infer<typeof ConnectedServiceConfigurationActionIdV1Schema>;
@@ -135,7 +145,14 @@ export const CONNECTED_SERVICE_CONFIGURATION_ACTION_INPUT_SCHEMAS_V1 = {
     }) }),
   ]),
   'connectedServices.pools.default.set': z.strictObject({ group: QualifiedConnectedAccountGroupRefSchema, agentId: z.string().check(z.trim(), z.minLength(1)), makeDefault: z.boolean(), machineId: z.optional(z.string().check(z.trim(), z.minLength(1))) }),
-  'connectedServices.quota.reset': z.strictObject({ machineId: z.string().check(z.trim(), z.minLength(1)), serviceId: z.union([ConnectedServiceIdSchema, ConnectedAccountServiceKeySchema]), profileId: ConnectedServiceProfileIdSchema, providerCreditId: z.optional(z.string().check(z.trim(), z.minLength(1))), sourceSnapshotFetchedAtMs: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))) }),
+  [CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1]: z.strictObject({
+    machineId: z.string().check(z.trim(), z.minLength(1)),
+    sessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+    serviceId: z.union([ConnectedServiceIdSchema, ConnectedAccountServiceKeySchema]),
+    profileId: ConnectedServiceProfileIdSchema,
+    providerCreditId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+    sourceSnapshotFetchedAtMs: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
+  }),
   'connectedServices.quota.refresh': z.strictObject({ account: asProtocolZod(QualifiedConnectedAccountRefSchema), machineId: z.string().check(z.trim(), z.minLength(1)) }),
   'connectedServices.quota.get': z.union([
     ConnectedServiceQuotaGetInputV1Schema,
@@ -191,7 +208,7 @@ export const CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1 = {
   'connectedServices.pools.switchNow': Success,
   'connectedServices.pools.reorder': Success,
   'connectedServices.pools.default.set': Success,
-  'connectedServices.quota.reset': ConnectedServiceQuotaRecoveryCreditConsumeResponseV1Schema,
+  [CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1]: ConnectedServiceQuotaRecoveryCreditConsumeResponseV1Schema,
   'connectedServices.quota.refresh': Success,
   'connectedServices.quota.get': z.union([
     ConnectedServiceQuotaGetResultV1Schema,

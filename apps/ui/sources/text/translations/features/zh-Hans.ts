@@ -5406,7 +5406,7 @@ const zhHans: ConnectedServicesCollectionCopy = {
     useOne: '使用一次',
     useOneReset: '使用一次用量重置',
     usageResetWaitExplanation: '取消会停止等待，用量重置仍可能完成。',
-    usageResetOutcomeUnknown: '无法确认用量已重置',
+    usageResetOutcomeUnknown: '本次重置可能已经使用。请先查看用量，再重试。',
     checkUsageResetOutcome: '查看',
     usageResetsTitle: '用量重置',
     usageResetsDescription: '每次都会立即开启新的窗口。留到被限额挡住时再用；未使用的会过期。',

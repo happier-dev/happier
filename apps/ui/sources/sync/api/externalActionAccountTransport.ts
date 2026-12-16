@@ -10,6 +10,7 @@ import { createEphemeralServerSocketClient } from '@/sync/runtime/orchestration/
 import { createScopedSocketConnectParams } from '@/sync/runtime/orchestration/serverScopedRpc/createScopedSocketConnectParams';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { ACTION_INVOKE_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { isActionAccountScopeChangedError, isActionEffectResult } from '@/sync/domains/scope/actionAccountScopeError';
 import { isMachineTerminalStreamActionIdV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
 import { readRequesterProviderMachineActionRoleV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
@@ -1014,16 +1015,32 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     async function issue(current: LazyActionAccountContext, signal?: AbortSignal, onIssued?: () => void): Promise<ActionExecuteResult> {
         const init = { method: 'POST', headers, body, signal };
         let issued = false;
+        // After the approved reset is sent, Cancel Wait detaches only the waiting screen.
+        // The captured Account still owns the request and its eventual receipt.
+        const waitSignal = binding.actionId === CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1
+            && params.invocation?.surface === 'ui' && params.invocation.presentUserConfirmation ? signal : undefined;
+        let stopWaiting: (() => void) | undefined;
+        const stopped = waitSignal ? new Promise<ActionExecuteResult>(resolve => {
+            stopWaiting = () => resolve(failure('outcome_unknown'));
+        }) : undefined;
         const options = { includeAuth: true, retry: 'none' as const,
             requestOrigin: ACTION_REQUEST_ORIGIN, requestTraceId: binding.requestId,
             ...(params.timeoutMs === undefined ? {} : { timeoutMs: params.timeoutMs }),
-            onIssued: () => { issued = true; onIssued?.(); },
+            onIssued: () => {
+                issued = true;
+                if (stopWaiting && waitSignal) {
+                    if (waitSignal.aborted) stopWaiting();
+                    else waitSignal.addEventListener('abort', stopWaiting, { once: true });
+                }
+                onIssued?.();
+            },
         };
         let result: ActionExecuteResult;
         try {
-            result = retainsEffectReceipt
-                ? await current.requestEffectReceipt(path, init, options, readResponse)
-                : await readResponse(await current.request(path, init, options));
+            const receipt = retainsEffectReceipt
+                ? current.requestEffectReceipt(path, init, options, readResponse)
+                : current.request(path, init, options).then(readResponse);
+            result = await (stopped ? Promise.race([receipt, stopped]) : receipt);
         } catch (error) {
             if (retainsEffectReceipt && !issued) {
                 const refused = parseActionExecuteFailure(error);
@@ -1038,6 +1055,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             if (error instanceof ServerFetchWriteTimeoutError) return { ...failure('admission_unavailable'),
                 ...(retainsEffectReceipt ? { effectAttempted: false } : {}) };
             throw error;
+        } finally {
+            if (stopWaiting) waitSignal?.removeEventListener('abort', stopWaiting);
         }
         return publishAcceptedSpawn(result, current, signal);
     }

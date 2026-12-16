@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { shallow } from 'zustand/shallow';
 
 import {
     resolveAgentIdFromSessionMetadata,
@@ -36,6 +37,9 @@ const RECOVERY_TARGET_STORAGE_SCOPE = {
     sessions: true,
     profile: ['connectedServicesV2'] as const,
 } as const;
+const EMPTY_STORAGE_SCOPE = Object.freeze({});
+
+type ConnectedServiceRecoveryCreditMachineTarget = Readonly<{ machineId: string; sessionId: string }>;
 
 function buildRecordById<T extends Readonly<{ id: string }>>(items: ReadonlyArray<T>): Record<string, T> {
     const record: Record<string, T> = {};
@@ -76,46 +80,34 @@ function buildActiveProfileGroupMatcher(params: Readonly<{
     };
 }
 
-/**
- * Typed reason a live hot-apply machine target could not be resolved, so callers
- * can explain WHY instead of collapsing every miss to a generic "request failed":
- * - `no_bound_session`: no active session is currently bound to this profile/pool,
- *   so there is nothing to hot-apply to right now (it applies on next resume).
- * - `machine_offline`: an active session IS bound, but its controlling machine is
- *   offline/unreachable, so the change cannot reach a running session.
- */
-export type ConnectedServiceBindingMachineTargetReason = 'no_bound_session' | 'machine_offline';
-
-export type ConnectedServiceBindingMachineTargetStatus =
-    | Readonly<{ machineId: string; reason?: undefined }>
-    | Readonly<{ machineId: null; reason: ConnectedServiceBindingMachineTargetReason }>;
-
-function resolveConnectedServiceMachineTargetStatusForBinding(params: Readonly<{
+function resolveConnectedServiceRecoveryCreditMachineTargetInternal(params: Readonly<{
     accountScope: ServerAccountScope | null;
-    /** Canonical qualified Connected Account service key of the session bindings. */
-    serviceKey: string;
+    serviceId: string;
+    profileId: string;
     sessions: ReadonlyArray<Session> | Readonly<Record<string, Session>> | null;
     machineById: Readonly<Record<string, Machine>>;
-    matches: (binding: ConnectedServiceBindingSelectionV2 | undefined) => boolean;
-}>): ConnectedServiceBindingMachineTargetStatus {
-    if (!params.sessions) {
-        return { machineId: null, reason: 'no_bound_session' };
-    }
+    connectedServicesV2: ReadonlyArray<AccountProfileConnectedService>;
+}>): ConnectedServiceRecoveryCreditMachineTarget | null {
+    const sessions = params.sessions;
+    if (!sessions) return null;
+    const serviceKey = resolveQualifiedConnectedAccountServiceKey(params.serviceId);
+    const service = serviceKey && parseQualifiedPluginContributionKey(serviceKey);
+    if (!serviceKey || !service) return null;
+    const matches = buildActiveProfileGroupMatcher({
+        services: params.connectedServicesV2,
+        legacyServiceId: readBuiltInLegacyConnectedServiceIdForQualifiedService(service),
+        profileId: params.profileId,
+    });
 
-    const isArray = Array.isArray(params.sessions);
-    if (isArray && params.sessions.length === 0) {
-        return { machineId: null, reason: 'no_bound_session' };
-    }
-
+    const isArray = Array.isArray(sessions);
     const recordState = isArray
         ? null
         : {
-            sessions: params.sessions as Readonly<Record<string, Session>>,
+            sessions: sessions as Readonly<Record<string, Session>>,
             machines: params.machineById,
         };
 
-    let hadMatchingBinding = false;
-    const inspectSession = (session: Session | undefined): string | null => {
+    const inspectSession = (session: Session | undefined): ConnectedServiceRecoveryCreditMachineTarget | null => {
         if (!session || !session.active) return null;
 
         const metadata = readSessionOwnerMetadataView(session);
@@ -126,8 +118,7 @@ function resolveConnectedServiceMachineTargetStatusForBinding(params: Readonly<{
             metadata,
             agentId,
         });
-        if (!params.matches(bindings?.bindingsByServiceId[params.serviceKey])) return null;
-        hadMatchingBinding = true;
+        if (!matches(bindings?.bindingsByServiceId[serviceKey])) return null;
 
         const target = resolveMachineControlTargetForSessionFromState(
             recordState ?? { sessions: { [session.id]: session }, machines: params.machineById },
@@ -137,49 +128,25 @@ function resolveConnectedServiceMachineTargetStatusForBinding(params: Readonly<{
         if (!machineId) return null;
 
         const machine = params.machineById[machineId];
-        return machine && isMachineSelectableForFleet(params.accountScope, machine) ? machine.id : null;
+        return machine && isMachineSelectableForFleet(params.accountScope, machine)
+            ? { machineId: machine.id, sessionId: session.id } : null;
     };
 
     if (isArray) {
-        for (const session of params.sessions as ReadonlyArray<Session>) {
-            const matchedMachineId = inspectSession(session);
-            if (matchedMachineId) return { machineId: matchedMachineId };
+        for (const session of sessions as ReadonlyArray<Session>) {
+            const target = inspectSession(session);
+            if (target) return target;
         }
     } else {
-        const sessionsById = params.sessions as Readonly<Record<string, Session>>;
+        const sessionsById = sessions as Readonly<Record<string, Session>>;
         for (const sessionId in sessionsById) {
             if (!Object.prototype.hasOwnProperty.call(sessionsById, sessionId)) continue;
-            const matchedMachineId = inspectSession(sessionsById[sessionId]);
-            if (matchedMachineId) return { machineId: matchedMachineId };
+            const target = inspectSession(sessionsById[sessionId]);
+            if (target) return target;
         }
     }
 
-    return { machineId: null, reason: hadMatchingBinding ? 'machine_offline' : 'no_bound_session' };
-}
-
-function resolveConnectedServiceRecoveryCreditMachineTargetInternal(params: Readonly<{
-    accountScope: ServerAccountScope | null;
-    serviceId: string;
-    profileId: string;
-    sessions: ReadonlyArray<Session> | Readonly<Record<string, Session>> | null;
-    machineById: Readonly<Record<string, Machine>>;
-    connectedServicesV2: ReadonlyArray<AccountProfileConnectedService>;
-}>): string | null {
-    const serviceKey = resolveQualifiedConnectedAccountServiceKey(params.serviceId);
-    const service = serviceKey && parseQualifiedPluginContributionKey(serviceKey);
-    if (!serviceKey || !service) return null;
-    const legacyServiceId = readBuiltInLegacyConnectedServiceIdForQualifiedService(service);
-    return resolveConnectedServiceMachineTargetStatusForBinding({
-        accountScope: params.accountScope,
-        serviceKey,
-        sessions: params.sessions,
-        machineById: params.machineById,
-        matches: buildActiveProfileGroupMatcher({
-            services: params.connectedServicesV2,
-            legacyServiceId,
-            profileId: params.profileId,
-        }),
-    }).machineId;
+    return null;
 }
 
 export function resolveConnectedServiceRecoveryCreditMachineTarget(params: Readonly<{
@@ -189,7 +156,7 @@ export function resolveConnectedServiceRecoveryCreditMachineTarget(params: Reado
     sessions: ReadonlyArray<Session> | null;
     machines: ReadonlyArray<Machine>;
     connectedServicesV2: ReadonlyArray<AccountProfileConnectedService>;
-}>): string | null {
+}>): ConnectedServiceRecoveryCreditMachineTarget | null {
     return resolveConnectedServiceRecoveryCreditMachineTargetInternal({
         accountScope: params.accountScope,
         serviceId: params.serviceId,
@@ -203,28 +170,29 @@ export function resolveConnectedServiceRecoveryCreditMachineTarget(params: Reado
 export function useConnectedServiceRecoveryCreditMachineTarget(params: Readonly<{
     serviceId: string;
     profileId: string;
-}>): string | null {
-    const machines = useActiveMachineFacts();
+    enabled?: boolean;
+}>): ConnectedServiceRecoveryCreditMachineTarget | null {
+    const { enabled = true, serviceId, profileId } = params;
+    const machines = useActiveMachineFacts(enabled);
     const activeServer = useActiveServerSnapshot();
     const activeScope = useActiveServerAccountScope();
     const accountScope = selectActiveServerAccountScopeForServer(activeScope, activeServer.serverId);
-    const reachabilityRevision = useMachineReachabilityRevision(accountScope != null, accountScope ?? undefined);
+    const reachabilityRevision = useMachineReachabilityRevision(enabled && accountScope != null, accountScope ?? undefined);
     const machineById = React.useMemo(() => buildRecordById(machines), [machines]);
 
-    // Subscribe directly to the resolved primitive machineId so unrelated session
-    // churn never allocates a sessions array/record copy or re-renders this caller.
-    const selectMachineId = React.useCallback((state: StorageState): string | null => {
+    // Keep the selected pair stable across unrelated Session updates.
+    const selectTarget = React.useCallback((state: StorageState): ConnectedServiceRecoveryCreditMachineTarget | null => {
         void reachabilityRevision;
-        if (!state.isDataReady) return null;
+        if (!enabled || !state.isDataReady) return null;
         return resolveConnectedServiceRecoveryCreditMachineTargetInternal({
             accountScope,
-            serviceId: params.serviceId,
-            profileId: params.profileId,
+            serviceId,
+            profileId,
             sessions: state.sessions,
             machineById,
             connectedServicesV2: state.profile.connectedServicesV2 ?? EMPTY_CONNECTED_SERVICES_V2,
         });
-    }, [accountScope, machineById, params.profileId, params.serviceId, reachabilityRevision]);
+    }, [accountScope, enabled, machineById, profileId, reachabilityRevision, serviceId]);
 
-    return useStorage(selectMachineId, RECOVERY_TARGET_STORAGE_SCOPE);
+    return useStorage(selectTarget, enabled ? RECOVERY_TARGET_STORAGE_SCOPE : EMPTY_STORAGE_SCOPE, shallow);
 }

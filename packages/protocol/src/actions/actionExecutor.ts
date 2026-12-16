@@ -116,6 +116,7 @@ import { SecretRequestInputV1Schema } from './specs/secretRequests.js';
 export { projectApprovalExecutionOriginCaller, buildApprovalExecutionOriginV1 } from './executor/approvalOrigins.js';
 import { materializeSessionCreationActionInput, buildSessionSpawnNewArgs, sameSessionCreationDirectoryApproval } from './executor/sessionSpawn.js';
 import { resolveProfiledActionsSettingsV1 } from './approvalProfiles.js';
+import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '../connect/configurationActionIdsV1.js';
 import { parseActionSurfaceKey, isAgentCaller, normalizeActionCallerContext, sessionBirthCallerFailure, createPermissionPolicyResult, causalPermissionAuthorityFailure, resolveAgentEffectivePermission, assertAgentPermission, resolveSessionMessageSendAdmission, resolveAgentExecutionRunPermission, bindAgentExistingExecutionRunAuthority } from './executor/callerContext.js';
 import type { SessionMessageSendAdmission } from './executor/callerContext.js';
 import { projectReviewNewRoundRunInvocationV1, resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendOptionValue, normalizeExecutionBackendTargetValue, resolveFanoutTeamCredentialModel, resolveFanoutConnectedServicesSelections, buildAvailableExecutionBackendOptionKeys, readReviewRunActionPayload, readFanoutStartError, fanoutStarts, readCompleteExecutionRunStartIdentity, hasExecutionRunStartIdentityEvidence, classifyExecutionRunStartFailure, classifyExecutionRunStartPreDispatchFailure, parseExecutionRunWaitResult, isExecutionRunWaitCancellation, startExecutionRunWithSelectionV1 } from './executor/executionRuns.js';
@@ -1394,6 +1395,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     ctx: ActionExecutorContext,
     input: unknown,
   ): Extract<ActionExecuteResult, Readonly<{ ok: false }>> | null {
+    const caller = ctx.actionCaller?.kind;
+    if (spec.id === CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1
+      && (ctx.externalActionCredential || caller === 'plugin' || caller === 'workflowRun' || caller === 'automationRun')) {
+      return { ok: false, errorCode: 'connected_service_quota_recovery_credit_unavailable',
+        error: 'connected_service_quota_recovery_credit_unavailable' };
+    }
     if (spec.id === DISCUSSION_REACTION_MUTATE_ACTION_ID_V1 || spec.id === SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1) {
       return isPresentUserHostInvocation(ctx) ? null
         : { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
@@ -3504,7 +3511,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if (admissionFailure) return admissionFailure;
       if (ctx.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
     }
-    if (actionId === 'connectedServices.quota.reset' && !existingAdmission && !options?.approvalReplay
+    if (actionId === CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 && !existingAdmission && !options?.approvalReplay
       && !ctx.bypassApprovals && !ctx.presentUserApproval && deps.connectedServiceAction?.readUnavailableQuotaResetObservation) {
       const reset = CONNECTED_SERVICE_CONFIGURATION_ACTION_INPUT_SCHEMAS_V1[actionId].safeParse(admittedInput);
       if (reset.success) {

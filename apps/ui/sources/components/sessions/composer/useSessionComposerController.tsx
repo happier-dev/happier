@@ -67,6 +67,9 @@ import type { CurrentUiContextCommandInvocation } from "@/components/appShell/cu
 import { type SessionConnectedServiceAuthSwitchResult, readSessionConnectedServiceAuthSwitchActionResult } from "@/sync/ops/connectedServices/sessionAuthSwitch";
 import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec, type PublicActionInputById, type PublicActionResultById } from '@happier-dev/protocol/actions/actionSpecs';
+import { resolveActionSurfaceAvailability } from '@happier-dev/protocol/actions/actionSurfaceAvailability';
+import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
+import { readSessionQuotaResetOffer, type SessionQuotaResetOffer } from '@/sync/domains/connectedServices/connectedServiceQuotaResetOffers';
 import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
 import { SessionConnectedServiceAuthSwitchRoutingSchema } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import { resolveResumeFailurePresentation } from "@/sync/domains/session/resume/resolveResumeFailurePresentation";
@@ -2173,6 +2176,22 @@ export function useSessionComposerController({
         recoveryCredits: usageLimitRecoveryCredits,
         applyRecoveryCreditSnapshot,
     } = sessionProviderUsage;
+    const quotaResetActionsSettings = useSetting('actionsSettingsV1');
+    const quotaResetActionAvailable = resolveActionSurfaceAvailability({
+        actionId: CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1, surface: 'ui', settings: quotaResetActionsSettings,
+    }).available;
+    const quotaResetMachineId = quotaResetActionAvailable && hasWriteAccess
+        && connectedServiceQuotaProfileIdentity && connectedServiceQuotaProfileKey && usageLimitRecoveryCredits
+        ? controlMachineTarget?.machineId : undefined;
+    const quotaResetMachineIsShared = useServerScopedMachine(
+        sessionRouteServerId, quotaResetMachineId, machine => machine?.isShared,
+    );
+    const connectedQuotaResetOffer = React.useMemo(() => quotaResetMachineId && usageLimitRecoveryCredits
+        ? readSessionQuotaResetOffer(usageLimitRecoveryCredits, usageLimitRecoveryNowMs, {
+            machineId: quotaResetMachineId, sessionId, isShared: quotaResetMachineIsShared,
+        })
+        : null, [quotaResetMachineId, quotaResetMachineIsShared, sessionId,
+        usageLimitRecoveryCredits, usageLimitRecoveryNowMs]);
     const [presentedAccountUsageReset, setPresentedAccountUsageReset] = React.useState<Readonly<{
         caller: typeof sessionViewCaller;
         profileKey: string;
@@ -2203,8 +2222,9 @@ export function useSessionComposerController({
     }> | null>(null);
     const activeAccountUsageResetWait = accountUsageResetWait?.caller === sessionViewCaller ? accountUsageResetWait : null;
     const accountUsageResetWaiting = activeAccountUsageResetWait !== null;
+    const nativeResetCreditOffered = canConsumeRuntimeResetCredit && !connectedServiceQuotaProfileIdentity;
     const canConsumeSessionResetCredit = !accountUsageResetUnconfirmed
-        && (canConsumeRuntimeResetCredit || Boolean(connectedServiceQuotaProfileIdentity && connectedServiceQuotaProfileKey));
+        && (nativeResetCreditOffered || connectedQuotaResetOffer !== null);
     // Runtime facts come from the live runtime source: the shell Session keeps its identity across a turn's activity.
     const baseUsageLimitRecoveryPresentation = React.useMemo(() => buildSessionUsageLimitRecoveryPresentation({
         machineReachable: isMachineReachable,
@@ -2527,22 +2547,12 @@ export function useSessionComposerController({
     const consumeConnectedServiceRecoveryCreditForProfile = React.useCallback(async (params: Readonly<{
         profileRef: Readonly<{ serviceId: string; profileId: string }>;
         profileKey: string;
-        providerCreditId?: string | null;
+        offer: SessionQuotaResetOffer;
         snapshotFetchedAtMs: number | null;
     }>): Promise<boolean> => {
         if (accountUsageResetUnconfirmed || accountUsageResetWaiting) return false;
         // This operation keeps the presentation it started under: a later show must not revive it.
         const callerSignal = sessionViewCaller.signal;
-        const targetMachineId = controlMachineTarget?.machineId
-            ?? (typeof machineId === 'string' ? machineId : null);
-        if (!targetMachineId) {
-            await Modal.alert(
-                t('common.error'),
-                t('connectedServices.quota.recoveryCreditMachineUnavailable'),
-            );
-            return false;
-        }
-
         const serviceId = ConnectedServiceIdSchema.safeParse(params.profileRef.serviceId);
         if (!serviceId.success) {
             await Modal.alert(t('common.error'), t('errors.operationFailed'));
@@ -2552,12 +2562,11 @@ export function useSessionComposerController({
         const waiter = new AbortController();
         const cancellation = mergeAbortSignals([callerSignal, waiter.signal]);
         setAccountUsageResetWait({ caller: sessionViewCaller, controller: waiter });
-        const execution = await executeRecoveryAction('connectedServices.quota.reset', {
-            machineId: targetMachineId,
+        const execution = await executeRecoveryAction(CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1, {
+            ...params.offer,
             serviceId: serviceId.data,
             profileId: params.profileRef.profileId,
             sourceSnapshotFetchedAtMs: params.snapshotFetchedAtMs,
-            ...(params.providerCreditId ? { providerCreditId: params.providerCreditId } : {}),
         }, { defaultSessionId: sessionId, signal: cancellation.signal }).finally(() => {
             cancellation.dispose();
             setAccountUsageResetWait(current => current?.controller === waiter ? null : current);
@@ -2565,7 +2574,7 @@ export function useSessionComposerController({
         if (callerSignal.aborted) return false;
         const { outcome, failure, result } = readConnectedServiceQuotaRecoveryCreditActionPresentation(execution);
         setPresentedAccountUsageReset(outcome?.kind === 'unknown' ? {
-            caller: sessionViewCaller, profileKey: params.profileKey, machineId: targetMachineId,
+            caller: sessionViewCaller, profileKey: params.profileKey, machineId: params.offer.machineId,
             previousObservationAtMs: newestConnectedQuotaObservationAtMs.current, outcome,
         } : null);
         if (outcome?.kind === 'unknown') return false;
@@ -2591,10 +2600,7 @@ export function useSessionComposerController({
         accountUsageResetUnconfirmed,
         accountUsageResetWaiting,
         applyRecoveryCreditSnapshot,
-        controlMachineTarget?.machineId,
-        machineId,
         sessionId,
-        sessionRouteServerId,
         sessionViewCaller,
         executeRecoveryAction,
         t,
@@ -2604,6 +2610,8 @@ export function useSessionComposerController({
         const callerSignal = sessionViewCaller.signal;
         if (!usageLimitRecoveryPresentation) return;
         if (usageLimitRecoveryPendingActionRef.current) return;
+        if (kind === 'consume_reset_credit' && connectedQuotaResetOffer === null
+            && !nativeResetCreditOffered) return;
         const showUsageLimitRecoveryOperationFailure = async (
             result: SessionUsageLimitRecoveryOperationFailureResult,
         ): Promise<void> => {
@@ -2726,10 +2734,11 @@ export function useSessionComposerController({
                 return;
             }
 
-            if (kind === 'consume_reset_credit' && connectedServiceQuotaProfileIdentity && connectedServiceQuotaProfileKey) {
+            if (kind === 'consume_reset_credit' && connectedQuotaResetOffer && connectedServiceQuotaProfileIdentity && connectedServiceQuotaProfileKey) {
                 await consumeConnectedServiceRecoveryCreditForProfile({
                     profileRef: connectedServiceQuotaProfileIdentity,
                     profileKey: connectedServiceQuotaProfileKey,
+                    offer: connectedQuotaResetOffer,
                     snapshotFetchedAtMs: connectedServiceQuotaSnapshot?.fetchedAt ?? null,
                 });
                 return;
@@ -2788,6 +2797,8 @@ export function useSessionComposerController({
         markCurrentUsageLimitRecoveryOperationStatus,
         markUsageLimitRecoveryIssueResolved,
         applyUsageLimitRecoveryOperationStatus,
+        connectedQuotaResetOffer,
+        nativeResetCreditOffered,
         connectedServiceQuotaProfileKey,
         connectedServiceQuotaProfileIdentity,
         connectedServiceQuotaSnapshot?.fetchedAt,
@@ -2833,12 +2844,13 @@ export function useSessionComposerController({
         if (providerUsageRecoveryCreditPending) return;
 
         const connectedProfileRef = providerUsageConnectedServiceQuotaProfileRef;
-        if (connectedProfileRef && connectedServiceQuotaProfileKey) {
+        if (connectedQuotaResetOffer && connectedProfileRef && connectedServiceQuotaProfileKey) {
             setProviderUsageRecoveryCreditPending(true);
             try {
                 await consumeConnectedServiceRecoveryCreditForProfile({
                     profileRef: connectedProfileRef,
                     profileKey: connectedServiceQuotaProfileKey,
+                    offer: connectedQuotaResetOffer,
                     snapshotFetchedAtMs: providerUsageConnectedServiceQuotaSnapshot?.fetchedAt ?? null,
                 });
             } finally {
@@ -2870,6 +2882,7 @@ export function useSessionComposerController({
             setProviderUsageRecoveryCreditPending(false);
         }
     }, [
+        connectedQuotaResetOffer,
         connectedServiceQuotaProfileKey,
         consumeConnectedServiceRecoveryCreditForProfile,
         handleUsageLimitRecoveryAction,
@@ -2878,6 +2891,7 @@ export function useSessionComposerController({
         applyUsageLimitRecoveryOperationStatus,
         providerAccountUsageSnapshot?.providerId,
         providerUsageConnectedServiceQuotaProfileRef,
+        providerUsageConnectedServiceQuotaSnapshot?.fetchedAt,
         providerUsageGauge?.recoveryCreditSummary,
         providerUsageRecoveryCreditPending,
         session.lastRuntimeIssue?.agentId,
@@ -2887,7 +2901,7 @@ export function useSessionComposerController({
         usageLimitRecoveryPresentation,
     ]);
     const providerUsageRecoveryCreditAction = !accountUsageResetUnconfirmed && providerUsageGauge?.recoveryCreditSummary
-        && (providerUsageConnectedServiceQuotaProfileRef || canConsumeRuntimeResetCredit)
+        && ((connectedQuotaResetOffer && providerUsageConnectedServiceQuotaProfileRef) || nativeResetCreditOffered)
         ? handleProviderUsageRecoveryCreditPress
         : undefined;
     const providerUsageRecoveryCreditActionPending =

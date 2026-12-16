@@ -5541,7 +5541,7 @@ const ru: ConnectedServicesCollectionCopy = {
     useOne: 'Использовать',
     useOneReset: 'Использовать сброс лимита',
     usageResetWaitExplanation: 'Отмена прекращает ожидание. Сброс лимита всё ещё может завершиться.',
-    usageResetOutcomeUnknown: 'Не удалось подтвердить сброс лимита',
+    usageResetOutcomeUnknown: 'Возможно, сброс уже был использован. Перед повторной попыткой проверьте использование.',
     checkUsageResetOutcome: 'Проверить',
     usageResetsTitle: 'Сбросы лимита',
     usageResetsDescription: 'Каждый сразу начинает новое окно. Приберегите их на случай, когда упрётесь в лимит; неиспользованные сгорают.',

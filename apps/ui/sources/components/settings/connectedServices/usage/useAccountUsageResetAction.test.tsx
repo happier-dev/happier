@@ -1,11 +1,14 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
+import tweetnacl from 'tweetnacl';
 
 import { createRootLayoutFeaturesResponse, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { AccountDetailFactsSections } from '../account/AccountDetailSections';
-import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -17,13 +20,17 @@ import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machine
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
+    ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeActionReviewDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 import type { ConnectedServiceQuotaRecoveryCreditsV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { buildProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { QualifiedConnectedAccountQuotaResponseV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
-import { markRpcRequestDisposition } from '@happier-dev/sync-client';
-import { buildRecoveryCreditConsumeIdempotencyKey } from '@happier-dev/protocol/connect/recoveryCreditConsumeIdempotencyKey';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { Modal } from '@/modal';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -50,8 +57,8 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOrigina
 
 afterEach(() => { standardCleanup(); vi.restoreAllMocks(); });
 
-it.each(['approve', 'reject', 'disabled', 'stale', 'machine-rpc-failed', 'lost-machine-ack', 'daemon-control-timeout', 'available-after-check',
-    'unconfirmed-provider-receipt', 'consumed-without-projection', 'confirmed-consume', 'cancel-wait', 'detail-machine-withdrawn', 'inventory-admission', 'plugin-inventory-admission'] as const)('settles the native reset through the shared Action (%s)', async decision => {
+it.each(['approve', 'bound-session', 'detail-with-bound-session', 'reject', 'disabled', 'stale', 'machine-rpc-failed', 'lost-machine-ack', 'daemon-control-timeout', 'available-after-check',
+    'unconfirmed-provider-receipt', 'consumed-without-projection', 'confirmed-consume', 'cancel-wait', 'detail-machine-withdrawn', 'inventory-admission', 'plugin-inventory-admission'] as const)('settles the Connected Account reset through the shared Action (%s)', async decision => {
     const bridge = await loadSyncSingletonForTests();
     const actionsSettingsV1 = ActionsSettingsV1Schema.parse({ v: 1, actions: {
         'connectedServices.quota.reset': decision === 'disabled' ? { disabledSurfaces: ['ui'] } : { approvalRequiredSurfaces: ['ui'] },
@@ -62,9 +69,18 @@ it.each(['approve', 'reject', 'disabled', 'stale', 'machine-rpc-failed', 'lost-m
     const serverId = await home.addHome({ name: 'Reset Home', serverUrl, serverIdentityId: 'srv_reset_approval',
         accountId: 'reset-account', currentAccount: true });
     const artifacts = home.artifacts(serverId);
-    const machineRow = createPlainMachineRowFixture({ id: 'selected-machine', accountId: 'reset-account' });
-    home.answer(serverId, '/v1/machines', { body: [machineRow] });
-    home.answer(serverId, '/v1/machines/selected-machine', { body: { machine: machineRow } });
+    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const createResetMachine = (id: string) => createHydratedPlainMachineFixture({ id, accountId: 'reset-account', machine: {
+        activeAt: Date.now(), presenceProtocolVersion: 1, installationId: `${id}-installation`,
+        installationPublicKey: encodeBase64(installation.publicKey),
+    } });
+    const machine = createResetMachine('selected-machine');
+    const boundMachine = decision === 'bound-session' || decision === 'detail-with-bound-session'
+        ? createResetMachine('bound-session-machine') : null;
+    const machines = boundMachine ? [machine, boundMachine] : [machine];
+    const machineRows = machines.map(machine => createPlainMachineRowFixture({ id: machine.id, accountId: 'reset-account', machine }));
+    home.answer(serverId, '/v1/machines', { body: machineRows });
+    for (const row of machineRows) home.answer(serverId, `/v1/machines/${row.id}`, { body: { machine: row } });
     home.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: { actionsSettingsV1 } }, version: 1 } });
     home.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
     const token = home.findByServerUrl(serverUrl)?.token;
@@ -72,16 +88,25 @@ it.each(['approve', 'reject', 'disabled', 'stale', 'machine-rpc-failed', 'lost-m
     const account = await restoreServerAccountForTest({ serverUrl: 'https://reset-approval.test',
         serverIdentityId: 'srv_reset_approval', accountId: 'reset-account', credentials: { token }, request: home.request });
     const active = getActiveServerSnapshot();
-    const machine = createMachineFixture({ id: 'selected-machine', activeAt: Date.now() });
     storage.getState().activateProfileScope({ serverId: active.serverId, accountId: 'reset-account' });
     await storage.getState().activateSettingsScope({ serverId: active.serverId, accountId: 'reset-account' });
     storage.getState().applyProfile({ ...profileDefaults, id: 'reset-account' });
     storage.setState({ settings: { ...settingsDefaults, actionsSettingsV1, machineAdministrationTargetsLocalV1: {
         [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts]: { serverIdentityId: 'srv_reset_approval', machineId: machine.id },
     } }, settingsVersion: 1 });
-    storage.getState().applyMachines([machine], true, { sourceServerId: active.serverId });
+    storage.getState().applyMachines(machines, true, { sourceServerId: active.serverId });
+    const boundSession = boundMachine
+        ? createSessionFixture({ id: 'profile-bound-session', active: true, activeAt: Date.now(), metadata: {
+            path: '/repo', host: 'bound-session-machine', machineId: boundMachine.id, flavor: 'codex',
+            connectedServices: { v: 2, bindingsByServiceId: {
+                'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'work' },
+            } },
+        } }) : null;
+    if (boundSession) storage.setState(state => ({ sessions: { ...state.sessions, [boundSession.id]: boundSession } }));
     storage.setState({ isDataReady: true });
     const spends: unknown[] = [];
+    const resetTargets: unknown[] = [];
+    let unavailableQuotaObservedAtMs: number | null = null;
     const service = decision === 'plugin-inventory-admission'
         ? { pluginId: 'acme.quota', localId: 'usage' }
         : { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
@@ -89,7 +114,7 @@ it.each(['approve', 'reject', 'disabled', 'stale', 'machine-rpc-failed', 'lost-m
     const refreshPath = '/v4/connect/qualified/quotas/refresh';
     home.answer(serverId, 'POST ' + refreshPath, { body: { success: true } });
     let finishIssuedConsume: (() => void) | undefined;
-    let loseIssuedConsume: (() => void) | undefined;
+    let issuedConsumeSignal: AbortSignal | null | undefined;
     const unconfirmedReceipt = { idempotencyKey: 'reset-receipt', providerCreditId: 'credit-1', status: 'unknown_after_timeout' } as const;
     const refusalCause = { phase: 'rpc.admission.machine', errorClass: 'RpcError', errorCode: 'RPC_FORBIDDEN', httpStatus: null } as const;
     const respond = async (machineId: string, method: string, payload: unknown) => {
@@ -105,19 +130,9 @@ it.each(['approve', 'reject', 'disabled', 'stale', 'machine-rpc-failed', 'lost-m
                 accounts: [], operationTransport: { kind: 'v4' },
             };
         }
-        if (method !== RPC_METHODS.DAEMON_CONNECTED_SERVICE_QUOTA_RECOVERY_CREDIT_CONSUME) throw new Error(`Unexpected machine RPC ${method}`);
-        spends.push(payload);
-        if (decision === 'cancel-wait' || decision === 'detail-machine-withdrawn') {
-            await new Promise<void>((resolve, reject) => {
-                finishIssuedConsume = resolve;
-                loseIssuedConsume = () => reject(markRpcRequestDisposition(new Error('Machine socket closed'), 'outcomeUnknown'));
-            });
-            return { ok: true, receipt: { ...unconfirmedReceipt, status: 'consumed' }, snapshot: null };
-        }
-        if (decision === 'machine-rpc-failed') throw Object.assign(new Error('Machine refused this request'), {
-            rpcErrorCode: 'RPC_FORBIDDEN', effectAttempted: false, failureCause: refusalCause,
-        });
-        if (decision === 'lost-machine-ack') throw markRpcRequestDisposition(new Error('Machine acknowledgement unavailable'), 'outcomeUnknown');
+        throw new Error(`Unexpected machine RPC ${method}`);
+    };
+    const readResetExecution = () => {
         if (decision === 'daemon-control-timeout' || decision === 'available-after-check') return {
             ok: false,
             errorCode: 'daemon_control_failed',
@@ -125,17 +140,69 @@ it.each(['approve', 'reject', 'disabled', 'stale', 'machine-rpc-failed', 'lost-m
         };
         if (decision === 'unconfirmed-provider-receipt') return {
             ok: false, errorCode: 'connected_service_quota_recovery_credit_failed', error: 'Provider acknowledgement unavailable',
-            effectAttempted: true, receipt: unconfirmedReceipt,
+            effectAttempted: true, details: { receipt: unconfirmedReceipt },
         };
-        if (decision === 'confirmed-consume') return {
-            ok: true, receipt: { ...unconfirmedReceipt, status: 'consumed' }, snapshot: null,
+        if (decision === 'confirmed-consume' || decision === 'cancel-wait') return {
+            ok: true, result: { ok: true, receipt: { ...unconfirmedReceipt, status: 'consumed' }, snapshot: null },
         };
         if (decision === 'consumed-without-projection') return {
             ok: false, errorCode: 'connected_service_quota_recovery_credit_refresh_unavailable', error: 'Quota projection unavailable',
-            effectAttempted: true, receipt: { ...unconfirmedReceipt, status: 'consumed' },
+            effectAttempted: true, details: { receipt: { ...unconfirmedReceipt, status: 'consumed' } },
         };
-        return { ok: true, receipt: { idempotencyKey: 'reset-receipt', providerCreditId: 'credit-1', status: 'nothing_to_reset' }, snapshot: null };
+        return { ok: true, result: {
+            ok: true, receipt: { idempotencyKey: 'reset-receipt', providerCreditId: 'credit-1', status: 'nothing_to_reset' }, snapshot: null,
+        } };
     };
+    const resetPath = `/v1/actions/${CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1}`;
+    home.answer(serverId, `POST ${resetPath}/execution-authorization`, { select: input => {
+        const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(input);
+        const target = machines.find(candidate => candidate.id === request.machineId);
+        if (!target) throw new Error('Unknown Machine in the Connected Account reset request');
+        return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'connected-reset-root', binding: {
+            accountId: 'reset-account', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: 'srv_reset_approval',
+            machineId: target.id, installationId: target.installationId, custodianAccountId: 'reset-account', accountEncryptionMode: 'plain',
+            actionId: CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1, requestId: request.envelope.requestId, target: request.envelope.target,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
+        } }) };
+    } });
+    home.answer(serverId, `POST ${resetPath}`, { select: (input, { signal }) => {
+        const relay = ExternalActionExecutionAuthorizationRequestV1Schema.parse(input);
+        expect(relay.executionAuthorization?.token).toBe('connected-reset-root');
+        const request = ExternalActionRequestEnvelopeV1Schema.parse(relay.envelope);
+        resetTargets.push(request.target);
+        const answerExecution = (execution: unknown) => ({ body: ExternalActionResponseEnvelopeV1Schema.parse({
+            v: 1, actionId: CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1, requestId: request.requestId, execution,
+        }) });
+        if (decision === 'disabled') return answerExecution({ ok: false, errorCode: 'action_disabled', error: 'action_disabled' });
+        if (unavailableQuotaObservedAtMs !== null) return answerExecution({
+            ok: false, errorCode: 'connected_service_quota_recovery_credit_not_available', error: 'No reset credit is available',
+            effectAttempted: false, details: { observedAtMs: unavailableQuotaObservedAtMs, recoveryActionId: 'connectedServices.quota.refresh' },
+        });
+        const installationId = machines.find(candidate => candidate.id === relay.machineId)?.installationId;
+        if (!installationId || !relay.executionAuthorization) throw new Error('Missing Connected Account reset authorization');
+        const invocation = openExternalActionRequesterAccountContextV1({ authorization: relay.executionAuthorization,
+            purpose: { kind: 'external_action' }, machineId: relay.machineId, installationId, serverIdentityId: 'srv_reset_approval',
+            installationPrivateKey: installation.secretKey, includeInvocation: true })?.invocation;
+        if (!invocation) throw new Error('Missing Connected Account reset invocation');
+        const review = { actionArgs: request.input, preview: { summary: 'Use a Connected Account reset' } };
+        const reviewDigest = computeActionReviewDigestV1(CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1, review);
+        if (!invocation.presentUserConfirmation) return answerExecution({ ok: false,
+            errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required', effectAttempted: false,
+            details: { review, reviewDigest },
+        });
+        expect(invocation.presentUserConfirmation).toMatchObject({ reviewDigest, target: request.target, accountId: 'reset-account' });
+        spends.push(request.input);
+        if (decision === 'cancel-wait') issuedConsumeSignal = signal;
+        const respondAfter = decision === 'cancel-wait' || decision === 'detail-machine-withdrawn'
+            ? new Promise<void>(resolve => { finishIssuedConsume = resolve; }) : undefined;
+        if (decision === 'lost-machine-ack' || decision === 'detail-machine-withdrawn') {
+            return { dispatchThenFail: true, ...(respondAfter ? { respondAfter } : {}) };
+        }
+        const execution = decision === 'machine-rpc-failed'
+            ? { ok: false, errorCode: 'machine_rpc_failed', error: 'Machine refused this request', effectAttempted: false, failureCause: refusalCause }
+            : readResetExecution();
+        return { ...(respondAfter ? { respondAfter } : {}), ...answerExecution(execution) };
+    } });
     installDisconnectedServerSocketBoundary(socket => {
         configureConnectedServerSocketBoundary(socket);
         vi.spyOn(socket, 'emitWithAck').mockImplementation(async (event, payload: unknown) => {
@@ -146,29 +213,20 @@ it.each(['approve', 'reject', 'disabled', 'stale', 'machine-rpc-failed', 'lost-m
             return { ok: true, result: await respond(payload.method.slice(0, separator), payload.method.slice(separator + 1), payload.params) };
         });
     });
-    const rpc = vi.spyOn(apiSocket, 'machineRPC').mockImplementation(async (machineId, method, payload, options) => {
-        options?.signal?.throwIfAborted();
-        options?.onIssued?.();
-        const response = respond(machineId, method, payload);
-        if (decision !== 'cancel-wait' || method !== RPC_METHODS.DAEMON_CONNECTED_SERVICE_QUOTA_RECOVERY_CREDIT_CONSUME || !options?.signal) return await response;
-        const signal = options.signal;
-        // The transport test owns whether the socket sends CANCEL. Its native
-        // consumer sees the issued acknowledgement disappear while the provider runs.
-        return await new Promise((resolve, reject) => {
-            const stopWaiting = () => reject(markRpcRequestDisposition(new Error('Stopped waiting for machine acknowledgement'), 'outcomeUnknown'));
-            signal.addEventListener('abort', stopWaiting, { once: true });
-            void response.then(resolve, reject).finally(() => signal.removeEventListener('abort', stopWaiting));
-        });
-    });
+    const rpc = vi.spyOn(apiSocket, 'machineRPC').mockImplementation(respond);
     let applied = false;
     const hook = await renderHook(() => useAccountUsageResetAction({ serviceId: 'openai-codex', accountId: 'work',
         // Plans omits detail admission; the sibling detail path supplies its exact fresh choice.
-        machineId: decision === 'approve' ? undefined : machine.id,
+        machineId: decision === 'approve' || decision === 'bound-session' ? undefined : machine.id,
         snapshotFetchedAtMs: 123, onApplied: () => { applied = true; } }));
     let request: ReturnType<ReturnType<typeof useAccountUsageResetAction>['use']> | undefined;
     let answerConsent: ((approved: boolean) => void) | undefined;
+    const consentShown = createDeferred<void>();
     // Own UI Ask settles at the native consent boundary, without an Inbox Artifact.
-    vi.mocked(Modal.confirm).mockImplementation(() => new Promise(resolve => { answerConsent = resolve; }));
+    vi.mocked(Modal.confirm).mockImplementation(() => new Promise(resolve => {
+        answerConsent = resolve;
+        consentShown.resolve();
+    }));
     try {
         if (decision === 'inventory-admission' || decision === 'plugin-inventory-admission') {
             const serviceId = decision === 'plugin-inventory-admission' ? 'acme.quota/usage' : 'openai-codex';
@@ -180,6 +238,7 @@ it.each(['approve', 'reject', 'disabled', 'stale', 'machine-rpc-failed', 'lost-m
             const emptyAt = Date.now() - 100;
             const availableAt = emptyAt + 1;
             function publishQuota(fetchedAt: number, recoveryCredits: ConnectedServiceQuotaRecoveryCreditsV1) {
+                unavailableQuotaObservedAtMs = recoveryCredits.availableCount === 0 ? fetchedAt : null;
                 const staleAfterMs = 60_000;
                 home.answer(serverId, quotaPath, { body: QualifiedConnectedAccountQuotaResponseV4Schema.parse({
                     ref,
@@ -273,10 +332,10 @@ it.each(['approve', 'reject', 'disabled', 'stale', 'machine-rpc-failed', 'lost-m
                 await screen.pressByTestIdAsync('account-detail-resets:credit-1:use');
                 await vi.waitFor(() => expect(answerConsent, 'native approval opened').toBeTypeOf('function'));
                 await act(async () => { answerConsent!(true); });
-                await vi.waitFor(() => expect(loseIssuedConsume, 'approved transport issued').toBeTypeOf('function'));
+                await vi.waitFor(() => expect(finishIssuedConsume, 'approved transport issued').toBeTypeOf('function'));
                 expect(spends).toHaveLength(1);
                 await screen.update(detail(null));
-                await act(async () => { loseIssuedConsume!(); });
+                await act(async () => { finishIssuedConsume!(); });
                 await vi.waitFor(() => expect(screen.findByTestId('account-detail-resets:unknown'), 'same detail presents the issued unknown outcome').toBeTruthy());
                 expect(screen.findByTestId('account-detail-resets:check')).toBeTruthy();
                 expect(screen.findByTestId('account-detail-resets:credit-1:use')).toBeNull();
@@ -356,7 +415,9 @@ it.each(['approve', 'reject', 'disabled', 'stale', 'machine-rpc-failed', 'lost-m
                     expect(screen.findByTestId('recovery-credit:use')).toBeNull();
                     expect(spends).toHaveLength(1);
                     expect(Modal.alert).not.toHaveBeenCalled();
+                    expect(issuedConsumeSignal?.aborted).toBe(false);
                     await act(async () => { finishIssuedConsume!(); });
+                    expect(spends).toHaveLength(1);
                     expect(screen.findByTestId('recovery-credit:unknown')).toBeTruthy();
                     expect(applied).toBe(false);
                     return;
@@ -407,21 +468,27 @@ it.each(['approve', 'reject', 'disabled', 'stale', 'machine-rpc-failed', 'lost-m
             return;
         }
         expect(rpc).not.toHaveBeenCalled();
-        expect(applied).toBe(false);
-        await waitForHomeGovernance(() => expect(answerConsent).toBeTypeOf('function'));
+        const firstSettlement = await Promise.race([
+            consentShown.promise.then(() => ({ kind: 'consent' })),
+            request?.then(result => ({ kind: 'action', result, targets: resetTargets, alerts: vi.mocked(Modal.alert).mock.calls })),
+        ]);
+        expect(firstSettlement).toEqual({ kind: 'consent' });
         expect(hook.getCurrent().pending).toBe(true);
         expect(artifacts.list()).toEqual([]);
         expect(rpc).not.toHaveBeenCalled();
         expect(applied).toBe(false);
+        expect(spends).toEqual([]);
         await act(async () => { answerConsent!(true); await request; });
         await waitForHomeGovernance(() => expect(hook.getCurrent().pending).toBe(false));
         await request;
-        if (decision === 'approve') {
-            expect(spends).toEqual([expect.objectContaining({
-                serviceId: 'happier.agent.codex/openai-codex', profileId: 'work', providerCreditId: 'credit-1',
-                idempotencyKey: buildRecoveryCreditConsumeIdempotencyKey({ serviceId: 'openai-codex', profileId: 'work',
-                    providerCreditId: 'credit-1', sourceSnapshotFetchedAtMs: 123 }),
-            })]);
+        if (decision === 'approve' || decision === 'bound-session' || decision === 'detail-with-bound-session') {
+            const machineId = decision === 'bound-session' ? boundMachine?.id : machine.id;
+            expect(resetTargets).toEqual([{ kind: 'machine', machineId }, { kind: 'machine', machineId }]);
+            expect(spends).toEqual([{
+                machineId,
+                serviceId: 'openai-codex', profileId: 'work', providerCreditId: 'credit-1', sourceSnapshotFetchedAtMs: 123,
+                ...(decision === 'bound-session' ? { sessionId: 'profile-bound-session' } : {}),
+            }]);
             expect(applied).toBe(true);
             expect(Modal.alert).toHaveBeenCalledWith('common.info', 'connectedServices.quota.recoveryCreditNothingToReset');
         } else if (decision === 'machine-rpc-failed') {
@@ -455,6 +522,10 @@ it.each(['approve', 'reject', 'disabled', 'stale', 'machine-rpc-failed', 'lost-m
     } finally {
         answerConsent?.(false);
         await hook.unmount(); await request;
+        if (boundSession) storage.setState(state => {
+            const { [boundSession.id]: _fixtureSession, ...sessions } = state.sessions;
+            return { sessions };
+        });
         await serverScopedRpcSocketPool.stopAll(); resetScopedMachineTransportCacheForTests();
         installDisconnectedServerSocketBoundary();
         await account.dispose(); await home.reset(); bridge.dispose(); storage.getState().clearProfileScope();
@@ -464,8 +535,14 @@ it.each(['approve', 'reject', 'disabled', 'stale', 'machine-rpc-failed', 'lost-m
 it.each([null, 'different-machine'])('refuses a usage reset outside the explicitly admitted detail machine (%s)', async machineId => {
     const bridge = await loadSyncSingletonForTests();
     await adoptHomeProfile({ descriptor: { serverUrl: 'https://reset-admission.test', homeServerIdentityId: 'srv_reset_admission' }, source: 'manual' });
+    const resetRequests = vi.fn();
     const account = await restoreServerAccountForTest({ serverUrl: 'https://reset-admission.test', accountId: 'reset-account',
-        request: async () => Response.json({}, { status: 404 }) });
+        request: async (url, init) => {
+            if (init?.method === 'POST' && new URL(String(url)).pathname === `/v1/actions/${CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1}`) {
+                resetRequests();
+            }
+            return Response.json({}, { status: 404 });
+        } });
     const active = getActiveServerSnapshot();
     const machine = createMachineFixture({ id: 'selected-machine', activeAt: Date.now() });
     storage.getState().activateProfileScope({ serverId: active.serverId, accountId: 'reset-account' });
@@ -476,15 +553,13 @@ it.each([null, 'different-machine'])('refuses a usage reset outside the explicit
     } }, settingsVersion: 1 });
     storage.getState().applyMachines([machine], true, { sourceServerId: active.serverId });
     storage.setState({ isDataReady: true });
-    // Socket RPC is the external effect; target resolution and the consume operation remain real.
-    const rpc = vi.spyOn(apiSocket, 'machineRPC').mockResolvedValue({ ok: true,
-        receipt: { idempotencyKey: 'reset-receipt', status: 'consumed' }, snapshot: null });
     let applied = false;
     const hook = await renderHook(() => useAccountUsageResetAction({ serviceId: 'openai-codex', accountId: 'work',
         machineId, snapshotFetchedAtMs: 1, onApplied: () => { applied = true; } }));
     try {
         await act(async () => { await hook.getCurrent().use(null); });
-        expect(rpc).not.toHaveBeenCalled();
+        expect(resetRequests).not.toHaveBeenCalled();
+        expect(Modal.alert).toHaveBeenCalledWith('common.error', 'connectedServices.quota.recoveryCreditMachineUnavailable');
         expect(applied).toBe(false);
     } finally { await hook.unmount(); await account.dispose(); bridge.dispose(); storage.getState().clearProfileScope(); }
 });

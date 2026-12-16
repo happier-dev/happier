@@ -58,7 +58,6 @@ import { TeamCredentialResourceCatalogEntryV1Schema, type TeamCredentialProvider
 import { AccountSettingsV2GetResponseSchema, AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS, type DaemonProviderBindingStatusResponseV1 } from '@happier-dev/protocol/rpc';
 import { ExecutionRunListResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import type { connectedServiceQuotaRecoveryCreditConsume } from '@/sync/ops/connectedServiceQuotaRecoveryCredits';
 import type { RestartStaleSessionRunnerResult } from '@/sync/ops/sessionRunnerRestart';
 import type { SessionModelProjectionGroup } from '@/components/sessions/modelPicker/buildSessionModelPickerSections';
 import type { sendVoiceSessionComposerText } from '@/voice/binding/sendVoiceSessionComposerText';
@@ -117,7 +116,6 @@ function requireTransitionInput(request: AgentTransitionRequest) {
 }
 let inputPermissionCapability: 'supported' | 'unknown' = 'supported';
 let usageLimitBoundaryStatus: 'ready' | 'resumed' | 'switch_applied' | 'switch_observed' | 'cancelled' | 'not_found' | null = null;
-let resetCreditBoundaryFailure: 'rejected' | 'transport_error' | null = null;
 let connectedAccountProjection: ReturnType<typeof DaemonContributionRegistryProjectionDescribeResponseSchema.parse> | null = null;
 let pendingProjectionReceipt: ReturnType<typeof createDeferred<ReturnType<typeof DaemonContributionRegistryProjectionDescribeResponseSchema.parse>>> | null = null;
 let modelTransitionReply: ((request: Extract<SessionModelTransitionRequestV1, { selection: unknown }>) =>
@@ -209,11 +207,6 @@ const sessionUsageLimitConsumeResetCreditSpy = vi.hoisted(() =>
       errorCode?: string;
     }>
   >(async (_sessionId: string, _opts?: unknown) => ({ ok: true })),
-);
-const connectedServiceQuotaRecoveryCreditConsumeSpy = vi.hoisted(() =>
-  vi.fn<
-    (...args: Parameters<typeof connectedServiceQuotaRecoveryCreditConsume>) => ReturnType<typeof connectedServiceQuotaRecoveryCreditConsume>
-  >(async () => ({ ok: false, errorCode: 'no_recovery_credit_available', error: 'no_recovery_credit_available' })),
 );
 const restartStaleSessionRunnerSpy = vi.hoisted(() =>
   vi.fn<(_request: unknown) => Promise<RestartStaleSessionRunnerResult | null>>(
@@ -434,7 +427,7 @@ const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
 const { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture, createSessionViewerFixture,
   createSessionOwnerViewerFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
 const { createSessionListSourceFixture } = await import('@/dev/testkit/harness/sessionReadBatchHttpBoundary');
-const { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture, createReadyMachineAgentInventoryFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+const { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture, createPlainSharedMachineRowFixture, createReadyMachineAgentInventoryFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
 const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
 const { createSessionMessagesFixture, createToolCallMessageFixture } = await import('@/dev/testkit/fixtures/transcriptFixtures');
 const { projectManager } = await import('@/sync/runtime/orchestration/projectManager');
@@ -640,9 +633,6 @@ vi.mock('@/sync/ops/sessionRunnerRestart', async (importOriginal) => ({
     restartProviderBindingSessionRunnerSpy(request),
   restartSessionRunnerOnCurrentRuntime: (request: unknown) => restartStaleSessionRunnerSpy(request),
 }));
-vi.mock('@/sync/ops/connectedServiceQuotaRecoveryCredits', () => ({
-  connectedServiceQuotaRecoveryCreditConsume: connectedServiceQuotaRecoveryCreditConsumeSpy,
-}));
 vi.mock('@/sync/ops/actions/defaultActionExecutor', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/sync/ops/actions/defaultActionExecutor')>();
   return {
@@ -716,7 +706,7 @@ let legacyAttachmentUpload: {
 } | undefined;
 
 function installCodexAgentProjection(
-  declaration: Pick<ReturnType<typeof DaemonContributionRegistryProjectionDescribeResponseSchema.parse>['projection']['agentsById'][string], 'capabilities' | 'ui'>,
+  declaration: Pick<ReturnType<typeof DaemonContributionRegistryProjectionDescribeResponseSchema.parse>['projection']['agentsById'][string], 'capabilities' | 'ui' | 'connectedAccounts'>,
 ) {
   const projection = connectedAccountProjection?.projection ?? readyAgentInventory.projection;
   connectedAccountProjection = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
@@ -811,9 +801,6 @@ installDisconnectedServerSocketBoundary((socket: Socket, serverUrl) => {
         result = usageLimitBoundaryStatus === 'cancelled' || usageLimitBoundaryStatus === 'not_found'
           ? { ok: false, status: usageLimitBoundaryStatus, errorCode: usageLimitBoundaryStatus === 'cancelled' ? 'session_rpc_cancelled' : 'usage_limit_issue_unavailable', sessionId: 's1' }
           : { ok: true, status: usageLimitBoundaryStatus, sessionId: 's1' };
-      } else if (resetCreditBoundaryFailure && method === RPC_METHODS.DAEMON_CONNECTED_SERVICE_QUOTA_RECOVERY_CREDIT_CONSUME) {
-        if (resetCreditBoundaryFailure === 'transport_error') throw new Error('connection_lost');
-        result = { ok: false, errorCode: 'no_recovery_credit_available', error: 'no_recovery_credit_available' };
       } else if (pendingRestartReceipt && (method === RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART
         || method === RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART_V2
         || method === RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART_CONFIRMED_BACKGROUND)) {
@@ -2217,18 +2204,32 @@ describe('SessionView (direct sessions)', () => {
     };
   }
 
-  function installConnectedServiceWorkProfileRecoveryCreditSession() {
-    installCodexAgentProjection({ capabilities: { sessions: {
-      open: ['resume'], delivery: ['newTurn'], cancel: true,
-      usageLimitRecovery: { active: ['checkNow'], inactive: ['checkNow'] },
-    } } });
+  function installConnectedServiceWorkProfileRecoveryCreditSession(machineAccess: 'custodian' | 'shared' = 'custodian') {
+    installCodexAgentProjection({
+      connectedAccounts: [{ purpose: 'primary', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } }],
+      capabilities: { sessions: {
+        open: ['resume'], delivery: ['newTurn'], cancel: true,
+        usageLimitRecovery: { active: ['checkNow'], inactive: ['checkNow'] },
+      } },
+    });
+    const machine = machineAccess === 'custodian'
+      ? createPlainMachineRowFixture({ id: 'machine-1', accountId: canonicalDraftScope.accountId })
+      : createPlainSharedMachineRowFixture({ id: 'machine-1', custodianAccountId: 'other-machine-custodian', role: 'use' });
+    storageState.machines['machine-1'] = createMachineFixture({
+      id: machine.id, storageMode: 'plain', activeAt: Date.now(), access: machine.access,
+      isShared: machineAccess === 'shared',
+      installationId: machine.installationId, dataEncryptionKey: null,
+    });
     storageState.sessions.s1 = {
       ...storageState.sessions.s1,
+      accessLevel: 'owner',
+      access: createSessionAccessFixture('owner', { approveRuntimePermissions: false }),
       metadata: {
         ...storageState.sessions.s1.metadata,
         connectedServices: {
+          v: 2,
           bindingsByServiceId: {
-            'openai-codex': {
+            'happier.agent.codex/openai-codex': {
               source: 'connected',
               selection: 'profile',
               profileId: 'work',
@@ -2381,9 +2382,6 @@ describe('SessionView (direct sessions)', () => {
     getSessionRunnerRuntimeStatusSpy.mockResolvedValue(null);
     sessionRunnerRuntimeStatusRetention.clearForTests();
     usageLimitBoundaryStatus = null;
-    resetCreditBoundaryFailure = null;
-    connectedServiceQuotaRecoveryCreditConsumeSpy.mockReset();
-    connectedServiceQuotaRecoveryCreditConsumeSpy.mockResolvedValue({ ok: false, errorCode: 'no_recovery_credit_available', error: 'no_recovery_credit_available' });
     machineDirectSessionTakeoverSpy.mockReset();
     machineDirectSessionTakeoverSpy.mockImplementation(async (input: unknown) => takeoverAdmissionResponse(input));
     machineDirectSessionTakeoverPersistSpy.mockReset();
@@ -4145,6 +4143,7 @@ describe('SessionView (direct sessions)', () => {
     featureEnabledState['connectedServices.quotas'] = true;
     featureEnabledState['sessions.usageLimitRecovery'] = true;
     settingByKeyState.current.usageLimitRecoverySettingsV1 = { v: 1, mode: 'ask', resumePromptMode: 'off' };
+    await seatPresentUserHome();
     installConnectedServiceWorkProfileRecoveryCreditSession();
     const beforeSnapshot = buildOpenAiCodexWorkQuotaSnapshot({
       fetchedAt: 1,
@@ -4152,7 +4151,7 @@ describe('SessionView (direct sessions)', () => {
       recoveryCredits: {
         kind: 'usage_limit_resets',
         availableCount: 1,
-        credits: [{ kind: 'usage_limit_reset', status: 'available' }],
+        credits: [{ id: 'guest-credit', kind: 'usage_limit_reset', status: 'available' }],
       },
     });
     const consumedSnapshot = buildOpenAiCodexWorkQuotaSnapshot({
@@ -4167,14 +4166,14 @@ describe('SessionView (direct sessions)', () => {
     quotaSnapshotsState.current = {
       'openai-codex/work': beforeSnapshot,
     };
-    connectedServiceQuotaRecoveryCreditConsumeSpy.mockResolvedValue({
+    await answerReviewedHostAction('connectedServices.quota.reset', () => ({
       ok: true,
       receipt: {
         idempotencyKey: 'reset-credit-1',
         status: 'consumed',
       },
       snapshot: consumedSnapshot,
-    });
+    }));
 
     const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
     expect(findProviderUsageGauge(screen)).toEqual(expect.objectContaining({
@@ -4188,16 +4187,6 @@ describe('SessionView (direct sessions)', () => {
     });
     await settleDirectSessionView();
 
-    expect(connectedServiceQuotaRecoveryCreditConsumeSpy).toHaveBeenCalledWith({
-      machineId: 'machine-1',
-      serverId: 'server-route-1',
-      accountId: 'account-route-1',
-      assertCurrent: expect.any(Function),
-      serviceId: 'openai-codex',
-      profileId: 'work',
-      sourceSnapshotFetchedAtMs: 1,
-      signal: expect.any(AbortSignal),
-    });
     expect(findProviderUsageGauge(screen)).toEqual(expect.objectContaining({
       ringValueLabel: '55',
       recoveryCreditSummary: null,
@@ -4254,48 +4243,80 @@ describe('SessionView (direct sessions)', () => {
     featureEnabledState['connectedServices.quotas'] = true;
     featureEnabledState['sessions.usageLimitRecovery'] = true;
     settingByKeyState.current.usageLimitRecoverySettingsV1 = { v: 1, mode: 'ask', resumePromptMode: 'off' };
+    await seatPresentUserHome();
     installConnectedServiceWorkProfileRecoveryCreditSession();
+    const fetchedAt = Date.now();
     quotaSnapshotsState.current = {
       'openai-codex/work': buildOpenAiCodexWorkQuotaSnapshot({
-        fetchedAt: 2_000,
+        fetchedAt,
         used: 82,
         accountLabel: 'Connected Codex account',
         recoveryCredits: {
           kind: 'usage_limit_resets',
           availableCount: 1,
-          credits: [{ kind: 'usage_limit_reset', status: 'available' }],
+          credits: [{ id: 'guest-credit', kind: 'usage_limit_reset', status: 'available' }],
         },
       }),
     };
-    connectedServiceQuotaRecoveryCreditConsumeSpy.mockResolvedValue({
-      ok: true,
-      receipt: {
-        idempotencyKey: 'reset-credit-1',
-        status: 'consumed',
-      },
-      snapshot: null,
-    });
+    const effect = vi.fn((_input: unknown) => ({
+      ok: true, receipt: { idempotencyKey: 'fixture-reset', status: 'consumed' }, snapshot: null,
+    }));
+    await answerReviewedHostAction('connectedServices.quota.reset', effect);
 
     const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
     expect(findProviderUsageGauge(screen)).toEqual(expect.objectContaining({
       activeAccountDisplayLabel: 'Connected Codex account',
       recoveryCreditSummary: expect.objectContaining({ availableCount: 1 }),
     }));
-
-    await act(async () => {
-      await findProviderUsageRecoveryAction(screen)();
-    });
+    await act(async () => { await findProviderUsageRecoveryAction(screen)(); });
     await settleDirectSessionView();
 
-    expect(connectedServiceQuotaRecoveryCreditConsumeSpy).toHaveBeenCalledWith({
-      machineId: 'machine-1',
-      serverId: 'server-route-1',
-      accountId: 'account-route-1',
-      assertCurrent: expect.any(Function),
-      serviceId: 'openai-codex',
-      profileId: 'work',
-      sourceSnapshotFetchedAtMs: 2_000,
-      signal: expect.any(AbortSignal),
+    expect(effect.mock.calls).toHaveLength(1);
+    expect(effect.mock.calls[0]?.[0]).toEqual({
+      machineId: 'machine-1', sessionId: 's1', serviceId: 'openai-codex', profileId: 'work',
+      providerCreditId: 'guest-credit', sourceSnapshotFetchedAtMs: fetchedAt,
+    });
+    expect(sessionUsageLimitConsumeResetCreditSpy).not.toHaveBeenCalled();
+  });
+
+  it.each(['custodian', 'shared'] as const)('shows an aggregate-only reset offer to the Machine custodian, Machine access %s', async (machineAccess) => {
+    featureEnabledState['connectedServices.quotas'] = true;
+    featureEnabledState['sessions.usageLimitRecovery'] = true;
+    settingByKeyState.current.usageLimitRecoverySettingsV1 = { v: 1, mode: 'ask', resumePromptMode: 'off' };
+    await seatPresentUserHome();
+    installConnectedServiceWorkProfileRecoveryCreditSession(machineAccess);
+    const fetchedAt = Date.now();
+    quotaSnapshotsState.current = {
+      'openai-codex/work': buildOpenAiCodexWorkQuotaSnapshot({
+        fetchedAt, used: 82, accountLabel: 'Connected Codex account',
+        recoveryCredits: { kind: 'usage_limit_resets', availableCount: 1, credits: [] },
+      }),
+    };
+    const effect = vi.fn((_input: unknown) => ({
+      ok: true, receipt: { idempotencyKey: 'fixture-reset', status: 'consumed' }, snapshot: null,
+    }));
+    await answerReviewedHostAction('connectedServices.quota.reset', effect);
+
+    const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
+    expect(findProviderUsageGauge(screen)?.recoveryCreditSummary?.availableCount).toBe(1);
+    const applyFromGauge = findProviderUsageRecoveryAction(screen);
+    const applyFromBanner = screen.findByTestId('session-usageLimit-recovery-consumeResetCredit');
+    if (machineAccess === 'shared') {
+      expect(applyFromBanner).toBeNull();
+      expect(applyFromGauge).toBeUndefined();
+      expect(effect).not.toHaveBeenCalled();
+      return;
+    }
+
+    expect(applyFromBanner).not.toBeNull();
+    expect(applyFromGauge).toBeTypeOf('function');
+    await act(async () => { await applyFromGauge(); });
+    await settleDirectSessionView();
+
+    expect(effect).toHaveBeenCalledTimes(1);
+    expect(effect.mock.calls[0]?.[0]).toEqual({
+      machineId: 'machine-1', sessionId: 's1', serviceId: 'openai-codex', profileId: 'work',
+      sourceSnapshotFetchedAtMs: fetchedAt,
     });
     expect(sessionUsageLimitConsumeResetCreditSpy).not.toHaveBeenCalled();
   });
@@ -4304,6 +4325,7 @@ describe('SessionView (direct sessions)', () => {
     featureEnabledState['connectedServices.quotas'] = true;
     featureEnabledState['sessions.usageLimitRecovery'] = true;
     settingByKeyState.current.usageLimitRecoverySettingsV1 = { v: 1, mode: 'ask', resumePromptMode: 'off' };
+    await seatPresentUserHome();
     installConnectedServiceWorkProfileRecoveryCreditSession();
     quotaSnapshotsState.current = {
       'openai-codex/work': buildOpenAiCodexWorkQuotaSnapshot({
@@ -4313,40 +4335,31 @@ describe('SessionView (direct sessions)', () => {
         recoveryCredits: {
           kind: 'usage_limit_resets',
           availableCount: 1,
-          credits: [{ kind: 'usage_limit_reset', status: 'available' }],
+          credits: [{ id: 'guest-credit', kind: 'usage_limit_reset', status: 'available' }],
         },
       }),
     };
-    connectedServiceQuotaRecoveryCreditConsumeSpy.mockResolvedValue({
+    await answerReviewedHostAction('connectedServices.quota.reset', () => ({
       ok: true,
       receipt: {
         idempotencyKey: 'reset-credit-1',
         status: 'consumed',
       },
       snapshot: null,
-    });
+    }));
 
     const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
 
     await pressTestInstanceAsync(screen.findByTestId('session-usageLimit-recovery-consumeResetCredit'));
     await settleDirectSessionView();
 
-    expect(connectedServiceQuotaRecoveryCreditConsumeSpy).toHaveBeenCalledWith({
-      machineId: 'machine-1',
-      serverId: 'server-route-1',
-      accountId: 'account-route-1',
-      assertCurrent: expect.any(Function),
-      serviceId: 'openai-codex',
-      profileId: 'work',
-      sourceSnapshotFetchedAtMs: 2_000,
-      signal: expect.any(AbortSignal),
-    });
     expect(sessionUsageLimitConsumeResetCreditSpy).not.toHaveBeenCalled();
   });
 
   it.each(['rejected', 'transport_error'] as const)('settles Apply reset %s with the corresponding recovery action', async (failure) => {
     featureEnabledState['connectedServices.quotas'] = true;
     featureEnabledState['sessions.usageLimitRecovery'] = true;
+    await seatPresentUserHome();
     installConnectedServiceWorkProfileRecoveryCreditSession();
     const observedAtMs = Date.now() - 1_000;
     quotaSnapshotsState.current = {
@@ -4356,13 +4369,21 @@ describe('SessionView (direct sessions)', () => {
         recoveryCredits: {
           kind: 'usage_limit_resets',
           availableCount: 1,
-          credits: [{ kind: 'usage_limit_reset', status: 'available' }],
+          credits: [{ id: 'guest-credit', kind: 'usage_limit_reset', status: 'available' }],
         },
       }),
     };
-    const operations = await vi.importActual<typeof import('@/sync/ops/connectedServiceQuotaRecoveryCredits')>('@/sync/ops/connectedServiceQuotaRecoveryCredits');
-    connectedServiceQuotaRecoveryCreditConsumeSpy.mockImplementationOnce(operations.connectedServiceQuotaRecoveryCreditConsume);
-    resetCreditBoundaryFailure = failure;
+    let attempts = 0;
+    const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    await answerExternalActionAccountForHome(homes, 'server-route-1', {
+      machineId: 'machine-1', actionId: 'connectedServices.quota.reset', tokenEpoch: 0,
+      execute: () => {
+        attempts += 1;
+        if (failure === 'transport_error') throw new Error('connection_lost');
+        return { errorCode: 'no_recovery_credit_available', error: 'no_recovery_credit_available' };
+      },
+      failure: () => ({ errorCode: 'no_recovery_credit_available', error: 'no_recovery_credit_available' }),
+    });
     const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
 
     await pressTestInstanceAsync(screen.findByTestId('session-usageLimit-recovery-consumeResetCredit'));
@@ -4382,9 +4403,7 @@ describe('SessionView (direct sessions)', () => {
         machineId: 'machine-1',
         account: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'work' },
       }, expect.anything());
-      expect(externalRpcRequests.filter(({ method }) =>
-        method === RPC_METHODS.DAEMON_CONNECTED_SERVICE_QUOTA_RECOVERY_CREDIT_CONSUME,
-      )).toHaveLength(1);
+      expect(attempts).toBe(1);
       expect(screen.findByTestId('session-account-usage-reset:check')).toBeTruthy();
       quotaSnapshotsState.current = {
         'openai-codex/work': buildOpenAiCodexWorkQuotaSnapshot({
@@ -4412,6 +4431,7 @@ describe('SessionView (direct sessions)', () => {
     featureEnabledState['connectedServices.quotas'] = true;
     featureEnabledState['sessions.usageLimitRecovery'] = true;
     settingByKeyState.current.usageLimitRecoverySettingsV1 = { v: 1, mode: 'ask', resumePromptMode: 'off' };
+    await seatPresentUserHome();
     installConnectedServiceWorkProfileRecoveryCreditSession();
     const beforeSnapshot = buildOpenAiCodexWorkQuotaSnapshot({
       fetchedAt: 1,
@@ -4419,7 +4439,7 @@ describe('SessionView (direct sessions)', () => {
       recoveryCredits: {
         kind: 'usage_limit_resets',
         availableCount: 1,
-        credits: [{ kind: 'usage_limit_reset', status: 'available' }],
+        credits: [{ id: 'guest-credit', kind: 'usage_limit_reset', status: 'available' }],
       },
     });
     const polledSnapshot = buildOpenAiCodexWorkQuotaSnapshot({
@@ -4434,14 +4454,14 @@ describe('SessionView (direct sessions)', () => {
     quotaSnapshotsState.current = {
       'openai-codex/work': beforeSnapshot,
     };
-    connectedServiceQuotaRecoveryCreditConsumeSpy.mockResolvedValue({
+    await answerReviewedHostAction('connectedServices.quota.reset', () => ({
       ok: true,
       receipt: {
         idempotencyKey: 'reset-credit-1',
         status: 'consumed',
       },
       snapshot: null,
-    });
+    }));
 
     const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
     expect(findProviderUsageGauge(screen)).toEqual(expect.objectContaining({
@@ -4455,21 +4475,11 @@ describe('SessionView (direct sessions)', () => {
     });
     await settleDirectSessionView();
 
-    expect(connectedServiceQuotaRecoveryCreditConsumeSpy).toHaveBeenCalledWith({
-      machineId: 'machine-1',
-      serverId: 'server-route-1',
-      accountId: 'account-route-1',
-      assertCurrent: expect.any(Function),
-      serviceId: 'openai-codex',
-      profileId: 'work',
-      sourceSnapshotFetchedAtMs: 1,
-      signal: expect.any(AbortSignal),
-    });
 
     quotaSnapshotsState.current = {
       'openai-codex/work': polledSnapshot,
     };
-    await updateSessionViewAndSettle(screen, { routeServerId: 'server-route-polled' });
+    await updateSessionViewAndSettle(screen, { routeServerId: 'server-route-1' });
 
     expect(findProviderUsageGauge(screen)).toEqual(expect.objectContaining({
       ringValueLabel: '55',
@@ -4593,7 +4603,6 @@ describe('SessionView (direct sessions)', () => {
     });
     await settleDirectSessionView();
 
-    expect(connectedServiceQuotaRecoveryCreditConsumeSpy).not.toHaveBeenCalled();
     expect(sessionUsageLimitConsumeResetCreditSpy).toHaveBeenCalledWith(
       's1',
       expect.objectContaining({

@@ -24,6 +24,10 @@ import { createUiConnectedAccountContent } from '@/sync/ops/connectedAccounts/co
 import { randomUUID } from '@/platform/randomUUID';
 import { publishMachineContributionRegistryProjectionRefresh } from '@/sync/ops/machineContributionRegistryProjectionRevision';
 import { resolveConnectedAccountPurposeDefaultTargetV1, resolveConnectedAccountPurposeDefaultOriginV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeSelectionV1';
+import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
+import { ConnectedServiceQuotaRecoveryCreditConsumeResponseV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
+import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
 async function readPoolSelectionOnMachine<A extends { machineId: string }>(account: LazyActionAccountContext, signal: AbortSignal | undefined,
     method: string, input: A, receive?: (value: unknown) => Promise<null>): Promise<unknown> {
@@ -232,12 +236,36 @@ export function createUiConnectedServiceAction(account: LazyActionAccountContext
                     }).find((agent) => agent.agentId === agentId) ?? null;
                 },
                 resetQuota: async (args) => {
-                    const { connectedServiceQuotaRecoveryCreditConsume } = await import('@/sync/ops/connectedServiceQuotaRecoveryCredits');
+                    const [{ executeOriginalAccountMachineAction }, { getActiveServerSnapshot, areServerProfileIdentifiersEquivalent }] = await Promise.all([
+                        import('@/sync/api/externalActionAccountTransport'),
+                        import('@/sync/domains/server/serverRuntime'),
+                    ]);
                     assertCurrent();
-                    return await connectedServiceQuotaRecoveryCreditConsume({ ...args,
-                        serverId: account.serverId, accountId: account.accountId, assertCurrent,
-                        ...(signal ? { signal } : {}),
+                    const serverBasis = getActiveServerSnapshot();
+                    const machineTarget = { kind: 'machine', machineId: args.machineId } as const;
+                    const invocation = context ? projectExternalActionRequesterInvocationV1({
+                        actionId: CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1, account, target: machineTarget,
+                        context: { ...context, actionCaller: context.actionCaller ?? { kind: 'host' } },
+                    }) : null;
+                    if (!invocation) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+                    const result = await executeOriginalAccountMachineAction({
+                        account, actionId: CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1, input,
+                        machineId: args.machineId, requestId: context?.actionRequestId ?? randomUUID(),
+                        authority: context?.authority, actionCaller: context?.actionCaller,
+                        requesterContext: context, invocation, machineTarget, signal, onTransportIssued: context?.onTransportIssued,
                     });
+                    if (!result.ok) return result;
+                    const response = ConnectedServiceQuotaRecoveryCreditConsumeResponseV1Schema.safeParse(result.result);
+                    const key = readBuiltInLegacyConnectedAccountServiceKeyIngress(args.serviceId) ?? args.serviceId;
+                    const service = parseQualifiedPluginContributionKey(key);
+                    if (response.success && response.data.receipt && service
+                        && response.data.receipt.status !== 'unknown_after_timeout'
+                        && areServerProfileIdentifiersEquivalent(serverBasis.serverId, account.serverId)) {
+                        fireAndForget(import('@/sync/domains/connectedServices/qualifiedConnectedAccountQuotaSnapshotStore')
+                            .then(({ reloadQualifiedQuotaSnapshotAfterRecovery }) =>
+                                reloadQualifiedQuotaSnapshotAfterRecovery({ ref: { service, accountId: args.profileId }, serverBasis })));
+                    }
+                    return result.result;
                 },
                 readTeamCredentialQuota: async input => {
                     const { readTeamCredentialQuotaForUi } = await import('./readTeamCredentialQuotaForUi');

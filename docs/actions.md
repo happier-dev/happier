@@ -5890,6 +5890,15 @@ not daemon or server update engines.
 
 ### Connected Account configuration (development)
 
+`connectedServices.quota.reset` spends a reset credit for the admitted Account
+after approval. To use a shared Machine, pass the id of your Session on that
+Machine and the exact `providerCreditId` reported for your Connected Account.
+The Session's quota coordinator resolves the profile within your Account.
+If the provider request times out after issuance, the result stays unknown
+until a new provider observation resolves it.
+API tokens, daemon plugin code, Workflows, and automations cannot invoke this
+Action. It requires a signed request from a person or an agent Session.
+
 `connectedServices.accounts.list` reads the captured Account's existing profile
 inventory, optionally restricted to one qualified service. It returns accounts
 and pools with credential-only health (`healthBasis: credentials`), not fresh

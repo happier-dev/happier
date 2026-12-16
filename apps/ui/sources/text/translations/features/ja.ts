@@ -5466,7 +5466,7 @@ const ja: ConnectedServicesCollectionCopy = {
     useOne: '1回使う',
     useOneReset: '使用量リセットを使う',
     usageResetWaitExplanation: 'キャンセルすると待機を終了します。使用量リセットはそのまま完了する場合があります。',
-    usageResetOutcomeUnknown: '使用量リセットを確認できませんでした',
+    usageResetOutcomeUnknown: 'リセットはすでに使用された可能性があります。再試行する前に使用量を確認してください。',
     checkUsageResetOutcome: '確認',
     usageResetsTitle: '使用量リセット',
     usageResetsDescription: 'それぞれすぐに新しい期間を開始します。制限で止まったときのために取っておきましょう。未使用分は期限切れになります。',

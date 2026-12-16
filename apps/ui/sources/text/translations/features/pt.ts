@@ -5502,7 +5502,7 @@ const pt: ConnectedServicesCollectionCopy = {
     useOne: 'Usar uma',
     useOneReset: 'Usar uma reposição de uso',
     usageResetWaitExplanation: 'Cancelar termina a espera. A reposição de uso ainda pode ser concluída.',
-    usageResetOutcomeUnknown: 'Não foi possível confirmar a reposição de uso',
+    usageResetOutcomeUnknown: 'A reposição pode já ter sido utilizada. Verifique a utilização antes de tentar novamente.',
     checkUsageResetOutcome: 'Verificar',
     usageResetsTitle: 'Reposições de uso',
     usageResetsDescription: 'Cada uma inicia logo uma nova janela. Guarde-as para quando um limite o bloquear; as não usadas expiram.',

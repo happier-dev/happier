@@ -551,11 +551,7 @@ describe('qualifiedConnectedAccountQuotaSnapshotStore', () => {
         }
     });
 
-    it.each([
-        { fetchPolicy: 'poll', refused: false },
-        { fetchPolicy: 'once', refused: false },
-        { fetchPolicy: 'once', refused: true },
-    ] as const)('reloads the consumed account in the admitted Home generation without requesting another provider refresh ($fetchPolicy, refused=$refused)', async ({ fetchPolicy, refused }) => {
+    it.each(['poll', 'once'] as const)('reloads the consumed account in the admitted Home generation without requesting another provider refresh (%s)', async (fetchPolicy) => {
         const snapshot = { v: 1, ref, activeAccountId: 'provider-work', fetchedAt: 1, staleAfterMs: 60_000, planLabel: null, accountLabel: null, meters: [] };
         getQuotaMock.mockResolvedValue({ ref, sourceResolution });
         snapshotFixture.mockReturnValue(snapshot);
@@ -571,13 +567,7 @@ describe('qualifiedConnectedAccountQuotaSnapshotStore', () => {
         await flushAsyncTurns();
         const refreshed = { ...snapshot, fetchedAt: 2, recoveryCredits: { availableCount: 1, credits: [] } };
         snapshotFixture.mockReturnValue(refreshed);
-        const receipt = { idempotencyKey: 'manual-1', status: refused ? 'not_available' : 'consumed' };
-        boundary.socket.mockResolvedValue(refused
-            ? { ok: false, errorCode: 'connected_service_quota_recovery_credit_not_available', error: 'unavailable', receipt }
-            : { ok: true, receipt, snapshot: null });
-        const { connectedServiceQuotaRecoveryCreditConsume } = await import('@/sync/ops/connectedServiceQuotaRecoveryCredits');
-        const result = await connectedServiceQuotaRecoveryCreditConsume({ machineId: 'machine-selected', serviceId: 'anthropic', profileId: ref.accountId });
-        expect(result).toMatchObject({ ok: !refused, receipt });
+        await store.reloadQualifiedQuotaSnapshotAfterRecovery(current);
         expect(store.getQualifiedQuotaSnapshotEntry(currentKey).snapshot).toEqual(refreshed);
         expect(store.getQualifiedQuotaSnapshotEntry(otherKey).snapshot).toBeNull();
         expect(boundary.refresh).not.toHaveBeenCalled();

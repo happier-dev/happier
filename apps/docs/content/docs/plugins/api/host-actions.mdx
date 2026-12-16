@@ -5968,7 +5968,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `connectedServices.quota.reset`
 
-**Use connected-service quota reset** — Spend one usage reset through the existing machine recovery-credit operation. An unknown-outcome hold lasts only for the lifetime of the daemon that issued it; after a restart or on another Machine, fresh provider inventory and meters decide whether a reset is available.
+**Use connected-service quota reset** — Spend one usage reset for the admitted Connected Account. A requester using a shared Machine must name their Session on that Machine and its exact credit. A timed-out provider reply leaves the result unknown until a fresh quota observation.
 
 - Safety: `danger`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
@@ -5979,6 +5979,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `machineId` (text, required): Machine id
+- `sessionId` (text): Session id
 - `serviceId` (text, required): Connected Account service key
 - `profileId` (text, required): Account id
 - `providerCreditId` (text): Reset credit id

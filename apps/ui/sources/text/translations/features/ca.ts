@@ -5508,7 +5508,7 @@ const ca: ConnectedServicesCollectionCopy = {
     useOne: 'Fes-ne servir un',
     useOneReset: 'Fes servir un reinici d’ús',
     usageResetWaitExplanation: 'Si cancel·les, deixaràs d’esperar. El reinici d’ús encara pot acabar.',
-    usageResetOutcomeUnknown: 'No s’ha pogut confirmar el reinici d’ús',
+    usageResetOutcomeUnknown: 'És possible que el reinici ja s’hagi fet servir. Comprova l’ús abans de tornar-ho a provar.',
     checkUsageResetOutcome: 'Comprova',
     usageResetsTitle: 'Reinicis d’ús',
     usageResetsDescription: 'Cadascun comença una finestra nova al moment. Guarda’ls per quan un límit et bloquegi; els que no facis servir caduquen.',

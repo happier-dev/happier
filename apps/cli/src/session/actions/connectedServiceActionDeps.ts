@@ -4,7 +4,9 @@ import axios from '@/api/client/credentialAxios';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { executeConnectedServiceConfigurationActionV1, prepareConnectedServiceRevokeInputV1, type ConnectedServiceConfigurationActionHostV1 } from '@happier-dev/protocol/connect/execute-configuration-action';
 import { buildRecoveryCreditConsumeIdempotencyKey } from '@happier-dev/protocol/connect/recoveryCreditConsumeIdempotencyKey';
-import { ConnectedServiceQuotaRecoveryCreditConsumeRequestV1Schema, ConnectedServiceQuotaRecoveryCreditConsumeResponseV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
+import { ConnectedServiceQuotaRecoveryCreditConsumeRequestV1Schema,
+  type ConnectedServiceQuotaRecoveryCreditConsumeRequestV1,
+  type ConnectedServiceQuotaRecoveryCreditConsumeResponseV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD, ConnectedAccountAuthenticationCommandRequestSchema, ConnectedAccountAttemptResponseSchema, ConnectedAccountDaemonControlResponseSchema, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, ConnectedAccountControlCommandRequestSchema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 import type { ConnectedAccountAuthenticationActionPorts } from '@/plugins/runtime/connectedAccounts/authenticationHost';
 import type { AccountExecutionRuntime } from '@/plugins/runtime/accountExecutionRuntime';
@@ -89,9 +91,16 @@ type ConnectedServiceActionInvocation = Parameters<ConnectedServiceAction>[0] & 
   readPendingResetStarts?: import('@/daemon/connectedServices/accountUsage/readQuota').ProviderAccountUsageReadOptions['readPendingResetStarts'];
 }>;
 
+export type ConsumeConnectedServiceActionRecoveryCredit = (input: Readonly<{
+  sessionId?: string;
+  request: ConnectedServiceQuotaRecoveryCreditConsumeRequestV1;
+  context: ActionExecutorContext;
+}>) => Promise<ConnectedServiceQuotaRecoveryCreditConsumeResponseV1>;
+
 export function createCliConnectedServiceAction(params: Readonly<{
   credentials: StoredCredentials;
   authenticationHost?: ConnectedAccountAuthenticationActionPorts;
+  consumeRecoveryCredit?: ConsumeConnectedServiceActionRecoveryCredit;
   serverHttpBaseUrl?: string;
   serverId: string;
   operationContext?: SavedSecretOperationContextV1;
@@ -425,15 +434,14 @@ export function createCliConnectedServiceAction(params: Readonly<{
           })),
         };
       },
-      resetQuota: async ({ machineId, serviceId, profileId, providerCreditId, sourceSnapshotFetchedAtMs }) => {
+      resetQuota: async ({ sessionId, serviceId, profileId, providerCreditId, sourceSnapshotFetchedAtMs }) => {
+        if (!params.consumeRecoveryCredit) return { ok: false, errorCode: 'connected_service_quota_recovery_credit_unavailable',
+          error: 'connected_service_quota_recovery_credit_unavailable' };
         const request = ConnectedServiceQuotaRecoveryCreditConsumeRequestV1Schema.parse({ serviceId, profileId,
           idempotencyKey: buildRecoveryCreditConsumeIdempotencyKey({ serviceId, profileId, providerCreditId, sourceSnapshotFetchedAtMs }),
           ...(providerCreditId ? { providerCreditId } : {}),
         });
-        return ConnectedServiceQuotaRecoveryCreditConsumeResponseV1Schema.parse(await params.callMachineAction({
-          machineId, ...(params.serverId ? { serverId: params.serverId } : {}),
-          method: RPC_METHODS.DAEMON_CONNECTED_SERVICE_QUOTA_RECOVERY_CREDIT_CONSUME, request, timeoutMs: null, ...(signal ? { signal } : {}),
-        }));
+        return await params.consumeRecoveryCredit({ sessionId, request, context });
       },
       readTeamCredentialQuota: async ({ resourceId }) => {
         await assertReadCurrent();

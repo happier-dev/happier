@@ -44,9 +44,10 @@ export function useAccountUsageResetAction(params: Readonly<{
 }>): AccountUsageResetAction {
     const activeServer = useActiveServerSnapshot();
     const { binding, execute, isCurrent } = useMountedActionExecution(activeServer.serverId);
-    const sessionMachineId = useConnectedServiceRecoveryCreditMachineTarget({
+    const sessionTarget = useConnectedServiceRecoveryCreditMachineTarget({
         serviceId: params.serviceId,
         profileId: params.accountId,
+        enabled: params.machineId === undefined,
     });
     const [activity, setActivity] = React.useState<AbortController | 'checking' | null>(null);
     const pending = activity !== null;
@@ -87,7 +88,7 @@ export function useAccountUsageResetAction(params: Readonly<{
         // The distinct session usage surface retains its bound-session target;
         // Account detail must not substitute that target for its explicit choice.
         const machineId = admittedMachineId === undefined
-            ? sessionMachineId ?? selectedMachine
+            ? sessionTarget?.machineId ?? selectedMachine
             : admittedMachineId !== null && admittedMachineId === selectedMachine ? admittedMachineId : null;
         if (!machineId) {
             await Modal.alert(t('common.error'), t('connectedServices.quota.recoveryCreditMachineUnavailable'));
@@ -101,6 +102,7 @@ export function useAccountUsageResetAction(params: Readonly<{
         try {
             const execution = await execute('connectedServices.quota.reset', {
                 machineId,
+                ...(sessionTarget ? { sessionId: sessionTarget.sessionId } : {}),
                 serviceId,
                 profileId: accountId,
                 sourceSnapshotFetchedAtMs: snapshotFetchedAtMs,
@@ -134,7 +136,7 @@ export function useAccountUsageResetAction(params: Readonly<{
             });
             else onRetainRow?.(false);
         }
-    }, [accountId, activeServer, admittedMachineId, binding, execute, isCurrent, serviceId, onApplied, onRetainRow, outcome, pending, sessionMachineId, snapshotFetchedAtMs]);
+    }, [accountId, activeServer, admittedMachineId, binding, execute, isCurrent, serviceId, onApplied, onRetainRow, outcome, pending, sessionTarget, snapshotFetchedAtMs]);
     const check = React.useCallback(async () => {
         if (pending || !outcome || !current || !isCurrent()) return;
         const input = getConnectedServiceQuotaRecoveryCreditCheckInput(serviceId, accountId, current.machineId);
