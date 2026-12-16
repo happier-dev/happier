@@ -1,3 +1,4 @@
+import { readExecutionRunMissingMethodRefusal } from '@happier-dev/protocol/execution/runs/protocolSupport';
 import { ExecutionRunListRequestSchema, ExecutionRunGetRequestSchema, ExecutionRunGetResponseSchema, ExecutionRunListResponseSchema, ExecutionRunPublicStateSchema, ExecutionRunWaitResultSchema, readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { executionRunAttentionWaitEndsAtTerminal, normalizeExecutionRunWaitTimeoutMs, isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import type { ExecutionRunListRequest, ExecutionRunPublicState, ExecutionRunStartFailureDetailsV1, ExecutionRunStartRunCreation, ExecutionRunTerminalStatus as ProtocolExecutionRunTerminalStatus, ExecutionRunWaitLoopResult, ExecutionRunWaitCondition, ExecutionRunGetResponse } from '@happier-dev/protocol';
@@ -68,7 +69,7 @@ type ExecutionRunFallbackExhaustedCode =
     | 'execution_run_target_unavailable';
 
 function classifyExecutionRunFailure(code: string | undefined, message: string): ExecutionRunFallbackExhaustedCode | null {
-    if (code === RPC_ERROR_CODES.METHOD_NOT_FOUND) return 'execution_run_protocol_unsupported';
+    if (readExecutionRunMissingMethodRefusal({ errorCode: code, error: message })) return 'execution_run_protocol_unsupported';
     if (
         code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE
         || code === RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE
@@ -80,7 +81,6 @@ function classifyExecutionRunFailure(code: string | undefined, message: string):
     }
     // An explicit producer refusal takes precedence over legacy error prose.
     if (code) return null;
-    if (message === 'Method not found') return 'execution_run_protocol_unsupported';
     const normalizedMessage = message.toLowerCase();
     if (
         message === 'RPC method not available'

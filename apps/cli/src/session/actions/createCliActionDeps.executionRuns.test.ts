@@ -82,8 +82,8 @@ const executionMaterialization = createPluginActionCallerMaterializationFixture(
 // Installed Run transports require the Account identity in an authenticated credential.
 const ownerToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
 
-function runProtocolDescribeResponse(overrides?: Readonly<{ version?: number; features?: Readonly<Record<string, boolean>> }> | null) {
-  const response = createCapabilitiesService({ capabilities: [executionRunsCapability],
+async function runProtocolDescribeResponse(overrides?: Readonly<{ version?: number; available?: boolean; features?: Readonly<Record<string, boolean>> }> | null) {
+  const response = await createCapabilitiesService({ capabilities: [executionRunsCapability],
     checklists: { [CHECKLIST_IDS.NEW_SESSION]: [], [CHECKLIST_IDS.MACHINE_DETAILS]: [] },
     buildContext: async () => { throw new Error('Protocol description must not discover native capabilities'); } }).describe();
   if (overrides === undefined) return response;
@@ -1013,6 +1013,70 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
     startedAtMs: 1,
   } satisfies PluginActionResultById['execution.run.get']['run'];
   const executionRunBackendTarget = readBackendTargetRefV2(sessionRun.backendTarget);
+
+  it.each([
+    { actionId: 'execution.run.list', method: SESSION_RPC_METHODS.EXECUTION_RUN_LIST,
+      input: { sessionId: null }, response: { runs: [] } },
+    { actionId: 'execution.run.get', method: SESSION_RPC_METHODS.EXECUTION_RUN_GET,
+      input: { sessionId: null, runId: 'run-1' }, response: { run: sessionRun } },
+    { actionId: 'execution.run.wait', method: SESSION_RPC_METHODS.EXECUTION_RUN_WAIT,
+      input: { sessionId: null, runId: 'run-1' }, response: {
+        ok: true, status: 'succeeded',
+        result: { run: { ...sessionRun, status: 'succeeded', finishedAtMs: 2 } },
+      } },
+  ] as const)('sends one native RPC for a detached $actionId', async ({ actionId, method, input, response }) => {
+    const { actionExecutor } = createExecutionRunActionsService('public');
+    serveSessionRecord({ id: 'session-1', active: true, machineId: 'origin-machine' });
+    callMachineRpc.mockImplementation(async ({ method: calledMethod }) => {
+      if (calledMethod === RPC_METHODS.CAPABILITIES_DESCRIBE) {
+        return runProtocolDescribeResponse({ version: 2, available: true, features: { detachedScope: true } });
+      }
+      return response;
+    });
+
+    await expect(actionExecutor.execute(actionId, input, {
+      surface: 'rpc', defaultSessionId: 'session-1', executionRunTargetMachineId: 'machine-1',
+    })).resolves.toMatchObject({ ok: true, result: response });
+
+    expect(callMachineRpc.mock.calls.map(([request]) => ({ method: request.method, machineId: request.machineId })))
+      .toEqual([{ method, machineId: 'machine-1' }]);
+    expect(callSessionRpc).not.toHaveBeenCalled();
+  });
+
+  it('keeps the detached receiver’s typed refusal on the selected Machine', async () => {
+    const { actionExecutor } = createExecutionRunActionsService('public');
+    const refusal = { ok: false, errorCode: 'execution_run_not_allowed', error: 'Execution runs disabled' };
+    callMachineRpc.mockImplementation(async ({ method }) => method === RPC_METHODS.CAPABILITIES_DESCRIBE
+      ? runProtocolDescribeResponse({ version: 2, available: true, features: { detachedScope: true } })
+      : refusal);
+
+    await expect(actionExecutor.execute('execution.run.get', { sessionId: null, runId: 'run-1' }, {
+      surface: 'rpc', defaultSessionId: 'session-1', executionRunTargetMachineId: 'machine-1',
+    })).resolves.toMatchObject(refusal);
+    expect(callMachineRpc).toHaveBeenLastCalledWith(expect.objectContaining({
+      method: SESSION_RPC_METHODS.EXECUTION_RUN_GET, machineId: 'machine-1',
+    }));
+  });
+
+
+  it.each([
+    { rpcCode: RPC_ERROR_CODES.METHOD_NOT_FOUND, errorCode: 'execution_run_protocol_unsupported' },
+    { rpcCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, errorCode: 'execution_run_target_unavailable' },
+  ] as const)('reports $errorCode for a detached read with $rpcCode', async ({ rpcCode, errorCode }) => {
+    const { actionExecutor } = createExecutionRunActionsService('public');
+    callMachineRpc.mockImplementation(async ({ method }) => {
+      if (method === RPC_METHODS.CAPABILITIES_DESCRIBE && rpcCode === RPC_ERROR_CODES.METHOD_NOT_FOUND) {
+        return runProtocolDescribeResponse(null);
+      }
+      throw createRpcCallError({ error: rpcCode, errorCode: rpcCode });
+    });
+
+    await expect(actionExecutor.execute('execution.run.get', { sessionId: null, runId: 'run-1' }, {
+      surface: 'rpc', defaultSessionId: 'session-1', executionRunTargetMachineId: 'machine-1',
+    })).resolves.toMatchObject({ ok: false, errorCode });
+
+    expect(callMachineRpc.mock.calls.map(([request]) => request.method)).toEqual([SESSION_RPC_METHODS.EXECUTION_RUN_GET]);
+  });
 
   const executionRunSuccessCases = [
     createExecutionRunSuccessCase('execution.run.list', { backendTarget: executionRunBackendTarget }, { runs: [] }, { runs: [] }),

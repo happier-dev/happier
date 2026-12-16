@@ -1,3 +1,4 @@
+import { readExecutionRunMissingMethodRefusal } from '../../../execution/runs/protocolSupport.js';
 import { resolveExecutionRunScope, withoutExecutionRunScope, resolveServerIdForExecutionRunScope } from '../sessionScope.js';
 import { resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, readFanoutStartError, readCompleteExecutionRunStartIdentity, hasExecutionRunStartIdentityEvidence, classifyExecutionRunStartFailure, parseExecutionRunWaitResult, isExecutionRunWaitCancellation, refuseExecutionRunStartOutsideCallerModelsV1 } from '../executionRuns.js';
 import { resolveRunStartModelAndConfig } from '../agentStartAdmission.js';
@@ -273,10 +274,9 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
             undefined,
             ctx,
           );
-          const capability = await checkDetachedExecutionRunProtocolV2(deps, sessionId, opts, { startAndWait: false });
-          if (!capability.ok) return capability;
-          const res = await deps.executionRunList(sessionId, withoutExecutionRunScope(parsed.data), capability.opts);
-          return completeExecutionRunServiceActionResult(actionId, res);
+          // The exact receiver admits passive reads and reports its own refusals.
+          const res = await deps.executionRunList(sessionId, withoutExecutionRunScope(parsed.data), opts);
+          return completeExecutionRunRead(actionId, sessionId, res);
         }
 
         if (actionId === 'execution.run.get') {
@@ -293,16 +293,14 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
             undefined,
             ctx,
           );
-          const capability = await checkDetachedExecutionRunProtocolV2(deps, sessionId, opts, { startAndWait: false });
-          if (!capability.ok) return capability;
           const res = await deps.executionRunGet(sessionId, {
             runId: data.runId,
             includeStructured: data.includeStructured === true,
             ...(typeof data.includeLatestToolResult === 'boolean' ? { includeLatestToolResult: data.includeLatestToolResult } : {}),
             ...(data.waitForInputId ? { waitForInputId: data.waitForInputId } : {}),
             ...(data.waitForOutput ? { waitForOutput: data.waitForOutput } : {}),
-          }, capability.opts);
-          return completeExecutionRunServiceActionResult(actionId, res);
+          }, opts);
+          return completeExecutionRunRead(actionId, sessionId, res);
         }
 
         if (actionId === 'execution.run.send') {
@@ -656,15 +654,13 @@ export async function dispatchRunsDispatch2(inv: Pick<CoreInvocation, 'actionId'
             undefined,
             ctx,
           );
-          const capability = await checkDetachedExecutionRunProtocolV2(deps, sessionId, opts, { startAndWait: false });
-          if (!capability.ok) return capability;
           try {
             const res = await deps.executionRunWait(sessionId, {
               runId: data.runId,
               ...(typeof data.timeoutSeconds === 'number' ? { timeoutSeconds: data.timeoutSeconds } : {}),
               ...(data.condition ? { condition: ExecutionRunWaitConditionSchema.parse(data.condition) } : {}),
               ...(data.after ? { after: ExecutionRunGetResponseSchema.parse(data.after) } : {}),
-            }, { ...capability.opts, ...(ctx.onWaitSnapshot ? { onSnapshot: ctx.onWaitSnapshot } : {}) });
+            }, { ...opts, ...(ctx.onWaitSnapshot ? { onSnapshot: ctx.onWaitSnapshot } : {}) });
             const wait = parseExecutionRunWaitResult(res);
             if (wait.success) return { ok: true, result: wait.data };
             if (readRecord(res).ok === true) {
@@ -674,11 +670,16 @@ export async function dispatchRunsDispatch2(inv: Pick<CoreInvocation, 'actionId'
                 error: 'execution_run_wait_result_invalid',
               };
             }
-            return completeExecutionRunServiceActionResult(actionId, res);
+            return completeExecutionRunRead(actionId, sessionId, res);
           } catch (error) {
             if (!isExecutionRunWaitCancellation(error, ctx.signal)) throw error;
             return { ok: true, result: ExecutionRunWaitResultSchema.parse({ ok: false, code: 'cancelled' }) };
           }
         }
   return null;
+}
+
+function completeExecutionRunRead(actionId: ActionId, sessionId: string | null, result: unknown): ActionExecuteResult {
+  return (sessionId === null ? readExecutionRunMissingMethodRefusal(result) : null)
+    ?? completeExecutionRunServiceActionResult(actionId, result);
 }

@@ -19,6 +19,7 @@ import type { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
 import type { callExactMachineRpc, callMachineRpc, readMachineRpcRequestDisposition } from '@/session/transport/rpc/machineRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { readExecutionRunMissingMethodRefusal } from '@happier-dev/protocol/execution/runs/protocolSupport';
 import { describeExecutionRunProtocolV2 } from './preflight';
 import { readActionFailureEnvelope, readConfirmedRpcForbiddenFailure, readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -173,6 +174,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
   ): Promise<unknown> => {
     const isStart = method === SESSION_RPC_METHODS.EXECUTION_RUN_START;
     const isSend = method === SESSION_RPC_METHODS.EXECUTION_RUN_SEND;
+    const isPassiveRead = method === SESSION_RPC_METHODS.EXECUTION_RUN_LIST
+      || method === SESSION_RPC_METHODS.EXECUTION_RUN_GET || method === SESSION_RPC_METHODS.EXECUTION_RUN_WAIT;
     const failure = (code: string, runCreation: 'noRunCreated' | 'outcomeUnknown', message?: string,
       failureCause?: ActionFailureCauseV1) => ({
       ok: false as const,
@@ -270,6 +273,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         });
       }
     } catch (error) {
+      const unsupported = isPassiveRead ? readExecutionRunMissingMethodRefusal(error) : null;
+      if (unsupported) return unsupported;
       const refusal = readActionFailureEnvelope(error);
       if (refusal && !isStart) return refusal;
       const { readMachineRpcRequestDisposition } = await import("@/session/transport/rpc/machineRpc");
@@ -306,7 +311,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       const forbidden = readConfirmedRpcForbiddenFailure(result, 'handlerReply');
       if (forbidden) return { ...forbidden, details: withExecutionRunStartFailureDetails(forbidden.details, 'noRunCreated') };
     }
-    return readMachineActionRpcResult(result);
+    return (isPassiveRead ? readExecutionRunMissingMethodRefusal(result) : null) ?? readMachineActionRpcResult(result);
   };
 
   const readExecutionRunProtocolV2 = async (

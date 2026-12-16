@@ -16,6 +16,12 @@ function failure(errorCode: 'cancelled' | 'execution_run_protocol_unsupported' |
   return { ok: false, errorCode, error: errorCode } as const;
 }
 
+/** A positive missing-method reply from the exact receiver witnesses an older protocol. */
+export function readExecutionRunMissingMethodRefusal(reply: unknown): ReturnType<typeof failure> | null {
+  return isRpcMethodNotFoundError(reply) || isRpcMethodNotFoundResult(reply)
+    ? failure('execution_run_protocol_unsupported') : null;
+}
+
 export function readExecutionRunProtocolV2Support(
   observation: ExecutionRunCapabilityObservation,
   requirement: ExecutionRunProtocolV2Requirement,
@@ -25,17 +31,16 @@ export function readExecutionRunProtocolV2Support(
     observation.reason === 'server-switch-abort' || record(observation.error).name === 'AbortError'
   )) return failure('cancelled');
   if (!observation.supported) {
-    return failure(observation.reason === 'not-supported'
-      || isRpcMethodNotFoundError(observation.error)
-      ? 'execution_run_protocol_unsupported' : 'execution_run_target_unavailable');
+    return readExecutionRunMissingMethodRefusal(observation.error)
+      ?? failure(observation.reason === 'not-supported'
+        ? 'execution_run_protocol_unsupported' : 'execution_run_target_unavailable');
   }
   const response = record(observation.response);
   if (response.errorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE) {
     return failure('execution_run_target_unavailable');
   }
-  if (isRpcMethodNotFoundResult(response)) {
-    return failure('execution_run_protocol_unsupported');
-  }
+  const missingMethod = readExecutionRunMissingMethodRefusal(response);
+  if (missingMethod) return missingMethod;
   const descriptor = response.protocolVersion === 1 && Array.isArray(response.capabilities)
     ? response.capabilities.map(record).find(capability => capability.id === 'tool.executionRuns') : undefined;
   const protocol = parseCapabilityProtocol(descriptor?.protocol);
