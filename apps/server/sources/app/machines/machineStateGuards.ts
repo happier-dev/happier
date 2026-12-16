@@ -68,15 +68,45 @@ export async function findOwnOnlineExternalActionMachineId(params: Readonly<{
     accountId: string;
     withinMachineIds?: readonly string[];
 }>): Promise<string | null> {
+    const baseWhere = {
+        accountId: params.accountId,
+        kind: "persistent" as const,
+        accessClass: "full" as const,
+        active: true,
+        revokedAt: null,
+        replacedByMachineId: null,
+    };
+    if (params.withinMachineIds !== undefined) {
+        const uniqueMachineIds = [...new Set(params.withinMachineIds)];
+        if (uniqueMachineIds.length === 0) return null;
+        let best: { id: string; lastActiveAt: Date } | null = null;
+        for (const chunk of portableQueryChunks({ values: uniqueMachineIds, bindingsPerValue: 1, fixedBindings: 6 })) {
+            const machines = await db.machine.findMany({
+                // A restricted Machine never holds the Account's content keys.
+                where: { ...baseWhere, id: { in: [...chunk] } },
+                select: { id: true, lastActiveAt: true, operationProtocolCapabilities: true },
+                orderBy: [{ lastActiveAt: "desc" }, { id: "asc" }],
+            });
+            const candidate = machines.find(machine =>
+                supportsMachineOperationProtocolCapabilityV1(machine.operationProtocolCapabilities, "externalActionExecutionAuthorization"));
+            if (candidate && (
+                best === null
+                || candidate.lastActiveAt.getTime() > best.lastActiveAt.getTime()
+                || (candidate.lastActiveAt.getTime() === best.lastActiveAt.getTime() && candidate.id < best.id)
+            )) {
+                best = candidate;
+            }
+        }
+        return best?.id ?? null;
+    }
     const machines = await db.machine.findMany({
         // A restricted Machine never holds the Account's content keys.
-        where: { accountId: params.accountId, kind: "persistent", accessClass: "full", active: true,
-            revokedAt: null, replacedByMachineId: null },
+        where: baseWhere,
         select: { id: true, operationProtocolCapabilities: true },
         orderBy: [{ lastActiveAt: "desc" }, { id: "asc" }],
     });
-    return machines.find(machine => (params.withinMachineIds?.includes(machine.id) ?? true)
-        && supportsMachineOperationProtocolCapabilityV1(machine.operationProtocolCapabilities, "externalActionExecutionAuthorization"))?.id ?? null;
+    return machines.find(machine =>
+        supportsMachineOperationProtocolCapabilityV1(machine.operationProtocolCapabilities, "externalActionExecutionAuthorization"))?.id ?? null;
 }
 
 /**

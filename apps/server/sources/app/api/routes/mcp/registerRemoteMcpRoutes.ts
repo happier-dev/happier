@@ -53,7 +53,7 @@ import { findOwnOnlineExternalActionMachineId } from "@/app/machines/machineStat
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { db } from "@/storage/db";
 
-import { admitHeadlessAction } from "../actions/headlessActionAdmission";
+import { admitHeadlessAction, readHeadlessActionAccountState, type HeadlessActionAccountState } from "../actions/headlessActionAdmission";
 import { executeHomeAccountRead, resolveHomeAccountRead } from "../actions/executeHomeAccountRead";
 import { readExternalActionRequestPrincipal } from "../actions/requestPrincipal";
 import {
@@ -329,12 +329,6 @@ function tryParseJson(raw: string): unknown {
     }
 }
 
-async function isEncryptedAccount(accountId: string): Promise<boolean> {
-    const account = await db.account.findUnique({ where: { id: accountId }, select: { encryptionMode: true } });
-    const mode = account ? resolveEffectiveAccountEncryptionModeFromAccountRow(account) : null;
-    return mode?.status === "ready" && mode.mode === "e2ee";
-}
-
 async function executeRemoteMcpToolCall(params: Readonly<{
     app: Fastify;
     request: FastifyRequest;
@@ -371,13 +365,17 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     const consented = grant !== undefined && hasApiTokenEncryptedContentConsentV1(grant);
     // Home refuses an encrypted Account's content. With the person's consent, one of their own Machines answers instead.
     let ownMachineId: string | undefined;
-    if (consented && accountPlaced && !homeDomain && !inputTarget && accountRead?.content !== "catalog"
-        && await isEncryptedAccount(principal.accountId)) {
-        const granted = grant.targets?.machines;
-        const selected = await findOwnOnlineExternalActionMachineId({ accountId: principal.accountId,
-            ...(granted ? { withinMachineIds: granted } : {}) });
-        if (!selected) return formatMcpToolError("e2ee_machine_required", OWN_MACHINE_REQUIRED);
-        ownMachineId = selected;
+    let accountState: HeadlessActionAccountState | null | undefined;
+    if (consented && accountPlaced && !homeDomain && !inputTarget && accountRead?.content !== "catalog") {
+        accountState = await readHeadlessActionAccountState(principal.accountId);
+        const mode = accountState ? resolveEffectiveAccountEncryptionModeFromAccountRow(accountState) : null;
+        if (mode?.status === "ready" && mode.mode === "e2ee") {
+            const granted = grant.targets?.machines;
+            const selected = await findOwnOnlineExternalActionMachineId({ accountId: principal.accountId,
+                ...(granted ? { withinMachineIds: granted } : {}) });
+            if (!selected) return formatMcpToolError("e2ee_machine_required", OWN_MACHINE_REQUIRED);
+            ownMachineId = selected;
+        }
     }
     const tryHome = accountPlaced && ownMachineId === undefined;
     const homeAccountRead = tryHome ? accountRead : undefined;
@@ -400,6 +398,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
 
     const admission = await admitHeadlessAction({ actionId, actionInput: parsedInput.data, principal, surface: "mcp",
         ...(receiverOwned ? { approvalOwner: "receiver" } : {}),
+        ...(accountState !== undefined ? { accountState } : {}),
     });
     if (!admission.ok) {
         if (admission.errorCode === "approval_required") {

@@ -8,6 +8,27 @@ import type { ExternalActionServerPrincipalV1 } from "@happier-dev/protocol/acti
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import { openPlainAccountSettingsDbValue } from "@/app/encryption/accountSettingsStorage";
 import { db } from "@/storage/db";
+import { storageSql } from "@/storage/storageSql";
+
+export type HeadlessActionAccountState = Readonly<{
+    encryptionMode: string;
+    settings: string | null;
+}>;
+
+/**
+ * Reads the Account's encryption mode and projects `settings` only for `plain`
+ * accounts so PostgreSQL/SQLite/MySQL never detoast or transfer encrypted
+ * `Account.settings` blobs that headless admission immediately discards.
+ */
+export async function readHeadlessActionAccountState(
+    accountId: string,
+): Promise<HeadlessActionAccountState | null> {
+    const { sql: runtime, identifier: id } = storageSql();
+    const rows = await db.$queryRaw<Array<{ encryptionMode: string; settings: string | null }>>(
+        runtime.sql`SELECT ${id("encryptionMode")}, CASE WHEN ${id("encryptionMode")} = 'plain' THEN ${id("settings")} ELSE NULL END AS ${id("settings")} FROM ${id("Account")} WHERE ${id("id")} = ${accountId}`,
+    );
+    return rows[0] ?? null;
+}
 
 /** Supplies authenticated Home context to the shared Action policy for a caller without an approval host. */
 export async function admitHeadlessAction(input: Readonly<{
@@ -16,6 +37,8 @@ export async function admitHeadlessAction(input: Readonly<{
     principal: ExternalActionServerPrincipalV1;
     surface: keyof ActionSpec["surfaces"];
     approvalOwner?: "receiver";
+    /** Optional already-read Account state from `readHeadlessActionAccountState` for this request. */
+    accountState?: HeadlessActionAccountState | null;
 }>) {
     const { actionId, actionInput, principal, surface, approvalOwner } = input;
     const spec = getActionSpec(actionId);
@@ -30,10 +53,9 @@ export async function admitHeadlessAction(input: Readonly<{
     });
     if (!credential.ok) return credential;
 
-    const account = await db.account.findUnique({
-        where: { id: principal.accountId },
-        select: { encryptionMode: true, settings: true },
-    });
+    const account = input.accountState !== undefined
+        ? input.accountState
+        : await readHeadlessActionAccountState(principal.accountId);
     const encryption = account && resolveEffectiveAccountEncryptionModeFromAccountRow(account);
     if (!account || encryption?.status !== "ready") {
         return { ok: false, errorCode: "account_encryption_mode_unavailable" } as const;
