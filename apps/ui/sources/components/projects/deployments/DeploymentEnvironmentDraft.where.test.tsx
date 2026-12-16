@@ -28,6 +28,7 @@ import type { DeploymentDraftFrame } from './DeploymentEnvironmentDraft';
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
 const { storage } = await import('@/sync/domains/state/storageStore');
+const storageSubscriptions = await import('@/sync/domains/state/storageSubscriptions');
 const { createDeploymentActions } = await import('./deploymentActions');
 const { createDeploymentTargetsTestPlugin, DEPLOYMENT_TARGETS_TEST_EXECUTION, DEPLOYMENT_TARGETS_TEST_SERVICE, answerDeploymentTargetInspectForHome } =
   await import('./deploymentPlatformTargetPlugin.testFixture');
@@ -152,10 +153,30 @@ describe('Deploy an app: a platform is chosen with its account and resource on W
         await settle(() => expect(rowLine()).toBe('Alice Cloud'));
         const fields = () => screen.findAllByType(ActionInputFields);
         const patch = async (value: Record<string, unknown>) => act(async () => fields()[0]!.props.onPatch(value));
-        await patch({ providerAccountId: 'organization' });
-        await patch({ resourceName: 'storefront' });
-        await patch({ providerEnvironment: { kind: 'native', selection: { kind: 'production' } } });
-        await settle(() => expect(frame().primary.disabled, screen.getTextContent()).toBe(false));
+        let profileWholeWakes = 0;
+        const origSubscribe = storageSubscriptions.subscribeStoragePaths;
+        const profileSpy = vi.spyOn(storageSubscriptions, 'subscribeStoragePaths').mockImplementation((paths, listener) => {
+          const subscribesWholeProfile = paths.some(path => path.length === 2 && path[0] === 'state' && path[1] === 'profile');
+          return origSubscribe(paths, (event) => {
+            if (subscribesWholeProfile) profileWholeWakes += 1;
+            listener(event);
+          });
+        });
+        try {
+          await patch({ providerAccountId: 'organization' });
+          await patch({ resourceName: 'storefront' });
+          await patch({ providerEnvironment: { kind: 'native', selection: { kind: 'production' } } });
+          await settle(() => expect(frame().primary.disabled, screen.getTextContent()).toBe(false));
+          profileWholeWakes = 0;
+          for (let i = 0; i < 10; i += 1) {
+            await act(async () => storage.setState(prev => ({
+              profile: { ...prev.profile, firstName: `Alice-${i}` },
+            })));
+          }
+          expect(profileWholeWakes).toBe(0);
+        } finally {
+          profileSpy.mockRestore();
+        }
 
         await act(async () => frame().press());
         await settle(() => expect(frame().step).toBe('configure'));

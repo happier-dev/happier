@@ -39,14 +39,58 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
     const reader = readPluginAccountAvailability(lifetime.scope);
     const kv = createActivePluginAccountKvClient({ accountLifetime: lifetime, pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1,
         readAvailability: () => readPluginAccountAvailability(lifetime.scope), signal });
+    let kvTail: Promise<void> = Promise.resolve();
+    const sharedKv: typeof kv = {
+        ...kv,
+        transaction(operation, options) {
+            const run = () => kv.transaction(operation, options);
+            const result = kvTail.then(run, run);
+            kvTail = result.then(() => undefined, () => undefined);
+            return result;
+        },
+    };
     const targets = new Map<string, {
         environmentId: string;
         subscribers: Map<Subscriber, boolean>;
-        watch: { dispose(): void };
+        stopWatch: () => void;
         definitionsRead: Promise<void> | undefined;
         memberBasis: Result['projection']['members'] | undefined;
         snapshot: DeploymentSavedCheckSnapshot;
     }>();
+    const checkpointWatches = new Map<string, {
+        listeners: Set<() => void>;
+        watch: { dispose(): void };
+    }>();
+    let externalBorrowers = 0;
+    const isIdle = () => targets.size === 0 && checkpointWatches.size === 0 && externalBorrowers === 0;
+    function subscribeCheckpoint(sourceId: string, listener: () => void): () => void {
+        let entry = checkpointWatches.get(sourceId);
+        if (!entry) {
+            const listeners = new Set<() => void>();
+            entry = {
+                listeners,
+                watch: registerActivePluginCollectionChangeWatch({
+                    pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1,
+                    lifetime,
+                    kvKey: healthResultCheckpointKey(sourceId),
+                    onInvalidated: () => {
+                        for (const notify of [...listeners]) notify();
+                    },
+                }),
+            };
+            checkpointWatches.set(sourceId, entry);
+        }
+        entry.listeners.add(listener);
+        return () => {
+            const current = checkpointWatches.get(sourceId);
+            if (!current) return;
+            current.listeners.delete(listener);
+            if (current.listeners.size === 0) {
+                current.watch.dispose();
+                checkpointWatches.delete(sourceId);
+            }
+        };
+    }
     type Target = NonNullable<ReturnType<typeof targets.get>>;
     const dirty = new Set<string>();
     const pendingDefinitions = new Set<string>();
@@ -159,7 +203,7 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
                         await ensureAddressedPluginAccountAvailability(lifetime, HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1);
                         if (signal.aborted) break;
                     }
-                    results = await readHealthResultProjectionsForSources(kv, selected.map(([id]) => id), signal);
+                    results = await readHealthResultProjectionsForSources(sharedKv, selected.map(([id]) => id), signal);
                     storageUnavailable = false;
                 } catch {
                     storageUnavailable = true;
@@ -244,20 +288,35 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
         controller.abort();
         stopDefinitionChanges();
         stopAvailability();
-        for (const target of targets.values()) target.watch.dispose();
+        for (const target of targets.values()) target.stopWatch();
+        for (const entry of checkpointWatches.values()) entry.watch.dispose();
+        checkpointWatches.clear();
         targets.clear();
         dirty.clear();
         pendingDefinitions.clear();
     }
     return {
+        borrow() {
+            externalBorrowers += 1;
+            let released = false;
+            return {
+                kv: sharedKv,
+                subscribeCheckpoint,
+                release() {
+                    if (released) return false;
+                    released = true;
+                    externalBorrowers = Math.max(0, externalBorrowers - 1);
+                    return isIdle();
+                },
+            };
+        },
         subscribe(environmentId: string, subscriber: Subscriber, readSavedDefinitions: boolean) {
             const id = createHealthCheckSourceInstanceIdV1({ kind: 'environment', environmentId });
             let target = targets.get(id);
             if (!target) {
                 target = { environmentId, subscribers: new Map(), definitionsRead: undefined, memberBasis: undefined,
                     snapshot: { pending: true, observations: EMPTY, result: undefined, definitions: { status: 'loading', sources: EMPTY } },
-                    watch: registerActivePluginCollectionChangeWatch({ pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1,
-                        lifetime, kvKey: healthResultCheckpointKey(id), onInvalidated: () => mark(id) }) };
+                    stopWatch: subscribeCheckpoint(id, () => mark(id)) };
                 targets.set(id, target);
                 mark(id);
             }
@@ -271,19 +330,38 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
                 },
                 unsubscribe() {
                     const current = targets.get(id);
-                    if (!current) return targets.size === 0;
+                    if (!current) return isIdle();
                     current.subscribers.delete(subscriber);
                     if (current.subscribers.size === 0) {
-                        current.watch.dispose();
+                        current.stopWatch();
                         targets.delete(id);
                         dirty.delete(id);
                         pendingDefinitions.delete(id);
                     }
-                    return targets.size === 0;
+                    return isIdle();
                 },
             };
         },
         dispose() { retirement.dispose(); dispose(); },
+    };
+}
+
+/** Shares the Account owner's single KV client and per-source checkpoint watches. */
+export function borrowDeploymentHealthCheckOwner(lifetime: ServerAccountScopeLifetime) {
+    const ownerLifetime = readServerAccountScopeOwnerLifetime(lifetime);
+    if (!ownerLifetime.isCurrent()) return null;
+    const owner = owners.get(ownerLifetime) ?? createOwner(ownerLifetime);
+    owners.set(ownerLifetime, owner);
+    const lease = owner.borrow();
+    return {
+        kv: lease.kv,
+        subscribeCheckpoint: lease.subscribeCheckpoint,
+        dispose() {
+            if (lease.release()) {
+                owner.dispose();
+                owners.delete(ownerLifetime);
+            }
+        },
     };
 }
 

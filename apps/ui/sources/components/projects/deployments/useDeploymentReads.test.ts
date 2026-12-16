@@ -7,7 +7,7 @@ import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { createRenderCommitCounter, useRenderCommitCounter } from '@/dev/testkit/performance/counts';
-import { useEnvironmentRollbackMenu, useDeploymentAttemptHistory, useDeploymentCollection, useDeploymentEnvironment, useDeploymentEnvironmentDomains, useDeploymentEnvironmentTitles, useDeploymentHistory, useDeploymentReceipt, useSessionDeploymentChip } from './useDeploymentReads';
+import { useEnvironmentRollbackMenu, useDeploymentAttemptHistory, useDeploymentChip, useDeploymentCollection, useDeploymentEnvironment, useDeploymentEnvironmentDomains, useDeploymentEnvironmentTitles, useDeploymentHistory, useDeploymentReceipt } from './useDeploymentReads';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import { useSessionActionOperations } from '@/sync/domains/actionOperations/useActionOperations';
 import { projectDeploymentHealthAggregateV1, type DeploymentHealthServicesObservationV1 } from '@happier-dev/deployments';
@@ -472,7 +472,9 @@ describe('deployment React demand', () => {
                 domainRef: { ...operation.domainRef, deploymentId: 'other-deployment' } }] });
         const hook = await renderHook(() => {
             const operations = useSessionActionOperations({ serverId: scope.serverId, accountId: scope.accountId, sessionId: 'requesting-session' });
-            return useSessionDeploymentChip(controller, operations[0] ?? null, shown);
+            const reference = operations[0]?.snapshot.domainRef;
+            return useDeploymentChip(controller, reference?.kind === 'deployment' ? reference.environmentId : null,
+                reference?.kind === 'deployment' ? reference.deploymentId : null, shown);
         });
         try {
             expect(hook.getCurrent().snapshot).toMatchObject({ status: 'ready', value: {

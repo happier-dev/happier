@@ -33,34 +33,6 @@ const REFUSED: AlwaysOnLookAfterOutcome = Object.freeze({ kind: 'refused', code:
 type Keyed<T> = Readonly<{ key: string; value: T }>;
 
 /**
- * The saved check's placement and return target, read only while this Home offers Always-On.
- */
-function usePlacementSeed(row: ManagedConfiguredCheckRow, key: string, enabled: boolean) {
-  const revision = row.native.triggers.find(trigger => trigger.id === row.triggerId)?.revision;
-  const [read, setRead] = React.useState<Keyed<HealthCheckMonitorPlacementEditSeed | null> | null>(null);
-  const [generation, setGeneration] = React.useState(0);
-  const { automationId, triggerId } = row;
-  React.useEffect(() => {
-    if (!enabled) return;
-    const lifetime = captureActiveServerAccountScopeLifetime();
-    const controller = new AbortController();
-    const current = () => !controller.signal.aborted && lifetime?.isCurrent() === true;
-    sync.getHealthCheckMonitorPlacementEditSeed(automationId, triggerId, controller.signal).then((seed) => {
-      if (!current()) return;
-      setRead({ key, value: seed });
-    }, () => {
-      if (current()) setRead({ key, value: null });
-    });
-    return () => controller.abort();
-  }, [enabled, key, automationId, triggerId, revision, generation]);
-  const reread = React.useCallback(() => setGeneration(value => value + 1), []);
-  return {
-    seed: read?.key === key ? read.value : null,
-    reread,
-  };
-}
-
-/**
  * "Check from" (lab: Always-On monitoring): one of the person's machines, or Always-On on the active Home, through the
  * one placement choice every Always-On surface uses. The Machine row keeps the check's own Machine setting inside it.
  * A Home without Always-On, or a check whose placement this Account cannot read, keeps the Machine setting alone.
@@ -68,11 +40,15 @@ function usePlacementSeed(row: ManagedConfiguredCheckRow, key: string, enabled: 
  * says how many cloud checks are in use; moving one more check there when they are all in use opens the check pack in
  * the row and the press buys it first. A purchase this app cannot make here (App Store 3.1.1(a)) shows no priced press.
  */
-export function ServiceCheckPlacement(props: Readonly<{ row: ManagedConfiguredCheckRow; machineDetail: React.ReactNode }>) {
-  const { row } = props;
+export function ServiceCheckPlacement(props: Readonly<{
+  row: ManagedConfiguredCheckRow;
+  placementSeed: HealthCheckMonitorPlacementEditSeed | null;
+  onPlacementChanged: () => void;
+  machineDetail: React.ReactNode;
+}>) {
+  const { row, placementSeed: seed, onPlacementChanged } = props;
   const key = JSON.stringify([row.scope.serverId, row.scope.accountId, row.automationId, row.triggerId]);
   const offer = useActiveHomeAlwaysOnOffer(row.scope.serverId);
-  const { seed, reread } = usePlacementSeed(row, key, offer.kind !== 'unavailable');
   const [choice, setChoice] = React.useState<Keyed<AlwaysOnPlacement> | null>(null);
   const [outcome, setOutcome] = React.useState<Keyed<string> | null>(null);
   const [applying, setApplying] = React.useState(false);
@@ -110,7 +86,7 @@ export function ServiceCheckPlacement(props: Readonly<{ row: ManagedConfiguredCh
       // trigger-only change keeps the recipe revision), then the placement.
       publishHomeAccountChange(row.scope.serverId, [row.automationId], { changeKinds: ['automation'] });
       await sync.refreshAutomationDefinitionDetail(row.automationId, { afterTriggerMutation: true }).catch(() => null);
-      if (lifetime.isCurrent()) reread();
+      if (lifetime.isCurrent()) onPlacementChanged();
     }
   };
   return (

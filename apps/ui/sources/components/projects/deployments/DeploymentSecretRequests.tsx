@@ -5,9 +5,11 @@ import { approvalArtifactSubjectIndexedKindV1 } from '@happier-dev/protocol/appr
 import { useInPlaceApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
 import { useArtifactInventoryRead } from '@/components/artifacts/useArtifactInventoryRead';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { doesArtifactInventorySelectionMatchHeader } from '@/sync/domains/artifacts/artifactInventory';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { useStorage } from '@/sync/domains/state/storageStore';
-import { selectArtifactInventoryRows } from '@/sync/store/domains/artifactInventoryIndex';
+import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
+import { selectArtifactInventoryIds, selectArtifactInventoryRows } from '@/sync/store/domains/artifactInventoryIndex';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { t } from '@/text';
@@ -20,6 +22,11 @@ export function DeploymentSecretRequests(props: Readonly<{ environmentId: string
 }
 
 const EMPTY_SECRET_REQUEST_ARTIFACTS: readonly ReturnType<typeof selectArtifactInventoryRows>[string][] = Object.freeze([]);
+const EMPTY_SECRET_REQUEST_IDS: readonly string[] = Object.freeze([]);
+const SECRET_REQUEST_INDEX_SCOPE: StorageSubscriptionScope = Object.freeze({
+    profileScope: true,
+    artifactInventoryIndex: true,
+});
 
 function Requests(props: Readonly<{ environmentId: string; scope: AccountSettingsScope }>) {
     const selection = React.useMemo(() => ({
@@ -27,13 +34,22 @@ function Requests(props: Readonly<{ environmentId: string; scope: AccountSetting
         approvalStates: ['open'] as const,
     }), [props.environmentId]);
     const { failed, retry } = useArtifactInventoryRead(true, selection);
+    const candidateIds = useStorage(useShallow(state =>
+        areServerAccountScopesEqual(state.profileScope, props.scope)
+            ? selectArtifactInventoryIds(state.artifactInventoryIndex, selection)
+            : EMPTY_SECRET_REQUEST_IDS,
+    ), SECRET_REQUEST_INDEX_SCOPE);
+    const candidateScope = React.useMemo<StorageSubscriptionScope>(() => ({
+        profileScope: true,
+        artifacts: candidateIds,
+        artifactInboxEntries: candidateIds,
+    }), [candidateIds]);
     const candidates = useStorage(useShallow(state => {
-        if (!areServerAccountScopesEqual(state.profileScope, props.scope)) return EMPTY_SECRET_REQUEST_ARTIFACTS;
-        const rows = selectArtifactInventoryRows(state, selection);
+        if (!areServerAccountScopesEqual(state.profileScope, props.scope) || candidateIds.length === 0) return EMPTY_SECRET_REQUEST_ARTIFACTS;
         const matched = [];
-        for (const id in rows) {
-            if (!Object.hasOwn(rows, id)) continue;
-            const artifact = rows[id]!;
+        for (const id of candidateIds) {
+            const artifact = state.artifacts[id];
+            if (!artifact || !doesArtifactInventorySelectionMatchHeader(selection, artifact.rawHeader ?? artifact.header ?? {})) continue;
             if (state.artifactInboxEntries[artifact.id]?.listedApproval
                 && artifact.sourceServerId === props.scope.serverId && artifact.ownerAccountId === props.scope.accountId
                 && readApprovalArtifactHeaderListFactsV1(artifact.header)?.environmentSecretRequest === props.environmentId) {
@@ -41,7 +57,7 @@ function Requests(props: Readonly<{ environmentId: string; scope: AccountSetting
             }
         }
         return matched.length === 0 ? EMPTY_SECRET_REQUEST_ARTIFACTS : matched.sort((a, b) => b.updatedAt - a.updatedAt);
-    }));
+    }), candidateScope);
     return <>
         {failed ? <SurfaceStateCard size="line"
             testID="project-deployments.environment.secret-requests.state"

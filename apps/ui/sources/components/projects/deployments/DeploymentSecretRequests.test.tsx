@@ -17,6 +17,7 @@ const rpc = createProviderSettingsHarness({ machines: [] });
 installProviderSettingsRpcBoundary(rpc);
 const account = createProviderSettingsAccountHarness();
 const { storage } = await import('@/sync/domains/state/storage');
+const storageSubscriptions = await import('@/sync/domains/state/storageSubscriptions');
 const { DeploymentSecretRequests } = await import('./DeploymentSecretRequests');
 const { ModalProvider } = await import('@/modal');
 
@@ -83,6 +84,31 @@ it('cold Environment secret lookup opens only the selected approval body on Revi
         expect(screen.findByTestId('project-deployments.environment.secret-request.other-secret')).toBeNull();
         expect(lists).toEqual([[approvalArtifactSubjectIndexedKindV1(deriveDeploymentEnvironmentApprovalSubjectKeyV1({ environmentId: 'staging' }))]]);
         expect(bodies).toEqual([]);
+        onRender.mockClear();
+        let wakes = 0;
+        const origSubscribe = storageSubscriptions.subscribeStoragePaths;
+        const spy = vi.spyOn(storageSubscriptions, 'subscribeStoragePaths').mockImplementation((paths, listener) => {
+            return origSubscribe(paths, (event) => {
+                wakes += 1;
+                listener(event);
+            });
+        });
+        // Re-mount a second DeploymentSecretRequests under the spy to measure selector wakes on unrelated artifact updates.
+        const measured = await renderScreen(<ModalProvider>
+            <DeploymentSecretRequests environmentId="staging" scope={scope} active />
+        </ModalProvider>);
+        try {
+            await vi.waitFor(() => expect(measured.findByTestId(selectedId)).not.toBeNull());
+            await act(async () => { storage.getState().updateArtifact(other); });
+            wakes = 0;
+            for (let i = 0; i < 10; i += 1) {
+                await act(async () => { storage.getState().updateArtifact({ ...other, updatedAt: 10 + i }); });
+            }
+            expect(wakes).toBe(0);
+        } finally {
+            spy.mockRestore();
+            await measured.unmount();
+        }
         onRender.mockClear();
         await act(async () => { storage.getState().updateArtifact(other); });
         expect(onRender).not.toHaveBeenCalled();

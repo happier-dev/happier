@@ -1,8 +1,6 @@
 import * as React from 'react';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
-import { healthResultCheckpointKey } from '@happier-dev/plugins-machine-services/health-results';
-import { createActivePluginAccountKvClient } from '@/sync/api/plugins/data/activePluginAccountKvClient';
-import { registerActivePluginCollectionChangeWatch } from '@/sync/api/plugins/data/pluginCollectionChangeWatch';
+import { borrowDeploymentHealthCheckOwner } from '@/components/projects/deployments/observeDeploymentSavedChecks';
 import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -26,19 +24,32 @@ export function useConfiguredHealthResults(scope: ServerAccountScope | null, dem
             setResult({ scope, sources: sourcesRef.current!, value: { kind: 'unavailable', code: 'account_scope_unavailable' } });
             return;
         }
+        const shared = borrowDeploymentHealthCheckOwner(lifetime);
+        if (!shared) {
+            setResult({ scope, sources: sourcesRef.current!, value: { kind: 'unavailable', code: 'account_scope_unavailable' } });
+            return;
+        }
         const controller = new AbortController();
         const retirement = lifetime.onRetire(() => controller.abort());
-        const kv = createActivePluginAccountKvClient({ pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1,
-            accountLifetime: lifetime, readAvailability: () => reader, signal: controller.signal });
         const prior = resultRef.current;
         const initial = prior && areServerAccountScopesEqual(scope, prior.scope) && !('kind' in prior.value)
             ? prior.value : undefined;
-        const observation = observeConfiguredHealthResults({ kv, signal: controller.signal, sourceIds: [...sourcesRef.current!], initial,
-            subscribe: (id, listener) => registerActivePluginCollectionChangeWatch({ pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1,
-                kvKey: healthResultCheckpointKey(id), lifetime, onInvalidated: listener }).dispose,
-            publish: value => setResult({ scope, sources: sourcesRef.current!, value, retry: () => observation.retry() }) });
+        const observation = observeConfiguredHealthResults({
+            kv: shared.kv,
+            signal: controller.signal,
+            sourceIds: [...sourcesRef.current!],
+            initial,
+            subscribe: shared.subscribeCheckpoint,
+            publish: value => setResult({ scope, sources: sourcesRef.current!, value, retry: () => observation.retry() }),
+        });
         observationRef.current = observation;
-        return () => { controller.abort(); observation.dispose(); retirement.dispose(); observationRef.current = null; };
+        return () => {
+            controller.abort();
+            observation.dispose();
+            shared.dispose();
+            retirement.dispose();
+            observationRef.current = null;
+        };
     }, [scope, demanded, reader, sourcesReady]);
     React.useEffect(() => {
         if (sources) observationRef.current?.setSourceIds([...sources]);

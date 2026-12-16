@@ -103,18 +103,42 @@ export function projectArtifactInventoryIndex(index: ArtifactInventoryIndex,
   return next;
 }
 
+const EMPTY_IDS: readonly string[] = Object.freeze([]);
+
+function selectionMembershipKeys(selection: ArtifactInventorySelection): readonly string[] {
+  return selection === 'browserListed' ? [browserKey]
+    : selection === 'inboxOpen' ? [key('state', 'open'), key('kind', ACCOUNT_NOTICE_ARTIFACT_KIND_V1), key('kind', USAGE_NOTICE_ARTIFACT_KIND_V1)]
+    : isApprovalSessionInventorySelection(selection) ? selection.approvalSessionIds.map(id => key('session', id))
+    : isApprovalStateInventorySelection(selection) ? selection.kinds.every(isApprovalArtifactSubjectIndexedKindV1)
+      ? selection.kinds.map(kind => key('subject', kind)) : selection.approvalStates.map(state => key('state', state))
+    : selection.map(kind => key('kind', kind));
+}
+
+/** Candidate artifact IDs for one indexed selection, without reading `state.artifacts`. */
+export function selectArtifactInventoryIds(
+  index: ArtifactInventoryIndex,
+  selection: ArtifactInventorySelection,
+): readonly string[] {
+  const keys = selectionMembershipKeys(selection);
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const membership of keys) {
+    for (const id of index.get(membership) ?? []) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      ids.push(id);
+    }
+  }
+  return ids.length === 0 ? EMPTY_IDS : ids;
+}
+
 /** A selected census reconciles only that query's admitted members, never Account history. */
 export function selectArtifactInventoryRows(state: Readonly<{
   artifacts: Readonly<Record<string, DecryptedArtifact>>;
   artifactInventoryIndex: ArtifactInventoryIndex;
 }>, selection?: ArtifactInventorySelection): Readonly<Record<string, DecryptedArtifact>> {
   if (selection === undefined) return state.artifacts;
-  const keys = selection === 'browserListed' ? [browserKey]
-    : selection === 'inboxOpen' ? [key('state', 'open'), key('kind', ACCOUNT_NOTICE_ARTIFACT_KIND_V1), key('kind', USAGE_NOTICE_ARTIFACT_KIND_V1)]
-    : isApprovalSessionInventorySelection(selection) ? selection.approvalSessionIds.map(id => key('session', id))
-    : isApprovalStateInventorySelection(selection) ? selection.kinds.every(isApprovalArtifactSubjectIndexedKindV1)
-      ? selection.kinds.map(kind => key('subject', kind)) : selection.approvalStates.map(state => key('state', state))
-    : selection.map(kind => key('kind', kind));
+  const keys = selectionMembershipKeys(selection);
   const selected: Record<string, DecryptedArtifact> = {};
   for (const membership of keys) for (const id of state.artifactInventoryIndex.get(membership) ?? []) {
     if (Object.hasOwn(selected, id)) continue;

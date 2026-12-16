@@ -2,7 +2,6 @@ import * as React from 'react';
 import { readHostedDeploymentTarget } from './deploymentPresentation';
 import type { DeploymentUiRollbackInput } from './deploymentActions';
 import type { DeploymentEnvironmentCollectionV1, DeploymentPreMigrationBackupV1 } from '@happier-dev/deployments/contracts/v1';
-import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { selectDeploymentReceiptRetainedHistoryV1 } from '@happier-dev/deployments';
 import type {
     DeploymentReadControllerV1, DeploymentReadDemandV1, DeploymentReadLeaseV1, DeploymentReadSnapshotV1,
@@ -178,14 +177,6 @@ export function useDeploymentChip(controller: DeploymentReadControllerV1 | null,
     return useDeploymentLease(acquire, demand);
 }
 
-/** Input is a record from useSessionActionOperations; its domain ref is the requested deployment, not the Session's Project. */
-export function useSessionDeploymentChip(controller: DeploymentReadControllerV1 | null,
-    operation: ActionOperationProjection | null, demand: DeploymentReadDemandV1) {
-    const reference = operation?.snapshot.domainRef;
-    return useDeploymentChip(controller, reference?.kind === 'deployment' ? reference.environmentId : null,
-        reference?.kind === 'deployment' ? reference.deploymentId : null, demand);
-}
-
 /** The Environment record alone, for consumers that only name it (an API token's grant). */
 export function useDeploymentEnvironmentRecord(controller: DeploymentReadControllerV1 | null, environmentId: string | null, demand: DeploymentReadDemandV1) {
     return useEnvironmentRead(controller, environmentId, demand, false);
@@ -228,16 +219,6 @@ function referenceResult<T>(snapshot: Pick<DeploymentReadSnapshotV1<unknown>, 's
     if (snapshot.status !== 'ready') return { status: 'loading', value: null };
     return value === null ? { status: 'unavailable', value: null, reason: absentReason, retryable: false }
         : { status: 'ready', value };
-}
-
-/** No inventory, registry update check or health observation for an approval's name. */
-export function useDeploymentEnvironmentName(controller: DeploymentReadControllerV1 | null, environmentId: string | null,
-    demand: DeploymentReadDemandV1) {
-    const read = useDeploymentEnvironmentRecord(controller, environmentId, demand);
-    const result: DeploymentReferenceResult<string> = !controller || !environmentId
-        ? { status: 'unavailable', value: null, reason: 'deployment_unavailable', retryable: false }
-        : referenceResult(read.snapshot, read.snapshot.value?.content?.name ?? null, 'deployment_unavailable');
-    return { result, retry: read.refresh };
 }
 
 /** Receipt ids come from the existing Environment history page or the restore input.

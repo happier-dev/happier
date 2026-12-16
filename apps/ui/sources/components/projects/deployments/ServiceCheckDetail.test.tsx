@@ -508,3 +508,20 @@ it('lists Check now, Edit and Delete as worded rows of the one phone menu', asyn
     await screen.unmount();
   }
 });
+
+it('derives nowMs from observation time instead of calling Date.now() per render in ServiceCheckDetail', async () => {
+  const { row, checkId } = await restoreSavedHttpCheck();
+  const dateNowSpy = vi.spyOn(Date, 'now');
+  const screen = await renderScreen(<ServiceCheckDetail row={row} checkId={checkId} />);
+  try {
+    await vi.waitFor(() => expect(screen.findByTestId('services.check.settings.address')).not.toBeNull());
+    dateNowSpy.mockClear();
+    for (let i = 0; i < 5; i += 1) {
+      await screen.update(<ServiceCheckDetail row={row} checkId={checkId} />);
+    }
+    expect(dateNowSpy).not.toHaveBeenCalled();
+  } finally {
+    dateNowSpy.mockRestore();
+    await screen.unmount();
+  }
+});

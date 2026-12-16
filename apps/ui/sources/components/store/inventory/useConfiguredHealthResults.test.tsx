@@ -9,6 +9,7 @@ import { healthResultCheckpointKey, healthResultProjectionSchema } from '@happie
 import { plugin } from '../../../../../../packages/plugins/machine-services/src/manifest';
 import { replacePluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
 import { storage } from '@/sync/domains/state/storage';
+import * as kvClient from '@/sync/api/plugins/data/activePluginAccountKvClient';
 import * as watches from '@/sync/api/plugins/data/pluginCollectionChangeWatch';
 import { useConfiguredHealthResults } from './useConfiguredHealthResults';
 import { configuredHealthResultKey } from './configuredHealthResults';
@@ -76,4 +77,57 @@ it('keeps existing source watches and results through the 205-Check progressive 
     await hook.rerender(); await flushHookEffects();
     expect(results()).toBeUndefined();
     await hook.unmount();
+});
+
+it('shares 1 KV client and 1 checkpoint watch across M concurrent useConfiguredHealthResults hooks for the same source', async () => {
+    await account.restore({ serverIdentityId: 'srv_health_shared_watch', machines: [] });
+    const scope = storage.getState().settingsScope!;
+    const parsed = ingestPluginManifestV2(plugin.manifest);
+    if (!parsed.ok) throw new Error('Expected bundled health plugin manifest');
+    const archive = createPackageAssetArchiveV1({ manifest: parsed.manifest,
+        files: parsed.manifest.contributes.resources.flatMap(resource => resource.kind === 'asset' && 'path' in resource
+            ? [{ path: resource.path, bytes: new TextEncoder().encode('{}') }] : []) });
+    if (!archive) throw new Error('Expected bundled plugin assets');
+    const response = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({ availabilityCursor: 1,
+        hostingCapability: { enabled: false },
+        intent: { pluginId: plugin.manifest.id, desiredVersion: plugin.manifest.version, enabled: true,
+            offlineUiHosting: 'disabled', writableCollections: [], revision: 'health-shared-watch' },
+        release: { ref: { pluginId: plugin.manifest.id, version: plugin.manifest.version },
+            archiveDigestSha256: `sha256:${'b'.repeat(64)}`, normalizedManifest: plugin.manifest,
+            collectionContracts: [], uiSlots: [], packageAssetArchive: archive.descriptor },
+        packageAssets: [], uiArtifacts: [] });
+    await act(async () => replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 1,
+        intentReads: [{ pluginId: plugin.manifest.id, response }], materializations: [], snapshots: [] } }));
+    const sharedId = 'health-shared-1';
+    const row = createEmptyPluginAccountKvRowV1();
+    setPluginAccountKvEntryV1(row, healthResultCheckpointKey(sharedId), {
+        current: healthResultProjectionSchema.parse({ v: 1,
+            members: [{ automationId: sharedId, triggerId: sharedId, triggerRevision: 1, sourceSelectorId: sharedId }],
+            checks: [{ checkId: 'http', result: { status: 'up', observedAt: 1, evidence: { v: 1, items: [{
+                source: { kind: 'alert', label: 'HTTP' }, author: { kind: 'process' }, text: 'Ready' }] } } }],
+        }),
+    }, undefined);
+    account.home.answer(scope.serverId, `GET /v1/account/plugin-storage/${HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1}`,
+        { body: { status: 'present', revision: 1, content: { t: 'plain', v: row } } });
+    const kvSpy = vi.spyOn(kvClient, 'createActivePluginAccountKvClient');
+    const watchSpy = vi.spyOn(watches, 'registerActivePluginCollectionChangeWatch');
+    const sharedIds = [sharedId];
+    const hooks = await Promise.all([
+        renderHook(() => useConfiguredHealthResults(scope, true, sharedIds)),
+        renderHook(() => useConfiguredHealthResults(scope, true, sharedIds)),
+        renderHook(() => useConfiguredHealthResults(scope, true, sharedIds)),
+    ]);
+    try {
+        for (const hook of hooks) {
+            await vi.waitFor(() => {
+                const value = hook.getCurrent()?.value;
+                expect(value && !('kind' in value) ? value.results.size : 0).toBe(1);
+            });
+        }
+        const sharedWatches = watchSpy.mock.calls.filter(([input]) => input.kvKey === healthResultCheckpointKey(sharedId));
+        expect(sharedWatches).toHaveLength(1);
+        expect(kvSpy).toHaveBeenCalledTimes(1);
+    } finally {
+        for (const hook of hooks) await hook.unmount();
+    }
 });

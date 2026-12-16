@@ -220,6 +220,7 @@ export type DeploymentReadControllerV1 = Readonly<{
     acquireRetainedHistory(environmentId: string, demand: DeploymentReadDemandV1): DeploymentRetainedHistoryLeaseV1;
     acquireReceipt(environmentId: string, deploymentId: string, demand: DeploymentReadDemandV1): DeploymentReadLeaseV1<DeploymentReceiptReadDetailV1>;
     acquireReceiptChip(environmentId: string, deploymentId: string, demand: DeploymentReadDemandV1): DeploymentReadLeaseV1<DeploymentChipV1>;
+    hasEnvironment(environmentId: string): boolean;
     hasActiveReceipt(environmentId: string, deploymentId: string): boolean;
     receiveReceiptObservation(projectSourceId: string | undefined, environmentId: string, deploymentId: string,
         deployment: DeploymentReceiptHeaderV1 | null, presentation?: DeploymentCollectionReceiptV1): void;

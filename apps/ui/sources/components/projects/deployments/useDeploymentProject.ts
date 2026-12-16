@@ -213,9 +213,30 @@ export function useDeploymentProjectRoute(serverId: string | null, projectSource
     };
 }
 
+function resolveEnvironmentOwnerSourceId(
+    lifetime: ServerAccountScopeLifetime,
+    environmentId: string | null | undefined,
+): string | undefined {
+    if (!environmentId) return undefined;
+    const sources = projects.get(lifetime);
+    if (!sources) return undefined;
+    if (sources.get(undefined)?.controller.hasEnvironment(environmentId)) return undefined;
+    for (const [sourceId, owner] of sources) {
+        if (sourceId !== undefined && owner.controller.hasEnvironment(environmentId)) return sourceId;
+    }
+    return undefined;
+}
+
 /** The Account-wide owner alone, for a consumer that reads one known Environment (an API token's grant). */
-export function useDeploymentAccountController(lifetime: ServerAccountScopeLifetime | null, enabled: boolean, demand: DeploymentReadDemandV1) {
-    return useDeploymentOwner(lifetime, undefined, enabled, demand).controller;
+export function useDeploymentAccountController(
+    lifetime: ServerAccountScopeLifetime | null,
+    enabled: boolean,
+    demand: DeploymentReadDemandV1,
+    environmentId?: string | null,
+) {
+    const scopeOwner = enabled && lifetime?.isCurrent() ? readServerAccountScopeOwnerLifetime(lifetime) : null;
+    const projectSourceId = scopeOwner ? resolveEnvironmentOwnerSourceId(scopeOwner, environmentId) : undefined;
+    return useDeploymentOwner(lifetime, projectSourceId, enabled, demand).controller;
 }
 
 /** Store Installed consumes one admitted page, with native coverage and explicit continuation. */

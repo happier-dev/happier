@@ -425,4 +425,27 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
       await view.screen.unmount();
     }
   });
+
+  it('reads edit and placement seeds once instead of twice when ServiceCheckDetail mounts with Always-On placement', async () => {
+    const editSeedSpy = vi.spyOn(sync, 'getAutomationPluginEventEditSeed');
+    const placementSeedSpy = vi.spyOn(sync, 'getHealthCheckMonitorPlacementEditSeed');
+    const combinedSeedSpy = vi.spyOn(sync, 'getHealthCheckEditAndPlacementSeed');
+    const view = await mount('pro', 'machine');
+    try {
+      expect(view.screen.findByTestId('services.check.settings.placement')).not.toBeNull();
+      const totalSeedReads =
+        editSeedSpy.mock.calls.length +
+        placementSeedSpy.mock.calls.length +
+        combinedSeedSpy.mock.calls.length;
+      expect(totalSeedReads).toBe(1);
+      expect(editSeedSpy).toHaveBeenCalledTimes(0);
+      expect(placementSeedSpy).toHaveBeenCalledTimes(0);
+      expect(combinedSeedSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      editSeedSpy.mockRestore();
+      placementSeedSpy.mockRestore();
+      combinedSeedSpy.mockRestore();
+      await view.screen.unmount();
+    }
+  });
 });

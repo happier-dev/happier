@@ -14,7 +14,7 @@ export function useEnvironmentRecord(serverId: string | null, environmentId: str
     const { binding } = useServerCredentialAccountScopeBinding(environmentId ? serverId : null);
     const active = environmentId !== null;
     const demand = React.useMemo(() => ({ mounted: active, visible: active, focused: active }), [active]);
-    const controller = useDeploymentAccountController(binding, active, demand);
+    const controller = useDeploymentAccountController(binding, active, demand, environmentId);
     const read = useDeploymentEnvironmentRecord(controller, environmentId, demand);
     const value = read.snapshot.value ?? null;
     const settled = read.snapshot.status === 'ready' || read.snapshot.status === 'unavailable';

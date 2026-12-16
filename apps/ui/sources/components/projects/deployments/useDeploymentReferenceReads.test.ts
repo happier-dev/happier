@@ -19,7 +19,7 @@ installHomeGovernanceBoundaries(homes);
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
 const { useDeploymentAccountController } = await import('./useDeploymentProject');
-const { useDeploymentEnvironmentName, useEnvironmentBackupSummary, useDeploymentEnvironmentBackups } = await import('./useDeploymentReads');
+const { useDeploymentEnvironmentRecord, useEnvironmentBackupSummary, useDeploymentEnvironmentBackups } = await import('./useDeploymentReads');
 const shown = { mounted: true, visible: true, focused: true };
 const hidden = { mounted: true, visible: false, focused: false };
 
@@ -69,7 +69,7 @@ describe('deployment reference reads', () => {
         const counts = createRenderCommitCounter();
         const hook = await renderHook((demand: DeploymentReadDemandV1) => {
             useRenderCommitCounter(counts);
-            return { name: useDeploymentEnvironmentName(controller, environment.environment.id, demand),
+            return { record: useDeploymentEnvironmentRecord(controller, environment.environment.id, demand),
                 backup: useEnvironmentBackupSummary(controller, environment.environment.id, receipt.deployment.id, demand),
                 peer: useEnvironmentBackupSummary(controller, environment.environment.id, receipt.deployment.id, demand),
                 mismatch: useEnvironmentBackupSummary(controller, environment.environment.id, receipt.deployment.id, demand, 'other-snapshot') };
@@ -77,10 +77,10 @@ describe('deployment reference reads', () => {
         try {
             expect([environmentReads, receiptReads, inventoryReads, healthSubscriptions]).toEqual([0, 0, 0, 0]);
             await hook.rerender(shown);
-            expect(hook.getCurrent().name.result.status).toBe('loading');
+            expect(hook.getCurrent().record.snapshot.status).toBe('loading');
             expect(hook.getCurrent().backup.result.status).toBe('loading');
             await act(async () => pending.resolve());
-            expect(hook.getCurrent().name.result).toEqual({ status: 'ready', value: 'Staging' });
+            expect(hook.getCurrent().record.snapshot).toMatchObject({ status: 'ready', value: { content: { name: 'Staging' } } });
             expect(hook.getCurrent().backup.result).toMatchObject({ status: 'ready', value: {
                 deploymentId: receipt.deployment.id, backupId: 'c'.repeat(64), label: '2026-11-01T12:00:00Z',
                 capture: { target: { service: 'app', database: 'database' } },
@@ -95,7 +95,7 @@ describe('deployment reference reads', () => {
             expect(counts.read()).toEqual({ renders: 0, commits: 0 });
             environment = { ...environment, content: { ...environment.content, name: 'Renamed Environment' } };
             await act(async () => { controller.invalidate({ environmentId: environment.environment.id }); await flushHookEffects(); });
-            expect(hook.getCurrent().name.result).toEqual({ status: 'ready', value: 'Renamed Environment' });
+            expect(hook.getCurrent().record.snapshot).toMatchObject({ status: 'ready', value: { content: { name: 'Renamed Environment' } } });
             expect([environmentReads, receiptReads, inventoryReads, healthSubscriptions]).toEqual([2, 1, 0, 0]);
             receipt = createDeploymentReceiptDetailV1();
             await act(async () => { controller.invalidate({ environmentId: receipt.deployment.environmentId, deploymentId: receipt.deployment.id });
@@ -104,7 +104,7 @@ describe('deployment reference reads', () => {
             expect(receiptReads).toBe(2);
             await act(async () => controller.retire());
             await hook.rerender(shown);
-            expect(hook.getCurrent().name.result).toMatchObject({ status: 'unavailable', reason: 'authority_changed' });
+            expect(hook.getCurrent().record.snapshot).toMatchObject({ status: 'unavailable', failure: { code: 'authority_changed' } });
         } finally { await hook.unmount(); controller.retire(); }
     });
 
@@ -133,13 +133,13 @@ describe('deployment reference reads', () => {
         ] as const) await account.createArtifactDocument({ artifactId, header: { kind, title }, body: JSON.stringify(content) });
         const hook = await renderHook(() => {
             const controller = useDeploymentAccountController(account.accountLifetime, true, shown);
-            return { name: useDeploymentEnvironmentName(controller, environment.environment.id, shown),
+            return { record: useDeploymentEnvironmentRecord(controller, environment.environment.id, shown),
                 backup: useEnvironmentBackupSummary(controller, environment.environment.id, receipt.deployment.id, shown),
                 tab: useDeploymentEnvironmentBackups(controller, environment.environment.id, shown, receipt.deployment.id) };
         });
         try {
             await vi.waitFor(() => expect(hook.getCurrent().backup.result).toMatchObject({ status: 'ready', value: { backupId: 'c'.repeat(64) } }));
-            expect(hook.getCurrent().name.result).toEqual({ status: 'ready', value: 'Staging' });
+            expect(hook.getCurrent().record.snapshot).toMatchObject({ status: 'ready', value: { content: { name: 'Staging' } } });
             expect(hook.getCurrent().tab.statusRead).toMatchObject({ status: 'ready', value: { backupId: 'c'.repeat(64) } });
             const before = homes.requests.length;
             await act(async () => publishHomeAccountChange(serverId, Array.from({ length: 100 }, (_, index) =>

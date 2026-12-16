@@ -19,6 +19,7 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { useActiveDeploymentAccountLifetime, useDeploymentProject, useDeploymentProjectRoute, useDeploymentInventory,
     useDeploymentAccountController, useServicesDeploymentInventory } = await import('./useDeploymentProject');
+const { useEnvironmentRecord } = await import('./useEnvironmentName');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { publishHomeAccountChange, publishHomeAccountChangeWake } = await import('@/sync/runtime/orchestration/homeAccountChange');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
@@ -531,6 +532,42 @@ describe('deployment ProjectSource scope', () => {
             expect(hook.getCurrent().leftRows.snapshot.value).toBeNull();
         } finally {
             await hook.unmount();
+            account.dispose();
+        }
+    });
+
+    it('reuses a project controller environment entry in useEnvironmentRecord with 0 duplicate environments.get calls', async () => {
+        const serverId = await homes.addHome({ name: 'Shared env record', serverUrl: 'https://shared-env-record.test', accountId: 'alice' });
+        const account = await captureLazyActionAccountContext(serverId);
+        const detail = createDeploymentEnvironmentDetailV1({
+            environment: createDeploymentEnvironmentHeaderV1({ serverId, projectSourceId: 'source-shared', owner: { kind: 'account', accountId: 'alice' } }),
+        });
+        await account.createArtifactDocument({
+            artifactId: detail.environment.contentArtifactId,
+            header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: detail.content.name },
+            body: JSON.stringify(detail.content),
+        });
+        const environmentPath = `/v1/deployments/environments/${detail.environment.id}`;
+        homes.answer(serverId, environmentPath, { body: { ok: true, environment: detail.environment, targetLinks: [] } });
+        const demand = { mounted: true, visible: true, focused: true };
+        const projectHook = await renderHook(() => {
+            const { controller } = useDeploymentProjectRoute(serverId, detail.environment.projectSourceId, demand);
+            return useDeploymentEnvironment(controller, detail.environment.id, demand);
+        });
+        const envGetCount = () => homes.requests.filter(request => request.path.split('?')[0] === environmentPath).length;
+        let recordHook: Awaited<ReturnType<typeof renderHook>> | null = null;
+        try {
+            await vi.waitFor(() => expect(projectHook.getCurrent().snapshot.status).toBe('ready'));
+            expect(envGetCount()).toBe(1);
+            recordHook = await renderHook(() => useEnvironmentRecord(serverId, detail.environment.id));
+            await vi.waitFor(() => expect(recordHook!.getCurrent()).toMatchObject({
+                settled: true,
+                value: { content: { name: detail.content.name } },
+            }));
+            expect(envGetCount()).toBe(1);
+        } finally {
+            await recordHook?.unmount();
+            await projectHook.unmount();
             account.dispose();
         }
     });

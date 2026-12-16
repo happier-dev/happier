@@ -39,6 +39,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { createHappierNodeOutlet, HappierDecisionBlock, HappierField, HappierFieldRow, HappierInlineStateRow, HappierNodeOutletView, HappierPressable, HappierRadioChoiceList, HappierSectionRule, HappierToggle, type HappierRadioChoiceOption } from '@happier-dev/plugin-ui/presentation';
 import { useConnectedAccountTargetLabel } from '@/components/settings/connectedServices/account/useConnectedAccountTargetLabel';
 import { useStorage } from '@/sync/domains/state/storage';
+import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { FieldLayout, FieldValue } from '@/components/ui/lists/FieldRow';
@@ -164,6 +165,10 @@ import {
 } from './deploymentActionOutcome';
 
 type Actions = ReturnType<typeof createDeploymentActions>;
+const EMPTY_STORAGE_SCOPE: StorageSubscriptionScope = Object.freeze({});
+const PLATFORM_ACCOUNT_PROFILE_SCOPE: StorageSubscriptionScope = Object.freeze({
+  profile: Object.freeze(['id', 'connectedAccountsV4']),
+});
 type CreatePreparation = Awaited<ReturnType<Actions['prepareCreate']>>;
 type PreparedCreate = Pick<CreatePreparation, 'run'> & { review: NonNullable<CreatePreparation['review']>; createsProject: boolean };
 type SavedEnvironment = Readonly<{ environmentId: string; projectSourceId?: string; revision: number }>;
@@ -1595,7 +1600,7 @@ export const DeploymentEnvironmentDraft = React.memo(
           && entry.ref.service.pluginId === platformAccountRef.service.pluginId
           && entry.ref.service.localId === platformAccountRef.service.localId,
       ) ?? null;
-    });
+    }, platformAccountRef ? PLATFORM_ACCOUNT_PROFILE_SCOPE : EMPTY_STORAGE_SCOPE);
     const platformAccountDisplayName = useConnectedAccountTargetLabel(platformAccountProfile);
     // When Deploy's carried review asks (R7 #2): one line in the person's words naming what is new; the press answers it.
     const deployAskLine = reviewingDeploy && deployAsk ? deployAsk.existing

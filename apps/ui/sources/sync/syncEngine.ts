@@ -10546,6 +10546,26 @@ class Sync {
         return seeds?.[0] ?? null;
     }
 
+    /** Reads both the edit seed and Always-On placement seed for one Check in a single pass. */
+    public async getHealthCheckEditAndPlacementSeed(
+        automationId: string,
+        triggerId: string,
+        signal?: AbortSignal,
+    ): Promise<Readonly<{
+        editSeed: PluginEventAutomationEditSeed | null;
+        placementSeed: HealthCheckMonitorPlacementEditSeed | null;
+    }> | null> {
+        const seeds = await this.readAutomationPluginEventSeeds(
+            [{ automationId, triggerId }],
+            async (definition, id, account, reader) => ({
+                editSeed: await reader.readEditSeed(definition, id),
+                placementSeed: readHealthCheckMonitorPlacementEditSeed(definition, id, account),
+            }),
+            signal,
+        );
+        return seeds?.[0] ?? null;
+    }
+
     /** Opens the candidates for one active editor disclosure with one fresh Account witness. */
     public async getAutomationPluginEventEditSeeds(
         candidates: readonly Readonly<{ automationId: string; triggerId: string }>[],

@@ -105,6 +105,11 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
     const environmentKey = (environmentId: string) => JSON.stringify(['environment', environmentId]);
     const receiptKey = (environmentId: string, deploymentId: string) => JSON.stringify(['receipt', environmentId, deploymentId]);
     const inProgressStates = deploymentInProgressStates();
+    function hasEnvironment(environmentId: string): boolean {
+        if (retired) return false;
+        const entry = entries.get(environmentKey(environmentId));
+        return entry !== undefined && (entry.projection.getSnapshot().status === 'ready' || entry.request !== undefined);
+    }
     function hasActiveReceipt(environmentId: string, deploymentId: string): boolean {
         const entry = entries.get(receiptKey(environmentId, deploymentId));
         return entry !== undefined && active(entry);
@@ -807,6 +812,7 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
         acquireReceiptChip(environmentId, deploymentId, demand) {
             return createDeploymentReadFactLeaseV1(controller.acquireReceipt(environmentId, deploymentId, demand), detail => detail.chip);
         },
+        hasEnvironment,
         hasActiveReceipt,
         receiveReceiptObservation,
         invalidate(change) {

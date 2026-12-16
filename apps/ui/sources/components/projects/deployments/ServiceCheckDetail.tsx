@@ -33,7 +33,10 @@ import { SubjectTriggersSection } from '@/components/workflows/triggers/SubjectT
 import { configuredHealthCheckAutomationSubject } from '@/components/store/inventory/configuredHealthResults';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import type { PluginEventAutomationEditSeed } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
+import type {
+  HealthCheckMonitorPlacementEditSeed,
+  PluginEventAutomationEditSeed,
+} from '@/sync/domains/automations/pluginEventAutomationEditSeed';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { removeWorkflowTrigger, updateWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
@@ -109,11 +112,13 @@ type CheckSetting = 'address' | 'expect' | 'from' | 'alert' | 'failsWhen';
 type SeedRead = Readonly<{
   key: string;
   seed: PluginEventAutomationEditSeed | null;
+  placementSeed: HealthCheckMonitorPlacementEditSeed | null;
 }>;
 
 /**
- * Read the saved Check source through the automation edit-seed owner, keeping the last opened settings during refresh.
- * A read that settles without a source says so (`unavailable`) and can be read again; it never reads as no settings.
+ * Read the saved Check source and placement seed once through the automation edit-seed owner, keeping the last opened
+ * settings during refresh. A read that settles without a source says so (`unavailable`) and can be read again; it never
+ * reads as no settings.
  */
 function useCheckSeed(row: ManagedConfiguredCheckRow) {
   const key = JSON.stringify([row.scope.serverId, row.scope.accountId, row.automationId, row.triggerId]);
@@ -122,24 +127,30 @@ function useCheckSeed(row: ManagedConfiguredCheckRow) {
   const [generation, setGeneration] = React.useState(0);
   React.useEffect(() => {
     const lifetime = captureActiveServerAccountScopeLifetime();
-    let alive = true;
+    const controller = new AbortController();
+    const current = () => !controller.signal.aborted && lifetime?.isCurrent() === true;
     void sync
-      .getAutomationPluginEventEditSeed(row.automationId, row.triggerId)
-      .then((seed) => {
-        if (alive && lifetime?.isCurrent()) setRead({ key, seed });
+      .getHealthCheckEditAndPlacementSeed(row.automationId, row.triggerId, controller.signal)
+      .then((result) => {
+        if (current()) setRead({ key, seed: result?.editSeed ?? null, placementSeed: result?.placementSeed ?? null });
       })
       .catch(() => {
-        if (alive && lifetime?.isCurrent()) setRead({ key, seed: null });
+        if (current()) setRead({ key, seed: null, placementSeed: null });
       });
     return () => {
-      alive = false;
+      controller.abort();
     };
   }, [generation, key, row.automationId, row.triggerId, revision]);
   const retry = React.useCallback(() => {
     setGeneration((value) => value + 1);
   }, []);
   const settled = read?.key === key ? read : null;
-  return { seed: settled?.seed ?? null, unavailable: settled !== null && settled.seed === null, retry };
+  return {
+    seed: settled?.seed ?? null,
+    placementSeed: settled?.placementSeed ?? null,
+    unavailable: settled !== null && settled.seed === null,
+    retry,
+  };
 }
 
 /**
@@ -198,9 +209,8 @@ export function ServiceCheckDetail(
   const { theme } = useUnistyles();
   const router = useRouter();
   const retained = readServiceCheckFacts(row.lastResults);
-  const nowMs = props.nowMs ?? Date.now();
   const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
-  const { seed, unavailable: seedUnavailable, retry: retrySeed } = useCheckSeed(row);
+  const { seed, placementSeed, unavailable: seedUnavailable, retry: retrySeed } = useCheckSeed(row);
   const setupSeed = React.useMemo(() => {
     if (!seed || !isMachineHealthCheckEventSourceV1({ eventRef: seed.eventRef, sourceContractVersion: seed.source.sourceContractVersion }) ||
       seed.eventRef.localId === HEALTH_CHECK_EVENT_REFS_V1.status.localId ||
@@ -215,6 +225,11 @@ export function ServiceCheckDetail(
   const checkNow = useCheckNow(settings?.run ?? null, settings?.observerMachineId ?? null, row.scope);
   const facts = checkNow.latest ? readServiceCheckFacts(row.lastResults, checkNow.latest) : retained;
   const shown = facts.checks.find((check) => check.checkId === (retainedCheckId ?? checkNow.latest?.checkId)) ?? null;
+  const observedAt = shown?.result.observedAt
+    ?? facts.checks.reduce<number | null>((latest, check) =>
+      latest === null || check.result.observedAt > latest ? check.result.observedAt : latest, null);
+  const mountNowRef = React.useRef<number | null>(null);
+  const nowMs = props.nowMs ?? observedAt ?? (mountNowRef.current ??= Date.now());
   const shownCheckId = shown?.checkId ?? null;
   const selectedCheckId = props.checkId ?? shownCheckId;
   const serverIdForSubject = row.scope.serverId;
@@ -704,7 +719,7 @@ export function ServiceCheckDetail(
         ) : null}
         {editField === 'expect' ? checkEditor : null}
         {/* Check from: a Machine (this row) or Always-On on the Home, where the Home offers it. */}
-        <ServiceCheckPlacement row={row} machineDetail={settings ? (
+        <ServiceCheckPlacement row={row} placementSeed={placementSeed} onPlacementChanged={retrySeed} machineDetail={settings ? (
           <Item
             testID="services.check.settings.from"
             title={t(`${k}.checkFrom`)}
