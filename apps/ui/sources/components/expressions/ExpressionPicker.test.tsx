@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createGifMediaSourceFixture } from '@/dev/testkit/fixtures/gifMediaSourceFixture';
 import { resolvePluginMediaSources } from '@/components/plugins/mediaSources/resolvePluginMediaSources';
+import type { ExpressionInstalledPack } from './expressionCatalog';
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
@@ -39,6 +40,31 @@ function gifSource(
 }
 
 const noop = () => {};
+
+// W97B-4's admitted workload: five installed packs with fifty members each.
+// Getters count real catalog/body reads without replacing the search or projection owners.
+function measuredPacks(itemType: 'emoji' | 'sticker') {
+  let labelReads = 0;
+  let bodyReads = 0;
+  const packs: ExpressionInstalledPack[] = Array.from({ length: 5 }, (_, packIndex) => ({
+    packId: `measured-${packIndex}`,
+    title: `Pack ${packIndex}`,
+    pack: {
+      kind: 'asset', version: '1', itemType,
+      items: Array.from({ length: 50 }, (_, index) => ({
+        id: `member-${packIndex}-${index}`,
+        get label() {
+          labelReads++;
+          return index === 0 ? 'spaceship' : index < 5 ? `  SHIP-${index}  ` : `other-${index}`;
+        },
+        mediaType: 'image/png',
+        get contentBase64() { bodyReads++; return 'iVBORw0KGgo='; },
+      })),
+    },
+  }));
+  return { packs, reset: () => { labelReads = 0; bodyReads = 0; },
+    counts: () => ({ labelReads, bodyReads }) };
+}
 const pack = {
   packId: 'happier-crew',
   title: 'Happier Crew',
@@ -313,6 +339,46 @@ describe('ExpressionPicker', () => {
 });
 
 describe('expression search', () => {
+  it('projects image bodies only for returned matches, preserving prefix priority and pack order', () => {
+    const measured = measuredPacks('emoji');
+    const results = searchExpressions(' :ShIp: ', measured.packs, 3);
+    expect(results.customEmoji.map(item => [item.ref.packId, item.ref.label, item.uri])).toEqual(
+      [1, 2, 3].map(index => ['measured-0', `SHIP-${index}`, 'data:image/png;base64,iVBORw0KGgo=']),
+    );
+    expect(measured.counts().bodyReads).toBe(3);
+    measured.reset();
+    expect(searchExpressions('missing', measured.packs, 3).customEmoji).toEqual([]);
+    expect(measured.counts().bodyReads).toBe(0);
+    const all = searchExpressions('ship', measured.packs, 250).customEmoji;
+    expect(all).toHaveLength(25);
+    expect(all.slice(-5).map(item => item.ref.packId)).toEqual(
+      measured.packs.map(pack => pack.packId),
+    );
+    expect(all.slice(-5).every(item => item.ref.label === 'spaceship')).toBe(true);
+  });
+
+  it('scans installed members once per sticker-search change and keeps accessible picks', async () => {
+    const measured = measuredPacks('sticker');
+    const onPick = vi.fn();
+    const screen = await renderScreen(<ExpressionPickerView
+      recentsScope={null} mode="compose" onPick={onPick} onClose={noop}
+      installedPacks={measured.packs} gifSource={null} askBeforeLoadingExternalGifs={false}
+      onAlwaysLoadGifs={noop} onManagePacks={noop} initialTab="stickers"
+    />);
+    measured.reset();
+    screen.changeTextByTestId('expression-picker-search', 'ship');
+    await flushHookEffects();
+    expect(measured.counts()).toEqual({ labelReads: 250, bodyReads: 25 });
+    expect(screen.findByTestId('expression-sticker-member-0-1')?.props.accessibilityLabel).toBe('SHIP-1');
+    await screen.pressByTestIdAsync('expression-sticker-member-0-1');
+    expect(onPick).toHaveBeenCalledWith(expect.objectContaining({ assetId: 'member-0-1', label: 'SHIP-1' }), 'send');
+    measured.reset();
+    screen.changeTextByTestId('expression-picker-search', 'missing');
+    await flushHookEffects();
+    expect(measured.counts()).toEqual({ labelReads: 250, bodyReads: 0 });
+    expect(screen.findByTestId('expression-sticker-member-0-1')).toBeNull();
+  });
+
   it('orders custom pack emoji, then Unicode, then pack stickers', () => {
     const results = searchExpressions(':shi', [pack, stickers], 10);
     expect(results.customEmoji.map((item) => item.ref)).toEqual([

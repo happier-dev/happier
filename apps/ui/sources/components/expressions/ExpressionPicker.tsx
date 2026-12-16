@@ -43,6 +43,7 @@ import {
   packExpressionItems,
   searchExpressions,
   type ExpressionInstalledPack,
+  type ExpressionSearchResults,
   type PackExpressionItem,
 } from './expressionCatalog';
 import {
@@ -211,6 +212,7 @@ export function buildEmojiRows(
   packs: readonly ExpressionInstalledPack[],
   recents: readonly ExpressionRecent[],
   skinTone: EmojiSkinTone = 'default',
+  searchResults?: ExpressionSearchResults,
 ): Readonly<{
   rows: readonly PickerRow[];
   categoryRowIndex: ReadonlyMap<UnicodeEmojiCategoryId, number>;
@@ -225,7 +227,7 @@ export function buildEmojiRows(
     cells,
   });
   if (query.trim().length > 0) {
-    const results = searchExpressions(query, packs, SEARCH_GROUP_LIMIT);
+    const results = searchResults ?? searchExpressions(query, packs, SEARCH_GROUP_LIMIT);
     const cells: EmojiCell[] = [
       ...results.customEmoji.map((item): EmojiCell => ({ kind: 'pack', item })),
       ...results.unicode.map((entry): EmojiCell => ({
@@ -280,6 +282,7 @@ export function buildStickerRows(
   query: string,
   packs: readonly ExpressionInstalledPack[],
   recents: readonly ExpressionRecent[],
+  searchResults?: ExpressionSearchResults,
 ): Readonly<{ rows: readonly PickerRow[]; packRowIndex: ReadonlyMap<string, number> }> {
   const rows: PickerRow[] = [];
   const packRowIndex = new Map<string, number>();
@@ -291,7 +294,7 @@ export function buildStickerRows(
     pushCells(
       rows,
       'search',
-      searchExpressions(query, packs, SEARCH_GROUP_LIMIT).stickers,
+      (searchResults ?? searchExpressions(query, packs, SEARCH_GROUP_LIMIT)).stickers,
       STICKER_COLUMNS,
       stickerRow,
     );
@@ -460,13 +463,17 @@ export function ExpressionPickerView(
   );
   const listRef = React.useRef<VirtualizedListRef>(null);
 
+  const searchResults = React.useMemo(
+    () => searchExpressions(query, emojiPacks, SEARCH_GROUP_LIMIT),
+    [emojiPacks, query],
+  );
   const emoji = React.useMemo(
-    () => buildEmojiRows(query, emojiPacks, recents, skinTone),
-    [emojiPacks, query, recents, skinTone],
+    () => buildEmojiRows(query, emojiPacks, recents, skinTone, searchResults),
+    [emojiPacks, query, recents, searchResults, skinTone],
   );
   const stickerRows = React.useMemo(
-    () => (tab === 'stickers' ? buildStickerRows(query, packs, recents) : null),
-    [packs, query, recents, tab],
+    () => (tab === 'stickers' ? buildStickerRows(query, packs, recents, searchResults) : null),
+    [packs, query, recents, searchResults, tab],
   );
   const rows: readonly PickerRow[] = React.useMemo(() => {
     if (tab === 'emoji') return emoji.rows;

@@ -18,6 +18,20 @@ export type PackExpressionItem = Readonly<{
   packTitle: string;
 }>;
 
+type PackExpressionCandidate = Readonly<{
+  ref: PackAssetExpressionRefV1;
+  member: ExpressionInstalledPack['pack']['items'][number];
+  packTitle: string;
+}>;
+
+function projectExpressionItem(candidate: PackExpressionCandidate): PackExpressionItem {
+  return {
+    ref: candidate.ref,
+    uri: `data:${candidate.member.mediaType};base64,${candidate.member.contentBase64}`,
+    packTitle: candidate.packTitle,
+  };
+}
+
 /** A pack's pick-able members, each through the Store's installed-member projection. */
 export function packExpressionItems(
   pack: ExpressionInstalledPack,
@@ -25,13 +39,7 @@ export function packExpressionItems(
   return pack.pack.items.flatMap((member) => {
     const ref = projectInstalledPackMember(pack, member);
     return ref
-      ? [
-          {
-            ref,
-            uri: `data:${member.mediaType};base64,${member.contentBase64}`,
-            packTitle: pack.title,
-          },
-        ]
+      ? [projectExpressionItem({ ref, member, packTitle: pack.title })]
       : [];
   });
 }
@@ -68,16 +76,19 @@ function searchPacks(
   needle: string,
   limit: number,
 ): PackExpressionItem[] {
-  const prefix: PackExpressionItem[] = [];
-  const contains: PackExpressionItem[] = [];
+  const prefix: PackExpressionCandidate[] = [];
+  const contains: PackExpressionCandidate[] = [];
   for (const pack of packs) {
-    for (const item of packExpressionItems(pack)) {
-      const label = item.ref.label.toLowerCase();
-      if (label.startsWith(needle)) prefix.push(item);
-      else if (label.includes(needle)) contains.push(item);
+    for (const member of pack.pack.items) {
+      const ref = projectInstalledPackMember(pack, member);
+      if (!ref) continue;
+      const label = ref.label.toLowerCase();
+      const candidate = { ref, member, packTitle: pack.title };
+      if (label.startsWith(needle)) prefix.push(candidate);
+      else if (label.includes(needle)) contains.push(candidate);
     }
   }
-  return [...prefix, ...contains].slice(0, limit);
+  return [...prefix, ...contains].slice(0, limit).map(projectExpressionItem);
 }
 
 export type ExpressionSearchResults = Readonly<{
