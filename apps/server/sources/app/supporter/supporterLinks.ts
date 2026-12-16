@@ -1,7 +1,9 @@
 import { z } from "zod/mini";
 
+import { consumeValidOAuthPendingInTx, createOAuthPendingKey, loadValidOAuthPending } from "@/app/api/routes/connect/connectRoutes.oauthPending";
 import { consumeValidOAuthStateAttempt } from "@/app/api/routes/connect/connectRoutes.oauthStateAttempt";
 import { createExternalAuthorizeUrl } from "@/app/api/routes/connect/oauthExternal/createExternalAuthorizeUrl";
+import { buildRedirectUrl, resolveOAuthPendingTtlMsFromEnv } from "@/app/api/routes/connect/oauthExternal/oauthExternalConfig";
 import type { Fastify } from "@/app/api/types";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { isActiveHomeAccountStatus } from "@happier-dev/protocol/home/governance";
@@ -13,16 +15,34 @@ import { applySupporterPurchaseFactsInTx, isActiveSupporterRecord } from "@/app/
 import { acquireAccountChangePublicationLocksInTx } from "@/app/changes/markAccountChanged";
 import { githubOAuthProvider } from "@/app/oauth/providers/github";
 import { markAccountChangedForPlanInTx } from "@/app/plans/accountPlanState";
+import { DEFAULT_PLAN_RETURN_URL, parsePlanReturnUrl } from "@/app/plans/planReturnUrl";
 import { db, isPrismaErrorCode } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 
 import { warn } from "@/utils/logging/log";
 
 import { createSupporterDiscordClient, describeSupporterDiscordFailure, readSupporterDiscordConfig, SUPPORTER_DISCORD_CALLBACK_PATH } from "./supporterDiscordClient";
-import { supporterDiscordRecordBindingSchema, supporterProofSchema, type SupporterGitHubAttempt } from "./supporterLinkBindings";
+import { supporterDiscordRecordBindingSchema, supporterProofSchema, type SupporterGitHubAttempt, type SupporterProof } from "./supporterLinkBindings";
 import { readProvenSupporterRecord, readSupporterProof } from "./supporterPerks";
 
-const startRequestSchema = z.safeExtend(supporterProofSchema, { publishGitHubLogin: z._default(z.boolean(), false) });
+const startRequestSchema = z.safeExtend(supporterProofSchema, {
+    publishGitHubLogin: z._default(z.boolean(), false),
+    returnUrl: z.optional(z.string()),
+});
+const completeRequestSchema = z.safeExtend(supporterProofSchema, { pending: z.string() });
+const GITHUB_CLAIM_PENDING_PURPOSE = "supporterGitHub";
+/** GitHub's answer, held for the starter. A detached record is bound by its code's digest, never the code. */
+const pendingGitHubClaimSchema = z.strictObject({
+    proof: z.discriminatedUnion("kind", [
+        z.strictObject({ kind: z.literal("account"), accountId: z.string() }),
+        z.strictObject({ kind: z.literal("code"), codeDigest: z.string() }),
+    ]),
+    recordId: z.nullable(z.string()),
+    publishGitHubLogin: z.boolean(),
+    login: z.string(),
+    sponsoring: z.boolean(),
+});
+type PendingGitHubClaim = z.infer<typeof pendingGitHubClaimSchema>;
 const sponsorRecipients = ["happier-dev", "leeroybrun"];
 const sponsorshipQuery = `
     query HappierSponsorships($maintainers: [String!]!, $after: String) {
@@ -80,18 +100,27 @@ async function readGitHubSponsorship(env: NodeJS.ProcessEnv, accessToken: string
     }
 }
 
-/** Only a session or a detached record's body code can begin the supporter OAuth journey. */
+/**
+ * Only a session or a detached record's body code can begin the supporter OAuth journey, and only the same
+ * proof can complete it: the GitHub callback holds its answer under a one-use completion that it sends to
+ * Plans & Supporter in the completing browser. Whoever finished GitHub cannot apply it to someone else's
+ * proof, and the starter never receives a completion from a browser they forwarded the link to.
+ */
 export function registerSupporterGitHubStart(app: Fastify, env: NodeJS.ProcessEnv): void {
     if (!githubOAuthProvider.isConfigured(env)) return;
     app.post("/v1/supporter/github/start", {
         config: { rateLimit: resolveApiHotEndpointRateLimit(env, "supporter.lookup") },
         schema: { body: startRequestSchema, response: {
             200: z.strictObject({ url: z.url() }),
+            400: z.strictObject({ error: z.literal("invalid_return_url") }),
             404: z.strictObject({ error: z.literal("not_found") }),
             503: z.strictObject({ error: z.literal("oauth_unavailable") }),
         } },
     }, async (request, reply) => {
-        const { code, publishGitHubLogin } = request.body as z.infer<typeof startRequestSchema>;
+        const { code, publishGitHubLogin, returnUrl } = request.body as z.infer<typeof startRequestSchema>;
+        // The completion travels in this address, so only the plan owner's app destinations may receive it.
+        const destination = parsePlanReturnUrl(returnUrl ?? DEFAULT_PLAN_RETURN_URL);
+        if (!destination) return reply.code(400).send({ error: "invalid_return_url" });
         const proof = await readSupporterProof(() => app.authenticate(request, reply), () => request.userId, code);
         if (!proof || reply.sent) return;
         const result = await readProvenSupporterRecord(db, proof);
@@ -100,18 +129,54 @@ export function registerSupporterGitHubStart(app: Fastify, env: NodeJS.ProcessEn
         }
         const url = await createExternalAuthorizeUrl({
             flow: "connect", purpose: "supporter_github", providerId: "github", provider: githubOAuthProvider, env,
-            supporterGitHub: { proof, recordId: result.record?.id ?? null, publishGitHubLogin },
+            supporterGitHub: { proof, recordId: result.record?.id ?? null, publishGitHubLogin, returnUrl: destination.href },
         });
         return url ? reply.send({ url }) : reply.code(503).send({ error: "oauth_unavailable" });
     });
+
+    app.post("/v1/supporter/github/complete", {
+        config: { rateLimit: resolveApiHotEndpointRateLimit(env, "supporter.lookup") },
+        schema: { body: completeRequestSchema, response: {
+            200: z.strictObject({ linked: z.enum(["sponsor", "supporter", "none"]) }),
+            404: z.strictObject({ error: z.literal("not_found") }),
+        } },
+    }, async (request, reply) => {
+        const { code, pending: pendingKey } = request.body as z.infer<typeof completeRequestSchema>;
+        const proof = await readSupporterProof(() => app.authenticate(request, reply), () => request.userId, code);
+        if (!proof || reply.sent) return;
+        const pending = await loadValidOAuthPending(pendingKey, GITHUB_CLAIM_PENDING_PURPOSE);
+        const claim = pending ? readPendingGitHubClaim(pending.value) : null;
+        // A different proof leaves the completion in place for its starter.
+        const linked = pending && claim && provesPendingGitHubClaim(claim, proof)
+            ? await applyGitHubSupporterClaim(pending, claim, proof)
+            : null;
+        return linked ? reply.send({ linked }) : reply.code(404).send({ error: "not_found" });
+    });
 }
 
+function readPendingGitHubClaim(value: string): PendingGitHubClaim | null {
+    try {
+        const parsed = pendingGitHubClaimSchema.safeParse(JSON.parse(value));
+        return parsed.success ? parsed.data : null;
+    } catch {
+        return null;
+    }
+}
+
+function provesPendingGitHubClaim(claim: PendingGitHubClaim, proof: SupporterProof): boolean {
+    return claim.proof.kind === "account"
+        ? proof.kind === "account" && proof.accountId === claim.proof.accountId
+        : proof.kind === "code" && sha256SecretDigestMatches(claim.proof.codeDigest, proof.code);
+}
+
+/** Spends the completion and applies GitHub's answer to the proof that started it; `null` when already spent. */
 async function applyGitHubSupporterClaim(
-    input: SupporterGitHubAttempt,
-    github: Readonly<{ login: string; sponsoring: boolean }>,
-): Promise<"sponsor" | "supporter" | "none"> {
-    const proof = input.proof;
+    pending: Readonly<{ key: string; value: string }>,
+    claim: PendingGitHubClaim,
+    proof: SupporterProof,
+): Promise<"sponsor" | "supporter" | "none" | null> {
     const apply = () => inTx(async (tx) => {
+        if (!await consumeValidOAuthPendingInTx(tx, pending, GITHUB_CLAIM_PENDING_PURPOSE)) return null;
         if (proof.kind === "account") {
             // Account erasure uses the same Account fence before withdrawing public data. Do
             // not create a new grant for a retired Account from an outstanding consent window.
@@ -122,9 +187,9 @@ async function applyGitHubSupporterClaim(
         const result = await readProvenSupporterRecord(tx, proof);
         if (result.status === "refused" || result.record?.revokedAt != null) return "none" as const;
         const record = result.record;
-        if (input.recordId !== null && record?.id !== input.recordId) return "none" as const;
+        if (claim.recordId !== null && record?.id !== claim.recordId) return "none" as const;
         if (!isActiveSupporterRecord(record)) {
-            if (!github.sponsoring) return "none" as const;
+            if (!claim.sponsoring) return "none" as const;
             const now = new Date();
             await applySupporterPurchaseFactsInTx(tx, {
                 accountId: proof.kind === "account" ? proof.accountId : null,
@@ -134,15 +199,15 @@ async function applyGitHubSupporterClaim(
             });
             if (proof.kind === "account") await markAccountChangedForPlanInTx(tx, proof.accountId);
         }
-        if (input.publishGitHubLogin && record?.githubLogin !== github.login) {
+        if (claim.publishGitHubLogin && record?.githubLogin !== claim.login) {
             await tx.supporterRecord.updateMany({
                 where: proof.kind === "account"
                     ? { accountId: proof.accountId, revokedAt: null }
                     : { code: proof.code, accountId: null, revokedAt: null },
-                data: { githubLogin: github.login },
+                data: { githubLogin: claim.login },
             });
         }
-        return github.sponsoring ? "sponsor" as const : "supporter" as const;
+        return claim.sponsoring ? "sponsor" as const : "supporter" as const;
     });
     try {
         return await apply();
@@ -152,24 +217,41 @@ async function applyGitHubSupporterClaim(
     }
 }
 
-/** The token is used only as the viewer's sponsorship proof and is discarded after this callback. */
+/**
+ * The token is used only as the viewer's sponsorship proof and is discarded after this callback. The callback
+ * applies nothing: it holds GitHub's answer for the starter's proof and returns the completing browser to the
+ * starter's Plans & Supporter with the one-use completion (`POST /v1/supporter/github/complete`).
+ */
 export async function completeSupporterGitHubLink(params: Readonly<{
     attempt: SupporterGitHubAttempt;
     env: NodeJS.ProcessEnv;
     code: string | undefined;
     pkceCodeVerifier: string;
 }>): Promise<string> {
-    const resultUrl = (result: "sponsor" | "supporter" | "none" | "error") => `https://happier.dev/supporters?linked=${result}`;
+    const errorUrl = "https://happier.dev/supporters?linked=error";
     const { env, code, pkceCodeVerifier, attempt } = params;
     if (!code || readBillingConfig(env).billingReference !== "account" || !githubOAuthProvider.isConfigured(env)) {
-        return resultUrl("error");
+        return errorUrl;
     }
     try {
         const { accessToken } = await githubOAuthProvider.exchangeCodeForAccessToken({ env, code, pkceCodeVerifier });
-        const github = await readGitHubSponsorship(env, accessToken);
-        return resultUrl(await applyGitHubSupporterClaim(attempt, github));
+        const { login, sponsoring } = await readGitHubSponsorship(env, accessToken);
+        const { proof, recordId, publishGitHubLogin, returnUrl } = attempt;
+        const claim: PendingGitHubClaim = {
+            proof: proof.kind === "account"
+                ? proof
+                : { kind: "code", codeDigest: createSha256SecretDigest(proof.code).toString("base64url") },
+            recordId, publishGitHubLogin, login, sponsoring,
+        };
+        const pending = createOAuthPendingKey(GITHUB_CLAIM_PENDING_PURPOSE);
+        await db.repeatKey.create({ data: {
+            key: pending,
+            value: JSON.stringify(claim),
+            expiresAt: new Date(Date.now() + resolveOAuthPendingTtlMsFromEnv(env)),
+        } });
+        return buildRedirectUrl(returnUrl, { github: pending });
     } catch {
-        return resultUrl("error");
+        return errorUrl;
     }
 }
 

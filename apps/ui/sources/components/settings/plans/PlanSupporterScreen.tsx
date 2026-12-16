@@ -56,7 +56,7 @@ import { useHostActivelyFocusedEffect } from '@/utils/runtime/useHostActivelyVie
 import { resolveLocalFeaturePolicyEnabled } from '@/sync/domains/features/featureLocalPolicy';
 import { refreshAccountPlan, useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { hasSupporterPerks } from '@/sync/domains/plans/supporterPerks';
-import { type CheckoutOpenResult, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
+import { type CheckoutOpenResult, completeSupporterGitHubClaim, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useStorage } from '@/sync/domains/state/storage';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
@@ -91,8 +91,8 @@ export type PlanSupporterScreenProps = Readonly<{
     /** From `happier://settings/plan?supporterCode=…`: opens the sheet prefilled, never applied by itself. */
     prefilledSupporterCode?: string | null;
     showSupporterOffer?: boolean;
-    /** From `?github=…`: GitHub sent the person back here after a claim, so the page checks again once. */
-    githubReturned?: boolean;
+    /** From `?github=…`: GitHub sent the person back here with the claim's one-use completion; the page finishes it once. */
+    githubCompletion?: string;
     vaultCheckoutId?: string;
     friendReferral?: string;
 }>;
@@ -324,14 +324,18 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         void checkAgain();
     }, [awaitingBrowser, checkAgain, checking, focused, matchingPlanPublished, pendingCheckout]);
 
-    // GitHub's way back lands on this page; once the plan is known, ask once whether the claim is in.
+    // GitHub's way back lands on this page; once the plan is known, finish the claim with this Account's proof and check once.
     const checkedGitHubReturn = React.useRef(false);
     const planKnown = Boolean(data);
+    const githubCompletion = props.githubCompletion;
     React.useEffect(() => {
-        if (!props.githubReturned || !planKnown || checkedGitHubReturn.current) return;
+        if (!githubCompletion || !planKnown || checkedGitHubReturn.current) return;
+        // The Account whose page this is, like every other Account-bound call here; the profile may load later.
+        const scope = captureActiveServerAccountScopeLifetime();
+        if (!scope?.isCurrent()) return;
         checkedGitHubReturn.current = true;
-        void checkAgain();
-    }, [checkAgain, planKnown, props.githubReturned]);
+        void completeSupporterGitHubClaim(scope.scope.accountId, githubCompletion).then(() => checkAgain());
+    }, [checkAgain, githubCompletion, planKnown]);
 
     const setRing = React.useCallback(async (visible: boolean) => {
         setInlineError(null);

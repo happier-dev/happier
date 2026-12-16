@@ -12,6 +12,8 @@ export const supporterGitHubAttemptSchema = z.strictObject({
     proof: supporterRecordProofSchema,
     recordId: z.nullable(z.string().check(z.minLength(1))),
     publishGitHubLogin: z.boolean(),
+    /** Plans & Supporter in the starter's app, checked by the plan return-URL owner at start. */
+    returnUrl: z.string(),
 });
 export type SupporterGitHubAttempt = z.infer<typeof supporterGitHubAttemptSchema>;
 

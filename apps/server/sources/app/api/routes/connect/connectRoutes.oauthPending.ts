@@ -14,7 +14,11 @@ import { resolveOAuthSecurityBindingInTx } from "./oauthExternal/oauthSecurityBi
 import { findNativePasswordAccount } from "@/app/auth/password/nativePasswordAuthentication";
 import { isEffectiveHomeAuthMethodActionEnabledInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
 
-const pendingKeyPrefix = { externalIdentity: "oauth_pending_", slackInstallation: "oauth_pending_slack_" } as const;
+const pendingKeyPrefix = {
+    externalIdentity: "oauth_pending_",
+    slackInstallation: "oauth_pending_slack_",
+    supporterGitHub: "oauth_pending_supporter_github_",
+} as const;
 type OAuthPendingPurpose = keyof typeof pendingKeyPrefix;
 
 export function createOAuthPendingKey(purpose: OAuthPendingPurpose): string {

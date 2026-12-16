@@ -23,7 +23,7 @@ export function WorkspaceRouteBody() {
             supporter={visibility.supporter}
             showSupporterOffer={visibility.supporter && offer === 'supporter'}
             prefilledSupporterCode={visibility.supporter && typeof supporterCode === 'string' ? supporterCode : null}
-            githubReturned={visibility.supporter && typeof github === 'string'}
+            githubCompletion={visibility.supporter && typeof github === 'string' ? github : undefined}
             vaultCheckoutId={vaultCheckoutId}
             friendReferral={typeof friendReferral === 'string' ? friendReferral : undefined}
         />

@@ -194,12 +194,14 @@ describe('PlanSupporterScreen after GitHub', () => {
     await screen.unmount();
   });
 
-  it('checks again once when GitHub sends the person back to this page', async () => {
+  it('finishes the claim with this Account and checks again once when GitHub sends the person back', async () => {
     plan = contributorPlan;
+    homes.answer(serverId, 'POST /v1/supporter/github/complete', { body: { linked: 'supporter' } });
     const screen = await renderScreen(
-      <PlanSupporterScreen plans={false} supporter githubReturned />,
+      <PlanSupporterScreen plans={false} supporter githubCompletion="completion-1" />,
     );
     await vi.waitFor(() => expect(refreshes()).toBe(1));
+    expect(homes.requestsFor('/v1/supporter/github/complete').map((request) => request.input)).toEqual([{ pending: 'completion-1' }]);
     await vi.waitFor(() =>
       expect(
         screen.findAllByTestId('plan-contributor-block').length,

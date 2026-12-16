@@ -328,32 +328,53 @@ export async function loadSupporterStorePackages(offer: SupporterOfferV1, accoun
     return scope ? readSupporterStorePackages(scope, offer.storeOfferingId) : [];
 }
 
-export async function openSupporterGitHubClaim(accountId: string, publishGitHubLogin = false): Promise<boolean> {
-    if (!supportsHostedCheckout()) return false;
+/**
+ * A GitHub claim starts and finishes with the same proof: the session on a Home that runs billing, else this
+ * Account's supporter code sent to Cloud. `null` when the Account scope changed or the request failed.
+ */
+async function postSupporterGitHub(
+    accountId: string,
+    route: '/v1/supporter/github/start' | '/v1/supporter/github/complete',
+    body: Readonly<Record<string, unknown>>,
+): Promise<Readonly<{ response: Response; current: () => boolean }> | null> {
+    if (!supportsHostedCheckout()) return null;
     const lifetime = captureActiveServerAccountScopeLifetime();
-    if (!lifetime || lifetime.scope.accountId !== accountId) return false;
+    if (!lifetime || lifetime.scope.accountId !== accountId) return null;
     const current = lifetime.isCurrent;
     const hosted = usesAccountBilling();
-    const route = '/v1/supporter/github/start';
     try {
         const code = hosted ? undefined : await resolvePurchaseRef({ accountId });
-        if (!current()) return false;
+        if (!current()) return null;
         const response = await serverFetch(hosted ? route : `${HAPPIER_CLOUD_ORIGIN}${route}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            // Where GitHub sends the person once they approve: this app, not happier.dev.
-            body: JSON.stringify({
-                code,
-                returnUrl: resolvePlanReturnUrl(),
-                ...(publishGitHubLogin ? { publishGitHubLogin: true } : {}),
-            }),
+            body: JSON.stringify({ code, ...body }),
         }, { includeAuth: hosted });
-        if (!response.ok || !current()) return false;
-        const { url } = z.object({ url: z.url({ protocol: /^https$/, hostname: /^github\.com$/ }) }).parse(await response.json());
-        return current() && await openExternalUrl(url);
+        return current() ? { response, current } : null;
+    } catch {
+        return null;
+    }
+}
+
+export async function openSupporterGitHubClaim(accountId: string, publishGitHubLogin = false): Promise<boolean> {
+    // Where GitHub sends the person once they approve: this app, not happier.dev.
+    const started = await postSupporterGitHub(accountId, '/v1/supporter/github/start', {
+        returnUrl: resolvePlanReturnUrl(),
+        ...(publishGitHubLogin ? { publishGitHubLogin: true } : {}),
+    });
+    if (!started?.response.ok) return false;
+    try {
+        const { url } = z.object({ url: z.url({ protocol: /^https$/, hostname: /^github\.com$/ }) }).parse(await started.response.json());
+        return started.current() && await openExternalUrl(url);
     } catch {
         return false;
     }
+}
+
+/** GitHub sent the person back with `?github=<completion>`; only the proof that started the claim can apply it. */
+export async function completeSupporterGitHubClaim(accountId: string, completion: string): Promise<boolean> {
+    const completed = await postSupporterGitHub(accountId, '/v1/supporter/github/complete', { pending: completion });
+    return completed?.response.ok ?? false;
 }
 
 /** Opens the billing provider's portal: a signed-in session where the server issues one, else the public email-code portal. */

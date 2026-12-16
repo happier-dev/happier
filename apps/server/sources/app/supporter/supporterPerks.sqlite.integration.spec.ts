@@ -43,6 +43,30 @@ function registerCloudRoutes(app: Parameters<typeof billingRoutes>[0]) {
     registerOAuthCallbackRoute(app);
 }
 
+const appReturnUrl = "https://cloud.happier.dev/settings/plan";
+type TestApp = Parameters<Parameters<typeof withAuthenticatedTestApp>[1]>[0];
+
+/** Starts a claim, completes GitHub in "a browser", and returns the one-use completion that browser received. */
+async function completeGitHubConsent(app: TestApp, start: Readonly<{ headers?: Record<string, string>; payload: object }>) {
+    const started = await app.inject({
+        method: "POST", url: "/v1/supporter/github/start", headers: start.headers,
+        payload: start.payload,
+    });
+    expect(started.statusCode).toBe(200);
+    const state = new URL(started.json().url).searchParams.get("state") ?? "";
+    const callback = await app.inject({ url: `/v1/oauth/github/callback?code=test&state=${encodeURIComponent(state)}` });
+    const location = new URL(callback.headers.location as string);
+    const pending = location.searchParams.get("github");
+    return { location, pending };
+}
+
+function confirmGitHubClaim(app: TestApp, pending: string | null, proof: Readonly<{ headers?: Record<string, string>; code?: string }>) {
+    return app.inject({
+        method: "POST", url: "/v1/supporter/github/complete", headers: proof.headers,
+        payload: { pending, ...(proof.code ? { code: proof.code } : {}) },
+    });
+}
+
 type GitHubNode = Readonly<{ isActive: boolean; isOneTimePayment: boolean; sponsorable: { login: string } }>;
 function mockGitHub(readPage: (after: string | null) => Readonly<{ nodes: GitHubNode[]; next?: string }> | null) {
     githubHttp.mockImplementation(async (input: URL, init?: RequestInit) => {
@@ -89,7 +113,8 @@ describe("Cloud supporter perks on SQLite", () => {
         const { id, headers } = await createSupporterAccount();
         await withAuthenticatedTestApp(registerCloudRoutes, async (app) => {
             const start = await app.inject({
-                method: "POST", url: "/v1/supporter/github/start", headers, payload: { publishGitHubLogin: true },
+                method: "POST", url: "/v1/supporter/github/start", headers,
+                payload: { publishGitHubLogin: true, returnUrl: appReturnUrl },
             });
             expect(start.statusCode).toBe(200);
             const authorize = new URL(start.json().url);
@@ -98,7 +123,14 @@ describe("Cloud supporter perks on SQLite", () => {
             expect(state).toBeTruthy();
             const callbackUrl = `/v1/oauth/github/callback?code=test&state=${encodeURIComponent(state ?? "")}`;
             const callback = await app.inject({ url: callbackUrl });
-            expect(new URL(callback.headers.location).searchParams.get("linked")).toBe("sponsor");
+            // GitHub's answer waits for the starter: the completing browser goes back to the app with a one-use completion.
+            const returned = new URL(callback.headers.location as string);
+            expect(returned.origin + returned.pathname).toBe(appReturnUrl);
+            expect(await db.supporterRecord.findUnique({ where: { accountId: id } })).toBeNull();
+            const pending = returned.searchParams.get("github");
+            const confirmed = await confirmGitHubClaim(app, pending, { headers });
+            expect(confirmed.statusCode).toBe(200);
+            expect(confirmed.json()).toEqual({ linked: "sponsor" });
 
             const record = await db.supporterRecord.findUniqueOrThrow({ where: { accountId: id } });
             expect(record.kind).toBe("github_sponsor");
@@ -126,6 +158,10 @@ describe("Cloud supporter perks on SQLite", () => {
             });
             expect(withdraw.statusCode).toBe(200);
             expect(new URL((await app.inject({ url: callbackUrl })).headers.location).searchParams.get("error")).toBe("invalid_state");
+            // A replayed completion is spent: it neither republishes the withdrawn login nor touches the grant.
+            const beforeReplay = await db.supporterRecord.findUniqueOrThrow({ where: { accountId: id } });
+            expect((await confirmGitHubClaim(app, pending, { headers })).statusCode).toBe(404);
+            expect(await db.supporterRecord.findUniqueOrThrow({ where: { accountId: id } })).toEqual(beforeReplay);
             expect((await readWall()).githubLabels).toEqual([]);
 
             const purchaseAt = new Date();
@@ -154,11 +190,11 @@ describe("Cloud supporter perks on SQLite", () => {
         mockGitHub(() => ({ nodes: [{ isActive: true, isOneTimePayment: false, sponsorable: { login: "happier-dev" } }] }));
         await withAuthenticatedTestApp(registerCloudRoutes, async (app) => {
             const claim = async (headers: Record<string, string>) => {
-                const start = await app.inject({ method: "POST", url: "/v1/supporter/github/start", headers, payload: {} });
-                expect(start.statusCode).toBe(200);
-                const state = new URL(start.json().url).searchParams.get("state");
-                const callback = await app.inject({ url: `/v1/oauth/github/callback?code=test&state=${encodeURIComponent(state ?? "")}` });
-                return new URL(callback.headers.location).searchParams.get("linked");
+                const { location, pending } = await completeGitHubConsent(app, { headers, payload: { returnUrl: appReturnUrl } });
+                if (!pending) return location.searchParams.get("linked");
+                const confirmed = await confirmGitHubClaim(app, pending, { headers });
+                expect(confirmed.statusCode).toBe(200);
+                return confirmed.json().linked;
             };
             expect(await claim(sponsor.headers)).toBe("sponsor");
             const first = await db.supporterRecord.findUniqueOrThrow({ where: { accountId: sponsor.id } });
@@ -174,6 +210,51 @@ describe("Cloud supporter perks on SQLite", () => {
             mockGitHub(() => null);
             expect(await claim(other.headers)).toBe("error");
             expect(await db.supporterRecord.findUnique({ where: { accountId: other.id } })).toBeNull();
+        }, realAuth);
+    });
+
+    it("applies nothing for the starter when another person completes their GitHub consent", async () => {
+        const starter = await createSupporterAccount();
+        const sponsor = await createSupporterAccount();
+        mockGitHub(() => ({ nodes: [{ isActive: true, isOneTimePayment: false, sponsorable: { login: "happier-dev" } }] }));
+        await withAuthenticatedTestApp(registerCloudRoutes, async (app) => {
+            // The sponsor opens the starter's forwarded authorize link and completes GitHub in their own browser.
+            const { pending } = await completeGitHubConsent(app, { headers: starter.headers, payload: { publishGitHubLogin: true } });
+            expect(await db.supporterRecord.findUnique({ where: { accountId: starter.id } })).toBeNull();
+            expect(pending).toBeTruthy();
+            // That browser holds the sponsor's session, never the starter's proof.
+            expect((await confirmGitHubClaim(app, pending, { headers: sponsor.headers })).statusCode).toBe(404);
+            expect(await db.supporterRecord.findMany()).toEqual([]);
+
+            // An attacker cannot have the completion delivered to an address they read.
+            const redirected = await app.inject({
+                method: "POST", url: "/v1/supporter/github/start", headers: starter.headers,
+                payload: { returnUrl: "https://attacker.example/settings/plan" },
+            });
+            expect(redirected.statusCode).toBe(400);
+        }, realAuth);
+    });
+
+    it("lets only the detached record's code complete a code-started GitHub claim", async () => {
+        const code = "d".repeat(32);
+        const someone = await createSupporterAccount();
+        const { id } = await db.supporterRecord.create({ data: { code, number: 4, grantedAt: new Date(), kind: "supporter_once" } });
+        mockGitHub(() => ({ nodes: [{ isActive: true, isOneTimePayment: false, sponsorable: { login: "happier-dev" } }] }));
+        await withAuthenticatedTestApp(registerCloudRoutes, async (app) => {
+            const { pending } = await completeGitHubConsent(app, { payload: { code, publishGitHubLogin: true } });
+            expect((await db.supporterRecord.findUniqueOrThrow({ where: { id } })).githubLogin).toBeNull();
+            expect(pending).toBeTruthy();
+            expect((await confirmGitHubClaim(app, pending, {})).statusCode).not.toBe(200);
+            expect((await confirmGitHubClaim(app, pending, { code: "e".repeat(32) })).statusCode).toBe(404);
+            expect((await confirmGitHubClaim(app, pending, { headers: someone.headers })).statusCode).toBe(404);
+            expect((await db.supporterRecord.findUniqueOrThrow({ where: { id } })).githubLogin).toBeNull();
+
+            const confirmed = await confirmGitHubClaim(app, pending, { code });
+            expect(confirmed.statusCode).toBe(200);
+            expect(confirmed.json()).toEqual({ linked: "sponsor" });
+            expect(await db.supporterRecord.findUniqueOrThrow({ where: { id } })).toMatchObject({
+                githubLogin: "sponsorone", kind: "supporter_once", accountId: null,
+            });
         }, realAuth);
     });
 
