@@ -77,7 +77,9 @@ started in the goose terminal or desktop app.
 ## When it goes wrong
 
 - Run `goose --version` in the same environment as the Happier daemon. If goose
-  is installed somewhere unusual, set `HAPPIER_GOOSE_PATH` to the binary.
+  is installed somewhere unusual, set `HAPPIER_GOOSE_PATH` to the binary. This
+  includes a `GOOSE_BIN_DIR` outside your `PATH`: goose's installer honours it,
+  and Happier only looks in `PATH` and `~/.local/bin`.
 - Run `goose configure` again if sessions fail with a provider or credential
   error, and confirm `goose session` works on its own.
 - If a model is missing, confirm that goose lists it for your provider.
