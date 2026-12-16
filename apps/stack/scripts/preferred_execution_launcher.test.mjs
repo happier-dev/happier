@@ -1213,6 +1213,10 @@ test('private worktree payloads reuse worker dependencies and resolve their own 
   skip: process.platform !== 'linux',
 }, async t => {
   const fixture = await runtimeAdmissionTransportFixture(t);
+  // This worker runs on the test host. It needs room only for the fixture,
+  // without the production mirror's additional free-space reservation.
+  for (const target of fixture.config.targets) delete target.hostDiskFloorBytes;
+  await writeFile(fixture.configPath, JSON.stringify(fixture.config));
   const controller = await isolatedRoutingController(fixture);
   await Promise.all(Object.values(fixture.workers).map(worker => worker.pressure.release()));
   // This journey executes the real worker custody, which consumes its own
@@ -1271,7 +1275,7 @@ process.exitCode = Number(process.env.READER_EXIT || 0);
     starved: { state: 'ready' }, roomy: { state: 'ready' },
   } }));
   for (const command of [['pnpm', 'exec', 'node', 'reader.mjs'], ['node', '--test', 'runtime.test.mjs'],
-    ['node', '--test', 'reader.test.mjs'], ['tsrs', '--noEmit']]) for (const exit of [0, 7]) {
+    ['node', '--test', 'reader.test.mjs'], ['tsrs', '--noEmit', '--allowJs', 'reader.mjs']]) for (const exit of [0, 7]) {
     const result = spawnSync('/bin/sh', [controller, `--repo=${privateRepo}`, '--allow-target', '--target=starved', `--env=READER_EXIT=${exit}`, '--', ...command], {
       ...fixture.invocation, cwd: privateRepo,
     });
@@ -1282,6 +1286,28 @@ process.exitCode = Number(process.env.READER_EXIT || 0);
     await assert.rejects(lstat(join(replica, 'node_modules')), { code: 'ENOENT' });
   }
   assert.equal(await readFile(join(workerRepo, 'apps/example/index.cjs'), 'utf8'), 'module.exports = "worker";\n');
+
+  // An older Yarn checkout owns its installation. Its process imports must
+  // work before the worker has created the first workspace link.
+  for (const root of [privateRepo, replica]) {
+    await writeFile(join(root, 'package.json'), JSON.stringify({ packageManager: 'yarn@1.22.22', workspaces: ['apps/*'] }));
+    await writeFile(join(root, 'yarn.lock'), '');
+    await writeFile(join(root, 'packages/cli-common/package.json'), JSON.stringify({
+      name: '@happier-dev/cli-common', exports: { './processInstance': './processInstance.mjs' },
+    }));
+    await writeFile(join(root, 'packages/cli-common/processInstance.mjs'), 'export const instance = "legacy";');
+    await writeFile(join(root, 'apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs'), `
+      import { writeFileSync } from 'node:fs';
+      import { instance } from '@happier-dev/cli-common/processInstance';
+      writeFileSync('prepared', instance);
+    `);
+  }
+  const legacy = spawnSync('/bin/sh', [controller, `--repo=${privateRepo}`, '--allow-target', '--target=starved',
+    '--', 'node', '-e', 'console.log(require("node:fs").readFileSync("prepared", "utf8"))'],
+  { ...fixture.invocation, cwd: privateRepo });
+  assert.equal(legacy.status, 0, legacy.stderr + legacy.stdout);
+  assert.match(legacy.stdout, /legacy/);
+  await assert.rejects(access(join(privateRepo, 'prepared')), { code: 'ENOENT' });
 });
 
 test('native remote dispatch carries its completed duration history into broker overruns', { skip: process.platform !== 'linux', timeout: 60_000 }, async t => {
@@ -5750,8 +5776,8 @@ test('Yarn workspace validation receives the remote workload governor', async (t
   });
 
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /hstack-exec.*--local --/s,
-    'Linux resolves worker allowances on the executing host, not the controller');
+  assert.doesNotMatch(result.stdout, /hstack-exec.*--local --/s,
+    'the admitted Yarn command must run under its worker grant without redispatch');
   assert.doesNotMatch(result.stdout, /export VITEST_MAX_THREADS=|export VITEST_MAX_FORKS=/);
   assert.match(result.stdout, /hstack-exec.*--heavyweight-admission/s);
   for (const argument of ['yarn', 'workspace', '@happier-dev/app', 'test:local', 'fixture.test.ts']) {

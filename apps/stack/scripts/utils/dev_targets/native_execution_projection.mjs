@@ -138,7 +138,7 @@ async function prepareCommandRepositorySource(repository) {
 export async function prepareCommandRepository(options) {
   const { configPath, repoRoot, executorRepoRoot, targetName = '', synchronize = true, env = process.env } = options;
   const repository = resolve(repoRoot);
-  const { directory, path, outputPath, config } = await withCommandReplicaLifecycle({
+  const { directory, path, outputPath, config, yarnPredecessor } = await withCommandReplicaLifecycle({
     stackDir: dirname(configPath), sourceDirs: [repository], env,
   }, () => prepareCommandRepositoryProjection(options));
   // Removed sibling worktrees are retired off this dispatch's path.
@@ -157,7 +157,7 @@ export async function prepareCommandRepository(options) {
       executorSourceDir: resolve(executorRepoRoot), executorStackBaseDir: dirname(configPath),
     }));
   }
-  return { path, outputPath, config, excludedTargets };
+  return { path, outputPath, config, excludedTargets, yarnPredecessor };
 }
 
 async function prepareCommandRepositoryProjection({ configPath, repoRoot, executorRepoRoot, env = process.env }) {
@@ -165,7 +165,8 @@ async function prepareCommandRepositoryProjection({ configPath, repoRoot, execut
   // Source identity must be checked before creating a replica or state directory.
   const manifest = JSON.parse(await readFile(join(repository, 'package.json'), 'utf8'));
   await readWorkspacePatterns(repository);
-  await readFile(join(repository, isYarnWorkspace(manifest) ? 'yarn.lock' : 'pnpm-lock.yaml'), 'utf8');
+  const yarnPredecessor = isYarnWorkspace(manifest);
+  await readFile(join(repository, yarnPredecessor ? 'yarn.lock' : 'pnpm-lock.yaml'), 'utf8');
   const parentConfig = JSON.parse(await readFile(configPath, 'utf8'));
   // Keep Mutagen's Unix socket below the platform path limit just as the
   // producer stack does; an extra directory ladder can exceed it here.
@@ -200,7 +201,7 @@ async function prepareCommandRepositoryProjection({ configPath, repoRoot, execut
   await utimes(path, admittedAt, admittedAt);
   await writeNativeExecutionProjection({ configPath: path, outputPath, repoRoot: repository, skipUnchanged: true, env });
   await prepareCommandRepositorySource(repository);
-  return { directory, path, outputPath, config };
+  return { directory, path, outputPath, config, yarnPredecessor };
 }
 
 export async function writeNativeExecutionProjection({ configPath, outputPath, repoRoot = '', skipUnchanged = false, env = process.env }) {

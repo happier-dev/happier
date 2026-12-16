@@ -550,6 +550,15 @@ run_local() {
     export HAPPIER_RUNTIME_BUILD_WORKER_NAME
   fi
   resolve_command_policy "$@"
+  # Explicit local runs and controllers without configuration have no projection.
+  if [ -n "$command_repo_root" ] && [ -z "$yarn_predecessor" ] && sibling_basis_needs_bootstrap; then
+    yarn_predecessor=$(run_dependency_free_node --input-type=module -e '
+      import { readFile } from "node:fs/promises";
+      import { pathToFileURL } from "node:url";
+      const { isYarnWorkspace } = await import(pathToFileURL(process.argv[1]));
+      console.log(Number(isYarnWorkspace(JSON.parse(await readFile(process.argv[2], "utf8")))));
+    ' "$script_dir/../scripts/utils/proc/workspace_package_manifests.mjs" "$command_repo_root/package.json") || exit $?
+  fi
   if [ "$yarn_predecessor" = 1 ] && sibling_basis_needs_bootstrap; then
     printf '%s\n' '[preferred-execution] HSTACK_WORKER_REQUIRED: Yarn sibling preparation requires a worker. Omit --local and check hstack dev-targets status. No controller install was attempted.' >&2
     exit 75
@@ -1038,15 +1047,7 @@ validate_launcher_payload() {
   esac
 }
 
-yarn_predecessor=0
-if [ -n "$command_repo_root" ]; then
-  yarn_predecessor=$(run_dependency_free_node --input-type=module -e '
-    import { readFile } from "node:fs/promises";
-    import { pathToFileURL } from "node:url";
-    const { isYarnWorkspace } = await import(pathToFileURL(process.argv[1]));
-    console.log(Number(isYarnWorkspace(JSON.parse(await readFile(process.argv[2], "utf8")))));
-  ' "$script_dir/../scripts/utils/proc/workspace_package_manifests.mjs" "$command_repo_root/package.json") || exit $?
-fi
+yarn_predecessor=
 
 if [ "${1-}" = --local ]; then
   if [ -n "$explicit_target" ]; then
@@ -1296,12 +1297,14 @@ if [ -n "$command_repo_root" ]; then
   # Re-entry must precede replica preparation, so it does not bootstrap twice.
   ensure_launcher_control_scope "$@"
   command_executor_config_path=$config_path
-  node --input-type=module -e '
+  yarn_predecessor=$(node --input-type=module -e '
+    import { writeSync } from "node:fs";
     const { pathToFileURL } = await import("node:url");
     const { prepareCommandRepository } = await import(pathToFileURL(process.argv[4]).href);
-    await prepareCommandRepository({ configPath: process.argv[1], executorRepoRoot: process.argv[2],
+    const { yarnPredecessor } = await prepareCommandRepository({ configPath: process.argv[1], executorRepoRoot: process.argv[2],
       repoRoot: process.argv[3], synchronize: false });
-  ' "$config_path" "$executor_repo_root" "$command_repo_root" "$projection_generator" || exit $?
+    writeSync(3, String(Number(yarnPredecessor)));
+  ' "$config_path" "$executor_repo_root" "$command_repo_root" "$projection_generator" 3>&1 1>&2) || exit $?
   config_path="$(dirname -- "$config_path")/commands-${command_repo_root##*/}/dev-targets.json"
   projection_path="$(dirname -- "$config_path")/dev-target-exec-v1.sh"
   repo_root=$command_repo_root
