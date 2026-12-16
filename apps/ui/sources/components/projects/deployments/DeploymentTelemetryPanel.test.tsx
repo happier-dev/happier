@@ -904,7 +904,12 @@ describe('Environment Telemetry tabs', () => {
     let repeatedQueryReads = 0;
     const reads = { ...capture, async trace(...args: Parameters<typeof capture.trace>) {
       const trace = await capture.trace(...args);
-      return { ...trace, get repeatedQueries() { repeatedQueryReads++; return trace.repeatedQueries; } };
+      return new Proxy(trace, {
+        get(target, property, receiver) {
+          if (property === 'repeatedQueries') repeatedQueryReads++;
+          return Reflect.get(target, property, receiver);
+        },
+      });
     } };
     const screen = await renderScreen(<AppPresentationPlatformProvider><CoreCollectionScope>
       <TelemetryRequestDetail reads={reads} lifetime={lifetime} active request={request} locale="en" />
