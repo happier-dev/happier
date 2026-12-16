@@ -13738,7 +13738,12 @@ export async function startDaemonSessionControlRuntime(
               const minimumVersion = demand.kind === 'session_settings' ? demand.minimumVersion ?? undefined : undefined;
               if (!requester) return unavailable;
               const [refreshed, { projectProtectedSessionLiveSettings, projectProtectedSessionRunSettings }] = await Promise.all([
-                bootstrap.refreshAccountSettings(minimumVersion, context.signal),
+                bootstrap.refreshAccountSettings(minimumVersion, context.signal).catch(async (error: unknown) => {
+                  // Home has not caught up with the announced version: the same typed refusal as the version check below.
+                  const { isAccountSettingsStaleError } = await import('@/settings/accountSettings/accountSettingsRefreshError');
+                  if (isAccountSettingsStaleError(error)) return false;
+                  throw error;
+                }),
                 import('@/agent/runtime/lifecycle/sessionHostRequesterSettings'),
               ]);
               if (!refreshed) return unavailable;
@@ -13748,7 +13753,9 @@ export async function startDaemonSessionControlRuntime(
               if (!await bootstrap.isCurrent(context.signal) || !await isCurrent()) return unavailable;
               return { ok: true as const, result: { kind: 'admitted_facts' as const, facts: {
                 ...(demand.kind === 'session_settings'
-                  ? { kind: 'session_settings' as const, settings: projectProtectedSessionLiveSettings(settings) }
+                  ? { kind: 'session_settings' as const, settings: projectProtectedSessionLiveSettings({
+                    ...settings, settingsWithheld: bootstrap.settingsWithheld,
+                  }) }
                   : { kind: 'execution_run_settings' as const, settings: projectProtectedSessionRunSettings({
                     settings: settings.settings, settingsWithheld: bootstrap.settingsWithheld,
                   }) }),

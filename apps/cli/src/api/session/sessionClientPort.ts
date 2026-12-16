@@ -1,3 +1,4 @@
+import type { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import type { RpcHandlerManagerLike } from '@/api/rpc/types';
 import type { QuestionSessionSnapshot } from '@/agent/permissions/sessionQuestionManager';
 import type { ACPMessageData, ACPProvider, SessionEventMessage } from './sessionMessageTypes';
@@ -51,7 +52,8 @@ export type MaterializeNextPendingResult =
   | { type: 'retryable_transport'; retryAfterMs?: number }
   | { type: 'unsupported'; code: 'session_input_target_update_required' }
   | { type: 'auth_failure' }
-  | { type: 'deferred'; reason: 'supervisor_offline' | 'supervisor_auth_failed' | 'runtime_activity_active' | 'runtime_activity_unknown' | 'waiting_for_quota_reset' };
+  | { type: 'deferred'; reason: 'supervisor_offline' | 'supervisor_auth_failed' | 'runtime_activity_active' | 'runtime_activity_unknown' | 'waiting_for_quota_reset'
+      | typeof REQUESTER_ADMITTED_FACTS_UNAVAILABLE };
 
 export type PendingMaterializationDiagnosticPhase =
   | 'materialize.pending_snapshot'

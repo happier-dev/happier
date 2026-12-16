@@ -15,6 +15,7 @@ export const ProtectedSessionLiveSettingsSchema = lazyZodSchema(() => z.strictOb
   settingsVersion: revision,
   sessionPendingQueueDeliveryTiming: ACCOUNT_SETTING_ARTIFACTS.shape.sessionPendingQueueDeliveryTiming,
   readyIncludeMessageText: z.boolean(),
+  coordinationAutonomousCheckIn: z.optional(ACCOUNT_SETTING_ARTIFACTS.shape.coordinationAutonomousCheckIn),
 }));
 
 export type ProtectedSessionLiveSettings = z.infer<typeof ProtectedSessionLiveSettingsSchema>;
@@ -43,12 +44,18 @@ export function projectProtectedSessionRunSettings({ settings, settingsWithheld 
   };
 }
 
-export function projectProtectedSessionLiveSettings(snapshot: Pick<ActiveAccountSettingsSnapshot,
-  'settingsVersion' | 'settings'>): ProtectedSessionLiveSettings {
+export function projectProtectedSessionLiveSettings(snapshot: Readonly<{
+  settingsVersion: number;
+  settings: Pick<ActiveAccountSettingsSnapshot['settings'], 'sessionPendingQueueDeliveryTiming' | 'notificationsSettingsV1'>
+    & Pick<ProtectedSessionLiveSettings, 'coordinationAutonomousCheckIn'>;
+  settingsWithheld?: true;
+}>): ProtectedSessionLiveSettings {
   return {
     settingsVersion: snapshot.settingsVersion,
     sessionPendingQueueDeliveryTiming: snapshot.settings.sessionPendingQueueDeliveryTiming,
     readyIncludeMessageText: snapshot.settings.notificationsSettingsV1.readyIncludeMessageText,
+    ...(!snapshot.settingsWithheld && snapshot.settings.coordinationAutonomousCheckIn
+      ? { coordinationAutonomousCheckIn: snapshot.settings.coordinationAutonomousCheckIn } : {}),
   };
 }
 
@@ -68,6 +75,7 @@ export const SessionHostRequesterSettingsSchema = lazyZodSchema(() => {
         backendEnabledByTargetKey: z.optional(fields.backendEnabledByTargetKey),
         sessionDefaultPermissionModeByTargetKey: z.optional(fields.sessionDefaultPermissionModeByTargetKey),
         sessionPendingQueueDeliveryTiming: z.optional(fields.sessionPendingQueueDeliveryTiming),
+        coordinationAutonomousCheckIn: z.optional(fields.coordinationAutonomousCheckIn),
         notificationsSettingsV1: z.optional(z.strictObject({ readyIncludeMessageText: z.boolean() })),
       }),
     })),
@@ -81,18 +89,21 @@ export function projectSessionHostRequesterSettings(
   scope: Omit<SessionHostRequesterSettings, 'admitted'>,
   snapshot: ActiveAccountSettingsSnapshot | null | undefined,
   target: BackendTargetRefV2Input,
+  settingsWithheld?: true,
 ): SessionHostRequesterSettings {
   if (snapshot?.source !== 'network') return scope;
   const targetKey = readBackendTargetKeyV2(target);
   const backendEnabled = readAccountSettingValueForBackendTarget(snapshot.settings, 'backendEnabledByTargetKey', target);
   const permissionMode = readAccountSettingValueForBackendTarget(snapshot.settings, 'sessionDefaultPermissionModeByTargetKey', target);
-  const { settingsVersion, sessionPendingQueueDeliveryTiming, readyIncludeMessageText } = projectProtectedSessionLiveSettings(snapshot);
+  const { settingsVersion, sessionPendingQueueDeliveryTiming, readyIncludeMessageText, coordinationAutonomousCheckIn } =
+    projectProtectedSessionLiveSettings({ ...snapshot, settingsWithheld });
   return SessionHostRequesterSettingsSchema.parse({
     ...scope,
     admitted: { version: settingsVersion, loadedAtMs: snapshot.loadedAtMs, values: {
       ...(targetKey && backendEnabled !== undefined ? { backendEnabledByTargetKey: { [targetKey]: backendEnabled } } : {}),
       ...(targetKey && permissionMode !== undefined ? { sessionDefaultPermissionModeByTargetKey: { [targetKey]: permissionMode } } : {}),
       sessionPendingQueueDeliveryTiming,
+      ...(coordinationAutonomousCheckIn ? { coordinationAutonomousCheckIn } : {}),
       notificationsSettingsV1: { readyIncludeMessageText },
     } },
   });

@@ -95,7 +95,13 @@ export const handleSessionHostCliCommand: CommandHandler = async (context) => {
               if (scope) {
                 scope.protectedRequesterLaunch = {
                   projection: settings,
-                  ...(accountSettingsContext ? { initialLiveSettings: projectProtectedSessionLiveSettings(accountSettingsContext) } : {}),
+                  ...(accountSettingsContext ? { initialLiveSettings: projectProtectedSessionLiveSettings({
+                    ...accountSettingsContext,
+                    settings: {
+                      ...accountSettingsContext.settings,
+                      coordinationAutonomousCheckIn: settings.admitted?.values.coordinationAutonomousCheckIn,
+                    },
+                  }) } : {}),
                 };
               }
               return await dispatch({

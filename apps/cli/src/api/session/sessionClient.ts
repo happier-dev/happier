@@ -82,6 +82,9 @@ import {
     type SessionMetadataMutationContext,
 } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { classifyTransportErrorToProbeResult } from '@/api/connection/classifyTransportErrorToProbeResult';
+import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import { SessionInputDispatchAdmissionError } from './sessionInputDispatchAdmissionError';
 import type { ACPMessageData, ACPProvider, SessionEventMessage } from './sessionMessageTypes';
 import {
     DEFAULT_MANAGED_CONNECTION_POLICY,
@@ -705,6 +708,7 @@ export class ApiSessionClient extends EventEmitter {
     private readonly protectedSettingsAccountId: string | undefined;
     private readonly readProtectedSessionSettings: ApiSessionClientOptions['readProtectedSessionSettings'];
     private protectedSessionSettings: ProtectedSessionLiveSettings | null;
+    private protectedSettingsRefusal?: SessionInputDispatchAdmissionError;
     private protectedSettingsRefreshAbort: AbortController | null = null;
     /** One Home read that confirms disk-started Settings for current-authority readers. */
     private cachedAccountSettingsConfirmation: Promise<boolean> | null = null;
@@ -2570,6 +2574,7 @@ export class ApiSessionClient extends EventEmitter {
         this.accountSettingsHighestObservedVersion = version;
         const epoch = this.sessionConnectionEpoch;
         this.protectedSettingsRefreshAbort?.abort();
+        this.protectedSettingsRefusal = undefined;
         const attempt = new AbortController();
         this.protectedSettingsRefreshAbort = attempt;
         const signal = AbortSignal.any([attempt.signal, this.socketAckAbortController.signal]);
@@ -2585,8 +2590,13 @@ export class ApiSessionClient extends EventEmitter {
             this.protectedSessionSettings = settings;
             this.accountSettingsHighestObservedVersion = settings.settingsVersion;
             return true;
-        }).catch(() => {
-            if (isCurrent()) logger.warnLocalFile('[accountSettings] Protected Session Settings refresh failed');
+        }).catch((error: unknown) => {
+            if (isCurrent()) {
+                if (error instanceof PluginError && error.code === REQUESTER_ADMITTED_FACTS_UNAVAILABLE) {
+                    this.protectedSettingsRefusal = SessionInputDispatchAdmissionError.requesterSettingsUnavailable(error);
+                }
+                logger.warnLocalFile('[accountSettings] Protected Session Settings refresh failed');
+            }
             return false;
         });
         this.accountSettingsSyncBarrier = current;
@@ -2876,6 +2886,27 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     private async readCurrentAutonomousCheckIn(originatingDiscussion?: DiscussionAddressV1) {
+        if (!this.supportsSessionFollowWakeAdmission() || !this.hasOwnerMetadataAuthority()
+            || originatingDiscussion && !this.readDiscussionAutonomousCheckIn) return null;
+        const readOverride = async () => originatingDiscussion
+            ? await this.readDiscussionAutonomousCheckIn?.(originatingDiscussion) : undefined;
+        const protectedSettings = this.getProtectedSessionSettings();
+        if (protectedSettings !== undefined) {
+            const preference = protectedSettings?.coordinationAutonomousCheckIn;
+            if (this.closed) return null;
+            if (!preference) {
+                if (this.protectedSettingsRefusal) throw this.protectedSettingsRefusal;
+                if (protectedSettings) throw SessionInputDispatchAdmissionError.requesterSettingsUnavailable();
+                return null;
+            }
+            try {
+                const override = await readOverride();
+                if (override === null || this.closed || this.getProtectedSessionSettings() !== protectedSettings) return null;
+                return { afterTurns: resolveAutonomousExchangeAfterTurnsV1(preference.afterTurns, override) };
+            } catch {
+                return null;
+            }
+        }
         const credentials = await this.readCurrentOwnerCredentials();
         let snapshot = getActiveAccountSettingsSnapshot();
         if (credentials && snapshot?.source === 'cache' && this.accountSettingsSyncBarrier === null
@@ -2884,15 +2915,11 @@ export class ApiSessionClient extends EventEmitter {
             snapshot = getActiveAccountSettingsSnapshot();
         }
         if (!credentials || !snapshot || snapshot.source !== 'network'
-            || !this.supportsSessionFollowWakeAdmission()
             || this.accountSettingsSyncBarrier !== null
-            || !this.hasOwnerMetadataAuthority()
-            || snapshot.scopeKey !== resolveAccountSettingsScopeKey(credentials)
-            || originatingDiscussion && !this.readDiscussionAutonomousCheckIn) return null;
+            || snapshot.scopeKey !== resolveAccountSettingsScopeKey(credentials)) return null;
         const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
         try {
-            const override = originatingDiscussion && this.readDiscussionAutonomousCheckIn
-                ? await this.readDiscussionAutonomousCheckIn(originatingDiscussion) : undefined;
+            const override = await readOverride();
             if (override === null || this.closed || this.accountSettingsSyncBarrier !== null
                 || getActiveAccountSettingsSnapshotLifetimeToken() !== lifetimeToken
                 || accountSettingsKeysChanged(snapshot, getActiveAccountSettingsSnapshot(), {

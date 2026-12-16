@@ -57,6 +57,7 @@ export type SessionProviderInputConsumerSession = Readonly<{
 }>;
 
 export type DrainPendingStoppedReason =
+  | typeof import('@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol').REQUESTER_ADMITTED_FACTS_UNAVAILABLE
   | 'action_required'
   | 'aborted'
   | 'auth_failure'

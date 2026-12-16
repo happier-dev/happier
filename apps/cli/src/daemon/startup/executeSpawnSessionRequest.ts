@@ -2268,7 +2268,7 @@ export async function executeSpawnSessionRequest(
                 launchSignal,
                 launchCorrelation: { requestId: diagnosticRequestId, operationId: diagnosticOperationId },
                 ...(requesterSettings ? { sessionHostRequesterSettings: projectSessionHostRequesterSettings(
-                    requesterSettings, requesterRuntime?.readAccountSettingsSnapshot(), effectiveBackendTargetV2,
+                    requesterSettings, requesterRuntime?.readAccountSettingsSnapshot(), effectiveBackendTargetV2, protectedBootstrap?.settingsWithheld,
                 ) } : {}),
                 ...(sessionHostProtectedCurrentness ? { sessionHostProtectedCurrentness } : {}),
                 ...(birthAccountCheckpoint && committedLaunchSession?.created ? {

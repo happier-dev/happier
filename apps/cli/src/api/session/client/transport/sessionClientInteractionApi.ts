@@ -67,6 +67,7 @@ import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/proto
 import { isFollowDeliveryMutedV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { readSessionDeliveryMutedScopes } from '@/api/sessionDeliveryMuteTransport';
 import { findTranscriptEncryptedMessageByLocalIdV2 } from '../../transcriptMessageLookup';
+import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { SessionInputDispatchAdmissionError } from '../../sessionInputDispatchAdmissionError';
 import type { DiscussionAddressingV1, DiscussionAddressV1 } from '@happier-dev/protocol/discussions/references';
 
@@ -202,6 +203,7 @@ type ReconciledPendingInput =
     | Readonly<{ status: 'admitted'; message: PendingQueueMaterializedMessage }>
     | Readonly<{ status: 'rejected'; code?: SessionInputAdmissionRejectionCodeV1 }>
     | Readonly<{ status: 'held' }>
+    | Readonly<{ status: typeof REQUESTER_ADMITTED_FACTS_UNAVAILABLE; error: SessionInputDispatchAdmissionError }>
     | Readonly<{ status: 'outcomeUnknown' }>
     // Stored content this Session key cannot open. Opening is deterministic, so
     // only a different key can change the outcome.
@@ -435,14 +437,19 @@ async function reconcileProtectedPendingInput(params: Readonly<{
     const originatingDiscussion = causeOrigin?.kind === 'discussion' ? causeOrigin.discussion
         : request.discussionAddressing ? { serverId: params.serverId, discussionId: request.discussionAddressing.discussionId }
         : undefined;
-    const autonomousCheckIn = settledAuthority
-        ? undefined
-        : await params.readCurrentAutonomousCheckIn?.(originatingDiscussion);
+    const mustReadAutonomousCheckIn = !settledAuthority && request.sourceSession && !(request.v === 1 && request.returnedAnswer);
+    const autonomousCheckIn = settledAuthority ? undefined : await params.readCurrentAutonomousCheckIn?.(originatingDiscussion)
+        .catch((error: unknown) => {
+            if (error instanceof SessionInputDispatchAdmissionError && error.code === REQUESTER_ADMITTED_FACTS_UNAVAILABLE) return error;
+            throw error;
+        });
     // A missing current preference must not block a person's input or an
-    // informational returned answer. Their later autonomous child can initialize
-    // the original root when current Account authority becomes available.
-    if (!settledAuthority && request.sourceSession && !(request.v === 1 && request.returnedAnswer) && !autonomousCheckIn) {
-        return { status: 'outcomeUnknown' };
+    // informational returned answer.
+    if (mustReadAutonomousCheckIn) {
+        if (autonomousCheckIn instanceof SessionInputDispatchAdmissionError) {
+            return { status: REQUESTER_ADMITTED_FACTS_UNAVAILABLE, error: autonomousCheckIn };
+        }
+        if (!autonomousCheckIn) return { status: 'outcomeUnknown' };
     }
     const finalPayload = settledAuthority ? payload : {
         ...payload,
@@ -470,7 +477,8 @@ async function reconcileProtectedPendingInput(params: Readonly<{
             }
             : null;
     if (!finalContent) return { status: 'outcomeUnknown' };
-    const validation = buildInputSettlementValidation(request, autonomousCheckIn ?? undefined);
+    const validation = buildInputSettlementValidation(request,
+        autonomousCheckIn instanceof SessionInputDispatchAdmissionError ? undefined : autonomousCheckIn ?? undefined);
     const result = await settlePendingQueueV2Admission({
         signal: params.signal,
         socket: params.socket,
@@ -871,6 +879,9 @@ export function createSessionClientInteractionApi(
                     undecryptablePending.localIds.add(localId);
                 }
                 return { didMaterialize: false, result: { type: 'no_pending' } };
+            }
+            if (reconciled.status === REQUESTER_ADMITTED_FACTS_UNAVAILABLE) {
+                return { didMaterialize: false, result: { type: 'deferred', reason: reconciled.status } };
             }
             if (reconciled.status === 'outcomeUnknown') {
                 return {
@@ -1491,6 +1502,7 @@ export function createSessionClientInteractionApi(
             // Pending has already retired this exact original. A definite
             // withdrawal is neither a provider failure nor a new settlement.
             if (result.status === 'rejected' && result.code === 'session_input_cancelled') return 'withdrawn';
+            if (result.status === REQUESTER_ADMITTED_FACTS_UNAVAILABLE) throw result.error;
             return result.status === 'legacy' ? 'rejected' : result.status === 'undecryptable' ? 'outcomeUnknown' : result.status;
         },
 

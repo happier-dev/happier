@@ -2,6 +2,7 @@ import { createTestApiSessionClient } from '@/testkit/backends/createTestApiSess
 import { createAccountSessionClientTransport } from '@/api/client/createAccountSessionClientTransport';
 import { createSessionSocketTransport } from '@/api/session/connection/createSessionSocketTransport';
 import axios from 'axios';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot, commitActiveAccountSettingsSnapshot,
@@ -127,6 +128,77 @@ describe('ApiSessionClient live account settings convergence', () => {
             return path.includes('/account/settings') || path === '/v2/changes';
         })).toEqual([]);
         expect(getActiveAccountSettingsSnapshot()).toBeNull();
+    });
+
+    it('settles causal input with the protected requester preference and holds when it is unavailable', async () => {
+        const credentials = { token: 'fake-token', encryption: null } as const;
+        let refreshFailure: Error | undefined;
+        const projection = {
+            settingsVersion: 4, sessionPendingQueueDeliveryTiming: 'after_foreground_ready' as const,
+            readyIncludeMessageText: false, coordinationAutonomousCheckIn: { afterTurns: 9 },
+        };
+        const { client, userSocket, sessionSocket } = createClient({
+            authenticatedAccountId: 'requester',
+            metadataAuthority: { kind: 'owner', credentials, readCurrentCredentials: async () => credentials },
+            initialProtectedSessionSettings: projection,
+            readProtectedSessionSettings: async () => {
+                if (refreshFailure) throw refreshFailure;
+                return projection;
+            },
+            getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+                features: { sessions: { enabled: true, autonomousExchange: { enabled: true } } }, capabilities: {},
+            }) }),
+        });
+        await vi.waitFor(() => expect((client as never as { currentConnectionState: { phase: string } }).currentConnectionState.phase).toBe('online'));
+        expect(client.getProtectedSessionSettings()).toEqual(projection);
+        const localId = 'causal-input';
+        const content = { role: 'user', content: { type: 'text', text: 'Reply to the sender' }, meta: {
+            happierProvenanceV1: { v: 1, kind: 'host', producer: 'sessionAction' },
+            happierInputRequestV1: { v: 1, producer: 'sessionAction', caller: { kind: 'host' },
+                sourceSession: { sourceSessionId: 'sender', sourceTurnId: 'turn', via: 'action' },
+                replyIntent: { mode: 'wait' }, permission: {} },
+        } };
+        const session = createMockSession();
+        const finalContent = { t: 'encrypted', c: encodeBase64(encrypt(session.encryptionKey, session.encryptionVariant, content)) };
+        const reads = vi.spyOn(axios, 'get').mockImplementation(async url => {
+            const path = new URL(String(url)).pathname;
+            if (path.endsWith('/delivery-mutes')) return { status: 200, data: { scopes: [] } };
+            if (path.includes('/messages/by-local-id/')) return { status: 200, data: { message: {
+                id: 'causal-message', seq: 9, localId, messageRole: 'user', createdAt: 1000, updatedAt: 1000,
+                content: finalContent, inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine' },
+            } } };
+            throw new Error('Unexpected protected runner HTTP read');
+        });
+        sessionSocket.emitWithAck.mockImplementation(async (event: string) => {
+            if (event === 'session-pending-admission-settlement-v1') return { v: 1, result: { status: 'alreadyAccepted', localId } };
+            throw new Error('Unexpected protected runner socket event');
+        });
+        const reconcile = () => client.reconcileSessionInputForProviderDispatch({ localId, signal: new AbortController().signal });
+        expect(getActiveAccountSettingsSnapshot()).toBeNull();
+        await expect(reconcile()).resolves.toBe('admitted');
+        expect(sessionSocket.emitWithAck).toHaveBeenCalledWith('session-pending-admission-settlement-v1',
+            expect.objectContaining({ decision: expect.objectContaining({ kind: 'admit',
+                validation: expect.objectContaining({ autonomousCheckIn: { afterTurns: 9 } }),
+            }) }));
+
+        // A refresh refusal retains the barrier. A different installation Account
+        // is deliberately present and cannot be used to retry this input.
+        const installation = { token: 'installation-token', encryption: null } as const;
+        const rawSettings = { coordinationAutonomousCheckIn: { afterTurns: 2 } };
+        setActiveAccountSettingsSnapshot({ source: 'network', rawSettings, settings: accountSettingsParse(rawSettings),
+            settingsVersion: 5, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(installation) });
+        refreshFailure = new PluginError({ code: 'requester_admitted_facts_unavailable', message: 'Requester facts withheld' });
+        userSocket.trigger('update', update({ t: 'account-settings-changed', settingsVersion: 5 }, 'withheld-refresh'));
+        await vi.waitFor(() => expect(client.getProtectedSessionSettings()).toBeNull());
+        sessionSocket.emitWithAck.mockClear();
+        await vi.waitFor(async () => await expect(reconcile()).rejects.toMatchObject({
+            code: 'requester_admitted_facts_unavailable', retryable: true,
+        }));
+        refreshFailure = new Error('Requester facts transport disconnected');
+        userSocket.trigger('update', update({ t: 'account-settings-changed', settingsVersion: 6 }, 'unreachable-refresh'));
+        await vi.waitFor(async () => await expect(reconcile()).resolves.toBe('outcomeUnknown'));
+        expect(sessionSocket.emitWithAck).not.toHaveBeenCalledWith('session-pending-admission-settlement-v1', expect.anything());
+        expect(reads.mock.calls.some(([url]) => String(url).includes('/account/settings'))).toBe(false);
     });
 
     it('classifies a live Account hint through the changes owner before demanding unrelated catalogs', async () => {

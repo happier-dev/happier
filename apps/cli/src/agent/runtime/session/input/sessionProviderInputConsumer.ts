@@ -1,3 +1,4 @@
+import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 import type { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
@@ -1225,6 +1226,7 @@ async function materializeNextPendingForDrain(
         return { materialized: 0, stoppedReason: 'auth_failure' };
       }
       if (result.type === 'deferred') {
+        if (result.reason === REQUESTER_ADMITTED_FACTS_UNAVAILABLE) return { materialized: 0, stoppedReason: result.reason };
         if (result.reason === 'supervisor_auth_failed') {
           logTerminalAuthDrainStop(opts, null);
           return { materialized: 0, stoppedReason: 'auth_failure' };
