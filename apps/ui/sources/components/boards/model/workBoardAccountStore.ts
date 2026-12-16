@@ -1,6 +1,7 @@
 import { createWorkBoardArtifactPortV1, buildWorkBoardArtifactHeaderV1, readWorkBoardArtifactSummaryV1, type WorkBoardArtifactTransportV1, type WorkBoardArtifactSummaryV1, type WorkBoardArtifactRevisionV1, type WorkBoardArtifactV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { DEFAULT_WORK_BOARDS_V1, type WorkBoardIntentV1, type WorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import { createWorkBoardSaveQueue, projectDisplayedWorkBoards } from './workBoardSaveQueue';
+import { installPageUnloadGuard } from '@/utils/navigation/pageUnloadGuard';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 export type WorkBoardReadState = Readonly<{ status: 'loading' | 'ready' | 'error'; hasSnapshot: boolean; errorCode?: string }>;
@@ -122,6 +123,14 @@ export function createWorkBoardAccountStore(transport: WorkBoardArtifactTranspor
             : summaries.filter(item => item.id !== id));
         return result;
     } } });
+    // A save can wait on the private-account audience re-read, which a closing page cancels: ask before it closes.
+    // Moving inside the app keeps this queue alive, so only the page itself is guarded.
+    const hasPendingSave = () => queue.getState().pending.length > 0;
+    let releasePage: (() => void) | null = null;
+    queue.subscribe(() => {
+        if (hasPendingSave()) releasePage ??= installPageUnloadGuard(hasPendingSave);
+        else { releasePage?.(); releasePage = null; }
+    });
     const displayedBoards = new Map<string, Readonly<{
         acknowledged: WorkBoardV1 | null; pending: readonly WorkBoardIntentV1[]; board: WorkBoardV1 | null;
     }>>();

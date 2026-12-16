@@ -1,6 +1,7 @@
 import { usePreventRemove } from 'expo-router/build/react-navigation/native/index';
 import * as React from 'react';
 import { useDestinationFocus, useDestinationInstanceKey } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { installPageUnloadGuard } from './pageUnloadGuard';
 import { useActiveUnsavedChangesGuard } from './useActiveUnsavedChangesGuard';
 
 import {
@@ -133,14 +134,6 @@ export function useUnsavedChangesBeforeRemoveGuard(params: Readonly<{
 
     React.useEffect(() => {
         if (!enabled || ignoreRef?.current || !isDirty) return;
-        if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
-
-        const handleBeforeUnload = (event: BeforeUnloadEvent) => {
-            if (ignoreRef?.current || !isDirtyRef.current) return;
-            event.preventDefault();
-            event.returnValue = '';
-        };
-        window.addEventListener('beforeunload', handleBeforeUnload);
-        return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+        return installPageUnloadGuard(() => !ignoreRef?.current && isDirtyRef.current);
     }, [enabled, ignoreRef, isDirty, isDirtyRef]);
 }
