@@ -322,6 +322,7 @@ import { buildApprovalHref } from "@/components/approvals/approvalNavigation";
 import { useOpenManagedMachineStartApprovalId } from "@/hooks/inbox/useOpenManagedMachineStartApprovalId";
 import type { ComposerStructuredInputMention } from "@/sync/domains/input/draftValues/sessionDraftValueTypes";
 import type { StorageState } from "@/sync/store/types";
+import type { StorageSubscriptionScope } from "@/sync/domains/state/storageSubscriptions";
 import { readSessionWorkStatePrimaryItemV1 } from "@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary";
 import { ConnectedServiceIdSchema, type ConnectedAccountServiceKey } from "@happier-dev/protocol/connect/connected-service-bindings";
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from "@happier-dev/protocol/plugins/contribution-identity";
@@ -437,6 +438,8 @@ const EMPTY_SESSION_ROUTE_HIDDEN_SOURCES: readonly never[] = [];
  * Session, so a Session that answers and later idles out would otherwise be
  * reported as one whose message never went.
  */
+const EMPTY_OUTBOUND_HANDOFF_SCOPE: StorageSubscriptionScope = Object.freeze({});
+
 function selectCanonicalOutboundHandoffForLocalId(
     state: StorageState,
     sessionId: string,
@@ -3142,6 +3145,12 @@ export function useSessionComposerController({
     const armedContinuationInputLocalId = activeArmedContinuationOutcome?.kind === 'outcome'
         ? activeArmedContinuationOutcome.localId
         : inSessionAgentPicker.armedContinuationSubmission?.localId ?? null;
+    const armedContinuationInputCustodyScope = React.useMemo<StorageSubscriptionScope>(
+        () => (armedContinuationInputLocalId
+            ? { sessionMessages: [sessionId], sessionPending: [sessionId] }
+            : EMPTY_OUTBOUND_HANDOFF_SCOPE),
+        [armedContinuationInputLocalId, sessionId],
+    );
     const armedContinuationInputCustody = useStorage(
         React.useCallback(
             (state: StorageState) => selectCanonicalOutboundHandoffForLocalId(
@@ -3151,6 +3160,7 @@ export function useSessionComposerController({
             ),
             [armedContinuationInputLocalId, sessionId],
         ),
+        armedContinuationInputCustodyScope,
     );
     const armedContinuationDisposition = React.useMemo(() => {
         if (activeArmedContinuationOutcome === null) return null;
@@ -3718,15 +3728,23 @@ export function useSessionComposerController({
         writeMainAttachmentDrafts,
     ]);
     const appliedArmedContinuationDraftClearRef = React.useRef<string | null>(null);
+    const liveArmedContinuationSubmissionLocalId = liveArmedContinuationSubmission?.localId ?? null;
+    const armedContinuationSubmissionCustodyScope = React.useMemo<StorageSubscriptionScope>(
+        () => (liveArmedContinuationSubmissionLocalId
+            ? { sessionMessages: [sessionId], sessionPending: [sessionId] }
+            : EMPTY_OUTBOUND_HANDOFF_SCOPE),
+        [liveArmedContinuationSubmissionLocalId, sessionId],
+    );
     const armedContinuationSubmissionCustody = useStorage(
         React.useCallback(
             (state: StorageState) => selectCanonicalOutboundHandoffForLocalId(
                 state,
                 sessionId,
-                liveArmedContinuationSubmission?.localId ?? null,
+                liveArmedContinuationSubmissionLocalId,
             ),
-            [liveArmedContinuationSubmission?.localId, sessionId],
+            [liveArmedContinuationSubmissionLocalId, sessionId],
         ),
+        armedContinuationSubmissionCustodyScope,
     );
     React.useEffect(() => {
         // Immediate admission and delayed/remounted custody consume the same

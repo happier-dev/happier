@@ -5,6 +5,8 @@ import { tryRenderWebPortal } from '@/components/ui/popover/portal';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { resolveVerifiedLocalBrowserRecordingCaptureMachineId } from '@/sync/domains/browser/recording/localReverseCaptureOwnership';
 import { useStorage, useAllMachines } from '@/sync/domains/state/storage';
+import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
+import type { StorageState } from '@/sync/store/types';
 import { CurrentSessionPresentationRuntime } from '@/components/sessions/presentation/CurrentSessionPresentationRuntime';
 import { ActionOperationRuntime } from '@/sync/domains/actionOperations/actionOperationRuntime';
 import { resolveDesktopWindowContext } from '@/desktop/window/isDesktopAuxiliaryWindowContext';
@@ -88,8 +90,13 @@ const DeferredDesktopBrowserRecordingForAccount = createDeferredMount<Readonly<{
     };
 });
 
+const PROFILE_ID_SCOPE: StorageSubscriptionScope = Object.freeze({
+    profile: Object.freeze(['id']),
+});
+const selectTrimmedProfileId = (state: StorageState) => state.profile?.id?.trim() || null;
+
 function DesktopBrowserRecordingReverseCaptureRuntimeMount(): React.ReactElement | null {
-    const uiAccountId = useStorage((state) => state.profile?.id?.trim() || null);
+    const uiAccountId = useStorage(selectTrimmedProfileId, PROFILE_ID_SCOPE);
     return uiAccountId ? <DeferredDesktopBrowserRecordingForAccount uiAccountId={uiAccountId} /> : null;
 }
 

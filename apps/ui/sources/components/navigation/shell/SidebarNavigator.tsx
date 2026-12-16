@@ -4,6 +4,8 @@ import * as React from 'react';
 import { Stack, usePathname } from 'expo-router';
 import { View, useWindowDimensions, Platform } from 'react-native';
 import { useActiveServerAccountScope, useLocalSetting, useStorage, useAccountInventoryDemand } from '@/sync/domains/state/storage';
+import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
+import type { StorageState } from '@/sync/store/types';
 import { useSidebarColumnVisible } from './sidebarColumnVisibility';
 import { bindSidebarNavigationScrollHead } from './sidebarNavigationScrollHead';
 import { ResizableDockedPane, type ResizableDockedPaneCommitMeta } from '@/components/ui/panels/ResizableDockedPane';
@@ -60,6 +62,7 @@ import { RetainedActivity } from '@/components/ui/presentation/RetainedActivity'
 
 /** The title strip's trailing Voice node (Top bar mode); one element, so the strip's memo holds. */
 const VOICE_TOP_BAR_TRAILING = <VoiceTopBarPresenceMount />;
+const EMPTY_SIDEBAR_HAS_SESSION_SCOPE: StorageSubscriptionScope = Object.freeze({});
 
 // Like the docked column, a peeked one keeps its wheel and touch scrolling from document scroll locks.
 const stopPeekScrollPropagation = (event: { stopPropagation?: () => void }) => event.stopPropagation?.();
@@ -266,11 +269,21 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
     const presentation = useLocalSetting('navigationPresentation');
     const railShown = presentation === 'rail';
     const automaticRail = railShown && sidebarCollapsed === null;
+    const accountServerId = accountScope?.serverId ?? null;
+    const hasSessionScope = React.useMemo<StorageSubscriptionScope>(
+        () => (automaticRail && accountServerId !== null
+            ? {
+                ordinarySessionListMembershipByServerId: [accountServerId],
+                archivedSessionListMembershipByServerId: [accountServerId],
+            }
+            : EMPTY_SIDEBAR_HAS_SESSION_SCOPE),
+        [accountServerId, automaticRail],
+    );
     // The Account inventory owns membership. Select just existence, so ordinary row updates never redraw chrome.
-    const hasSession = useStorage(React.useCallback(state => automaticRail && accountScope !== null && (
-        (state.ordinarySessionListMembershipByServerId[accountScope.serverId]?.length ?? 0) > 0
-        || (state.archivedSessionListMembershipByServerId[accountScope.serverId]?.length ?? 0) > 0
-    ), [accountScope, automaticRail]));
+    const hasSession = useStorage(React.useCallback((state: StorageState) => automaticRail && accountServerId !== null && (
+        (state.ordinarySessionListMembershipByServerId[accountServerId]?.length ?? 0) > 0
+        || (state.archivedSessionListMembershipByServerId[accountServerId]?.length ?? 0) > 0
+    ), [accountServerId, automaticRail]), hasSessionScope);
     useAccountInventoryDemand(['sessions'], automaticRail);
     const ordinaryColumnVisible = useSidebarColumnVisible(sidebarCollapsed, railShown, hasSession,
         workspacePage ?? pathname, accountScope ? `${accountScope.serverId}:${accountScope.accountId}` : '');

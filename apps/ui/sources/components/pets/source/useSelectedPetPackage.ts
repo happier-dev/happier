@@ -11,19 +11,41 @@ import {
 } from '@/components/pets/source/resolveSelectedPetPackage';
 import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { useStorage, useLocalSetting, useSetting } from '@/sync/domains/state/storage';
+import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
+import type { StorageState } from '@/sync/store/types';
+
+const EMPTY_PET_STORAGE_SCOPE: StorageSubscriptionScope = Object.freeze({});
 
 export function useSelectedPetPackage(): ResolveSelectedPetPackageResult {
     const petsEnabled = useSetting('petsEnabled');
     const petsSelectedPetRef = useSetting('petsSelectedPetRef');
     const petsEnabledOverride = useLocalSetting('petsEnabledOverride');
     const petsSelectedPetOverride = useLocalSetting('petsSelectedPetOverride');
-    const accountPet = useStorage((state) => petsSelectedPetRef.kind === 'accountPet'
-        ? state.accountPetsById[petsSelectedPetRef.accountPetId]
-        : undefined);
-    const localPetSource = useStorage((state) => petsSelectedPetOverride.kind === 'detectedCodexHome'
+    const selectedAccountPetId = petsSelectedPetRef.kind === 'accountPet'
+        ? petsSelectedPetRef.accountPetId
+        : null;
+    const accountPetScope = React.useMemo<StorageSubscriptionScope>(
+        () => (selectedAccountPetId ? { accountPetsById: [selectedAccountPetId] } : EMPTY_PET_STORAGE_SCOPE),
+        [selectedAccountPetId],
+    );
+    const selectAccountPet = React.useCallback(
+        (state: StorageState) => (selectedAccountPetId ? state.accountPetsById[selectedAccountPetId] : undefined),
+        [selectedAccountPetId],
+    );
+    const accountPet = useStorage(selectAccountPet, accountPetScope);
+    const selectedLocalPetSourceKey = petsSelectedPetOverride.kind === 'detectedCodexHome'
         || petsSelectedPetOverride.kind === 'happierManagedLocal'
-        ? state.localPetSourcesBySourceKey[petsSelectedPetOverride.sourceKey]
-        : undefined);
+        ? petsSelectedPetOverride.sourceKey
+        : null;
+    const localPetSourceScope = React.useMemo<StorageSubscriptionScope>(
+        () => (selectedLocalPetSourceKey ? { localPetSourcesBySourceKey: [selectedLocalPetSourceKey] } : EMPTY_PET_STORAGE_SCOPE),
+        [selectedLocalPetSourceKey],
+    );
+    const selectLocalPetSource = React.useCallback(
+        (state: StorageState) => (selectedLocalPetSourceKey ? state.localPetSourcesBySourceKey[selectedLocalPetSourceKey] : undefined),
+        [selectedLocalPetSourceKey],
+    );
+    const localPetSource = useStorage(selectLocalPetSource, localPetSourceScope);
     const companionDecision = useFeatureDecision('pets.companion');
     const syncDecision = useFeatureDecision('pets.sync');
 

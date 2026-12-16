@@ -39,6 +39,8 @@ import { useFoundSkillsCache } from '@/sync/domains/skills/useFoundSkills';
 import { useSkillsLibrary } from '@/sync/domains/skills/useSkillsLibrary';
 import { capabilityDismissalState, usePersistentUiStateValue } from '@/sync/domains/state/persistentUiState';
 import { useStorage } from '@/sync/domains/state/storageStore';
+import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
+import type { StorageState } from '@/sync/store/types';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -51,6 +53,11 @@ import {
   type ScopeMachine,
   type ScopePlace,
 } from './capabilityScopeModel';
+
+const CAPABILITY_SCOPE_CONNECTED_ACCOUNTS_SCOPE: StorageSubscriptionScope = Object.freeze({
+  profile: Object.freeze(['connectedAccountsV4']),
+});
+const selectCapabilityScopeConnectedAccountsV4 = (state: StorageState) => state.profile.connectedAccountsV4;
 
 export type ScopeRowData = Readonly<{
   id: string;
@@ -273,7 +280,7 @@ export function useCapabilityScope(place: ScopePlace, options?: Readonly<{ query
   const orderedSkills = useStableScopeOrder(placeKey, skillRows);
 
   // MCP servers: the Account's catalog and the plugins' servers, each with the sign-in / key status its owner reads.
-  const grants = useStorage((state) => state.profile.connectedAccountsV4);
+  const grants = useStorage(selectCapabilityScopeConnectedAccountsV4, CAPABILITY_SCOPE_CONNECTED_ACCOUNTS_SCOPE);
   const diagnostics = useMcpSignInGrantDiagnostics(
     grants,
     scope,

@@ -12,6 +12,8 @@ import { createActionExecuteFailureError, isActionApprovalDeclinedErrorCode } fr
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useStorage } from '@/sync/domains/state/storageStore';
+import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
+import type { StorageState } from '@/sync/store/types';
 import { runConnectedAccountAuthenticationAction } from '@/sync/ops/connectedAccounts/connectedAccountDaemon';
 import { readMcpOAuthOpenerMessage } from '@/sync/ops/connectedAccounts/mcpOAuthCallback';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
@@ -85,6 +87,12 @@ function failureView(
   return { state: 'did_not_finish', ...(code ? { diagnosticCode: code } : {}) };
 }
 
+const EMPTY_MCP_SIGN_IN_PROFILE_SCOPE: StorageSubscriptionScope = Object.freeze({});
+const MCP_SIGN_IN_PROFILE_SCOPE: StorageSubscriptionScope = Object.freeze({
+  profileScope: true,
+  profile: Object.freeze(['connectedAccountsV4']),
+});
+
 /**
  * One OAuth MCP server's sign-in (T2): the Account's grant (synced with the profile, so every device sees
  * it land) plus this page's own attempt. Start, cancel, finish (an opener message from the callback page,
@@ -107,7 +115,11 @@ export function useMcpServerSignIn(
   );
   const execution = useMountedActionExecution(scope);
   const execute = execution.execute;
-  const profiles = useStorage((state) => areServerAccountScopesEqual(scope, state.profileScope) ? state.profile.connectedAccountsV4 : null);
+  const selectProfiles = React.useCallback(
+    (state: StorageState) => (scope && areServerAccountScopesEqual(scope, state.profileScope) ? state.profile.connectedAccountsV4 : null),
+    [scope],
+  );
+  const profiles = useStorage(selectProfiles, scope ? MCP_SIGN_IN_PROFILE_SCOPE : EMPTY_MCP_SIGN_IN_PROFILE_SCOPE);
   const grant = server ? findMcpSignInGrant(profiles, server.id) : null;
   const diagnostics = useMcpSignInGrantDiagnostics(signsIn && grant ? [grant] : null, scope);
   // A configuration CAS can precede a provider refusal. Only a new credential

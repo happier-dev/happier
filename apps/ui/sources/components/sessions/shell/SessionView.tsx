@@ -56,6 +56,8 @@ import { Modal } from "@/modal";
 import { resolveActionExecutionErrorMessage } from "@/sync/ops/actions/resolveActionExecutionFailureMessage";
 import { COMPOSER_SETTLED_APPROVAL_PRESENTATIONS, TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS } from "@/components/tools/shell/approvals/transcriptSettledApprovalPresentations";
 import { useWorkspaceRefs, storage, useStorage, useEnabledAutomationsCountForSession, useComposerApprovalArtifactsForSession, useEndpointConnectivity, useIsDataReady, useLocalSetting, useTranscriptApprovalArtifactsForSession, useSessionPendingMessages, useSessionSelector, useSessionTranscriptCommittedPresence, useSessionTranscriptIds, useSessionVisibleReadSeq, useServerScopedMachineLabel, useSetting, useSyncError } from "@/sync/domains/state/storage";
+import type { StorageSubscriptionScope } from "@/sync/domains/state/storageSubscriptions";
+import type { StorageState } from "@/sync/store/types";
 import type { SessionRouteHydrationState } from "@/sync/domains/session/sessionRouteHydrationState";
 import { readSessionContentAvailability } from "@/sync/domains/session/encryptedContentAvailability";
 import { appendSessionDraftText } from "@/components/sessions/composer/sessionDraftAppendAction";
@@ -620,7 +622,15 @@ const SessionTranscriptContent = React.memo(function SessionTranscriptContent({
         isLocallyAttached,
         pendingMessagesCount,
     });
-    const transcriptLoadIssue = useStorage((state) => state.sessionTranscriptLoadIssues[sessionId] ?? null);
+    const transcriptLoadIssueScope = React.useMemo<StorageSubscriptionScope>(
+        () => ({ sessionTranscriptLoadIssues: [sessionId] }),
+        [sessionId],
+    );
+    const selectTranscriptLoadIssue = React.useCallback(
+        (state: StorageState) => state.sessionTranscriptLoadIssues[sessionId] ?? null,
+        [sessionId],
+    );
+    const transcriptLoadIssue = useStorage(selectTranscriptLoadIssue, transcriptLoadIssueScope);
     const { shouldRenderChatTimelineImmediately } = resolveTranscriptTimelinePresence({
         committedMessagesCount, pendingMessagesCount, isLoaded, shouldRenderChatTimeline, shouldForceRenderTranscriptFooter,
         hasTranscriptLoadIssue: transcriptLoadIssue !== null,
@@ -731,8 +741,19 @@ type SessionTranscriptLoadIssueNoticeProps = Readonly<{
 
 const SessionTranscriptLoadIssueNotice = React.memo(function SessionTranscriptLoadIssueNotice(props: SessionTranscriptLoadIssueNoticeProps) {
     // Only an issue mounts the transcript render-state read: the seat stays still on ordinary sequence updates.
-    const hasTranscriptLoadIssue = useStorage((state) => state.sessionTranscriptLoadIssues[props.sessionId] != null
-        || state.getSessionCloudTranscriptIssue(props.sessionId) != null);
+    const issueNoticeScope = React.useMemo<StorageSubscriptionScope>(
+        () => ({
+            sessionTranscriptLoadIssues: [props.sessionId],
+            sessionCloudTranscriptIssues: [props.sessionId],
+        }),
+        [props.sessionId],
+    );
+    const selectHasTranscriptLoadIssue = React.useCallback(
+        (state: StorageState) => state.sessionTranscriptLoadIssues[props.sessionId] != null
+            || state.getSessionCloudTranscriptIssue(props.sessionId) != null,
+        [props.sessionId],
+    );
+    const hasTranscriptLoadIssue = useStorage(selectHasTranscriptLoadIssue, issueNoticeScope);
     return hasTranscriptLoadIssue ? <SessionTranscriptLoadIssueBody {...props} /> : null;
 });
 
@@ -787,7 +808,18 @@ const ExternalTranscriptLoadIssueBanner = React.memo(function ExternalTranscript
     cloudCopyLeftAt,
     retainedTranscriptVisible = false,
 }: Readonly<{ sessionId: string; serverId: string | null; machineId: string | null; agentId: string | null; cloudCopyLeftAt?: number; retainedTranscriptVisible?: boolean }>) {
-    const issue = useStorage((state) => state.sessionTranscriptLoadIssues[sessionId] ?? state.getSessionCloudTranscriptIssue(sessionId));
+    const issueScope = React.useMemo<StorageSubscriptionScope>(
+        () => ({
+            sessionTranscriptLoadIssues: [sessionId],
+            sessionCloudTranscriptIssues: [sessionId],
+        }),
+        [sessionId],
+    );
+    const selectIssue = React.useCallback(
+        (state: StorageState) => state.sessionTranscriptLoadIssues[sessionId] ?? state.getSessionCloudTranscriptIssue(sessionId),
+        [sessionId],
+    );
+    const issue = useStorage(selectIssue, issueScope);
     // The same catalog identity the header mark reads names the Agent in a format failure.
     const agentEntry = useAgentCatalogIdentities({ agentIds: agentId ? [agentId] : [], machineId, serverId })[0]?.entry;
     const agentName = agentEntry?.title ?? null;
@@ -879,7 +911,15 @@ const SessionTranscriptPlaceholder = React.memo(function SessionTranscriptPlaceh
         isLocallyAttached,
         pendingMessagesCount,
     });
-    const transcriptLoadIssue = useStorage((state) => state.sessionTranscriptLoadIssues[sessionId] ?? null);
+    const transcriptLoadIssueScope = React.useMemo<StorageSubscriptionScope>(
+        () => ({ sessionTranscriptLoadIssues: [sessionId] }),
+        [sessionId],
+    );
+    const selectTranscriptLoadIssue = React.useCallback(
+        (state: StorageState) => state.sessionTranscriptLoadIssues[sessionId] ?? null,
+        [sessionId],
+    );
+    const transcriptLoadIssue = useStorage(selectTranscriptLoadIssue, transcriptLoadIssueScope);
 
     if (shouldRenderChatTimeline) return null;
 

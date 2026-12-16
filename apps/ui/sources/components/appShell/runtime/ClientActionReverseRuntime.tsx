@@ -5,6 +5,8 @@ import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot'
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { storage, useStorage } from '@/sync/domains/state/storage';
+import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
+import type { StorageState } from '@/sync/store/types';
 import { useMachinePresenceMembership } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { isMachineSelectableForFleet } from '@/sync/domains/machines/administration/fleetUnion';
@@ -125,10 +127,15 @@ function isSocketRoom(method: string): boolean {
     return method === currentUiContextReadClientRpcMethod() || !isCurrentUiContextClientRpcMethod(method);
 }
 
+const CLIENT_ACTION_REVERSE_PROFILE_ID_SCOPE: StorageSubscriptionScope = Object.freeze({
+    profile: Object.freeze(['id']),
+});
+const selectClientActionReverseProfileId = (state: StorageState) => state.profile?.id ?? null;
+
 /** Currently reachable Machines share the existing reconnect-safe reverse-RPC channel. */
 export function ClientActionReverseRuntime({ sideChatOnly = false }: Readonly<{ sideChatOnly?: boolean }>): null {
     const { serverId, generation } = useActiveServerSnapshot();
-    const accountId = useStorage(state => state.profile?.id ?? null);
+    const accountId = useStorage(selectClientActionReverseProfileId, CLIENT_ACTION_REVERSE_PROFILE_ID_SCOPE);
     const { selectableMachineIds } = useMachinePresenceMembership(serverId);
     const pluginUiProjection = useAppShellPluginUiDeclarationProjection();
     const actions = sideChatOnly ? [] : Object.values(pluginUiProjection?.actionsById ?? {});

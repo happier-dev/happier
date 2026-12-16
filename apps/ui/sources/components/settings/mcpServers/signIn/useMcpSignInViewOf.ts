@@ -4,9 +4,16 @@ import type { McpServerCatalogEntryV1, McpServersSettingsV1 } from '@happier-dev
 import { useReachMachines } from '@/sync/domains/capabilities/reach/useReachProjection';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { useStorage } from '@/sync/domains/state/storageStore';
+import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
+import type { StorageState } from '@/sync/store/types';
 
 import { aggregateMcpMachineOnline, findMcpSignInGrant, mcpSignInGrantView, type McpSignInView } from './mcpSignInGrantView';
 import { useMcpSignInGrantDiagnostics } from './useMcpSignInGrantDiagnostics';
+
+const MCP_SIGN_IN_VIEW_CONNECTED_ACCOUNTS_SCOPE: StorageSubscriptionScope = Object.freeze({
+  profile: Object.freeze(['connectedAccountsV4']),
+});
+const selectMcpSignInViewConnectedAccountsV4 = (state: StorageState) => state.profile.connectedAccountsV4;
 
 /**
  * Each server's sign-in, read the one way every list reads it: the Account's grants and their safe configuration
@@ -16,7 +23,7 @@ export function useMcpSignInViewOf(
   settings: McpServersSettingsV1,
   scope: AccountSettingsScope | null | undefined,
 ): (serverId: string) => McpSignInView | null {
-  const grants = useStorage((state) => state.profile.connectedAccountsV4);
+  const grants = useStorage(selectMcpSignInViewConnectedAccountsV4, MCP_SIGN_IN_VIEW_CONNECTED_ACCOUNTS_SCOPE);
   const { machines } = useReachMachines();
   const diagnostics = useMcpSignInGrantDiagnostics(
     grants,

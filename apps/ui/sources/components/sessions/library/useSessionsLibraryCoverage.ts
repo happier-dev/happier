@@ -1,17 +1,21 @@
 import * as React from 'react';
-import { useShallow } from 'zustand/react/shallow';
+import { shallow } from 'zustand/shallow';
 
 import { useSessionListMountedHomeIds, useSessionListSelectionState } from '@/hooks/session/useSessionListSelectionState';
 import type { ServerCredentialAccountScopeResolution } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { useServerCredentialAccountScopeResolutions } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import type { SessionListQueryMembership } from '@/sync/domains/session/listing/sessionListQueryController';
 import { useStorage } from '@/sync/domains/state/storage';
+import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
+import type { StorageState } from '@/sync/store/types';
 
 import { buildSessionListFilterQueryHomes, resolveSessionListViewContextDefaults } from '../shell/search/sessionListViewFilters';
 import type { SessionsLibraryCoverage } from './sessionsLibraryState';
 
 export const SESSIONS_LIBRARY_VIEW = { kind: 'sessionsLibrary' } as const;
 const NO_HOMES: readonly string[] = Object.freeze([]);
+const EMPTY_LIBRARY_MEMBERSHIP_SCOPE: StorageSubscriptionScope = Object.freeze({});
+const EMPTY_LIBRARY_MEMBERSHIPS: readonly (SessionListQueryMembership | undefined)[] = Object.freeze([]);
 
 /** Counts only applied or retained membership of the base query. Reading this issues no list request. */
 export function useSessionsLibraryCoverage(
@@ -24,7 +28,19 @@ export function useSessionsLibraryCoverage(
         resolveSessionListViewContextDefaults(SESSIONS_LIBRARY_VIEW, homeIds, 'all').defaults,
         { storage: 'active', includeInactive: true, mountedHomeServerIds: homeIds },
     ), [homeIds]);
-    const membership = useStorage(useShallow(state => homes.map(home => state.sessionListQueryMembershipByKey[home.queryKey])));
+    const membershipScope = React.useMemo<StorageSubscriptionScope>(
+        () => (homes.length > 0
+            ? { sessionListQueryMembershipByKey: homes.map(home => home.queryKey) }
+            : EMPTY_LIBRARY_MEMBERSHIP_SCOPE),
+        [homes],
+    );
+    const selectMembership = React.useCallback(
+        (state: StorageState) => (homes.length > 0
+            ? homes.map(home => state.sessionListQueryMembershipByKey[home.queryKey])
+            : EMPTY_LIBRARY_MEMBERSHIPS),
+        [homes],
+    );
+    const membership = useStorage(selectMembership, membershipScope, shallow);
     return React.useMemo(() => resolveSessionsLibraryCoverage(homes, scopes, membership), [homes, membership, scopes]);
 }
 

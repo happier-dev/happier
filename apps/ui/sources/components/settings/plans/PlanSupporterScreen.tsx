@@ -60,12 +60,23 @@ import { hasSupporterPerks } from '@/sync/domains/plans/supporterPerks';
 import { type CheckoutOpenResult, canApplySupporterCode, completeSupporterGitHubClaim, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useStorage } from '@/sync/domains/state/storage';
+import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
+import type { StorageState } from '@/sync/store/types';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { t } from '@/text';
 
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { planSurfaceSubtitle, planSurfaceTitle, resolvePlanSurfaceKind, usePlanSurfacePresentation } from './usePlanSurfaceVisibility';
 import { useBackupVaultCheckoutEmailOffer } from './useBackupVaultCheckoutEmailOffer';
+
+const PLAN_SUPPORTER_PROFILE_ID_SCOPE: StorageSubscriptionScope = Object.freeze({
+    profile: Object.freeze(['id']),
+});
+const PLAN_SUPPORTER_PROFILE_FIRST_NAME_SCOPE: StorageSubscriptionScope = Object.freeze({
+    profile: Object.freeze(['firstName']),
+});
+const selectPlanSupporterProfileId = (state: StorageState) => state.profile.id;
+const selectPlanSupporterProfileFirstName = (state: StorageState) => state.profile.firstName;
 
 const COMPACT_BELOW_PX = 620;
 
@@ -135,8 +146,8 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const router = useRouter();
     const { entry, paidPlans, focused = true, isOfficialCloud } = props;
     const actions = React.useMemo(() => createDefaultActionExecutor(), []);
-    const accountId = useStorage((state) => state.profile.id);
-    const firstName = useStorage((state) => state.profile.firstName);
+    const accountId = useStorage(selectPlanSupporterProfileId, PLAN_SUPPORTER_PROFILE_ID_SCOPE);
+    const firstName = useStorage(selectPlanSupporterProfileFirstName, PLAN_SUPPORTER_PROFILE_FIRST_NAME_SCOPE);
     const hostedCheckout = supportsHostedCheckout();
     const storeCheckout = supportsStoreCheckout();
     const purchasable = hostedCheckout || storeCheckout;
