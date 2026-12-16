@@ -121,7 +121,10 @@ export const DatabaseFindingBaselineV1Schema = z.extend(DatabaseFindingObservati
 });
 export type DatabaseFindingBaselineV1 = z.infer<typeof DatabaseFindingBaselineV1Schema>;
 export const DatabaseFindingBriefBuildInputV1Schema = z.extend(DatabaseFindingReadInputV1Schema, {
-    baseline: z.optional(DatabaseFindingBaselineV1Schema),
+    baseline: z.optional(z.union([
+        DatabaseFindingBaselineV1Schema,
+        z.pick(DatabaseFindingBaselineV1Schema, { observedWindow: true, coverage: true, summary: true, basis: true }),
+    ])),
 });
 export type DatabaseFindingBriefBuildInputV1 = z.infer<typeof DatabaseFindingBriefBuildInputV1Schema>;
 

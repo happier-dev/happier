@@ -12911,6 +12911,12 @@ input and persisted formats keep their shapes. Older callers can omit the
 baseline. Earlier strict Brief readers require a matching Workbench SDK and
 bundled declaration when the field is supplied.
 
+In unreleased 0.3, the Brief Build Action also accepts a displayed native
+statement baseline with its observation window, coverage, summary and basis.
+Earlier strict Brief readers require matching SDK and bundled Action
+declarations for this input. Previous inputs and persisted formats keep their
+shapes.
+
 In unreleased 0.3, the daemon-local captured database finding Event can carry
 the retained Capture trace address. The Database Workbench subscription uses
 it to check the existing Capture checkpoint before Home admission and retain

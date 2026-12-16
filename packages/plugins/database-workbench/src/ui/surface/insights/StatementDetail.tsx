@@ -19,6 +19,7 @@ import {
 import type { StatementView } from './statements.js';
 import { projectDatabaseStatementMetrics } from '../../../insights/presentation.js';
 import { workbenchTargetKey } from '../../../targetIdentity.js';
+import { databaseStatementBaseline } from '../../../insights/brief.js';
 import { FindingBrief } from './FindingBrief.js';
 import { StatementIndexAdvice } from './StatementIndexAdvice.js';
 
@@ -153,6 +154,7 @@ export function StatementDetail(
             key={detailKey}
             target={target}
             recordKey={row.key}
+            baseline={databaseStatementBaseline(props.view.observation, row)}
             lead={openConsole ? (
               <Button
                 variant="primary"

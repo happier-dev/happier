@@ -1,7 +1,11 @@
+import { databaseStatementSummary } from './presentation.js';
 import { browserExceptionSetupReferenceV1 } from './browserSetup.js';
 import { formatCount, formatDuration, formatMoment } from '../ui/surface/insights/format.js';
 import type {
     DatabaseFindingBaselineV1,
+    DatabaseFindingBriefBuildInputV1,
+    DatabaseStatsObservationV1,
+    DatabaseStatsStatementV1,
     DatabaseFindingV1,
     DatabaseInsightBriefBuildInputV1,
     DatabaseInsightSourceOperationSchemasV1,
@@ -76,6 +80,19 @@ export function databaseFindingBaseline(finding: DatabaseFindingV1): DatabaseFin
     };
 }
 
+/** The statement pane has a stats observation before it has a finding identity. */
+export function databaseStatementBaseline(
+    observation: Extract<DatabaseStatsObservationV1, { status: 'available'; group: 'statements' }>,
+    row: DatabaseStatsStatementV1,
+): NonNullable<DatabaseFindingBriefBuildInputV1['baseline']> {
+    return {
+        observedWindow: { fromMs: observation.observedAtMs, toMs: observation.observedAtMs },
+        coverage: observation.coverage,
+        summary: databaseStatementSummary(row),
+        basis: observation.intervalBasis,
+    };
+}
+
 /** The shared Session delivery host consumes the same plan as Triage. */
 export function planDatabaseFindingSessionInputV1(finding: DatabaseFindingV1 | DatabaseTaskEvidenceV1, baseline?: DatabaseFindingBaselineV1): SessionInputDeliveryPlanV1 {
     const brief = buildDatabaseFindingBriefV1(finding, baseline);
@@ -87,7 +104,7 @@ export function planDatabaseFindingSessionInputV1(finding: DatabaseFindingV1 | D
 export function buildDatabaseFindingBriefV1(
     finding: DatabaseFindingV1 | DatabaseTaskEvidenceV1 | SelectedFinding | CaptureFinding
         | Extract<DatabaseInsightBriefBuildInputV1, { indexAdvice: unknown }>,
-    baseline?: DatabaseFindingBaselineV1,
+    baseline?: DatabaseFindingBriefBuildInputV1['baseline'],
     wranglerDestinations?: readonly TelemetryDestination[],
 ): Brief {
     if ('indexAdvice' in finding) {

@@ -24,3 +24,7 @@ export function projectDatabaseStatementMetrics(statement: DatabaseStatsStatemen
         bufferHitRatio: blocks === null || blocks === 0n ? null : Number(statement.blocksHit) / Number(blocks),
     };
 }
+
+export function databaseStatementSummary({ calls, totalTimeMs, rows }: DatabaseStatsStatementV1) {
+    return { records: 1, calls, totalTimeMs, rows };
+}

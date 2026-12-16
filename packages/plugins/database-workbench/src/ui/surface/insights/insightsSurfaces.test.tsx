@@ -2147,10 +2147,14 @@ describe('Database Insights surfaces', () => {
         } });
       }
       if (call.action === buildId) {
-        return projectNativeJsonValueForTransport({ ok: true, brief: {
-          text: 'Investigate the selected statement',
-          evidence: { v: 1, items: [{ source: { kind: 'databaseFinding', label: 'Statement' }, author: { kind: 'process' }, text: JSON.stringify(baseline) }] },
+        const input = DatabaseFindingBriefBuildInputV1Schema.parse(call.input);
+        const current = DatabaseFindingReadResultV1Schema.parse({ ok: true, finding: {
+          ...baseline, target: descriptor.target, normalizedShape: SLOW,
+          summary: { records: 1, calls: '19200' },
+          verification: { read: statementByKey('q-slow'), basis },
         } });
+        if (!current.ok) throw new Error('Missing current statement');
+        return projectNativeJsonValueForTransport({ ok: true, brief: buildDatabaseFindingBriefV1(current.finding, input.baseline) });
       }
       return nativeRead(call);
     });
@@ -2194,6 +2198,11 @@ describe('Database Insights surfaces', () => {
       expect(handoff).not.toHaveBeenCalled();
       await act(async () => { await actionControl.press('Send brief'); });
       expect(handoff).toHaveBeenCalledOnce();
+      const delivered = SessionInputHandoffInputV1Schema.parse(handoff.mock.lastCall?.[0].input);
+      expect(JSON.parse(delivered.input.forgeEvidence!.items[0]!.text)).toMatchObject({
+        baseline: { summary: { calls: '18420' }, basis },
+        currentDetail: { summary: { calls: '19200' } },
+      });
       expect(findingCalls().slice(1)).toMatchObject([
         { action: buildId, input: { target: descriptor.target, recordKey: 'q-slow' } },
       ]);

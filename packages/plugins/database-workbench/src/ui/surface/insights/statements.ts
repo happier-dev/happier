@@ -38,6 +38,7 @@ export function statementByKey(
 
 export type StatementView = Readonly<{
   row: StatementRow;
+  observation: StatementsObservation;
   /** Share of the time spent in the statements shown. */
   share: number;
   meanMs: number | null;
@@ -63,6 +64,7 @@ export function projectStatements(
     const change = changes?.get(row.key);
     return {
       row,
+      observation,
       share: total > 0 ? row.totalTimeMs / total : 0,
       meanMs: metrics.meanTimeMs,
       rowsPerCall: metrics.rowsPerCall,

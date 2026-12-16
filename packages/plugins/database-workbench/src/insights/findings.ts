@@ -21,7 +21,7 @@ import type { DatabaseActionProducers } from '../actions.js';
 import type { DatabaseOperationAdmission, ExecuteResolvedDatabaseOperation } from '../runtime.js';
 import { workbenchTargetKey } from '../targetIdentity.js';
 import { buildDatabaseFindingBriefV1 } from './brief.js';
-import { selectDatabaseStatement } from './presentation.js';
+import { databaseStatementSummary, selectDatabaseStatement } from './presentation.js';
 
 type AvailableStats = Exclude<Extract<DatabaseStatsObservationV1, { status: 'available' }>, { group: 'indexAdvice' }>;
 type Summary = DatabaseFindingObservationV1['summary'];
@@ -79,7 +79,7 @@ function rowsFor(stats: AvailableStats): FindingRow[] {
     ]);
     switch (stats.group) {
         case 'statements': return stats.data.map(row => ({ recordKey: row.key,
-            summary: { records: 1, calls: row.calls, totalTimeMs: row.totalTimeMs, rows: row.rows },
+            summary: databaseStatementSummary(row),
             ...(row.shape === undefined ? {} : { normalizedShape: row.shape }),
             ...(row.omittedTextReason === undefined ? {} : { omittedTextReason: row.omittedTextReason }),
         }));

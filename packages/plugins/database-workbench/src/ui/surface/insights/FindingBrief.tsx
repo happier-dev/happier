@@ -11,7 +11,7 @@ import {
   DatabaseFindingReadResultV1Schema,
   DatabaseInsightBriefBuildInputV1ProtocolSchema,
   type DatabaseCaptureFindingDetailV1,
-  type DatabaseFindingBaselineV1,
+  type DatabaseFindingBriefBuildInputV1,
   type DatabaseFindingV1,
   type DatabaseInsightBriefBuildInputV1,
   type DatabaseStatsReadV1,
@@ -80,10 +80,10 @@ export function CaptureFindingBrief({ finding }: Readonly<{ finding: DatabaseCap
  * The Session Composer reviews the prepared brief. The finding keeps the
  * destination choices beside its Console and Workflow actions.
  */
-export function FindingBrief({ target, recordKey, sourceSelection, sourceBaseline, request, finding, lead, selectedAdvice }: Readonly<{
+export function FindingBrief({ target, recordKey, sourceSelection, sourceBaseline, request, finding, baseline, lead, selectedAdvice }: Readonly<{
   target: DatabaseTargetV1; recordKey: string; sourceSelection?: PluginTargetedContributionSelectionV1; request?: DatabaseStatsReadV1;
   sourceBaseline?: Extract<DatabaseInsightBriefBuildInputV1, { sourceSelection: unknown }>['baseline'];
-  finding?: DatabaseFindingV1; lead?: React.ReactNode;
+  finding?: DatabaseFindingV1; baseline?: DatabaseFindingBriefBuildInputV1['baseline']; lead?: React.ReactNode;
   selectedAdvice?: Omit<Extract<DatabaseInsightBriefBuildInputV1, { indexAdvice: unknown }>, 'target'>;
 }>) {
   const t = usePluginTranslation();
@@ -93,7 +93,7 @@ export function FindingBrief({ target, recordKey, sourceSelection, sourceBaselin
   const read = useExecutePluginAction(readAction);
   const [error, setError] = React.useState<BriefError>(null);
   const missing = t('plugins.database.insights.briefUnavailable', 'The finding brief could not be prepared.');
-  const prepareInput = async (baseline?: DatabaseFindingBaselineV1, useMountedConnection = true) => {
+  const prepareInput = async (baseline?: DatabaseFindingBriefBuildInputV1['baseline'], useMountedConnection = true) => {
     if (selectedAdvice) return projectNativeJsonValueForTransport({ target, ...selectedAdvice });
     if (sourceSelection) return projectNativeJsonValueForTransport({ target, recordKey, sourceSelection,
       ...(sourceBaseline === undefined ? {} : { baseline: sourceBaseline }) });
@@ -101,11 +101,12 @@ export function FindingBrief({ target, recordKey, sourceSelection, sourceBaselin
     return projectNativeJsonValueForTransport({ target, recordKey, request: request ?? statementByKey(recordKey),
       ...(subscriptionId === undefined ? {} : { subscriptionId }), ...(baseline === undefined ? {} : { baseline }) });
   };
+  const shownBaseline = baseline ?? (finding && databaseFindingBaseline(finding));
   const prepare = async (signal: AbortSignal) => {
     setError(null);
     let result: Awaited<ReturnType<typeof build.execute>>;
     try {
-      const input = await prepareInput(finding && databaseFindingBaseline(finding));
+      const input = await prepareInput(shownBaseline);
       if (signal.aborted) return null;
       result = await build.execute(input, { signal });
     } catch (cause) {
@@ -187,7 +188,7 @@ export function FindingBrief({ target, recordKey, sourceSelection, sourceBaselin
   const prepareInvestigation = async ({ signal }: Readonly<{ signal: AbortSignal }>) => {
     setError(null);
     // The configured Action can outlive this pane and its Resource demand.
-    const input = await prepareInput(finding && databaseFindingBaseline(finding), false);
+    const input = await prepareInput(shownBaseline, false);
     if (signal.aborted) return null;
     const source = DatabaseInsightBriefBuildInputV1ProtocolSchema.parse(input);
     const workspace = target.kind === 'worktree' ? ProtocolWorkspaceAddressV1Schema.safeParse(target.workspace) : null;
