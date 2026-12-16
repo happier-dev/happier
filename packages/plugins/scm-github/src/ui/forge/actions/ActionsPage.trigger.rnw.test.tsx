@@ -302,7 +302,7 @@ describe('Actions when reads cannot start', () => {
 
   it('settles the runs lens when the host says the Machine cannot run reads', async () => {
     const { fixture, counts } = await mountRefused('runs', { machineConnectionPending: false, machineExecutionReady: false });
-    await vi.waitFor(async () => { await fixture.getByText('Couldn’t load runs'); });
+    await vi.waitFor(async () => { await fixture.getByText('GitHub Actions unavailable'); });
     expect(counts).toEqual({ watches: 0, reads: 0 });
   });
 });

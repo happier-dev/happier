@@ -42,6 +42,7 @@ import type {
 import {
   githubActionsPaneLocationsV1,
   parseGithubActionsLocationV1,
+  readGithubActionsCommitLocationV1,
   replaceGithubActionsLocationV1,
   type GithubActionsLocationV1,
 } from '../../actions/model.js';
@@ -68,6 +69,7 @@ type Translate = (
   fallback: string,
   values?: Readonly<Record<string, string | number>>,
 ) => string;
+type CommitLocation = NonNullable<ReturnType<typeof readGithubActionsCommitLocationV1>>;
 
 /** The pane minima at normal text size: a run row's title and meta, and a readable run detail. */
 const MIN_LIST_WIDTH = 420;
@@ -83,12 +85,26 @@ export function GithubActionsPage({
 }: Readonly<{ context: RenderContext }>): React.ReactElement {
   const translate: Translate = usePluginTranslation();
   const target = context.surface.target;
+  const subPath = context.subPath ?? '';
+  const commit = readGithubActionsCommitLocationV1(subPath);
+  const source = target.kind === 'project' ? target.source?.source : undefined;
+  const commitAvailable = !subPath.startsWith('commits/') || (commit !== null
+    && source?.id === commit.sourceId && source.revision === commit.sourceRevision);
   const repository =
-    target.kind === 'project' && target.repository?.kind === 'github'
+    commitAvailable && target.kind === 'project' && target.repository?.kind === 'github'
       ? target.repository
       : null;
   const fix = useGithubCiFixV1({ signal: context.signal });
   const ci = useGithubCiBindingV1(repository, { signal: context.signal, fix });
+  if (!commitAvailable) {
+    return <SurfaceState kind="unavailable" title={translate(
+      'plugins.github.actions.commitUnavailable',
+      'GitHub Actions unavailable for this commit',
+    )} description={translate(
+      'plugins.github.actions.commitUnavailable.description',
+      'This checkout no longer matches the Source revision recorded by the deployment.',
+    )} />;
+  }
   if (target.kind !== 'project') {
     return (
       <SurfaceState
@@ -131,6 +147,7 @@ export function GithubActionsPage({
       context={context}
       repository={repository}
       branch={target.branch ?? null}
+      commit={commit}
       ci={ci}
       translate={translate}
     />
@@ -141,12 +158,14 @@ function ActionsBody({
   context,
   repository,
   branch,
+  commit,
   ci,
   translate,
 }: Readonly<{
   context: RenderContext;
   repository: ScmHostingRepositoryIdentityV1;
   branch: string | null;
+  commit: CommitLocation | null;
   ci: ForgeCiBindingV1;
   translate: Translate;
 }>): React.ReactElement {
@@ -161,15 +180,18 @@ function ActionsBody({
       },
   );
   const [moveFailed, setMoveFailed] = React.useState(false);
+  const commitPrefix = commit?.prefix;
   React.useEffect(() => {
     const parsed = parseGithubActionsLocationV1(context.subPath ?? '');
     if (parsed !== null) setLocation(parsed);
   }, [context.subPath]);
   const go = React.useCallback(
     async (subPath: string, backLocation: string) => {
+      const target = commitPrefix === undefined ? { subPath, backLocation }
+        : { subPath: `${commitPrefix}/${subPath}`, backLocation: `${commitPrefix}/${backLocation}` };
       const result = await replaceGithubActionsLocationV1(
         host,
-        { subPath, backLocation },
+        target,
         location,
       );
       if (context.signal.aborted) return { kind: 'unavailable' as const, location };
@@ -177,7 +199,7 @@ function ActionsBody({
       setLocation(result.location);
       return result;
     },
-    [context.signal, host, location],
+    [commitPrefix, context.signal, host, location],
   );
   const view =
     location.kind === 'workflow'
@@ -284,7 +306,7 @@ function ActionsBody({
 
   const runsLease = useForgeCiPagedQueryV1(reads, 'listRuns', {
     repository,
-    filters: mountedState?.filters ?? {},
+    filters: commit === null ? mountedState?.filters ?? {} : { ...mountedState?.filters, headSha: commit.headSha },
     pageSize: GITHUB_ACTIONS_RUNS_PAGE_SIZE_V1,
   }, !context.signal.aborted);
   const runs = useForgeCiQueryValueV1(runsLease);

@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { defineUiSurface, formatHappierAsOfTime, Text } from '@happier-dev/plugin-ui';
 import { useForgeCiQueryV1, useForgeCiQueryValueV1 } from '@happier-dev/forge-ci/ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
-import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
+import { createPluginUiActionControlTestHost, createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { JsonValue, PluginClientApi, PluginEphemeralSharedScope } from '@happier-dev/plugin-sdk';
 import type { PluginClientActionHandler } from '@happier-dev/plugin-sdk/actions';
 import type { PluginUiContextEnrichmentV1, PluginUiPageNavigationV1 } from '@happier-dev/plugin-sdk/ui';
@@ -46,6 +46,48 @@ function scope(): PluginEphemeralSharedScope {
 }
 
 describe('the mounted Actions page through public Action transport', () => {
+  it.each(['same-source', 'changed-source'] as const)('opens receipt CI against the %s Project binding', async kind => {
+    const sha = '1'.repeat(40);
+    const subPath = `commits/${sha}/source/2`;
+    const reads: unknown[] = [];
+    const source = { serverId: 'home', source: { id: 'source', revision: kind === 'changed-source' ? 3 : 2,
+      name: 'App', owner: { kind: 'account' as const, accountId: 'owner' }, audience: [], createdByAccountId: 'owner' } };
+    let fixture!: PluginUiTestkit;
+    await act(async () => {
+      fixture = await createPluginUiTestkit({
+        identity: { instanceId: kind, mountNonce: kind },
+        authorPlugin: { id: GITHUB_PLUGIN_ID, version: '0.0.0' },
+        surface: defineUiSurface(context => <GithubActionsPage context={{ ...context, subPath }} />),
+        surfaceContext: createSurfaceContextFixture({ mountId: kind, target: { kind: 'project', projectKey: 'project', repository, source } }),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: scope() }),
+        handlers: {
+          watchResource: async () => ({}),
+          executeAction: async ({ action, input }): Promise<JsonValue> => {
+            const id = typeof action === 'string' ? action : action.localId;
+            if (id !== GITHUB_CI_ACTION_IDS_V1.listRuns) return { kind: 'value', value: page };
+            const operands = ForgeCiActionInputSchemasV1.listRuns.parse(input);
+            reads.push(operands.filters);
+            const rows = operands.filters.headSha === sha ? ['42', '43'].map((runId, index) => {
+              const ref = { ...native.run.ref, runId };
+              const title = index === 0 ? 'Build for deployed commit' : 'Checks for deployed commit';
+              return { ...native.run, ref, title, headSha: sha, currentAttempt: { run: ref, attemptId: '1' } };
+            }) : [];
+            return { kind: 'value', value: { ...page, rows } } as JsonValue;
+          },
+        },
+      });
+    });
+    mounted.push(fixture);
+    if (kind === 'same-source') {
+      expect(reads).toEqual([{ headSha: sha }]);
+      await fixture.getByText('Build for deployed commit');
+      await fixture.getByText('Checks for deployed commit');
+    } else {
+      await fixture.getByText('GitHub Actions unavailable for this commit');
+      expect(reads).toEqual([]);
+    }
+  });
+
   it.each([['runs', false], ['runs', true], ['workflows', false]] as const)('shows the %s read time without claiming live updates (active: %s)', async (view, active) => {
     const at = new Date(2026, 10, 16, 10, 42).getTime();
     const clock = vi.spyOn(Date, 'now').mockReturnValue(at);
@@ -437,6 +479,9 @@ describe('the mounted Actions page through public Action transport', () => {
     const selection = native.job.ref.selection;
     const attempt = selection.kind === 'attempt' ? selection.attempt.attemptId : '1';
     const calls: string[] = [];
+    const controls = createPluginUiActionControlTestHost(async () => {
+      throw new Error('This read-only handoff must not invoke a CI write');
+    });
     let fixture!: PluginUiTestkit;
     await act(async () => {
       fixture = await createPluginUiTestkit({
@@ -445,7 +490,7 @@ describe('the mounted Actions page through public Action transport', () => {
         surface: defineUiSurface(context => <GithubActionsPage context={{ ...context, subPath: `runs/${native.run.ref.runId}/attempts/${attempt}/page` }} />),
         surfaceContext: createSurfaceContextFixture({ mountId: 'run-fix', target: { kind: 'project', projectKey: 'project', repository } }),
         adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: scope() }),
-        handlers: { watchResource: async () => ({}), executeAction: async ({ action, input }): Promise<JsonValue> => {
+        handlers: { actionControl: controls.handler, watchResource: async () => ({}), executeAction: async ({ action, input }): Promise<JsonValue> => {
           const id = typeof action === 'string' ? action : action.localId;
           calls.push(id);
           if (id === 'actions/read-v1') return { v: 1, kind: 'choices', defaultActionId: 'repair-ci', actions: [{ label: 'Repair CI', selection: { configuredActionId: 'repair-ci', sessionChoice: { kind: 'configured' }, agentChoice: { kind: 'configured' }, delivery: 'compose' } }] };
@@ -465,7 +510,7 @@ describe('the mounted Actions page through public Action transport', () => {
       });
     });
     mounted.push(fixture);
-    await fixture.getByRole('button', { name: 'Re-run failed jobs' });
+    expect(controls.presentation('Re-run failed jobs')).toBeDefined();
     const fix = await fixture.getByRole('button', { name: 'Fix in a session' });
     expect(calls).not.toContain(GITHUB_CI_ACTION_IDS_V1.readFailureContext);
     expect(calls).not.toContain('actions/read-v1');
