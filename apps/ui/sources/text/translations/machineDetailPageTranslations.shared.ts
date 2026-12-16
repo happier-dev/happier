@@ -486,7 +486,7 @@ export const english = {
                 gradeRangeLabel: ({ lower, upper }: { lower: string; upper: string }) => `Grade not known: between ${lower} and ${upper}`,
                 gradeUnknownLabel: 'No grade',
                 notCheckedReason: 'Happier couldn\'t read this yet',
-                notCheckedUnread: ({ count }: { count: number }) => count === 1 ? 'Happier hasn\'t read this one yet.' : 'Happier hasn\'t read these yet.',
+                notCheckedUnread: ({ count }: { count: number }): string => count === 1 ? 'Happier hasn\'t read this one yet.' : 'Happier hasn\'t read these yet.',
                 reviewUpdates: 'Review updates…',
                 reviewControl: 'Review…',
                 recoverAdminAccess: 'Set administrator access…',
