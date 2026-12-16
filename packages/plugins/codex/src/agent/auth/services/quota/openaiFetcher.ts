@@ -34,11 +34,11 @@ function normalizeNonEmptyString(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
-export function parseOpenAiCodexConnectedAccountQuotaLimits(
-  value: unknown,
-): Awaited<
+type OpenAiCodexQuotaRuntimeLimit = Awaited<
   ReturnType<NonNullable<PluginConnectedAccountRuntime['quota']>>
->['limits'] {
+>['limits'][number];
+
+export function parseOpenAiCodexConnectedAccountQuotaLimits(value: unknown) {
   return mapOpenAiCodexConnectedAccountUsageMeters(value).map((meter) => {
     const used = meter.used ?? meter.utilizationPct;
     const remaining = meter.remaining ?? (meter.used !== null
@@ -63,7 +63,7 @@ export function parseOpenAiCodexConnectedAccountQuotaLimits(
       ...(used === null ? {} : { used }),
       ...(remaining === null ? {} : { remaining }),
       ...(meter.resetsAt === null ? {} : { resetsAtMs: meter.resetsAt }),
-    };
+    } satisfies OpenAiCodexQuotaRuntimeLimit;
   });
 }
 

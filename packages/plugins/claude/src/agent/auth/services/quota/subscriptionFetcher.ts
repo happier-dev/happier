@@ -980,7 +980,7 @@ export function createClaudeSubscriptionHttpClient(params: Readonly<{
                     // in the grant-clears vocabulary, which derived meter ids do not always share.
                     const cedar = isRecord(payload) && isRecord(payload.cedar_ember) ? payload.cedar_ember : null;
                     for (const id of Array.isArray(cedar?.exhausted) ? cedar.exhausted : []) if (typeof id === 'string' && id) exhausted.add(id);
-                    if (!input.providerLimitIds.some(id => clears.includes(id) && exhausted.has(id))) return 'not_available';
+                    if (!clears.some(id => exhausted.has(id))) return 'not_available';
                 }
                 const profile = await readProfileContext(input);
                 organizationId = profile.status === 'accepted' ? profile.metadata.organizationUuid ?? '' : '';

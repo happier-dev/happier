@@ -1,6 +1,10 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
 import {
+  isConnectedServiceQuotaCreditMeter,
   parseConnectedAccountTokenEndpointFailure,
+  QuotaFetchError,
+  readConnectedServiceQuotaMeterExhaustion,
+  type ConnectedAccountReadContext,
   type ConnectedAccountAuthenticationContext as PluginConnectedAccountAuthenticationContext,
   type ConnectedAccountHealthResult as PluginConnectedAccountHealthResult,
   type ConnectedAccountRuntime as PluginConnectedAccountRuntime,
@@ -300,6 +304,30 @@ async function readCurrentAccessMaterial(
   return { accessToken, expiresAt };
 }
 
+async function readCodexConnectedAccountUsage(
+  http: ConnectedAccountReadContext['services']['http'],
+  accessToken: string,
+  providerAccountId: string | null,
+  signal: AbortSignal,
+) {
+  const response = await http.request({
+    url: OPENAI_CODEX_DEFAULT_USAGE_URL,
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      ...(providerAccountId
+        ? { 'ChatGPT-Account-Id': providerAccountId }
+        : {}),
+      Accept: 'application/json',
+    },
+    redirect: 'error',
+  }, { signal });
+  if (response.status < 200 || response.status >= 300) {
+    throw createOpenAiCodexQuotaFetchError(response, Date.now());
+  }
+  return parseResponseBody(response.body);
+}
+
 const openAiCodexRuntimeDefinition: PluginConnectedAccountRuntime = {
   authentication: {
     modes: {
@@ -443,22 +471,7 @@ const openAiCodexRuntimeDefinition: PluginConnectedAccountRuntime = {
     if (!accessToken) {
       throw new Error('OpenAI Codex connected-account credentials are unavailable');
     }
-    const response = await context.services.http.request({
-      url: OPENAI_CODEX_DEFAULT_USAGE_URL,
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        ...(providerAccountId
-          ? { 'ChatGPT-Account-Id': providerAccountId }
-          : {}),
-        Accept: 'application/json',
-      },
-      redirect: 'error',
-    }, { signal });
-    if (response.status < 200 || response.status >= 300) {
-      throw createOpenAiCodexQuotaFetchError(response, Date.now());
-    }
-    const payload = parseResponseBody(response.body);
+    const payload = await readCodexConnectedAccountUsage(context.services.http, accessToken, providerAccountId, signal);
     const planLabel = readCodexRateLimitSnapshotPlanLabel(payload);
     const observedAtMs = Date.now();
     const subscription = await fetchCodexSubscription({
@@ -498,11 +511,35 @@ const openAiCodexRuntimeDefinition: PluginConnectedAccountRuntime = {
       };
     },
     async consume(request, context, options) {
+      const signal = options?.signal ?? context.signal;
+      const { accessToken } = await readCurrentAccessMaterial(context.credentials, options);
+      const providerAccountId = await readCredential(context.credentials, PROVIDER_ACCOUNT_ID_KEY, options);
+      if (request.providerLimitIds !== undefined) {
+        const payload = await readCodexConnectedAccountUsage(context.services.http, accessToken, providerAccountId, signal)
+          .catch((error: unknown) => {
+            if (error instanceof QuotaFetchError) {
+              throw new QuotaFetchError(error.message, { ...error, recoveryCreditConsumeOutcomeUnknown: false });
+            }
+            throw new QuotaFetchError('OpenAI Codex usage could not be read before reset.', {
+              quotaFetchErrorCode: 'network', recoveryCreditConsumeOutcomeUnknown: false,
+            });
+          });
+        if (!payload) {
+          throw new QuotaFetchError('OpenAI Codex returned malformed usage before reset.', {
+            quotaFetchErrorCode: 'malformed', recoveryCreditConsumeOutcomeUnknown: false,
+          });
+        }
+        // The Session may send a model ID where the provider reports a window ID.
+        const hasExhaustedWindow = parseOpenAiCodexConnectedAccountQuotaLimits(payload).some(limit =>
+          !isConnectedServiceQuotaCreditMeter(limit) && readConnectedServiceQuotaMeterExhaustion(limit) === true);
+        if (!hasExhaustedWindow) return { status: 'nothing_to_reset' };
+      }
+
       const outcome = await consumeCodexRateLimitResetCredit({
-        accessToken: (await readCurrentAccessMaterial(context.credentials, options)).accessToken,
-        accountId: await readCredential(context.credentials, PROVIDER_ACCOUNT_ID_KEY, options),
+        accessToken,
+        accountId: providerAccountId,
         runtimeFetch: context.services.http,
-        signal: options?.signal ?? context.signal,
+        signal,
         idempotencyKey: request.idempotencyKey,
         providerCreditId: request.providerCreditId,
       });

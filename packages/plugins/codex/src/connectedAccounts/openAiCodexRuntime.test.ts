@@ -968,6 +968,74 @@ describe('OpenAI Codex Connected Account', () => {
     }, { signal: context.signal });
   });
 
+  it.each([
+    { scenario: 'clear allowance', utilization: 24, emptyBalance: false, usageStatus: 200, outcome: 'nothing_to_reset', expectedPosts: [] },
+    { scenario: 'exhausted paid balance only', utilization: 24, emptyBalance: true, usageStatus: 200, outcome: 'nothing_to_reset', expectedPosts: [] },
+    { scenario: 'exhausted allowance with a different id', utilization: 100, emptyBalance: false, usageStatus: 200, outcome: 'consumed', expectedPosts: ['credit-2'] },
+    { scenario: 'usage read failure', utilization: 100, emptyBalance: false, usageStatus: 503, outcome: 'read_failed', expectedPosts: [] },
+  ])('checks fresh usage before an automatic second credit ($scenario)', async ({
+    utilization, emptyBalance, usageStatus, outcome, expectedPosts,
+  }) => {
+    const runtime = activateConnectedAccountRuntime();
+    const recoveryCredits = runtime.recoveryCredits!;
+    const consumed: string[] = [];
+    let usageReads = 0;
+    const request = vi.fn(async ({ url, method, body }: Readonly<{
+      url: string; method?: string; body?: Uint8Array;
+    }>) => {
+      const path = new URL(url).pathname;
+      const response = (payload: unknown, status = 200) => ({
+        status, finalUrl: url, headers: {},
+        body: new TextEncoder().encode(JSON.stringify(payload)),
+      });
+      if (path === '/backend-api/wham/rate-limit-reset-credits' && method === 'GET') {
+        return response({
+          available_count: 1,
+          credits: [
+            { id: 'credit-1', status: 'redeemed' },
+            { id: 'credit-2', status: 'available' },
+          ],
+        });
+      }
+      if (path === '/backend-api/wham/usage' && method === 'GET') {
+        usageReads++;
+        return response({
+          rate_limit: { secondary_window: { used_percent: utilization } },
+          ...(emptyBalance ? { credits: { has_credits: true, unlimited: false, balance: '0' } } : {}),
+        }, usageStatus);
+      }
+      if (path === '/backend-api/subscriptions' && method === 'GET') return response({});
+      if (path === '/backend-api/wham/rate-limit-reset-credits/consume' && method === 'POST') {
+        consumed.push(JSON.parse(new TextDecoder().decode(body)).credit_id);
+        return response({ code: 'reset' });
+      }
+      throw new Error(`Unexpected fixture request: ${method} ${path}`);
+    });
+    const context = {
+      ...materializationContext(credentialStore(new Map([
+        ['accessToken', 'selected-token'], ['providerAccountId', 'selected-account'],
+      ])).store),
+      services: { http: { request } },
+    } as Parameters<typeof recoveryCredits.consume>[1];
+    const inventory = await recoveryCredits.read(context);
+    const next = inventory.credits.find(credit => credit.status === 'available');
+    expect(next?.providerCreditId).toBe('credit-2');
+    // The automatic coordinator supplies the old exhaustion signal, often a Session model ID.
+    const attempt = recoveryCredits.consume({
+      idempotencyKey: 'next-reset', providerCreditId: next?.providerCreditId,
+      providerLimitIds: ['gpt-5.3-codex'],
+    }, context);
+    if (outcome === 'read_failed') {
+      await expect(attempt).rejects.toMatchObject({
+        status: 503, quotaFetchErrorCode: 'provider_backoff', recoveryCreditConsumeOutcomeUnknown: false,
+      });
+    } else {
+      await expect(attempt).resolves.toEqual({ status: outcome });
+    }
+    expect(consumed).toEqual(expectedPosts);
+    expect(usageReads).toBe(1);
+  });
+
   it('allows the host to mint identity when OpenAI returns no stable account id', async () => {
     const runtime = activateConnectedAccountRuntime();
     const mode = runtime.authentication.modes.oauth;

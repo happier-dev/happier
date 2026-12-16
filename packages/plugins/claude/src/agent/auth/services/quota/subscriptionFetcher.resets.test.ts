@@ -71,15 +71,23 @@ function adapter(kind: 'legacy' | 'qualified') {
     : claudeSubscriptionConnectedAccountRuntime.recoveryCredits!.read(context()); },
  };
 }
+it('uses fresh exhaustion when the automatic Session request names a model', async () => {
+ const payload = usage({ five_hour: null, seven_day: { utilization: 100, provider_limit_id: 'provider-seven-day' } });
+ payload.cedar_ember.grants[0].clears = ['provider-seven-day'];
+ const { requests } = network(payload);
+ const result = await adapter('qualified').consume('promo', ['claude-sonnet-4-6']);
+ expect(result).toBe('consumed');
+ expect(requests.filter(request => request.method === 'POST')).toHaveLength(1);
+});
 describe.each(['legacy', 'qualified'] as const)('%s real HTTP reset adapter', kind => {
- it.each([{ target: 'provider-seven-day', expected: 'consumed', posts: 1 }, { target: 'seven_day', expected: 'not_available', posts: 0 }])('uses provider identity for $target', async ({target, expected, posts}) => {
+ it.each([{ target: 'provider-seven-day', expected: 'consumed', posts: 1 }, { target: 'seven_day', expected: 'not_available', posts: 0 }])('checks whether the selected grant clears the exhausted provider window $target', async ({target, expected, posts}) => {
   const payload = usage({ five_hour: null, seven_day: { utilization: 100, provider_limit_id: 'provider-seven-day' } });
   payload.cedar_ember.grants[0].clears = [target];
   const { requests } = network(payload);
   expect(await adapter(kind).consume('promo', [target])).toBe(expected);
   expect(requests.filter(r => r.method === 'POST')).toHaveLength(posts);
  });
- it.each([{ targets: [] }, { targets: ['five_hour'] }])('does not automatically spend without fresh matching exhaustion $targets', async ({ targets }) => {
+ it.each([{ targets: [] }, { targets: ['five_hour'] }])('does not automatically spend without fresh exhaustion $targets', async ({ targets }) => {
   const { requests } = network(usage({ five_hour: { utilization: 70 } }));
   expect(await adapter(kind).consume('promo', targets)).toBe('not_available');
   expect(requests.filter(r => r.method === 'POST')).toHaveLength(0);
