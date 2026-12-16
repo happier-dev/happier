@@ -9,6 +9,7 @@ import { isRoutedCommandScratch } from '../../apps/stack/scripts/utils/proc/depe
 import { redactFailureDiagnostic, runCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { commitLockfile, DEPENDENCY_INPUT } from '../workspaces/commitLockfile.mjs';
 import { prepareExactTreeInput, readExactTreeCommand } from './lib/exactTreeInput.mjs';
+import { shouldSubmitExactTreeService, submitExactTreeService } from './lib/exactTreeService.mjs';
 import { CLI_INTEGRATION_RE, TEST_FILE_RE } from './lib/testFileNames.mjs';
 
 const entry = fileURLToPath(import.meta.url);
@@ -245,7 +246,15 @@ if (process.argv[1] && resolve(process.argv[1]) === entry) {
   process.once('SIGINT', cancel);
   process.once('SIGTERM', cancel);
   try {
-    await main(process.argv.slice(2), stop.signal);
+    const argv = process.argv.slice(2);
+    const foreground = argv[0] === '--foreground';
+    const agentService = argv[0] === '--agent-service';
+    if (agentService) console.log(`[exact-tree] invocation=${process.env.INVOCATION_ID}`);
+    if (!foreground && !agentService && shouldSubmitExactTreeService(argv[0])) {
+      await submitExactTreeService(entry, argv, stop.signal);
+    } else {
+      await main(foreground || agentService ? argv.slice(1) : argv, stop.signal);
+    }
   } catch (error) {
     console.error(`[exact-tree] ${error.message}`);
     process.exitCode = stop.signal.aborted ? 130 : 1;

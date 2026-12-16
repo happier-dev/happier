@@ -2299,12 +2299,24 @@ Run this from your lane worktree. Use the launcher from the coordinating
 checkout by absolute path so sparse worktrees can use its tooling. Name the
 recorded base and give test paths relative to the component.
 
-On Linux, if you detach a one-shot test with `systemd-run --user`, keep the
-default `KillMode=control-group` and set `--working-directory="$PWD"` in the
-lane worktree. Run the launcher directly or use `exec` as the shell's final
-command. With `KillMode=process`, stopping a wrapper can leave the launcher
-and SSH client holding a worker slot for hours. Before replacing a cancelled
-run, confirm its ticket or slot has cleared on the worker.
+On the Linux controller, Codex tool calls and Claude Code sessions submit exact
+tests as transient user services. The service keeps the lane working directory
+and original admission time if the agent exits. Exit 0 from the submitting
+command confirms service startup. The `[exact-tree] terminal` journal record
+carries the service's result, exit code type and exit status after it ends.
+
+```bash
+journalctl --user-unit="$unit"                 # Unit printed at submission
+journalctl "_SYSTEMD_INVOCATION_ID=$invocation" # Invocation printed in the unit journal
+systemctl --user stop "$unit"                  # Cancel the service and its children
+```
+
+Interactive calls stay synchronous. Put `--foreground` before the exact-tree
+options when a script needs the test's exit status in the calling shell. If you
+start your own one-shot service with `systemd-run --user`, keep
+`KillMode=control-group`, set `--working-directory="$PWD"` in the lane
+worktree, and run the launcher directly or as the shell's final `exec`.
+Before replacing a cancelled run, confirm its ticket or slot cleared on the worker.
 
 On Linux the standalone exact runner can recover once from SSH loss while
 waiting for admission. It spreads reconnects over one minute, keeping the
