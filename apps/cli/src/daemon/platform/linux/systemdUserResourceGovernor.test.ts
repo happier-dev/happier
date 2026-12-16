@@ -1,3 +1,4 @@
+import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { getPriority, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -102,11 +103,20 @@ printf '%s\\n' LoadState=loaded CPUWeight=50 IOWeight=50 MemoryHigh=1
 
   it.runIf(process.platform === 'linux')('starts no manager query for a launch while the same user manager runs, and asks again for a new one', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-scope-manager-'));
+    const managers: ChildProcess[] = [];
     try {
       const queries = join(directory, 'systemctl.calls');
       const version = join(directory, 'version');
       const socket = join(directory, 'systemd', 'private');
-      const bindManager = async () => { await writeFile(socket + '.new', ''); await rename(socket + '.new', socket); };
+      // A manager is a process listening on its control socket; one killed outright leaves the socket file behind.
+      const bindManager = async () => {
+        await rm(socket, { force: true });
+        const manager = spawn(process.execPath, ['-e',
+          `require('node:net').createServer().listen(${JSON.stringify(socket)}, () => console.log('ready'))`]);
+        managers.push(manager);
+        await new Promise(ready => manager.stdout.once('data', ready));
+        return manager;
+      };
       await mkdir(join(directory, 'systemd'));
       await writeFile(join(directory, 'systemctl'), `#!/bin/sh
 printf x >> "$0.calls"
@@ -118,7 +128,7 @@ printf 'ControlGroup=/user.slice/fixture\nVersion='; /bin/cat "$XDG_RUNTIME_DIR/
       vi.stubEnv('XDG_RUNTIME_DIR', directory);
       const prepare = () => prepareSystemdUserScopeLaunch({ environment: process.env });
 
-      await bindManager();
+      const first = await bindManager();
       // A failed observation never decides a later launch.
       await expect(prepare()).resolves.toBeNull();
       await writeFile(version, '252\n');
@@ -127,16 +137,23 @@ printf 'ControlGroup=/user.slice/fixture\nVersion='; /bin/cat "$XDG_RUNTIME_DIR/
       for (const scope of await Promise.all(Array.from({ length: 12 }, prepare))) expect(scope).toMatchObject({ kind: 'systemd' });
       await expect(readFile(queries, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
 
+      first.kill('SIGKILL');
       await writeFile(version, '255\n');
-      await bindManager();
+      const second = await bindManager();
       await expect(prepare()).resolves.toMatchObject({ supportsScopeOomPolicy: true });
       expect(await readFile(queries, 'utf8')).toBe('x');
 
-      // No socket means no manager to remember.
-      await rm(socket);
+      // A manager that died without removing its socket leaves the same file; launches go direct, not through it.
+      second.kill('SIGKILL');
+      await new Promise(exited => second.once('exit', exited));
       await rm(version);
       await expect(prepare()).resolves.toBeNull();
+
+      // No socket means no manager to remember.
+      await rm(socket);
+      await expect(prepare()).resolves.toBeNull();
     } finally {
+      for (const manager of managers) manager.kill('SIGKILL');
       vi.unstubAllEnvs();
       await rm(directory, { recursive: true, force: true });
     }

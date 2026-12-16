@@ -1,3 +1,4 @@
+import { createConnection } from 'node:net';
 import { getPriority } from 'node:os';
 import { constants } from 'node:fs';
 import { access, readFile, stat } from 'node:fs/promises';
@@ -259,10 +260,19 @@ export async function isSystemdUserResourceGovernorReady(params: Readonly<{
 type SystemdUserManager = NonNullable<Awaited<ReturnType<typeof readSystemdUserManager>>>;
 let hostSystemdUserManager: Readonly<{ identity: string; result: Promise<SystemdUserManager | null> }> | undefined;
 
+/** Whether a process listens on the socket. A manager that died without removing it refuses at once. */
+function acceptsConnections(socketPath: string): Promise<boolean> {
+  return new Promise(settle => {
+    const connection = createConnection(socketPath);
+    connection.once('connect', () => { connection.destroy(); settle(true); });
+    connection.once('error', () => settle(false));
+  });
+}
+
 /**
  * A manager keeps its control group for its lifetime, and each manager binds its own control
- * socket. Launches therefore ask again only when that socket changes; starting `systemctl` before
- * every launch doubled the daemon's process starts.
+ * socket. Launches therefore ask again only when that socket changes or stops accepting
+ * connections; starting `systemctl` before every launch doubled the daemon's process starts.
  */
 async function readLaunchSystemdUserManager(params: Readonly<{
   environment: NodeJS.ProcessEnv;
@@ -270,11 +280,13 @@ async function readLaunchSystemdUserManager(params: Readonly<{
 }>): Promise<SystemdUserManager | null> {
   const runtimeDirectory = params.environment.XDG_RUNTIME_DIR;
   if (params.environment !== process.env || params.execFile || !runtimeDirectory) return readSystemdUserManager(params);
-  const socket = await stat(posix.join(runtimeDirectory, 'systemd/private'), { bigint: true }).catch(() => undefined);
+  const socketPath = posix.join(runtimeDirectory, 'systemd/private');
+  const socket = await stat(socketPath, { bigint: true }).catch(() => undefined);
   if (!socket) return readSystemdUserManager(params);
   const identity = JSON.stringify([runtimeDirectory, params.environment.PATH, params.environment.DBUS_SESSION_BUS_ADDRESS,
     `${socket.dev}:${socket.ino}:${socket.ctimeNs}`]);
-  if (hostSystemdUserManager?.identity === identity) return hostSystemdUserManager.result;
+  const known = hostSystemdUserManager;
+  if (known?.identity === identity && await acceptsConnections(socketPath)) return known.result;
 
   const observation = { identity, result: readSystemdUserManager(params) };
   hostSystemdUserManager = observation;
