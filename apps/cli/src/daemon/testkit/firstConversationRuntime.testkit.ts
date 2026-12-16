@@ -99,6 +99,8 @@ export async function runInstalledFirstConversationRuntime(input: Readonly<{
       }) }),
       claimCurrentSessionPublisherAuthorityForStartup: async () => ({ status: 'claimed' }),
       activateDurableMutationDelivery: async () => undefined, deactivateDurableMutationDelivery: () => undefined,
+      // The Home accepts each begun turn; without it the host never publishes the turn's end.
+      awaitTurnPublication: async () => undefined,
       enqueueSessionTurnMutation: async value => {
         const mutation = SessionTurnMutationV1Schema.parse(value);
         await input.persistTurnMutation?.(mutation);

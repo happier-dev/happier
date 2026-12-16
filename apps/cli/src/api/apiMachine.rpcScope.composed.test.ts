@@ -300,7 +300,8 @@ describe('installed Machine filesystem requester custody', () => {
             const acceptedRows = rows.map(row => ProjectAccountRowV1Schema.parse(row));
             const workspaceRows = acceptedRows.filter(row => row.key.kind === 'workspace-ref');
             const graphRows = acceptedRows.filter(row => row.key.kind === 'relationship-graph');
-            expect(acceptedRows).toHaveLength(2);
+            // Opening a Project also lists it, so its organization row joins the reference and the graph.
+            expect(acceptedRows.map(row => row.key.kind).sort()).toEqual(['project-organization', 'relationship-graph', 'workspace-ref']);
             expect(workspaceRows).toHaveLength(1);
             expect(workspaceRows[0]).toMatchObject({ key: { kind: 'workspace-ref', serverId: home },
                 content: { t: 'plain', v: { value: { machineId: 'machine', rootPath: directory } } } });
