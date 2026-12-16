@@ -1,6 +1,20 @@
+const { execFile } = require('node:child_process');
 const { constants: { errno } } = require('node:os');
+const { promisify } = require('node:util');
 
-async function psList() { return (await import('ps-list')).default(); }
+const execFileAsync = promisify(execFile);
+
+async function listProcessAncestry() {
+  if (process.platform === 'win32') return (await import('ps-list')).default();
+  // Only process ancestry is needed. Full argv scans can overflow at an otherwise
+  // ordinary process count and expose unrelated command lines to this owner.
+  const { stdout } = await execFileAsync('ps', ['-A', '-o', 'pid=,ppid='], { maxBuffer: 10_000_000 });
+  return stdout.trim().split('\n').map((line) => {
+    const match = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
+    if (!match) throw new Error('Unable to parse process ancestry');
+    return { pid: Number(match[1]), ppid: Number(match[2]) };
+  });
+}
 
 function readDiscoveryErrorCode(error) {
   const code = error && typeof error === 'object' ? error.code : undefined;
@@ -128,7 +142,7 @@ function releaseFencedRoot(proc) {
   if (fencedRoots.size === 0) removeFenceSignalGuards();
 }
 
-async function killProcessTree(proc, opts, enumerate = psList) {
+async function killProcessTree(proc, opts, enumerate = listProcessAncestry) {
   const pid = proc.pid;
   const rootHasExited = () => proc.exitCode != null || proc.signalCode != null;
   if (!pid || rootHasExited()) return { rootObservedAlive: false };
@@ -203,4 +217,4 @@ async function killProcessTree(proc, opts, enumerate = psList) {
   return { rootObservedAlive };
 }
 
-module.exports = { isPidAliveBySignal, killProcessTree };
+module.exports = { isPidAliveBySignal, killProcessTree, listProcessAncestry };

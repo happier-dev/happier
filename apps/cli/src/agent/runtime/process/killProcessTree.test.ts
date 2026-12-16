@@ -3,14 +3,8 @@ import { once } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import psList from 'ps-list';
 import { withTempDir } from '@/testkit/fs/tempDir';
-
-// Process enumeration is an OS boundary; preserve the real listing outside the controlled discovery race.
-vi.mock('ps-list', async importOriginal => {
-  const actual = await importOriginal<typeof import('ps-list')>();
-  return { ...actual, default: vi.fn(actual.default) };
-});
+import { listProcessAncestry } from '../../../../scripts/process_tree.cjs';
 
 import { isPidAlive, spawnInlineNodeParentWithChild, spawnInlineNodeTestProcess, waitForProcessExit } from '@/testkit/process/spawn';
 import { killProcessTree } from '@/agent/runtime/process/killProcessTree';
@@ -24,15 +18,13 @@ describe('killProcessTree', () => {
         process.on('SIGUSR2', () => require('node:fs').writeFileSync(${JSON.stringify(ackPath)}, 'alive'));
         setInterval(() => {}, 1000);
       `);
-      const enumerate = vi.mocked(psList).getMockImplementation();
-      if (!enumerate) throw new Error('Expected the real process enumeration boundary');
-      vi.mocked(psList).mockImplementationOnce(async () => {
-        const captured = discovery === 'captured' ? await enumerate() : undefined;
+      const enumerate = async () => {
+        const captured = discovery === 'captured' ? await listProcessAncestry() : undefined;
         const exited = once(parent, 'exit');
         parent.kill('SIGKILL');
         await exited;
-        return captured ?? await enumerate();
-      });
+        return captured ?? await listProcessAncestry();
+      };
       const signal = process.kill.bind(process);
       const postExitRootSignals: unknown[] = [];
       // A numeric PID can be reused after this real child exits; never signal its replacement.
@@ -44,7 +36,7 @@ describe('killProcessTree', () => {
         return signal(pid, requestedSignal);
       });
       try {
-        const result = await killProcessTree(parent, { graceMs: 25 });
+        const result = await killProcessTree(parent, { graceMs: 25 }, enumerate);
         if (discovery === 'lost') {
           process.kill(childPid, 'SIGUSR2');
           await vi.waitFor(async () => expect(await readFile(ackPath, 'utf8')).toBe('alive'));
@@ -55,7 +47,6 @@ describe('killProcessTree', () => {
         expect(result).toEqual({ rootObservedAlive: false });
       } finally {
         recycled.mockRestore();
-        vi.mocked(psList).mockImplementation(enumerate);
         parent.kill('SIGKILL');
         await killProcessTree({ pid: childPid }, { graceMs: 25 });
       }
@@ -70,10 +61,10 @@ describe('killProcessTree', () => {
     const defunct = vi.spyOn(process, 'kill').mockImplementation((pid, requestedSignal) => (
       pid === child.pid ? true : signal(pid, requestedSignal)
     ));
-    vi.mocked(psList).mockClear();
+    const enumerate = vi.fn(listProcessAncestry);
     try {
-      await expect(killProcessTree(child, { graceMs: 25 })).resolves.toEqual({ rootObservedAlive: false });
-      expect(psList).not.toHaveBeenCalled();
+      await expect(killProcessTree(child, { graceMs: 25 }, enumerate)).resolves.toEqual({ rootObservedAlive: false });
+      expect(enumerate).not.toHaveBeenCalled();
       expect(defunct).not.toHaveBeenCalled();
     } finally {
       defunct.mockRestore();
@@ -175,7 +166,7 @@ describe('killProcessTree', () => {
     const owner = spawnInlineNodeTestProcess(`
       const { spawn } = require('node:child_process');
       const { once } = require('node:events');
-      const { killProcessTree } = require(${JSON.stringify(processTreePath)});
+      const { killProcessTree, listProcessAncestry } = require(${JSON.stringify(processTreePath)});
       const root = spawn(process.execPath, ['-e', ${JSON.stringify(`
         const { spawn } = require('node:child_process');
         const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
@@ -198,7 +189,7 @@ describe('killProcessTree', () => {
           await handled;
           // Let a prematurely resumed root exit before the real OS snapshot.
           await Promise.race([once(root, 'exit'), new Promise(resolve => setTimeout(resolve, 200))]);
-          return (await import('ps-list')).default();
+          return listProcessAncestry();
         });
         await cleanup;
       })().catch(() => process.exit(1));

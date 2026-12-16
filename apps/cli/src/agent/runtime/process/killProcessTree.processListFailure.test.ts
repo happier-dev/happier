@@ -1,17 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
-import psList from 'ps-list';
-
-import { afterEach, describe, expect, it, vi } from 'vitest';
-
-vi.mock('ps-list', () => ({
-  // Process enumeration is an OS boundary; never copy its paths, stderr or argv into diagnostics.
-  default: vi.fn().mockRejectedValue(Object.assign(new Error('process listing unavailable: private-native-value'), {
-    code: 'ENOENT',
-    path: '/private-native-value/fastlist.exe',
-    spawnargs: ['private-native-value'],
-    stderr: 'private-native-value',
-  })),
-}));
+import { afterEach, describe, expect, it } from 'vitest';
 
 import { killProcessTree } from './killProcessTree';
 import { isPidAlive, spawnInlineNodeParentWithChild, spawnInlineNodeTestProcess, waitForProcessExit } from '@/testkit/process/spawn';
@@ -39,7 +27,15 @@ describe('killProcessTree process-list failure', () => {
     logger.flushSync();
     const before = existsSync(logger.getLogPath()) ? readFileSync(logger.getLogPath(), 'utf8') : '';
 
-    await expect(killProcessTree(parent, { graceMs: 250 })).rejects.toMatchObject({
+    const enumerate = async () => {
+      throw Object.assign(new Error('process listing unavailable: private-native-value'), {
+        code: 'ENOENT',
+        path: '/private-native-value/fastlist.exe',
+        spawnargs: ['private-native-value'],
+        stderr: 'private-native-value',
+      });
+    };
+    await expect(killProcessTree(parent, { graceMs: 250 }, enumerate)).rejects.toMatchObject({
       code: 'process_tree_termination_incomplete',
       discoveryFailed: true,
       discoveryErrorCode: 'ENOENT',
@@ -63,13 +59,13 @@ describe('killProcessTree process-list failure', () => {
     { code: 1, expectedCode: 1 },
     { code: 'private-native-value', expectedCode: undefined },
   ])('retains only a recognized discovery error code ($code)', async ({ code, expectedCode }) => {
-    vi.mocked(psList).mockRejectedValue(Object.assign(new Error('private-native-value'), { code }));
+    const enumerate = async () => { throw Object.assign(new Error('private-native-value'), { code }); };
     const root = spawnInlineNodeTestProcess('setInterval(() => {}, 1000)');
     spawnedPids.add(root.pid!);
     logger.flushSync();
     const before = existsSync(logger.getLogPath()) ? readFileSync(logger.getLogPath(), 'utf8') : '';
 
-    await expect(killProcessTree(root, { graceMs: 25 })).rejects.toMatchObject({
+    await expect(killProcessTree(root, { graceMs: 25 }, enumerate)).rejects.toMatchObject({
       code: 'process_tree_termination_incomplete',
       discoveryFailed: true,
       discoveryErrorCode: expectedCode,

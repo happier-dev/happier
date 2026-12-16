@@ -1,4 +1,5 @@
 import type { AgentId, ProviderCliRuntimeInstallPlatform } from '@happier-dev/agents';
+import { runCommandCapture } from '@happier-dev/cli-common/process';
 import {
   installProviderCli as installProviderCliDefault,
   resolvePlatformFromNodePlatform,
@@ -6,6 +7,16 @@ import {
   type ProviderCliCommandResolution,
   type ProviderCliInstallIntent,
 } from '@happier-dev/cli-common/providers';
+
+import { killProcessTree } from '@/agent/runtime/process/killProcessTree';
+
+const installProviderCliWithOwnedProcesses: typeof installProviderCliDefault = (input) => installProviderCliDefault({
+  ...input,
+  deps: {
+    ...input.deps,
+    runCommand: (command) => runCommandCapture({ ...command, terminateOnStop: (child) => killProcessTree(child) }),
+  },
+});
 
 export type ProviderCliInstallInvocationParams = Readonly<{
   dryRun?: boolean;
@@ -67,7 +78,7 @@ export async function invokeProviderCliInstall(params: Readonly<{
     };
   }
 
-  const installProviderCli = params.installProviderCli ?? installProviderCliDefault;
+  const installProviderCli = params.installProviderCli ?? installProviderCliWithOwnedProcesses;
   const dryRun = Boolean(params.params?.dryRun);
   const skipIfInstalled = typeof params.params?.skipIfInstalled === 'boolean' ? params.params.skipIfInstalled : true;
   const allowVendorRecipeExecution =
