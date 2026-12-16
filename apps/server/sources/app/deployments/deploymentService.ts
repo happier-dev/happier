@@ -45,6 +45,7 @@ import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_RECEIPT_OBSERVE_ACTI
 import { prepareDeploymentAppMachineRevocationInTx } from './deploymentAppRevocation';
 import { readDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { projectDeploymentReceiptCompletionV1 } from '@happier-dev/protocol/plugins/events/hostReferencesV1';
+import { formatHostedDeploymentWakeHint } from '@/app/workers/deploymentWakeHint';
 import { publishHomeWorkerWake } from '@/app/workers/homeWorkerWake';
 import { admitHostedDeploymentInTx, readHostedDeploymentReceipt, type HostedDeploymentOutcome, type HostedDeploymentReceipt } from './deploymentHostedOperation';
 import { projectDeploymentReviewedCandidateV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
@@ -157,7 +158,9 @@ export async function requestCancelDeploymentInTx(tx: Tx, actorAccountId: string
             { state: 'outcome_unknown', settledAt: current.settledAt, cancelRequestedAt: current.cancelRequestedAt },
             current.revision, now.getTime()),
         current.requestedByAccountId);
-    if (row.acceptedHostedOperation) afterTx(tx, () => publishHomeWorkerWake('deployment'));
+    if (row.acceptedHostedOperation) {
+        afterTx(tx, () => publishHomeWorkerWake('deployment', formatHostedDeploymentWakeHint('cancel', row.environmentId, row.id)));
+    }
     onAccepted?.();
     return receiptResult(current, loaded.row.revision);
 }
@@ -521,7 +524,9 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
         predecessorDeploymentId: link.activeDeploymentId, rollbackOfDeploymentId, restoreBackupId,
         ...(promotedFromDeploymentId ? { promotedFromDeploymentId } : {}), ...content,
     } });
-    if (hostedAdmission) afterTx(tx, () => publishHomeWorkerWake('deployment'));
+    if (hostedAdmission) {
+        afterTx(tx, () => publishHomeWorkerWake('deployment', formatHostedDeploymentWakeHint('enqueue', row.environmentId, row.id)));
+    }
     await publishDeploymentTelemetryOriginChangeInTx(tx, accountIds, domainCollectorAudiences);
     await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, admittedRevision, undefined, false, accountIds);
     await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, row.revision, row.id, true, accountIds);

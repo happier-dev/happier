@@ -35,12 +35,15 @@ function subscribeToChannel(connection: ReturnType<typeof getRedisClient>, chann
     });
 }
 
+const keyedTopics = new Set<Topic>(['growth', 'deployment']);
+
 /** Local and cluster-wide hints for worker state committed to the Home database. */
 export function publishHomeWorkerWake(topic: Topic, runId?: string): void {
     const channel = channels[topic];
-    for (const listener of listeners.get(channel) ?? []) listener.wake(topic === 'growth' ? runId : undefined);
+    const hint = keyedTopics.has(topic) ? runId : undefined;
+    for (const listener of listeners.get(channel) ?? []) listener.wake(hint);
     if (process.env.REDIS_URL?.trim()) {
-        const payload = topic === 'growth' && runId ? JSON.stringify({ origin: publisherId, runId }) : publisherId;
+        const payload = hint ? JSON.stringify({ origin: publisherId, runId: hint }) : publisherId;
         void getRedisClient().publish(channel, payload).catch(() => warn(
             { module: 'home-workers', topic }, 'Could not publish Home worker wake',
         ));

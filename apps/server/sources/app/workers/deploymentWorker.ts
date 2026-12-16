@@ -12,6 +12,7 @@ import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { getActivePrismaRuntime } from '@/storage/prisma';
 import { warn } from '@/utils/logging/log';
 
+import { parseHostedDeploymentWakeHint } from './deploymentWakeHint';
 import { subscribeHomeWorkerWake } from './homeWorkerWake';
 import { resolveEqualJitterRetryDelayMs } from './retryBackoff';
 
@@ -20,6 +21,12 @@ const defaultStaleRunningAfterMs = 5 * 60_000;
 const defaultExecutionTimeoutMs = 4 * 60_000;
 /** Bounded stale-recovery page size so recovery wakes never scan every live running deployment. */
 export const HOSTED_DEPLOYMENT_RECOVERY_BATCH_SIZE = 100;
+/**
+ * Bounded concurrent outbound private-broker submissions per worker process,
+ * matching the default outbound network worker budget (8) so one slow
+ * Environment cannot head-of-line block independent Environments.
+ */
+export const HOSTED_DEPLOYMENT_DEFAULT_CONCURRENCY = 8;
 
 async function readProviderCadence() {
     return (await import('@happier-dev/plugins-deploy-vercel/hosted')).vercelDeploymentStatusIntervalMs;
@@ -85,42 +92,114 @@ export function startDeploymentWorker(options: Readonly<{
     redisEnabled?: boolean;
     staleRunningAfterMs?: number;
     executionTimeoutMs?: number;
+    concurrency?: number;
 }> = {}) {
     const staleRunningAfterMs = options.staleRunningAfterMs ?? defaultStaleRunningAfterMs;
     const executionTimeoutMs = Math.min(options.executionTimeoutMs ?? defaultExecutionTimeoutMs, staleRunningAfterMs - 1);
     if (!Number.isSafeInteger(executionTimeoutMs) || executionTimeoutMs < 1) {
         throw new RangeError('Hosted deployment execution timeout must be a positive integer below the stale receipt threshold');
     }
+    const concurrency = options.concurrency ?? HOSTED_DEPLOYMENT_DEFAULT_CONCURRENCY;
+    if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
+        throw new RangeError('Hosted deployment worker concurrency must be a positive integer');
+    }
+
+    type ActiveExecution = {
+        readonly job: HostedDeploymentExecution;
+        readonly controller: AbortController;
+        promise: Promise<void>;
+        activeCheckScheduled: boolean;
+        activeCheckInFlight: boolean;
+        activeCheckPending: boolean;
+    };
+
     let stopped = false;
     let dirty = false;
     let active: Promise<void> | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let consecutiveFailures = 0;
-    let executing: Readonly<{ job: HostedDeploymentExecution; controller: AbortController }> | null = null;
+    const inFlightByDeploymentId = new Map<string, ActiveExecution>();
+    const inFlightEnvironments = new Set<string>();
     const observationStop = new AbortController();
+
+    function runActiveCheck(entry: ActiveExecution): void {
+        entry.activeCheckInFlight = true;
+        entry.activeCheckPending = false;
+        void inReadSnapshot(tx => isHostedDeploymentExecutionActiveInTx(tx, entry.job), {
+            ...queryScope, singleStatementRead: true,
+        }).then(allowed => {
+            if (!allowed) entry.controller.abort();
+        }, () => {}).finally(() => {
+            entry.activeCheckInFlight = false;
+            if (entry.activeCheckPending && !stopped && !entry.controller.signal.aborted
+                && inFlightByDeploymentId.get(entry.job.deploymentId) === entry) {
+                runActiveCheck(entry);
+            }
+        });
+    }
+
+    function requestActiveCheck(entry: ActiveExecution): void {
+        if (stopped || entry.controller.signal.aborted) return;
+        if (entry.activeCheckInFlight) {
+            entry.activeCheckPending = true;
+            return;
+        }
+        if (entry.activeCheckScheduled) return;
+        entry.activeCheckScheduled = true;
+        queueMicrotask(() => {
+            entry.activeCheckScheduled = false;
+            if (stopped || entry.controller.signal.aborted || inFlightByDeploymentId.get(entry.job.deploymentId) !== entry) return;
+            runActiveCheck(entry);
+        });
+    }
+
+    function startExecution(job: HostedDeploymentExecution): void {
+        const controller = new AbortController();
+        if (stopped) controller.abort();
+        const entry: ActiveExecution = {
+            job,
+            controller,
+            promise: Promise.resolve(),
+            activeCheckScheduled: false,
+            activeCheckInFlight: false,
+            activeCheckPending: false,
+        };
+        inFlightByDeploymentId.set(job.deploymentId, entry);
+        inFlightEnvironments.add(job.environmentId);
+        entry.promise = runClaimedDeployment(job, controller.signal, executionTimeoutMs).catch(() => {
+            if (stopped) return;
+            warn({ module: 'deployment_worker' }, 'Could not process hosted deployment receipt');
+        }).finally(() => {
+            if (inFlightByDeploymentId.get(job.deploymentId) === entry) {
+                inFlightByDeploymentId.delete(job.deploymentId);
+            }
+            inFlightEnvironments.delete(job.environmentId);
+            if (!stopped) wakeDrain(false);
+        });
+    }
 
     async function consume() {
         let afterId: string | undefined;
-        while (!stopped) {
+        while (!stopped && inFlightByDeploymentId.size < concurrency) {
+            const excludedEnvironments = inFlightEnvironments.size > 0 ? [...inFlightEnvironments] : undefined;
             const queued = await db.deployment.findFirst({
-                where: { state: 'queued', ...hostedOperationScope(),
-                    ...(afterId ? { id: { gt: afterId } } : {}) },
-                orderBy: { id: 'asc' }, select: { id: true, environmentId: true },
+                where: {
+                    state: 'queued',
+                    ...hostedOperationScope(),
+                    ...(excludedEnvironments ? { environmentId: { notIn: excludedEnvironments } } : {}),
+                    ...(afterId ? { id: { gt: afterId } } : {}),
+                },
+                orderBy: { id: 'asc' },
+                select: { id: true, environmentId: true },
             });
             if (!queued || stopped) return;
             afterId = queued.id;
+            if (inFlightEnvironments.has(queued.environmentId)) continue;
             const job = await inTx(tx => claimHostedDeploymentInTx(tx, {
                 deploymentId: queued.id, environmentId: queued.environmentId,
             }), { ...queryScope, isolationLevel: deploymentWriteIsolationLevel() });
             if (!job) continue;
-            const controller = new AbortController();
-            executing = { job, controller };
-            if (stopped) controller.abort();
-            try {
-                await runClaimedDeployment(job, controller.signal, executionTimeoutMs);
-            } finally {
-                executing = null;
-            }
+            startExecution(job);
         }
     }
 
@@ -227,27 +306,30 @@ export function startDeploymentWorker(options: Readonly<{
         return nextRunning?.startedAt ? nextRunning.startedAt.getTime() + staleRunningAfterMs : Infinity;
     }
 
-    function scheduleWake(delayMs: number) {
+    function clearDrainTimer(): void {
+        if (!timer) return;
+        clearTimeout(timer);
+        timer = undefined;
+    }
+
+    function armDrainTimer(delayMs: number): void {
+        clearDrainTimer();
         if (stopped) return;
-        timer = setTimeout(() => {
+        const handle = setTimeout(() => {
+            if (timer !== handle || stopped) return;
             timer = undefined;
             wake();
         }, delayMs);
-        timer.unref();
+        handle.unref();
+        timer = handle;
     }
 
-    function wake(): void {
+    function wakeDrain(allowAtCapacity: boolean): void {
         if (stopped) return;
         dirty = true;
-        if (executing) {
-            const { job, controller } = executing;
-            void inReadSnapshot(tx => isHostedDeploymentExecutionActiveInTx(tx, job), {
-                ...queryScope, singleStatementRead: true,
-            }).then(allowed => { if (!allowed) controller.abort(); }, () => {});
-        }
+        if (!allowAtCapacity && inFlightByDeploymentId.size >= concurrency) return;
         if (active || (timer && consecutiveFailures > 0)) return;
-        clearTimeout(timer);
-        timer = undefined;
+        clearDrainTimer();
         active = Promise.resolve().then(async () => {
             let nextDeadline = Infinity;
             while (dirty && !stopped) {
@@ -256,30 +338,67 @@ export function startDeploymentWorker(options: Readonly<{
                 if (!stopped) nextDeadline = Math.min(await observePendingProvider(), await recoverRunning());
             }
             consecutiveFailures = 0;
-            if (Number.isFinite(nextDeadline)) scheduleWake(Math.max(0, nextDeadline - Date.now()));
+            if (Number.isFinite(nextDeadline)) armDrainTimer(Math.max(0, nextDeadline - Date.now()));
         }).catch(() => {
             if (stopped) return;
             warn({ module: 'deployment_worker' }, 'Could not process hosted deployment receipt');
-            scheduleWake(resolveEqualJitterRetryDelayMs({ attempt: ++consecutiveFailures, baseCapMs: 5_000, maxCapMs: 60_000 }));
+            armDrainTimer(resolveEqualJitterRetryDelayMs({ attempt: ++consecutiveFailures, baseCapMs: 5_000, maxCapMs: 60_000 }));
         }).finally(() => {
             active = null;
-            if (dirty && !timer) wake();
+            if (dirty && !timer && (inFlightByDeploymentId.size < concurrency || allowAtCapacity)) wakeDrain(allowAtCapacity);
         });
+    }
+
+    function wake(rawHint?: string): void {
+        if (stopped) return;
+        const hint = parseHostedDeploymentWakeHint(rawHint);
+        if (hint.kind === 'cancel') {
+            const entry = inFlightByDeploymentId.get(hint.deploymentId);
+            if (entry) requestActiveCheck(entry);
+            return;
+        }
+        if (hint.kind === 'enqueue') {
+            if (inFlightByDeploymentId.has(hint.deploymentId) || inFlightEnvironments.has(hint.environmentId)) return;
+            wakeDrain(false);
+            return;
+        }
+        if (hint.kind === 'target') {
+            const entry = inFlightByDeploymentId.get(hint.deploymentId);
+            if (entry) {
+                requestActiveCheck(entry);
+                return;
+            }
+            wakeDrain(false);
+            return;
+        }
+        for (const entry of inFlightByDeploymentId.values()) requestActiveCheck(entry);
+        wakeDrain(true);
     }
 
     const unsubscribe = subscribeHomeWorkerWake('deployment', wake, options.redisEnabled ?? false);
     wake();
     return {
         async settled() {
-            while (active) await active;
+            while (active || inFlightByDeploymentId.size > 0) {
+                if (active) await active;
+                if (inFlightByDeploymentId.size > 0) {
+                    await Promise.allSettled([...inFlightByDeploymentId.values()].map(entry => entry.promise));
+                }
+            }
         },
         async stop() {
             stopped = true;
-            clearTimeout(timer);
+            clearDrainTimer();
             unsubscribe();
-            executing?.controller.abort();
+            for (const entry of inFlightByDeploymentId.values()) entry.controller.abort();
             observationStop.abort();
-            await active;
+            while (active || inFlightByDeploymentId.size > 0) {
+                if (active) await active;
+                for (const entry of inFlightByDeploymentId.values()) entry.controller.abort();
+                if (inFlightByDeploymentId.size > 0) {
+                    await Promise.allSettled([...inFlightByDeploymentId.values()].map(entry => entry.promise));
+                }
+            }
         },
     };
 }

@@ -764,7 +764,8 @@ describe('hosted deployment admission', () => {
                             environmentId: neighbor.env.environmentId, targetLinkId: neighborTargetId, brokerEffect: neighborProof });
                         expect(stale.statusCode, stale.body).toBe(200);
                         expect(neighboring.statusCode, neighboring.body).toBe(200);
-                        worker = startDeploymentWorker();
+                        // The single-socket PGlite broker fixture serializes DB connections and asserts sequential provider IDs dpl_exact_6/7.
+                        worker = startDeploymentWorker({ concurrency: 1 });
                         await worker.settled();
                         await worker.stop();
                         expect(await readReceipt(staleId)).toMatchObject({
