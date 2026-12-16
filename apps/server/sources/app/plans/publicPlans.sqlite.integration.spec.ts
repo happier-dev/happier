@@ -3,6 +3,7 @@ import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happ
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerPublicPlansRoute } from './registerPublicPlansRoute';
+import { cloudPublicPlansSnapshotEnv, renderPublicPlansSnapshot } from '../../../scripts/exportPublicPlansSnapshot';
 
 let harness: LightSqliteHarness;
 beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'public-plans-' }); }, 120_000);
@@ -119,5 +120,38 @@ it('publishes a configured Voice Pack for Plus only when hosted Voice is ready',
         expect(ready.statusCode).toBe(200);
         expect(ready.json()).toMatchObject({ plans: [{ id: 'plus', limits: { voiceMinutesPerMonth: 20 } }],
             addOns: { voicePack: { minutes: 200, amountMinor: 1200 } } });
+    });
+});
+
+it('exports the same public Cloud plans as the anonymous route, including both Backup Vault tiers', async () => {
+    harness.resetEnv();
+    const env = cloudPublicPlansSnapshotEnv();
+    Object.assign(process.env, env);
+
+    await withAuthenticatedTestApp(registerPublicPlansRoute, async app => {
+        const response = await app.inject({ method: 'GET', url: '/v1/plans' });
+        expect(response.statusCode).toBe(200);
+        const snapshot = renderPublicPlansSnapshot(env);
+        const { config, team, addOns } = HAPPIER_CLOUD_PLANS_CATALOG_V1;
+
+        expect(response.json()).toMatchObject({
+            plans: config.plans.map(({ id, limits, prices }) => ({
+                id, limits: { voiceMinutesPerMonth: limits.voiceMinutesPerMonth }, prices,
+            })),
+            teams: {
+                freeSeats: team.freeMaxMembers,
+                hostedAnalyticsEventsPerMonthPooled: team.hostedAnalyticsEventsPerMonthPooled,
+                seatPrices: [{ amountMinor: team.seatPriceMinor, interval: 'month', currency: 'usd' }],
+            },
+            addOns: {
+                extraManagedServer: addOns.extraManagedServer,
+                extraServerMonitors: addOns.extraServerMonitors,
+                voicePack: addOns.voicePack,
+                backupVault: addOns.backupVault,
+            },
+        });
+        expect(JSON.parse(snapshot)).toEqual(response.json());
+        expect(snapshot).not.toContain('offline-plans-snapshot');
+        expect(snapshot).not.toContain('polarProductId');
     });
 });
