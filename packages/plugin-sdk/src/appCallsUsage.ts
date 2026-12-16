@@ -65,7 +65,7 @@ export type AppCallsUsagePartV1 = Readonly<{ source: string; label?: string; rea
  */
 export function projectAppCallsUsageV1(read: AppCallsUsageWindowV1, catalog: UsageModelPriceCatalog,
     viewerOverrides: UsageModelPriceOverridesV1,
-    options: Readonly<{ granularity: 'hour' | 'day'; costMode?: UsageCostMode }>): AppCallsUsageV1 {
+    options: Readonly<{ granularity?: 'hour' | 'day'; costMode?: UsageCostMode }>): AppCallsUsageV1 {
     const usage = projectAppCallsUsageSourcesV1([{ source: 'app_calls', read }], catalog, viewerOverrides, options);
     const contributions = usage.accounting.contributions;
     if (read.items[0]?.route === undefined || !contributions) return usage;
@@ -88,7 +88,7 @@ export function projectAppCallsUsageV1(read: AppCallsUsageWindowV1, catalog: Usa
 /** Several source windows as one App calls population. */
 export function projectAppCallsUsageSourcesV1(parts: readonly AppCallsUsagePartV1[], catalog: UsageModelPriceCatalog,
     viewerOverrides: UsageModelPriceOverridesV1,
-    options: Readonly<{ granularity: 'hour' | 'day'; costMode?: UsageCostMode }>): AppCallsUsageV1 {
+    options: Readonly<{ granularity?: 'hour' | 'day'; costMode?: UsageCostMode }>): AppCallsUsageV1 {
     const since = Math.min(...parts.map(part => part.read.since));
     const until = Math.max(...parts.map(part => part.read.until));
     const rows = parts.flatMap(part => part.read.items.map(item => ({ item, source: part.source })));
@@ -102,17 +102,20 @@ export function projectAppCallsUsageSourcesV1(parts: readonly AppCallsUsagePartV
                 billingContext: 'api_usage', costSource: 'provider_reported' }
             : createEmptyUsageCost(),
     }));
-    const bucketRows = new Map<number, UsageAnalyticsContribution[]>();
-    for (let index = 0; index < rows.length; index++) {
-        const start = rows[index]!.item.bucketStartMs;
-        const bucket = bucketRows.get(start) ?? [];
-        bucket.push(contributions[index]!);
-        bucketRows.set(start, bucket);
+    let series: UsageAnalyticsSeriesBucket[] = [];
+    if (options.granularity) {
+        const bucketRows = new Map<number, UsageAnalyticsContribution[]>();
+        for (let index = 0; index < rows.length; index++) {
+            const start = rows[index]!.item.bucketStartMs;
+            const bucket = bucketRows.get(start) ?? [];
+            bucket.push(contributions[index]!);
+            bucketRows.set(start, bucket);
+        }
+        const bucketWidthMs = options.granularity === 'hour' ? 3_600_000 : 86_400_000;
+        series = [...bucketRows].sort(([a], [b]) => a - b).map(([start, bucket]) => ({
+            bucketStartMs: Math.max(since, start), bucketEndMs: Math.min(until, start + bucketWidthMs), ...totals(bucket),
+        }));
     }
-    const bucketWidthMs = options.granularity === 'hour' ? 3_600_000 : 86_400_000;
-    const series: UsageAnalyticsSeriesBucket[] = [...bucketRows].sort(([a], [b]) => a - b).map(([start, bucket]) => ({
-        bucketStartMs: Math.max(since, start), bucketEndMs: Math.min(until, start + bucketWidthMs), ...totals(bucket),
-    }));
     const coverage: AppCallsUsageCoverageV1 = parts.reduce((sum, { read }) => ({
         callCount: sum.callCount + read.coverage.callCount,
         tokenCategoryCallCount: sum.tokenCategoryCallCount + read.coverage.tokenCategoryCallCount,

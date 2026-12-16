@@ -15,7 +15,6 @@ import { databaseActionLocalIdV1, databaseActionMetadata } from '@happier-dev/pl
 import {
     APP_CALLS_SPEND_EVIDENCE_LABEL, appCallsPricingModelIds,
     projectAppCallsUsageV1 as projectDatabaseCaptureUsageV1,
-    projectAppCallsCostMetricSeriesV1 as projectDatabaseAppCostMetricSeriesV1,
 } from '@happier-dev/plugin-sdk/usage';
 import { projectUsagePageCost } from '@happier-dev/plugin-sdk/usage';
 import { localCaptureBackground } from './background.js';
@@ -161,7 +160,7 @@ export async function readKeyFlowWindows(runtime: CaptureRuntime, inputs: readon
     context: PluginInvocationContext): Promise<KeyFlowWindow[]> {
     const costReads = await Promise.all(inputs.map(input => input.measure.kind !== 'spend' ? undefined
         : readCaptureSpendWindow(runtime, { worktree: telemetryPartition(input.environmentId), serviceName: input.serviceName,
-            serviceVersion: input.serviceVersion, since: input.since, until: input.until, granularity: 'hour' })));
+            serviceVersion: input.serviceVersion, since: input.since, until: input.until })));
     const windows = costReads.filter(read => read !== undefined);
     const pricing = windows.length ? await loadCaptureCostPricingContext(context, appCallsPricingModelIds(windows)) : undefined;
     return Promise.all(inputs.map(async (input, index): Promise<KeyFlowWindow> => {
@@ -174,7 +173,7 @@ export async function readKeyFlowWindows(runtime: CaptureRuntime, inputs: readon
 function projectKeyFlowSpend(costMode: Extract<KeyFlowReadInput['measure'], { kind: 'spend' }>['costMode'],
     read: CaptureCostWindow, pricing: CaptureCostPricingContext, producers: KeyFlowMeasurements['producers']): KeyFlowWindow {
     const app = projectDatabaseCaptureUsageV1(read, pricing.catalog, pricing.viewerOverrides,
-        { granularity: 'hour', costMode: costMode });
+        { costMode });
     const selected = projectUsagePageCost(app.accounting, costMode);
     // Usage may display a witnessed subtotal beside unpriced facts. A saved
     // spend threshold cannot conclude from that partial monetary population.
@@ -187,7 +186,7 @@ function projectKeyFlowSpend(costMode: Extract<KeyFlowReadInput['measure'], { ki
         producers, window: { since: read.since, until: read.until },
         completeness: reasons.includes('capture_coverage_lost') || reasons.includes('no_traffic') || unpriced
             ? 'unknown' : app.accounting.coverage?.status ?? 'unknown', reasons };
-    return { measurements, routes: [], trend: [...projectDatabaseAppCostMetricSeriesV1(app)], usage: selected.accounting };
+    return { measurements, routes: [], trend: [], usage: selected.accounting };
 }
 
 /** Finite health evidence retains the catalog label without storing a tariff or another check result. */

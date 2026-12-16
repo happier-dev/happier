@@ -326,7 +326,7 @@ export function createSavedHealthChecksHost(input: Readonly<{
                         if (!actor) return unavailable('admission_unavailable');
                         const selection = { ...window, ...(serviceVersion ? { serviceVersion } : {}) };
                         const invocation = measure.kind === 'spend'
-                            ? { action: costsReadAction, input: { ...selection, granularity: 'hour' as const,
+                            ? { action: costsReadAction, input: { ...selection,
                                 source: { kind: 'environment' as const, serverId: environment.serverId, environmentId } } }
                             : { action: metricsReadAction, input: { ...selection, serverId: environment.serverId, environmentId, measure } };
                         const result = await input.readCollectorTelemetry!({

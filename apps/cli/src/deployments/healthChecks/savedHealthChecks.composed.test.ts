@@ -444,9 +444,10 @@ describe('saved source finite native producer binding', () => {
             expect(request).toMatchObject({ accountId, serverId: 'server', machineId: collectorMachineId,
                 invocation: { action: { pluginId: kind.pluginId, localId: databaseActionLocalIdV1(TELEMETRY_COSTS_READ_ACTION_ID_V1) },
                     input: { source: { kind: 'environment', serverId: 'server', environmentId: environment.id },
-                        serviceName: 'checkout', since: 0, until: 3600000, granularity: 'hour' } } });
+                        serviceName: 'checkout', since: 0, until: 3600000 } } });
+            expect(request.invocation.input).not.toHaveProperty('granularity');
             const operands = await readCaptureCostWindow(lease.runtime, { worktree: `environment:${environment.id}`,
-                serviceName: 'checkout', since: 0, until: 3600000, granularity: 'hour' });
+                serviceName: 'checkout', since: 0, until: 3600000 });
             return { ok: true as const, result: { ok: true, source: { kind: 'environment', serverId: 'server', environmentId: environment.id }, ...operands } };
         });
         const healthChecks = createSavedHealthChecksHost({
