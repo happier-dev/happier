@@ -32,14 +32,24 @@ export interface MachinePoolSelectionV1 {
     priorityTier: number;
 }
 
+export function machinePoolMembersByTier<T extends MachinePoolSelectableMemberV1>(members: readonly T[]): T[][] {
+    const tiers = new Map<number, T[]>();
+    for (const member of members) {
+        const tier = tiers.get(member.priorityTier);
+        if (tier) tier.push(member);
+        else tiers.set(member.priorityTier, [member]);
+    }
+    return [...tiers].sort(([left], [right]) => left - right).map(([, tier]) => tier);
+}
+
 /** Advisory target facts. Eligibility includes capability/access/policy, never current fullness. */
 export type MachinePoolWorkerObservationV1 = Readonly<{
     eligible: boolean;
+    canStartNow?: boolean;
     load: Readonly<{
         state: 'known';
         running: number;
         queued?: number;
-        runAtMost?: number | null;
     }> | Readonly<{ state: 'unknown' }>;
     observedMemory?: Readonly<{
         totalBytes: number;
@@ -69,8 +79,8 @@ function memoryHeadroomBuckets(memory: Readonly<{ totalBytes: number; availableB
 
 /**
  * One pure placement owner. The smallest eligible tier always wins. Sessions keep their original
- * SHA-256 ordering of the JSON tuple [requestKey, machineId]; finite/service starts prefer known
- * load with a free immediate slot, then lowest total depth (running + queued), then coarse memory
+ * SHA-256 ordering of the JSON tuple [requestKey, machineId]. Worker placement prefers confirmed
+ * immediate admission, then lowest known total depth (running + queued), then coarse memory
  * headroom buckets when all tied candidates report memory, then deterministic SHA-256 tiebreak.
  * Unknown load remains eligible only when no known-load candidate exists in that tier. No
  * admission, wake, reservation or persisted decision happens here; the exact target revalidates.
@@ -86,14 +96,15 @@ export function selectMachinePoolCandidate(input: Readonly<{
     const eligible = input.members.filter((member) => member.enabled
         && input.availableMachineIds.has(member.machineId)
         && (input.purpose === 'session' || input.observations?.get(member.machineId)?.eligible === true));
-    if (eligible.length === 0) return null;
-
-    const priorityTier = eligible.reduce((lowest, member) => Math.min(lowest, member.priorityTier), eligible[0]!.priorityTier);
-    let candidates = eligible.filter((member) => member.priorityTier === priorityTier);
+    let [candidates] = machinePoolMembersByTier(eligible);
+    if (!candidates) return null;
+    const priorityTier = candidates[0]!.priorityTier;
     if (input.purpose === 'session') {
         const present = candidates.filter((member) => input.repositoryPresentMachineIds?.has(member.machineId));
         if (present.length > 0) candidates = present;
     } else {
+        const ready = candidates.filter((member) => input.observations?.get(member.machineId)?.canStartNow === true);
+        if (ready.length > 0) candidates = ready;
         const known = candidates.flatMap((member) => {
             const observation = input.observations?.get(member.machineId);
             const load = observation?.load;
@@ -102,19 +113,13 @@ export function selectMachinePoolCandidate(input: Readonly<{
             if (load.queued !== undefined && !Number.isFinite(load.queued)) return [];
             const running = Math.max(0, load.running);
             const queued = Math.max(0, load.queued ?? 0);
-            const runAtMost = load.runAtMost !== undefined && load.runAtMost !== null && Number.isFinite(load.runAtMost)
-                ? Math.max(0, load.runAtMost)
-                : null;
-            const hasFreeSlot = runAtMost === null || running < runAtMost;
             const depth = running + queued;
             const observedMemory = sanitizeObservedMemory(observation?.observedMemory);
-            return [{ member, hasFreeSlot, depth, observedMemory }];
+            return [{ member, depth, observedMemory }];
         });
         if (known.length > 0) {
-            const anyFreeSlot = known.some((candidate) => candidate.hasFreeSlot);
-            let ranked = anyFreeSlot ? known.filter((candidate) => candidate.hasFreeSlot) : known;
-            const lowestDepth = ranked.reduce((lowest, candidate) => Math.min(lowest, candidate.depth), ranked[0]!.depth);
-            ranked = ranked.filter((candidate) => candidate.depth === lowestDepth);
+            const lowestDepth = known.reduce((lowest, candidate) => Math.min(lowest, candidate.depth), known[0]!.depth);
+            let ranked = known.filter((candidate) => candidate.depth === lowestDepth);
             if (ranked.length > 1 && ranked.every((candidate) => candidate.observedMemory !== undefined)) {
                 let bestBytes = -1;
                 let bestRatio = -1;

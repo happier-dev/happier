@@ -128,6 +128,7 @@ export function createProjectWorkerAction(options: Readonly<{
         if (requesterContext && !await trace('final_currentness', () => requesterContext.isCurrent())) return refused('unavailable');
         if (!observation.eligible) return refused(observation.reason ?? 'unavailable', observation.load, observation.observedMemory);
         return { eligible: true, candidate: { serverId: request.workspace.serverId, machineId: options.machineId },
+          canStartNow: 'canStartNow' in observation ? observation.canStartNow : true,
           load: observation.load, explanation: observation.load.kind === 'unknown' ? 'load_unknown' : 'eligible',
           ...(observation.observedMemory ? { observedMemory: observation.observedMemory } : {}),
           ...(lastCleanSyncAtMs !== undefined ? { lastCleanSyncAtMs } : {}) };

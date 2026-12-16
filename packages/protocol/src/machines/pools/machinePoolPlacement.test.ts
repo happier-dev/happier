@@ -67,11 +67,11 @@ describe('purpose-qualified Machine Pool placement', () => {
         expect(selectMachinePoolCandidate({ ...input, purpose: 'session' })).toEqual({ machineId: 'primary', priorityTier: 0 });
     });
 
-    it('prefers a worker with a free execution slot over a saturated worker even when running counts are lower', () => {
+    it('prefers confirmed immediate admission over queueing even when the queueable worker has lower load', () => {
         const observations = new Map<string, MachinePoolWorkerObservationV1>([
             ['primary', { eligible: false, load: { state: 'unknown' } }],
-            ['fallback-a', { eligible: true, load: { state: 'known', running: 2, queued: 0, runAtMost: 4 } }],
-            ['fallback-b', { eligible: true, load: { state: 'known', running: 1, queued: 0, runAtMost: 1 } }],
+            ['fallback-a', { eligible: true, canStartNow: true, load: { state: 'known', running: 2, queued: 0 } }],
+            ['fallback-b', { eligible: true, canStartNow: false, load: { state: 'known', running: 1, queued: 0 } }],
         ]);
         expect(selectMachinePoolCandidate({ members, availableMachineIds, requestKey: 'one', purpose: 'finite', observations }))
             .toEqual({ machineId: 'fallback-a', priorityTier: 3 });
@@ -80,8 +80,8 @@ describe('purpose-qualified Machine Pool placement', () => {
     it('ranks by lowest total depth (running + queued) when free-slot availability is equal', () => {
         const observations = new Map<string, MachinePoolWorkerObservationV1>([
             ['primary', { eligible: false, load: { state: 'unknown' } }],
-            ['fallback-a', { eligible: true, load: { state: 'known', running: 2, queued: 0, runAtMost: 2 } }],
-            ['fallback-b', { eligible: true, load: { state: 'known', running: 1, queued: 3, runAtMost: 1 } }],
+            ['fallback-a', { eligible: true, load: { state: 'known', running: 2, queued: 0 } }],
+            ['fallback-b', { eligible: true, load: { state: 'known', running: 1, queued: 3 } }],
         ]);
         expect(selectMachinePoolCandidate({ members, availableMachineIds, requestKey: 'one', purpose: 'finite', observations }))
             .toEqual({ machineId: 'fallback-a', priorityTier: 3 });
@@ -94,12 +94,12 @@ describe('purpose-qualified Machine Pool placement', () => {
             ['primary', { eligible: false, load: { state: 'unknown' } }],
             ['fallback-a', {
                 eligible: true,
-                load: { state: 'known', running: 1, queued: 0, runAtMost: 4 },
+                load: { state: 'known', running: 1, queued: 0 },
                 observedMemory: { totalBytes: 64 * GiB, availableBytes: 32 * GiB },
             }],
             ['fallback-b', {
                 eligible: true,
-                load: { state: 'known', running: 1, queued: 0, runAtMost: 4 },
+                load: { state: 'known', running: 1, queued: 0 },
                 observedMemory: { totalBytes: 16 * GiB, availableBytes: 4 * GiB },
             }],
         ]);
@@ -109,12 +109,12 @@ describe('purpose-qualified Machine Pool placement', () => {
         // Tiny memory jitter within the same 256 MiB and 5% bucket preserves deterministic SHA-256 tiebreak (fallback-b).
         observations.set('fallback-a', {
             eligible: true,
-            load: { state: 'known', running: 1, queued: 0, runAtMost: 4 },
+            load: { state: 'known', running: 1, queued: 0 },
             observedMemory: { totalBytes: 64 * GiB, availableBytes: 32 * GiB + 64 * MiB },
         });
         observations.set('fallback-b', {
             eligible: true,
-            load: { state: 'known', running: 1, queued: 0, runAtMost: 4 },
+            load: { state: 'known', running: 1, queued: 0 },
             observedMemory: { totalBytes: 64 * GiB, availableBytes: 32 * GiB + 32 * MiB },
         });
         expect(selectMachinePoolCandidate({ members, availableMachineIds, requestKey: 'one', purpose: 'finite', observations }))
@@ -126,12 +126,14 @@ describe('purpose-qualified Machine Pool placement', () => {
         const observations = new Map<string, MachinePoolWorkerObservationV1>([
             ['primary', {
                 eligible: true,
-                load: { state: 'known', running: 4, queued: 5, runAtMost: 4 },
+                canStartNow: false,
+                load: { state: 'known', running: 4, queued: 5 },
                 observedMemory: { totalBytes: 8 * GiB, availableBytes: 1 * GiB },
             }],
             ['fallback-a', {
                 eligible: true,
-                load: { state: 'known', running: 0, queued: 0, runAtMost: 16 },
+                canStartNow: true,
+                load: { state: 'known', running: 0, queued: 0 },
                 observedMemory: { totalBytes: 128 * GiB, availableBytes: 120 * GiB },
             }],
         ]);
@@ -144,8 +146,8 @@ describe('purpose-qualified Machine Pool placement', () => {
         // NaN running/queued on one candidate is treated as unknown load rather than poisoning Math.min to NaN -> null.
         const withNanLoad = new Map<string, MachinePoolWorkerObservationV1>([
             ['primary', { eligible: false, load: { state: 'unknown' } }],
-            ['fallback-a', { eligible: true, load: { state: 'known', running: Number.NaN, queued: 0, runAtMost: 4 } }],
-            ['fallback-b', { eligible: true, load: { state: 'known', running: 1, queued: 0, runAtMost: 4 } }],
+            ['fallback-a', { eligible: true, load: { state: 'known', running: Number.NaN, queued: 0 } }],
+            ['fallback-b', { eligible: true, load: { state: 'known', running: 1, queued: 0 } }],
         ]);
         expect(selectMachinePoolCandidate({ members, availableMachineIds, requestKey: 'one', purpose: 'finite', observations: withNanLoad }))
             .toEqual({ machineId: 'fallback-b', priorityTier: 3 });
@@ -164,12 +166,12 @@ describe('purpose-qualified Machine Pool placement', () => {
             ['primary', { eligible: false, load: { state: 'unknown' } }],
             ['fallback-a', {
                 eligible: true,
-                load: { state: 'known', running: 1, queued: 0, runAtMost: 4 },
+                load: { state: 'known', running: 1, queued: 0 },
                 observedMemory: { totalBytes: 64 * GiB, availableBytes: Number.NaN },
             }],
             ['fallback-b', {
                 eligible: true,
-                load: { state: 'known', running: 1, queued: 0, runAtMost: 4 },
+                load: { state: 'known', running: 1, queued: 0 },
                 observedMemory: { totalBytes: 16 * GiB, availableBytes: 8 * GiB },
             }],
         ]);
@@ -179,8 +181,8 @@ describe('purpose-qualified Machine Pool placement', () => {
         // Negative running/queued values are clamped to 0.
         const withNegativeLoad = new Map<string, MachinePoolWorkerObservationV1>([
             ['primary', { eligible: false, load: { state: 'unknown' } }],
-            ['fallback-a', { eligible: true, load: { state: 'known', running: -5, queued: -2, runAtMost: 4 } }],
-            ['fallback-b', { eligible: true, load: { state: 'known', running: 0, queued: 1, runAtMost: 4 } }],
+            ['fallback-a', { eligible: true, load: { state: 'known', running: -5, queued: -2 } }],
+            ['fallback-b', { eligible: true, load: { state: 'known', running: 0, queued: 1 } }],
         ]);
         expect(selectMachinePoolCandidate({ members, availableMachineIds, requestKey: 'one', purpose: 'finite', observations: withNegativeLoad }))
             .toEqual({ machineId: 'fallback-a', priorityTier: 3 });

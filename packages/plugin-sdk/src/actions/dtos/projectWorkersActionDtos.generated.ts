@@ -99,6 +99,7 @@ export type ProjectWorkersActionResultById = {
         load: ActionDtoShape_676369f8c0fe4503;
         candidate: ActionDtoShape_453f80457e2b9e28;
         explanation: 'eligible' | 'load_unknown';
+        canStartNow?: boolean | undefined;
         observedMemory?: ActionDtoShape_3618e0471fc30b1b;
         lastCleanSyncAtMs?: null | number | undefined;
     };

@@ -679,7 +679,7 @@ describe('exact target worker status Action', () => {
     }
   });
 
-  it('emits live observedMemory on eligible workers and drives memory-aware pool candidate tiebreaking', async () => {
+  it.each(['memory tiebreak', 'declared memory', 'skip standby tier', 'use standby tier'] as const)('places a pool job using the real worker status (%s)', async mode => {
     const { resolveMachinePoolWorkerCandidateV1 } = await import('@happier-dev/protocol/machines/pools/machinePoolWorkerPlacement');
     await withTempDir('worker-observed-memory-', async rootPath => {
       const gib = 1024 ** 3;
@@ -687,33 +687,39 @@ describe('exact target worker status Action', () => {
       const source = { id: 'source', serverId: 'home', machineId: 'source', rootPath: '/source', createdAtMs: 1 };
       const copyLow = { ...source, id: 'copy-low', machineId: 'worker-low', rootPath };
       const copyHigh = { ...source, id: 'copy-high', machineId: 'worker-high', rootPath };
+      const copyStandby = { ...source, id: 'copy-standby', machineId: 'worker-standby', rootPath };
       const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
       const makeRel = (id: string, targetId: string) => ({ v: 1 as const, relationshipId: id, controllerMachineId: 'source',
         alphaWorkspaceRefId: source.id, betaWorkspaceRefId: targetId, mode: 'keep_synced' as const, enabled: true,
         contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) }, createdAtMs: 1, updatedAtMs: 1,
         provenance: { kind: 'worker_clean_copy' as const, sourceWorkspaceRefId: source.id, targetWorkspaceRefId: targetId } });
-      const rels = [makeRel('rel-low', copyLow.id), makeRel('rel-high', copyHigh.id)];
+      const rels = [makeRel('rel-low', copyLow.id), makeRel('rel-high', copyHigh.id), makeRel('rel-standby', copyStandby.id)];
       const graphKey = { kind: 'relationship-graph' };
       vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200, data: workerHomeGetData(url) }));
       vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { status: 'listed', coverage: 'complete', rows: [
-        ...[source, copyLow, copyHigh].map(value => { const key = { kind: 'workspace-ref', serverId: 'home', id: value.id };
+        ...[source, copyLow, copyHigh, copyStandby].map(value => { const key = { kind: 'workspace-ref', serverId: 'home', id: value.id };
           return { key, revision: 0, content: { t: 'plain', v: { key, value } } }; }),
         { key: graphKey, revision: 0, content: { t: 'plain', v: { key: graphKey, value: { relationships: rels } } } },
       ] } });
       vi.spyOn(machineRpcTransport, 'callMachineRpc').mockResolvedValue({
         statuses: rels.map(rel => workerControllerStatus(rel)),
       });
-      const makeProducer = (machineId: string, memory: ProjectWorkerMemoryObservation) => createProjectWorkerAction({
-        machineId, serverId: 'home', serverHttpBaseUrl: 'https://home.invalid', credentials, isFiniteExecutionLive: () => true,
-        admission: createProjectWorkerAdmission({ machineId, admissionDrain: createDaemonAdmissionDrain(),
-          readPolicy: async () => ({ status: 'ready', policy: { accepting: true, runAtMost: 2 }, source: 'stored', metadataVersion: 1 }),
-          readMemory: () => memory }),
+      let primaryAccepting = true;
+      const makeAdmission = (machineId: string, memory: ProjectWorkerMemoryObservation) => createProjectWorkerAdmission({
+        machineId, admissionDrain: createDaemonAdmissionDrain(),
+        readPolicy: async () => ({ status: 'ready', policy: { accepting: primaryAccepting || machineId === 'worker-standby', runAtMost: 2 }, source: 'stored', metadataVersion: 1 }),
+        readMemory: () => memory,
+      });
+      const makeProducer = (machineId: string, admission: ReturnType<typeof makeAdmission>) => createProjectWorkerAction({
+        machineId, serverId: 'home', serverHttpBaseUrl: 'https://home.invalid', credentials, isFiniteExecutionLive: () => true, admission,
       });
       const lowMemory = { totalBytes: 8 * gib, availableBytes: 2 * gib };
       const highMemory = { totalBytes: 16 * gib, availableBytes: 12 * gib };
+      const highAdmission = makeAdmission('worker-high', highMemory);
       const producers = new Map([
-        ['worker-low', makeProducer('worker-low', lowMemory)],
-        ['worker-high', makeProducer('worker-high', highMemory)],
+        ['worker-low', makeProducer('worker-low', makeAdmission('worker-low', lowMemory))],
+        ['worker-high', makeProducer('worker-high', highAdmission)],
+        ['worker-standby', makeProducer('worker-standby', makeAdmission('worker-standby', highMemory))],
       ]);
 
       const highStatus = await producers.get('worker-high')!({ actionId: 'projects.worker.status', input: {
@@ -722,25 +728,47 @@ describe('exact target worker status Action', () => {
       assertActionOutputContract('projects.worker.status', highStatus);
       expect(highStatus).toMatchObject({ eligible: true, explanation: 'eligible', observedMemory: highMemory });
 
-      const poolId = '4e9648b6-6b2d-47dc-9e3f-d927a430102d';
-      for (const requestKey of ['req-1', 'req-2', 'req-3', 'req-4', 'req-5']) {
+      const releaseBusyWorker = Promise.withResolvers<void>();
+      const busyWorker = mode === 'declared memory' ? highAdmission.execute({
+        operationId: 'running-worker', workspaceRefId: copyHigh.id, signal: new AbortController().signal,
+        accept() {},
+        run: async () => {
+          await releaseBusyWorker.promise;
+          return { kind: 'process_settled', result: { ok: true, result: null } };
+        },
+      }) : undefined;
+      try {
+        if (busyWorker) await expect.poll(() => highAdmission.load()).toMatchObject({ running: 1 });
+        primaryAccepting = mode !== 'use standby tier';
+        const poolId = '4e9648b6-6b2d-47dc-9e3f-d927a430102d';
+        const probes: string[] = [];
+        const members = [
+          { machineId: 'worker-low', priorityTier: 0, enabled: true, state: 'connected' },
+          { machineId: 'worker-high', priorityTier: 0, enabled: true, state: 'connected' },
+          ...(mode === 'skip standby tier' || mode === 'use standby tier'
+            ? [{ machineId: 'worker-standby', priorityTier: 1, enabled: true, state: 'connected' } as const] : []),
+        ] as const;
         const selected = await resolveMachinePoolWorkerCandidateV1({
-          request: { poolId, requestKey, purpose: 'finite', workspace: { serverId: 'home', refId: source.id } },
+          request: { poolId, requestKey: 'pool-job', purpose: 'finite', workspace: { serverId: 'home', refId: source.id },
+            ...(mode === 'declared memory' ? { memoryDemand: { bytes: 4 * gib, basis: { kind: 'declared' } } } : {}) },
           pool: {
-            pool: {
-              id: poolId, name: 'Workers', revision: 1,
-              members: [
-                { machineId: 'worker-low', priorityTier: 0, enabled: true, state: 'connected' },
-                { machineId: 'worker-high', priorityTier: 0, enabled: true, state: 'connected' },
-              ],
-            },
-            availability: { state: 'ready', connectedCount: 2, enabledCount: 2 },
+            pool: { id: poolId, members: [...members] },
+            availability: { state: 'known', connectedCount: members.length, enabledCount: members.length },
           },
-          status: async req => ({ ok: true, result: await producers.get(req.destination.machineId)!({
-            actionId: 'projects.worker.status', input: req, context: { serverId: 'home' },
-          }) }),
+          status: async req => {
+            probes.push(req.destination.machineId);
+            return { ok: true, result: await producers.get(req.destination.machineId)!({
+              actionId: 'projects.worker.status', input: req, context: { serverId: 'home' },
+            }) };
+          },
         });
-        expect(selected).toEqual({ kind: 'resolved', poolId, machineId: 'worker-high', priorityTier: 0 });
+        expect(selected).toEqual({ kind: 'resolved', poolId, ...(primaryAccepting
+          ? { machineId: 'worker-high', priorityTier: 0 } : { machineId: 'worker-standby', priorityTier: 1 }) });
+        if (mode === 'skip standby tier') expect(probes).toEqual(['worker-low', 'worker-high']);
+        if (mode === 'use standby tier') expect(probes).toEqual(['worker-low', 'worker-high', 'worker-standby']);
+      } finally {
+        releaseBusyWorker.resolve();
+        await busyWorker;
       }
     });
   });

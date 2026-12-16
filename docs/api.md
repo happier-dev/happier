@@ -3030,6 +3030,16 @@ client-side Home identity. An unavailable result distinguishes no enabled member
 (including an empty or all-disabled Pool), no available Machine, and unavailable
 presence observation.
 
+For `purpose: 'finite'` or `'service-start'`, the resolver reads
+`projects.worker.status` for connected members in one priority tier at a time.
+It advances to the next tier only when the current tier has no eligible member.
+An eligible status can include `canStartNow`, the destination daemon's advisory
+admission observation. For finite work it reflects the existing queue, slot
+policy and declared memory demand. An eligible finite worker that must wait can
+still be selected and queue the request. Service starts use their own admission
+policy. A missing `canStartNow` supplies no immediate-start preference. The
+resolved Machine rechecks admission when the caller dispatches the work.
+
 Session resolution optionally accepts `repository` and `localRepositoryMachineIds`.
 Clients derive the hint from already decrypted workspace entries using
 `deriveLocalRepositoryMachineIdsForRepositoryV1`. Home intersects those IDs with

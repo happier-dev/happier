@@ -47,6 +47,7 @@ export const ProjectWorkerStatusInputV1Schema = lazyZodSchema(() => z.strictObje
 /** Load is advisory; eligibility comes from current capability/access/policy/drain observations. */
 export const ProjectWorkerStatusResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('eligible', [
   z.strictObject({ eligible: z.literal(true), load: WorkerLoadObservationV1Schema,
+    canStartNow: z.optional(z.boolean()),
     observedMemory: z.optional(ProjectWorkerMemoryObservationV1Schema),
     lastCleanSyncAtMs: WorkspaceSyncStatusV1Schema.shape.lastCleanSyncAtMs,
     candidate: MachineWorkerPolicyGetInputV1Schema,

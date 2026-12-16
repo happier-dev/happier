@@ -16,6 +16,7 @@ export type ProjectWorkerMemoryObservation = Readonly<ProjectWorkerMemoryObserva
 export type ProjectWorkerFiniteEligibility = Readonly<{
   eligible: boolean;
   reason?: 'not_accepting' | 'draining' | 'memory_insufficient' | 'memory_unavailable' | 'policy_unavailable';
+  canStartNow: boolean;
   load: WorkerLoadObservationV1;
   observedMemory?: ProjectWorkerMemoryObservation;
 }>;
@@ -50,6 +51,14 @@ type Entry = {
   resolve(result: ActionExecuteResult): void;
   removeAbortListener(): void;
 };
+
+const hasWorkerSlot = (runAtMost: number | null, running: number): boolean => runAtMost === null || running < runAtMost;
+
+function fitsWorkerMemory(bytes: number, observation: ProjectWorkerMemoryObservation, active: readonly Entry[]): boolean {
+  // Available memory already accounts for RSS. Compare declared reservations separately against total memory.
+  const heldBytes = active.reduce((sum, entry) => sum + entry.bytes, 0);
+  return bytes <= observation.availableBytes && bytes <= observation.totalBytes - heldBytes;
+}
 
 const cancelled = (): ActionExecuteResult => ({ ok: false, errorCode: 'cancelled', error: 'cancelled' });
 const refused = (reason: Extract<FiniteAdmissionV1, { kind: 'not_accepted' }>['reason']): ActionExecuteResult => (
@@ -156,7 +165,7 @@ export function createProjectWorkerAdmission(options: Readonly<{
         if (!entry) break;
         if (entry.request.signal.aborted) { finish(entry, cancelled()); continue; }
         const active = reservations();
-        if (policy.policy.runAtMost !== null && active.length >= policy.policy.runAtMost) { markQueueWaiting(); break; }
+        if (!hasWorkerSlot(policy.policy.runAtMost, active.length)) { markQueueWaiting(); break; }
         if (entry.bytes > 0) {
           const observation = memory(memoryHold ? memoryHold.readFresh : readMemory);
           // Execution-owner notifications/operation inspection can recover telemetry. Accepted custody stays put.
@@ -165,9 +174,7 @@ export function createProjectWorkerAdmission(options: Readonly<{
             finish(entry, { ok: false, errorCode: 'memory_insufficient', error: 'memory_insufficient' });
             continue;
           }
-          // Free already includes RSS. Held demand is compared to total separately, never subtracted from free.
-          const heldBytes = active.reduce((sum, held) => sum + held.bytes, 0);
-          if (entry.bytes > observation.availableBytes || entry.bytes > observation.totalBytes - heldBytes) { markQueueWaiting(); break; }
+          if (!fitsWorkerMemory(entry.bytes, observation, active)) { markQueueWaiting(); break; }
         }
         queue.shift();
         syncMemoryHold();
@@ -228,8 +235,7 @@ export function createProjectWorkerAdmission(options: Readonly<{
           .map(related => ({ workspaceRefId: related.workspaceRefId,
             ...(related.relationshipId ? { relationshipId: related.relationshipId } : {}) }));
         const waitedInQueue = queue.length > 0
-          || (assessment.policy.status === 'ready' && assessment.policy.policy.runAtMost !== null
-            && reservations().length >= assessment.policy.policy.runAtMost);
+          || (assessment.policy.status === 'ready' && !hasWorkerSlot(assessment.policy.policy.runAtMost, reservations().length));
         const entry: Entry = { request, state: 'queued', waitedInQueue, bytes, relatedWorkspaces, resolve, removeAbortListener: () => undefined };
         const abort = () => { if (entry.state === 'queued') finish(entry, cancelled()); };
         request.signal.addEventListener('abort', abort, { once: true });
@@ -252,7 +258,12 @@ export function createProjectWorkerAdmission(options: Readonly<{
     async observeFiniteEligibility(memoryDemand?: ProjectMemoryDemandV1): Promise<ProjectWorkerFiniteEligibility> {
       const { policy, reason, observedMemory } = await assessAdmission(memoryDemand);
       // Advisory inspection never pumps accepted work or acquires a reservation.
-      return { eligible: reason === undefined, ...(reason ? { reason } : {}), load: observedLoad(policy),
+      const active = reservations();
+      const bytes = memoryDemand?.bytes ?? 0;
+      const canStartNow = reason === undefined && policy.status === 'ready' && queue.length === 0
+        && hasWorkerSlot(policy.policy.runAtMost, active.length)
+        && (bytes === 0 || (observedMemory !== undefined && fitsWorkerMemory(bytes, observedMemory, active)));
+      return { eligible: reason === undefined, canStartNow, ...(reason ? { reason } : {}), load: observedLoad(policy),
         ...(observedMemory ? { observedMemory } : {}) };
     },
     observeServiceEligibility,
