@@ -166,6 +166,14 @@ function installRow(id: string) {
         return { body: { ok: true, removedRevision: current?.templateVersion } };
     } });
 }
+/** A Machine this Account fully controls; the Home adds the access class only for readers that ask for it. */
+function answerMachine(machineId: string) {
+    home.answer(serverId, `/v1/machines/${machineId}`, { select: (_input, request) => {
+        const machine = createPlainMachineRowFixture({ id: machineId, accountId: 'account-a' });
+        const includeAccessClass = new Headers(request.init?.headers).get(MACHINE_ACCESS_CLASS_HTTP_HEADER_V1) === '1';
+        return { body: { machine: includeAccessClass ? { ...machine, accessClass: 'full' } : machine } };
+    } });
+}
 function resetTriggerSets() {
     const state = storage.getState();
     if (!('resetWorkflowTriggerSets' in state) || typeof state.resetWorkflowTriggerSets !== 'function') {
@@ -194,9 +202,7 @@ beforeEach(async () => {
         accountId: 'account-a', currentAccount: true, credentials });
     home.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
     // Trigger custody resolves the selected Machine's current Account access at HTTP admission.
-    home.answer(serverId, `/v1/machines/${project.machineId}`, {
-        body: { machine: createPlainMachineRowFixture({ id: project.machineId, accountId: 'account-a' }) },
-    });
+    answerMachine(project.machineId);
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
     storage.setState({ profileScope: { serverId, accountId: 'account-a' }, settingsScope: { serverId, accountId: 'account-a' },
         sessions: { 'session-old': createSessionFixture({ id: 'session-old', serverId, encryptionMode: 'e2ee', active: false,
@@ -1721,11 +1727,6 @@ describe('Account Workflow Library and settings', () => {
             return read ? projection.read(read.digest, read.offset, read.includeDigests) : projection.manifest;
         });
         home.answer(serverId, '/v1/auth/ping', { body: { ok: true } });
-        home.answer(serverId, `/v1/machines/${project.machineId}`, { select: (_input, request) => {
-            const machine = createPlainMachineRowFixture({ id: project.machineId, accountId: 'account-a' });
-            const includeAccessClass = new Headers(request.init?.headers).get(MACHINE_ACCESS_CLASS_HTTP_HEADER_V1) === '1';
-            return { body: { machine: includeAccessClass ? { ...machine, accessClass: 'full' } : machine } };
-        } });
         home.answer(serverId, 'POST /v3/automations/query', { select: input => ({
             body: input !== null && typeof input === 'object' && 'details' in input && input.details === true
                 ? selectWorkflowAutomationDetailsFixture(rows, input) : selectWorkflowAutomationListFixture(rows, input),
@@ -2312,9 +2313,7 @@ describe('Account Workflow Library and settings', () => {
         }
     });
     it.each([true, false])('keeps a retained encrypted trigger paused until its device review is explicitly saved (trigger enabled: %s)', async (triggerEnabled) => {
-        home.answer(serverId, '/v1/machines/m2', {
-            body: { machine: createPlainMachineRowFixture({ id: 'm2', accountId: 'account-a' }) },
-        });
+        answerMachine('m2');
         const retained = fixture(true, [{ ...trigger('t1'), enabled: triggerEnabled }]);
         const paused = WorkflowTriggerSetV1Schema.parse({ ...retained, enabled: false,
             health: 'source_unavailable', target: undefined,
@@ -2553,9 +2552,7 @@ describe('Account Workflow Library and settings', () => {
         expect(rows[0]!.triggers[0]!.enabled).toBe(false);
     });
     it('toggles the trigger through its Action and edits Runs on through the same writer', async () => {
-        home.answer(serverId, '/v1/machines/m2', {
-            body: { machine: createPlainMachineRowFixture({ id: 'm2', accountId: 'account-a' }) },
-        });
+        answerMachine('m2');
         const set = fixture(false, [trigger('t1'), trigger('t2', 19)]); serve(set);
         const screen = await renderAccountScreen(<AccountTriggersSection />);
         await waitForHomeGovernance(() => expect(screen.findByTestId('workflows-column:trigger:digest:t2-switch')).not.toBeNull());
@@ -2822,5 +2819,120 @@ describe('Account Workflow Library and settings', () => {
                 editedSpy.mockRestore();
             }
         } finally { await screen.unmount(); account.dispose(); }
+    });
+});
+
+const { showBoardDigestSheet } = await import('@/components/boards/digest/BoardDigestSheet');
+const { buildBoardDigestWrite } = await import('@/components/boards/digest/boardDigestRecord');
+const { addWorkflowTrigger: addTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
+
+describe('Board digest sheet over the Account trigger owner', () => {
+    type DigestWidgets = Parameters<typeof showBoardDigestSheet>[0]['widgets'];
+    const widgets: DigestWidgets = [
+        { id: 'mrr', title: 'MRR', reach: 'sends' },
+        { id: 'teams', title: 'Largest teams', reach: 'text' },
+        { id: 'status', title: 'Status page', reach: 'unsendable' },
+    ];
+    // The Board menu opens the sheet on a press, after ModalProvider has registered in its own effect.
+    const openSheet = async (list: DigestWidgets) => {
+        const screen = await renderAccountScreen(<React.Fragment />);
+        await act(async () => { showBoardDigestSheet({ boardId: 'board-1', boardName: 'Business', widgets: list }); });
+        return screen;
+    };
+    const checked = (screen: Awaited<ReturnType<typeof openSheet>>, testID: string) => {
+        const node = screen.findByTestId(testID);
+        return node?.props.accessibilityState?.checked ?? node?.props.accessibilityChecked;
+    };
+    const savedDigestInput = (automationId: string) => {
+        const recipe = rows.find(row => row.id === automationId)?.executionRecipe;
+        if (recipe?.v !== 2 || recipe.workflow.t !== 'plain') throw new Error('Expected a plain saved digest');
+        const step = recipe.workflow.v.inlineDefinition?.blocks[0];
+        if (step?.kind !== 'action') throw new Error('Expected the digest Action step');
+        return Object.fromEntries(Object.entries(step.input).map(([key, binding]) => [key, binding.kind === 'literal' ? binding.value : binding]));
+    };
+    const schedule = { kind: 'schedule' as const, schedule: { repeat: 'weekly' as const, hour: 9, minute: 0, day: 1 },
+        expression: '0 9 * * 1', timezone: 'UTC' };
+
+    it('saves one digest with every chosen widget listed, names left out until chosen, then edits that same Workflow', async () => {
+        const screen = await openSheet(widgets);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('board-digest.widget.mrr')).not.toBeNull());
+        expect(checked(screen, 'board-digest.widget.mrr')).toBe(true);
+        // A widget that shows text from its data starts left out; one the digest can't freeze can't be chosen.
+        expect(checked(screen, 'board-digest.widget.teams')).toBe(false);
+        expect(screen.findByTestId('board-digest.widget.status')?.props.disabled).toBe(true);
+        await act(async () => screen.findByType(TriggerRunsOnRow).props.onChange(project));
+        expect(screen.findByTestId('board-digest.message.field')?.props.placeholder).toBe('Business digest is ready.');
+        // Typed and not committed: pressing Start sending still saves what the field shows.
+        await act(async () => screen.changeTextByTestId('board-digest.message.field', 'Monday numbers'));
+        await screen.pressByTestIdAsync('board-digest.submit');
+        await waitForHomeGovernance(() => expect(rows).toHaveLength(1));
+        const saved = rows[0]!;
+        // Every sendable widget is checked, and the list is still explicit: a widget added later is never sent unchosen.
+        expect(savedDigestInput(saved.id)).toMatchObject({ boardId: 'board-1', message: 'Monday numbers', widgets: [{ widgetId: 'mrr' }] });
+        await screen.unmount();
+
+        resetTriggerSets();
+        const reopened = await openSheet([...widgets, { id: 'signups', title: 'Signups', reach: 'sends' }]);
+        await waitForHomeGovernance(() => expect(reopened.findByTestId('board-digest.widget.signups')).not.toBeNull());
+        expect(checked(reopened, 'board-digest.widget.mrr')).toBe(true);
+        expect(checked(reopened, 'board-digest.widget.signups')).toBe(false);
+        expect(reopened.findByTestId('board-digest.message.field')?.props.value).toBe('Monday numbers');
+        await act(async () => reopened.changeTextByTestId('board-digest.message.field', ''));
+        await reopened.pressByTestIdAsync('board-digest.widget.signups');
+        await reopened.pressByTestIdAsync('board-digest.submit');
+        await waitForHomeGovernance(() => expect(writes()).toHaveLength(1));
+        expect(rows.map(row => row.id)).toEqual([saved.id]);
+        // A cleared message leaves the Action its default line.
+        expect(savedDigestInput(saved.id)).toEqual({ boardId: 'board-1', widgets: [{ widgetId: 'mrr' }, { widgetId: 'signups' }] });
+        await reopened.unmount();
+    });
+
+    it('shows saved widgets that left the Board or cannot be sent, and leaves both out on save', async () => {
+        const write = buildBoardDigestWrite('board-1', { when: schedule, channels: [], message: '', project, widgets: ['mrr', 'gone', 'status'], discloseToHome: false });
+        if (!write) throw new Error('Expected a digest write');
+        await addTrigger(write);
+        resetTriggerSets();
+        const screen = await openSheet(widgets);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('board-digest.removed.gone')).not.toBeNull());
+        expect(checked(screen, 'board-digest.widget.status')).toBe(false);
+        await screen.pressByTestIdAsync('board-digest.submit');
+        await waitForHomeGovernance(() => expect(writes()).toHaveLength(1));
+        expect(savedDigestInput(rows[0]!.id)).toMatchObject({ widgets: [{ widgetId: 'mrr' }] });
+        await screen.unmount();
+    });
+
+    it('lets the person pick between two digests an agent saved for the same Board', async () => {
+        for (const widgetIds of [['mrr'], ['mrr', 'teams']]) {
+            const write = buildBoardDigestWrite('board-1', { when: schedule, channels: [], message: '', project, widgets: widgetIds, discloseToHome: false });
+            if (!write) throw new Error('Expected a digest write');
+            await addTrigger(write);
+        }
+        resetTriggerSets();
+        const screen = await openSheet(widgets);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`board-digest.pick.${rows[1]!.id}`)).not.toBeNull());
+        expect(screen.findByTestId(`board-digest.pick.${rows[0]!.id}`)).not.toBeNull();
+        await screen.pressByTestIdAsync(`board-digest.pick.${rows[1]!.id}`);
+        await waitForHomeGovernance(() => expect(checked(screen, 'board-digest.widget.teams')).toBe(true));
+        await screen.unmount();
+    });
+
+    it('opens a digest edited in the Workflow editor there instead of overwriting it', async () => {
+        const write = buildBoardDigestWrite('board-1', { when: schedule, channels: [], message: '', project, widgets: ['mrr'], discloseToHome: false });
+        if (write?.target.kind !== 'inline') throw new Error('Expected an inline digest write');
+        const edited = { ...write, target: { kind: 'inline' as const, definition: { ...write.target.definition, blocks: [
+            ...write.target.definition.blocks,
+            { kind: 'action' as const, id: 'notify', actionId: 'notifications.notify_me', input: { message: { kind: 'literal' as const, value: 'Sent' } } },
+        ] } } };
+        await addTrigger(edited);
+        resetTriggerSets();
+        const screen = await openSheet(widgets);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('board-digest.edited')).not.toBeNull());
+        expect(screen.findByTestId('board-digest.submit')).toBeNull();
+        await screen.pressByTestIdAsync('board-digest.open-workflow');
+        // The workspace router forwards push(href, options); the destination is what matters.
+        expect(routerPush.mock.lastCall?.[0]).toEqual({ pathname: '/workflows',
+            params: { trigger: rows[0]!.id, triggerId: rows[0]!.triggers[0]!.id } });
+        expect(writes()).toEqual([]);
+        await screen.unmount();
     });
 });

@@ -69,6 +69,20 @@ describe('prepareBoardDigest', () => {
     expect(readResource).toHaveBeenCalledOnce();
   });
 
+  it('keeps sending the other chosen widgets after one is removed from the Board', async () => {
+    const persistSnapshot = vi.fn(async (_snapshot: BoardReportSnapshotV1) => ({ kind: 'success' as const, artifactId: 'snapshot-artifact' }));
+    const saved = ReportsBoardDigestInputV1Schema.parse({ boardId: 'revenue', widgets: [{ widgetId: 'sales' }, { widgetId: 'removed-since' }] });
+    expect(await prepareBoardDigest({ ...saved, asOf: '2026-12-07T10:00:00.000Z',
+      readBoardAccess: async () => ({ board, revision: { headerVersion: 4, bodyVersion: 8 } }),
+      readWidgetDefinition: async () => null, persistSnapshot,
+      readResource: async () => ({ kind: 'success' as const, output: { total: 42 } }),
+      renderArtifact: async () => ({ kind: 'success' as const, html: '<p>Revenue</p>', attachments: [] }) })).toMatchObject({ kind: 'ready' });
+    expect(persistSnapshot.mock.calls[0]?.[0].widgets).toEqual([
+      expect.objectContaining({ kind: 'snapshot', ref: board.widgets![0]!.ref, title: 'Sales' }),
+      { kind: 'failure', ref: { ...board.widgets![0]!.ref, instanceId: 'removed-since' }, title: 'Widget', errorCode: 'report_widget_unavailable' },
+    ]);
+  });
+
   it('captures an installed analytics view from its declared document Resource', async () => {
     const installed = WorkBoardV1Schema.parse({ ...board, widgets: [{ kind: 'widget', ref: board.widgets![0]!.ref,
       instance: { v: 1, id: 'sales', definition: { kind: 'installed', surface: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: 'saved-view' } },
@@ -100,7 +114,7 @@ describe('prepareBoardDigest', () => {
     const renderArtifact = vi.fn(async () => ({ kind: 'success' as const, html: '<p>Revenue</p>', attachments: [{
       cid: 'chart', filename: 'chart.png', mime: 'image/png', bytesBase64: 'AQID',
     }] }));
-    const result = await prepareBoardDigest({ boardId: 'revenue', channels: ['email-primary'], asOf: '2026-12-07T10:00:00.000Z',
+    const result = await prepareBoardDigest({ boardId: 'revenue', channels: ['email-primary'], message: ' ', asOf: '2026-12-07T10:00:00.000Z',
       readBoardAccess: async () => ({ board, revision: { headerVersion: 4, bodyVersion: 7 } }),
       readWidgetDefinition: async () => null,
       readResource: async () => ({ kind: 'success', output: { total: 42 } }),

@@ -11300,6 +11300,13 @@ export type ActionDtoShape_2e7ff9d4c96cbcf6 = [
 export type ActionDtoShape_2e835d0637e6fa6e = [
     undefined | ActionDtoShape_c51875f1c1078fac
 ][0];
+export type ActionDtoShape_2e8d2683f6f3b7fb = [
+    {
+        path: string[];
+        type: 'boolean' | 'number' | 'string';
+        period?: true | undefined;
+    }
+][0];
 export type ActionDtoShape_2e8e03f2cf92ca84 = [
     undefined | ActionDtoShape_207ccdbfa17b2dd6 | ActionDtoShape_7abc6a4f11c67d7b
 ][0];

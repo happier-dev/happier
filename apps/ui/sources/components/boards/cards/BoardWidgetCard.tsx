@@ -16,6 +16,7 @@ import { renderWidgetSizeMenuSection, stepWidgetSizeControl, type WidgetSizeCont
 import { useWidgetInputsEditor } from '@/components/widgets/surface/useWidgetInputsEditor';
 import { widgetGroupSurfaceContext } from '@/components/widgets/surface/widgetSurfaceSetup';
 import { useWidgetDefinitionFlows } from '@/components/widgets/definitions/useWidgetDefinitionFlows';
+import type { WidgetSnapshotCaptureSlot } from '@/components/widgets/definitions/widgetSnapshotCapture';
 import { useWidgetInstanceBindingLabel } from '@/components/widgets/surface/useWidgetInstanceBindingLabel';
 import { WidgetSurface } from '@/components/widgets/surface/WidgetSurface';
 import { readWidgetSourcePluginName, resolveWidgetInstanceTitle, widgetCandidateHoldsHtml, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
@@ -63,6 +64,8 @@ export type BoardWidgetCardProps = Readonly<{
     active: boolean;
     /** It arrived while you were looking (an agent put it here): the frame's one-shot ring. */
     fresh?: boolean;
+    /** The Board's capture slot for this card, so the Board's digest can read what it shows. */
+    snapshotSlot?: WidgetSnapshotCaptureSlot;
     testID: string;
 }>;
 
@@ -92,7 +95,8 @@ export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardW
     const inputs = useWidgetInputsEditor({
         instance, candidate, scope, context: surfaceContext, audience: 'personal', setInputs, testID: props.testID,
     });
-    const definition = useWidgetDefinitionFlows({ instance, size, scope, admittedViewer, anchorRef: inputs.anchorRef, editInputs: inputs.editInputs, testID: props.testID });
+    const definition = useWidgetDefinitionFlows({ instance, size, scope, admittedViewer, anchorRef: inputs.anchorRef, editInputs: inputs.editInputs,
+        snapshotSlot: props.snapshotSlot, testID: props.testID });
     const title = resolveWidgetInstanceTitle(instance, candidate);
     const { title: frameTitle, onDefinitionRead } = useWidgetFrameTitle(instance, candidate);
     const rename = useWidgetFrameRename({

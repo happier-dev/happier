@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { PluginDeclarativeDocumentV1Schema } from './declarativeDocumentAuthoringV1.js';
 import { SessionSurfaceDeclarativeDocumentV1Schema } from '../../../sessions/board/declarative/authoring.js';
-import { freezePluginDeclarativeDataNodeV1 } from './declarativeDataV1.js';
+import { freezePluginDeclarativeDataNodeV1, pluginDeclarativeDocumentShowsTextV1 } from './declarativeDataV1.js';
 import { normalizePluginDeclarativeDocumentV1 } from './declarativeDocument.js';
 import { PluginDeclarativeProjectedNodeV1Schema } from './declarativeProjectedModelV1.js';
 
@@ -129,5 +129,31 @@ describe('declarative typed data admission', () => {
     expect(freezePluginDeclarativeDataNodeV1(document.root, output).data).toEqual({ kind: 'value', value: [{ x: 'Mon', y: 3 }] });
     expect(PluginDeclarativeDocumentV1Schema.safeParse({ version: 1, root: { ...chart, y: { path: ['day'], type: 'string' } } }).success).toBe(false);
     expect(PluginDeclarativeDocumentV1Schema.safeParse({ version: 1, root: { ...chart, rows: ['missing'] } }).success).toBe(false);
+  });
+});
+
+describe('declarative documents that show text from their data', () => {
+  const value = (rows: unknown) => ({ kind: 'value', value: { rows } });
+  const chart = (x: Record<string, unknown>, extra: Record<string, unknown> = { y: { path: ['n'], type: 'number' } }) => ({
+    kind: 'chart', label: 'Visits', style: 'bar', data: value([]), rows: ['rows'], x: { path: ['k'], type: 'string', ...x }, ...extra,
+  });
+
+  it('counts a string x axis as text unless it is marked as a period', () => {
+    expect(pluginDeclarativeDocumentShowsTextV1(chart({ period: true }))).toBe(false);
+    expect(pluginDeclarativeDocumentShowsTextV1(chart({}))).toBe(true);
+    expect(pluginDeclarativeDocumentShowsTextV1(chart({ period: true }, { series: { path: ['who'], type: 'string' }, value: { path: ['n'], type: 'number' } }))).toBe(true);
+  });
+
+  it('counts string metrics and columns, and leaves numbers alone, anywhere in the tree', () => {
+    const metric = (type: string) => ({ kind: 'metric', label: 'Count', data: { kind: 'value', value: 3 }, value: { path: [], type } });
+    const table = { kind: 'table', data: value([]), rows: ['rows'], columns: [{ label: 'Page', field: { path: ['p'], type: 'string' } }] };
+    expect(pluginDeclarativeDocumentShowsTextV1({ kind: 'stack', children: [metric('number'), { kind: 'text', text: 'Weekly' }] })).toBe(false);
+    expect(pluginDeclarativeDocumentShowsTextV1({ kind: 'stack', children: [metric('number'), { kind: 'group', children: [table] }] })).toBe(true);
+    expect(pluginDeclarativeDocumentShowsTextV1({ kind: 'stack', path: 'root', children: [{ ...metric('string'), path: 'root.children[0]', order: 0 }] })).toBe(true);
+  });
+
+  it('counts a data node it cannot read as text, and rejects the marker off the x axis', () => {
+    expect(pluginDeclarativeDocumentShowsTextV1({ kind: 'chart', label: 'Broken' })).toBe(true);
+    expect(pluginDeclarativeDocumentShowsTextV1(chart({ period: true }, { y: { path: ['n'], type: 'number', period: true } }))).toBe(true);
   });
 });

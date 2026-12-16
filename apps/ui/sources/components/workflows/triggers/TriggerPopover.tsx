@@ -1272,7 +1272,7 @@ function DoActionRows(props: Readonly<{
  * Send to (F2): a multi-select over Notify me's own channel options, read only while this row is
  * shown; none chosen means your notification settings (03 §3.4).
  */
-function SendToSelect(props: Readonly<{
+export function SendToSelect(props: Readonly<{
     testID: string;
     options: readonly SendToOption[];
     selected: readonly string[];

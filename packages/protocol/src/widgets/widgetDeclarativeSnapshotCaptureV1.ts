@@ -34,13 +34,21 @@ export type WidgetDeclarativeSnapshotCaptureRequestV1 = Readonly<{
 }>;
 
 /**
+ * The one rule for which Widget bodies a frozen snapshot can carry: a declarative document, or an installed
+ * surface that declares a document source. Built-in and HTML bodies never freeze.
+ */
+export function widgetBodyFreezesV1(kind: WidgetDefinitionV1['body']['kind'], installedDocumentSource: boolean): boolean {
+  return kind === 'declarative' || (kind === 'installed' && installedDocumentSource);
+}
+
+/**
  * Frozen snapshots retain only declarative data nodes that the runtime can read with the exact
  * machine-resolved Widget input. Interactive/viewer-bound data stays outside unattended capture.
  */
 export async function captureWidgetDeclarativeSnapshotV1(
   request: WidgetDeclarativeSnapshotCaptureRequestV1,
 ): Promise<WidgetDeclarativeSnapshotCaptureResultV1> {
-  if (request.definition.body.kind !== 'declarative' && (request.definition.body.kind !== 'installed' || !request.installedDocumentSource)) {
+  if (!widgetBodyFreezesV1(request.definition.body.kind, request.installedDocumentSource !== undefined)) {
     return { kind: 'unavailable', errorCode: 'widget_declarative_snapshot_unavailable' };
   }
   const { groupBindings } = request;

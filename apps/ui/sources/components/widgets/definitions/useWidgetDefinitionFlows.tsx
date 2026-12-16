@@ -105,6 +105,8 @@ export function useWidgetDefinitionFlows(input: Readonly<{
     editInputs?: Readonly<{ onPress: (event?: unknown, callerContext?: ActionExecutorContext) => void; binding: string | null }> | undefined;
     sessionItem?: WidgetDefinitionSessionItem | null;
     providedContext?: Readonly<Record<string, readonly JsonValue[]>>;
+    /** A host that reads what the card shows (the Board's digest) supplies the card's slot; otherwise the card owns one. */
+    snapshotSlot?: WidgetSnapshotCaptureSlot;
     testID: string;
 }>): Readonly<{
     about: (() => void) | undefined;
@@ -116,7 +118,8 @@ export function useWidgetDefinitionFlows(input: Readonly<{
 }> {
     const [openedFlow, setFlow] = React.useState<Readonly<{ kind: Flow; callerContext?: ActionExecutorContext }> | null>(null);
     const flow = openedFlow?.kind;
-    const [slot] = React.useState(createWidgetSnapshotCaptureSlot);
+    const [ownSlot] = React.useState(() => input.snapshotSlot ?? createWidgetSnapshotCaptureSlot());
+    const slot = input.snapshotSlot ?? ownSlot;
     const capturable = useWidgetSnapshotCaptureAvailable(slot);
     const { instance, scope, editInputs, sessionItem, testID } = input;
     const card = input.card;

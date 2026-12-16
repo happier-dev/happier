@@ -6,7 +6,6 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { createWorkBoardV1, buildWorkBoardItemKeyV1, buildWorkBoardWidgetKeyV1, type BoardItemRefV1, type WorkBoardIntentV1, type WorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import type { SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { normalizeWidgetSizeForSurfaceV1, type WidgetInstanceV1 } from '@happier-dev/protocol/widgets';
-import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
 import { HappierSurfaceStateFrame } from '@happier-dev/plugin-ui/presentation';
 
 import { useCompactAppDestinations } from '@/components/appShell/destinations/compactAppDestinationCatalog';
@@ -19,7 +18,8 @@ import { InboxItemDetail } from '@/components/inbox/detail/InboxItemDetail';
 import { useAppShellPluginUiProjectionModel } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { useSideChat } from '@/components/sessions/sideChat/SideChatProvider';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { readWidgetDescriptor, resolveWidgetInstanceTitle } from '@/components/widgets/widgetCatalog';
+import { readWidgetDescriptor, resolveWidgetInstanceTitle, widgetCandidateBodyKind } from '@/components/widgets/widgetCatalog';
+import { createWidgetSnapshotCaptureSlot, type WidgetSnapshotCaptureSlot } from '@/components/widgets/definitions/widgetSnapshotCapture';
 import { useWidgetInstanceDescriptors } from '@/components/widgets/surface/useWidgetInstanceDescriptor';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
@@ -38,7 +38,6 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 import { refreshWorkflowRunById } from '@/sync/engine/workflows/refreshWorkflowRun';
 import { useStorage } from '@/sync/domains/state/storage';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
-import { storeWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 import { t } from '@/text';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -46,6 +45,8 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { BoardByStatus } from './byStatus/BoardByStatus';
 import { BoardCanvas, type BoardCanvasLayoutSnapshot, type BoardCanvasWidget, type BoardCanvasWidgetRender } from './canvas/BoardCanvas';
 import { BoardWidgetCard } from './cards/BoardWidgetCard';
+import { readBoardDigestWidgetReach } from './digest/boardDigestRecord';
+import { showBoardDigestSheet } from './digest/BoardDigestSheet';
 import { AddToBoardButton, AddToBoardPopover } from './header/AddToBoardPopover';
 import { BoardSettingsButton } from './header/BoardSettingsPopover';
 import { BoardWidgetFilters } from './header/BoardWidgetFilters';
@@ -280,21 +281,6 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
     const askAgent = React.useCallback(() => {
         if (binding?.isCurrent()) sideChat?.openDraft(binding.scope, { params: {}, recordRef });
     }, [binding, recordRef, sideChat]);
-    const scheduleDigest = () => {
-        if (!binding?.isCurrent()) return;
-        const definitionDraftSeedId = storeWorkflowDefinitionDraftSeed({
-            name: t('workflows.bi.digestName', { board: board.name }),
-            definition: { version: 1, defaults: {}, inputs: [], blocks: [
-                { kind: 'action', id: 'digest', actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1,
-                    input: {
-                        boardId: { kind: 'literal', value: board.id },
-                        discloseSnapshotToHomeForRender: { kind: 'literal', value: false },
-                    } },
-            ] },
-        });
-        router.push({ pathname: '/workflows/new',
-            params: { definitionDraftSeedId, serverId: binding.scope.serverId } } as never);
-    };
     const canvasLayout = React.useMemo<React.RefObject<BoardCanvasLayoutSnapshot | null>>(
         () => ({ current: null }), [board.id, binding?.scope]);
     const [addOpen, setAddOpen] = React.useState(false);
@@ -385,6 +371,23 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
         size: normalizeWidgetSizeForSurfaceV1('workBoard', placement.size, widgetDescriptors[index]?.sizeDeclaration),
         placement,
     })), [widgetDescriptors, widgets]);
+    // Each card's capture slot lives with the Board, so Send a digest reads what every mounted card shows.
+    const [captureSlots] = React.useState(() => new Map<string, WidgetSnapshotCaptureSlot>());
+    const captureSlotFor = React.useCallback((instanceId: string) => {
+        let slot = captureSlots.get(instanceId);
+        if (!slot) captureSlots.set(instanceId, slot = createWidgetSnapshotCaptureSlot());
+        return slot;
+    }, [captureSlots]);
+    const sendDigest = () => {
+        if (!binding?.isCurrent()) return;
+        showBoardDigestSheet({ boardId: board.id, boardName: board.name, widgets: widgets.map((placement, index) => ({
+            id: placement.ref.instanceId,
+            title: resolveWidgetInstanceTitle(placement.instance, widgetDescriptors[index]),
+            reach: readBoardDigestWidgetReach({ instance: placement.instance,
+                bodyKind: widgetCandidateBodyKind(widgetDescriptors[index]),
+                capture: captureSlots.get(placement.ref.instanceId) }),
+        })) });
+    };
     const arrivals = useBoardWidgetArrivals(board.id, ownAdds.current, dispatchIntent);
     const hasArrivals = arrivals.pending.length > 0;
     useCurrentUiContextLocalCommands(hasArrivals ? [{
@@ -406,9 +409,10 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
             grip={state.grip}
             active={routeFocused && state.active}
             fresh={arrivals.arrived.has(widget.placement.instance.id)}
+            snapshotSlot={captureSlotFor(widget.placement.ref.instanceId)}
             testID={`board-widget:${widget.placement.instance.id}`}
         />
-    ), [admittedViewer, arrivals.arrived, board.id, board.context, boardOthersCanWrite, dispatchIntent, routeFocused, widgetDescriptors, widgetSurface, widgets]);
+    ), [admittedViewer, arrivals.arrived, board.id, board.context, boardOthersCanWrite, captureSlotFor, dispatchIntent, routeFocused, widgetDescriptors, widgetSurface, widgets]);
 
     const onRemoveItem = React.useCallback((ref: BoardItemRefV1) => {
         dispatch({
@@ -482,7 +486,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
                             open={settingsOpen}
                             onOpenChange={setSettingsOpen}
                             onAddByHand={() => setAddOpen(true)}
-                            onScheduleDigest={boardContext ? scheduleDigest : undefined}
+                            onScheduleDigest={boardContext ? sendDigest : undefined}
                             onDeleted={() => router.replace(BOARDS_ROUTE as never)}
                         />
                     </View>

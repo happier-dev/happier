@@ -83,10 +83,14 @@ export type WidgetCandidate = WidgetCandidateIdentityV1 & Readonly<{
     madeBy?: Readonly<{ author: WidgetDefinitionAuthorV1; createdAt?: number }>;
 }>;
 
+/** This widget's body kind, from its saved definition or its header; undefined until either has loaded. */
+export function widgetCandidateBodyKind(candidate: WidgetCandidate | null | undefined): WidgetDefinitionSummaryV1['bodyKind'] | undefined {
+    return candidate?.authoredDefinition?.body.kind ?? candidate?.bodyKind;
+}
+
 /** Whether this widget's body is an HTML page (a live picture in its frame), from its saved definition or its header. */
 export function widgetCandidateHoldsHtml(candidate: WidgetCandidate | null | undefined): boolean {
-    const authored = candidate?.authoredDefinition;
-    return authored ? authored.body.kind === 'html' : candidate?.bodyKind === 'html';
+    return widgetCandidateBodyKind(candidate) === 'html';
 }
 
 /** The header supplies setup and frame metadata; the demanded mount opens the executable body. */

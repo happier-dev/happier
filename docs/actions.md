@@ -9026,15 +9026,31 @@ Omitting `widgets` captures the available Board Widgets. A field path that is
 absent from the selected Widget produces a typed capture failure for that
 Widget. To run on a schedule, add this Action to a Machine Workflow and use its
 schedule trigger. Use `channelDestinations` to send to a saved Channels
-destination with its selected recipients.
+destination with its selected recipients. `message` is the text sent with the
+report; omitted or blank sends `boardDigestDefaultMessageV1`, the Board's name
+followed by "digest is ready."
+
+A Board's **Send a digest** sheet writes exactly one Account inline trigger set
+whose one step is this Action, with a schedule trigger, the chosen Machine and
+`actionApproval: 'automatic'`. It always lists `widgets`, so a Widget added to
+the Board later is not sent until someone chooses it. Reopening reads that set
+back; Save updates the same set at its revision. A set for the Board that is not
+exactly what the sheet writes (another step, input or trigger, approval set to
+Ask, or paused) opens in the Workflow editor instead. When a Board has more than one digest,
+the sheet asks which to open. A Widget starts unchecked when its shown
+declarative document has text from its data
+(`pluginDeclarativeDocumentShowsTextV1`: a string metric or column, a chart
+series, or a string x axis without the `period` marker), or when its document is
+not on screen to read. Built-in and HTML Widgets cannot be chosen: the sheet and
+the capture share `widgetBodyFreezesV1`. The choice is made once in the sheet;
+the Action does not re-check it at send time. A chosen Widget that was later
+removed from the Board becomes one `report_widget_unavailable` row in the
+snapshot and the others still send; the run is refused only when none of the
+chosen Widgets remain.
 
 The Action input and its selection rows are closed. Senders that specify
-`widgets` need matching 0.3 Action readers and Machines. Existing
-Workflows can omit it, and snapshots retain their existing format.
-
-The Action input and its selection rows are closed. Senders that specify
-`widgets` need matching 0.3 Action readers and Machines. Existing
-Workflows can omit it, and snapshots retain their existing format.
+`widgets` or `message` need matching 0.3 Action readers and Machines. Existing
+Workflows can omit them, and snapshots retain their existing format.
 
 Home renders HTML and PNG attachments from the snapshot;
 the notification owner delivers them to the selected channels. For an E2EE

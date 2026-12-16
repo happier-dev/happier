@@ -1,0 +1,144 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { pluginDeclarativeDocumentShowsTextV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarativeDataV1';
+import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
+import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import type { WidgetInstanceV1 } from '@happier-dev/protocol/widgets';
+import { widgetBodyFreezesV1 } from '@happier-dev/protocol/widgets/widgetDeclarativeSnapshotCaptureV1';
+import type { WidgetDefinitionV1 } from '@happier-dev/protocol/widgets/widgetDefinitionV1';
+
+import type { WidgetSnapshotCaptureSlot } from '@/components/widgets/definitions/widgetSnapshotCapture';
+import {
+    buildTriggerDefinition,
+    buildTriggerExecutionTarget,
+    buildTriggerTarget,
+    readTriggerThen,
+    readTriggerWhen,
+    type TriggerWhenValue,
+} from '@/components/workflows/triggers/sessionTriggerForm';
+
+export type BoardDigestSchedule = Extract<TriggerWhenValue, Readonly<{ kind: 'schedule' }>>;
+
+/** Everything the digest sheet edits: one schedule, recipients, the Machine, and the chosen widgets. */
+export type BoardDigestValue = Readonly<{
+    when: BoardDigestSchedule;
+    channels: readonly string[];
+    /** Empty sends the Action's default line. */
+    message: string;
+    project: WorkflowProjectTargetV1 | null;
+    /** Board widget instance ids, always saved, so a widget added later is never sent unchosen. */
+    widgets: readonly string[];
+    /** Only offered on an end-to-end encrypted Account; plain Homes already read what they render. */
+    discloseToHome: boolean;
+}>;
+
+/**
+ * One saved digest for a Board: an Account inline trigger set whose one step is the digest Action
+ * for this Board. `edited` is a record the sheet did not write exactly (another step, input or
+ * trigger added in the Workflow editor, or approval switched to Ask): the sheet opens the editor
+ * for it rather than overwrite it.
+ */
+export type BoardDigestRecord =
+    | Readonly<{ kind: 'sheet'; set: WorkflowTriggerSetV1; triggerId: string; value: BoardDigestValue }>
+    | Readonly<{ kind: 'edited'; set: WorkflowTriggerSetV1; triggerId: string | null }>;
+
+type DigestInput = Readonly<{
+    boardId: string;
+    widgets: readonly Readonly<{ widgetId: string }>[];
+    channels?: readonly string[];
+    message?: string;
+    discloseSnapshotToHomeForRender?: true;
+}>;
+
+function buildDigestInput(boardId: string, value: BoardDigestValue): DigestInput {
+    return {
+        boardId,
+        widgets: value.widgets.map(widgetId => ({ widgetId })),
+        ...(value.channels.length === 0 ? {} : { channels: [...value.channels] }),
+        ...(value.message.trim() === '' ? {} : { message: value.message }),
+        ...(value.discloseToHome ? { discloseSnapshotToHomeForRender: true as const } : {}),
+    };
+}
+
+/** The one write the sheet makes, for both Start sending (add) and Save (update of the same set). */
+export function buildBoardDigestWrite(boardId: string, value: BoardDigestValue) {
+    const then = { kind: 'doAction', actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1, input: buildDigestInput(boardId, value) } as const;
+    const target = buildTriggerTarget(then, 'account');
+    const trigger = buildTriggerDefinition({ when: value.when, enabled: true, sessionId: null });
+    if (target === null || trigger === null || value.project === null || value.widgets.length === 0) return null;
+    return { target, trigger, project: value.project, executionTarget: buildTriggerExecutionTarget(then), inputs: {},
+        // Start sending is the person's consent to every scheduled send of exactly these steps.
+        actionApproval: 'automatic' as const };
+}
+
+/** The Action input a test send uses: the same digest, sent once now from the chosen Machine. */
+export function buildBoardDigestTestInput(boardId: string, value: BoardDigestValue) {
+    return value.project === null ? null : { ...buildDigestInput(boardId, value), machineId: value.project.machineId };
+}
+
+function readDigestBoardId(set: WorkflowTriggerSetV1): string | null {
+    if (set.target?.kind !== 'inline') return null;
+    const steps = set.target.definition.blocks;
+    const digest = steps.find(step => step.kind === 'action' && step.actionId === REPORTS_BOARD_DIGEST_ACTION_ID_V1);
+    const board = digest?.kind === 'action' ? digest.input['boardId'] : undefined;
+    return board?.kind === 'literal' && typeof board.value === 'string' ? board.value : null;
+}
+
+function readSheetValue(set: WorkflowTriggerSetV1, boardId: string): Readonly<{ triggerId: string; value: BoardDigestValue }> | null {
+    const trigger = set.triggers.length === 1 ? set.triggers[0] : undefined;
+    if (!trigger || !set.target || !set.project || set.observationOnly) return null;
+    const when = readTriggerWhen(trigger);
+    const then = readTriggerThen(set.target, set.context?.executionTarget, set.context?.inputs);
+    if (when?.kind !== 'schedule' || when.schedule === null || then.kind !== 'doAction') return null;
+    const input = then.input;
+    const widgets = Array.isArray(input['widgets']) ? input['widgets'] : [];
+    const value: BoardDigestValue = {
+        when,
+        channels: Array.isArray(input['channels']) ? input['channels'].filter((entry): entry is string => typeof entry === 'string') : [],
+        message: typeof input['message'] === 'string' ? input['message'] : '',
+        project: set.project,
+        widgets: widgets.flatMap(entry => entry && typeof entry === 'object' && 'widgetId' in entry
+            && typeof entry.widgetId === 'string' ? [entry.widgetId] : []),
+        discloseToHome: input['discloseSnapshotToHomeForRender'] === true,
+    };
+    // Exactly what the sheet writes, or it is someone's edit: compare with the sheet's own write.
+    const rebuilt = buildBoardDigestWrite(boardId, value);
+    const approved = set.context?.actionApprovals?.some(approval => approval.triggerId === trigger.id) === true;
+    if (!rebuilt || !approved || !set.enabled || !trigger.enabled || !sameStrictJsonValue(rebuilt.target, set.target)) return null;
+    return { triggerId: trigger.id, value };
+}
+
+/** This Board's digests among the Account's inline trigger sets, oldest first. */
+export function readBoardDigests(sets: readonly WorkflowTriggerSetV1[], boardId: string): readonly BoardDigestRecord[] {
+    return sets.flatMap((set): BoardDigestRecord[] => {
+        if (set.health !== 'available' || readDigestBoardId(set) !== boardId) return [];
+        const sheet = readSheetValue(set, boardId);
+        return [sheet ? { kind: 'sheet', set, ...sheet } : { kind: 'edited', set, triggerId: set.triggers[0]?.id ?? null }];
+    });
+}
+
+/**
+ * What a digest would send from one Board widget, as the sheet opens:
+ * - `sends`: its shown document has numbers, dates and labels only;
+ * - `text`: it shows text from its data (a string column, metric or category axis), which can include names;
+ * - `unknown`: its document isn't on screen to read, so it starts left out;
+ * - `unsendable`: the digest Action has no document to freeze for it (a built-in or HTML widget).
+ */
+export type BoardDigestWidgetReach = 'sends' | 'text' | 'unknown' | 'unsendable';
+export type BoardDigestWidget = Readonly<{ id: string; title: string; reach: BoardDigestWidgetReach }>;
+
+export function readBoardDigestWidgetReach(params: Readonly<{
+    instance: WidgetInstanceV1;
+    /** The body kind from the widget's loaded definition or header (`widgetCandidateBodyKind`), if known yet. */
+    bodyKind: WidgetDefinitionV1['body']['kind'] | undefined;
+    /** The card's own capture slot: what its mounted declarative body is showing. */
+    capture: WidgetSnapshotCaptureSlot | undefined;
+}>): BoardDigestWidgetReach {
+    const { definition } = params.instance;
+    const kind = definition.kind === 'builtin' || definition.kind === 'installed' ? definition.kind : params.bodyKind;
+    // The capture owner's rule. Whether an installed surface declares a document source shows in what its card captures, below.
+    if (kind && !widgetBodyFreezesV1(kind, true)) return 'unsendable';
+    const shown = params.capture?.capture();
+    if (!shown) return 'unknown';
+    return pluginDeclarativeDocumentShowsTextV1(shown.document.root) ? 'text' : 'sends';
+}

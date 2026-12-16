@@ -13,6 +13,8 @@ export const ReportsBoardDigestInputV1Schema = lazyZodSchema(() => z.strictObjec
   machineId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   channels: z.optional(z.array(z.string().check(z.trim(), z.minLength(1)))),
   channelDestinations: z.optional(z.array(HealthCheckAlertChannelV1Schema)),
+  /** The text sent with the report. Omitted or blank sends `boardDigestDefaultMessageV1`. */
+  message: z.optional(z.string()),
   /** Omission captures the Board's available Widgets. An explicit selection uses Board instance ids. */
   widgets: z.optional(z.array(z.strictObject({
     widgetId: WidgetInstanceRefV1Schema.shape.instanceId,
@@ -29,6 +31,11 @@ export const ReportsBoardDigestInputV1Schema = lazyZodSchema(() => z.strictObjec
   }
 })));
 export type ReportsBoardDigestInputV1 = z.infer<typeof ReportsBoardDigestInputV1Schema>;
+
+/** What a digest says when no message was written: the sender's fallback and the sheet's placeholder. */
+export function boardDigestDefaultMessageV1(boardName: string): string {
+  return `${boardName} digest is ready.`;
+}
 
 export const ReportsBoardDigestResultV1Schema = lazyZodSchema(() => z.strictObject({
   artifactId: z.string().check(z.trim(), z.minLength(1)),

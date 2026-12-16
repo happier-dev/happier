@@ -346,10 +346,10 @@ describe('createCliReportBoardDigestAction', () => {
       acquirePluginRuntimeRegistryLease: (async () => ({ registry: { readPluginOccurrenceId: () => 'occurrence-1', readUiResource }, release })) as never,
     });
 
-    await expect(action({ boardId: 'revenue', channels: ['acme.email/digest'], discloseSnapshotToHomeForRender: true } as ReportsBoardDigestInputV1, {
+    await expect(action({ boardId: 'revenue', channels: ['acme.email/digest'], message: 'Monday numbers', discloseSnapshotToHomeForRender: true } as ReportsBoardDigestInputV1, {
       surface: 'agent', actionRequestId: 'digest-request', authority: 'account_automation',
     })).resolves.toEqual({ artifactId: 'report-artifact', notification: {
-      title: 'Revenue digest', message: 'Revenue digest is ready.', channels: ['acme.email/digest'],
+      title: 'Revenue digest', message: 'Monday numbers', channels: ['acme.email/digest'],
       html: '<p>Revenue</p><img src="cid:chart">',
       attachments: [{ cid: 'chart', filename: 'chart.png', mime: 'image/png', bytesBase64: 'AQID' }],
     } });

@@ -36,6 +36,7 @@ import { t } from '@/text';
 import { WidgetDefinitionV1Schema } from '@happier-dev/protocol/widgets';
 
 // Native and navigation adapters are external boundaries; the Board store and collection stay real.
+vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock();
@@ -166,31 +167,28 @@ describe('BoardsColumn collection search', () => {
         await screen.unmount();
     });
 
-    it('opens the Workflow editor with the digest disclosure choice off for the displayed Board', async () => {
+    it('opens the digest sheet from the Board menu, and the Workflow editor keeps the disclosure choice off', async () => {
         vi.useRealTimers();
         await home!.restoreActiveConnection();
-        const serverId = home!.homes.boards!.id;
-        const screen = await renderMountedCurrentUiContext(<BoardScreen boardId="alpha" />);
+        const screen = await renderMountedCurrentUiContext(<BoardScreen boardId="alpha" />, { withModalProvider: true });
         await vi.waitFor(() => expect(screen.findByTestId('board-empty')).not.toBeNull());
         // The digest lives in the Board's ⋯ menu, not as another header button (data-views v4, boards B1–B5).
         expect(screen.findByTestId('board-header.schedule-digest')).toBeNull();
         await screen.pressByTestIdAsync('board-header.settings');
         await vi.waitFor(() => expect(screen.findByTestId('board-settings.schedule-digest')).not.toBeNull());
         await screen.pressByTestIdAsync('board-settings.schedule-digest');
-        const destination = vi.mocked(router.push).mock.lastCall?.[0];
-        expect(destination).toMatchObject({ pathname: '/workflows/new',
-            params: { serverId, definitionDraftSeedId: expect.any(String) } });
-        if (typeof destination !== 'object' || !destination.params) throw new Error('Expected the Workflow editor route');
-        const { readWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
-        const seed = readWorkflowDefinitionDraftSeed(String(destination.params.definitionDraftSeedId), { serverId, accountId: 'owner' });
-        expect(seed?.definition?.blocks).toMatchObject([{
-            kind: 'action', actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1, input: {
-                boardId: { kind: 'literal', value: 'alpha' },
-                discloseSnapshotToHomeForRender: { kind: 'literal', value: false },
-            },
-        }]);
+        // Send a digest opens its sheet over the Board (data-views v8); no unsaved Workflow draft is opened.
+        await vi.waitFor(() => expect(screen.findByTestId('board-digest-sheet')).not.toBeNull());
+        expect(vi.mocked(router.push).mock.calls.some(([destination]) => typeof destination === 'object'
+            && destination !== null && 'pathname' in destination && destination.pathname === '/workflows/new')).toBe(false);
         await screen.unmount();
 
+        const seed = { name: 'Alpha release digest', definition: { version: 1 as const, defaults: {}, inputs: [], blocks: [
+            { kind: 'action' as const, id: 'digest', actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1, input: {
+                boardId: { kind: 'literal' as const, value: 'alpha' },
+                discloseSnapshotToHomeForRender: { kind: 'literal' as const, value: false },
+            } },
+        ] } };
         if (!seed?.definition) throw new Error('Expected a Workflow definition draft');
         const definition = seed.definition;
         const block = definition.blocks[0];

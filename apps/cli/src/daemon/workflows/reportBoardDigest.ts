@@ -1,7 +1,7 @@
 import type { NotificationsNotifyMeInputV1 } from '@happier-dev/protocol/account/notifications/notifyMeV1';
 import type { WorkBoardArtifactRevisionV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import type { WorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
-import type { ReportsBoardDigestInputV1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
+import { boardDigestDefaultMessageV1, type ReportsBoardDigestInputV1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
 import { BoardReportSnapshotV1Schema, type BoardReportSnapshotV1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
 import { captureWidgetDeclarativeSnapshotV1 } from '@happier-dev/protocol/widgets/widgetDeclarativeSnapshotCaptureV1';
 import type { WidgetDefinitionV1 } from '@happier-dev/protocol/widgets/widgetDefinitionV1';
@@ -26,6 +26,7 @@ export type BoardDigestPreparationRequest = Readonly<{
   boardId: string;
   channels?: readonly string[];
   channelDestinations?: Readonly<NonNullable<NotificationsNotifyMeInputV1['channelDestinations']>>;
+  message?: ReportsBoardDigestInputV1['message'];
   widgets?: ReportsBoardDigestInputV1['widgets'];
   asOf: string;
   readBoardAccess(boardId: string): Promise<Readonly<{ board: WorkBoardV1; revision: WorkBoardArtifactRevisionV1 }> | null>;
@@ -56,7 +57,10 @@ export async function prepareBoardDigest(request: BoardDigestPreparationRequest)
   const selections = request.widgets && new Map(request.widgets.map((selection) => [selection.widgetId, selection]));
   const boardWidgets = access.board.widgets ?? [];
   const placements = selections ? boardWidgets.filter((placement) => selections.has(placement.ref.instanceId)) : boardWidgets;
-  if (selections && placements.length !== selections.size) return { kind: 'failure', errorCode: 'report_widget_unavailable' };
+  // A chosen widget since removed from the Board gets its own failure row and the rest still send; nothing left refuses.
+  if (selections && placements.length === 0) return { kind: 'failure', errorCode: 'report_widget_unavailable' };
+  const placed = new Set(placements.map((placement) => placement.ref.instanceId));
+  const removed = selections ? [...selections.keys()].filter((widgetId) => !placed.has(widgetId)) : [];
 
   const definitionsByArtifactId = new Map<string, Promise<WidgetDefinitionV1 | null>>();
   const readArtifactDefinition = (artifactId: string) => {
@@ -98,13 +102,16 @@ export async function prepareBoardDigest(request: BoardDigestPreparationRequest)
         : { kind: 'failure', ref: placement.ref, title, errorCode: captured.errorCode };
     }),
   );
-  const snapshot = BoardReportSnapshotV1Schema.parse({ v: 1, board: { id: access.board.id, name: access.board.name, revision: access.revision }, asOf: request.asOf, widgets });
+  const removedRows = removed.map((instanceId): BoardReportSnapshotV1['widgets'][number] => ({ kind: 'failure',
+    ref: { surface: placements[0]!.ref.surface, instanceId }, title: 'Widget', errorCode: 'report_widget_unavailable' }));
+  const snapshot = BoardReportSnapshotV1Schema.parse({ v: 1, board: { id: access.board.id, name: access.board.name, revision: access.revision },
+    asOf: request.asOf, widgets: [...widgets, ...removedRows] });
   const persisted = await request.persistSnapshot(snapshot);
   if (persisted.kind === 'failure') return persisted;
   const rendered = await request.renderArtifact(persisted.artifactId, snapshot);
   if (rendered.kind === 'failure') return rendered;
   return { kind: 'ready', artifactId: persisted.artifactId, notification: {
-    title: `${access.board.name} digest`, message: `${access.board.name} digest is ready.`, html: rendered.html,
+    title: `${access.board.name} digest`, message: request.message?.trim() || boardDigestDefaultMessageV1(access.board.name), html: rendered.html,
     ...(request.channels ? { channels: [...request.channels] } : {}),
     ...(request.channelDestinations ? { channelDestinations: [...request.channelDestinations] } : {}),
     attachments: rendered.attachments,

@@ -76,6 +76,30 @@ export type BoardsTranslations = Readonly<{
         snapsHere: string;
         snapOnceHint: string;
     }>;
+    digest: Readonly<{
+        menu: string;
+        title: (params: Readonly<{ board: string }>) => string;
+        subtitle: string;
+        pickSubtitle: Count;
+        newDigest: string;
+        editedTitle: string;
+        editedSubtitle: string;
+        editedBody: string;
+        openWorkflow: string;
+        loadFailed: string;
+        runsOnDescription: string;
+        reasonText: string;
+        reasonUnknown: string;
+        reasonUnsendable: string;
+        removedTitle: string;
+        removedSubtitle: string;
+        note: string;
+        sendTest: string;
+        start: string;
+        testSent: string;
+        testFailed: string;
+        saveFailed: string;
+    }>;
     settings: Readonly<{
         title: string;
         name: string;
@@ -217,6 +241,30 @@ export const en: BoardsTranslations = {
     canvas: {
         snapsHere: 'Snaps here',
         snapOnceHint: 'Hold ⇧ to snap once',
+    },
+    digest: {
+        menu: "Send a digest",
+        title: ({ board }) => `Send ${board} as a digest`,
+        subtitle: "A snapshot of the board as it looks at send time.",
+        pickSubtitle: ({ count }) => (count === 1 ? "This board has 1 digest." : `This board has ${count} digests. Choose one to change.`),
+        newDigest: "New digest",
+        editedTitle: "Changed in Workflows",
+        editedSubtitle: "This digest was changed in the Workflow editor.",
+        editedBody: "It has steps or settings this sheet doesn't show, so it opens where it was changed.",
+        openWorkflow: "Open in Workflows",
+        loadFailed: "Couldn't load this board's digests.",
+        runsOnDescription: "Reads the board and sends the digest from this machine.",
+        reasonText: "Would send text from your data, which can include names",
+        reasonUnknown: "Not on screen, so what it would send wasn't checked",
+        reasonUnsendable: "Can't be sent in a digest",
+        removedTitle: "Removed widget",
+        removedSubtitle: "No longer on this board. Saving leaves it out.",
+        note: "Saved as a Workflow you can edit",
+        sendTest: "Send a test",
+        start: "Start sending",
+        testSent: "Test digest sent",
+        testFailed: "Couldn't send the test",
+        saveFailed: "Couldn't save the digest",
     },
     settings: {
         title: 'Board settings',

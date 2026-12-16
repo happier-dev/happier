@@ -1,0 +1,70 @@
+import { describe, expect, it } from 'vitest';
+import { parseQualifiedPluginActionId, type ActionsService } from '@happier-dev/plugin-sdk/actions';
+import {
+    TELEMETRY_ANALYTICS_SCHEMAS_V1, TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1, TELEMETRY_EVENTS_TREND_ACTION_ID_V1,
+} from '@happier-dev/plugin-sdk/database';
+import { createPluginTestkit, createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
+import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { pluginDeclarativeDocumentShowsTextV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarativeDataV1';
+import { ANALYTICS_VIEW_ACTION_IDS } from './actionIds.js';
+import { plugin } from './manifest.js';
+import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from './viewArtifact.js';
+import { analyticsViewDocumentResource } from './viewWidget.js';
+
+const HOUR_MS = 3_600_000;
+
+/** The saved View's real Read Action and widget document, from a collector trend or a breakdown by person. */
+async function renderProductView(operation: 'trend' | 'breakdown') {
+    const artifactId = 'c0aecc53-6cca-4a2d-b103-f3d0947abedf';
+    const input = { serverId: 'home', environmentId: 'prod', since: 0, until: HOUR_MS };
+    const query = operation === 'trend'
+        ? { operation, input: { ...input, bucketMs: HOUR_MS } }
+        : { operation, input: { ...input, dimension: { kind: 'service' }, limit: 10 } };
+    const execute = async (action: unknown) => {
+        if (action === 'artifact.get') return ArtifactActionOutputSchemasV1['artifact.get'].parse({ artifact: {
+            artifactId, ownerAccountId: 'viewer', access: 'owner', publicAudience: 'none',
+            revision: { headerVersion: 1, bodyVersion: 1 },
+            header: { kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1, title: 'Events' },
+            body: JSON.stringify({ v: 1, source: { kind: 'product-analytics', collectorMachineId: 'collector', query },
+                presentation: { kind: 'chart', measure: 'events' } }),
+            seq: 1, createdAt: 1, updatedAt: 1,
+        } });
+        expect(action).toEqual(parseQualifiedPluginActionId(operation === 'trend'
+            ? TELEMETRY_EVENTS_TREND_ACTION_ID_V1 : TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1));
+        return operation === 'trend'
+            ? TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.result.parse({ totalEvents: 10, uniqueActors: 8, buckets: [{ at: 0, events: 10, uniqueActors: 8 }] })
+            : TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.result.parse({ rows: [{ key: 'Ada Lovelace', events: 10, uniqueActors: 8 }], hasMore: false });
+    };
+    const unavailable = () => { throw new Error('Unexercised Actions service boundary'); };
+    const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
+    try {
+        const result = await kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, { artifactId }, {
+            requesterAccount: { accountId: 'viewer' },
+            services: { actions: {
+                execute: execute as ActionsService['execute'], observe: unavailable,
+                executeAdmittedTargetedOperation: unavailable, observeAdmittedTargetedOperation: unavailable,
+                executeWithExecutionOrigin: unavailable, executeAdmittedTargetedOperationWithExecutionOrigin: unavailable,
+            } },
+        });
+        const context = createTestResourceInvocationContext({
+            context: { kind: 'surface', mountInstanceKey: `text-${operation}`, launchInput: { artifactId } },
+            readAction: async () => ({ ok: true as const, result }),
+        });
+        return JSON.parse(String(await analyticsViewDocumentResource.runtime.read(context))) as { root: unknown };
+    } finally {
+        await kit.dispose();
+    }
+}
+
+describe('Analytics View widget documents and the text they show', () => {
+    it('marks a trend over time as a period axis, so a digest can send it', async () => {
+        const document = await renderProductView('trend');
+        expect(pluginDeclarativeDocumentShowsTextV1(document.root)).toBe(false);
+    });
+
+    it('leaves a breakdown axis unmarked, so its categories count as text that can include names', async () => {
+        const document = await renderProductView('breakdown');
+        expect(JSON.stringify(document)).toContain('Ada Lovelace');
+        expect(pluginDeclarativeDocumentShowsTextV1(document.root)).toBe(true);
+    });
+});

@@ -345,7 +345,7 @@ const BoardSettingsContent = React.memo(function BoardSettingsContent(props: Rea
                 <ItemGroup surface="none">
                     <Item
                         testID="board-settings.schedule-digest"
-                        title={t('workflows.bi.digestSchedule')}
+                        title={t('boards.digest.menu')}
                         onPress={props.onScheduleDigest}
                     />
                 </ItemGroup>

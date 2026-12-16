@@ -60,7 +60,8 @@ type AnalyticsViewChart = Readonly<{
     hasMore: boolean;
 }>;
 
-function renderChart(children: PluginUiDeclarativeNodeV2[], label: string, chart: AnalyticsViewChart) {
+/** `axis` is what the View maps on x: a period of time, or a breakdown by category (which can be names). */
+function renderChart(children: PluginUiDeclarativeNodeV2[], label: string, chart: AnalyticsViewChart, axis: 'period' | 'category') {
     const rows: Array<AnalyticsViewChart['rows'][number]> = [];
     const partial = chart.rows.some(row => row.partial);
     // Reserve room for the source coverage and partial-period labels before filling rows.
@@ -70,7 +71,7 @@ function renderChart(children: PluginUiDeclarativeNodeV2[], label: string, chart
     children.push(more, {
         kind: 'chart', label, style: chart.style,
         data: { kind: 'value', value: { rows } }, rows: ['rows'],
-        x: { path: ['key'], type: 'string' }, y: { path: ['value'], type: 'number' },
+        x: { path: ['key'], type: 'string', ...(axis === 'period' ? { period: true as const } : {}) }, y: { path: ['value'], type: 'number' },
         ...(partial ? { partial: { field: { path: ['partial'], type: 'boolean' as const }, label: '(to date)' } } : {}),
     });
     const document = widgetDocument(children);
@@ -126,13 +127,13 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
         if (value && typeof value === 'object' && 'chart' in value && 'title' in value
             && 'source' in value && 'measure' in value && typeof value.title === 'string') {
             const { chart, measure, source } = value as ProductChart;
+            const { query } = source;
             const document = renderChart([
                 { kind: 'text', text: value.title },
                 { kind: 'text', text: 'Source: Product Analytics' },
                 ...openView,
-            ], productMeasureLabels[measure], chart);
+            ], productMeasureLabels[measure], chart, query.operation === 'breakdown' ? 'category' : 'period');
             if (!detailPage) return JSON.stringify(document);
-            const { query } = source;
             return resourceContent(document, {
                 sourceKind: source.kind, dimensions: query.operation === 'breakdown' ? [query.input.dimension.kind] : ['period'],
                 period: { from: query.input.since, to: query.input.until },
@@ -162,7 +163,7 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
         if ('chartSeries' in value && 'observedAtMs' in value && typeof value.observedAtMs === 'number') {
             const mapping = value.chartSeries as AnalyticsViewSeriesMappingV1;
             const chart = projectDatabaseViewChart({ mapping, range: input.range, observedAtMs: value.observedAtMs, result });
-            const document = renderChart(children, mapping.measureColumn, chart);
+            const document = renderChart(children, mapping.measureColumn, chart, 'period');
             return resourceContent(document, {
                 sourceKind: 'database-query', dimensions: ['period'], period: input.range,
                 chartSelection: { style: chart.style, measure: mapping.measureColumn },

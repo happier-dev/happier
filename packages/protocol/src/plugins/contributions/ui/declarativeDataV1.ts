@@ -29,8 +29,10 @@ export const PluginDeclarativeMetricNodeV1Schema = lazyZodSchema(() => z.strictO
 export const PluginDeclarativeTableNodeV1Schema = lazyZodSchema(() => z.strictObject({ kind: z.literal('table'), label: z.optional(PluginLocalizedStringV2Schema),
   data: PluginDeclarativeDataSourceV1Schema, rows: z.array(z.string().check(z.minLength(1))), columns: z.array(column).check(z.minLength(1)), incomplete: z.optional(z.boolean()), mark: z.optional(mark) }));
 export const PluginDeclarativeRowsNodeV1Schema = lazyZodSchema(() => z.extend(PluginDeclarativeTableNodeV1Schema, { kind: z.literal('rows') }));
+/** `period` marks a time axis (days, weeks, months): set only by a producer that maps one, never for categories. */
+const chartAxis = lazyZodSchema(() => z.strictObject({ ...PluginDeclarativeDataFieldV1Schema.shape, period: z.optional(z.literal(true)) }));
 const chart = z.strictObject({ kind: z.literal('chart'), label: PluginLocalizedStringV2Schema,
-  data: PluginDeclarativeDataSourceV1Schema, rows: z.array(z.string().check(z.minLength(1))), x: PluginDeclarativeDataFieldV1Schema });
+  data: PluginDeclarativeDataSourceV1Schema, rows: z.array(z.string().check(z.minLength(1))), x: chartAxis });
 const partial = z.strictObject({ field: PluginDeclarativeDataFieldV1Schema, label: PluginLocalizedStringV2Schema });
 /** Legacy x/y is N=1; neutral long rows declare exactly one series/value mapping. */
 export const PluginDeclarativeChartNodeV1Schema = lazyZodSchema(() => z.union([
@@ -173,4 +175,45 @@ export function freezePluginDeclarativeDataNodeV1(node: PluginDeclarativeDataNod
     ...(node.mark ? { mark: readPluginDeclarativeDataFieldV1(row, node.mark.field) } : {}),
   })) }, rows: [], columns: node.columns.map((entry, index) => ({ ...entry, field: { path: [`c${index}`], type: entry.field.type } })),
   ...(node.mark ? { mark: { ...node.mark, field: { path: ['mark'], type: 'boolean' } } } : {}) };
+}
+
+/**
+ * Whether a data node shows text taken from its rows, which can include people's names: a string
+ * metric, any string column, a chart series, or a string x axis not marked as a period.
+ */
+export function pluginDeclarativeDataNodeShowsTextV1(node: PluginDeclarativeDataNodeV1): boolean {
+  if (node.kind === 'metric') return node.value.type === 'string' || node.comparison?.value.type === 'string';
+  if (node.kind === 'chart') return 'series' in node || (node.x.type === 'string' && node.x.period !== true);
+  return node.columns.some((column) => column.field.type === 'string');
+}
+
+function parsePluginDeclarativeDataNodeV1(record: Readonly<Record<string, unknown>>): PluginDeclarativeDataNodeV1 | null {
+  const parsed = record.kind === 'metric' ? PluginDeclarativeMetricNodeV1Schema.safeParse(record)
+    : record.kind === 'table' ? PluginDeclarativeTableNodeV1Schema.safeParse(record)
+      : record.kind === 'rows' ? PluginDeclarativeRowsNodeV1Schema.safeParse(record)
+        : PluginDeclarativeChartNodeV1Schema.safeParse(record);
+  return parsed.success ? parsed.data : null;
+}
+
+/**
+ * Whether a declarative document (authored or host-normalized) shows text from its data. A data
+ * node that cannot be read counts as text: a digest starts with it left out. Only data nodes count:
+ * a plain `text` node is treated as fixed copy, so a producer that builds one from row data would read
+ * as sending none (today's only `text` producer, Analytics View, uses its title and labels).
+ */
+export function pluginDeclarativeDocumentShowsTextV1(root: unknown): boolean {
+  const pending: unknown[] = [root];
+  while (pending.length > 0) {
+    const value = pending.pop();
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+    // Normalized render trees carry host-only path/order annotations.
+    const { path: _path, order: _order, ...record } = value as Readonly<Record<string, unknown>>;
+    if (typeof record.kind === 'string' && isPluginDeclarativeDataNodeV1({ kind: record.kind })) {
+      const node = parsePluginDeclarativeDataNodeV1(record);
+      if (!node || pluginDeclarativeDataNodeShowsTextV1(node)) return true;
+      continue;
+    }
+    if (Array.isArray(record.children)) pending.push(...record.children);
+  }
+  return false;
 }

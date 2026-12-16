@@ -7017,7 +7017,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `environmentIds` (json): Exact Environment headers
 - `includeDeleted` (boolean): Include deleted
 - `includeTotal` (boolean): Include total
-- `projection` (text): Projection
+- `projection` (select): Projection
 - `dataTargetLinks` (boolean): Data target links
 - `previewRepositoryId` (text): Preview repository id
 - `previewRepository` (json): Preview repository
@@ -19659,6 +19659,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `widgets` (json): Widgets and excluded fields — Select Board Widget instances by widgetId and provide optional excludeFields as lists of displayed field paths.
 - `channels` (multiselect): Send to
 - `channelDestinations` (json): Channel destinations — Saved Channels selections. When supplied, these replace the channel list.
+- `message` (textarea): Message — Text sent with the digest. When empty, it says the Board’s digest is ready.
 - `discloseSnapshotToHomeForRender` (boolean): Allow one-time Home rendering — Home sees the frozen report snapshot plaintext in transit for this one render. It is not stored, and the persisted report Artifact stays encrypted.
 
 ## `repository.upload.pick`
@@ -19815,6 +19816,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `reviewId` (json): Review id
+- `scope` (json): Scope
 - `runId` (json): Run id
 - `costConsent` (json): Cost consent
 - `reviewerIds` (json): Reviewer ids
@@ -22634,7 +22636,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `voice`, `agent`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `cli`, `api`.
 
 ### Input guidance
 
