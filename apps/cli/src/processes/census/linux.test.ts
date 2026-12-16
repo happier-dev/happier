@@ -440,7 +440,95 @@ describe('Linux census freshness', () => {
         expect(syncReads.filter(path => path.endsWith('/status') && path !== `/proc/${selfPid}/status`)).toEqual([]);
         // Only listenerPid gets /cwd readlink.
         expect(syncLinks).toEqual([`/proc/${listenerPid}/cwd`]);
-        // 145 PIDs across 64-PID sync chunks must yield to the event loop via setImmediate.
+        // 145 PIDs across chunked sync reads must yield to the event loop via setImmediate.
         expect(immediateYields).toBeGreaterThanOrEqual(2);
+    });
+
+    it('chunks allowedUids lstatSync pre-filtering across event-loop yields and skips /status for non-root PIDs on full-host readRowSync scans', async () => {
+        const selfPid = 42;
+        const nonRootPids = Array.from({ length: 240 }, (_, index) => 1000 + index);
+        const rootNonDumpablePid = 900;
+        const allPids = [selfPid, rootNonDumpablePid, ...nonRootPids];
+        const uidByPid = new Map<number, number>([
+            [selfPid, 1000],
+            [rootNonDumpablePid, 0],
+            ...nonRootPids.map((pid): [number, number] => [pid, 2000 + (pid % 5)]),
+        ]);
+        const syncReads: string[] = [];
+        let preFilterYields = 0;
+        let stopPreFilterProbe = false;
+        const schedulePreFilterProbe = () => {
+            if (stopPreFilterProbe) return;
+            setImmediate(() => {
+                if (stopPreFilterProbe) return;
+                preFilterYields += 1;
+                schedulePreFilterProbe();
+            });
+        };
+
+        const reader = createLinuxCensusReader({
+            async readdir() { return allPids.map(String); },
+            lstatSync(path) {
+                const pid = Number(path.split('/')[2]);
+                const uid = uidByPid.get(pid);
+                if (uid === undefined) throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+                return { uid };
+            },
+            async readlink() { return '/work'; },
+            async readFile(path) {
+                if (path === `/proc/${selfPid}/status`) return 'Uid:\t1000\n';
+                throw Object.assign(new Error('unexpected async read'), { code: 'ENOENT' });
+            },
+            readFileSync(path) {
+                syncReads.push(path);
+                const match = /^\/proc\/(\d+)\//u.exec(path);
+                const pid = match ? Number(match[1]) : 0;
+                if (path.endsWith('/stat')) return procStat(pid);
+                if (path.endsWith('/status')) {
+                    // Non-dumpable process owned by root on procfs dir, actual UID 1000 in /status.
+                    if (pid === rootNonDumpablePid) return 'Uid:\t1000\n';
+                    return `Uid:\t${uidByPid.get(pid) ?? 1000}\n`;
+                }
+                throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+            },
+        });
+
+        // (1) allowedUids lstatSync pre-filter over 242 PIDs must yield across chunks
+        // instead of blocking the event loop in one synchronous filter pass, while
+        // still reading zero procfs files for filtered-out UIDs.
+        schedulePreFilterProbe();
+        const filtered = await reader({
+            selfPid,
+            scope: 'all',
+            capturedAtMs: 6_000,
+            logicalCpus: 4,
+            fields: [],
+            allowedUids: new Set([1000]),
+        });
+        stopPreFilterProbe = true;
+        expect(filtered.status).toBe('ok');
+        if (filtered.status !== 'ok') throw new Error('expected ok');
+        expect(filtered.rows.map(row => row.pid)).toEqual([selfPid]);
+        expect(syncReads.filter(path => !path.startsWith(`/proc/${selfPid}/`))).toEqual([]);
+        expect(preFilterYields).toBeGreaterThanOrEqual(4);
+
+        // (2) Unfiltered full-host sync scan with lstatSync must skip /proc/<pid>/status
+        // for all non-root PIDs while still falling back to /status for uid === 0.
+        syncReads.length = 0;
+        const full = await reader({
+            selfPid,
+            scope: 'all',
+            capturedAtMs: 7_000,
+            logicalCpus: 4,
+            fields: [],
+        });
+        expect(full.status).toBe('ok');
+        if (full.status !== 'ok') throw new Error('expected ok');
+        expect(full.rows).toHaveLength(allPids.length);
+        expect(full.rows.find(row => row.pid === rootNonDumpablePid)?.principal).toEqual({ kind: 'uid', value: '1000' });
+        expect(full.rows.find(row => row.pid === nonRootPids[0])?.principal).toEqual({ kind: 'uid', value: '2000' });
+        expect(syncReads.filter(path => path.endsWith('/status') && path !== `/proc/${selfPid}/status`)).toEqual([
+            `/proc/${rootNonDumpablePid}/status`,
+        ]);
     });
 });

@@ -110,6 +110,8 @@ function readPromptPreparationAccountChange(prepared: PromptPreparationAccountSn
 type SessionPromptPlanResolveArgs = Readonly<{
   baseOverride?: string | null;
   excludePluginIds?: readonly string[];
+  /** Allows independent prompt-stack/role/project sources to overlap with concurrent Agent composition. */
+  excludePluginIdsPromise?: Promise<readonly string[] | undefined>;
   signal?: AbortSignal;
 }>;
 export type SessionPromptPlanWithAdmittedInventory = Readonly<{
@@ -122,6 +124,8 @@ export type SessionPromptPlanResolver = {
 } & Readonly<{
   /** Refuses a withdrawn plan independently of whether its instruction text is empty. */
   assertPreparedPlanCurrent?: () => void;
+  /** True when the resolver accepts `excludePluginIdsPromise` so independent sources overlap with composition. */
+  supportsDeferredExcludePluginIds?: true;
   /** Current full-plan identity, retained by this producer across native runtime replacement. */
   readStartupInstructions?: () => AgentSessionStartupInstructionsV1 | null;
   /** Policy from the same current prepared plan, unavailable after a failed preparation. */
@@ -186,7 +190,7 @@ export function createSessionPromptPlanResolver(params: Readonly<{
   const serverId = params.serverId ?? params.opts.credentials?.requesterSessionCredentialScope?.serverId ?? configuration.activeServerId;
   async function resolve(args: SessionPromptPlanResolveArgs & Readonly<{ includeAdmittedInventory: true }>): Promise<SessionPromptPlanWithAdmittedInventory>;
   async function resolve(args?: SessionPromptPlanResolveArgs): Promise<string>;
-  async function resolve({ baseOverride, excludePluginIds, includeAdmittedInventory, signal = new AbortController().signal }:
+  async function resolve({ baseOverride, excludePluginIds, excludePluginIdsPromise, includeAdmittedInventory, signal = new AbortController().signal }:
     SessionPromptPlanResolveArgs & Readonly<{ includeAdmittedInventory?: boolean }> = {}): Promise<string | SessionPromptPlanWithAdmittedInventory> {
     preparedBehavior = null;
     composition = null;
@@ -305,16 +309,24 @@ export function createSessionPromptPlanResolver(params: Readonly<{
       catch (error) { return Promise.reject(error); }
     })();
     const [promptPreparation, stackPreparation, projectPreparation, roleContext, librarySourcesPreparation] = await Promise.allSettled([
-      (async () => params.daemonBridge
-        ? await params.daemonBridge.resolvePrompt(scope)
-        : {
-            promptAssetBlocks: await resolvePluginPromptAssetBlocks({ ...scope, agentId: params.agentId,
-              onOptionalUnavailable: () => { optionalPromptAssetsUnavailable = true; } }),
-            optionalPromptAssetsUnavailable,
-            toolPromptContributions: await resolvePluginToolPromptContributions(
-              excludePluginIds ? { excludePluginIds } : undefined,
-            ),
-          })(),
+      (async () => {
+        const resolvedExcludePluginIds = excludePluginIdsPromise ? await excludePluginIdsPromise : excludePluginIds;
+        signal.throwIfAborted();
+        const promptScope = {
+          ...scope,
+          ...(resolvedExcludePluginIds?.length ? { excludePluginIds: resolvedExcludePluginIds } : {}),
+        };
+        return params.daemonBridge
+          ? await params.daemonBridge.resolvePrompt(promptScope)
+          : {
+              promptAssetBlocks: await resolvePluginPromptAssetBlocks({ ...promptScope, agentId: params.agentId,
+                onOptionalUnavailable: () => { optionalPromptAssetsUnavailable = true; } }),
+              optionalPromptAssetsUnavailable,
+              toolPromptContributions: await resolvePluginToolPromptContributions(
+                resolvedExcludePluginIds?.length ? { excludePluginIds: resolvedExcludePluginIds } : undefined,
+              ),
+            };
+      })(),
       (async () => {
         const prepared = await prepareSessionPromptStackInputs({
           credentials: accountWithheld ? undefined : params.opts.credentials, metadata: sessionMetadata, sessionId: params.session.sessionId,
@@ -493,7 +505,7 @@ export function createSessionPromptPlanResolver(params: Readonly<{
       });
     }
   };
-  return Object.assign(resolve, { assertPreparedPlanCurrent, readStartupInstructions: () => isPreparedPlanCurrent()
+  return Object.assign(resolve, { assertPreparedPlanCurrent, supportsDeferredExcludePluginIds: true as const, readStartupInstructions: () => isPreparedPlanCurrent()
       && (!accountScopeKey || isActiveAccountSettingsSnapshotLifetimeCurrent({ scopeKey: accountScopeKey, lifetimeToken: accountLifetimeToken }))
       ? startupInstructions : null,
     readCodingPromptBehavior: () => isPreparedPlanCurrent() ? preparedBehavior?.behavior ?? null : null,

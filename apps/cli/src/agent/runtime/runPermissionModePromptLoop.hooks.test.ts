@@ -579,7 +579,7 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
             errorCode: 'agent_runtime_daemon_service_generation_not_current', actionPhase: 'agent_runtime.daemon_result' },
           { localId: 'broker-refusal', status: 200, responseCode: 'broker_unavailable',
             errorCode: 'broker_unavailable', actionPhase: 'agent_runtime.daemon_result' },
-          { localId: 'lost-reply', errorCode: 'native_agent_privileged_effect_outcome_unknown', actionPhase: 'agent_runtime.daemon_response' },
+          { localId: 'lost-reply', errorCode: 'native_agent_privileged_effect_authority_unavailable', actionPhase: 'agent_runtime.daemon_response' },
         ] as const;
         // Keep one runner and one loop. Advance the fixture only once the actual
         // Provider dispatch or the pre-turn failure completes.
@@ -640,7 +640,7 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
           const failure = log.mock.calls.find(([label, payload]) => label === '[PermissionModePromptLoop] Prompt failed'
             && payload && Reflect.get(payload, 'localId') === expected.localId)?.[1];
           expect.soft(failure).toMatchObject({
-            phase: 'agent_composition', errorCode: expected.errorCode, actionPhase: expected.actionPhase,
+            phase: 'session_prompt_plan', errorCode: expected.errorCode, actionPhase: expected.actionPhase,
             sourceLocations: expect.arrayContaining([expect.stringMatching(/^agentRuntimeDaemonServiceAuthorityClient\.ts:\d+:\d+$/u),
               expect.stringMatching(/^sessionPromptPlan\.ts:\d+:\d+$/u)]),
           });

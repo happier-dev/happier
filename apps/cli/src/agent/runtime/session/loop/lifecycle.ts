@@ -1793,7 +1793,12 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         await params.prepareSessionRolePromptPolicy?.();
         resolveFreshSessionSystemPrompt.assertPreparedPlanCurrent?.();
         return prompt;
-      }, { assertPreparedPlanCurrent: resolveFreshSessionSystemPrompt.assertPreparedPlanCurrent }),
+      }, {
+        assertPreparedPlanCurrent: resolveFreshSessionSystemPrompt.assertPreparedPlanCurrent,
+        ...(resolveFreshSessionSystemPrompt.supportsDeferredExcludePluginIds
+          ? { supportsDeferredExcludePluginIds: true as const }
+          : {}),
+      }),
       readSessionPromptPlanDeliveryState: () => {
         const startup = resolveFreshSessionSystemPrompt.readStartupInstructions?.();
         const capabilities = readAgentSessionCapabilities((params.sessionAgentCatalog ?? readAgentCatalogSnapshot({ agentId: params.policyAgentId }))

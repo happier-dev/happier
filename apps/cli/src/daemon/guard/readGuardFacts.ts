@@ -76,7 +76,7 @@ export function createReadGuardFacts(dependencies: ReadGuardFactsDependencies) {
       // All draft/resume and inventory transports finish before native socket/control observations.
       dependencies.readInventory(input.scope),
     ]);
-    const services = await dependencies.readServices(input.signal);
+    const services = serviceRoots.length > 0 ? await dependencies.readServices(input.signal) : null;
     const serviceTargets = dependencies.readServiceTargets?.() ?? [];
     const serviceTargetsByPid = new Map<number, Array<{ target: ManagedServiceResourceTarget; ownerKey: string }>>();
     for (const target of serviceTargets) {
@@ -92,8 +92,8 @@ export function createReadGuardFacts(dependencies: ReadGuardFactsDependencies) {
     }
     const serviceRootPids = new Set<number>();
     for (const root of serviceRoots) serviceRootPids.add(root.pid);
-    const listenerEntriesByRootPid = new Map<number, (typeof services.entries)[number][]>();
-    if (serviceRootPids.size > 0 && services.entries.length > 0) {
+    const listenerEntriesByRootPid = new Map<number, (NonNullable<typeof services>['entries'])[number][]>();
+    if (serviceRootPids.size > 0 && services && services.entries.length > 0) {
       for (const entry of services.entries) {
         const process = entry.provenance?.process;
         if (!process) continue;
@@ -147,7 +147,7 @@ export function createReadGuardFacts(dependencies: ReadGuardFactsDependencies) {
           return { establishedConnections:
             !process || !isOwnedListenerMember(process.pid) || !native || !member || !equalProcessStart(member.start, native.start)
               || process?.processStartTimeMs !== native.start.startTimeMs
-              || services.refreshState === 'error' || entry.state !== 'listening'
+              || services?.refreshState === 'error' || entry.state !== 'listening'
               || typeof entry.establishedConnections !== 'number' || !Number.isSafeInteger(entry.establishedConnections)
               || entry.establishedConnections < 0 ? null : entry.establishedConnections };
         }) : [{ establishedConnections: null }],

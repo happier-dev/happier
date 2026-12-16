@@ -49,10 +49,10 @@ function decodePageSize(auxv: Buffer): number | null {
 // hosts do not flood libuv's threadpool or exhaust file descriptors while
 // concurrent daemon RPCs are in flight.
 const LINUX_PROCFS_READ_CONCURRENCY = 64;
-// Chunk synchronous procfs reads into 64-PID slices yielding via setImmediate
+// Chunk synchronous procfs reads into 32-PID slices yielding via setImmediate
 // between slices so virtual kernel reads bypass libuv threadpool saturation
-// while keeping each event-loop tick under a few milliseconds.
-const LINUX_PROCFS_SYNC_CHUNK_SIZE = 64;
+// while keeping each event-loop tick short enough for concurrent daemon RPCs.
+const LINUX_PROCFS_SYNC_CHUNK_SIZE = 32;
 
 async function mapWithConcurrency<T, R>(
     items: readonly T[],
@@ -182,29 +182,30 @@ export function createLinuxCensusReader(boundary: LinuxCensusBoundary) {
         const pageSize = wants('memory') ? await readPageSize() : null;
         let pids: number[];
         const lstatUidByPid = new Map<number, string>();
+        const lstatSync = boundary.lstatSync;
         if (input.pids) {
             pids = [...new Set([...input.pids, selfPid])];
         } else {
             const rawPids = (await boundary.readdir(root)).filter(name => /^\d+$/u.test(name)).map(Number);
             const allowedUids = input.allowedUids;
-            const lstatSync = boundary.lstatSync;
             if (allowedUids && lstatSync) {
-                pids = rawPids.filter((pid) => {
-                    if (pid === selfPid) return true;
+                const kept = await mapInSyncChunks(rawPids, LINUX_PROCFS_SYNC_CHUNK_SIZE, (pid): number | null => {
+                    if (pid === selfPid) return pid;
                     try {
                         const uid = lstatSync(`${root}/${pid}`).uid;
-                        if (!allowedUids.has(uid)) return false;
+                        if (!allowedUids.has(uid)) return null;
                         // Non-root /proc/<pid> owner UID is the kernel's effective UID.
                         // Root UID (0) can also appear on non-dumpable non-root processes,
                         // so keep /proc/<pid>/status as the fallback whenever uid === 0.
                         if (uid > 0) lstatUidByPid.set(pid, String(uid));
-                        return true;
+                        return pid;
                     } catch (error) {
-                        if (isProcessGone(error) || isProcessAccessDenied(error)) return false;
+                        if (isProcessGone(error) || isProcessAccessDenied(error)) return null;
                         // Fail open on unexpected errors so a live survivor is never hidden.
-                        return true;
+                        return pid;
                     }
                 });
+                pids = kept.filter((pid): pid is number => pid !== null);
             } else {
                 pids = rawPids;
             }
@@ -268,12 +269,23 @@ export function createLinuxCensusReader(boundary: LinuxCensusBoundary) {
                 if (knownUid !== undefined) {
                     uid = knownUid;
                 } else {
-                    try {
-                        const status = textSync!(`${base}/status`);
-                        uid = /^Uid:\s+(\d+)/mu.exec(status)?.[1];
-                    } catch (error) {
-                        if (isProcessGone(error)) return null;
-                        missing.push('status');
+                    if (lstatSync) {
+                        try {
+                            const statUid = lstatSync(base).uid;
+                            if (statUid > 0) uid = String(statUid);
+                        } catch {
+                            // Fall back to /proc/<pid>/status so genuine ENOENT/ESRCH is handled
+                            // by the same reader as /stat (including mocked readFileSync fixtures).
+                        }
+                    }
+                    if (uid === undefined) {
+                        try {
+                            const status = textSync!(`${base}/status`);
+                            uid = /^Uid:\s+(\d+)/mu.exec(status)?.[1];
+                        } catch (error) {
+                            if (isProcessGone(error)) return null;
+                            missing.push('status');
+                        }
                     }
                 }
             }

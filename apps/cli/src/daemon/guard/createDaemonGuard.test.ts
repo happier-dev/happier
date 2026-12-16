@@ -665,4 +665,86 @@ describe('daemon Guard composition at the real minute, Activity and summary owne
         expect(f.intervals).toEqual([]);
         expect(f.sampler.latest()).toBeNull();
     });
+
+    it('requests Happier-scoped minimal ownership fields during Guard fact reads so unrelated host PIDs are not scanned', async () => {
+        const readRequests: Array<Parameters<ReturnType<typeof createProcessOwnershipRuntime>['readOwners']>[0]> = [];
+        const unrelatedPids = Array.from({ length: 120 }, (_, index) => 4000 + index);
+        const unrelatedSet = new Set(unrelatedPids);
+        const procfs = localServiceProcfsFixture([
+            { pid: 42, uid: '1000' },
+            { pid: 1001, uid: '1000' },
+            ...unrelatedPids.map(pid => ({ pid, uid: '2000' })),
+        ]);
+        const readProcPaths: string[] = [];
+        const readFixtureFileSync = (path: string) => {
+            readProcPaths.push(path);
+            if (path === '/proc/self/auxv') {
+                const value = Buffer.alloc(32);
+                value.writeBigUInt64LE(6n, 0);
+                value.writeBigUInt64LE(4096n, 8);
+                return value;
+            }
+            return procfs.readFileSync(path);
+        };
+        const baseOwnership = createProcessOwnershipRuntime({
+            daemonScopeKey: '123456789abc',
+            platform: 'linux',
+            selfPid: 42,
+            resolveAllowedUids: async () => new Set([1000]),
+            censusDependencies: {
+                platform: 'linux',
+                selfPid: 42,
+                linuxBoundary: {
+                    ...procfs,
+                    lstatSync(path) {
+                        const pid = Number(path.split('/')[2]);
+                        return { uid: unrelatedSet.has(pid) ? 2000 : 1000 };
+                    },
+                    async readFile(path) {
+                        return readFixtureFileSync(path);
+                    },
+                    readFileSync(path) {
+                        return readFixtureFileSync(path);
+                    },
+                },
+            },
+            listRoots: snapshot => snapshot.rows.filter(row => row.pid === 1001).map(row => ({
+                pid: row.pid, start: row.start, owner: { kind: 'browser_sidecar' as const },
+                live: true, ownerCreatedAtMs: epoch - 60000, stop: async () => {},
+            })),
+        });
+        const observedOwnership: ReturnType<typeof createProcessOwnershipRuntime> = {
+            ...baseOwnership,
+            readOwners(request) {
+                readRequests.push(request);
+                return baseOwnership.readOwners(request);
+            },
+        };
+        const f = await setup(undefined, true, false, {
+            readPolicy: () => MachineGuardPolicyV1Schema.parse({ memoryGuard: { enabled: true }, idleSessions: { enabled: false } }),
+            ownership: observedOwnership,
+            createPolicyWork: () => ({
+                enabled: () => false,
+                subscribe: () => () => {},
+                readPlan: async () => ({}),
+                refreshOnTick: () => {},
+                stop: () => {},
+            }),
+        });
+        for (let step = 0; step < 12; step++) {
+            await vi.advanceTimersByTimeAsync(1);
+        }
+        await f.drain();
+        expect(f.factsReads).toBeGreaterThanOrEqual(1);
+        expect(readRequests.length).toBeGreaterThanOrEqual(1);
+        for (const request of readRequests) {
+            expect(request.principalFilter).toBe('happier');
+            expect(request.fields).toEqual(['cgroup', 'ownershipEnvironment', 'memory']);
+        }
+        // Cost contract: zero procfs file reads for unrelated host UIDs.
+        expect(readProcPaths.filter(path => {
+            const match = /^\/proc\/(\d+)\//u.exec(path);
+            return match ? unrelatedSet.has(Number(match[1])) : false;
+        })).toEqual([]);
+    });
 });

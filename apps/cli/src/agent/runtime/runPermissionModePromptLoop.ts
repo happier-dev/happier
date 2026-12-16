@@ -625,7 +625,8 @@ export async function runPermissionModePromptLoop(opts: {
   resolveFreshSessionSystemPrompt?: ((args: {
     baseOverride?: string | null;
     excludePluginIds?: readonly string[];
-  }) => Promise<string | null | undefined>) & Pick<SessionPromptPlanResolver, 'assertPreparedPlanCurrent'>;
+    excludePluginIdsPromise?: Promise<readonly string[] | undefined>;
+  }) => Promise<string | null | undefined>) & Pick<SessionPromptPlanResolver, 'assertPreparedPlanCurrent' | 'supportsDeferredExcludePluginIds'>;
   /** Catalog support and current full-plan native acceptance, supplied by the host owner. */
   readSessionPromptPlanDeliveryState?: () => Readonly<{
     marker?: AgentSessionStartupInstructionsMarkerV1;
@@ -1520,21 +1521,8 @@ export async function runPermissionModePromptLoop(opts: {
         activeCheckpointFinalStatus = 'unknown';
         const nowMs = Date.now();
         const dispatchAbortSignal = opts.getAbortSignal();
-        promptFailurePhase = 'replay_seed_resolution';
-        const resolvedReplaySeed = providerPromptAlreadyResolved || providerNativeCommand
-          ? null
-          : await resolveProviderPromptWithReplaySeed({
-              session: opts.session,
-              userText: message.message.text,
-              allowSeed: special.type === null,
-              localId,
-              nowMs,
-              refreshMetadataBeforeRead: false,
-            });
-        pendingReplaySeedSettlement = resolvedReplaySeed?.settleOnProviderAcceptance ?? null;
-        releaseUndispatchedReplaySeed = resolvedReplaySeed?.seedApplied
-          ? resolvedReplaySeed.releaseUndispatchedSeed
-          : null;
+        const resolveSessionPlan = !providerPromptAlreadyResolved && !providerNativeCommand;
+        const explicitBaseOverride = resolveAppendSystemPromptBaseOverride(message.mode);
         const referenceServices = {
           sessionId: opts.session.sessionId,
           inertHappierText: (text: string) => makeHappierAuthoredPromptTextInertForSession(text, opts.session.getMetadataSnapshot()),
@@ -1549,11 +1537,49 @@ export async function runPermissionModePromptLoop(opts: {
           ...(opts.runtime.resolveComposerReference ? { resolveComposerReference: (input: Parameters<StructuredInputComposerReferenceResolver['resolve']>[0]) => opts.runtime.resolveComposerReference!(input) } : {}),
           ...(opts.resolveComposerAttachmentForDispatch ? { resolveComposerAttachmentForDispatch: opts.resolveComposerAttachmentForDispatch } : {}),
         };
-        promptFailurePhase = 'structured_input_resolution';
-        const resolvedInputContext = await resolveSessionInputForProviderDispatch({
+        // Overlap mutually independent turn-preparation reads (replay seed, structured input,
+        // agent composition, and composition-independent prompt-plan sources) while preserving
+        // exact error/custody ordering and passing resolved managedPluginIds as excludePluginIds.
+        const replaySeedPromise = providerPromptAlreadyResolved || providerNativeCommand
+          ? Promise.resolve(null)
+          : resolveProviderPromptWithReplaySeed({
+              session: opts.session,
+              userText: message.message.text,
+              allowSeed: special.type === null,
+              localId,
+              nowMs,
+              refreshMetadataBeforeRead: false,
+            });
+        const inputContextPromise = resolveSessionInputForProviderDispatch({
           prompt: message.message, signal: dispatchAbortSignal,
           localId: localIds.length === 1 ? localId : null, services: referenceServices,
         });
+        const agentCompositionPromise = providerNativeCommand
+          ? Promise.resolve(undefined)
+          : Promise.resolve().then(() => opts.resolveAgentCompositionBeforeDispatch?.({
+              signal: dispatchAbortSignal,
+            }));
+        const deferredSessionPromptPlanPromise = resolveSessionPlan
+          && opts.resolveFreshSessionSystemPrompt?.supportsDeferredExcludePluginIds === true
+          ? Promise.resolve().then(() => opts.resolveFreshSessionSystemPrompt!({
+              baseOverride: explicitBaseOverride,
+              excludePluginIdsPromise: agentCompositionPromise.then((composition) => (
+                composition?.managedPluginIds.length ? composition.managedPluginIds : undefined
+              )),
+            }))
+          : null;
+        void inputContextPromise.catch(() => undefined);
+        void agentCompositionPromise.catch(() => undefined);
+        void deferredSessionPromptPlanPromise?.catch(() => undefined);
+
+        promptFailurePhase = 'replay_seed_resolution';
+        const resolvedReplaySeed = await replaySeedPromise;
+        pendingReplaySeedSettlement = resolvedReplaySeed?.settleOnProviderAcceptance ?? null;
+        releaseUndispatchedReplaySeed = resolvedReplaySeed?.seedApplied
+          ? resolvedReplaySeed.releaseUndispatchedSeed
+          : null;
+        promptFailurePhase = 'structured_input_resolution';
+        const resolvedInputContext = await inputContextPromise;
         // Replay and final dispatch measure the same required frame, including
         // selected evidence and file listings, in UTF-16 code units.
         promptFailurePhase = 'replay_seed_fitting';
@@ -1594,27 +1620,25 @@ export async function runPermissionModePromptLoop(opts: {
           await releaseReplaySeedBeforeProviderDispatch();
         }
         recordPreparationPhase('replay_seed');
-        const agentComposition = providerNativeCommand
-          ? undefined
-          : await opts.resolveAgentCompositionBeforeDispatch?.({
-              signal: dispatchAbortSignal,
-            });
+        promptFailurePhase = 'agent_composition';
+        const agentComposition = await agentCompositionPromise;
         recordPreparationPhase('agent_composition');
         const effectiveAgentCompositionPrompt =
           typeof agentComposition?.prompt === 'string'
             ? agentComposition.prompt.trim()
             : '';
         snapshotFreshForNextPromptBoundary = false;
-        const resolveSessionPlan = !providerPromptAlreadyResolved && !providerNativeCommand;
-        const explicitBaseOverride = resolveAppendSystemPromptBaseOverride(message.mode);
-        const freshSessionSystemPrompt = resolveSessionPlan
-          ? await opts.resolveFreshSessionSystemPrompt?.({
-              baseOverride: explicitBaseOverride,
-              ...(agentComposition?.managedPluginIds.length
-                ? { excludePluginIds: agentComposition.managedPluginIds }
-                : {}),
-            })
-          : undefined;
+        promptFailurePhase = 'session_prompt_plan';
+        const freshSessionSystemPrompt = deferredSessionPromptPlanPromise
+          ? await deferredSessionPromptPlanPromise
+          : resolveSessionPlan
+            ? await opts.resolveFreshSessionSystemPrompt?.({
+                baseOverride: explicitBaseOverride,
+                ...(agentComposition?.managedPluginIds.length
+                  ? { excludePluginIds: agentComposition.managedPluginIds }
+                  : {}),
+              })
+            : undefined;
         recordPreparationPhase('session_prompt_plan');
         const effectiveAppendSystemPrompt = typeof freshSessionSystemPrompt === 'string'
           ? freshSessionSystemPrompt.trim()
@@ -2106,8 +2130,7 @@ export async function runPermissionModePromptLoop(opts: {
       }
       if (!isAbortLikeError(error) && !isRuntimeTurnFailureAlreadySurfaced(error)) {
         const diagnostic = readUnexpectedActionErrorDiagnosticV1(error);
-        // A required Session prompt-plan read runs after agent composition.
-        const planFailure = promptFailurePhase === 'agent_composition'
+        const planFailure = promptFailurePhase === 'session_prompt_plan'
           ? readSessionRuntimeFailureCause(error) : undefined;
         logger.infoFile('[PermissionModePromptLoop] Prompt failed', {
           sessionId: opts.session.sessionId,

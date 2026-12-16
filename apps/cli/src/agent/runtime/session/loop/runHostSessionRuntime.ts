@@ -2256,9 +2256,13 @@ async function runHostedSessionRuntime(
     let remainingBytes = Math.max(0, allowance.maxUtf8Bytes - (fittedWake
       ? measureSessionFollowUtf8Bytes(renderWorkerUpdatePromptBlockV1(fittedWake)) + 2
       : 0));
+    const [executionRunWorkerUpdates, workflowWorkerUpdates] = await Promise.all([
+      includeExecutionRunWorkerUpdates ? currentLifecycleSession.prepareExecutionRunWorkerUpdates?.({ signal }) ?? [] : [],
+      readWorkflowInputPort()?.prepareWorkerUpdates?.({ signal, maxUtf8Bytes: remainingBytes }) ?? [],
+    ]);
     const workerCandidates = [
-      ...(includeExecutionRunWorkerUpdates ? await currentLifecycleSession.prepareExecutionRunWorkerUpdates?.({ signal }) ?? [] : []),
-      ...(await readWorkflowInputPort()?.prepareWorkerUpdates?.({ signal, maxUtf8Bytes: remainingBytes }) ?? []),
+      ...executionRunWorkerUpdates,
+      ...workflowWorkerUpdates,
     ];
     const workerItems = workerCandidates.flatMap((candidate) => {
       if (candidate.localId === contextOnlyWorkerLocalId) return [];

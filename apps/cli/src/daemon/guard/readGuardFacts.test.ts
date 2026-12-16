@@ -404,4 +404,34 @@ describe('Guard canonical owner fact projection', () => {
     expect(serviceTargetReads).toBeLessThanOrEqual(serviceCount * 2);
     expect(rootReads).toBeLessThanOrEqual(rawRoots.length * 2);
   });
+
+  it('skips readServices when ownership contains no managed service roots and still queries it when a service root is present', async () => {
+    const f = await fixture();
+    let serviceReads = 0;
+    const ownershipWithoutServices = {
+      ...f.ownership,
+      roots: f.ownership.roots.filter(root => root.owner.kind !== 'service'),
+    };
+    const reader = createReadGuardFacts({
+      trackedSessions: () => [f.tracked],
+      readBrowsers: () => [],
+      readServices: async () => {
+        serviceReads += 1;
+        return f.services;
+      },
+      readServiceTargets: () => f.resourceTargets,
+      readInventory: () => f.activity.read(),
+      readSessionEligibility: async () => f.eligibility(),
+    });
+
+    // Zero service roots -> zero full-host local-services /proc scans.
+    const sessionOnlyFacts = await reader({ ...f, ownership: ownershipWithoutServices });
+    expect(serviceReads).toBe(0);
+    expect(sessionOnlyFacts.targets.map(target => target.kind)).toEqual(['session']);
+
+    // Presence of a service root still queries readServices once.
+    const withServiceFacts = await reader(f);
+    expect(serviceReads).toBe(1);
+    expect(withServiceFacts.targets.some(target => target.kind === 'service')).toBe(true);
+  });
 });

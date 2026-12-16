@@ -3321,7 +3321,16 @@ export async function startDaemon(
       await replacement.canonicalWebhookReconciliation;
       if (!isCurrentTrackedSession(trackedSessionsByKey, replacement) || replacement.spawnStartupReadinessFailure
         || replacement.stopRequestedAtMs !== undefined) return;
-      const ownership = await processOwnershipRuntime.readOwners({ freshness: 'fresh' });
+      const replacementPids = [...new Set([replacement.pid, replacement.sessionRunnerPid].filter(
+        (pid): pid is number => typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0,
+      ))];
+      if (replacementPids.length === 0) return;
+      const ownership = await processOwnershipRuntime.readOwners({
+        freshness: 'fresh',
+        pids: replacementPids,
+        fields: ['cgroup', 'ownershipEnvironment'],
+        requesterAttribution: 'retained',
+      });
       if (ownership.status === 'ok' && ownership.rows.some(row => row.level === 'proven' && !row.ownerEnded
         && row.owner?.kind === 'session' && row.owner.sessionId === replacement.happySessionId
         && row.pid === (replacement.sessionRunnerPid ?? replacement.pid)))
@@ -3398,7 +3407,15 @@ export async function startDaemon(
             const targets: SessionMemoryCeilingTarget[] = [];
             await waitForChangeOrDeadline({ signal, waitForChange: async () => {
               signal.throwIfAborted();
-              const ownership = await processOwnershipRuntime.readOwners({ freshness: 'fresh' });
+              const trackedPids = [...new Set([...trackedSessionsByKey.values()].flatMap(item =>
+                [item.pid, item.sessionRunnerPid].filter((pid): pid is number => typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0),
+              ))];
+              if (trackedPids.length === 0) return;
+              const ownership = await processOwnershipRuntime.readOwners({
+                freshness: 'fresh',
+                pids: trackedPids,
+                fields: ['cgroup', 'ownershipEnvironment'],
+              });
               signal.throwIfAborted();
               if (ownership.status !== 'ok') throw new Error('guard_ceiling_ownership_unavailable');
               for (const root of ownership.roots) {
