@@ -358,6 +358,10 @@ function hasOnlyApprovalLevels(descriptor, acpConfig) {
   return descriptor?.source === 'acp' && acpConfig?.agentModeIds?.length === 0;
 }
 
+function proseList(items) {
+  return items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
+}
+
 function modelsCell(config) {
   if (!config?.supportsSelection) return 'Not selectable';
   const parts = [];
@@ -434,6 +438,8 @@ export async function renderAgentReferenceMarkdown({
       ];
     }),
   );
+
+  const acpListingAgents = proseList(ids.filter((id) => agents.isAcpSessionListingDeclared(id)).map(name));
 
   const runtime = table(
     ['Agent', 'Steer a running turn', 'Session modes', 'Dedicated plan control', 'Accept edits'],
@@ -536,7 +542,7 @@ is Happier's own mechanism rather than the agent's. See
 [Session forking](/sessions/session-forking).
 
 The last column means Happier offers a browser for the agent's resume
-candidates. FX and Kimi use the shared ACP \`session/list\` source; agents with
+candidates. ${acpListingAgents} use the shared ACP \`session/list\` source; agents with
 dedicated session integrations use their own established sources. An ACP-listed
 result only starts a Happier-controlled resume, and the live handshake still
 decides whether the installed agent can list sessions. Listing does not

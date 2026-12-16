@@ -185,6 +185,18 @@ test('tool support preserves experimental native MCP declarations', () => {
   assert.equal(toolsCell({ delivery: 'unsupported', support: 'unsupported' }), '—');
 });
 
+test('the resume-candidate prose names every agent that lists through ACP', {
+  skip: !existsSync(AGENTS_DIST) && 'packages/agents is not built',
+}, async () => {
+  const agents = await import(`file://${AGENTS_DIST}`);
+  const rendered = await renderAgentReferenceMarkdown();
+  const names = collectDisplayNames({ agentIds: agents.AGENT_IDS });
+  const sentence = rendered.split('resume\ncandidates. ')[1].split(' the shared ACP')[0].replace(/\n/g, ' ');
+  for (const id of agents.AGENT_IDS) {
+    assert.equal(sentence.includes(names[id]), agents.isAcpSessionListingDeclared(id), `${id} (${names[id]}) in "${sentence}"`);
+  }
+});
+
 test('negotiated session modes leave Plan availability to advertised choices', {
   skip: !existsSync(AGENTS_DIST) && 'packages/agents is not built',
 }, async () => {
