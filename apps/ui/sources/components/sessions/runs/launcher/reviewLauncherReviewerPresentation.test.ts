@@ -1,5 +1,7 @@
 import { expect, it } from 'vitest';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { ReviewReviewerSelectionV1Schema } from '@happier-dev/protocol/reviews/reviewStart';
 import { t } from '@/text';
 import { presentReviewLauncherReviewer, type ReviewLauncherInheritedModel } from './reviewLauncherReviewerPresentation';
 import { resolveExecutionRunLauncherBackendChoices } from './resolveExecutionRunLauncherBackendChoices';
@@ -49,7 +51,7 @@ it('says the Machine sign-in is missing only while the reviewer starts on the en
         ] });
     const signIn = t('machineAgents.needsSignIn');
     const says = (reviewer: Parameters<typeof presentReviewLauncherReviewer>[0], choice: (typeof coderabbit), session?: ReviewLauncherInheritedModel) =>
-        presentReviewLauncherReviewer(reviewer, 0, [reviewer], choice!, session).subtitle.startsWith(signIn);
+        presentReviewLauncherReviewer(reviewer, 0, [ReviewReviewerSelectionV1Schema.parse(reviewer)], choice!, session).subtitle.startsWith(signIn);
     const codexAccount = ConnectedServiceBindingsV2Schema.parse({ v: 2, bindingsByServiceId: {
         'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'work' } } });
     const rabbit = { kind: 'engine' as const, engineId: 'coderabbit' };
@@ -69,7 +71,7 @@ it('says the Machine sign-in is missing only while the reviewer starts on the en
     // The Agent's own default does not borrow the Session's account.
     expect(says({ ...reviewer, childSelection: 'agentDefault' }, codex,
         { ...session, connectedServices: codexAccount })).toBe(true);
-    const provider = { ...session.selection, providerConnectionId: '6a37defb-c9fd-46bd-8b59-5a341cf630a9' };
+    const provider = { ...session.selection, providerConnectionId: ProviderConnectionIdSchema.parse('6a37defb-c9fd-46bd-8b59-5a341cf630a9') };
     expect(says({ ...reviewer, modelSelection: provider }, codex, session)).toBe(false);
     expect(says(reviewer, codex, { ...session, selection: provider })).toBe(false);
     // Explicit native replaces the Session's Provider route.

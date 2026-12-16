@@ -6,6 +6,7 @@ import { DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1 } from '@happier-dev/protocol/d
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1 } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { readBundledTriggerEvent } from '@/dev/testkit/fixtures/bundledTriggerEvent';
+import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
 
 import {
   EMPTY_WORKFLOW_TRIGGER_DRAFT,
@@ -220,7 +221,7 @@ describe('workflow trigger starts (the "When it runs" card)', () => {
   ])('reads the declared %s Event %s after When', (manifestName, localId, sentence) => {
     const declared = readBundledTriggerEvent(manifestName, localId);
     expect(formatTriggerSummary({ kind: 'pluginEvent', eventRef: declared.event.identity },
-      { projection: { automationEligibleEvents: [declared], pluginUiProjection: null } })).toBe(sentence);
+      { projection: { automationEligibleEvents: [declared], pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION } })).toBe(sentence);
   });
 
   it('lowers the name Happier makes from the id of an Event whose declaration is not loaded', () => {

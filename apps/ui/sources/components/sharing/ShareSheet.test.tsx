@@ -312,7 +312,7 @@ describe('ShareSheet full presentation', () => {
     it.each([
         ['document', () => documentShare(null), ['view', 'edit', 'admin'], () => [t('shareSheet.documents.help.documentUse'),
             t('shareSheet.documents.help.editForEveryone'), t('shareSheet.documents.help.adminOwnerShares')]],
-        ['task', () => createTaskShareAdapter({ encrypted: false, readiness: new Map(), loading: false, readOnly: false, retryContent: noop }),
+        ['task', () => createTaskShareAdapter({ disclosure: null, encrypted: false, readiness: new Map(), loading: false, readOnly: false, retryContent: noop }),
             ['view', 'edit'], () => [t('shareSheet.tasks.help.view'), t('shareSheet.tasks.help.edit')]],
     ] as const)('says what each level of a %s share allows in the open recipient row', async (_kind, createAdapter, options, meanings) => {
         const shown = (await openGrant(createAdapter(), options)).getTextContent();
