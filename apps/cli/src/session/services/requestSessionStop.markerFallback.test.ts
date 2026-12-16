@@ -97,7 +97,7 @@ describe('local Session Stop with a persisted runner marker', () => {
                         spawnOptions: { directory: homeDirectory, terminal: { mode: 'plain' },
                             backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } },
                     }, ...(mode === 'recycled PID' ? { readProcessIdentityByPidFn: async () => ({
-                        pid, processStartTimeMs: processStartTimeMs - 60_000,
+                        pid, processStartTimeMs: processStartTimeMs - 60_000, command: '',
                     }) } : {}) });
                 }
                 expect(await listSessionMarkers()).toEqual([expect.objectContaining({
