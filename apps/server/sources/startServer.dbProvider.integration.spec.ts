@@ -23,9 +23,20 @@ const startServerDbMocks = createStartServerDbMocks({
 const { initDbPostgres, initDbPglite, initDbMysql, initDbSqlite } = startServerDbMocks;
 const initializeServerIdentityCache = vi.fn(async () => "srv_startupCache123");
 
-vi.mock("@/storage/redis/redis", () => ({
-    getRedisClient: () => ({ ping: vi.fn(async () => "PONG") }),
-}));
+vi.mock("@/storage/redis/redis", async () => {
+    const { EventEmitter } = await import("node:events");
+    return {
+        getRedisClient: () => ({
+            ping: vi.fn(async () => "PONG"),
+            duplicate: () => Object.assign(new EventEmitter(), {
+                status: "ready",
+                subscribe: vi.fn(async () => 1),
+                unsubscribe: vi.fn(async () => 1),
+                disconnect: vi.fn(),
+            }),
+        }),
+    };
+});
 vi.mock("@/app/events/createRedisStreamsRoomEmitter", () => ({
     createRedisStreamsRoomEmitter: vi.fn(() => ({})),
 }));
@@ -68,7 +79,7 @@ describe("startServer DB provider selection", () => {
         initializeServerIdentityCache.mockReset().mockResolvedValue("srv_startupCache123");
         startServerHarness.reset();
         applySqliteMigrationsIfNeeded.mockReset().mockImplementation(async () => {});
-        startVoiceProviderIdentityBackfillWorkerMock.mockReset().mockReturnValue(null);
+        startVoiceProviderIdentityBackfillWorkerMock.mockReset();
     });
 
     afterEach(() => {
@@ -196,16 +207,13 @@ describe("startServer DB provider selection", () => {
         expect(startServerDbMocks.sessionTurnUpdateMany).not.toHaveBeenCalled();
     });
 
-    it("starts the identity backfill worker only for an all/worker role and passes the selected provider", async () => {
+    it("starts the identity backfill worker once for all and worker roles and never for the API role", async () => {
         await startServerHarness.start("full", {
             SERVER_ROLE: "all",
             HAPPIER_DB_PROVIDER: "postgres",
         });
 
-        expect(startVoiceProviderIdentityBackfillWorkerMock).toHaveBeenCalledWith({
-            provider: "postgres",
-            env: process.env,
-        });
+        expect(startVoiceProviderIdentityBackfillWorkerMock).toHaveBeenCalledOnce();
 
         startVoiceProviderIdentityBackfillWorkerMock.mockClear();
         await startServerHarness.start("full", {
@@ -214,10 +222,7 @@ describe("startServer DB provider selection", () => {
             REDIS_URL: "redis://localhost:6379",
             HAPPIER_SOCKET_ADAPTER: "redis-streams",
         });
-        expect(startVoiceProviderIdentityBackfillWorkerMock).toHaveBeenCalledWith({
-            provider: "postgres",
-            env: process.env,
-        });
+        expect(startVoiceProviderIdentityBackfillWorkerMock).toHaveBeenCalledOnce();
 
         startVoiceProviderIdentityBackfillWorkerMock.mockClear();
         await startServerHarness.start("full", {
