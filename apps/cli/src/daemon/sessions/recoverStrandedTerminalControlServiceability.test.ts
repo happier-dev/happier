@@ -7,8 +7,32 @@ import type { TerminalHostAdapter } from '@/integrations/terminalHost/_types';
 import type { Credentials } from '@/persistence';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { acquireSessionRunnerLock } from '@/daemon/sessionRunnerLock';
+import { hashProcessCommand } from '@/daemon/sessionRegistry';
 
 import { recoverStrandedTerminalControlServiceability } from './recoverStrandedTerminalControlServiceability';
+
+// `ps` state is an OS boundary: a SIGSTOPped process cannot be produced portably in-process, so the
+// run-state reader reports `stopped` for one chosen pid and stays real for every other pid.
+const processRunStateBoundary = vi.hoisted(() => ({ stoppedPid: null as number | null }));
+vi.mock('@/daemon/processRunState', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/daemon/processRunState')>();
+  return {
+    ...actual,
+    readProcessRunState: async (pid: number, deps?: Parameters<typeof actual.readProcessRunState>[1]) =>
+      pid === processRunStateBoundary.stoppedPid ? 'stopped' : await actual.readProcessRunState(pid, deps),
+  };
+});
+// The OS process listing is the same boundary: it reports the suspended pid as a Happier runner.
+vi.mock('@/daemon/doctor', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/daemon/doctor')>();
+  return {
+    ...actual,
+    classifyProcessByPid: async (pid: number) => pid === processRunStateBoundary.stoppedPid
+      ? { kind: 'happy', process: { pid, command: SUSPENDED_RUNNER_COMMAND, type: 'session-runner' } } as Awaited<ReturnType<typeof actual.classifyProcessByPid>>
+      : await actual.classifyProcessByPid(pid),
+  };
+});
+const SUSPENDED_RUNNER_COMMAND = 'happier claude --started-by terminal';
 
 const credentials: Credentials = {
   token: 'token',
@@ -57,7 +81,10 @@ function createMetadata(overrides: Record<string, unknown> = {}): Record<string,
 }
 
 describe('recoverStrandedTerminalControlServiceability', () => {
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    processRunStateBoundary.stoppedPid = null;
+    vi.restoreAllMocks();
+  });
 
   it.each([
     ['ESRCH', { status: 'stopped' }],
@@ -266,6 +293,50 @@ describe('recoverStrandedTerminalControlServiceability', () => {
       })).resolves.toEqual(expected);
       expect(retire).not.toHaveBeenCalled();
     } finally {
+      if (lock.ok) await lock.release();
+      await rm(happyHomeDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['plain', { machineId: 'machine-current', hostPid: 4321 }, { status: 'incomplete', reason: 'tracked_runner_absent' }],
+    ['borrowed', createMetadata({
+      hostPid: 4321,
+      terminal: {
+        mode: 'tmux',
+        tmux: { target: 'happy-session:owned-pane' },
+        controlServiceabilityV1: {
+          v: 1, attachmentId: 'attachment-1', state: 'unknown', observedAt: 100, reason: 'attachment_retired', retired: true,
+        },
+      },
+    }), null],
+  ])('does not stop a %s session whose replacement runner is suspended before rewriting hostPid', async (_kind, metadata, expected) => {
+    // A SIGSTOPped replacement still holds the session runner lock and resumes on SIGCONT.
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-stop-recovery-'));
+    const realKill = process.kill.bind(process);
+    vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: string | number) => {
+      if (pid === 4321) throw Object.assign(new Error('process probe'), { code: 'ESRCH' });
+      return realKill(pid, signal);
+    }) as typeof process.kill);
+    const lock = await acquireSessionRunnerLock({
+      sessionId: 'session-1',
+      happyHomeDir,
+      getCurrentProcessCommandHash: async () => hashProcessCommand(SUSPENDED_RUNNER_COMMAND),
+    });
+    expect(lock.ok).toBe(true);
+    processRunStateBoundary.stoppedPid = process.pid;
+    try {
+      await expect(recoverStrandedTerminalControlServiceability({
+        credentials,
+        currentMachineId: 'machine-current',
+        happyHomeDir,
+        sessionId: 'session-1',
+        loadTerminalHostAdapters: async () => ({}),
+        fetchSession: async () => createRawSession(metadata),
+        retireExactTerminalControlServiceability: vi.fn(async () => 'retired' as const),
+      })).resolves.toEqual(expected);
+    } finally {
+      processRunStateBoundary.stoppedPid = null;
       if (lock.ok) await lock.release();
       await rm(happyHomeDir, { recursive: true, force: true });
     }

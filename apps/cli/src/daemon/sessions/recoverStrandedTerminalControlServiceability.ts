@@ -9,7 +9,7 @@ import { tryDecryptSessionMetadata } from '@/session/transport/encryption/sessio
 import { fetchSessionByIdCompat, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { SessionTerminalMetadataSchema } from '@happier-dev/protocol';
 import { readSessionRunnerLockStatus } from '@/daemon/sessionRunnerLock';
-import { probeSessionRunnerPresence } from './isSessionRunnerActive';
+import { classifySessionRunnerLockPresence } from './isSessionRunnerActive';
 import { incompleteStopSession, type StopSessionResult } from './stopSessionContract';
 
 function readHostPid(metadata: Readonly<{ hostPid?: unknown }>): number | null {
@@ -30,13 +30,13 @@ async function proveRunnerAbsent(params: Readonly<{
   const pid = readHostPid(params.metadata);
   if (pid === null) return 'missing_host_pid';
   if (isPidAliveBySignal(pid)) return 'not_proven';
-  const presence = await probeSessionRunnerPresence({
+  // Stop does not claim the lock, so a suspended holder is a live replacement that SIGCONT revives.
+  const lockPresence = await classifySessionRunnerLockPresence({
     sessionId: params.sessionId,
-    trackedSessions: [],
     readSessionRunnerLockStatus: async ({ sessionId }) =>
       await readSessionRunnerLockStatus({ sessionId, happyHomeDir: params.happyHomeDir }),
   });
-  return presence.state === 'runner_absent' ? 'absent' : 'not_proven';
+  return lockPresence === 'absent' ? 'absent' : 'not_proven';
 }
 
 function readNonEmptyString(value: unknown): string | null {
