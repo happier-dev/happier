@@ -36,6 +36,9 @@ describe('headless settings conditional writes', () => {
         let content: AccountSettingsStoredContentEnvelope = { t: 'plain', v: { favoriteMachines: ['neighbor'] } };
         vi.spyOn(axios, 'get').mockImplementation(async url => {
             if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+            if (url.endsWith('/v1/account/encryption/currentness')) {
+                return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+            }
             if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content, version } };
             throw new Error(`Unexpected HTTP read: ${url}`);
         });
@@ -213,6 +216,9 @@ describe('headless settings conditional writes', () => {
         let version = 1;
         vi.spyOn(axios, 'get').mockImplementation(async url => {
             if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+            if (url.endsWith('/v1/account/encryption/currentness')) {
+                return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+            }
             if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content, version } };
             throw new Error(`Unexpected HTTP read: ${url}`);
         });
@@ -247,6 +253,9 @@ describe('headless settings conditional writes', () => {
         let version = 1;
         vi.spyOn(axios, 'get').mockImplementation(async url => {
             if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+            if (url.endsWith('/v1/account/encryption/currentness')) {
+                return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+            }
             if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content, version } };
             throw new Error(`Unexpected HTTP read: ${url}`);
         });
@@ -284,6 +293,9 @@ describe('headless settings conditional writes', () => {
         let version = 1;
         vi.spyOn(axios, 'get').mockImplementation(async url => {
             if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+            if (url.endsWith('/v1/account/encryption/currentness')) {
+                return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+            }
             if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content, version } };
             throw new Error(`Unexpected HTTP read: ${url}`);
         });
