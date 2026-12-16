@@ -10,10 +10,10 @@ import { evaluate } from './releaseConditionsTestkit.mjs';
 
 const workflow = async name => parse(await readFile(new URL(`../../.github/workflows/${name}`, import.meta.url), 'utf8'));
 
-test('hotfix pushes always produce contracts and classifier-selected source lanes while dev pushes keep full coverage', async () => {
+test('hotfix pushes always produce contracts and classifier-selected source lanes while dev without ancestor proof keeps full coverage', async () => {
   const {jobs} = await workflow('tests.yml');
   const select = (branch, changes = {}, notesOnly = 'false') => {
-    const steps = {notes: {outputs: {notes_only: notesOnly}}, changes: {outputs: changes}, unmatched: {outputs: {}}, pre_release: {outputs: {}}};
+    const steps = {affected: {outputs: {}}, notes: {outputs: {notes_only: notesOnly}}, changes: {outputs: changes}, unmatched: {outputs: {}}, pre_release: {outputs: {}}};
     return Object.fromEntries(Object.entries(jobs.ci_plan.outputs).filter(([key]) => key.startsWith('run_') && key !== 'run_build_smoke').map(([key, expression]) => [key, evaluate(expression, {}, {}, {event_name: 'push', ref_name: branch, ref: `refs/heads/${branch}`}, steps)]));
   };
   const website = select('hotfix/website', {changed: 'true'});
@@ -52,7 +52,8 @@ test('hotfix preflight prepares cached package-manager downloads before exact na
 test('hotfix lane classifier diffs against the stable release even when dev contains an earlier failed hotfix push', async t => {
   const {jobs} = await workflow('tests.yml');
   const classifier = jobs.ci_plan.steps.find(step => step.id === 'changes');
-  assert.equal(classifier.with.base, '${{ steps.hotfix_base.outputs.base_sha }}');
+  const tags = { hotfix_base: { outputs: { base_sha: 'stable-tag-sha' } }, affected: { outputs: {} } };
+  assert.equal(evaluate(classifier.with.base, {}, {}, {}, tags), 'stable-tag-sha');
   const baseline = jobs.ci_plan.steps.find(step => step.id === 'hotfix_base');
   assert.ok(baseline, 'stable release owner must supply the classifier base');
   assert.equal(evaluate(baseline.if, {select_jobs_explicitly: false}, {}, {event_name: 'push', ref_name: 'hotfix/server'}), true);

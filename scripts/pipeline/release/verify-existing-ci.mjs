@@ -11,7 +11,7 @@ import { pathToFileURL } from 'node:url';
 import { projectSourceSuiteReuse } from './source-suite-evidence.mjs';
 import { getPublicReleaseRingEntry } from './lib/public-release-rings.mjs';
 
-const CANONICAL_RELEASE_CI_WORKFLOW = 'tests.yml';
+export const CANONICAL_RELEASE_CI_WORKFLOW = 'tests.yml';
 const PUBLIC_RELEASE_PROMOTION_BRANCHES = Object.freeze(
   ['publicdev', 'preview', 'stable'].map((ring) => getPublicReleaseRingEntry(ring).sourceBranch),
 );
@@ -28,7 +28,7 @@ const OPTIONAL_HISTORICAL_SELECTORS = new Set([
   'run_network_transfer', 'run_build_smoke',
 ]);
 
-function readClassifierLaneGroups() {
+export function readClassifierLaneGroups() {
   // Admission runs before dependencies are installed. Read the collector's
   // JSON declaration from the trusted workflow without executing it.
   const workflow = readFileSync(new URL('../../../.github/workflows/' + CANONICAL_RELEASE_CI_WORKFLOW, import.meta.url), 'utf8');
@@ -83,9 +83,20 @@ export function validateCanonicalCiRun(runValue, expected) {
   return run;
 }
 
+class CiInheritanceError extends Error {
+  constructor(code, message, cause) {
+    super(`${code}: ${message}. Re-run all jobs in the canonical push CI for the exact SHA.`, { cause });
+    this.code = code;
+  }
+}
+
+function invalidInheritance(message, cause) {
+  return new CiInheritanceError('CI_INHERITANCE_INVALID', message, cause);
+}
+
 /**
  * @param {unknown} summaryValue
- * @param {{ runId: string; sourceSha: string; requiredLanes: string[]; allowNotesOnly?: boolean }} expected
+ * @param {{ runId: string; sourceSha: string; requiredLanes: string[]; allowNotesOnly?: boolean; releaseKind?: string; requireRan?: boolean }} expected
  */
 export function validateCiLaneSummary(summaryValue, expected) {
   const summary = requireRecord(summaryValue);
@@ -97,12 +108,40 @@ export function validateCiLaneSummary(summaryValue, expected) {
   if (summary.failures.length > 0) throw new Error('CI lane summary reports failed lanes');
 
   const lanes = new Map();
+  const inherited = new Set();
+  const base = summary.base;
+  const describesExecution = Object.hasOwn(summary, 'base');
+  // A baseline or suite-only reader can validate the artifact and consume
+  // directly executed lanes without trusting the artifact's own inheritance.
+  const canReadInheritance = expected.releaseKind === 'dev' || expected.requireRan === true;
+  if (base != null && !canReadInheritance) {
+    throw new CiInheritanceError('CI_INHERITANCE_FORBIDDEN', 'This release requires freshly executed source CI');
+  }
+  if (base != null && (typeof base.sha !== 'string'
+    || !/^[0-9a-f]{40}$/u.test(base.sha) || base.sha === expected.sourceSha
+    || typeof base.runId !== 'string' || !/^[1-9][0-9]*$/u.test(base.runId) || base.runId === expected.runId)) {
+    throw invalidInheritance('Invalid CI baseline identity');
+  }
   for (const laneValue of summary.lanes) {
     const lane = requireRecord(laneValue);
     if (typeof lane.id !== 'string' || lanes.has(lane.id)) throw new Error('CI lane summary contains an invalid or duplicate lane ID');
     if (lane.result !== 'success' && lane.result !== 'skipped') throw new Error(`CI lane summary lane ${lane.id} has an invalid result`);
+    if (describesExecution) {
+      if (lane.evidence?.kind === 'inherited') {
+        if (!canReadInheritance) {
+          throw new CiInheritanceError('CI_INHERITANCE_FORBIDDEN', 'This release requires freshly executed source CI');
+        }
+        if (!base || lane.result !== 'skipped' || lane.evidence.fromRunId !== base.runId) {
+          throw invalidInheritance(`Invalid inheritance pointer for ${lane.id}`);
+        }
+        inherited.add(lane.id);
+      } else if (lane.result === 'success' ? lane.evidence?.kind !== 'ran' : lane.evidence !== undefined) {
+        throw invalidInheritance(`Invalid execution evidence for ${lane.id}`);
+      }
+    }
     lanes.set(lane.id, lane);
   }
+  if (Boolean(base) !== (inherited.size > 0)) throw invalidInheritance('The baseline must cover inherited lanes');
   const planOutputs = lanes.get('ci_plan')?.outputs;
   const classifierLaneGroups = expected.requiredLanes.includes('ci_plan') ? readClassifierLaneGroups() : {};
   const notesOnly = expected.allowNotesOnly !== false
@@ -110,6 +149,7 @@ export function validateCiLaneSummary(summaryValue, expected) {
     && DEFAULT_RELEASE_CI_LANES.every((lane) => expected.requiredLanes.includes(lane))
     && planOutputs?.notes_only === 'true';
   if (notesOnly) {
+    if (inherited.size > 0) throw invalidInheritance('Metadata-only CI requires a fully executed baseline');
     const outputs = requireRecord(planOutputs);
     if (typeof outputs.notes_base_sha !== 'string' || !/^[0-9a-f]{40}$/u.test(outputs.notes_base_sha)
       || outputs.notes_base_sha === expected.sourceSha || !/^[1-9][0-9]*$/u.test(String(outputs.notes_base_run_id))
@@ -122,7 +162,9 @@ export function validateCiLaneSummary(summaryValue, expected) {
     }
   }
   for (const laneId of notesOnly ? ['ci_plan', 'trusted_ref_guard'] : expected.requiredLanes) {
-    if (lanes.get(laneId)?.result !== 'success') throw new Error(`CI lane summary required lane ${laneId} did not succeed`);
+    if (lanes.get(laneId)?.result === 'success' || (!expected.requireRan && inherited.has(laneId))) continue;
+    if (base) throw invalidInheritance(`Required CI lane ${laneId} has no usable execution evidence`);
+    throw new Error(`CI lane summary required lane ${laneId} did not succeed`);
   }
   if (expected.requiredLanes.includes('ci_plan')) {
     const outputs = requireRecord(lanes.get('ci_plan')?.outputs);
@@ -147,8 +189,8 @@ export function validateCiLaneSummary(summaryValue, expected) {
   return summary;
 }
 
-function runGh(args) {
-  const result = spawnSync('gh', args, { encoding: 'utf8', env: process.env });
+export function runGh(args) {
+  const result = spawnSync('gh', args, { encoding: 'utf8', env: process.env, maxBuffer: Infinity });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(String(result.stderr || result.stdout || '').trim());
   return String(result.stdout ?? '');
@@ -159,23 +201,54 @@ export function requiredReleaseCiLanes(sourceProfile, selected = []) {
   return selected.length ? selected : [...DEFAULT_RELEASE_CI_LANES];
 }
 
-/** Verify the existing exact-run artifact, without selecting a different source.
- * @param {{repository: string; sourceSha: string; sourceBranch: string; runId: string; requiredLanes: string[]; allowNotesOnly?: boolean; sourceProfile?: string; requiredGates?: string[]}} expected
- */
-export async function verifyCanonicalCiEvidence(expected) {
-  const run = JSON.parse(runGh(['api', `repos/${expected.repository}/actions/runs/${expected.runId}`]));
+/** Read the verified canonical artifact without following its pointers. */
+export async function readCanonicalCiEvidence(expected, candidateRun) {
+  const run = candidateRun ?? JSON.parse(runGh(['api', `repos/${expected.repository}/actions/runs/${expected.runId}`]));
   validateCanonicalCiRun(run, expected);
-  let sourceSuiteReuse = {};
   const evidenceRoot = await mkdtemp(join(tmpdir(), 'happier-ci-evidence-'));
   try {
     runGh(['run', 'download', expected.runId, '--repo', expected.repository, '--name', 'ci-lane-summary', '--dir', evidenceRoot]);
-    const summary = JSON.parse(await readFile(join(evidenceRoot, 'ci-summary.json'), 'utf8'));
-    validateCiLaneSummary(summary, expected);
-    if (expected.sourceProfile) sourceSuiteReuse = projectSourceSuiteReuse(summary, { ...expected, profile: expected.sourceProfile, requiredGates: expected.requiredGates });
+    return { run, summary: JSON.parse(await readFile(join(evidenceRoot, 'ci-summary.json'), 'utf8')) };
   } finally {
     await rm(evidenceRoot, { recursive: true, force: true });
   }
-  return expected.sourceProfile ? { ...run, sourceSuiteReuse } : run;
+}
+
+/** Verify the existing exact-run artifact, without selecting a different source.
+ * @param {{repository: string; sourceSha: string; sourceBranch: string; runId: string; requiredLanes: string[]; allowNotesOnly?: boolean; sourceProfile?: string; requiredGates?: string[]; repoRoot?: string; releaseKind?: string}} expected
+ */
+export async function verifyCanonicalCiEvidence(expected) {
+  const { run, summary } = await readCanonicalCiEvidence(expected);
+  validateCiLaneSummary(summary, expected);
+  if (summary.base) {
+    try {
+      const { readFirstParentAncestors, resolveAffectedSourceRange } = await import('../../ci/classify-source-ci-paths.mjs');
+      const repoRoot = expected.repoRoot ?? process.cwd();
+      const { sha: baseSha, runId } = summary.base;
+      if (run.head_branch !== 'dev' || !readFirstParentAncestors(repoRoot, expected.sourceSha).includes(baseSha)) {
+        throw new Error('The CI baseline must be on the dev push first-parent history');
+      }
+      const plan = await resolveAffectedSourceRange({ repoRoot, baseSha, sourceSha: expected.sourceSha });
+      const inherited = summary.lanes.filter(lane => lane.evidence?.kind === 'inherited').map(lane => lane.id).sort();
+      const outputs = summary.lanes.find(lane => lane.id === 'ci_plan')?.outputs;
+      if (!plan || JSON.stringify(inherited) !== JSON.stringify(plan.inherited)
+        || Object.entries(plan.selected).some(([key, run]) => outputs?.[key] !== String(run))
+        || (plan.runUiE2e && outputs?.run_ui_e2e !== 'true')) {
+        throw new Error('Inherited lanes differ from the classification of the exact source range');
+      }
+      const baseExpected = { repository: expected.repository, sourceBranch: 'dev', sourceSha: baseSha, runId };
+      const { summary: baseline } = await readCanonicalCiEvidence(baseExpected);
+      validateCiLaneSummary(baseline, {
+        ...baseExpected, requiredLanes: ['ci_plan', 'trusted_ref_guard', ...inherited],
+        allowNotesOnly: false, requireRan: true,
+      });
+    } catch (error) {
+      throw invalidInheritance(error.message, error);
+    }
+  }
+  if (!expected.sourceProfile) return run;
+  const sourceSuiteReuse = projectSourceSuiteReuse(summary, { ...expected, profile: expected.sourceProfile, requiredGates: expected.requiredGates });
+  return { ...run, sourceSuiteReuse };
 }
 
 export async function main(argv = process.argv.slice(2)) {
@@ -188,6 +261,7 @@ export async function main(argv = process.argv.slice(2)) {
       'run-id': { type: 'string' },
       'required-lanes': { type: 'string', default: '' },
       'github-output': { type: 'string', default: '' },
+      'release-kind': { type: 'string' },
       'source-profile': { type: 'string', default: '' },
       'require-mysql': { type: 'boolean', default: false },
       'require-platform': { type: 'boolean', default: false },
@@ -211,7 +285,7 @@ export async function main(argv = process.argv.slice(2)) {
   if (!/^[1-9][0-9]*$/u.test(runId)) throw new Error('--run-id must be a positive integer');
   if (new Set(requiredLanes).size !== requiredLanes.length) throw new Error('--required-lanes must not contain duplicates');
 
-  const run = await verifyCanonicalCiEvidence({ repository, sourceSha, sourceBranch, runId, requiredLanes, sourceProfile, requiredGates });
+  const run = await verifyCanonicalCiEvidence({ repository, sourceSha, sourceBranch, runId, requiredLanes, sourceProfile, requiredGates, releaseKind: values['release-kind'] });
 
   const sourceSuiteReuse = sourceProfile ? requireRecord(run).sourceSuiteReuse : {};
   const output = { runId: Number(runId), runUrl: String(requireRecord(run).html_url ?? ''), sourceSha, sourceBranch };

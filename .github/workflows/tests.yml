@@ -242,25 +242,28 @@ jobs:
       notes_only: ${{ steps.notes.outputs.notes_only }}
       notes_base_sha: ${{ steps.notes.outputs.notes_base_sha }}
       notes_base_run_id: ${{ steps.notes.outputs.notes_base_run_id }}
-      run_ui: ${{ steps.notes.outputs.notes_only != 'true' && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.ui == 'true' || steps.unmatched.outputs.ui == 'true' ) }}
-      run_server: ${{ steps.notes.outputs.notes_only != 'true' && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.server == 'true' || steps.unmatched.outputs.server == 'true' ) }}
-      run_cli: ${{ steps.notes.outputs.notes_only != 'true' && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.cli == 'true' || steps.unmatched.outputs.cli == 'true' ) }}
-      run_stack: ${{ steps.notes.outputs.notes_only != 'true' && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.stack == 'true' || steps.unmatched.outputs.stack == 'true' ) }}
-      run_shared_packages: ${{ steps.notes.outputs.notes_only != 'true' && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.unmatched.outputs.shared_packages == 'true' ) }}
+      affected_base_sha: ${{ steps.affected.outputs.affected_base_sha }}
+      affected_base_run_id: ${{ steps.affected.outputs.affected_base_run_id }}
+      inherited_lanes: ${{ steps.affected.outputs.inherited_lanes }}
+      run_ui: ${{ steps.notes.outputs.notes_only != 'true' && (steps.affected.outputs.affected_base_sha && steps.affected.outputs.run_ui == 'true' || !steps.affected.outputs.affected_base_sha && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.ui == 'true' || steps.unmatched.outputs.ui == 'true' )) }}
+      run_server: ${{ steps.notes.outputs.notes_only != 'true' && (steps.affected.outputs.affected_base_sha && steps.affected.outputs.run_server == 'true' || !steps.affected.outputs.affected_base_sha && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.server == 'true' || steps.unmatched.outputs.server == 'true' )) }}
+      run_cli: ${{ steps.notes.outputs.notes_only != 'true' && (steps.affected.outputs.affected_base_sha && steps.affected.outputs.run_cli == 'true' || !steps.affected.outputs.affected_base_sha && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.cli == 'true' || steps.unmatched.outputs.cli == 'true' )) }}
+      run_stack: ${{ steps.notes.outputs.notes_only != 'true' && (steps.affected.outputs.affected_base_sha && steps.affected.outputs.run_stack == 'true' || !steps.affected.outputs.affected_base_sha && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.stack == 'true' || steps.unmatched.outputs.stack == 'true' )) }}
+      run_shared_packages: ${{ steps.notes.outputs.notes_only != 'true' && (steps.affected.outputs.affected_base_sha && steps.affected.outputs.run_shared_packages == 'true' || !steps.affected.outputs.affected_base_sha && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.unmatched.outputs.shared_packages == 'true' )) }}
       run_build_smoke: ${{ steps.build_smoke.outputs.run }}
       build_smoke_hstack: ${{ steps.build_smoke.outputs.hstack }}
       build_smoke_ui_web: ${{ steps.build_smoke.outputs.ui_web }}
       build_smoke_website: ${{ steps.build_smoke.outputs.website }}
       build_smoke_docs: ${{ steps.build_smoke.outputs.docs }}
-      run_ui_e2e: ${{ steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.ui_e2e == 'true' ) }}
+      run_ui_e2e: ${{ steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.ui_e2e == 'true' || steps.affected.outputs.run_ui_e2e == 'true' ) }}
       run_network_transfer: ${{ steps.notes.outputs.notes_only != 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/dev') || (github.event_name == 'pull_request' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.network_transfer == 'true'))) }}
       run_server_db_contract: ${{ steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.server_db_contract == 'true' ) }}
       run_release_contracts: ${{ (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/')) || steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.release_contracts == 'true' ) }}
       run_installers_smoke: ${{ steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.installers_smoke == 'true' ) }}
       run_binary_smoke: ${{ steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.binary_smoke == 'true' ) }}
       run_cli_daemon_e2e: ${{ steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.cli_daemon_e2e == 'true' ) }}
-      run_e2e_core: ${{ steps.notes.outputs.notes_only != 'true' && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.e2e_core == 'true' ) }}
-      run_typecheck: ${{ steps.notes.outputs.notes_only != 'true' && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.typecheck == 'true' ) }}
+      run_e2e_core: ${{ steps.notes.outputs.notes_only != 'true' && (steps.affected.outputs.affected_base_sha && steps.affected.outputs.run_e2e_core == 'true' || !steps.affected.outputs.affected_base_sha && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.e2e_core == 'true' )) }}
+      run_typecheck: ${{ steps.notes.outputs.notes_only != 'true' && (steps.affected.outputs.affected_base_sha && steps.affected.outputs.run_typecheck == 'true' || !steps.affected.outputs.affected_base_sha && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.typecheck == 'true' )) }}
     steps:
       - name: Checkout
         if: ${{ !inputs.select_jobs_explicitly }}
@@ -288,12 +291,37 @@ jobs:
             appendFileSync(process.env.GITHUB_OUTPUT, `base_sha=${baseline.sha}\n`);
           '
 
+      - name: Validate notes and version metadata against the exact checked baseline
+        id: notes
+        if: ${{ !inputs.select_jobs_explicitly && github.event_name == 'push' && github.run_attempt == 1 }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_BASE_SHA: ${{ github.event.before }}
+          CI_SOURCE_SHA: ${{ github.sha }}
+          CI_SOURCE_BRANCH: ${{ github.ref_name }}
+        run: |
+          node scripts/ci/classify-source-ci-paths.mjs --notes-only --github-output "$GITHUB_OUTPUT"
+          if grep -q '^notes_only=true$' "$GITHUB_OUTPUT"; then
+            node --test scripts/release/release_notes_projection.contract.test.mjs
+          fi
+
+      - name: Plan ordinary dev push CI against the last tested ancestor
+        id: affected
+        if: ${{ !inputs.select_jobs_explicitly && github.event_name == 'push' && github.ref == 'refs/heads/dev' && github.run_attempt == 1 && steps.notes.outputs.notes_only != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_BASE_SHA: ${{ github.event.before }}
+          CI_SOURCE_SHA: ${{ github.sha }}
+          CI_SOURCE_BRANCH: ${{ github.ref_name }}
+        run: node scripts/ci/classify-source-ci-paths.mjs --affected-push --github-output "$GITHUB_OUTPUT"
+
       - name: Classify affected source-CI lanes once
         id: changes
         if: ${{ !inputs.select_jobs_explicitly }}
         uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
         with:
-          base: ${{ steps.hotfix_base.outputs.base_sha }}
+          base: ${{ steps.hotfix_base.outputs.base_sha || steps.affected.outputs.affected_base_sha }}
+          ref: ${{ steps.affected.outputs.affected_base_sha && github.sha || '' }}
           list-files: json
           filters: |
             changed:
@@ -472,20 +500,6 @@ jobs:
           CLASSIFIED_PATHS_E2E_CORE: ${{ steps.changes.outputs.e2e_core_files }}
           CLASSIFIED_PATHS_TYPECHECK: ${{ steps.changes.outputs.typecheck_files }}
         run: node scripts/ci/classify-source-ci-paths.mjs --github-output "$GITHUB_OUTPUT"
-
-      - name: Validate notes and version metadata against the exact checked baseline
-        id: notes
-        if: ${{ !inputs.select_jobs_explicitly && github.event_name == 'push' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CI_BASE_SHA: ${{ github.event.before }}
-          CI_SOURCE_SHA: ${{ github.sha }}
-          CI_SOURCE_BRANCH: ${{ github.ref_name }}
-        run: |
-          node scripts/ci/classify-source-ci-paths.mjs --notes-only --github-output "$GITHUB_OUTPUT"
-          if grep -q '^notes_only=true$' "$GITHUB_OUTPUT"; then
-            node --test scripts/release/release_notes_projection.contract.test.mjs
-          fi
 
       - name: Select production build smoke products
         id: build_smoke
@@ -3426,11 +3440,17 @@ jobs:
           import { appendFileSync, writeFileSync } from 'node:fs';
 
           const needs = JSON.parse(process.env.NEEDS_JSON);
+          const plan = needs.ci_plan?.outputs ?? {};
+          const base = plan.affected_base_sha ? { sha: plan.affected_base_sha, runId: plan.affected_base_run_id } : null;
+          const inherited = new Set(JSON.parse(plan.inherited_lanes || '[]'));
           const lanes = Object.entries(needs).map(([id, value]) => ({
             id,
             result: value?.result ?? null,
             conclusion: value?.conclusion ?? null,
             outputs: value?.outputs ?? {},
+            evidence: value?.result === 'success' ? { kind: 'ran' }
+              : value?.result === 'skipped' && inherited.has(id) ? { kind: 'inherited', fromRunId: base.runId }
+              : undefined,
           }));
           // Release admission reads this JSON declaration from the trusted workflow.
           const classifierLaneGroups = {
@@ -3530,6 +3550,7 @@ jobs:
           for (const lane of lanes) console.log(`${lane.id} => ${lane.result ?? 'unknown'}`);
           const summary = {
             schemaVersion: 1,
+            base,
             cliLaneFormat: 'split',
             runId: process.env.CI_RUN_ID ?? null,
             sourceSha: process.env.CI_SOURCE_SHA ?? null,
@@ -3553,6 +3574,7 @@ jobs:
         with:
           name: ${{ inputs.artifact_namespace != '' && format('{0}-', inputs.artifact_namespace) || '' }}ci-lane-summary
           path: ci-summary.json
+          overwrite: true
           if-no-files-found: error
 
   native-runtime-policy:

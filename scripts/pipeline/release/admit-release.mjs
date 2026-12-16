@@ -190,7 +190,8 @@ async function admitExactRelease(input, { validateSource, devPlanningRefs } = {}
     });
   }
   const ci = ciWaiver ? null : await verifyCanonicalCiEvidence({
-    repository, sourceSha: source.sha, sourceBranch, runId: ciRunId,
+    repoRoot, repository, sourceSha: source.sha, sourceBranch, runId: ciRunId,
+    releaseKind: hotfix ? 'hotfix' : environment,
     sourceProfile, requiredLanes: requiredReleaseCiLanes(input.profile), requiredGates: input.requiredGates,
   });
   const hotfixBranch = hotfix && ci?.head_branch?.startsWith('hotfix/') ? ci.head_branch : undefined;

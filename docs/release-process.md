@@ -32,8 +32,21 @@ selection and uploads its result under its run ID.
 
 ## Release-only source checks
 
-The coordinator reads the exact source's canonical push CI. Source-suite reuse
-requires a successful attestation for the exact SHA, profile and embedded policy.
+The coordinator reads the exact source's successful canonical `tests.yml` push
+run. Ordinary dev push CI can reuse unaffected lanes from the nearest
+first-parent dev ancestor whose canonical run executed those lanes successfully.
+`ci-lane-summary` records the baseline SHA and run ID and distinguishes executed
+lanes from direct inheritance. Dev release admission verifies the ancestor's
+evidence and the complete Git range. If evidence is unavailable, re-run **all
+jobs** on the exact-SHA push run for full ordinary coverage.
+
+Preview, production and hotfix admission require fresh ordinary lane evidence.
+Release notes and version materialization runs full ordinary CI unless the
+existing metadata-child check proves a fully tested base and the child passes
+versioned build smoke. Hotfix CI still selects against the stable tag and runs
+its required release contracts.
+
+Source-suite reuse requires a successful attestation for the exact SHA, profile and embedded policy.
 When required evidence is missing, hosted admission runs the applicable source
 checks through `release-source-validation.yml`. Hotfix contracts must come
 from canonical CI. Missing selected MySQL, cross-platform service and trust-root

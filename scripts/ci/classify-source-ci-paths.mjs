@@ -5,12 +5,25 @@ import { appendFile, readFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { KEYBOARD_REFERENCE_INPUTS } from '../../apps/docs/scripts/generateKeyboardReference.mjs';
+import { KEYBOARD_REFERENCE_INPUTS, OUTPUT_PATH as KEYBOARD_REFERENCE_OUTPUT } from '../../apps/docs/scripts/generateKeyboardReference.mjs';
 import { collectInternalWorkspaceDependencyNames } from '../../apps/stack/scripts/utils/proc/workspace_dependencies.mjs';
-import { buildReleaseNotesBundle } from '../pipeline/release/release-notes/project-release-notes.mjs';
-import { DEFAULT_RELEASE_CI_LANES, verifyCanonicalCiEvidence } from '../pipeline/release/verify-existing-ci.mjs';
+import { resolveBuiltInPromptsPaths } from '../generateBuiltInPrompts.mjs';
+import { buildReleaseNotesBundle, RELEASE_NOTES_SOURCE_PATH } from '../pipeline/release/release-notes/project-release-notes.mjs';
+import { projectSourceSuiteReuse } from '../pipeline/release/source-suite-evidence.mjs';
+import { resolveOrdinaryAffectedLaneSelections } from '../pipeline/release/resolve-source-validation-plan.mjs';
+import { CHANGELOG_BUNDLE_PATH } from '../pipeline/release/release-notes/changelog-sections.mjs';
+import {
+  CANONICAL_RELEASE_CI_WORKFLOW, DEFAULT_RELEASE_CI_LANES, readCanonicalCiEvidence, readClassifierLaneGroups,
+  runGh, validateCiLaneSummary, verifyCanonicalCiEvidence,
+} from '../pipeline/release/verify-existing-ci.mjs';
+
+const SHA = /^[0-9a-f]{40}$/u;
+const repoRootForInputs = fileURLToPath(new URL('../..', import.meta.url));
+const generatedPaths = new Set([
+  ...Object.values(KEYBOARD_REFERENCE_INPUTS), KEYBOARD_REFERENCE_OUTPUT, ...Object.values(resolveBuiltInPromptsPaths()),
+].map(file => relative(repoRootForInputs, file).split(sep).join('/')));
 
 // Narrow outputs of bump-version.mjs and npm/set-preview-versions.mjs, not a
 // package.json exemption. Dependency, script, native and runtime fields stay source.
@@ -22,7 +35,7 @@ const MATERIALIZED_VERSION_FILES = new Set([
 
 /** @param {{path: string; before: string; after: string}} input */
 export function isReleaseMetadataOnlyChange({ path, before, after }) {
-  if (path === 'apps/ui/CHANGELOG.md') return true;
+  if (path === RELEASE_NOTES_SOURCE_PATH) return true;
   if (!MATERIALIZED_VERSION_FILES.has(path)) return false;
   try {
     const previous = JSON.parse(before);
@@ -38,12 +51,18 @@ export function isReleaseMetadataOnlyChange({ path, before, after }) {
   }
 }
 
+function listSuccessfulCanonicalPushRuns(repository, filters) {
+  const query = new URLSearchParams({ event: 'push', status: 'success', per_page: '100', ...filters });
+  const result = JSON.parse(runGh(['api', `repos/${repository}/actions/workflows/${CANONICAL_RELEASE_CI_WORKFLOW}/runs?${query}`, '--paginate', '--slurp']));
+  return (Array.isArray(result) ? result : [result]).flatMap(page => page.workflow_runs ?? []);
+}
+
 /** @param {string} repoRoot @param {string} baseSha @param {string} sourceSha */
 function readAncestorChanges(repoRoot, baseSha, sourceSha) {
-  if (!/^[0-9a-f]{40}$/u.test(baseSha) || /^0+$/u.test(baseSha) || !/^[0-9a-f]{40}$/u.test(sourceSha) || baseSha === sourceSha) return null;
+  if (!SHA.test(baseSha) || /^0+$/u.test(baseSha) || !SHA.test(sourceSha) || baseSha === sourceSha) return null;
   const ancestry = spawnSync('git', ['merge-base', '--is-ancestor', baseSha, sourceSha], { cwd: repoRoot, encoding: 'utf8' });
   if (ancestry.status !== 0) return null;
-  const diff = spawnSync('git', ['diff', '--no-renames', '--name-only', '-z', baseSha, sourceSha], { cwd: repoRoot, encoding: 'utf8' });
+  const diff = spawnSync('git', ['diff', '--no-renames', '--name-only', '-z', baseSha, sourceSha], { cwd: repoRoot, encoding: 'utf8', maxBuffer: Infinity });
   if (diff.error || diff.status !== 0) return null;
   return diff.stdout.split('\0').filter(Boolean);
 }
@@ -56,51 +75,45 @@ function readAncestorChanges(repoRoot, baseSha, sourceSha) {
  */
 export async function resolveNotesOnlySourceCi(input) {
   const broad = { notesOnly: false, baseSha: '', baseRunId: '' };
-  if (!/^[0-9a-f]{40}$/u.test(input.baseSha) || /^0+$/u.test(input.baseSha) || !/^[0-9a-f]{40}$/u.test(input.sourceSha) || input.baseSha === input.sourceSha) return broad;
-  const git = (...args) => {
-    const result = spawnSync('git', args, { cwd: input.repoRoot, encoding: 'utf8' });
-    if (result.error) throw result.error;
-    if (result.status !== 0) throw new Error(result.stderr || 'Cannot resolve notes-only source range');
-    return result.stdout;
-  };
   const paths = readAncestorChanges(input.repoRoot, input.baseSha, input.sourceSha);
   if (!paths?.length) return broad;
   try {
     for (const path of paths) {
-      if (path === 'apps/ui/CHANGELOG.md') continue;
+      if (path === RELEASE_NOTES_SOURCE_PATH) continue;
       if (!isReleaseMetadataOnlyChange({
         path,
-        before: git('show', `${input.baseSha}:${path}`),
-        after: git('show', `${input.sourceSha}:${path}`),
+        before: readSourceText(input.repoRoot, input.baseSha, path),
+        after: readSourceText(input.repoRoot, input.sourceSha, path),
       })) return broad;
     }
     if (paths.includes('apps/ui/src-tauri/tauri.conf.json')) {
-      const tauri = JSON.parse(git('show', `${input.sourceSha}:apps/ui/src-tauri/tauri.conf.json`));
-      const ui = JSON.parse(git('show', `${input.sourceSha}:apps/ui/package.json`));
+      const tauri = JSON.parse(readSourceText(input.repoRoot, input.sourceSha, 'apps/ui/src-tauri/tauri.conf.json'));
+      const ui = JSON.parse(readSourceText(input.repoRoot, input.sourceSha, 'apps/ui/package.json'));
       if (tauri.version !== ui.version) return broad;
     }
   } catch {
     // Missing/removed manifests cannot establish unchanged executable source.
     return broad;
   }
-  const changelog = git('show', `${input.sourceSha}:apps/ui/CHANGELOG.md`);
+  const changelog = readSourceText(input.repoRoot, input.sourceSha, RELEASE_NOTES_SOURCE_PATH);
   const releaseIds = [...changelog.matchAll(/^## Release ([a-z0-9][a-z0-9._-]*) - \d{4}-\d{2}-\d{2}$/gmu)].map((match) => match[1]);
   if (releaseIds.length === 0) throw new Error('Notes-only source has no canonical release-note section');
-  const ui = JSON.parse(git('show', `${input.sourceSha}:apps/ui/package.json`));
+  const ui = JSON.parse(readSourceText(input.repoRoot, input.sourceSha, 'apps/ui/package.json'));
   for (const releaseId of releaseIds) buildReleaseNotesBundle(changelog, { releaseId, sourceSha: input.sourceSha, componentVersions: { ui: ui.version } });
   try {
-    const listing = spawnSync('gh', ['api', `repos/${input.repository}/actions/workflows/tests.yml/runs?head_sha=${input.baseSha}&event=push&status=success&per_page=1`], { encoding: 'utf8' });
-    if (listing.error) throw listing.error;
-    if (listing.status !== 0) throw new Error(listing.stderr || 'Cannot discover baseline CI');
-    const baseline = JSON.parse(listing.stdout).workflow_runs?.[0];
-    if (!baseline) throw new Error('No successful canonical push CI for the unchanged source');
-    const baseRunId = String(baseline.id);
-    await verifyCanonicalCiEvidence({ repository: input.repository, sourceSha: input.baseSha, sourceBranch: input.sourceBranch, runId: baseRunId, requiredLanes: [...DEFAULT_RELEASE_CI_LANES], allowNotesOnly: false });
-    return { notesOnly: true, baseSha: input.baseSha, baseRunId };
+    for (const baseline of listSuccessfulCanonicalPushRuns(input.repository, { head_sha: input.baseSha })) {
+      const baseRunId = String(baseline.id);
+      try {
+        await verifyCanonicalCiEvidence({ repository: input.repository, sourceSha: input.baseSha, sourceBranch: input.sourceBranch, runId: baseRunId, requiredLanes: [...DEFAULT_RELEASE_CI_LANES], allowNotesOnly: false });
+        return { notesOnly: true, baseSha: input.baseSha, baseRunId };
+      } catch (error) {
+        process.stderr.write(`Full notes baseline unavailable in run ${baseRunId}: ${error.message}\n`);
+      }
+    }
   } catch (error) {
-    process.stderr.write(`Notes-only CI unavailable; selecting the full source lanes: ${error instanceof Error ? error.message : String(error)}\n`);
-    return broad;
+    process.stderr.write(`Notes-only CI unavailable: ${error.message}\n`);
   }
+  return broad;
 }
 
 /**
@@ -112,7 +125,7 @@ export async function resolveNotesOnlySourceCi(input) {
  */
 export async function resolveControlOnlySourceContracts(input) {
   const unavailable = { source_contracts_preview: '', source_contracts_production: '', baseSha: '', baseRunId: '' };
-  if (!/^[0-9a-f]{40}$/u.test(input.sourceSha)) return unavailable;
+  if (!SHA.test(input.sourceSha)) return unavailable;
   const parent = spawnSync('git', ['rev-parse', input.sourceSha + '^'], { cwd: input.repoRoot, encoding: 'utf8' });
   if (parent.status !== 0) return unavailable;
   const baseSha = parent.stdout.trim();
@@ -120,19 +133,14 @@ export async function resolveControlOnlySourceContracts(input) {
   if (!changes?.length || changes.some(path =>
     !/^scripts\/release\/[^/]+\.test\.mjs$/u.test(path))) return unavailable;
   try {
-    const listing = spawnSync('gh', ['api', 'repos/' + input.repository + '/actions/workflows/tests.yml/runs?head_sha=' + baseSha + '&event=push&status=success', '--paginate', '--slurp'], { encoding: 'utf8' });
-    if (listing.error || listing.status !== 0) throw listing.error ?? new Error(listing.stderr);
-    const response = JSON.parse(listing.stdout);
-    const runs = (Array.isArray(response) ? response : [response]).flatMap(page => page.workflow_runs ?? []);
-    for (const run of runs) {
+    for (const run of listSuccessfulCanonicalPushRuns(input.repository, { head_sha: baseSha })) {
       if (run.head_sha !== baseSha) continue;
       try {
-        const evidence = await verifyCanonicalCiEvidence({
-          repository: input.repository, sourceBranch: input.sourceBranch,
-          sourceSha: run.head_sha, runId: String(run.id), sourceProfile: input.sourceProfile,
-          requiredLanes: ['release-contracts'],
-        });
-        const proof = evidence.sourceSuiteReuse;
+        const expected = { repository: input.repository, sourceBranch: input.sourceBranch,
+          sourceSha: run.head_sha, runId: String(run.id), requiredLanes: ['release-contracts'], requireRan: true };
+        const { summary } = await readCanonicalCiEvidence(expected, run);
+        validateCiLaneSummary(summary, expected);
+        const proof = projectSourceSuiteReuse(summary, { ...expected, profile: input.sourceProfile });
         if (proof.source_contracts_preview !== 'success' && proof.source_contracts_production !== 'success') continue;
         process.stderr.write('Reusing parent source contracts from CI run ' + run.id + ' at ' + baseSha + '; refresh control contracts before consuming.\n');
         return { source_contracts_preview: proof.source_contracts_preview, source_contracts_production: proof.source_contracts_production, baseSha: run.head_sha, baseRunId: String(run.id) };
@@ -220,9 +228,95 @@ export function resolveWorkspaceSourceImpacts({ changedPaths, manifests }) {
   };
 }
 
-/** @param {string} repoRoot */
-async function loadWorkspaceManifests(repoRoot) {
-  const rootPackage = JSON.parse(await readFile(resolve(repoRoot, 'package.json'), 'utf8'));
+/** @param {string} repoRoot @param {string} sourceSha */
+export function readFirstParentAncestors(repoRoot, sourceSha) {
+  if (!SHA.test(sourceSha)) return [];
+  const history = spawnSync('git', ['rev-list', '--first-parent', sourceSha], {
+    cwd: repoRoot, encoding: 'utf8', maxBuffer: Infinity,
+  });
+  return history.status === 0 ? history.stdout.trim().split('\n').slice(1) : [];
+}
+
+/** @param {string} repoRoot @param {string} sourceSha @param {string} path */
+function readSourceText(repoRoot, sourceSha, path) {
+  const blob = spawnSync('git', ['show', `${sourceSha}:${path}`], {
+    cwd: repoRoot, encoding: 'utf8', maxBuffer: Infinity,
+  });
+  if (blob.status !== 0) throw new Error(`Cannot read ${path} at ${sourceSha}`);
+  return blob.stdout;
+}
+
+const documentationPath = /^(?:docs|apps\/docs\/content\/docs)\/.+\.mdx?$/u;
+// Reuse proof only for known source trees. Workspace, build, generated and
+// policy inputs (including alongside source) keep the ordinary full lane set.
+const productSourcePath = /^(?:apps\/(?:ui\/sources|cli\/src|server\/sources)|packages\/[^/]+\/src)\/.+\.(?:tsx?|jsx?|mjs|cjs)$/u;
+const forcedSourceInput = /(?:^|\/)(?:[^/]*\.generated\.[^/]+|[^/]*[Cc]onfig\.[^/]+|AGENTS\.md|CLAUDE\.md)$/u;
+
+/**
+ * Shared by the push planner and the verifier checking the artifact's exact Git range.
+ * @param {{repoRoot: string; baseSha: string; sourceSha: string}} input
+ */
+export async function resolveAffectedSourceRange({ repoRoot, baseSha, sourceSha }) {
+  const paths = readAncestorChanges(repoRoot, baseSha, sourceSha);
+  if (!paths) return null;
+  if (paths.some(path => forcedSourceInput.test(path) || generatedPaths.has(path)
+    || path === RELEASE_NOTES_SOURCE_PATH || path === CHANGELOG_BUNDLE_PATH
+    || path.startsWith('packages/tests/')
+    || !documentationPath.test(path) && !productSourcePath.test(path))) return null;
+
+  const sources = paths.filter(path => !documentationPath.test(path));
+  const impacts = resolveWorkspaceSourceImpacts({ changedPaths: sources, manifests: await loadWorkspaceManifests(repoRoot, sourceSha) });
+  if (impacts.unknownWorkspacePaths.length > 0) return null;
+  const { selected, runUiE2e } = resolveOrdinaryAffectedLaneSelections(impacts, sources.length > 0);
+  const groups = readClassifierLaneGroups();
+  const inherited = Object.entries(selected).filter(([, run]) => !run).flatMap(([key]) => groups[key]).sort();
+  return { selected, inherited, runUiE2e };
+}
+
+/**
+ * Pick the nearest first-parent run that executed every lane we would omit.
+ * @param {{repoRoot: string; repository: string; sourceSha: string; sourceBranch: string; beforeSha: string}} input
+ */
+export async function resolveAffectedPushCi({ repoRoot, repository, sourceSha, sourceBranch, beforeSha }) {
+  if (sourceBranch !== 'dev' || !SHA.test(sourceSha)) return null;
+  try {
+    // Materialization is a property of the push, even if an older tested tree
+    // happens to contain identical release metadata.
+    const pushed = readAncestorChanges(repoRoot, beforeSha, sourceSha);
+    if (!pushed || pushed.some(path => path === RELEASE_NOTES_SOURCE_PATH || path === CHANGELOG_BUNDLE_PATH
+      || MATERIALIZED_VERSION_FILES.has(path))) return null;
+    const ancestors = readFirstParentAncestors(repoRoot, sourceSha);
+    const runsBySha = Map.groupBy(listSuccessfulCanonicalPushRuns(repository, { branch: sourceBranch }), run => run.head_sha);
+    for (const baseSha of ancestors) {
+      const runs = runsBySha.get(baseSha);
+      if (!runs) continue;
+      const plan = await resolveAffectedSourceRange({ repoRoot, baseSha, sourceSha });
+      if (!plan?.inherited.length) return null;
+      for (const run of runs) {
+        const runId = String(run.id);
+        const expected = { repository, sourceBranch, sourceSha: baseSha, runId };
+        try {
+          const { summary } = await readCanonicalCiEvidence(expected, run);
+          validateCiLaneSummary(summary, {
+            ...expected, requiredLanes: ['ci_plan', 'trusted_ref_guard', ...plan.inherited],
+            allowNotesOnly: false, requireRan: true,
+          });
+          return { ...plan, base: { sha: baseSha, runId } };
+        } catch (error) {
+          process.stderr.write(`Affected CI baseline run ${runId} unavailable: ${error.message}\n`);
+        }
+      }
+    }
+  } catch (error) {
+    process.stderr.write(`Affected CI proof unavailable; selecting full ordinary CI: ${error.message}\n`);
+  }
+  return null;
+}
+
+/** @param {string} repoRoot @param {string} [sourceSha] */
+async function loadWorkspaceManifests(repoRoot, sourceSha) {
+  const readManifest = async path => JSON.parse(sourceSha ? readSourceText(repoRoot, sourceSha, path) : await readFile(resolve(repoRoot, path), 'utf8'));
+  const rootPackage = await readManifest('package.json');
   const workspaceDirectories = Array.isArray(rootPackage.workspaces)
     ? rootPackage.workspaces
     : rootPackage.workspaces?.packages;
@@ -230,7 +324,7 @@ async function loadWorkspaceManifests(repoRoot) {
     throw new Error('package.json workspaces.packages must be an array of explicit workspace directories');
   }
   const workspaces = await Promise.all(workspaceDirectories.map(async (directory) => {
-    const manifest = JSON.parse(await readFile(resolve(repoRoot, directory, 'package.json'), 'utf8'));
+    const manifest = await readManifest(`${directory}/package.json`);
     if (typeof manifest.name !== 'string' || !manifest.name) throw new Error(`${directory}/package.json must define a workspace name`);
     return { directory, manifest };
   }));
@@ -255,9 +349,28 @@ function parsePathList(raw, label) {
 export async function main(argv = process.argv.slice(2), env = process.env) {
   const { values } = parseArgs({
     args: argv,
-    options: { 'github-output': { type: 'string', default: '' }, 'notes-only': { type: 'boolean', default: false } },
+    options: { 'github-output': { type: 'string', default: '' }, 'notes-only': { type: 'boolean', default: false }, 'affected-push': { type: 'boolean', default: false } },
     allowPositionals: false,
   });
+  if (values['affected-push']) {
+    const plan = await resolveAffectedPushCi({
+      repoRoot: process.cwd(), repository: String(env.GITHUB_REPOSITORY ?? ''),
+      sourceSha: String(env.CI_SOURCE_SHA ?? ''), sourceBranch: String(env.CI_SOURCE_BRANCH ?? ''),
+      beforeSha: String(env.CI_BASE_SHA ?? ''),
+    });
+    if (!plan) return null;
+    const output = [
+      `affected_base_sha=${plan.base.sha}`,
+      `affected_base_run_id=${plan.base.runId}`,
+      `inherited_lanes=${JSON.stringify(plan.inherited)}`,
+      `run_ui_e2e=${plan.runUiE2e}`,
+      ...Object.entries(plan.selected).map(([key, run]) => `${key}=${run}`),
+      '',
+    ].join('\n');
+    if (values['github-output']) await appendFile(String(values['github-output']), output, 'utf8');
+    else process.stdout.write(output);
+    return plan;
+  }
   if (values['notes-only']) {
     const result = await resolveNotesOnlySourceCi({ repoRoot: process.cwd(), repository: String(env.GITHUB_REPOSITORY ?? ''), sourceBranch: String(env.CI_SOURCE_BRANCH ?? ''), sourceSha: String(env.CI_SOURCE_SHA ?? ''), baseSha: String(env.CI_BASE_SHA ?? '') });
     const output = `notes_only=${result.notesOnly}\nnotes_base_sha=${result.baseSha}\nnotes_base_run_id=${result.baseRunId}\n`;

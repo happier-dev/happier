@@ -224,7 +224,7 @@ test('release admission requires both selected CLI lanes in the published split 
   for (const id of ['cli', 'cli-unit']) {
     await t.test(id, () => {
       const missing = { ...summary, lanes: summary.lanes.filter((lane) => lane.id !== id) };
-      const skipped = { ...summary, lanes: summary.lanes.map((lane) => lane.id === id ? { ...lane, result: 'skipped' } : lane) };
+      const skipped = { ...summary, lanes: summary.lanes.map((lane) => lane.id === id ? { ...lane, result: 'skipped', evidence: undefined } : lane) };
       for (const invalid of [missing, skipped]) {
         assert.throws(() => validate(invalid), new RegExp(`classifier-selected lane ${id} did not succeed`));
       }

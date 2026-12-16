@@ -205,7 +205,7 @@ test('hotfix planning skips redundant CLI-only work and keeps other selected evi
       const matches = paths.filter((path) => globs.some((glob) => matchesGlob(path, glob)));
       return [[name, String(matches.length > 0)], [`${name}_files`, JSON.stringify(matches)]];
     }));
-    const steps = { changes: { outputs: changes }, unmatched: { outputs: {} }, notes: { outputs: {} }, build_smoke: { outputs: { run: 'false' } } };
+    const steps = { affected: { outputs: {} }, changes: { outputs: changes }, unmatched: { outputs: {} }, notes: { outputs: {} }, build_smoke: { outputs: { run: 'false' } } };
     const classification = spawnSync(process.execPath, classifier.run.split(' ').slice(1, 2), {
       cwd, encoding: 'utf8',
       env: {
@@ -224,7 +224,7 @@ test('hotfix planning skips redundant CLI-only work and keeps other selected evi
     });
     assert.equal(result.status, 0, result.stderr);
     steps.pre_release = { outputs: Object.fromEntries(Object.entries(JSON.parse(result.stdout)).map(([key, value]) => [key, String(value)])) };
-    const outputs = Object.fromEntries(Object.entries(planner.outputs).map(([key, value]) => [key, String(evaluate(value, {}, {}, github, steps))]));
+    const outputs = Object.fromEntries(Object.entries(planner.outputs).map(([key, value]) => [key, String(evaluate(value, {}, {}, github, steps) ?? '')]));
     const matrix = typeof packagedCli.strategy.matrix === 'string'
       ? evaluate(packagedCli.strategy.matrix, {}, { ci_plan: { outputs } })
       : packagedCli.strategy.matrix;

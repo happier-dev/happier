@@ -68,3 +68,24 @@ export function resolvePreReleaseCheckPlan({
       || (workspaceUiChanged && path.startsWith('packages/'))),
   };
 }
+
+/**
+ * Ordinary push suites use the workspace closure and keep both cross-product
+ * harnesses for source changes. Explicit release-suite selection is independent.
+ * @param {{ui: boolean; cli: boolean; server: boolean; stack: boolean; sharedPackages: boolean}} impacts
+ * @param {boolean} sourceChanged
+ */
+export function resolveOrdinaryAffectedLaneSelections(impacts, sourceChanged) {
+  return {
+    selected: {
+      run_ui: impacts.ui,
+      run_cli: impacts.cli,
+      run_server: impacts.server,
+      run_stack: impacts.stack,
+      run_shared_packages: impacts.sharedPackages,
+      run_typecheck: sourceChanged,
+      run_e2e_core: sourceChanged,
+    },
+    runUiE2e: sourceChanged,
+  };
+}

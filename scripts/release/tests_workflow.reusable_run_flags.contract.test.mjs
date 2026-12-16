@@ -437,7 +437,7 @@ test('the source-CI classifier fail-closes shared tooling and reaches direct roo
   }
 });
 
-test('ordinary protected pushes cover complete source while hotfixes always provide contracts proof', async () => {
+test('ordinary protected pushes without ancestor proof cover complete source while hotfixes keep explicit coverage', async () => {
   const workflow = YAML.parse(await readFile(join(repoRoot, '.github', 'workflows', 'tests.yml'), 'utf8'));
   assert.deepEqual(workflow.on.push.branches, ['dev', 'preview', 'main', 'hotfix/**']);
 
@@ -463,7 +463,7 @@ test('ordinary protected pushes cover complete source while hotfixes always prov
 
   for (const outputName of [
     // H1: hotfix pushes require exact-source contracts even for unrelated paths.
-    'run_ui_e2e', 'run_server_db_contract', 'run_installers_smoke',
+    'run_server_db_contract', 'run_installers_smoke',
     'run_binary_smoke', 'run_cli_daemon_e2e',
   ]) {
     assert.doesNotMatch(
