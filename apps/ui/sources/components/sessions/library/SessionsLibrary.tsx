@@ -37,7 +37,7 @@ import { registerSessionListScopeActionOwner, type SessionListScopeActionControl
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { readSessionListMeaningfulActivityAt } from '@/sync/domains/session/listing/sessionListOrderingRules';
 import { isSessionSectionGroupKey } from '@/sync/domains/session/organization/sections';
-import { buildSessionListIndexNodeId } from '@/sync/domains/sessionList/sessionListIndex';
+import { buildSessionListIndexNodeId, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { resolveOrdinarySessionListContinuation } from '@/sync/engine/sessions/ordinarySessionListFrontier';
 import { useProjectAccountOrganizations } from '@/sync/domains/workspaces/projectAccountRows';
 import { useAccountInventoryDemand, useActiveServerAccountScopeLifetime, useSessionListRowsByServerId, useWorkspaceRefs } from '@/sync/store/hooks';
@@ -139,7 +139,7 @@ export function SessionsLibrary() {
         projectHeaders,
         pane.folderProjection, grouped, pruneForLibraryFilters,
     );
-    const branches = useSessionListBranches(active ? items : null, filters.viewerAccountIdByServerId, active ? projection.rowsByKey : undefined);
+    const branches = useSessionListBranches(active ? items : null, filters.viewerAccountIdByServerId, active ? projection.parentKeysByRow : undefined);
     const groups = React.useMemo(() => display.groupBy === 'none' ? undefined : {
         axis: projection.groups, groupOf: groupKey, retainEmpty: !pruneForLibraryFilters && tab !== 'active',
     }, [display.groupBy, projection.groups, pruneForLibraryFilters, tab]);
@@ -148,8 +148,12 @@ export function SessionsLibrary() {
     const runWindow = pane.workflowRunWindow;
     const runsById = React.useMemo(() => new Map(runWindow?.rows.map(run => [run.id, run])), [runWindow?.rows]);
     const runHome = runWindow?.serverId;
-    const runOf = React.useCallback((row: SessionsLibraryRow) => row.item.type === 'workflow_run' && row.item.serverId === runHome
-        ? runsById.get(row.item.runId) : undefined, [runHome, runsById]);
+    const runOf = React.useCallback((item: SessionListIndexItem) => item.type === 'workflow_run' && item.serverId === runHome
+        ? runsById.get(item.runId) : undefined, [runHome, runsById]);
+    const runTitle = React.useCallback((item: SessionListIndexItem) => {
+        const run = runOf(item);
+        return formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(run?.metadata), run?.summary?.state);
+    }, [runOf]);
     const open = React.useCallback((key: string | null) => {
         if (key === null) return;
         const row = projection.rowsByKey.get(key);
@@ -157,7 +161,7 @@ export function SessionsLibrary() {
         if (row.item.type === 'session') {
             void navigateToSession(row.item.sessionId, { serverId: row.item.serverId });
         } else {
-            const run = runOf(row);
+            const run = runOf(row.item);
             if (run) router.push(createWorkflowRunListRowRoute(run, row.item.serverId));
         }
     }, [navigateToSession, projection.rowsByKey, router, runOf]);
@@ -173,7 +177,7 @@ export function SessionsLibrary() {
     });
     const anatomy = React.useMemo((): CollectionAnatomy<SessionsLibraryRow> => {
         const titleOf = (row: SessionsLibraryRow) => row.item.type === 'header' ? row.item.title : row.session ? getSessionName(row.session, row.item.serverId, { snapshotOnly: true })
-            : row.item.type === 'workflow_run' ? formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(runOf(row)?.metadata), runOf(row)?.summary?.state)
+            : row.item.type === 'workflow_run' ? runTitle(row.item)
             : t('sessionsList.sessionFallbackLabel');
         const date = (timestamp: number | undefined) => timestamp ? formatCachedDateTime(timestamp, language, { dateStyle: 'short' }) : null;
         return {
@@ -202,7 +206,7 @@ export function SessionsLibrary() {
                 return starter ? t(`sessionsList.library.starter.${starter}`) : null;
             } },
             { key: 'updated', title: t('sessionsList.library.updated'), minWidth: 72, priority: 3, align: 'end', render: row => {
-                const at = readSessionListMeaningfulActivityAt(row.session) || runOf(row)?.updatedAt;
+                const at = readSessionListMeaningfulActivityAt(row.session) || runOf(row.item)?.updatedAt;
                 return at ? <SessionsLibraryAge at={at} /> : null;
             } },
             { key: 'engine', title: t('sessionsList.library.engineAndModel'), minWidth: 110, priority: 1, defaultHidden: true,
@@ -217,7 +221,7 @@ export function SessionsLibrary() {
                     const elapsed = readSessionListEndedDurationMs(row.session);
                     return elapsed === null ? null : formatElapsedDuration(elapsed);
                 }
-                const summary = runOf(row)?.summary;
+                const summary = runOf(row.item)?.summary;
                 return summary?.finishedAt ? formatElapsedDuration(Date.parse(summary.finishedAt) - Date.parse(summary.createdAt)) : null;
             } },
             { key: 'tags', title: t('sessionsList.library.tags'), minWidth: 100, priority: 1, defaultHidden: true, render: row => {
@@ -239,23 +243,17 @@ export function SessionsLibrary() {
             } },
         ],
         };
-    }, [filters.viewerAccountIdByServerId, grouped, language, pane.sessionTags, runOf]);
+    }, [filters.viewerAccountIdByServerId, grouped, language, pane.sessionTags, runOf, runTitle]);
     const foldBranches = React.useMemo(() => {
         const tree = model.tree;
         if (!tree) return undefined;
-        const rows = new Map(projection.rows.filter(row =>
-            (tree.get(row.key)?.childCount ?? 0) > 0 && resolveHappierCollectionTreeShown(tree, model.openBranches, row.key),
-        ).map(row => [row.key, row]));
-        return {
-            items: [...rows.values()].map(row => row.item),
-            ...branches,
-            title: (item: SessionsLibraryRow['item']) => {
-                if (item.type === 'session') return branches.title(item);
-                const row = rows.get(buildSessionListIndexNodeId(item));
-                return row ? anatomy.title(row) : undefined;
-            },
-        };
-    }, [anatomy, branches, model.openBranches, model.tree, projection.rows]);
+        const items = searchedItems.filter(item => {
+            const key = buildSessionListIndexNodeId(item);
+            return (tree.get(key)?.childCount ?? 0) > 0 && resolveHappierCollectionTreeShown(tree, model.openBranches, key);
+        });
+        return { ...branches, items, title: (item: SessionListIndexItem) =>
+            item.type === 'session' ? branches.title(item) : runTitle(item) };
+    }, [branches, model.openBranches, model.tree, runTitle, searchedItems]);
     useSessionListFoldCommands({ branches: foldBranches, collapseContextKey: filters.retentionScopeKey, active });
     const [fittedColumns, setFittedColumns] = React.useState<readonly string[] | null>(null);
     const menuColumns = React.useMemo(() => collectionColumnsMenuColumns(

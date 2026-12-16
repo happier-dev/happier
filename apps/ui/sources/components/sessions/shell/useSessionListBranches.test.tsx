@@ -12,7 +12,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { buildSessionFolderAssignmentKey } from '@/sync/domains/session/folders/assignmentKeys';
 import { applySessionFolderTreeToSessionListIndex } from '@/sync/domains/session/folders/sessionListFolders';
 import type { SessionFolderListItem } from '@/sync/domains/session/folders/types';
-import { projectSessionsLibraryRows } from '../library/sessionsLibraryRows';
+import { projectSessionsLibraryRows, useSessionsLibraryRows } from '../library/sessionsLibraryRows';
 
 import { useSessionListBranches } from './useSessionListBranches';
 
@@ -35,13 +35,50 @@ function item(serverId: string, sessionId: string, parent?: SessionItem): Sessio
 }
 
 describe('shared Session branch disclosure', () => {
+    it('retains the Library branch result across a leaf activity update and publishes a new parent edge', async () => {
+        const serverId = 'home-a';
+        const lead = item(serverId, 'lead');
+        const otherLead = item(serverId, 'other');
+        const report = item(serverId, 'report', lead);
+        const initialItems = [lead, otherLead, report];
+        const reparentedItems = [lead, otherLead, item(serverId, report.sessionId, otherLead)];
+        const accounts = new Map([[serverId, 'account-a']]);
+        const projectHeaders = {
+            projectHeaderViewModelByGroupKey: new Map(),
+            projectDisplayByKey: new Map(),
+        };
+        const reports = createSessionListRenderableSessionFixture({ id: report.sessionId, active: true, activeAt: 1 });
+        const publications: ReturnType<typeof useSessionListBranches>[] = [];
+        function Presenter({ items, activeAt }: Readonly<{ items: readonly SessionListIndexItem[]; activeAt: number }>) {
+            const readSession = React.useCallback((_home: string, id: string) =>
+                id === report.sessionId ? { ...reports, activeAt } : null, [activeAt]);
+            const projection = useSessionsLibraryRows(items, readSession, false, projectHeaders);
+            const branches = useSessionListBranches(items, accounts, projection.parentKeysByRow);
+            React.useLayoutEffect(() => { publications.push(branches); }, [branches]);
+            return null;
+        }
+        const screen = await renderScreen(<Presenter items={initialItems} activeAt={1} />);
+        try {
+            expect(Object.keys(publications.at(-1)!.collapsed)).toEqual([buildSessionListIndexNodeId(lead)]);
+            const beforeLeaf = publications.length;
+            await screen.update(<Presenter items={initialItems} activeAt={2} />);
+            expect.soft(publications.length - beforeLeaf, 'branch result publications after leaf activity').toBe(0);
+            const beforeMove = publications.length;
+            await screen.update(<Presenter items={reparentedItems} activeAt={2} />);
+            expect(Object.keys(publications.at(-1)!.collapsed)).toEqual([buildSessionListIndexNodeId(otherLead)]);
+            expect(publications.length - beforeMove).toBe(1);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('keeps a folder closed when switching between Collection and the sidebar', async () => {
         const folder = { type: 'header', headerKind: 'folder', serverId: 'home-a',
             folderId: 'folder', groupKey: '["section","home-a","folder"]', title: 'Folder' } as const;
         const items = [folder];
         const accounts = new Map([['home-a', 'account-a']]);
         const nodeId = buildSessionListIndexNodeId(folder);
-        const collectionFolders = new Map([[nodeId, { item: folder, parentKey: null }]]);
+        const collectionFolders = new Map([[nodeId, null]]);
         const views = new Map<boolean, ReturnType<typeof useSessionListBranches>>();
         function Presenter({ collection }: Readonly<{ collection: boolean }>) {
             const branches = useSessionListBranches(items, accounts,
@@ -75,7 +112,7 @@ describe('shared Session branch disclosure', () => {
         const accounts = new Map([[serverId, 'account-a']]);
         let current: ReturnType<typeof useSessionListBranches>;
         function Presenter() {
-            const branches = useSessionListBranches(folders.items, accounts, projection.rowsByKey);
+            const branches = useSessionListBranches(folders.items, accounts, projection.parentKeysByRow);
             React.useLayoutEffect(() => { current = branches; }, [branches]);
             return null;
         }

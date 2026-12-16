@@ -26,6 +26,7 @@ type SessionsLibraryProjectHeaders = Pick<SessionListProjectHeaderViewModelState
 type SessionsLibraryProjection = Readonly<{
     rows: readonly SessionsLibraryRow[];
     rowsByKey: ReadonlyMap<string, SessionsLibraryRow>;
+    parentKeysByRow: ReadonlyMap<string, string | null>;
     groups: readonly SessionsLibraryGroup[];
     hasFolderRows: boolean;
 }>;
@@ -66,8 +67,13 @@ export function projectSessionsLibraryRows(
         const sharedGroups = retainKeyedRows(previous?.groups, [...groups.values()], group => group.key);
         const sharedRows = previous?.rows.length === visible.length && visible.every((row, index) => previous.rows[index] === row)
             ? previous.rows : visible;
+        const previousParents = previous?.parentKeysByRow;
+        const parentKeysByRow = previousParents && (sharedRows === previous?.rows
+            || (previousParents.size === visible.length && visible.every(row => previousParents.get(row.key) === row.parentKey)))
+            ? previousParents
+            : new Map(visible.map(row => [row.key, row.parentKey]));
         return { rows: sharedRows, rowsByKey: sharedRows === previous?.rows ? previous.rowsByKey : rowsByKey,
-            groups: sharedGroups, hasFolderRows: visible.some(row => row.item.type === 'header') };
+            parentKeysByRow, groups: sharedGroups, hasFolderRows: visible.some(row => row.item.type === 'header') };
     };
     const groups = new Map<string, { key: string; title: string }>();
     const foldersByHome = new Map<string, Map<string, SessionsLibraryRow>>();

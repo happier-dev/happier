@@ -34,7 +34,7 @@ const EMPTY_PARENT_FACTS: ReadonlyMap<string, ParentFacts> = new Map();
 export function useSessionListBranches(
     items: readonly SessionListIndexItem[] | null,
     viewerAccountIdByServerId: ReadonlyMap<string, string> | undefined,
-    displayedRows?: ReadonlyMap<string, Readonly<{ item: SessionListIndexItem; parentKey: string | null }>>,
+    displayedParentKeys?: ReadonlyMap<string, string | null>,
 ) {
     const branches = React.useMemo(() => {
         const parents = new Set((items ?? EMPTY).flatMap(item =>
@@ -55,11 +55,11 @@ export function useSessionListBranches(
         for (const item of items ?? EMPTY) {
             if (item.type === 'header') {
                 if (item.headerKind !== 'folder') continue;
-                if (!displayedRows) addFolder(item, resolveSessionListHeaderCollapseKey(item));
+                if (!displayedParentKeys) addFolder(item, resolveSessionListHeaderCollapseKey(item));
                 else {
                     const nodeId = buildSessionListIndexNodeId(item);
-                    const displayed = displayedRows.get(nodeId);
-                    if (displayed) addFolder(item, nodeId, displayed.parentKey ?? undefined);
+                    const parentKey = displayedParentKeys.get(nodeId);
+                    if (parentKey !== undefined) addFolder(item, nodeId, parentKey ?? undefined);
                 }
                 continue;
             }
@@ -69,19 +69,19 @@ export function useSessionListBranches(
             const accountId = viewerAccountIdByServerId?.get(item.serverId);
             if (!accountId) continue;
             const contextKey = buildSessionListBranchCollapseContextKey(item.serverId, accountId);
-            const displayed = displayedRows?.get(nodeId);
+            const parentKey = displayedParentKeys?.get(nodeId);
             result.set(nodeId, {
                 contextKey,
                 key: buildSessionListCollapseKey(contextKey, nodeId),
                 groupKey: nodeId,
                 defaultCollapsed: item.type === 'session' && item.reportsDefaultCollapsed === true,
-                parentKey: displayed ? displayed.parentKey ?? undefined : item.reportsParentNodeId,
+                parentKey: parentKey === undefined ? item.reportsParentNodeId : parentKey ?? undefined,
                 sessionId: item.type === 'session' ? item.sessionId : undefined,
                 serverId: item.serverId,
             });
         }
         return result;
-    }, [items, viewerAccountIdByServerId, displayedRows]);
+    }, [items, viewerAccountIdByServerId, displayedParentKeys]);
     const choices = useCollapsedGroupKeys(React.useMemo(() => [...branches.values()].map(branch => branch.key), [branches]));
     const setCollapsed = React.useCallback((nodeId: string, collapsed: boolean) => {
         const branch = branches.get(nodeId);
