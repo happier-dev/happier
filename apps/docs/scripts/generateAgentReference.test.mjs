@@ -200,8 +200,17 @@ test('negotiated session modes leave Plan availability to advertised choices', {
     }));
   for (const id of agents.AGENT_IDS) {
     if (agents.getAgentSessionModeDescriptor(id).source !== 'acp') continue;
-    assert.equal(rows.get(`**${names[id]}**`)[3], 'Runtime-dependent', `${id} cannot establish an advertised Plan choice from its mode descriptor`);
+    const cells = rows.get(`**${names[id]}**`);
+    // An agent that declares no agent mode has no Mode control: the client filters every advertised approval level out.
+    if (agents.getBuiltInAcpConfig(id)?.agentModeIds?.length === 0) {
+      assert.equal(cells[2], 'Approval levels, set through permissions', `${id} must not advertise a Mode control it never shows`);
+      assert.equal(cells[3], '—', `${id} can never advertise a Plan choice`);
+      continue;
+    }
+    assert.equal(cells[3], 'Runtime-dependent', `${id} cannot establish an advertised Plan choice from its mode descriptor`);
   }
+  assert.equal(rows.get(`**${names.goose}**`)[2], 'Approval levels, set through permissions');
+  assert.equal(rows.get(`**${names.kimi}**`)[2], 'Agent modes, from the agent');
   assert.equal(rows.get(`**${names.claude}**`)[3], 'Yes');
   assert.equal(rows.get(`**${names.codex}**`)[2], 'Policy presets, from the agent');
 });
