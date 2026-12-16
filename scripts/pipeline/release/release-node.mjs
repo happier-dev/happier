@@ -70,7 +70,7 @@ export async function stageCliPublicationAssets(deps, artifactDir, assets) {
 export function createReleaseNodeExecutor({
   controlRoot, candidateRoot, trustedRoot, env, secrets, artifactDir, readAppKeys = () => ({}),
 }) {
-  const candidate = (options) => candidateRoot(allowlistReleaseBuildEnv(env), options);
+  const sharedCandidate = (options) => candidateRoot(allowlistReleaseBuildEnv(env), options);
   const nodeScript = (root, script, args, environment, secretValues, cwd = root) =>
     runReleaseProcess(process.execPath, [join(root, script), ...args], { cwd, env: environment, secretValues });
   const run = (root, name, args, { cwd, env, secretValues }) =>
@@ -78,8 +78,13 @@ export function createReleaseNodeExecutor({
   const script = (root, name, args, environment, secretValues) => nodeScript(root, `scripts/pipeline/release/${name}.mjs`, args, environment, secretValues);
   const depsDirectory = (id) => artifactDir(id);
   let candidateLauncher;
-  const stageLauncher = (root) => candidateLauncher ??= stageFile(join(depsDirectory('shared:windows-launcher'), launcher), join(root, launcherPath));
-  const buildAndStageCliTargets = async (nodes, { admitted, env: nodeEnv = env }) => {
+  const stageLauncher = (root) => {
+    if (candidateLauncher?.root !== root) {
+      candidateLauncher = { root, copy: stageFile(join(depsDirectory('shared:windows-launcher'), launcher), join(root, launcherPath)) };
+    }
+    return candidateLauncher.copy;
+  };
+  const buildAndStageCliTargets = async (nodes, { admitted, env: nodeEnv = env, candidate = sharedCandidate }) => {
     const { sourceSha, environment } = admitted;
     const version = releaseNodeVersion(admitted, nodes[0].id);
     const channel = formatPublicReleaseChannel(normalizePublicReleaseChannel(environment));
@@ -109,8 +114,8 @@ export function createReleaseNodeExecutor({
     return cliBuildTail;
   };
   let desktopTail = Promise.resolve();
-  const execute = async (node, { admitted, env: nodeEnv = env, out = () => undefined }) => {
-    if (node.target) return buildCliTargets([node], { admitted, env: nodeEnv });
+  const execute = async (node, { admitted, env: nodeEnv = env, out = () => undefined, candidate = sharedCandidate }) => {
+    if (node.target) return buildCliTargets([node], { admitted, env: nodeEnv, candidate });
     const { sourceSha, repository, environment } = admitted;
     const ring = normalizePublicReleaseChannel(environment);
     const channel = formatPublicReleaseChannel(ring);

@@ -1,9 +1,9 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, cp, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { awaitHostedRun, createGitHubCommand, dispatchAndAwaitRun, HostedRunFailedError } from '../deploy/dispatch-and-await-run.mjs';
 import { createReleaseAppTokenProvider } from '../github/mint-release-app-token.mjs';
@@ -64,7 +64,24 @@ export async function materialize(root, sha, directory, env, withGit) {
   await runReleaseProcess('tar', ['-xf', `../${basename(archive)}`], { cwd: directory, env });
 }
 
-function executor({ root, operationDir, admitted, env, secrets, artifactDir, readAppKeys }) {
+async function relativizeCandidateLinks(directory) {
+  // Yarn's POSIX links are relative, but install hooks (such as the UI peer-link hook) can create absolute links.
+  const roots = [resolve(directory), await realpath(directory)];
+  for (const entry of await readdir(directory, { recursive: true, withFileTypes: true })) {
+    if (!entry.isSymbolicLink()) continue;
+    const link = join(entry.parentPath, entry.name);
+    const target = await readlink(link);
+    if (!isAbsolute(target)) continue;
+    const absolute = resolve(target);
+    const root = roots.find((path) => absolute === path || absolute.startsWith(path + sep));
+    if (root === undefined) continue;
+    const sibling = join(directory, relative(root, absolute));
+    await unlink(link);
+    await symlink(relative(dirname(link), sibling) || '.', link);
+  }
+}
+
+function executor({ root, operationDir, admitted, env, secrets, artifactDir, readAppKeys, local = false }) {
   let candidate;
   let candidateArchive;
   const controls = new Map();
@@ -76,29 +93,30 @@ function executor({ root, operationDir, admitted, env, secrets, artifactDir, rea
     await install?.(directory, buildEnv);
     return directory;
   }
-  return createReleaseNodeExecutor({
-    controlRoot: root, env, secrets, artifactDir, readAppKeys,
-    candidateRoot(buildEnv, { archive = false } = {}) {
-      if (archive) {
-        candidateArchive ??= checkout({
-          name: 'docker-source', sha: admitted.sourceSha, buildEnv, withGit: false,
-        });
-        return candidateArchive;
-      }
-      candidate ??= checkout({
-        name: 'candidate', sha: admitted.sourceSha, buildEnv, withGit: true,
-        install: async (directory, env) => {
-          if (process.platform === 'win32' && !admitted.versions.desktop) return;
-          await runReleaseProcess('corepack', ['yarn', 'install', '--frozen-lockfile', '--ignore-engines', '--ignore-platform', '--non-interactive', '--prefer-offline'], {
-            cwd: directory,
-            env: { ...env, YARN_PRODUCTION: 'false', HAPPIER_UI_VENDOR_WEB_ASSETS: '0',
-              HAPPIER_EMBEDDED_POLICY_ENV: resolveEmbeddedPolicyForChannel(ring),
-              ...resolveUiWebBuildEnvForChannel(ring, {}), EXPO_APP_SCHEME: getPublicReleaseRingEntry(ring).appScheme },
-          });
-        },
+  function candidateRoot(buildEnv, { archive = false } = {}) {
+    if (archive) {
+      candidateArchive ??= checkout({
+        name: 'docker-source', sha: admitted.sourceSha, buildEnv, withGit: false,
       });
-      return candidate;
-    },
+      return candidateArchive;
+    }
+    candidate ??= checkout({
+      name: 'candidate', sha: admitted.sourceSha, buildEnv, withGit: true,
+      install: async (directory, env) => {
+        if (process.platform === 'win32' && !admitted.versions.desktop) return;
+        await runReleaseProcess('corepack', ['yarn', 'install', '--frozen-lockfile', '--ignore-engines', '--ignore-platform', '--non-interactive', '--prefer-offline'], {
+          cwd: directory,
+          env: { ...env, YARN_PRODUCTION: 'false', HAPPIER_UI_VENDOR_WEB_ASSETS: '0',
+            HAPPIER_EMBEDDED_POLICY_ENV: resolveEmbeddedPolicyForChannel(ring),
+            ...resolveUiWebBuildEnvForChannel(ring, {}), EXPO_APP_SCHEME: getPublicReleaseRingEntry(ring).appScheme },
+        });
+        if (local) await relativizeCandidateLinks(directory);
+      },
+    });
+    return candidate;
+  }
+  const nodes = createReleaseNodeExecutor({
+    controlRoot: root, env, secrets, artifactDir, readAppKeys, candidateRoot,
     trustedRoot(nodeId) {
       if (nodeId === 'mobile:publish-ota') {
         otaControl ??= checkout({
@@ -124,6 +142,29 @@ function executor({ root, operationDir, admitted, env, secrets, artifactDir, rea
       return controls.get(profile);
     },
   });
+  if (!local) return nodes;
+  return {
+    ...nodes,
+    async execute(node, context) {
+      const buildEnv = allowlistReleaseBuildEnv(env);
+      let directory;
+      let copy;
+      const candidate = (options) => copy ??= (async () => {
+        const base = await candidateRoot(buildEnv, options);
+        directory = resolve(operationDir, `candidate-${randomUUID()}`);
+        // Local candidate execution is on macOS. Clone on APFS and preserve the relocated symlinks.
+        await runReleaseProcess('cp', ['-Rc', resolve(base), directory], { env: buildEnv });
+        return directory;
+      })();
+      try {
+        return await nodes.execute(node, { ...context, candidate });
+      } finally {
+        if (directory) {
+          await rm(directory, { recursive: true, force: true }).catch((error) => console.warn(`[release] candidate cleanup: ${error.message}`));
+        }
+      }
+    },
+  };
 }
 
 async function readLocalProductionAppKeys(repository, env) {
@@ -482,7 +523,7 @@ export async function runReleaseOperation(input, {
       const readAppKeys = mode === 'local' && admitted.environment === 'production'
         ? () => appKeys ??= readLocalProductionAppKeys(admitted.repository, process.env)
         : undefined;
-      nodeExecutor = executor({ root: repoRoot, operationDir: dir, admitted, env: process.env, secrets, readAppKeys,
+      nodeExecutor = executor({ root: repoRoot, operationDir: dir, admitted, env: process.env, secrets, readAppKeys, local: mode === 'local',
         artifactDir: (id) => hostedArtifactDirectory(dir, id),
       });
       console.log(`[release] ${operationId} control=${admitted.controlSha} source=${admitted.sourceSha} status=${statusPath}`);

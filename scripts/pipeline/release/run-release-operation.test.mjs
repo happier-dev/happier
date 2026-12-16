@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync } from 'node:crypto';
-import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parse } from 'yaml';
@@ -18,6 +18,141 @@ import { prepareHostedRelease } from './prepare-hosted-release.mjs';
 import { DEFAULT_RELEASE_CI_LANES } from './verify-existing-ci.mjs';
 
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
+
+async function installDarwinCopyFixture(dir) {
+  if (process.platform === 'darwin') return;
+  // Fixtures emulate Darwin placement. Use this host's recursive, symlink-preserving copy.
+  const cp = execFileSync('sh', ['-c', 'command -v cp'], { encoding: 'utf8' }).trim();
+  await writeFile(join(dir, 'cp'), `#!/bin/sh
+[ "$1" = "-Rc" ] || exit 91
+shift
+exec "${cp}" -R "$@"
+`, { mode: 0o755 });
+}
+
+test('ready local builds get private installed checkouts and hosted builds reuse one checkout', { skip: process.platform === 'win32' }, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'release-candidate-isolation-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const root = join(dir, 'source');
+  await mkdir(root);
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+    '-c', 'commit.gpgsign=false', ...args], { cwd: root, encoding: 'utf8' }).trim();
+  const builds = [['server', 'publish-server-runtime'], ['ui-web', 'build-ui-web-bundle']];
+  const nodes = builds.map(([product]) => `${product}:build`);
+  const installLog = join(dir, 'installs');
+  const fixtureDir = join(dir, 'probe');
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  const previousPath = process.env.PATH;
+  t.after(() => { process.env.PATH = previousPath; });
+  process.env.PATH = `${dir}:${previousPath}`;
+
+  // Model Yarn Classic's POSIX workspace and executable links at the installer boundary.
+  await writeFile(join(dir, 'corepack'), `#!/usr/bin/env node
+const { appendFileSync, mkdirSync, symlinkSync, writeFileSync } = require('node:fs');
+const { join } = require('node:path');
+if (process.argv[3] !== 'install') process.exit(0);
+appendFileSync(${JSON.stringify(installLog)}, process.cwd() + '\\n');
+mkdirSync('node_modules/.bin', { recursive: true });
+symlinkSync('../apps/ui', 'node_modules/fixture-workspace');
+writeFileSync('apps/ui/fixture-bin', 'installed');
+symlinkSync('../fixture-workspace/fixture-bin', 'node_modules/.bin/fixture-bin');
+mkdirSync('apps/ui/node_modules/react', { recursive: true });
+symlinkSync(join(process.cwd(), 'apps/ui/node_modules/react'), 'node_modules/react');
+`, { mode: 0o755 });
+  for (const command of ['gh', 'security']) {
+    await writeFile(join(dir, command), '#!/bin/sh\nexit 92\n', { mode: 0o755 });
+  }
+  await installDarwinCopyFixture(dir);
+  git('init', '-b', 'dev');
+  for (const path of ['apps/server/package.json', 'packages/relay-server/package.json', 'apps/ui/package.json']) {
+    const file = join(root, path);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, '{"version":"1.2.3"}');
+  }
+  const scripts = join(root, 'scripts/pipeline/release');
+  await mkdir(scripts, { recursive: true });
+  for (const [product, script] of builds) {
+    await writeFile(join(scripts, `${script}.mjs`), `
+      import assert from 'node:assert/strict';
+      import { execFileSync } from 'node:child_process';
+      import { existsSync } from 'node:fs';
+      import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
+      import { join } from 'node:path';
+      import { setTimeout } from 'node:timers/promises';
+      const fixtureDir = ${JSON.stringify(fixtureDir)};
+      const product = ${JSON.stringify(product)};
+      const mode = await readFile(join(fixtureDir, 'mode'), 'utf8');
+      const writePath = 'node_modules/react/collision';
+      assert.equal(await readFile('node_modules/.bin/fixture-bin', 'utf8'), 'installed');
+      assert.equal(await realpath('node_modules/.bin/fixture-bin'), join(await realpath('.'), 'apps/ui/fixture-bin'));
+      await writeFile(join(fixtureDir, product), '');
+      const deadline = Date.now() + 10000;
+      while (!['server', 'ui-web'].every((name) => existsSync(join(fixtureDir, name)))) {
+        assert.ok(Date.now() < deadline, 'both ready children must overlap');
+        await setTimeout(10);
+      }
+      if (mode === 'fail' && product === 'server') process.exit(71);
+      if (mode !== 'hosted') await writeFile(writePath, product, { flag: 'wx' });
+      const assets = join('dist/release-assets', product);
+      await mkdir(assets, { recursive: true });
+      await writeFile(join(assets, 'fixture.tar.gz'), JSON.stringify({
+        root: process.cwd(), sha: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
+        value: mode === 'hosted' ? product : await readFile(writePath, 'utf8'),
+      }));
+    `);
+  }
+  git('add', '.');
+  git('commit', '-m', 'fixture candidate');
+  const sha = git('rev-parse', 'HEAD');
+  const request = { repository: 'fixture/release', environment: 'dev', profile: 'fast', ciRunId: '23',
+    operationId: 'rel_candidate_fixture', sourceSha: sha, controlSha: sha,
+    versions: { server: '1.2.3-dev.1', 'ui-web': '1.2.3-dev.1' } };
+  for (const mode of ['hosted', 'local', 'fail']) {
+    await t.test(mode, async () => {
+      await rm(fixtureDir, { recursive: true, force: true });
+      await mkdir(fixtureDir);
+      await writeFile(join(fixtureDir, 'mode'), mode);
+      await writeFile(installLog, '');
+      const operationDir = join(dir, mode);
+      if (mode === 'hosted') {
+        const requestFile = join(dir, 'hosted-request.json');
+        await writeFile(requestFile, JSON.stringify({ ...request, nodes, upstream: {} }));
+        await runHostedNodes({ repoRoot: root, requestFile, operationDir });
+      } else {
+        Object.defineProperty(process, 'platform', { value: 'darwin' });
+        try {
+          const run = runReleaseOperation(request, { repoRoot: root, mode: 'local', operationDir, admittedNodeIds: nodes });
+          if (mode === 'fail') await assert.rejects(run, /exit 71/u);
+          else assert.equal((await run).terminal, 'complete');
+        } finally {
+          Object.defineProperty(process, 'platform', platform);
+        }
+      }
+
+      const installed = (await readFile(installLog, 'utf8')).trim().split('\n');
+      assert.equal(installed.length, 1, 'one candidate installation per operation');
+      const roots = [];
+      for (const [product] of builds) {
+        if (mode === 'fail' && product === 'server') continue;
+        const artifact = join(operationDir, mode === 'hosted' ? 'results' : 'artifacts',
+          `release-node-${product}-build`, 'fixture.tar.gz');
+        const result = JSON.parse(await readFile(artifact, 'utf8'));
+        assert.equal(result.value, product);
+        assert.equal(result.sha, sha);
+        roots.push(result.root);
+      }
+      if (mode === 'hosted') {
+        assert.deepEqual(roots, [installed[0], installed[0]]);
+      } else {
+        assert.equal(new Set(roots).size, roots.length, 'each successful build sees a different checkout');
+        assert.ok(roots.every((path) => path !== installed[0]), 'the install base cannot be a build root');
+        assert.deepEqual((await readdir(operationDir)).filter((name) => name.startsWith('candidate-')),
+          [basename(installed[0])], 'successful and failed copies are removed');
+        await assert.rejects(lstat(join(installed[0], 'apps/ui/node_modules/react/collision')), { code: 'ENOENT' });
+      }
+    });
+  }
+});
 
 test('materialize reads the exact admitted source from a shallow control checkout', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'release-materialize-'));
@@ -1040,6 +1175,7 @@ esac
       GITHUB_ACTIONS: '', POSTHOG_API_KEY: '', SENTRY_DSN: '', RELEASE_BOT_PRIVATE_KEY: 'fixture-key', ...env } });
   }
 
+  await installDarwinCopyFixture(dir);
   await writeFile(join(dir, 'corepack'), `#!/bin/sh
 test -z "$RELEASE_BOT_PRIVATE_KEY" || exit 81
 case " $* " in
