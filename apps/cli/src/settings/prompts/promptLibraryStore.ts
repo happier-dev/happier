@@ -184,7 +184,7 @@ export function createCliPromptLibraryStore(input: Readonly<{
     launchRead: (() => boolean) | undefined) => {
     if (!launchRead?.() || !operation) return;
     const snapshot = operation.readSnapshot();
-    if (snapshot) await operation.commitPromptLibraryCatalog({ expectedSettingsVersion: snapshot.settingsVersion, catalog, launchRead });
+    if (snapshot) await operation.commitPromptLibraryCatalog({ expectedSettingsVersion: snapshot.settingsVersion, catalog, launchReads: { skillRules: launchRead } });
   };
   const readPromptLibraryCatalog = async (onReady?: Parameters<typeof preparePromptLibraryCatalog>[0],
     options?: Readonly<{ maintainSource?: false; demandKey?: 'skill-rules' }>) => {

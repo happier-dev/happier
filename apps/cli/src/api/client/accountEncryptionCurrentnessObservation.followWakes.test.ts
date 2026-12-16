@@ -15,6 +15,13 @@ vi.mock('@/api/session/sockets', async importOriginal => ({
 import { AccountEncryptionCurrentnessUnavailableError } from './accountEncryptionCurrentness';
 import { createAuthenticationHttpStatusError } from './httpStatusError';
 import { acquireRequesterAccountEncryptionCurrentness, type RunFollowAvailability } from './accountEncryptionCurrentnessObservation';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
+import { buildPromptLibraryPhysicalKeyV1, PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibrarySchemasV1';
+import { readAdmittedRoleOverrides } from '@/daemon/agentRuntime/readAdmittedRoleOverrides';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -76,6 +83,71 @@ describe('requester Account currentness while disconnected', () => {
 });
 
 describe('requester Account follow observation wakes', () => {
+  it('reads the protected Role catalog once per observed revision', async () => {
+    let socket: ApiSessionSocketStub | undefined;
+    sockets.connect.mockImplementation(() => {
+      socket = createApiSessionSocketStub({ connected: true });
+      return { socket, transport: createSocketTransportAdapter(socket) };
+    });
+    const accountId = 'protected-role-requester';
+    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+      encryption: null };
+    const base = 'http://home.test';
+    const entityId = buildPromptLibraryPhysicalKeyV1('role-overrides');
+    let revision = 1;
+    let catalogReads = 0;
+    const currentness = { mode: 'plain' as const, version: 1, settingsVersion: 1, signingKeyFingerprint: null,
+      contentKeyFingerprint: null, updatedAt: 1 };
+    vi.spyOn(axios, 'get').mockImplementation(async (url: string, config) => {
+      const path = new URL(url).pathname;
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
+      if (path === '/v2/changes') {
+        const changes = revision === 2 && Number(new URL(url).searchParams.get('after')) < 1
+          ? [{ cursor: 1, kind: 'account', entityId, changedAt: 2, hint: { promptLibrary: true, key: 'role-overrides', revision } }] : [];
+        return { status: 200, data: { changes, nextCursor: revision - 1 } };
+      }
+      if (path !== PROMPT_LIBRARY_ROWS_ROUTE_V1) throw new Error(`Unexpected Role catalog read: ${path}`);
+      expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+      catalogReads++;
+      return { status: 200, data: { status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => {
+        const record = key === 'role-overrides' ? { key, value: { v: 1,
+          overrides: { builder: { roleId: 'builder', workspaceWrites: revision === 1 ? 'allow' : 'deny' } } } }
+          : emptyPromptLibraryRecordV1(key);
+        return { key, revision, content: { t: 'plain', v: record } };
+      }) } };
+    });
+    const observer = acquireRequesterAccountEncryptionCurrentness({ accountId, token: credentials.token, serverBaseUrl: base });
+    const release = observer.subscribeSessionInventory(() => {});
+    try {
+      await vi.waitFor(() => expect(socket).toBeDefined());
+      socket!.trigger('connect');
+      const observed = await observer.read();
+      const isCurrent = async () => observer.isCurrent(observed);
+      await vi.waitFor(() => expect(observer.captureLaunchCatalogRead('skillRules')).toBeDefined());
+      const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: base, isCurrent,
+        snapshot: { scopeKey: resolveAccountSettingsScopeKey(credentials), source: 'network', settings: accountSettingsParse({}),
+          rawSettings: {}, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [] },
+        captureLaunchCatalogRead: observer.captureLaunchCatalogRead });
+      const prepare = async () => readAdmittedRoleOverrides({ bootstrap: { savedSecretOperationContext: operation,
+        isCurrent, attribution: { accountId, serverId: 'home', machineId: 'machine', installationId: 'installation' } }, isCurrent });
+      const overrides = (workspaceWrites: 'allow' | 'deny') => ({ ok: true, result: { facts: { accountId,
+        overrides: { status: 'ready', overrides: { builder: { workspaceWrites } } } } } });
+      await expect(prepare()).resolves.toMatchObject(overrides('allow'));
+      expect(catalogReads).toBe(1);
+      await expect(prepare()).resolves.toMatchObject(overrides('allow'));
+      expect.soft(catalogReads, 'Home catalog GETs on the same observed revision').toBe(1);
+
+      revision = 2;
+      socket!.trigger('update', { id: 'role-change', seq: 1, createdAt: 2,
+        body: { t: 'account-change', changeKinds: ['account'], entityIds: [entityId] } });
+      await vi.waitFor(() => expect(observer.captureLaunchCatalogRead('skillRules')).toBeDefined());
+      const before = catalogReads;
+      await expect(prepare()).resolves.toMatchObject(overrides('deny'));
+      await expect(prepare()).resolves.toMatchObject(overrides('deny'));
+      expect(catalogReads - before, 'Home catalog GETs after the Role write and on its next prepare').toBe(1);
+    } finally { release(); await observer.dispose(); }
+  });
+
   it('does not read the change feed for a wake whose routed kinds its follow readers never consume', async () => {
     let socket: ApiSessionSocketStub | undefined;
     sockets.connect.mockImplementation(() => {

@@ -21,7 +21,12 @@ const pending = new Map<string, {
   rowsObserved: boolean;
 }>();
 const refreshAfterInFlight = new Set<string>();
-type OperationRead = { completion: Promise<void>; rowsObserved: boolean; readers: Set<() => void> };
+type OperationRead = {
+  completion: Promise<void>;
+  rowsObserved: boolean;
+  readers: Set<() => void>;
+  roleOverridesRead?: () => boolean;
+};
 const operationReads = new WeakMap<SavedSecretOperationContextV1, Map<AbortSignal | undefined, OperationRead>>();
 type RefreshInput = Readonly<{ credentials: StoredCredentials; signal?: AbortSignal; maintainSource?: false }>;
 type CapturedPromptAccount = Readonly<{ scopeKey: string; lifetimeToken: number }>;
@@ -30,8 +35,8 @@ export type ActivePromptLibraryDemand = Readonly<{
   credentials: StoredCredentials; scopeKey: string; lifetimeToken: number;
   key: PromptLibraryCatalogKeyV1; signal?: AbortSignal;
   operationContext?: SavedSecretOperationContextV1;
-  /** Reobserve destination rows without making optional source/history maintenance an admission dependency. */
-  refresh?: boolean;
+  /** Reobserve destination rows, or reuse a Role row covered by the live Account change feed. */
+  refresh?: boolean | 'unless-role-overrides-observed';
 }>;
 export type ActivePromptLibraryRecordRead = ReturnType<typeof readPromptLibraryCatalogRecordV1>
   | Readonly<{ status: 'unavailable'; reason: 'catalog-unobserved' }>;
@@ -59,22 +64,28 @@ async function demandActivePromptLibraryRecord(input: ActivePromptLibraryDemand)
     const current = operation.readSnapshot();
     const currentRead = current?.promptLibraryCatalog ? readPromptLibraryCatalogRecordV1({ catalog: current.promptLibraryCatalog,
       key: input.key, rawSettings: current.source === 'none' ? undefined : current.rawSettings }) : undefined;
-    if (currentRead?.status === 'ready' && !input.refresh) return currentRead;
+    const requireObservedRole = input.refresh === 'unless-role-overrides-observed';
+    if (currentRead?.status === 'ready' && (!input.refresh
+      || requireObservedRole && currentRead.authority === 'active' && operation.isRoleOverridesCurrent?.())) return currentRead;
     const reads = operationReads.get(operation) ?? new Map<AbortSignal | undefined, OperationRead>();
     operationReads.set(operation, reads);
     let entry = reads.get(input.signal);
     // All keys consume one destination inventory in this retained operation.
     // An explicit post-write refresh must issue a new read; older maintenance
     // cannot publish over it. Distinct cancellation custody stays independent.
-    if (!entry || entry.rowsObserved || input.refresh) {
-      const owned: OperationRead = { completion: Promise.resolve(), rowsObserved: false, readers: new Set() };
+    if (!entry || entry.rowsObserved || input.refresh === true || requireObservedRole && !entry.roleOverridesRead?.()) {
+      const launchReads = {
+        skillRules: input.key === 'skill-rules' ? operation.captureLaunchCatalogRead?.('skillRules') : undefined,
+        roleOverrides: input.key === 'role-overrides' ? operation.captureLaunchCatalogRead?.('roleOverrides') : undefined,
+      };
+      const owned: OperationRead = { completion: Promise.resolve(), rowsObserved: false, readers: new Set(),
+        roleOverridesRead: launchReads.roleOverrides };
       entry = owned;
       reads.set(input.signal, owned);
-      const launchRead = input.key === 'skill-rules' ? operation.captureLaunchCatalogRead?.('skillRules') : undefined;
       const publish = async (catalog: PromptLibraryCatalogSnapshotV1) => (async () => {
         if (reads.get(input.signal) !== owned) return;
         const snapshot = operation.readSnapshot();
-        if (!snapshot || !await operation.commitPromptLibraryCatalog({ expectedSettingsVersion: snapshot.settingsVersion, catalog, launchRead })) {
+        if (!snapshot || !await operation.commitPromptLibraryCatalog({ expectedSettingsVersion: snapshot.settingsVersion, catalog, launchReads })) {
           throw Object.assign(new Error('Captured Prompt library Account retired'), { code: 'scope-retired' });
         }
         owned.rowsObserved = true;
@@ -163,7 +174,7 @@ export async function prepareActivePromptLibraryRecord(input: ActivePromptLibrar
 type RoleOverridesDemand = Omit<ActivePromptLibraryDemand, 'key'> | Readonly<{
   operationContext: SavedSecretOperationContextV1;
   signal?: AbortSignal;
-  refresh?: boolean;
+  refresh?: ActivePromptLibraryDemand['refresh'];
 }>;
 
 /** Role preparation delegates to the same key demand used by Coding and Voice. */

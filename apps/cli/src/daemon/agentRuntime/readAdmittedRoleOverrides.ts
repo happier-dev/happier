@@ -14,8 +14,7 @@ export async function readAdmittedRoleOverrides(input: Readonly<{
 }>): Promise<AgentRuntimeDaemonServiceResponseV1> {
   const { bootstrap, signal } = input;
   const overrides = await prepareActiveAccountRoleOverrides({ operationContext: bootstrap.savedSecretOperationContext, signal,
-    // The tracked operation outlives many Runs; each start uses the Role as it is now.
-    refresh: true });
+    refresh: 'unless-role-overrides-observed' });
   if (!await bootstrap.isCurrent(signal) || !await input.isCurrent()) {
     return { ok: false, error: { code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE, message: 'Requester Session facts are unavailable' } };
   }

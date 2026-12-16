@@ -63,8 +63,10 @@ const isHomeSessionDefaultsChange = (entityId: string) =>
 const launchCatalogKeys = {
     mcp: MCP_SERVER_CATALOG_ACCOUNT_KEY_V1,
     skillRules: buildPromptLibraryPhysicalKeyV1('skill-rules'),
+    roleOverrides: buildPromptLibraryPhysicalKeyV1('role-overrides'),
 } as const;
 export type RequesterLaunchCatalog = keyof typeof launchCatalogKeys;
+const launchCatalogKinds = Object.keys(launchCatalogKeys) as RequesterLaunchCatalog[];
 type CaptureLaunchCatalogRead = (catalog: RequesterLaunchCatalog) => (() => boolean) | undefined;
 
 type Observation = Readonly<{
@@ -530,10 +532,10 @@ function createObservation(scope: Scope): SharedObservation {
     let followSyncRequested = false;
     let followRequestedCursor: number | undefined;
     let followSyncPending: Promise<void> | null = null;
-    const launchCatalogRevision = { mcp: 0, skillRules: 0 };
+    const launchCatalogRevision: Record<RequesterLaunchCatalog, number> = { mcp: 0, skillRules: 0, roleOverrides: 0 };
     let launchCatalogWake: number | undefined;
     const invalidateLaunchCatalogs = (entityIds?: readonly string[]) => {
-        for (const kind of ['mcp', 'skillRules'] as const) {
+        for (const kind of launchCatalogKinds) {
             if (!entityIds?.length || entityIds.includes(launchCatalogKeys[kind])) launchCatalogRevision[kind]++;
         }
     };
