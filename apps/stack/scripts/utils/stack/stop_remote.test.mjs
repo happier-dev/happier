@@ -77,6 +77,7 @@ for (const dependencyState of ['failed', 'locked']) test(`browser retirement ign
     'apps/stack/scripts/utils/dev_targets/qa_browser_retirement.mjs',
     'apps/stack/scripts/utils/proc/ownership.mjs',
     'apps/stack/scripts/utils/proc/proc.mjs',
+    'apps/stack/scripts/utils/execution_host/foreground_child.mjs',
     'apps/stack/scripts/utils/proc/pids.mjs',
     'apps/stack/scripts/utils/proc/terminate.mjs',
     'apps/stack/scripts/utils/proc/boundedLog.mjs',
