@@ -10,7 +10,7 @@ import { CLAUDE_UNIFIED_TERMINAL_DIALOG_CHOICE_REQUEST_SOURCE } from '@happier-d
 
 import { ProviderEnforcedPermissionHandler } from './handler';
 import { createPluginSessionHandleCapabilitiesFactory, requestNativePermissionDecision } from '@/session/services/pluginSessionHandleCapabilities';
-import { NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } from '@happier-dev/protocol/sessions/permissions/v1';
+import { NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE, NATIVE_TOOL_APPROVAL_REQUEST_SOURCE } from '@happier-dev/protocol/sessions/permissions/v1';
 import { DeferredApiSessionClient } from '@/agent/runtime/startup/DeferredApiSessionClient';
 import { createRunScopedExecutionPermissionHandler } from '@/agent/executionRuns/policy/runScopedExecutionPermissionHandler';
 import { __resetToolTraceForTests } from '@/agent/tools/trace/toolTrace';
@@ -23,6 +23,8 @@ import { createNativeAgentSessionHostServiceOwners } from '@/agent/runtime/regis
 import { readSessionWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { createClaudeAgentSdkTurnOperations } from '../../../../../../packages/plugins/claude/src/agent/runtime/remote/sdk/session';
+import { buildCodexPermissionChoices } from '../../../../../../packages/plugins/codex/src/agent/runtime/core/permissionChoices';
+import { buildClaudePermissionChoices } from '../../../../../../packages/plugins/claude/src/agent/permissions/permissionChoices';
 import { createClaudeNativePermissionEngine } from '../../../../../../packages/plugins/claude/src/agent/permissions/nativePermissionEngine';
 import { createSdkExecFixture, createEventsFixture, createPluginContextFixture, createSessionHooksFixture, createTerminalHostFixture } from '../../../../../../packages/plugins/claude/src/agent/runtime/engine.testkit';
 
@@ -320,8 +322,22 @@ describe('native Agent tool approval policy', () => {
         ] as const) {
           const response = await hook({ hook_event_name: 'PreToolUse', tool_name: name, tool_input: input });
           expect(response.hookSpecificOutput.permissionDecision).toBe(allowed ? 'allow' : 'deny');
+          expect(response.hookSpecificOutput.decision).not.toHaveProperty('updatedPermissions');
         }
         expect(session.agentState.requests).toEqual({});
+        if (spelling === 'scoped') {
+          // A successful preflight grants nothing to a later provider prompt for the same file.
+          const call = { file_path: inside };
+          const prompt = hook({ hook_event_name: 'PermissionRequest', tool_use_id: 'prompt', tool_name: 'Read', tool_input: call });
+          const sdk = permissionEngine.canCallTool('Read', call, { toolUseId: 'sdk' });
+          try {
+            await vi.waitFor(() => expect(Object.keys(session.agentState.requests).sort()).toEqual(['prompt', 'sdk']));
+          } finally {
+            await handler.abortPendingRequestsAndFlush('test cleanup');
+          }
+          await expect(prompt).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
+          await expect(sdk).resolves.toMatchObject({ behavior: 'deny' });
+        }
       } finally {
         await operations.disposeProviderSession();
         await hostOwners.dispose();
@@ -330,6 +346,63 @@ describe('native Agent tool approval policy', () => {
       }
     },
   );
+
+  it.each([
+    'listed read', 'no opt-in', 'already pending', 'required', 'lower ceiling', 'unconfined', 'other provider',
+    'Bash', 'ExitPlanMode', 'TodoWrite', 'external MCP', 'missing allow', 'ambiguous allow', 'rule change',
+  ] as const)('uses only an exact once offer for a confined listed read (%s)', async scenario => {
+    const session = new FakeSession();
+    const codex = scenario === 'other provider';
+    const toolName = codex || scenario === 'Bash' ? 'Bash'
+      : scenario === 'external MCP' ? 'mcp__docs__read'
+      : scenario === 'ExitPlanMode' || scenario === 'TodoWrite' ? scenario : 'Read';
+    const input = toolName === 'Bash' ? { command: 'pwd' } : {};
+    session.metadata = { allowedTools: [toolName], unlistedTools: scenario === 'unconfined' ? 'ask' : 'deny' };
+    const handler = new ProviderEnforcedPermissionHandler(session as unknown as ConstructorParameters<typeof ProviderEnforcedPermissionHandler>[0], { logPrefix: '[Native list]' });
+    handler.setPermissionMode(scenario === 'already pending' ? 'default' : 'yolo');
+    const requestId = 'listed-native';
+    const persistent = scenario === 'external MCP' || scenario === 'ExitPlanMode';
+    const offer = codex ? buildCodexPermissionChoices(requestId, ['accept', 'decline'])
+      : buildClaudePermissionChoices({ requestId, toolName, toolInput: input, allowSessionPersistence: persistent });
+    const nativeChoices = { ...offer, choices: offer.choices.flatMap(choice => {
+      if (choice.decision !== 'approved') return [choice];
+      if (scenario === 'missing allow') return [];
+      if (scenario === 'ambiguous allow') return [choice, { ...choice, id: 'alternate' }];
+      if (scenario === 'rule change') return [{ ...choice, response: { ...choice.response, allowedTools: ['Read'] } }];
+      return [choice];
+    }) };
+    // Exercise the host with the native producer's local opt-in, independent of the hook tests above.
+    const buildNativeChoices = Object.assign(() => nativeChoices,
+      codex || scenario === 'no opt-in' ? {} : { acceptsListedToolApproval: true as const });
+    const pending = handler.handleToolCall(requestId, toolName, input, {
+      source: persistent ? NATIVE_TOOL_APPROVAL_REQUEST_SOURCE : NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE,
+      nativeChoices, buildNativeChoices,
+      owner: codex ? { kind: 'plugin', pluginId: 'happier.agent.codex', runtimeId: 'codex' }
+        : { kind: 'plugin', pluginId: 'happier.agent.claude', runtimeId: 'claude' },
+      ...(scenario === 'required' ? { requireExplicitApproval: 'provider' as const } : {}),
+      ...(scenario === 'lower ceiling' ? { causalPermissionAuthority: {
+        kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const,
+      } } : {}),
+    });
+    const outcome = Promise.allSettled([pending]);
+    try {
+      if (scenario === 'listed read') {
+        expect(session.agentState.requests).toEqual({});
+        await expect(pending).resolves.toEqual({ decision: 'approved', nativeChoice: { requirementId: requestId, choiceId: 'allow' } });
+        expect(session.agentState.completedRequests[requestId]).not.toHaveProperty('allowedTools');
+        return;
+      }
+      if (scenario === 'already pending') {
+        expect(session.agentState.requests[requestId]).toBeDefined();
+        handler.setPermissionMode('yolo');
+      }
+      expect(session.agentState.requests[requestId]).toMatchObject({ tool: toolName, nativeChoices: { requirementId: requestId } });
+      expect(await settledState(pending)).toBe('pending');
+    } finally {
+      await handler.reset();
+    }
+    await expect(outcome).resolves.toMatchObject([{ status: 'rejected' }]);
+  });
 
   it('keeps a birth-approved builtin writer below an admitted read-only ceiling without denying selected external MCP', async () => {
     const session = new FakeSession();

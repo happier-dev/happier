@@ -285,9 +285,11 @@ export type SessionSystemRecordReadResultV1 = Readonly<{
 export type SessionPermissionModeV1 = string;
 
 /** In-process producer invoked with the host-resolved facts at pending admission. */
-export type SessionPermissionChoicesProducerV1 = (
-  facts: Readonly<{ mcpTool: ResolvedMcpToolIdentityV1 | null }>,
-) => NativePermissionChoicesV1;
+export type SessionPermissionChoicesProducerV1 = {
+  (facts: Readonly<{ mcpTool: ResolvedMcpToolIdentityV1 | null }>): NativePermissionChoicesV1;
+  /** This offer accepts a once-only answer from the host's confined Session tool list. */
+  acceptsListedToolApproval?: true;
+};
 
 export type SessionPermissionDecisionRequestV1 = Readonly<{
   nativeChoices?: NativePermissionChoicesV1;

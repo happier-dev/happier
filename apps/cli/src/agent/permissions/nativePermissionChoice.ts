@@ -4,6 +4,7 @@ import {
     type NativePermissionChoicesV1,
 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import type { ResolvedMcpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
+import { evaluatePermissionResponseAuthorityV1 } from '@happier-dev/agents/permissions';
 import type { PermissionResult } from './BasePermissionHandler';
 import type { HappierActionPermissionDecision } from '@/agent/tools/happierTools/resolveHappierActionForMcpToolName';
 import { deepEqual } from '@/utils/deterministicJson';
@@ -109,7 +110,7 @@ export function resolvePlainNativePermissionChoice(
 export function resolveNativePermissionImmediateDecision<T extends PermissionResult>(
     decision: T | null,
     nativeChoices: NativePermissionChoicesV1 | undefined,
-    policyOwner?: ResolvedMcpToolIdentityV1 | Extract<HappierActionPermissionDecision, { actionId: string }> | 'managed_mcp_transport' | null,
+    policyOwner?: ResolvedMcpToolIdentityV1 | Extract<HappierActionPermissionDecision, { actionId: string }> | 'managed_mcp_transport' | 'session_tool_list' | null,
 ): PermissionResult | null {
     if (!nativeChoices || !decision || decision.nativeChoice) return decision;
     if (decision.decision === 'denied' || decision.decision === 'abort') {
@@ -129,7 +130,15 @@ export function resolveNativePermissionImmediateDecision<T extends PermissionRes
     if (!policyOwner) return null;
     const answer = resolveMediatedNativePermissionChoice(nativeChoices, 'allow',
         decision.decision === 'approved_for_session' ? 'session' : 'request');
-    return answer ? resolveNativePermissionChoice(nativeChoices, answer)?.result ?? null : null;
+    const selected = answer && resolveNativePermissionChoice(nativeChoices, answer);
+    if (!selected) return null;
+    // A once label must never carry a reusable rule or a mode change.
+    if (policyOwner === 'session_tool_list') {
+        const { scope, decision, response } = selected.choice;
+        if (scope !== 'once' || decision !== 'approved' || !response.approved
+            || !evaluatePermissionResponseAuthorityV1({ response }).allowed) return null;
+    }
+    return selected.result;
 }
 
 /** Apply an immediate offered answer at the handler, before returning it to SDK waiters. */

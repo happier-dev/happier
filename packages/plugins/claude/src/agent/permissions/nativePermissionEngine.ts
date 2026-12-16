@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { AgentRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AgentRuntimeJsonValueSchema } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
+  ApprovalInteractionOptions,
   InteractionTransientAuthorQuestionV1,
   InteractionTransientQuestionAnswerV1,
 } from '@happier-dev/plugin-sdk/interactions';
@@ -172,6 +173,12 @@ export async function requestClaudeNativePermissionDecision(
   let nativeChoices = buildClaudePermissionChoices({
     requestId: requirementId, toolName, toolInput: input, allowSessionPersistence,
   });
+  const buildNativeChoices: NonNullable<ApprovalInteractionOptions['buildNativeChoices']> = ({ mcpTool }) => {
+    nativeChoices = buildClaudePermissionChoices({ requestId: requirementId, toolName, toolInput: input,
+      allowSessionPersistence, mcpTool });
+    return nativeChoices;
+  };
+  if (options.preToolUse) buildNativeChoices.acceptsListedToolApproval = true;
   const result = await context.services.interactions.requestApproval({
     kind: 'approval', title: 'Claude permission', nativeChoices,
     subject: { kind: 'tool', name: toolName, input: toolInput.data,
@@ -181,11 +188,7 @@ export async function requestClaudeNativePermissionDecision(
     ...(allowSessionPersistence ? { allowSessionPersistence: true } : {}),
   }, { ...(options.signal ? { signal: options.signal } : {}),
     ...(requireExplicitApproval ? { requireExplicitApproval: true } : {}),
-    buildNativeChoices: ({ mcpTool }) => {
-      nativeChoices = buildClaudePermissionChoices({ requestId: requirementId, toolName, toolInput: input,
-        allowSessionPersistence, mcpTool });
-      return nativeChoices;
-    },
+    buildNativeChoices,
   });
   const selected = result.nativeChoice
     ? nativeChoices?.choices.find((choice) => choice.id === result.nativeChoice?.choiceId) : undefined;

@@ -6,6 +6,7 @@ import { MCP_APP_ORIGIN_UNAVAILABLE_CODE_V1 } from '@happier-dev/protocol/mcp/ap
 import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import type { AgentSessionConfigurationSnapshotV1 } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
+import { NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } from '@happier-dev/protocol/sessions/permissions/v1';
 
 import type { AcpPermissionCallContext, AcpPermissionCausalAuthority } from '@/agent/acp/permissions/acpPermissionHandler';
 import type { ExecutionRunPermissionInteractionMode } from '@/agent/executionRuns/policy/executionRunPermissionInteractionPolicy';
@@ -20,6 +21,7 @@ import { filterAutomaticPermissionDecision, resolveNativePermissionImmediateDeci
 import { isToolAllowedForSession } from '../permissionToolIdentifier';
 import { isPermissionGuardToolName, isSharedPermissionSafeToolName, isSharedPermissionWriteLikeToolName } from '../permissionTaxonomy';
 import { isAgentStructuredQuestionRequest, resolveAgentRequestKind } from '../requestKind';
+import { isDefaultReadOnlyToolName } from '../writeLikeToolNameHeuristics';
 import { isOutwardOrDestructiveShellCommand, isReadOnlyWorkspaceShellCommand, isWorkspaceWriteDeniedByRole } from '../workspaceWritePolicy';
 
 export type RunToolPolicyOptions = Readonly<{
@@ -49,7 +51,8 @@ export type ToolPermissionCallContext = AcpPermissionCallContext & Readonly<{
 
 type SessionToolPolicy = Readonly<{
   readCallerSession: NonNullable<Parameters<typeof resolveProviderPermissionForHappierAction>[0]['readCallerSession']>;
-  isUnlistedDenied(): boolean;
+  readConfinement(): 'listed' | 'denied' | undefined;
+  acceptsListedToolApproval: boolean;
   isListed(): boolean;
   isAlwaysAutoApproved(): boolean;
   isTitleDenied(): boolean;
@@ -124,7 +127,8 @@ export function resolveImmediateToolPermission(input: Readonly<{
 
   const listed = run?.isListed(toolName, toolInput);
   const primaryListed = detachedRun && detachedRun !== run ? detachedRun.isListed(toolName, toolInput) : listed;
-  if (session?.isUnlistedDenied() || (run?.unlistedTools === 'deny' && !listed)
+  const confinement = session?.readConfinement();
+  if (confinement === 'denied' || (run?.unlistedTools === 'deny' && !listed)
     || (detachedRun?.unlistedTools === 'deny' && !primaryListed)) {
     return native(session ? deny('unlisted_tool_denied') : { decision: 'denied' });
   }
@@ -169,14 +173,17 @@ export function resolveImmediateToolPermission(input: Readonly<{
   }
 
   const lower = toolName.trim().toLowerCase();
-  if (session && deniesHostMediatedFsWrites(mode) && session.isListed() && !lower.startsWith('mcp__')
+  if (session && deniesHostMediatedFsWrites(mode) && (confinement === 'listed' || session.isListed()) && !lower.startsWith('mcp__')
     && isWorkspaceWriteDeniedByRole({ workspaceWrites: 'deny', toolName, toolInput })) {
     return native(deny('permission_exceeds_ceiling'));
   }
   if (!run) {
-    if (((mode === 'yolo' || mode === 'bypassPermissions') && resolveAgentRequestKind(toolName) === 'permission')
-      || session?.isAlwaysAutoApproved()) return native({ decision: 'approved' });
-    return null;
+    if ((mode === 'yolo' || mode === 'bypassPermissions') && resolveAgentRequestKind(toolName) === 'permission') {
+      const listedRead = confinement === 'listed' && session?.acceptsListedToolApproval
+        && context?.source === NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE && isDefaultReadOnlyToolName(toolName);
+      return native({ decision: 'approved' }, listedRead ? 'session_tool_list' : undefined);
+    }
+    return session?.isAlwaysAutoApproved() ? native({ decision: 'approved' }) : null;
   }
   if (isSharedPermissionSafeToolName(toolName)) return native({ decision: listed && context?.runToolPolicy ? 'approved_for_session' : 'approved' });
   const shell = lower === 'bash' || lower === 'shell' || lower === 'execute';

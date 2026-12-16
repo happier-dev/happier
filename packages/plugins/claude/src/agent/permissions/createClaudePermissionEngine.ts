@@ -25,6 +25,7 @@ export type ClaudePermissionEngine = Readonly<{
             signal?: AbortSignal;
             toolUseId?: string | null;
             requireExplicitApproval?: true;
+            preToolUse?: true;
         }>,
     ): Promise<PermissionResult>;
 }>;

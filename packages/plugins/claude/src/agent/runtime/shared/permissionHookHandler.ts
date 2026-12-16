@@ -189,6 +189,7 @@ export function createClaudePermissionHookHandler(
       const result = await permissionEngine.canCallTool(toolName, transformedInput, {
         requestId: toolUseId,
         toolUseId,
+        ...(hookEventName === 'PreToolUse' ? { preToolUse: true } : {}),
         signal: options?.signal,
       });
       return buildPermissionResponse(data, result);

@@ -223,13 +223,15 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
     input: unknown,
     context: ToolPermissionCallContext | undefined,
     facts: ReturnType<typeof readToolPermissionFacts>,
+    acceptsListedToolApproval = false,
   ): PermissionResult | null {
     const session = this.session;
     return resolveImmediateToolPermission({
       toolName, toolInput: input, context, facts,
       session: {
         readCallerSession: () => ({ sessionId: session.sessionId, serverId: session.getServerBinding().serverId }),
-        isUnlistedDenied: () => this.isUnlistedToolDenied(toolName, input),
+        readConfinement: () => this.readSessionToolConfinement(toolName, input),
+        acceptsListedToolApproval,
         isListed: () => this.isAllowedBySessionToolPolicy(toolName, input),
         isAlwaysAutoApproved: () => this.isAlwaysAutoApprove(toolName),
         readWorkspaceWrites: () => this.readWorkspaceWrites(),
@@ -249,7 +251,9 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
     facts: ReturnType<typeof readToolPermissionFacts>,
   ): PermissionResult | null {
     if (!context?.nativeChoices && isAgentStructuredQuestionRequest({ toolName, source: context?.source })) return null;
-    const immediate = this.resolveImmediateDecision(toolName, input, context, facts);
+    // The preflight offer cannot answer an already pending prompt on a later mode change.
+    const immediate = this.resolveImmediateDecision(toolName, input, context, facts,
+      context?.buildNativeChoices?.acceptsListedToolApproval);
     if (immediate || context?.requireExplicitApproval) return immediate;
 
     const { effective, mcpTool } = facts;

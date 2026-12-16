@@ -999,7 +999,7 @@ export abstract class BasePermissionHandler {
         this.bindRequestStoreToSession(session);
         this.requestCoordinator = createPermissionRequestCoordinator<PermissionResult>({
             store: this.requestStore,
-            resolveAutomaticDecision: (request) => this.isUnlistedToolDenied(request.toolName, request.toolInput)
+            resolveAutomaticDecision: (request) => this.readSessionToolConfinement(request.toolName, request.toolInput) === 'denied'
                 ? { result: { decision: 'denied' }, completedRequest: { status: 'denied', decision: 'denied' } }
                 : null,
         });
@@ -4249,10 +4249,10 @@ export abstract class BasePermissionHandler {
         })();
     }
 
-    protected isUnlistedToolDenied(toolName: string, input: unknown): boolean {
+    protected readSessionToolConfinement(toolName: string, input: unknown): 'listed' | 'denied' | undefined {
         const metadata = this.session.getMetadataSnapshot?.();
-        return metadata?.unlistedTools === 'deny'
-            && !this.isAllowedBySessionToolPolicy(toolName, input);
+        if (metadata?.unlistedTools !== 'deny') return undefined;
+        return isToolAllowedForSession(metadata.allowedTools ?? [], toolName, input) ? 'listed' : 'denied';
     }
 
     protected isAllowedBySessionToolPolicy(toolName: string, input: unknown): boolean {
