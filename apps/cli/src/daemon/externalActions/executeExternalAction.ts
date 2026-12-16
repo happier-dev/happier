@@ -47,7 +47,7 @@ import type { HostReviewedParentV1 } from '@happier-dev/protocol/actions/actionE
 import { completeSpawnActionResult, settleActionOutput } from '@happier-dev/protocol/actions/executor/resultProjection';
 import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { invokeAdmittedReviewedChild } from './managedReviewedChild';
-import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { isApiTokenActionEffectWithinTargetV1, projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { admitSessionSpawnNewActionInputV2, SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 
 import { reconcileExternalActionTarget } from './reconcileExternalActionTarget';
@@ -873,6 +873,20 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       execution: reconciliation.execution,
     });
   }
+  // Admission saw sealed input. The opened input now names its placement, so a target-restricted
+  // token's Account-wide form of a Machine-placeable Action stops here, before any target or effect.
+  const tokenGrant = executionAuthorization?.success && 'grant' in executionAuthorization.data.binding
+    ? executionAuthorization.data.binding.grant : apiTokenPrincipal?.grant;
+  if (tokenGrant?.targets && reconciliation.target && reconciliation.executionPlacement
+    && !isApiTokenActionEffectWithinTargetV1(actionId.data, reconciliation.target, reconciliation.executionPlacement)) {
+    return prepare({
+      v: 1,
+      actionId: actionId.data,
+      ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}),
+      execution: { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied',
+        details: { reason: 'target_not_granted' } },
+    });
+  }
 
   // An exact Provider choice belongs to the requester; the Session metadata still
   // belongs to its owner. Resolve placement through the signed Home effect below.
@@ -1326,15 +1340,13 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
         via: 'action' as const },
     } : {}),
     ...(registryThemeContent ? { registryThemeContent } : {}),
-    ...(apiTokenPrincipal
+    ...(apiTokenPrincipal && tokenGrant
       ? {
           externalActionCredential: {
             accountId: apiTokenPrincipal.accountId,
             principalId: apiTokenPrincipal.principalId,
             credentialId: apiTokenPrincipal.credentialId,
-            grant: executionAuthorization?.success && 'grant' in executionAuthorization.data.binding
-              ? executionAuthorization.data.binding.grant
-              : apiTokenPrincipal.grant,
+            grant: tokenGrant,
           },
         }
       : {}),

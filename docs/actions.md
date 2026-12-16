@@ -2015,6 +2015,10 @@ there, even on its granted Machine. This is a target-scope fact: an Actions-only
 grant (no targets) reads that data through an allowed Action, whose allow-list
 was decided once at admission. The encryption currentness read stays admitted. The CLI
 storage host passes that typed refusal to the plugin as its own code.
+For an Account write with an input-selected Machine placement, Home admits the
+sealed request against the declared placement. The daemon passes the placement
+it resolves from the opened input to the same target-scope policy. The Account
+form returns `credential_scope_denied` with `target_not_granted` before dispatch.
 A plugin-composed Review's in-process Machine transport retains its requester's
 private ingress proof through the reviewed-child issuer, including comparison
 capture. It does not classify capture as a local repository read to obtain that

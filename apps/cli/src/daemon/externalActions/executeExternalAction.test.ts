@@ -3589,6 +3589,32 @@ describe('executeExternalAction', () => {
     expect(execute).toHaveBeenCalledTimes(3);
   });
 
+  it.each([
+    { actionId: 'providers.connections.secrets.bind', connection: { action: 'bindSecret', connectionId: 'pc_one', savedSecretId: 'ss_one', credentialSlotId: 'api-key' },
+      machine: { scope: 'machine', machineId: 'machine-1' }, account: { scope: 'account' } },
+    { actionId: 'workflow.definition.update', connection: {},
+      machine: { workflow: 'repo:.happier/workflows/release.yaml', expectedHash: 'a'.repeat(64), yaml: 'name: Release' },
+      account: { definitionId: 'definition-1', expectedRevision: { headerVersion: 1, bodyVersion: 1 },
+        definition: { blocks: [{}] }, metadata: { title: 'Release' } } },
+  ])('keeps a Machine-scoped token to the Machine form of $actionId', async ({ actionId, connection, machine, account }) => {
+    const target = { kind: 'machine' as const, machineId: 'machine-1' };
+    const run = async (input: Readonly<Record<string, unknown>>, targets: { sessions: string[]; machines: string[] } | null) => {
+      const execute = vi.fn(async () => ({ ok: true as const, result: {} }));
+      const outcome = await executeExternalAction({ actionId,
+        envelope: { v: 1, requestId: 'request-1', target, input: { ...connection, ...input } },
+        principal: { ...principal, grant: { ...API_TOKEN_FULL_GRANT_V1, targets } },
+        currentMachineId: 'machine-1', resolveTarget: async () => target, executor: { execute } });
+      if (outcome.kind !== 'response' || outcome.response.v !== 1) throw new Error('Expected plain response');
+      return { execution: outcome.response.execution, executed: execute.mock.calls.length };
+    };
+    const scoped = { sessions: [], machines: ['machine-1'] };
+    expect((await run(machine, scoped)).executed).toBe(1);
+    expect(await run(account, scoped)).toMatchObject({ execution: { ok: false, errorCode: 'credential_scope_denied',
+      details: { reason: 'target_not_granted' } }, executed: 0 });
+    // An unrestricted token keeps the Account form.
+    expect((await run(account, null)).executed).toBe(1);
+  });
+
   it('stamps verified PAT provenance and the local machine target before one executor call', async () => {
     const signal = new AbortController().signal;
     const execute = vi.fn(async () => ({
