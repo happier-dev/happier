@@ -2170,7 +2170,7 @@ export const GIT_WORKER_TOOL_PATHS = [
   // The thin runner's cold installer and manifest loader use the source layout.
   'package.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml',
   'apps/stack/bin', 'apps/stack/scripts', 'scripts/workspaces',
-  'scripts/testing', 'scripts/board/postBoardEntry.mjs', 'packages/cli-common',
+  'scripts/testing', 'scripts/board', 'packages/cli-common',
   'packages/iroh-native/scripts/ensure-rust-toolchain.mjs',
   'apps/cli/scripts/buildPublication.mjs', 'apps/cli/scripts/vitestPreparation.mjs', 'apps/ui/scripts/sourceUiAssetPaths.mjs',
   'apps/ui/scripts/localeAssetPaths.cjs',

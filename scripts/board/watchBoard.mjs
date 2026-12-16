@@ -3,7 +3,8 @@ import fs from 'node:fs/promises';
 import { watch } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { defaultBoard, readBoardHeadings } from './postBoardEntry.mjs';
+import { defaultBoard } from './postBoardEntry.mjs';
+import { createSharedBoardReader } from './sharedReader.mjs';
 
 const usage = 'Usage: node scripts/board/watchBoard.mjs [--board <path> (default: the canonical BOARD.md; the archived handoff board only when named)] --name <caller> [--name <watched-lane>] [--self-name <sender-alias>] --seen <caller.jsonl> --heartbeat-ms <ms> [--reports <directory-or-*.md>] [--action-only] [--wake-regex <regex>] [--wake-on-backlog] [--affects <host|resource> ...]';
 
@@ -49,7 +50,11 @@ async function main() {
   const heartbeat = Number(values['heartbeat-ms']);
   const actionOnly = values['action-only'];
   if (!values.name?.length || !values.seen || !Number.isSafeInteger(heartbeat) || heartbeat <= 0) throw new Error(usage);
-  const boards = [...new Set((values.board ?? [defaultBoard]).map((board) => path.resolve(board)))];
+  const resolvedBoards = await Promise.all((values.board ?? [defaultBoard]).map(async board => {
+    try { return await fs.realpath(board); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; return path.resolve(board); }
+  }));
+  const boards = [...new Set(resolvedBoards)];
   const roots = [...new Set((values.reports ?? ['lanes/*.md']).map((root) => path.resolve(root.replace(/[\\/]\*\.md$/, ''))))];
   const names = new Set(values.name);
   // Recipient subscriptions include watched lanes; they are not caller identities.
@@ -57,13 +62,7 @@ async function main() {
   const wakeRegex = values['wake-regex'] === undefined ? undefined : new RegExp(values['wake-regex']);
   // A broadcast names what it affects; a watcher that listed its own hosts and resources sleeps through the rest.
   const affects = (values.affects ?? []).map((tag) => tag.trim().toLowerCase()).filter(Boolean);
-  const concerns = (content, heading) => {
-    if (affects.length === 0) return true;
-    const tagged = /^\s*affects:\s*(.+)$/im.exec(content.slice(content.indexOf(heading) + heading.length).split(/\r?\n/, 4).join('\n').split(/^### /m)[0]);
-    if (!tagged) return true;
-    const tags = tagged[1].toLowerCase();
-    return /\ball\b/.test(tags) || affects.some((tag) => tags.includes(tag));
-  };
+  const concerns = tags => !tags || affects.length === 0 || /\ball\b/.test(tags) || affects.some((tag) => tags.includes(tag));
   const seenPath = path.resolve(values.seen);
   const seen = new Set();
   const reports = new Set();
@@ -75,12 +74,19 @@ async function main() {
     if (item.heading) seen.add(item.heading);
     else if (item.report) reports.add(reportKey(item.report, item.line, item.digest));
   }
-  const baseline = history.trim() === '' && !values['wake-on-backlog'];
+  let baseline = history.trim() === '' && !values['wake-on-backlog'];
+  const baselineBoards = new Set(boards);
+  const baselineItems = [];
   await fs.mkdir(path.dirname(seenPath), { recursive: true });
-  const record = (item) => fs.appendFile(seenPath, JSON.stringify(item) + '\n');
+  const record = async (item) => {
+    const line = JSON.stringify(item) + '\n';
+    if (baseline) baselineItems.push(line);
+    else await fs.appendFile(seenPath, line);
+  };
   const watchers = new Map();
   const observedRoots = new Set();
-  const boardPositions = new Map();
+  const readBoard = createSharedBoardReader();
+  const expiry = new AbortController();
   let pending = new Map();
   let notify;
   let watchError;
@@ -101,69 +107,15 @@ async function main() {
       }
       if (pending.size > 0) notify?.();
     });
-    watcher.on('error', (error) => { watchError = error; notify?.(); });
+    watcher.on('error', (error) => { watchError = error; expiry.abort(); notify?.(); });
     watchers.set(directory, { watcher, subscriptions });
   }
   const read = async (file) => {
     try { return await fs.readFile(file, 'utf8'); } catch (error) { if (error.code === 'ENOENT') return ''; throw error; }
   };
-  async function readBoard(board, change) {
-    let file;
-    try { file = await fs.open(board, 'r'); }
-    catch (error) {
-      if (error.code !== 'ENOENT') throw error;
-      boardPositions.delete(board);
-      return { headings: [] };
-    }
-    try {
-      const stat = await file.stat();
-      const last = boardPositions.get(board);
-      if (!change?.rescan && !change?.replaced && last?.dev === stat.dev && last.ino === stat.ino
-        && stat.size === last.offset && stat.mtimeMs === last.mtimeMs && stat.ctimeMs === last.ctimeMs) return { headings: [] };
-      const append = !change?.rescan && !change?.replaced && last?.dev === stat.dev && last.ino === stat.ino
-        && last.endedLine && stat.size > last.offset;
-      // Canonical posts and rotations replace the board. A growing, retained
-      // inode is the fast path for append events; replacements may edit history.
-      const offset = append ? last.offset : 0;
-      const parser = append ? last.parser : {};
-      let bytes;
-      if (append) {
-        bytes = Buffer.alloc(stat.size - offset);
-        let read = 0;
-        while (read < bytes.length) {
-          const { bytesRead } = await file.read(bytes, read, bytes.length - read, offset + read);
-          if (!bytesRead) break;
-          read += bytesRead;
-        }
-        bytes = bytes.subarray(0, read);
-      } else {
-        bytes = await file.readFile();
-      }
-      // Only a complete, heading-first board is a reusable suffix: the heading
-      // also bounds the preceding post's affects tags. Appends drop this copy.
-      const position = { dev: stat.dev, ino: stat.ino, offset: offset + bytes.length, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs,
-        endedLine: bytes.at(-1) === 10, parser,
-        history: !append && bytes.subarray(0, 4).equals(Buffer.from('### ')) ? bytes : undefined };
-      boardPositions.set(board, position);
-      if (!append && last?.history && bytes.length > last.offset) {
-        const prefix = bytes.length - last.offset;
-        if (bytes[prefix - 1] === 10 && bytes.subarray(prefix).equals(last.history)) {
-          const content = bytes.toString('utf8', 0, prefix);
-          const state = {};
-          const headings = readBoardHeadings(content, state);
-          if (!state.fence && !state.comment) {
-            position.parser = last.parser;
-            return { content, headings };
-          }
-        }
-      }
-      const content = bytes.toString('utf8');
-      return { content, headings: readBoardHeadings(content, parser) };
-    } finally { await file.close(); }
-  }
   async function scan(initial, changed) {
     let wake = false;
-    const silent = initial && baseline;
+    const silent = baseline;
     // Establish report baselines before emitting initial board headings. A caller
     // can act on delivered output immediately without racing report initialization.
     for (const root of roots) {
@@ -212,8 +164,10 @@ async function main() {
     }
     for (const board of boards) {
       if (!initial && !changed.has(board)) continue;
-      const { content, headings } = await readBoard(board, changed?.get(board));
-      for (const { heading, sender, entries, kind } of headings) {
+      const headings = await readBoard(board, expiry.signal);
+      if (headings === null) continue;
+      baselineBoards.delete(board);
+      for (const { heading, sender, entries, kind, affects: tags } of headings) {
         // Exact names only: a post that merely mentions a lane never reaches it.
         const addressed = (entry) => entry !== undefined && [...entry.names].some((name) => names.has(name));
         const directlyAddressed = entries.some(addressed);
@@ -229,14 +183,14 @@ async function main() {
         let wakesNow;
         if (actionOnly) {
           wakesNow = actionAddressed
-            || (['ASK', 'HOLD'].includes(kind) && !isRoleTagged && firstAddressed)
+            || (['ASK', 'HOLD', 'LIFTED'].includes(kind) && !isRoleTagged && firstAddressed)
             || (kind === 'URGENT' && directlyAddressed)
             || (kind === 'RULING' && entries.some((entry) => entry.role !== 'info' && addressed(entry)))
-            || (broadcast && concerns(content, heading));
+            || (broadcast && concerns(tags));
         } else if (isRoleTagged && (!broadcast || directlyAddressed)) {
           wakesNow = actionAddressed;
         } else {
-          const elsewhere = broadcast && !directlyAddressed && !concerns(content, heading);
+          const elsewhere = broadcast && !directlyAddressed && !concerns(tags);
           wakesNow = !(!firstAddressed && ['RESULT', 'CLAIM'].includes(kind)) && (firstAddressed
             || (!elsewhere && ['ASK', 'URGENT', 'HOLD', 'LIFTED', 'RULING'].includes(kind)) || wakeRegex?.test(heading));
         }
@@ -245,12 +199,17 @@ async function main() {
         if (shouldWake) wake = true;
       }
     }
-    // Persist initialization even when there were no current items to record.
-    if (silent) await record({ baseline: true });
+    // A timed-out first scan can rearm with an empty cursor. A partial set of
+    // records would make that rearm treat older actions as new work.
+    if (silent && baselineBoards.size === 0) {
+      await record({ baseline: true });
+      await fs.appendFile(seenPath, baselineItems.join(''));
+      baseline = false;
+      baselineItems.length = 0;
+    }
     return wake;
   }
-  let expired = false;
-  const timer = setTimeout(() => { expired = true; notify?.(); }, heartbeat);
+  const timer = setTimeout(() => { expiry.abort(); notify?.(); }, heartbeat);
   try {
     for (const board of boards) observe(path.dirname(board), board, (filename) => filename === path.basename(board));
     for (const root of roots) {
@@ -260,7 +219,7 @@ async function main() {
     if (await scan(true)) return;
     for (;;) {
       if (watchError) throw watchError;
-      if (expired) {
+      if (expiry.signal.aborted) {
         if (!actionOnly) process.stdout.write('HEARTBEAT\n');
         return;
       }

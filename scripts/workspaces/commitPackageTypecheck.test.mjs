@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import childProcess, { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import fs, { existsSync, readFileSync } from 'node:fs';
-import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, symlink, watch, writeFile } from 'node:fs/promises';
+import { appendFile, cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, watch, writeFile } from 'node:fs/promises';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -2447,7 +2447,7 @@ cd "$HOME" || exit
 exec /bin/bash -c "$2"
 `, 0o755);
   await extractWorkerTools(source, repo);
-  await write('scripts/board/postBoardEntry.mjs', readFileSync(join(source, 'scripts/board/postBoardEntry.mjs')));
+  await cp(join(source, 'scripts/board'), join(repo, 'scripts/board'), { recursive: true });
   await write('scripts/workspaces/commitPackageTypecheck.mjs', readFileSync(join(source, 'scripts/workspaces/commitPackageTypecheck.mjs')));
   await write('scripts/testing/lib/testFileNames.mjs', readFileSync(join(source, 'scripts/testing/lib/testFileNames.mjs')));
   if (!verifyCompiler) {

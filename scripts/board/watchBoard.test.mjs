@@ -6,9 +6,13 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { postBoardEntry } from './postBoardEntry.mjs';
 
 const watcher = fileURLToPath(new URL('./watchBoard.mjs', import.meta.url));
 const heading = (name, type = 'ASK', subject = 'act') => `### 2026-11-02 12:00 UTC — Writer → ${name} — ${type} — ${subject}`;
+// Fixtures that expect a heartbeat after initial delivery must allow a worker
+// to publish the shared routing baseline first.
+const initialHeartbeat = 1000;
 async function fixture(t) {
   const root = await fs.mkdtemp(path.join(tmpdir(), 'board-watch-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
@@ -20,7 +24,7 @@ async function fixture(t) {
   return { root, board, second, seen };
 }
 function start(t, fixture, extra = [], heartbeat = 10000, wakeOnBacklog = true, names = ['Programme', 'LANE']) {
-  const child = spawn(process.execPath, [...(fixture.preload ? ['--import', fixture.preload] : []), watcher, '--board', fixture.board, '--board', fixture.second,
+  const child = spawn(process.execPath, [...(fixture.preload ? ['--import', fixture.preload] : []), fixture.watcherScript ?? watcher, '--board', fixture.board, '--board', fixture.second,
     ...names.flatMap((name) => ['--name', name]), '--seen', fixture.seen, '--heartbeat-ms', String(heartbeat),
     ...(wakeOnBacklog ? ['--wake-on-backlog'] : []), ...extra],
   { cwd: fixture.root, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -34,7 +38,7 @@ function start(t, fixture, extra = [], heartbeat = 10000, wakeOnBacklog = true, 
     child.once('error', reject);
     child.once('close', (code) => code === 0 ? resolve(stdout.trim().split('\n').filter(Boolean)) : reject(new Error(`exit ${code}: ${stderr}`)));
   });
-  return { done, line: (expected = '\n') => new Promise((resolve, reject) => {
+  return { done, stop: () => child.kill(), line: (expected = '\n') => new Promise((resolve, reject) => {
     const notify = () => { if (stdout.includes(expected)) { listeners.delete(notify); resolve(); } };
     listeners.add(notify); notify(); done.catch(reject);
   }) };
@@ -47,7 +51,7 @@ test('reports self-authored headings once without waking, including explicit ali
     .map((line, i) => line.replace('Writer →', `${i === 1 ? 'Programme' : 'LANE'} →`));
   await fs.writeFile(f.board, own.join('\n'));
   const options = ['--self-name', 'Programme', '--self-name', 'LANE', '--wake-regex', 'act'];
-  assert.deepEqual(await start(t, f, options, 80).done, [...own, 'HEARTBEAT']);
+  assert.deepEqual(await start(t, f, options, initialHeartbeat).done, [...own, 'HEARTBEAT']);
   assert.deepEqual(await start(t, f, options, 80).done, ['HEARTBEAT']);
   const other = heading('LANE', 'ASK', 'from someone else');
   await fs.appendFile(f.board, '\n' + other + '\n');
@@ -58,7 +62,7 @@ test('the first recipient name defaults to the caller identity without suppressi
   const f = await fixture(t);
   const own = heading('LANE').replace('Writer →', 'Programme →');
   await fs.writeFile(f.board, own + '\n');
-  assert.deepEqual(await start(t, f, [], 80).done, [own, 'HEARTBEAT']);
+  assert.deepEqual(await start(t, f, [], initialHeartbeat).done, [own, 'HEARTBEAT']);
   const other = heading('Programme').replace('Writer →', 'LANE →');
   await fs.appendFile(f.board, other + '\n');
   assert.deepEqual(await start(t, f).done, [other]);
@@ -117,10 +121,10 @@ test('wakes on new unheld PARTIAL rows without repeating unchanged report conten
   await write(['| R01 | OPEN | LANE |']);
   assert.deepEqual(await start(t, f, [], 80).done, ['HEARTBEAT']);
   await write(['| R01 | OPEN | LANE |', '| R02 | OPEN | — |']);
-  assert.deepEqual(await start(t, f, [], 80).done, [`${report}: ${line}`]);
+  assert.deepEqual(await start(t, f).done, [`${report}: ${line}`]);
   assert.deepEqual(await start(t, f, [], 80).done, ['HEARTBEAT']);
   await write(['| R03 | OPEN | unassigned |']);
-  assert.deepEqual(await start(t, f, [], 80).done, [`${report}: ${line}`]);
+  assert.deepEqual(await start(t, f).done, [`${report}: ${line}`]);
   assert.deepEqual(await start(t, f, [], 80).done, ['HEARTBEAT']);
 });
 
@@ -132,7 +136,7 @@ test('wakes on a named lane report whose PARTIAL summary leaves rows open', asyn
   assert.deepEqual(await start(t, f, [], 80).done, ['HEARTBEAT']);
   const open = '**PARTIAL.** R01 and R02 remain open.';
   await fs.writeFile(report, `# DBW-LANE\n\n${open}\n`);
-  assert.deepEqual(await start(t, f, [], 80).done, [`${report}: ${open}`]);
+  assert.deepEqual(await start(t, f).done, [`${report}: ${open}`]);
   assert.deepEqual(await start(t, f, [], 80).done, ['HEARTBEAT']);
 });
 
@@ -143,7 +147,7 @@ test('empty seen history silently baselines every current item and later deliver
   const report = path.join(f.root, 'lanes', 'lane.md');
   await fs.writeFile(report, 'STATUS: DONE\n');
   await fs.writeFile(f.board, backlog.join('\n'));
-  assert.deepEqual(await start(t, f, [], 80, false).done, ['HEARTBEAT']);
+  assert.deepEqual(await start(t, f, [], initialHeartbeat, false).done, ['HEARTBEAT']);
   const recorded = (await fs.readFile(f.seen, 'utf8')).trim().split('\n').map(JSON.parse);
   assert.deepEqual(recorded.filter((item) => item.heading).map((item) => item.heading), backlog);
   assert.deepEqual(recorded.filter((item) => item.report), [{ report, line: 'STATUS: DONE' }]);
@@ -162,7 +166,7 @@ test('wake-on-backlog opts into current board and terminal-report delivery', asy
 
 test('an initially empty board baselines once and delivers work on re-arm', async (t) => {
   const f = await fixture(t);
-  assert.deepEqual(await start(t, f, [], 80, false).done, ['HEARTBEAT']);
+  assert.deepEqual(await start(t, f, [], initialHeartbeat, false).done, ['HEARTBEAT']);
   await fs.writeFile(f.board, heading('LANE') + '\n');
   assert.deepEqual(await start(t, f, [], 10000, false).done, [heading('LANE')]);
 });
@@ -257,11 +261,11 @@ for (const type of ['CLAIM', 'RESULT']) {
     const cc = heading('Other, Programme', type, 'producer ready');
     await fs.writeFile(f.board, cc + '\n');
     const options = ['--wake-regex', 'producer ready'];
-    assert.deepEqual(await start(t, f, options, 80).done, [cc, 'HEARTBEAT']);
+    assert.deepEqual(await start(t, f, options, initialHeartbeat).done, [cc, 'HEARTBEAT']);
     assert.deepEqual(await start(t, f, options, 80).done, ['HEARTBEAT']);
     const primary = heading('Programme, Other', type, 'primary work');
     await fs.appendFile(f.board, primary + '\n');
-    assert.deepEqual(await start(t, f, [], 80).done, [primary]);
+    assert.deepEqual(await start(t, f).done, [primary]);
   });
 }
 
@@ -270,7 +274,7 @@ for (const type of ['URGENT', 'HOLD', 'LIFTED', 'RULING', 'ASK']) {
     const f = await fixture(t);
     const cc = heading('Other, Programme', type);
     await fs.writeFile(f.board, cc + '\n');
-    assert.deepEqual(await start(t, f, [], 80).done, [cc]);
+    assert.deepEqual(await start(t, f).done, [cc]);
   });
 }
 
@@ -293,7 +297,7 @@ test('a tagged broadcast wakes only watchers whose --affects matches; untagged b
   const foreign = heading('ALL leads', 'RULING', 'nl1 is slow');
   await fs.writeFile(f.board, `${foreign}\naffects: nl1, controller-disk\n- body\n`);
   // Delivered once, but it cannot end the watch: the heartbeat does.
-  assert.deepEqual(await start(t, f, ['--affects', 'nl3'], 80).done, [foreign, 'HEARTBEAT']);
+  assert.deepEqual(await start(t, f, ['--affects', 'nl3'], initialHeartbeat).done, [foreign, 'HEARTBEAT']);
   const mine = heading('ALL leads', 'HOLD', 'nl3 is full');
   await fs.appendFile(f.board, `\n${mine}\n\naffects: commit-gate, NL3\n`);
   assert.deepEqual(await start(t, f, ['--affects', 'nl3']).done, [mine]);
@@ -312,36 +316,8 @@ test('a tagged broadcast wakes only watchers whose --affects matches; untagged b
   assert.deepEqual(await start(t, f).done, [other]);
 });
 
-test('atomic prepends decode only new posts, skip unchanged sources and preserve the tail fence for appends', { timeout: 15000 }, async (t) => {
+test('manual atomic prepends and a fenced append still deliver each new heading', { timeout: 15000 }, async (t) => {
   const f = await fixture(t);
-  const report = path.join(f.root, 'lanes', 'lane.md');
-  const trace = path.join(f.root, 'reads.jsonl');
-  f.preload = path.join(f.root, 'trace.mjs');
-  await fs.writeFile(report, 'STATUS: IN_PROGRESS\n');
-  await fs.writeFile(f.preload, `
-    import fs from 'node:fs/promises';
-    import { appendFileSync } from 'node:fs';
-    const readFile = fs.readFile;
-    fs.readFile = function (file, ...args) {
-      appendFileSync(${JSON.stringify(trace)}, JSON.stringify(file) + '\\n');
-      return readFile.call(this, file, ...args);
-    };
-    const open = fs.open;
-    fs.open = async function (file, ...args) {
-      appendFileSync(${JSON.stringify(trace)}, JSON.stringify(file) + '\\n');
-      const handle = await open.call(this, file, ...args);
-      const read = handle.readFile;
-      handle.readFile = async function (...args) {
-        const bytes = await read.call(this, ...args);
-        bytes.toString = function (encoding, start = 0, end = this.length) {
-          appendFileSync(${JSON.stringify(trace)}, JSON.stringify({ file, decoded: end - start }) + '\\n');
-          return Buffer.prototype.toString.call(this, encoding, start, end);
-        };
-        return bytes;
-      };
-      return handle;
-    };
-  `);
   const ready = heading('Other, Programme', 'CLAIM', 'watching');
   const baseline = ready + '\n' + 'lasté 🚀\n'.repeat(5000) + '~~~\n';
   await fs.writeFile(f.board, baseline);
@@ -357,13 +333,10 @@ test('atomic prepends decode only new posts, skip unchanged sources and preserve
     await run.line(post);
   }
   const work = heading('Programme', 'ASK', 'new board work');
-  await fs.appendFile(f.board, heading('Programme', 'ASK', 'inside the existing fence') + '\n~~~\n' + work + '\n');
+  const appended = heading('Programme', 'ASK', 'inside the existing fence') + '\n~~~\n' + work + '\n';
+  await fs.appendFile(f.board, appended);
   assert.deepEqual(await run.done, [ready, ...posts, work]);
 
-  const reads = (await fs.readFile(trace, 'utf8')).trim().split('\n').map(JSON.parse);
-  assert.equal(reads.filter((file) => file === report).length, 1, 'unchanged report reads');
-  assert.equal(reads.filter((file) => file === f.second).length, 1, 'unchanged board reads');
-  assert.equal(reads.filter(row => row.file === f.board).reduce((sum, row) => sum + row.decoded, 0), Buffer.byteLength(board));
 });
 
 for (const opener of ['~~~', '<!--']) {
@@ -381,7 +354,7 @@ for (const opener of ['~~~', '<!--']) {
   });
 }
 
-test('append traffic reads only new board bytes and the changed report', async (t) => {
+test('appended headings respect an open fence and only the changed report is reread', async (t) => {
   const f = await fixture(t);
   const trace = path.join(f.root, 'bytes.jsonl');
   f.preload = path.join(f.root, 'trace.mjs');
@@ -433,7 +406,6 @@ test('append traffic reads only new board bytes and the changed report', async (
   assert.deepEqual(await run.done, [ready, next.trim(), changed + ': STATUS: DONE']);
   const reads = (await fs.readFile(trace, 'utf8')).trim().split('\n').map(JSON.parse);
   const bytes = file => reads.filter(([read]) => read === file).reduce((sum, [, count]) => sum + count, 0);
-  assert.equal(bytes(f.board), Buffer.byteLength(baseline + appended + next));
   assert.equal(bytes(unchanged), Buffer.byteLength('STATUS: RUNNING\n'));
   assert.equal(bytes(changed), Buffer.byteLength('STATUS: RUNNING\nSTATUS: DONE\n'));
 });
@@ -456,9 +428,196 @@ test('writer and watcher deliver tagged recipients once and wake every action re
   for (const name of ['Programme', 'LANE', 'Other']) {
     const replay = { ...f, seen: path.join(f.root, name + '.jsonl') };
     const expected = name === 'Programme' ? [ruling, claim, 'HEARTBEAT'] : [ruling, claim];
-    assert.deepEqual(await start(t, replay, ['--wake-regex', 'Railway'], 150, true, [name]).done, expected, name);
+    const heartbeat = name === 'Programme' ? initialHeartbeat : undefined;
+    assert.deepEqual(await start(t, replay, ['--wake-regex', 'Railway'], heartbeat, true, [name]).done, expected, name);
     assert.deepEqual(await start(t, replay, [], 80, true, [name]).done, ['HEARTBEAT']);
   }
+});
+
+test('active action watchers read only canonical prepends and share streamed catch-up', { timeout: 15000 }, async (t) => {
+  const f = await fixture(t);
+  const roster = path.join(f.root, '.project/plans/2026-10-26-implementation');
+  await fs.mkdir(roster, { recursive: true });
+  await fs.writeFile(path.join(roster, 'ACTIVE-LEADS.md'), '- Writer\n- Programme\n- LANE\n- Other\n');
+  const body = 'Retained background history.\n'.repeat(22000);
+  await fs.writeFile(f.board, heading('Other', 'CLAIM', 'old post') + '\n' + body);
+  const entry = path.join(f.root, 'entry.md');
+  const publish = async (...lines) => {
+    await fs.writeFile(entry, lines.join('\n') + '\n');
+    await postBoardEntry(f.board, entry, { repo: f.root });
+  };
+  await publish(heading('Other', 'CLAIM', 'seed the published board'));
+  const baselineBytes = (await fs.stat(f.board)).size;
+  const reads = path.join(f.root, 'board-reads.jsonl');
+  f.preload = path.join(f.root, 'measure.mjs');
+  await fs.writeFile(f.preload, `
+    import fs from 'node:fs/promises';
+    import { appendFileSync } from 'node:fs';
+    const open = fs.open;
+    fs.open = async function (file, ...args) {
+      const handle = await open.call(this, file, ...args);
+      if (file !== ${JSON.stringify(f.board)}) return handle;
+      for (const method of ['read', 'readFile']) {
+        const run = handle[method];
+        handle[method] = async function (...args) {
+          const value = await run.call(this, ...args);
+          appendFileSync(${JSON.stringify(reads)}, JSON.stringify(value.bytesRead ?? value.length) + '\\n');
+          return value;
+        };
+      }
+      return handle;
+    };
+  `);
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const changed = fs.watch(f.root, { signal: controller.signal });
+  const copiedScripts = path.join(f.root, 'copied-board-scripts');
+  await fs.cp(fileURLToPath(new URL('.', import.meta.url)), copiedScripts, { recursive: true });
+  const consumers = ['Programme', 'LANE'].map((name, index) => {
+    const seen = path.join(f.root, name + '.jsonl');
+    const watcherScript = index === 0 ? watcher : path.join(copiedScripts, 'watchBoard.mjs');
+    const source = { ...f, seen, watcherScript };
+    return { name, source, running: start(t, source, ['--action-only', '--affects', 'nl3'], 10000, false, [name]) };
+  });
+  const waitRecorded = async (item) => {
+    for (;;) {
+      await changed.next();
+      const records = await Promise.all(consumers.map(({ source }) => fs.readFile(source.seen, 'utf8').catch((error) => {
+        if (error.code !== 'ENOENT') throw error;
+        return '';
+      })));
+      if (records.every(history => history.includes(JSON.stringify(item) + '\n'))) return;
+    }
+  };
+  // Keep the iterator open across both synchronization points.
+  const wait = (item) => Promise.race([
+    waitRecorded(item), ...consumers.map(({ running }) => running.done.then(lines => assert.fail(`early exit: ${lines}`))),
+  ]);
+  await wait({ baseline: true });
+  const nonAction = heading('Programme (info), LANE (info)', 'CLAIM', 'quiet progress');
+  const foreign = heading('ALL leads', 'HOLD', 'other host maintenance');
+  const quiet = wait({ heading: foreign });
+  await publish(nonAction, '', foreign, 'affects: nl1');
+  await quiet;
+  const action = heading('ALL leads', 'HOLD', 'our host maintenance');
+  await publish(action, 'affects: nl3');
+  assert.deepEqual(await Promise.all(consumers.map(({ running }) => running.done)), [[action], [action]]);
+  const readSizes = async () => (await fs.readFile(reads, 'utf8')).trim().split('\n').map(Number);
+  const bytes = sizes => sizes.reduce((sum, size) => sum + size, 0);
+  const appendedBytes = (await fs.stat(f.board)).size - baselineBytes;
+  const activeReads = await readSizes();
+  assert.ok(bytes(activeReads) <= baselineBytes + consumers.length * appendedBytes,
+    'active watches read only the bytes added by the writer after the shared baseline');
+
+  for (const { name, source } of consumers) {
+    assert.deepEqual(await start(t, source, ['--action-only', '--affects', 'nl3'], 150, false, [name]).done, []);
+  }
+  const catchUpReads = (await readSizes()).slice(activeReads.length);
+  assert.ok(bytes(catchUpReads) <= baselineBytes + appendedBytes, 'fresh watchers share one catch-up read');
+  assert.ok(Math.max(...activeReads, ...catchUpReads) < Buffer.byteLength(body), 'fallback scans stream the Markdown');
+
+});
+
+test('a rearmed watcher ignores a failed replacement and resumes through truncation and rotation', { timeout: 15000 }, async (t) => {
+  const f = await fixture(t);
+  const entry = path.join(f.root, 'entry.md');
+  const publish = async (post, options) => {
+    await fs.writeFile(entry, post + '\n');
+    await postBoardEntry(f.board, entry, { repo: f.root, ...options });
+  };
+  const watch = (heartbeat = 10000) => start(t, f, ['--action-only'], heartbeat);
+  const previous = heading('Programme', 'ASK', 'committed before restart');
+  await publish(previous);
+  assert.deepEqual(await watch().done, [previous]);
+
+  const failed = heading('Programme', 'ASK', 'did not commit');
+  const rename = fs.rename;
+  fs.rename = async function (from, to) {
+    if (to === f.board) throw Object.assign(new Error('fixture refused the board replacement'), { code: 'EIO' });
+    return rename.call(this, from, to);
+  };
+  try {
+    await assert.rejects(publish(failed), /fixture refused the board replacement/);
+  } finally { fs.rename = rename; }
+  assert.deepEqual(await watch(150).done, []);
+
+  const manual = heading('LANE', 'ASK', 'present after an external truncation');
+  await fs.writeFile(f.board, manual + '\n');
+  assert.deepEqual(await watch().done, [manual]);
+  const rotated = heading('Programme', 'ASK', 'published during rotation');
+  await publish(rotated, { rotateBefore: '2026-11-03' });
+  // An unavailable derived file cannot strand the post on the committed board.
+  const routing = path.join(f.root, '.tmp', 'routing', 'BOARD.md.routing.jsonl');
+  await fs.unlink(routing);
+  await fs.mkdir(routing);
+  assert.deepEqual(await watch().done, [rotated]);
+  assert.deepEqual(await watch(150).done, []);
+});
+
+test('a same-size edit with restored mtime invalidates the shared reader snapshot', async (t) => {
+  const f = await fixture(t);
+  const before = heading('Programme', 'ASK', 'original');
+  const after = heading('Programme', 'ASK', 'amended!');
+  const time = new Date('2026-11-02T12:00:00Z');
+  await fs.writeFile(f.board, before + '\n');
+  await fs.utimes(f.board, time, time);
+  const first = await fs.stat(f.board, { bigint: true });
+  assert.deepEqual(await start(t, f, ['--action-only']).done, [before]);
+  await fs.writeFile(f.board, after + '\n');
+  await fs.utimes(f.board, time, time);
+  const edited = await fs.stat(f.board, { bigint: true });
+  assert.equal(edited.ino, first.ino);
+  assert.equal(edited.size, first.size);
+  assert.equal(edited.mtimeNs, first.mtimeNs);
+  assert.notEqual(edited.ctimeNs, first.ctimeNs);
+  assert.deepEqual(await start(t, f, ['--action-only']).done, [after]);
+});
+
+test('a growing in-place rewrite shares the rewritten heading with active and rearmed watchers', async (t) => {
+  const f = await fixture(t);
+  const previous = heading('Other, Programme', 'CLAIM', 'claimed');
+  await fs.writeFile(f.board, previous + '\n');
+  const running = start(t, f);
+  await running.line(previous);
+  const rewrite = heading('Programme', 'ASK', 'new actionable manual edit of the same inode');
+  await fs.writeFile(f.board, rewrite + '\n');
+  assert.deepEqual(await running.done, [previous, rewrite]);
+  assert.deepEqual(await start(t, { ...f, seen: f.seen + '.another' }, ['--action-only']).done, [rewrite]);
+});
+
+test('a waiting watcher can expire while the reader is alive and another recovers after its exit', { timeout: 10000 }, async (t) => {
+  const f = await fixture(t);
+  const action = heading('Programme', 'ASK', 'deliver through reader replacement');
+  await fs.writeFile(f.board, action + '\n');
+  await fs.writeFile(path.join(f.root, 'lanes', 'completed.md'), 'STATUS: DONE — old report\n');
+  f.preload = path.join(f.root, 'pause-reader.mjs');
+  await fs.writeFile(f.preload, `
+    import fs from 'node:fs/promises';
+    const open = fs.open;
+    fs.open = async function (file, ...args) {
+      if (file !== ${JSON.stringify(f.board)}) return open.call(this, file, ...args);
+      await fs.writeFile(${JSON.stringify(path.join(f.root, 'reader-pause'))}, '');
+      return new Promise(() => {});
+    };
+  `);
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const changes = fs.watch(f.root, { signal: controller.signal });
+  const paused = (async () => {
+    for await (const { filename } of changes) if (filename === 'reader-pause') return;
+  })();
+  const leader = start(t, { ...f, seen: path.join(f.root, 'leader.jsonl') }, ['--action-only']);
+  await Promise.race([paused, leader.done.then(() => assert.fail('reader exited before pausing'))]);
+  const follower = { ...f, preload: undefined };
+  assert.deepEqual(await start(t, follower, ['--action-only'], 200, false).done, []);
+  await assert.rejects(fs.access(f.seen), { code: 'ENOENT' });
+  leader.stop();
+  await assert.rejects(leader.done, /exit null/);
+  assert.deepEqual(await start(t, follower, ['--action-only'], initialHeartbeat, false).done, []);
+  assert.ok((await fs.readFile(f.seen, 'utf8')).includes(JSON.stringify({ heading: action })));
+  const next = heading('Programme', 'ASK', 'arrived after recovering');
+  await fs.appendFile(f.board, next + '\n');
+  assert.deepEqual(await start(t, follower, ['--action-only']).done, [next]);
 });
 
 test('action-only watch records an informational post silently, then delivers a new action', { timeout: 15000 }, async (t) => {
@@ -527,7 +686,7 @@ test('action-only watch exposes a terminal lane report and a watcher failure', a
   await assert.rejects(start(t, { ...f, board: missingBoard }, ['--action-only']).done, /exit 1: .*ENOENT/);
 });
 
-test('action-only watch delivers relevant broadcasts and first-addressed untagged HOLDs', async (t) => {
+test('action-only watch delivers relevant broadcasts and a first-addressed HOLD and LIFTED pair', async (t) => {
   const f = await fixture(t);
   const relevant = heading('ALL leads', 'HOLD', 'nl3 maintenance');
   const foreign = heading('ALL leads', 'HOLD', 'nl1 maintenance');
@@ -535,9 +694,17 @@ test('action-only watch delivers relevant broadcasts and first-addressed untagge
   const cc = heading('Other, Programme', 'HOLD', 'cc-only pause');
   const info = heading('Programme (info)', 'HOLD', 'informational copy');
   const action = heading('Other (info), Programme (act)', 'HOLD', 'tagged pause');
+  const release = heading('Programme, Other', 'LIFTED', 'direct pause ended');
+  const ccRelease = heading('Other, Programme', 'LIFTED', 'cc-only pause ended');
+  const infoRelease = heading('Programme (info)', 'LIFTED', 'informational release');
   await fs.writeFile(f.board, [relevant, 'affects: nl3', foreign, 'affects: nl1', first, cc, info, action, ''].join('\n'));
 
-  assert.deepEqual(await start(t, f, ['--action-only', '--affects', 'nl3'], 120).done, [relevant, first, action]);
+  assert.deepEqual(await start(t, f, ['--action-only', '--affects', 'nl3']).done, [relevant, first, action]);
+  // Release the hold through the same writer used by the orchestrators.
+  const entry = path.join(f.root, 'release.md');
+  await fs.writeFile(entry, [release, ccRelease, infoRelease, ''].join('\n'));
+  await postBoardEntry(f.board, entry, { repo: f.root });
+  assert.deepEqual(await start(t, f, ['--action-only', '--affects', 'nl3']).done, [release]);
 });
 
 test('writer refuses a semicolon between role-tagged recipients', async (t) => {

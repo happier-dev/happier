@@ -1,12 +1,12 @@
 import fs from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
-import { watch } from 'node:fs';
-import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
-import { hostname, tmpdir } from 'node:os';
-import { setTimeout as delay } from 'node:timers/promises';
+import { StringDecoder } from 'node:string_decoder';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { acquireLock } from './fileLock.mjs';
+import { boardVersion, boardWriterLockPath, publishBoardPrepend, transientBoardPath } from './boardPublication.mjs';
 
 /** The one coordination board (owner ruling 2026-11-18, "Board hygiene"). */
 export const BOARD_PATH = '.project/plans/2026-10-26-implementation/BOARD.md';
@@ -25,14 +25,6 @@ const defaultSlots = path.join(path.dirname(defaultBoard), 'SLOTS.md');
 // 117 posts in a rolling hour, rounded up to 120.
 const PRE_REPLACE_VERSIONS = 120;
 
-/**
- * The lock and the draft exist for milliseconds. Source sync ignores `.tmp`; beside the board, a
- * worker's sync tried to copy them after they were gone and refused routed commands.
- */
-function transientPath(board) {
-  return path.join(path.dirname(board), '.tmp', path.basename(board));
-}
-
 function refuseArchivedBoard(board) {
   const archived = path.sep + path.normalize(ARCHIVED_BOARD_PATH);
   if (path.resolve(board).endsWith(archived)) {
@@ -48,29 +40,85 @@ export function parseBoardHeading(heading) {
   return { sender: sender.trim(), to, entries: addresseeEntries(to), kind, subject };
 }
 
-function* boardEntries(content, continuation = {}) {
+function createBoardParser(continuation, includeBody) {
   let entry;
+  let leadingLines;
   let { fence, comment = false } = continuation;
-  for (const line of content.split(/\r?\n/u)) {
-    if (fence) {
-      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/u.exec(line)?.[1];
-      if (close?.[0] === fence[0] && close.length >= fence.length) fence = null;
-      continue;
-    }
-    if (comment || line.includes('<!--')) {
-      for (const marker of line.matchAll(/<!--|-->/gu)) comment = marker[0] === '<!--';
-      continue;
-    }
-    fence = /^ {0,3}(`{3,}|~{3,})/u.exec(line)?.[1];
-    if (fence) continue;
-    if (line.startsWith('### ')) {
-      if (entry) yield entry;
-      const parsed = parseBoardHeading(line);
-      entry = parsed ? { heading: line, ...parsed, body: [] } : undefined;
-    } else entry?.body.push(line);
+  const takeEntry = () => {
+    if (leadingLines) entry.affects = readBoardAffects(leadingLines);
+    leadingLines = undefined;
+    const complete = entry;
+    entry = undefined;
+    return complete;
+  };
+  return {
+    push(line) {
+      if (leadingLines && leadingLines.length < 3) leadingLines.push(line);
+      if (fence) {
+        const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/u.exec(line)?.[1];
+        if (close?.[0] === fence[0] && close.length >= fence.length) fence = null;
+        return;
+      }
+      if (comment || line.includes('<!--')) {
+        for (const marker of line.matchAll(/<!--|-->/gu)) comment = marker[0] === '<!--';
+        return;
+      }
+      fence = /^ {0,3}(`{3,}|~{3,})/u.exec(line)?.[1];
+      if (fence) return;
+      if (line.startsWith('### ')) {
+        const previous = takeEntry();
+        const parsed = parseBoardHeading(line);
+        if (parsed) {
+          entry = { heading: line, ...parsed };
+          if (includeBody) entry.body = [];
+          if (entry.entries.some(isAllLeads)) leadingLines = [];
+        }
+        return previous;
+      }
+      entry?.body?.push(line);
+    },
+    finish() {
+      Object.assign(continuation, { fence, comment });
+      return takeEntry();
+    },
+  };
+}
+
+function* boardEntries(content, continuation = {}, includeBody = true) {
+  const parser = createBoardParser(continuation, includeBody);
+  for (let start = 0; start <= content.length;) {
+    const newline = content.indexOf('\n', start);
+    const end = newline < 0 ? content.length : newline;
+    const entry = parser.push(content.slice(start, lineEnd(content, start, newline, end)));
+    if (entry) yield entry;
+    start = end + 1;
   }
-  Object.assign(continuation, { fence, comment });
-  if (entry) yield entry;
+  const last = parser.finish();
+  if (last) yield last;
+}
+
+const lineEnd = (content, start, newline, end) => newline > start && content[newline - 1] === '\r' ? end - 1 : end;
+
+/** Decode only one chunk and an unfinished line at a time, using the writer's Markdown parser. */
+export async function readBoardHeadingChunks(chunks) {
+  const parser = createBoardParser({}, false);
+  const decoder = new StringDecoder('utf8');
+  const headings = [];
+  let tail = '';
+  for await (const chunk of chunks) {
+    const content = tail + decoder.write(chunk);
+    let start = 0;
+    for (let newline; (newline = content.indexOf('\n', start)) !== -1; start = newline + 1) {
+      const entry = parser.push(content.slice(start, lineEnd(content, start, newline, newline)));
+      if (entry) headings.push(entry);
+    }
+    tail = content.slice(start);
+  }
+  const previous = parser.push(tail + decoder.end());
+  if (previous) headings.push(previous);
+  const last = parser.finish();
+  if (last) headings.push(last);
+  return headings;
 }
 
 export function readBoardEntries(content, continuation) {
@@ -78,7 +126,11 @@ export function readBoardEntries(content, continuation) {
 }
 
 export function readBoardHeadings(content, continuation) {
-  return Array.from(boardEntries(content, continuation), ({ body, ...heading }) => heading);
+  return [...boardEntries(content, continuation, false)];
+}
+
+function readBoardAffects(leadingLines) {
+  return /^\s*affects:\s*(.+)$/im.exec(leadingLines.join('\n').split(/^### /m)[0])?.[1].toLowerCase();
 }
 
 /** The owning lane marks a full cut explicitly. Board prose is advisory. */
@@ -294,8 +346,8 @@ function validateEntry(entry) {
   // History is deliberately not validated or rewritten.
   const headings = entry.toString('utf8').match(/^### [^\r\n]*/gm) ?? [];
   for (const heading of headings) {
-    const match = /^### \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC — (.+?) → (.+?) — (CLAIM|ASK|URGENT|RULING|HOLD|INFO) — .+$/.exec(heading);
-    if (!match) throw new Error('Use a board heading: ### YYYY-MM-DD HH:MM UTC — SENDER → ADDRESSEE — CLAIM|ASK|URGENT|RULING|HOLD — subject');
+    const match = /^### \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC — (.+?) → (.+?) — (CLAIM|ASK|URGENT|RULING|HOLD|LIFTED|INFO) — .+$/.exec(heading);
+    if (!match) throw new Error('Use a board heading: ### YYYY-MM-DD HH:MM UTC — SENDER → ADDRESSEE — CLAIM|ASK|URGENT|RULING|HOLD|LIFTED — subject');
     const [, sender, addressees, type] = match;
     if (addressees.includes(';')) throw new Error('Separate board recipients with commas.');
     if (type === 'INFO' && (sender !== 'P03-COMMIT-CHECKS' || /\(act\)/iu.test(addressees))) {
@@ -307,12 +359,12 @@ function validateEntry(entry) {
     }
     // P03 ruling 2026-11-20 09:30Z: watchers sleep through broadcasts about hosts and resources they do not use.
     const text = entry.toString('utf8');
-    const lead = text.slice(text.indexOf(heading) + heading.length).split(/\r?\n/, 4).join('\n').split(/^### /m)[0];
-    if (allLeads && !/^\s*affects:\s*\S/im.test(lead)) {
+    const leadingLines = text.slice(text.indexOf(heading) + heading.length).split(/\r?\n/, 4);
+    if (allLeads && !readBoardAffects(leadingLines)?.trim()) {
       throw new Error('Under an ALL leads heading add the line "affects: <host|resource>[, ...]" (or "affects: all" when every lead must act).');
     }
   }
-  if (headings.length === 0) throw new Error('Add a board heading with an allowed type: CLAIM, ASK, URGENT, RULING or HOLD.');
+  if (headings.length === 0) throw new Error('Add a board heading with an allowed type: CLAIM, ASK, URGENT, RULING, HOLD or LIFTED.');
 }
 
 /** OWNER-RULINGS 2026-11-18 "Board hygiene" (2)-(3) and 2026-10-31 (13): refuse posts nobody
@@ -376,92 +428,6 @@ async function screenEntry(board, entry) {
   return Buffer.from(text, 'utf8');
 }
 
-function holderIsAlive(holder) {
-  if (!Number.isSafeInteger(holder.pid) || holder.pid <= 0 || holder.hostname !== hostname()) {
-    throw new Error('Board lock has no verifiable local holder; refusing to steal it');
-  }
-  try {
-    process.kill(holder.pid, 0);
-    return true;
-  } catch (error) {
-    if (error.code === 'ESRCH') return false;
-    if (error.code === 'EPERM') return true;
-    throw error;
-  }
-}
-
-async function removeDeadLock(lockPath) {
-  try {
-    const stat = await fs.lstat(lockPath);
-    if (!stat.isDirectory()) {
-      // Migrate an exited pre-directory writer, but never guess ownership of an empty lock.
-      const pid = Number((await fs.readFile(lockPath, 'utf8')).trim());
-      if (holderIsAlive({ pid, hostname: hostname() })) return false;
-      await fs.unlink(lockPath);
-      return true;
-    }
-    const names = await fs.readdir(lockPath);
-    if (names.length === 0) {
-      await fs.rmdir(lockPath);
-      return true;
-    }
-    if (names.length !== 1 || !names[0].endsWith('.json')) {
-      throw new Error('Board lock has no verifiable holder; refusing to steal it');
-    }
-    const holderPath = path.join(lockPath, names[0]);
-    const holder = JSON.parse(await fs.readFile(holderPath, 'utf8'));
-    if (holderIsAlive(holder)) return false;
-    // Remove only this dead holder. A competing takeover can publish a new directory;
-    // its different holder filename makes rmdir fail instead of deleting the new lock.
-    await fs.unlink(holderPath);
-    await fs.rmdir(lockPath);
-    console.error(`Recovered dead board lock: ${holder.hostname}:${holder.pid}`);
-    return true;
-  } catch (error) {
-    if (['ENOENT', 'ENOTEMPTY', 'EEXIST', 'EISDIR', 'ENOTDIR'].includes(error.code)) return true;
-    throw error;
-  }
-}
-
-async function acquireLock(lockPath) {
-  const token = randomUUID();
-  const holderName = `${token}.json`;
-  const prepared = await fs.mkdtemp(`${lockPath}.`);
-  // Publish a nonempty directory atomically: there is never an ownerless creation gap.
-  await fs.writeFile(path.join(prepared, holderName), JSON.stringify({
-    pid: process.pid, hostname: hostname(), token, createdAt: new Date().toISOString(),
-  }), { flag: 'wx' });
-  // Watch before attempting the exclusive create so a release cannot be missed.
-  const watcher = watch(path.dirname(lockPath));
-  try {
-    for (;;) {
-      const controller = new AbortController();
-      const changed = once(watcher, 'change', { signal: controller.signal });
-      changed.catch(() => {});
-      try {
-        await fs.rename(prepared, lockPath);
-        return async () => {
-          // Retire the whole nonempty directory, with no ownerless release window.
-          await fs.rename(lockPath, prepared);
-          await fs.rm(prepared, { recursive: true });
-        };
-      } catch (error) {
-        if (!['EEXIST', 'ENOTEMPTY', 'ENOTDIR', 'EISDIR', 'EPERM'].includes(error.code)) throw error;
-        if (await removeDeadLock(lockPath)) continue;
-        console.error(`Waiting for board lock: ${lockPath}`);
-        // Process death produces no portable filesystem notification. Observe liveness
-        // once a second while blocked; age never authorizes taking a live holder's lock.
-        await Promise.race([changed, delay(1000, undefined, { signal: controller.signal })]);
-      } finally {
-        controller.abort();
-      }
-    }
-  } finally {
-    watcher.close();
-    await fs.rm(prepared, { recursive: true, force: true });
-  }
-}
-
 function preserveHeadings(current, output) {
   const counts = new Map();
   const headings = (bytes) => bytes.toString('latin1').match(/^#{1,6} [^\r\n]*/gm) ?? [];
@@ -496,37 +462,49 @@ async function savePreviousBoard(board, current, mode) {
 
 /** Every writer holds the board lock, so identity, size and change times observed when the board
  * was read detect an outside writer without reading the board again. */
-const sameBoardVersion = (a, b) => a.dev === b.dev && a.ino === b.ino && a.size === b.size
-  && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
+const sameBoardVersion = (a, b) => boardVersion(a) === boardVersion(b);
 
 async function readBoardUnderLock(board) {
   const handle = await fs.open(board, 'r');
   try {
-    const observed = await handle.stat();
+    const observed = await handle.stat({ bigint: true });
     const current = await handle.readFile();
-    if (current.length !== observed.size) throw new Error('Board changed outside the lock; refusing a stale replacement');
+    if (BigInt(current.length) !== observed.size) throw new Error('Board changed outside the lock; refusing a stale replacement');
     return { current, observed };
   } finally {
     await handle.close();
   }
 }
 
-async function replaceBoard(board, { current, observed }, candidate, mode, minimumBytes) {
-  const temporary = `${transientPath(board)}.${randomUUID()}.tmp`;
+async function replaceBoard(board, { current, observed }, candidate, mode, minimumBytes, prepended) {
+  const temporary = `${transientBoardPath(board)}.${randomUUID()}.tmp`;
   try {
     await fs.writeFile(temporary, candidate, { flag: 'wx', mode });
-    const written = await fs.stat(temporary);
-    if (written.size < minimumBytes || written.size !== candidate.length) {
+    const written = await fs.stat(temporary, { bigint: true });
+    if (written.size < BigInt(minimumBytes) || written.size !== BigInt(candidate.length)) {
       throw new Error('Refusing a board write that would shrink or truncate its expected bytes');
     }
     const verified = await fs.readFile(temporary);
     if (!verified.equals(candidate)) throw new Error('Board byte verification failed; board was not replaced');
     await fs.chmod(temporary, mode);
     await savePreviousBoard(board, current, mode);
-    if (!sameBoardVersion(await fs.stat(board), observed)) {
+    if (!sameBoardVersion(await fs.stat(board, { bigint: true }), observed)) {
       throw new Error('Board changed outside the lock; refusing a stale replacement');
     }
     await fs.rename(temporary, board);
+    if (prepended) {
+      // The rename changes ctime. Bind the hint to the committed file rather
+      // than the draft, and keep the committed post if hint publication fails.
+      try {
+        const after = await fs.stat(board, { bigint: true });
+        if (after.dev === written.dev && after.ino === written.ino
+          && after.size === written.size && after.mtimeNs === written.mtimeNs) {
+          await publishBoardPrepend(board, observed, after, prepended);
+        }
+      } catch (error) {
+        console.error(`Board post published, but its prepend hint is unavailable: ${error.message}`);
+      }
+    }
   } finally {
     await fs.rm(temporary, { force: true });
   }
@@ -604,9 +582,9 @@ export async function postBoardEntry(board, entryFile, { rotateBefore, repo = re
       throw new Error('Rotation cutoff must be a valid YYYY-MM-DD date or UTC ISO timestamp');
     }
   }
-  const lockPath = `${transientPath(boardPath)}.lock`;
+  const lockPath = boardWriterLockPath(boardPath);
   await fs.mkdir(path.dirname(lockPath), { recursive: true });
-  const release = await acquireLock(lockPath);
+  const { release } = await acquireLock(lockPath);
   try {
     const read = await readBoardUnderLock(boardPath);
     const { current } = read;
@@ -626,7 +604,7 @@ export async function postBoardEntry(board, entryFile, { rotateBefore, repo = re
         previous.heading.startsWith(`### ${day} `) && previous.sender === post.sender
         && previous.kind === post.kind && previous.subject === post.subject)) return;
     }
-    const mode = read.observed.mode & 0o777;
+    const mode = Number(read.observed.mode & 0o777n);
     if (rotateBefore === undefined && (dailyRotation ?? isCanonicalBoard)) {
       const day = dailyRotationDay(Date.now());
       if (!await exists(rotationArchive(boardPath, day))) {
@@ -678,7 +656,15 @@ export async function postBoardEntry(board, entryFile, { rotateBefore, repo = re
     const offset = /^### 20/m.exec(retainedBoard.toString('latin1'))?.index ?? retainedBoard.length;
     const separator = entry.length > 0 && entry.at(-1) !== 10 ? Buffer.from('\n') : Buffer.alloc(0);
     const candidate = Buffer.concat([retainedBoard.subarray(0, offset), entry, separator, retainedBoard.subarray(offset)]);
-    await replaceBoard(boardPath, read, candidate, mode, minimumBytes);
+    let prepended;
+    if (offset === 0 && retainedBoard === current && current.subarray(0, 4).equals(Buffer.from('### '))) {
+      const state = {};
+      readBoardHeadings(text, state);
+      // A prefix that opens a fence or comment can change the interpretation
+      // of the old Markdown. Recover through the same full reader in that case.
+      if (!state.fence && !state.comment) prepended = entry.length + separator.length;
+    }
+    await replaceBoard(boardPath, read, candidate, mode, minimumBytes, prepended);
   } finally {
     await release();
   }
