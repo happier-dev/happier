@@ -56,7 +56,7 @@ import type { ManagedPresetAcquireOriginV1 } from '@happier-dev/cli-common/machi
 import { prepareOriginalAccountManagedPresetAcquire, prepareOriginalAccountWorkflowPlacement } from './managedPresetOrigination';
 import { projectExternalActionManagedAdmissionV1, projectExternalActionManagedAdmissionOperandV1, projectDeploymentPreparationAdmissionV1,
   projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { isDeploymentReadCarrierAdmissionV1, isTerminalDeploymentTelemetryReadAdmissionV1, projectDeploymentTelemetryReadAdmissionV1, readDeploymentDatabaseReadAccessBindingChildV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
+import { isDeploymentReadCarrierAdmissionV1, isSessionDeploymentTelemetryReadAdmissionV1, isTerminalDeploymentTelemetryReadAdmissionV1, projectDeploymentTelemetryReadAdmissionV1, readDeploymentDatabaseReadAccessBindingChildV1, type DeploymentTelemetryReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { isManagedControllerCodecActionV1, isReviewedMachineSetupCodecV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, readTelemetryEnvironmentContentV1, sealManagedControllerActionCodecV1, type InstallationKeyPinV1, type RestrictedSessionBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { MachineContentKeyUnavailableError, resolvePublishedMachineContentCodec } from '@/api/machine/machineDataEncryptionKey';
 import { StoredMachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
@@ -1205,20 +1205,42 @@ export async function executeOriginalAccountRequesterOperation(params: Readonly<
   });
 }
 
+type TelemetryEnvironmentReader = Readonly<{ homeUrl: string; headers: Readonly<Record<string, string>>;
+  serverIdentityId: string; signal?: AbortSignal }>;
+
+/** Home lists only the Environments this reader may view. */
+async function listTelemetryEnvironments(input: TelemetryEnvironmentReader, environmentIds: readonly string[]) {
+  const transport = getActionSpec('deployments.environments.list').serverTransport;
+  if (!transport) return [];
+  const { path } = bindHomeDomainHttpRequestV1({ transport, inputSchema: DeploymentEnvironmentListInputV1Schema,
+    input: { serverId: input.serverIdentityId, environmentIds: [...environmentIds] } });
+  const response = await axios.get(`${input.homeUrl}${path}`, { headers: input.headers, maxRedirects: 0,
+    validateStatus: () => true, ...(input.signal ? { signal: input.signal } : {}) });
+  const page = DeploymentEnvironmentListResultV1Schema.safeParse(response.data);
+  return response.status === 200 && page.success && page.data.ok ? page.data.items : [];
+}
+
+/**
+ * The collector Machine that answers an Agent Session's Environment telemetry read. Undefined when the Action
+ * isn't such a read or Home lists no single collector to this reader; Home then refuses it on the Session's own Machine.
+ */
+export async function resolveSessionTelemetryCollectorMachineId(input: Readonly<{ actionId: string; input: unknown;
+  serverHttpBaseUrl: string; serverIdentityId: string; token: string; signal?: AbortSignal }>): Promise<string | undefined> {
+  const read = projectDeploymentTelemetryReadAdmissionV1(input.actionId, input.input);
+  if (!isSessionDeploymentTelemetryReadAdmissionV1(read) || read.telemetryCollector.serverId !== input.serverIdentityId) return undefined;
+  const environments = await listTelemetryEnvironments({ homeUrl: normalizeServerHttpBaseUrl(input.serverHttpBaseUrl),
+    headers: { Authorization: `Bearer ${input.token}` }, serverIdentityId: input.serverIdentityId,
+    ...(input.signal ? { signal: input.signal } : {}) }, read.telemetryCollector.environmentIds);
+  const collectors = new Set(environments.map(environment => environment.telemetryMachineId));
+  const [collector] = collectors;
+  return collectors.size === 1 && collector ? collector : undefined;
+}
+
 /** The reader's own Home header read and Artifact opener supply Environment collector pins. */
-function createTelemetryCollectorKeyPinPorts(input: Readonly<{ homeUrl: string; headers: Readonly<Record<string, string>>;
-  credentials: StoredCredentials; serverIdentityId: string; signal?: AbortSignal }>): TelemetryCollectorKeyPinPortsV1 {
+function createTelemetryCollectorKeyPinPorts(input: TelemetryEnvironmentReader & Readonly<{
+  credentials: StoredCredentials }>): TelemetryCollectorKeyPinPortsV1 {
   return {
-    listEnvironments: async environmentIds => {
-      const transport = getActionSpec('deployments.environments.list').serverTransport;
-      if (!transport) return [];
-      const { path } = bindHomeDomainHttpRequestV1({ transport, inputSchema: DeploymentEnvironmentListInputV1Schema,
-        input: { serverId: input.serverIdentityId, environmentIds: [...environmentIds] } });
-      const response = await axios.get(`${input.homeUrl}${path}`, { headers: input.headers, maxRedirects: 0,
-        validateStatus: () => true, ...(input.signal ? { signal: input.signal } : {}) });
-      const page = DeploymentEnvironmentListResultV1Schema.safeParse(response.data);
-      return response.status === 200 && page.success && page.data.ok ? page.data.items : [];
-    },
+    listEnvironments: environmentIds => listTelemetryEnvironments(input, environmentIds),
     readArtifacts: artifactIds => runWithServerHttpBaseUrl(input.homeUrl, () => {
       const artifacts = createCredentialedAccountArtifactStore(input.credentials);
       return Promise.all(artifactIds.map(id => artifacts.read(id, { ...(input.signal ? { signal: input.signal } : {}),
@@ -1228,6 +1250,19 @@ function createTelemetryCollectorKeyPinPorts(input: Readonly<{ homeUrl: string; 
       createCredentialedAccountArtifactStore(input.credentials).readKeyholdingContent(artifactId, { signal: input.signal })),
   };
 }
+
+/** An E2EE reader seals only to the collector key its Environment content pins; a plain reader needs no pin. */
+async function readTelemetryCollectorKeyPins(authorization: ExternalActionExecutionAuthorizationV1,
+  reader: Parameters<typeof createTelemetryCollectorKeyPinPorts>[0]) {
+  const admission = authorization.binding.deploymentReadAdmission;
+  return admission && 'telemetryCollector' in admission && isTelemetryCollectorKeyPinRequiredV1(authorization.binding)
+    ? await (await import('@happier-dev/deployments/telemetry')).readTelemetryCollectorKeyPinsV1(
+      admission.telemetryCollector.environmentIds, createTelemetryCollectorKeyPinPorts(reader),
+      readTelemetryEnvironmentContentV1(authorization.binding)) : undefined;
+}
+
+/** A Session collector read's one-request key stays in this process between its Home mint and its delivery. */
+const sessionTelemetryReadMaterial = new WeakMap<ExternalActionRequestEnvelope, Readonly<{ type: 'dataKey'; machineKey: Uint8Array }>>();
 
 type OriginalAccountActionPreparation = ActionExecuteResult | Readonly<{
   deliver: () => Promise<ActionExecuteResult>;
@@ -2023,12 +2058,8 @@ async function prepareOriginalAccountAction(
           if (!installationPublicKey || authorization.managedFiniteWake) return fail('admission_unavailable', 'dispatch.controller_codec');
           try {
             // The sealing owner refuses a Home-delivered key its Environment content does not pin.
-            const collectorKeyPins = telemetryRead && isTelemetryCollectorKeyPinRequiredV1(authorization.binding)
-              ? await (await import('@happier-dev/deployments/telemetry')).readTelemetryCollectorKeyPinsV1(
-                telemetryRead.telemetryCollector.environmentIds,
-                createTelemetryCollectorKeyPinPorts({ homeUrl, headers, credentials: input.credentials,
-                  serverIdentityId, ...(input.signal ? { signal: input.signal } : {}) }),
-                readTelemetryEnvironmentContentV1(authorization.binding)) : undefined;
+            const collectorKeyPins = telemetryRead ? await readTelemetryCollectorKeyPins(authorization, { homeUrl, headers,
+              credentials: input.credentials, serverIdentityId, ...(input.signal ? { signal: input.signal } : {}) }) : undefined;
             if (collectorKeyPins && !await isCurrent()) return fail('target_unavailable', 'dispatch.collector_key_pin.currentness');
             authorization = sealManagedControllerActionCodecV1({ authorization, material: controllerMaterial,
               ...(collectorKeyPins ? { collectorKeyPins } : {}),
@@ -2220,7 +2251,8 @@ async function prepareOriginalAccountAction(
  * A Home-minted root whose receiver is another Machine and has no RPC binding
  * re-enters Home's admitted-root relay, the same ingress UI and CLI roots use.
  * Home re-admits it at presentation and the receiver verifies it again; this
- * only carries the signed root and its exact envelope.
+ * only carries the signed root and its exact envelope. A Session's collector read crosses to
+ * another person's Machine with its one-request codec, never the requester's credentials.
  */
 export async function deliverAdmittedExternalActionRoot(input: Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
@@ -2235,16 +2267,20 @@ export async function deliverAdmittedExternalActionRoot(input: Readonly<{
   const fail = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode, effectAttempted: false });
   const root = input.authorization.binding;
   if (!('authentication' in root)) return fail('admission_unavailable');
-  if (root.sessionActionOrigin && root.custodianAccountId !== root.accountId) {
+  const telemetryRead = root.telemetryCollectorCodec === true;
+  if (root.sessionActionOrigin && root.custodianAccountId !== root.accountId && !telemetryRead) {
     return fail('target_unavailable');
   }
   const homeUrl = normalizeServerHttpBaseUrl(input.serverHttpBaseUrl);
-  const accountMaterial = input.envelope.v === 2 ? resolveCliAccountScopedCryptoMaterial(input.credentials) : null;
-  if (input.envelope.v === 2 && !accountMaterial) return fail('content_unavailable');
-  const material = accountMaterial ? projectExternalActionAccountMaterialV2(accountMaterial) : undefined;
+  const headers = { Authorization: `Bearer ${input.credentials.token}`, 'Content-Type': 'application/json',
+    [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' };
+  const telemetryMaterial = telemetryRead ? sessionTelemetryReadMaterial.get(input.envelope) : undefined;
+  const accountMaterial = input.envelope.v === 2 && !telemetryRead ? resolveCliAccountScopedCryptoMaterial(input.credentials) : null;
+  if (input.envelope.v === 2 && !accountMaterial && !telemetryMaterial) return fail('content_unavailable');
+  const material = telemetryMaterial ?? (accountMaterial ? projectExternalActionAccountMaterialV2(accountMaterial) : undefined);
   const actionInput = input.actionInput !== undefined
     ? input.actionInput : input.envelope.v === 1 ? input.envelope.input : undefined;
-  const consumesRequesterAccountContent = doesExternalActionConsumeRequesterAccountContentV1({
+  const consumesRequesterAccountContent = !telemetryRead && doesExternalActionConsumeRequesterAccountContentV1({
     actionId: root.actionId, input: actionInput, target: root.target,
   });
   const existingRequesterAccountContext = consumesRequesterAccountContent
@@ -2301,12 +2337,22 @@ export async function deliverAdmittedExternalActionRoot(input: Readonly<{
       return projectRequesterSealFailure(error, input.signal);
     }
   }
+  if (telemetryMaterial) {
+    const installationPublicKey = input.authorization.telemetryReadInstallationPublicKey;
+    if (!installationPublicKey) return fail('admission_unavailable');
+    try {
+      const collectorKeyPins = await readTelemetryCollectorKeyPins(authorization, { homeUrl, headers, credentials: input.credentials,
+        serverIdentityId: root.serverIdentityId, ...(input.signal ? { signal: input.signal } : {}) });
+      if (!await input.isCurrent()) return fail('target_unavailable');
+      authorization = sealManagedControllerActionCodecV1({ authorization, material: telemetryMaterial,
+        ...(collectorKeyPins ? { collectorKeyPins } : {}),
+        installationPublicKey: decodeBase64(installationPublicKey, 'base64url'), randomBytes });
+    } catch (error) { return projectRequesterSealFailure(error, input.signal); }
+  }
   const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse({ v: 1, machineId: root.machineId,
     envelope: input.envelope, executionAuthorization: authorization });
   return await deliverExternalActionRequest({ actionId: root.actionId,
-    serverHttpBaseUrl: homeUrl, body, envelope: input.envelope,
-    headers: { Authorization: `Bearer ${input.credentials.token}`, 'Content-Type': 'application/json',
-      [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' },
+    serverHttpBaseUrl: homeUrl, body, envelope: input.envelope, headers,
     ...(material ? { material, binding: { serverIdentityId: root.serverIdentityId, accountId: root.accountId,
       authentication: { kind: root.authentication.kind, tokenEpoch: root.authentication.tokenEpoch },
       actionId: root.actionId, requestId: root.requestId, target: root.target } } : {}),
@@ -2904,6 +2950,8 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
   let pendingResetStartAdmission: ExternalActionExecutionAuthorizationV1['binding']['pendingResetStartAdmission'];
   let approvalDecisionAdmission: ExternalActionExecutionAuthorizationV1['binding']['approvalDecisionAdmission'];
   let sessionActionOrigin: ExternalActionExecutionAuthorizationRequestV1['sessionActionOrigin'];
+  // Another Machine's collector opens this read with its own one-request key, as an Account read does.
+  let telemetryRead: DeploymentTelemetryReadAdmissionV1 | undefined;
   try {
     actionId = ExternalActionActionIdV1Schema.parse(input.actionId);
     pendingResetStartAdmission = actionId === 'session.pending.resetStart.set'
@@ -2943,15 +2991,20 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
       if (!Number.isSafeInteger(authentication.tokenEpoch)) return refused('preparation', 'requester_token_epoch');
       requesterIdentity = { authentication };
     }
-    if (input.accountEncryptionMode === 'e2ee') {
-      if (!input.actionCrypto) return refused('preparation', 'account_encryption_material');
+    const telemetry = sessionActionOrigin && input.sourceMachineId !== input.machineId && input.target.kind === 'machine' && !input.target.project
+      ? projectDeploymentTelemetryReadAdmissionV1(actionId, input.input) : undefined;
+    if (isSessionDeploymentTelemetryReadAdmissionV1(telemetry)) telemetryRead = telemetry;
+    const telemetryMaterial = telemetryRead ? { type: 'dataKey' as const, machineKey: randomBytes(32) } : undefined;
+    const actionCrypto = telemetryMaterial ? { material: telemetryMaterial, writePolicy: 'invocation' as const } : input.actionCrypto;
+    if (input.accountEncryptionMode === 'e2ee' || telemetryMaterial) {
+      if (!actionCrypto) return refused('preparation', 'account_encryption_material');
       envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
         binding: { serverIdentityId: input.serverIdentityId, accountId: input.accountId,
           ...('authentication' in requesterIdentity ? { authentication: {
             kind: requesterIdentity.authentication.kind, tokenEpoch: requesterIdentity.authentication.tokenEpoch,
           } } : { credentialId: requesterIdentity.credentialId }),
           actionId, requestId: input.requestId, target: input.target },
-        input: input.input, ...input.actionCrypto, randomBytes,
+        input: input.input, ...actionCrypto, randomBytes,
         // Setup-bearing Session authoring also binds the public setup presence;
         // ordinary Session authoring still inherits launch choices at agent start.
         ...(actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && (!sessionActionOrigin
@@ -2960,6 +3013,10 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
           ? { sessionSpawnAdmission: projectApiTokenSessionSpawnAdmissionV1(admitSessionSpawnNewTargetedAuthoringInputV2(SessionSpawnNewActionInputV2Schema.parse(input.input))) }
           : {}),
       });
+      if (telemetryMaterial) {
+        envelope = { ...envelope, telemetryCollectorCodec: true };
+        sessionTelemetryReadMaterial.set(envelope, telemetryMaterial);
+      }
     } else {
       const idempotencyKey = projectExternalActionRunNowIdempotencyKeyV1(actionId, input.input);
       envelope = ExternalActionRequestEnvelopeSchema.parse({
@@ -3021,6 +3078,7 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
     || binding.requestId !== input.requestId
     || !isExternalActionAuthorizationBoundToEnvelope(binding, { actionId, machineId: receiverMachineId, envelope })
     || !sameStrictJsonValue(binding.pendingResetStartAdmission, pendingResetStartAdmission)
+    || telemetryRead && (!binding.telemetryCollectorCodec || !binding.deploymentTelemetryRead)
     || !sameStrictJsonValue(binding.approvalDecisionAdmission, approvalDecisionAdmission)
     || !sameStrictJsonValue(binding.sessionActionOrigin, sessionActionOrigin)
     || !sameStrictJsonValue(binding.workflowActionOrigin, input.workflowActionOrigin)

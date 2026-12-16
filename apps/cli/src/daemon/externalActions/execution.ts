@@ -409,7 +409,8 @@ resolveServerFeaturesSnapshot?: () =>
             const serverUrl = requesterRuntime?.bootstrap.serverHttpBaseUrl ?? params.serverBaseUrl;
             // Only registered Action RPC handlers open a targeted Action packet.
             // Other roots send their original signed envelope through Home's relay.
-            if (!rpcMethod) {
+            // A collector read's codec opens only at the external Action ingress.
+            if (!rpcMethod || binding.telemetryCollectorCodec) {
               if (!context.originalActionEnvelope) {
                 return actionStartTargetUnavailableV1(context, 'credentialed_factory', 'target_binding_mismatch');
               }

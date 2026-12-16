@@ -5,7 +5,7 @@ import { configuration } from '@/configuration';
 import { fetchAccountProfile } from '@/api/accountProfile';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { prepareExternalActionRequesterAccountAuthorizationResult } from '@/api/externalActionExecutionAuthorization';
+import { prepareExternalActionRequesterAccountAuthorizationResult, resolveSessionTelemetryCollectorMachineId } from '@/api/externalActionExecutionAuthorization';
 import { projectSessionActionIssuerRefusal, type ExternalActionIssuerRefusal } from '@/api/externalActionIssuerRefusal';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -122,6 +122,12 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(params: Re
         if (!selected.ok) return selected;
         deploymentMachineId = selected.machineId;
       }
+    }
+    if (!targetMachineId && !deploymentMachineId) {
+      // The collector Machine answers the read, as every Environment telemetry read is targeted.
+      deploymentMachineId = await resolveSessionTelemetryCollectorMachineId({ actionId: operation.actionId, input: operation.input,
+        serverHttpBaseUrl, serverIdentityId: origin.serverIdentityId, token: credentials.token,
+        ...(authority.signal ? { signal: authority.signal } : {}) });
     }
     const sessionTargetFraming = readSessionActionOriginalTargetFramingV1(operation.actionId);
     let selectedMachineId = sessionTargetFraming === 'caller'

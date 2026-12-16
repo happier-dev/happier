@@ -202,7 +202,7 @@ export const RPC_ADMISSION_PREDICATES = [
     'machine_admission', 'machine_target', 'machine_home', 'machine_actor', 'machine_role',
     'machine_custodian', 'machine_installation', 'machine_request_target', 'machine_scope',
     'machine_currentness', 'machine_authority_currentness', 'request_cancelled',
-    'session_authorization', 'session_target', 'authorization_unavailable',
+    'session_authorization', 'session_action_origin', 'session_target', 'authorization_unavailable',
     'discussion_approval', 'discussion_reply_custody', 'discussion_reply_result', 'discussion_publication',
     'prepared_transfer_phase',
 ] as const;

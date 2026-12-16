@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { DeploymentReadAdmissionV1Schema, projectDeploymentReadAdmissionV1, readDeploymentReadAdmissionHomeIdV1 } from './deploymentReadAdmissionV1';
+import { DeploymentReadAdmissionV1Schema, isSessionDeploymentTelemetryReadAdmissionV1, projectDeploymentReadAdmissionV1, readDeploymentReadAdmissionHomeIdV1 } from './deploymentReadAdmissionV1';
 import { DeploymentLogsReadInputV1Schema, DeploymentLogsReadSuccessV1Schema, DeploymentHealthReadInputV1Schema } from './deploymentReadsV1';
 import { PluginUiDeploymentStageLogsReadReferenceV1Schema } from '../daemon/machineServiceLogsResource';
 import { FileSaveInputSchema } from '../actions/fileSaveActionFamily';
-import { DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1, DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1,
+import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, TELEMETRY_FUNNEL_SET_ACTION_ID_V1,
+    DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1, DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1,
     DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1,
     DATABASE_STATEMENT_RUN_ACTION_ID_V1, TELEMETRY_EVENTS_REFERRAL_CHANNELS_ACTION_ID_V1,
     TELEMETRY_EVENTS_WEB_VITALS_ACTION_ID_V1, telemetryCollectorActionSourceV1 } from '../actions/actionIdsDatabaseV1';
@@ -179,5 +180,19 @@ describe('deployment current-health read admission', () => {
         expect(DeploymentReadAdmissionV1Schema.safeParse({ actionId: 'action.invoke', action,
             environmentId: native.environmentId, targetLinkId: input.targetLinkId, expectedRevision: 4,
             expectedTargetLinkRevision: 3 }).success).toBe(false);
+    });
+});
+
+describe('Agent Session telemetry reads', () => {
+    const address = { serverId: 'home', environmentId: 'environment' };
+    it.each([
+        [DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, { source: { kind: 'environment', ...address }, id: 'query' }, true],
+        [DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, { source: { kind: 'environment', ...address } }, false],
+        [DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1, { source: { kind: 'environment', ...address } }, false],
+        [TELEMETRY_FUNNEL_SET_ACTION_ID_V1, address, false],
+    ] as const)('lets %s reach the collector from a Session only when it is declared read-only', (actionId, input, admitted) => {
+        const admission = projectDeploymentReadAdmissionV1('action.invoke', { action: parseQualifiedPluginActionId(actionId), input });
+        expect(admission).toHaveProperty('telemetryCollector.environmentIds', ['environment']);
+        expect(isSessionDeploymentTelemetryReadAdmissionV1(admission)).toBe(admitted);
     });
 });

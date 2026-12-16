@@ -63,15 +63,17 @@ import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_
     ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1,
+import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1,
     DATABASE_CAPTURE_STATUS_ACTION_ID_V1, TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1, TELEMETRY_FUNNEL_SET_ACTION_ID_V1,
     TELEMETRY_PRODUCTION_FINDING_SETUP_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { getActionSpec, projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
-import { sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1,
+    sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
 import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
 import { createExternalActionDaemonDispatchResponseV1, prepareExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions';
 import { Server } from 'socket.io';
@@ -179,13 +181,41 @@ describe('current Source deployment authority', () => {
                 expect(internalDtoParse).not.toHaveBeenCalled();
             } finally { admission.stop(); internalDtoParse.mockRestore(); }
         }, { authentication: 'real' });
+        const memberSigning = nacl.sign.keyPair();
+        const memberInstallationId = crypto.randomUUID();
+        const memberMachine = await db.machine.create({ data: {
+            id: crypto.randomUUID(), accountId: teammate.id, active: true, installationId: memberInstallationId,
+            installationPublicKey: Uint8Array.from(memberSigning.publicKey), metadata: encodePlainMachineStoredContent({}),
+        } });
+        const memberSession = await db.session.create({ data: {
+            accountId: teammate.id, tag: crypto.randomUUID(), encryptionMode: mode, metadata: 'opaque-session-metadata', active: true,
+        } });
+        await db.accessKey.create({ data: { accountId: teammate.id, machineId: memberMachine.id,
+            sessionId: memberSession.id, data: 'opaque-session-machine-key' } });
+        const memberTerminal = await auth.createToken(teammate.id, undefined, {
+            signIn: { none: 'readiness' }, kind: 'terminal', authority: 'account_automation',
+        });
+        const privateProject = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+            serverId, requestKey: crypto.randomUUID(), name: 'Private telemetry', audience: [],
+        }));
+        if (!privateProject.ok) throw new Error(privateProject.error);
+        const privateEnvironment = await db.deploymentEnvironment.create({ data: {
+            projectSourceId: privateProject.source.id, createdByAccountId: owner.id,
+            controllerMachineId: collector.id, telemetryMachineId: collector.id, protection: 'nonProduction',
+            purpose: 'standard', deployerMode: 'managers', referencedSavedSecretRevisions: [],
+            contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1,
+        } });
         const relayed: Array<{ machineId: string; installationId: string }> = [];
-        await withAuthenticatedTestApp(app => registerExternalActionRoutes(app, {
-            dispatch: async request => {
-                if (request.admittedMachine) relayed.push(request.admittedMachine);
-                return { kind: 'placement_error', code: 'target_unavailable' };
-            },
-        }), async app => {
+        await withAuthenticatedTestApp(app => {
+            app.resolveCurrentSessionMachine = async ({ accountId, sessionId }) =>
+                accountId === teammate.id && sessionId === memberSession.id ? memberMachine.id : null;
+            registerExternalActionRoutes(app, {
+                dispatch: async request => {
+                    if (request.admittedMachine) relayed.push(request.admittedMachine);
+                    return { kind: 'placement_error', code: 'target_unavailable' };
+                },
+            });
+        }, async app => {
             const route = `/v1/actions/${ACTION_INVOKE_ACTION_ID_V1}`;
             const makeRead = (accountId: string, machineId: string, operation: 'list' | 'status' | 'regression' | 'clear' | 'finding' = 'list',
                 environmentId = environment.id) => {
@@ -405,10 +435,75 @@ describe('current Source deployment authority', () => {
                     expect(internalDtoParse).not.toHaveBeenCalled();
                 } finally { admission.stop(); internalDtoParse.mockRestore(); }
             }, { authentication: 'real' });
+            const sessionCapture = (environmentId: string, captureAction: Parameters<typeof parseQualifiedPluginActionId>[0]) => {
+                const requestId = crypto.randomUUID();
+                const target = { kind: 'machine' as const, machineId: collector.id };
+                const material = { type: 'dataKey' as const, machineKey: nacl.randomBytes(32) };
+                const input = {
+                    action: parseQualifiedPluginActionId(captureAction),
+                    input: { source: { kind: 'environment', serverId, environmentId },
+                        ...(captureAction === DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1 ? { id: 'query-witness' } : {}) },
+                };
+                const envelope = { ...sealExternalActionRequestV2({
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                    material, input, randomBytes: nacl.randomBytes, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                    binding: { accountId: teammate.id, serverIdentityId: serverId, actionId: ACTION_INVOKE_ACTION_ID_V1,
+                        requestId, target, authentication: { kind: 'terminal', tokenEpoch: teammate.tokenEpoch } },
+                }), telemetryCollectorCodec: true as const };
+                const sessionActionOrigin = SessionActionRpcOriginV1Schema.parse({
+                    v: 1, requestId, sourceTurnId: 'review-native-query', callerPermissionMode: 'read-only',
+                    caller: { kind: 'session', sessionId: memberSession.id, starterDepth: 0, turnDepth: 1 },
+                });
+                const sessionActionSource = { machineId: memberMachine.id, installationId: memberInstallationId };
+                const installationProof = signMachineInstallationProof({ privateKey: memberSigning.secretKey,
+                    payload: { version: 1, accountId: teammate.id, ...sessionActionSource,
+                        externalActionOrigin: { homeId: serverId, actionId: ACTION_INVOKE_ACTION_ID_V1, requestId,
+                            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin: sessionActionOrigin } },
+                });
+                const carrier = { v: 1 as const, machineId: collector.id, envelope };
+                return { material, carrier, signedRequest: { ...carrier, sessionActionOrigin, sessionActionSource, installationProof } };
+            };
+
+            const memberList = sessionCapture(environment.id, DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1);
+            for (const request of [memberList, sessionCapture(environment.id, DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1)]) {
+                const admitted = await admit(memberTerminal, request.signedRequest);
+                expect(admitted.statusCode, admitted.body).toBe(200);
+                const { telemetryReadInstallationPublicKey, ...authorization } = ExternalActionExecutionAuthorizationV1Schema.parse(admitted.json());
+                expect(telemetryReadInstallationPublicKey).toBe(Buffer.from(collectorKey).toString('base64url'));
+                expect(authorization.binding).toMatchObject({
+                    accountId: teammate.id, custodianAccountId: owner.id, machineId: collector.id,
+                    sessionActionOrigin: request.signedRequest.sessionActionOrigin,
+                    sessionActionSource: request.signedRequest.sessionActionSource,
+                    telemetryCollectorCodec: true, deploymentTelemetryRead: [{ environmentId: environment.id }],
+                });
+                const executionAuthorization = sealManagedControllerActionCodecV1({ authorization, material: request.material,
+                    installationPublicKey: collectorKey, randomBytes: nacl.randomBytes,
+                    ...(mode === 'e2ee' ? { collectorKeyPins } : {}) });
+                const receiver = { authorization: executionAuthorization, machineId: collector.id,
+                    installationId: authorization.binding.installationId, serverIdentityId: serverId,
+                    installationPrivateKey: collectorSigning.secretKey };
+                expect(openExternalActionRequesterAccountContextV1({ ...receiver, purpose: { kind: 'external_action' } })).toBeNull();
+                expect(openManagedControllerActionCodecV1(receiver)).toStrictEqual(request.material);
+                const countBefore = relayed.length;
+                const delivered = await post(memberTerminal, route, { ...request.carrier, executionAuthorization });
+                expect(relayed.slice(countBefore), delivered.body).toMatchObject([{ machineId: collector.id, installationId: collector.installationId }]);
+            }
+            // A plain terminal root does not authorize raw Capture. With no installed Session proof,
+            // the finite telemetry binding only accepts the terminal saved-check selectors.
+            const terminalRefusal = await admit(memberTerminal, memberList.carrier);
+            expect(terminalRefusal.statusCode, terminalRefusal.body).toBe(400);
+            expect(terminalRefusal.json()).toMatchObject({ error: 'invalid_request', code: 'invalid_envelope' });
+            const memberRefusal = await admit(memberTerminal,
+                sessionCapture(privateEnvironment.id, DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1).signedRequest);
+            expect(memberRefusal.statusCode, memberRefusal.body).toBe(403);
+            expect(memberRefusal.json()).toMatchObject({ error: 'credential_scope_denied' });
+            const clearAsSession = await admit(memberTerminal, sessionCapture(environment.id, DATABASE_CAPTURE_CLEAR_ACTION_ID_V1).signedRequest);
+            expect(clearAsSession.statusCode, clearAsSession.body).toBe(400);
+            const relayCount = relayed.length;
             await db.teamMembership.delete({ where: { id: membership.id } });
             expect((await admit(readerToken, makeRead(teammate.id, collector.id).body)).statusCode).toBe(403);
             expect((await post(readerToken, route, { ...body, executionAuthorization })).statusCode).toBe(403);
-            expect(relayed).toHaveLength(2);
+            expect(relayed).toHaveLength(relayCount);
             expect((await readReceipts(regression, environment.id))?.acceptedDeploymentReceipt?.read)
                 .toStrictEqual({ environmentId: environment.id });
         }, { authentication: 'real' });

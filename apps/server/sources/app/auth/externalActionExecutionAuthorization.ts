@@ -280,9 +280,9 @@ import { SessionSystemRecordAddressSchema } from '@happier-dev/protocol/sessions
 import { SessionSystemRecordStoredUpsertRequestSchema } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
 import { isUsageSessionFactRecordAddress } from '@happier-dev/protocol/usage/usageSessionFactKinds';
 import { buildSessionMessagesPath } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
-import { projectExternalActionPendingResetStartAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isExternalActionHomeRelayAccountEligible, projectExternalActionPendingResetStartAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectExternalActionDeploymentNativeEnvelopeAdmissionV1, projectExternalActionDeploymentReadEnvelopeAdmissionV1, type DeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { isDeploymentReadCarrierAdmissionV1, isEnvironmentDatabaseAdmissionV1, isSelectedDeploymentDatabaseReadV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
+import { isDeploymentReadCarrierAdmissionV1, isEnvironmentDatabaseAdmissionV1, isSelectedDeploymentDatabaseReadV1, isSessionDeploymentTelemetryReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { SCM_REVIEWED_MARKS_KV_PREFIX, buildScmReviewedMarksKey } from '@happier-dev/protocol/scm/reviewedMarks';
 import { UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema } from '@happier-dev/protocol/usage/usageSessionEvidence';
@@ -508,12 +508,6 @@ type ExternalActionExecutionMachineAdmissionInput = ExternalActionManagedAdmissi
         driveCallerMachineId?: string | null;
     }>;
 
-export function isExternalActionHomeRelayAccountEligible(
-    binding: Pick<ExternalActionExecutionAuthorizationBindingV1, 'accountId' | 'custodianAccountId' | 'sessionActionOrigin'>,
-): boolean {
-    return !binding.sessionActionOrigin || binding.accountId === binding.custodianAccountId;
-}
-
 export type ExternalActionExecutionMachineAdmissionFacts =
     import('./externalActionManagedAdmission').ManagedActionMachineAdmissionFacts & Readonly<{
         /** Present when select read this key together with the installed carrier's current custody. */
@@ -546,7 +540,8 @@ export async function resolveExternalActionExecutionMachineAdmissionInTx(
     if (admission.kind !== 'admitted' || !input.carrier) return admission;
     const origin = input.sessionActionOrigin ?? input.executionBinding?.sessionActionOrigin;
     if (isExternalActionHomeRelayAccountEligible({ accountId: input.actorAccountId,
-        custodianAccountId: admission.custodianAccountId, sessionActionOrigin: origin })) return admission;
+        custodianAccountId: admission.custodianAccountId, sessionActionOrigin: origin,
+        telemetryCollectorCodec: input.telemetryCollectorCodec ?? input.executionBinding?.telemetryCollectorCodec })) return admission;
     // Installed Agent lifecycle Actions use the requester's Account custody.
     if (isLedSubtreeSessionLifecycleActionId(input.actionId)) return { kind: 'denied', code: 'custodian_only' };
     if (origin && input.carrier === 'select') {
@@ -758,7 +753,8 @@ async function resolveExternalActionExecutionMachineAccessInTx(
         if ((input.requesterOperationRead || options?.deploymentReadCarrierLinkGrant) && !machine?.installationPublicKey
             || telemetryRead && (input.actionId !== ACTION_INVOKE_ACTION_ID_V1
                 || input.envelope?.target?.kind !== 'machine' || input.envelope.target.machineId !== input.machineId
-                || input.envelope.target.project || input.sessionActionOrigin)
+                || input.envelope.target.project || input.sessionActionOrigin && (input.envelope.v !== 2
+                    || !isSessionDeploymentTelemetryReadAdmissionV1(input.envelope.deploymentReadAdmission)))
             || !machine?.installationId || mode?.status !== 'ready'
             || classifyMachineAvailabilityState(machine) !== 'available'
             || machine.kind === 'ephemeral_session_runner' && machine.accountId !== input.actorAccountId

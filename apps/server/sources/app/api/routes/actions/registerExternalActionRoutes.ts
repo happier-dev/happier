@@ -12,10 +12,10 @@ import { executeAdmittedHomeDomainAction } from './executeAdmittedHomeDomainActi
 import { executeHomeAccountRead, resolveHomeAccountRead } from './executeHomeAccountRead';
 import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { readExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
-import { isExternalActionManagedWakeRootV1, requiresWorkflowRequesterConfirmationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isExternalActionHomeRelayAccountEligible, isExternalActionManagedWakeRootV1, requiresWorkflowRequesterConfirmationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isWorkflowRequesterConfirmationCurrentInTx } from '@/app/workflows/workflowRequesterConfirmation';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { isExactDeploymentBuildLogCarrierAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
+import { isExactDeploymentBuildLogCarrierAdmissionV1, isSessionDeploymentTelemetryReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { isNewDeploymentOrBotWorkEnabled } from './actionFeatureAdmission';
 import { isManagedPresentUser } from '@/app/machines/managed/managedRequestAuthority';
 import { Buffer } from "node:buffer";
@@ -80,7 +80,7 @@ import { readCurrentManagedFiniteWakeCustodyInTx } from '@/app/machines/managed/
 import { verifyCurrentExternalActionPrincipal, verifyCurrentExternalActionPrincipalInTx,
     isOriginalAccountExecutionAction, isOriginalAccountHandoffAction, resolveExternalActionExecutionMachineAdmissionInTx,
     readExternalActionSessionSpawnAdmission,
-    readCurrentExternalActionHandoffBindingInTx, hasCurrentExternalActionSessionSource, isExternalActionHomeRelayAccountEligible,
+    readCurrentExternalActionHandoffBindingInTx, hasCurrentExternalActionSessionSource,
     isExternalActionAuthorizationBoundToEnvelope, projectExternalActionBoundPrincipal, readExternalActionBindingAuthority,
     hasCurrentExternalActionWorkflowOriginInTx,
     verifyWorkflowExternalActionRequesterAuthorization,
@@ -1007,7 +1007,9 @@ export function registerExternalActionRoutes(
             const telemetryCollectorCodec = body.data.envelope.v === 2 && body.data.envelope.telemetryCollectorCodec;
             if (telemetryCollectorCodec && (!deploymentReadAdmission || !('telemetryCollector' in deploymentReadAdmission)
                 || !usageCollectorParent && !('authentication' in principal)
-                || body.data.sessionActionOrigin || body.data.sessionActionSource || body.data.workflowActionOrigin
+                || (body.data.sessionActionOrigin || body.data.sessionActionSource)
+                    && !(body.data.sessionActionOrigin && body.data.sessionActionSource && isSessionDeploymentTelemetryReadAdmissionV1(deploymentReadAdmission))
+                || body.data.workflowActionOrigin
                 || body.data.envelope.pluginInvocation || body.data.envelope.managedCreationCodec)) {
                 return sendExternalActionHttpError(reply, 'invalid_envelope', body.data.envelope.requestId);
             }

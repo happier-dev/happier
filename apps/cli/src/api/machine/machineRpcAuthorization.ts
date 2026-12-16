@@ -104,6 +104,7 @@ import {
   ExternalActionExecutionAuthorizationV1Schema,
   ExternalActionDaemonDispatchRequestSchema,
   EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1,
+  isExternalActionHomeRelayAccountEligible,
   type ExternalActionExecutionAuthorizationV1,
 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isSocketRpcActionApiServerOriginAuthorizationContext } from '@happier-dev/protocol/socketRpc';
@@ -1602,6 +1603,16 @@ export async function authorizeMachineRpcRequest(
       root.machineId !== machine.machineId
     )
       return forbidden('machine_target');
+    if ((request.sessionActionOrigin || root.sessionActionOrigin)
+      && (source !== 'authenticated_home_socket'
+        || request.callerAuthority !== 'account_automation'
+        || !sameStrictJsonValue(request.sessionActionOrigin ?? null, root.sessionActionOrigin ?? null)
+        || !isExternalActionHomeRelayAccountEligible(root))) {
+      return {
+        ...forbidden('session_action_origin'),
+        failureCause: projectActionFailureCauseV1({ code: RPC_ERROR_CODES.FORBIDDEN }, 'rpc.admission.session_action_origin'),
+      };
+    }
     try {
       if (context.installationId !== machine.resolveInstallationId())
         return forbidden('machine_installation');

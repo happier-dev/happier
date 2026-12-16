@@ -19,7 +19,7 @@ import { DatabaseDeploymentServiceTargetV1Schema, DatabaseManagedDeploymentTarge
 import { DATABASE_INSIGHTS_SOURCES_READ_ACTION_ID_V1, DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1,
   isDatabaseActionIdV1, isTelemetrySavedCheckReadActionIdV1, telemetryCollectorActionSourceV1 } from '../actions/actionIdsDatabaseV1.js';
 import { DeploymentEnvironmentRefV1Schema } from './deploymentEnvironmentRefV1.js';
-import { databaseActionOperationClass } from '../actions/databaseActionMetadata.js';
+import { databaseActionMetadata, databaseActionOperationClass } from '../actions/databaseActionMetadata.js';
 import { formatQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { DatabaseAgentLevelV1Schema } from './deploymentEnvironmentDeployerV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
@@ -94,6 +94,15 @@ export type DeploymentTelemetryReadAdmissionV1 = Extract<DeploymentReadAdmission
 export function isTerminalDeploymentTelemetryReadAdmissionV1(admission: DeploymentReadAdmissionV1 | undefined): boolean {
   if (!admission || !('telemetryCollector' in admission) || admission.telemetryCollector.environmentIds.length !== 1) return false;
   return isTelemetrySavedCheckReadActionIdV1(formatQualifiedPluginActionId(admission.action));
+}
+
+/** An Agent Session reaches an Environment's collector only for an Action declared read-only. Writes keep their own path. */
+export function isSessionDeploymentTelemetryReadAdmissionV1(
+  admission: DeploymentReadAdmissionV1 | undefined,
+): admission is DeploymentTelemetryReadAdmissionV1 {
+  if (!admission || !('telemetryCollector' in admission)) return false;
+  const actionId = formatQualifiedPluginActionId(admission.action);
+  return isDatabaseActionIdV1(actionId) && databaseActionMetadata[actionId].readOnly === true;
 }
 
 /**

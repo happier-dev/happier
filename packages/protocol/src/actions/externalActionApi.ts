@@ -72,7 +72,7 @@ import { deploymentOperationForRootActionV1, isDeploymentDomainChildActionIdV1, 
   DEPLOYMENT_TARGET_UNLINK_ACTION_ID_V1, isDeploymentActionIdV1, isDeploymentNativeReadActionIdV1, isDeploymentPromoteActionIdV1, isDeploymentMembershipActionIdV1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1,
   DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { DeploymentReviewedCandidateV1Schema } from '../deployments/deploymentCandidatePublicationV1.js';
-import { DeploymentReadAdmissionV1Schema, DeploymentTelemetryReadFactsV1Schema, isDeploymentReadAdmissionActionIdV1, isDeploymentReadCarrierAdmissionV1, isTerminalDeploymentTelemetryReadAdmissionV1, projectDeploymentReadAdmissionV1,
+import { DeploymentReadAdmissionV1Schema, DeploymentTelemetryReadFactsV1Schema, isDeploymentReadAdmissionActionIdV1, isDeploymentReadCarrierAdmissionV1, isSessionDeploymentTelemetryReadAdmissionV1, isTerminalDeploymentTelemetryReadAdmissionV1, projectDeploymentReadAdmissionV1,
   type DeploymentReadAdmissionV1 } from '../deployments/deploymentReadAdmissionV1.js';
 export { DeploymentReadAdmissionV1Schema, isDeploymentNativeReadActionIdV1, isDeploymentReadActionIdV1, isDeploymentReadAdmissionActionIdV1, isDeploymentReadCarrierAdmissionV1, projectDeploymentReadAdmissionV1,
   type DeploymentReadAdmissionV1 } from '../deployments/deploymentReadAdmissionV1.js';
@@ -2043,10 +2043,13 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
   if (value.usageCollectorParent && (!value.telemetryCollectorCodec || !usageCollector)) {
     context.addIssue({ code: 'custom', path: ['usageCollectorParent'], message: 'Usage child lineage binds only its admitted collector read.' });
   }
+  // Home proves the Session's installed source before this binding carries its origin.
+  const sessionCollector = 'authentication' in value && value.sessionActionOrigin !== undefined
+    && value.sessionActionSource !== undefined && isSessionDeploymentTelemetryReadAdmissionV1(value.deploymentReadAdmission);
   if (telemetry && telemetry.serverId !== value.serverIdentityId
-    || value.telemetryCollectorCodec && (!telemetry || value.sessionActionOrigin || value.sessionActionSource || value.workflowActionOrigin
-      || value.target.kind !== 'machine' || value.target.project
-      || !usageCollector && (!('authentication' in value)
+    || value.telemetryCollectorCodec && (!telemetry || (value.sessionActionOrigin || value.sessionActionSource) && !sessionCollector
+      || value.workflowActionOrigin || value.target.kind !== 'machine' || value.target.project
+      || !usageCollector && !sessionCollector && (!('authentication' in value)
         || value.authentication.kind === 'terminal' && !isTerminalDeploymentTelemetryReadAdmissionV1(value.deploymentReadAdmission)))
     || value.deploymentTelemetryRead && (!telemetry || !sameStrictJsonValue(
       value.deploymentTelemetryRead.map(environment => environment.environmentId), telemetry.environmentIds))) {
@@ -2131,6 +2134,13 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
 })));
 export type ExternalActionExecutionAuthorizationBindingV1 = z.infer<typeof ExternalActionExecutionAuthorizationBindingV1Schema>
   & Readonly<{ deploymentNativeAdmission?: import('../deployments/deploymentCandidatePublicationV1.js').DeploymentNativeAdmissionV1 }>;
+
+/** A collector read crosses Accounts with only its one-request codec, never the Session requester's credentials. */
+export function isExternalActionHomeRelayAccountEligible(
+    binding: Pick<ExternalActionExecutionAuthorizationBindingV1, 'accountId' | 'custodianAccountId' | 'sessionActionOrigin' | 'telemetryCollectorCodec'>,
+): boolean {
+    return !binding.sessionActionOrigin || binding.accountId === binding.custodianAccountId || binding.telemetryCollectorCodec === true;
+}
 
 /** Public defaults preparation follows the original Project selection or a signed spawn's Home projection. */
 export function isExternalActionProjectSessionDefaultsReadAdmittedV1(
