@@ -6,6 +6,7 @@ import type { KnownToolDefinition } from '../_types';
 import { SubAgentRunInputV2Schema } from '@happier-dev/protocol/tools/v2/schemas';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { resolveSubagentToolPresentation } from './subAgentPresentation';
+import { presentRunFailure } from '@/components/tools/renderers/workflow/subAgentRunFailure';
 
 export const coreSubAgentRunTools = {
     SubAgentRun: {
@@ -23,6 +24,10 @@ export const coreSubAgentRunTools = {
 
             const desc = typeof opts.tool.description === 'string' ? opts.tool.description.trim() : '';
             if (desc) return desc;
+
+            // A failed Run's summary is its executor's code; its row reads the Run's own sentence.
+            const failure = presentRunFailure(opts.tool);
+            if (failure) return failure.split('\n')[0]!;
 
             const summary = typeof (opts.tool.result as any)?.summary === 'string' ? String((opts.tool.result as any).summary).trim() : '';
             if (summary) return summary;

@@ -17,14 +17,7 @@ import { t } from '@/text';
 import { toolTextBlock, type ToolDisplayTextProjector } from '../core/toolDisplayTextTypes';
 import { resolveExecutionRunVisibleMessages } from '@/sync/domains/session/subagents/visibleMessages/resolveSessionSubagentVisibleMessages';
 import { readExecutionRunIdFromToolPayload } from '@/sync/domains/session/participants/deriveExecutionRunPollingRefreshKey';
-import { presentExecutionRunResultFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
-import { resolveToolActionFailure } from '../../shell/presentation/resolveToolActionFailure';
-
-/** A failed Run's sentence: a typed cause the tool vocabulary names in words, else the Run failure's words. */
-function presentRunFailure(tool: ToolViewProps['tool']): string | null {
-    const failure = presentExecutionRunResultFailure(tool.result);
-    return failure === null ? null : resolveToolActionFailure(tool)?.summary ?? failure;
-}
+import { presentRunFailure } from './subAgentRunFailure';
 
 
 type FindingsDigest = Readonly<{
