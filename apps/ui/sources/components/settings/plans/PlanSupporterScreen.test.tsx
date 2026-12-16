@@ -46,11 +46,12 @@ vi.mock('@legendapp/list/react-native', async () => {
 });
 // The modal host and the system browser are the boundaries: the thank-you opens as a modal, and a
 // plan checkout opens in the browser.
-const modal = vi.hoisted(() => ({ show: null as null | { mock: { calls: Array<[{ props?: Record<string, unknown> }]> } }, hide: null as null | import('vitest').Mock,
+const modal = vi.hoisted(() => ({ alert: null as null | import('vitest').Mock, show: null as null | { mock: { calls: Array<[{ props?: Record<string, unknown> }]> } }, hide: null as null | import('vitest').Mock,
     confirm: null as null | import('vitest').Mock }));
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
     const mock = createModalModuleMock();
+    modal.alert = mock.spies.alert as never;
     modal.show = mock.spies.show as never;
     modal.hide = mock.spies.hide as never;
     modal.confirm = mock.spies.confirm as never;
@@ -737,6 +738,26 @@ describe('PlanSupporterScreen', () => {
         expect(shows.slice(before).map(([config]) => config.props)).toEqual([
             expect.objectContaining({ initialInterval: 'once', initialAmountMinor: 10_000 }),
         ]);
+    });
+
+    it.each([
+        ['Happier Cloud', 'web', HAPPIER_CLOUD_SERVER_URL, false],
+        ['a phone', 'ios', 'https://self-hosted.example.test', false],
+        ['a self-hosted Home', 'web', 'https://self-hosted.example.test', true],
+    ] as const)('a supporter code link on %s opens the purchase sheet only where a code can be applied', async (_place, os, serverUrl, applies) => {
+        Platform.OS = os;
+        await upsertAndActivateServer({ serverUrl });
+        respond = () => Response.json(freeOnCloud([]));
+        const shows = modal.show!.mock.calls;
+        const before = shows.length;
+        modal.alert!.mockClear();
+        const screen = await renderScreen(<PlanSupporterScreen plans={false} supporter prefilledSupporterCode={'ab12'.repeat(8)} />);
+        await flush();
+
+        expect(shows.slice(before).map(([config]) => config.props)).toEqual(applies
+            ? [expect.objectContaining({ allowCodePaste: true, prefilledCode: 'ab12'.repeat(8) })] : []);
+        expect(modal.alert!.mock.calls).toEqual(applies ? [] : [[t('planSurface.alreadySupporter'), t('planSurface.codeUnsupported')]]);
+        await screen.unmount();
     });
 
     it.each(['web', 'ios', 'android'] as const)('offers the Company / Self-Hosted Server Supporter Pass on a self-hosted server on the web only, on %s', async (os) => {

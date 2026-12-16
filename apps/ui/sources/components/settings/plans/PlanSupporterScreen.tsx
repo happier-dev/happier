@@ -56,7 +56,7 @@ import { useHostActivelyFocusedEffect } from '@/utils/runtime/useHostActivelyVie
 import { resolveLocalFeaturePolicyEnabled } from '@/sync/domains/features/featureLocalPolicy';
 import { refreshAccountPlan, useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { hasSupporterPerks } from '@/sync/domains/plans/supporterPerks';
-import { type CheckoutOpenResult, completeSupporterGitHubClaim, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
+import { type CheckoutOpenResult, canApplySupporterCode, completeSupporterGitHubClaim, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useStorage } from '@/sync/domains/state/storage';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
@@ -192,11 +192,18 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
 
     const openedPrefill = React.useRef(false);
     React.useEffect(() => {
-        if (openedPrefill.current || !(props.prefilledSupporterCode || props.showSupporterOffer) || !data?.offers?.supporter) return;
+        if (openedPrefill.current || !data) return;
+        if (props.prefilledSupporterCode && !canApplySupporterCode(data)) {
+            openedPrefill.current = true;
+            // Opening the purchase sheet here would ask someone who already paid to pay again.
+            Modal.alert(t('planSurface.alreadySupporter'), t('planSurface.codeUnsupported'));
+            return;
+        }
+        if (!(props.prefilledSupporterCode || props.showSupporterOffer) || !data.offers?.supporter) return;
         if (!canPurchaseSupporterOffer(data.offers.supporter)) return;
         openedPrefill.current = true;
         openSupporterSheet(props.prefilledSupporterCode ?? null);
-    }, [data?.offers?.supporter, openSupporterSheet, props.prefilledSupporterCode, props.showSupporterOffer]);
+    }, [data, openSupporterSheet, props.prefilledSupporterCode, props.showSupporterOffer]);
 
     const startCheckout = React.useCallback(async (
         chosenId: string, interval: PlanInterval, scope = captureActiveServerAccountScopeLifetime(), changeSubscription = false,
@@ -794,7 +801,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             {/* Bringing an existing code or a GitHub sponsorship is a browser and desktop task, never on a phone. */}
             {props.supporter && Platform.OS === 'web' ? (
                 <AlreadySupporterGroup
-                    onPasteCode={!accountBilling && !isSupporter ? showPasteSupporterCodeModal : null}
+                    onPasteCode={canApplySupporterCode(entry.data) && !isSupporter ? showPasteSupporterCodeModal : null}
                     showGitHub={!isSupporter || !contributorIdentity}
                     onGitHubOpened={markGitHubClaimOpened}
                     pending={githubClaimPending ? (

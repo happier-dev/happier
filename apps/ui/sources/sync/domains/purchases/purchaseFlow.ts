@@ -117,6 +117,11 @@ export function usesAccountBilling(data: AccountPlanEntry['data'] = getAccountPl
     return reference === undefined ? isHappierCloudServerUrl(getActiveServerSnapshot().serverUrl) : reference === 'account';
 }
 
+/** Where a supporter code can be applied: a Home that doesn't bill the Account itself, in the web or desktop app. */
+export function canApplySupporterCode(data?: AccountPlanEntry['data']): boolean {
+    return supportsHostedCheckout() && !usesAccountBilling(data);
+}
+
 function mintSupporterCode(): string {
     return Array.from(getRandomBytes(16), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }

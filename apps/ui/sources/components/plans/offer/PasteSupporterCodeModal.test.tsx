@@ -6,14 +6,19 @@ import { SUPPORTER_CODE_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/actions
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { buildUiActionDispatchRequestV1, parseClientActionDispatchResult } from '@happier-dev/protocol/actions/clientDispatchV1';
 
+import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { renderScreen } from '@/dev/testkit';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 import { ModalProvider, type CustomModalChromeConfig } from '@/modal';
 import { createUiClientActionReverseHandler } from '@/sync/ops/actions/clientActionReverseDispatch';
 import { refreshAccountPlan, resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
 
+import { t } from '@/text';
+
 import { PasteSupporterCodeModal } from './PasteSupporterCodeModal';
+import { supporterCodeApplyError } from './supporterCodeApplyCopy';
 
 const CODE = 'ab12'.repeat(8);
 const facts = { number: 9, kind: 'supporter_once', grantedAt: 1, recurringActive: false, revokedAt: null };
@@ -27,6 +32,7 @@ describe('PasteSupporterCodeModal', () => {
     let serverId: string;
     let lookups: string[] = [];
     let stored: unknown[] = [];
+    let billingReference: 'account' | 'supporter_code';
 
     beforeEach(async () => {
         Platform.OS = 'web';
@@ -39,14 +45,15 @@ describe('PasteSupporterCodeModal', () => {
         const binding = await activateStorageAccountScope({ accountId, serverId });
         disposeAccount = binding.dispose;
         const cloudId = await homes.addHome({ name: 'Cloud lookup', serverUrl: 'https://api.happier.dev', accountId: null, active: false });
-        homes.answer(serverId, 'GET /v1/account/plan', { body: {
+        billingReference = 'supporter_code';
+        homes.answer(serverId, 'GET /v1/account/plan', { select: () => ({ body: {
             plan: null,
             limits: { sessionRetentionDays: null, subagentRetentionDays: null, toolOutputRetentionDays: null, pinnedSessions: null, artifactStorageBytes: null },
             usage: { pinnedSessions: 0, artifactStorageBytes: null },
             supporter: { active: false, since: null, number: null, recurringSince: null },
             supporterRing: false,
-            offers: { baseLimits: null, graceDays: 0, plans: [], teams: null, supporter: null, portalUrl: null, billingReference: 'supporter_code' },
-        } });
+            offers: { baseLimits: null, graceDays: 0, plans: [], teams: null, supporter: null, portalUrl: null, billingReference },
+        } }) });
         lookups = [];
         stored = [];
         homes.answer(cloudId, 'POST /v1/supporter/lookup', { select: input => {
@@ -98,6 +105,31 @@ describe('PasteSupporterCodeModal', () => {
             await vi.waitFor(() => expect(stored).toEqual([{ code: CODE, facts }]));
         });
         expect(lookups).toEqual([CODE]);
+    });
+
+    it.each([
+        ['a Home that bills the Account', 'web', 'account'],
+        ['a phone', 'ios', 'supporter_code'],
+    ] as const)('refuses a code on %s with the reason, before reading it', async (_place, os, reference) => {
+        Platform.OS = os;
+        // The device keeps the Account's credential in the platform's own store, so a phone holds it there too.
+        await TokenStorage.setCredentialsForServerUrlWithRollback(
+            'https://self-hosted.example.test', { serverId },
+            { token: createAccountTokenForTests(accountId, { currentAccount: true }) },
+        );
+        billingReference = reference;
+        resetAccountPlanResourceForTests();
+        const receiver = createUiClientActionReverseHandler({ serverId, accountId, isCurrent: () => true });
+        const request = buildUiActionDispatchRequestV1({
+            actionId: SUPPORTER_CODE_APPLY_ACTION_ID_V1, input: {},
+            context: { surface: 'agent', authority: 'account_automation', serverId, runtimeAccountId: accountId },
+        });
+        const response = await receiver(request, { signal: new AbortController().signal });
+        expect(parseClientActionDispatchResult(SUPPORTER_CODE_APPLY_ACTION_ID_V1, response))
+            .toMatchObject({ ok: false, errorCode: 'supporter_code_unsupported' });
+        expect(supporterCodeApplyError('supporter_code_unsupported')).toBe(t('planSurface.codeUnsupported'));
+        expect(lookups).toEqual([]);
+        expect(stored).toEqual([]);
     });
 
     it('applies a pasted code and closes, and says why a wrong one cannot apply without leaving the field', async () => {
