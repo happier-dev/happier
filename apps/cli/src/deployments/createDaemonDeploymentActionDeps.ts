@@ -9,8 +9,7 @@ import { createActionExecuteFailureError, readActionFailureCauseV1 } from '@happ
 import { createOwnServerDataRoleBindingsForHost } from './targets/ownServer/dataRoleBindings';
 import { createDomainDnsActionsForHost } from './targets/domainDnsActionsForHost';
 import { isDeploymentDomainDnsActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { deploymentOutputValidationFailure } from './outputValidation';
-import { projectDeploymentException, projectDeploymentFailure, readHomeStorageRefusal, stripDurableDeploymentReceiptTextExcerpts } from './deploymentFailure';
+import { projectDeploymentException, projectDeploymentFailure, stripDurableDeploymentReceiptTextExcerpts } from './deploymentFailure';
 import { settleDeploymentCleanup } from './settleDeploymentCleanup';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -58,7 +57,7 @@ import { z } from 'zod/mini';
 import type { MachineVitalsSampleV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsSampleV1';
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
-import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptGetResultV1Schema, DeploymentReceiptListResultV1Schema, DeploymentReceiptResultV1Schema, DeploymentTransitionInputV1Schema, computeDeploymentTransitionRequestDigestV1, DeploymentPendingCancelInputV1Schema, DeploymentEnvironmentCreateResultV1Schema, DeploymentEnvironmentCreatePreviewV1Schema, DeploymentTargetLinksListResultV1Schema, DeploymentDomainMutationResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptGetResultV1Schema, DeploymentReceiptListResultV1Schema, DeploymentReceiptResultV1Schema, DeploymentTransitionInputV1Schema, computeDeploymentTransitionRequestDigestV1, DeploymentEnvironmentCreateResultV1Schema, DeploymentEnvironmentCreatePreviewV1Schema, DeploymentTargetLinksListResultV1Schema, DeploymentDomainMutationResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { hasDeploymentReceiptContentV1 } from '@happier-dev/protocol/deployments/deploymentHeadersV1';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { DeploymentDeployInputV1Schema } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
@@ -92,17 +91,16 @@ import { createDeploymentMemberVersionProjectionV1, deploymentDomainProbeVantage
     projectDeploymentDomainHealthFactsV1 } from '@happier-dev/deployments';
 import { normalizeStrictJsonValue, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { createRpcCallError, RpcError } from '@happier-dev/protocol/rpcErrors';
+import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import type { HostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { buildDeploymentChildMachineReadProof, callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { createExternalActionAuthorizedRequestHeaders, createExternalActionMachineRpcExecution,
-    ExternalActionInstalledMachineUnavailableSchema, isReviewedDeploymentChild, readExternalActionInstalledMachineResult,
-    readReviewedActionOperationCancelAddress } from '@/api/externalActionExecutionAuthorization';
+    ExternalActionInstalledMachineUnavailableSchema, isReviewedDeploymentChild,
+    readExternalActionInstalledMachineResult } from '@/api/externalActionExecutionAuthorization';
 import { retainLocalDeploymentChildContext } from '@/api/deploymentChildExecutionAuthorization';
 import { readHostAdmittedReviewedChildHttpProofV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { projectDeploymentChildRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRoutingV1';
-import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, rebindRequesterAccountActionContext, requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { captureRequesterCurrentnessRefusal } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { ArtifactEncryptionMaterialUnavailableError, createAccountArtifactStore, createCredentialedAccountArtifactStore, type ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
@@ -2839,57 +2837,19 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     async cancel(fresh) {
                         await fresh.assertCurrent();
                         const authorization = fresh.callerInputAuthorization;
-                        if (authorization?.binding.requesterOperationRead && authorization.requesterHttpProjection) {
-                            await cancelPendingDeploymentForHost({ context: fresh, operationId: prepared.intent.actionOperationId,
-                                scope: { accountId: authorization.binding.accountId, machineId: host.machineId },
-                                custody: { serverId: host.serverId, installationId: authorization.binding.installationId } });
-                            return;
-                        }
                         // Never substitute the accepted Deploy root or the
                         // machine custodian's bearer for this fresh requester.
-                        if (!authorization?.requesterAccountProjection || !authorization.requesterHttpProjection) return refuse('action_forbidden');
-                        const address = await readReviewedActionOperationCancelAddress({ authorization,
-                            envelope: fresh.originalActionEnvelope, signal: fresh.signal });
-                        if (!address || address.operationId !== prepared.intent.actionOperationId
-                            || address.machineId !== host.machineId
-                            || host.serverId !== authorization.binding.serverIdentityId) return refuse('action_forbidden');
-                        const currentContext = buildActionExecutorContextForRpc({ ...fresh,
-                            actionId: 'action.operations.cancel', serverId: host.serverId,
-                            runtimeAccountId: authorization.binding.accountId,
-                            externalActionTarget: authorization.binding.target });
-                        const serverId = authorization.binding.serverIdentityId;
-                        const environmentId = prepared.input.environmentId;
-                        const readPath = `/v1/deployments/environments/${encodeURIComponent(environmentId)}?serverId=${encodeURIComponent(serverId)}`;
-                        await fresh.assertCurrent();
-                        const readHeaders = await headers(currentContext, 'action.operations.cancel', { method: 'GET', path: readPath });
-                        const read = await axios.request<unknown>({ method: 'GET', url: `${host.serverHttpBaseUrl}${readPath}`,
-                            headers: readHeaders, signal: fresh.signal, validateStatus: () => true });
-                        await fresh.assertCurrent();
-                        await assertCurrent(currentContext);
-                        const readRefusal = readHomeStorageRefusal(read);
-                        if (readRefusal) throw createRpcCallError(readRefusal);
-                        const metadata = DeploymentEnvironmentGetResultV1Schema.parse(read.data);
-                        if (!metadata.ok) return refuse(metadata.error);
-                        if (read.status < 200 || read.status >= 300 || metadata.environment.id !== environmentId) return refuse(deploymentOutputValidationFailure('deployments.pending.cancel', undefined));
-                        if (!metadata.environment.capabilities.deploy) return refuse('deployment_access_denied');
-                        if (!metadata.pendingDeploy) return;
-                        if (!isDeepStrictEqual(metadata.pendingDeploy, prepared.input.pendingDeploy)) return refuse('deployment_conflict');
-                        const body = DeploymentPendingCancelInputV1Schema.parse({ serverId, environmentId,
-                            expectedRevision: metadata.environment.revision, actionOperationId: prepared.intent.actionOperationId,
-                            pendingDeploy: prepared.input.pendingDeploy });
-                        const path = `/v1/deployments/environments/${encodeURIComponent(environmentId)}/pending/cancel`;
-                        await fresh.assertCurrent();
-                        const requestHeaders = await headers(currentContext, 'action.operations.cancel', { method: 'POST', path, body });
-                        const response = await axios.request<unknown>({ method: 'POST', url: `${host.serverHttpBaseUrl}${path}`,
-                            headers: requestHeaders, data: body, signal: fresh.signal, validateStatus: () => true });
-                        await fresh.assertCurrent();
-                        await assertCurrent(currentContext);
-                        const cancelRefusal = readHomeStorageRefusal(response);
-                        if (cancelRefusal) throw createRpcCallError(cancelRefusal);
-                        const cleared = DeploymentEnvironmentCreateResultV1Schema.parse(response.data);
-                        if (!cleared.ok) return refuse(cleared.error);
-                        if (response.status < 200 || response.status >= 300 || cleared.environmentId !== environmentId
-                            || cleared.revision !== metadata.environment.revision + 1) return refuse(deploymentOutputValidationFailure('deployments.pending.cancel', undefined));
+                        if (!authorization?.requesterHttpProjection) return refuse('action_forbidden');
+                        const ownerAccountId = context.externalActionExecutionAuthorization?.binding.accountId
+                            ?? context.runtimeAccountId ?? readAccountIdFromToken(host.credentials.token);
+                        const installationId = readInstallationIdentityIfExistsSync()?.installationId;
+                        if (!ownerAccountId || !installationId) return refuse('action_forbidden');
+                        await cancelPendingDeploymentForHost({
+                            context: fresh,
+                            operationId: prepared.intent.actionOperationId,
+                            scope: { accountId: ownerAccountId, machineId: host.machineId },
+                            custody: { serverId: host.serverId, installationId },
+                        });
                     },
                     async resume(): Promise<ReturnType<typeof DeploymentReceiptResultV1Schema.parse> | ActionExecuteFailure> {
                         if (!host.executePreparedPendingDeploy) return failure('unsupported_action');

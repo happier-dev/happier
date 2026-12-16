@@ -113,9 +113,9 @@ it('re-admits an encrypted cold pending intent through compact Deploy and clears
             if (request.method === 'POST' && path.endsWith('/secret-launch-admission')) return {
                 status: 200, data: { ok: true, grants: [] },
             };
-            if (request.method === 'POST' && path.endsWith('/pending/cancel')) {
+            if (request.method === 'POST' && path === '/v1/deployments/pending/cancel') {
                 clears.push(request.body); pendingDeploy = undefined; revision++;
-                return { status: 200, data: { ok: true, environmentId: environment.id, revision } };
+                return { status: 200, data: { kind: 'requested' } };
             }
             const name = `${request.method} ${path}`;
             unmatched.set(name, (unmatched.get(name) ?? 0) + 1);
@@ -174,8 +174,7 @@ it('re-admits an encrypted cold pending intent through compact Deploy and clears
         expect(writes).toHaveLength(1);
         expect(writes[0]).toMatchObject({ pendingDeploy: retained, requestKey: input.requestKey, actionOperationId: operationId });
         expect(await fixture.cancel(operationId), JSON.stringify(fixture.diagnostics)).toEqual({ kind: 'requested' });
-        expect(clears).toEqual([{ serverId, environmentId: environment.id, expectedRevision: revision - 1,
-            actionOperationId: operationId, pendingDeploy: retained }]);
+        expect(clears).toEqual([{ serverId, machineId, operationId }]);
         expect(pendingDeploy).toBeUndefined();
         await expect(operations.runner.waitForTerminal(scope, operationId, undefined, true)).resolves.toMatchObject({ state: 'cancelled' });
         expect((await docker.readInvocations()).some(call => call.args.includes('up'))).toBe(false);
