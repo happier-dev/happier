@@ -3417,6 +3417,7 @@ const actionFamilyTranslations = { ca: translated({
             project_workers: "Treballadors del projecte",
             operation_output: "Sortida de l’operació",
             workflow_event_catalog: "Esdeveniments del flux de treball",
+            automation_schedule: "Horaris d’automatització",
             filesystem: "Fitxers",
             diagnostics: "Diagnòstic",
             usage_sources: "Fonts d’ús",

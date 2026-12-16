@@ -1563,8 +1563,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         starWithCount: ({ count }: { count: string }) => `加星 · ${count}`,
         starOnGitHub: "在 GitHub 上為 Happier 加星",
         starredOnGitHub: "已在 GitHub 加星，謝謝！",
-    planInterval: planIntervalTranslations['zh-Hant'],
     },
+    planInterval: planIntervalTranslations['zh-Hant'],
     planSurface: {
         publishGitHubLogin: '公開我的 GitHub 使用者名稱，以便使用 Supporter 標籤',
         estimatedBeforeTax: "稅前估算",
@@ -11148,6 +11148,10 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         openHint: '開啟瀏覽器。',
         openDisabledA11y: '瀏覽器不可用',
         targetSwitcher: {
+            allGroups: '所有分頁群組',
+            managedOn: ({ machine }: { machine: string }) => `${machine} 上的乾淨設定檔 · 沒有已儲存的登入`,
+            noGroupYet: '還沒有群組 · 將為此工作階段開啟一個',
+            cleanProfile: '乾淨設定檔',
             userBrowserTitle: '你的 Chrome 分頁群組（已登入）',
             userBrowserConsequence:
                 '在彩色的 happier 分頁群組中使用你已登入的分頁。',

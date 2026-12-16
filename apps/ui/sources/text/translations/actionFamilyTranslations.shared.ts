@@ -79,6 +79,7 @@ export const english = {
         project_workers: "Project workers",
         operation_output: "Operation output",
         workflow_event_catalog: "Workflow events",
+        automation_schedule: "Automation schedules",
         filesystem: "Files",
         diagnostics: "Diagnostics",
         usage_sources: "Usage sources",

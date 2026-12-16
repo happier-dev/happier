@@ -13417,6 +13417,10 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     openHint: 'Ouvre le navigateur.',
     openDisabledA11y: 'Navigateur indisponible',
     targetSwitcher: {
+      allGroups: 'Tous les groupes d’onglets',
+      managedOn: ({ machine }: { machine: string }) => `Profil vierge sur ${machine} · aucune connexion enregistrée`,
+      noGroupYet: 'Pas encore de groupe · en ouvre un pour cette session',
+      cleanProfile: 'Profil vierge',
       userBrowserTitle: 'Votre groupe d’onglets Chrome (Connecté)',
       userBrowserConsequence:
         'Utilise vos onglets connectés dans un groupe d’onglets happier coloré.',

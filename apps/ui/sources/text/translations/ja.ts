@@ -13879,6 +13879,10 @@ localTailscale: {
     openHint: 'ブラウザーを開きます。',
     openDisabledA11y: 'ブラウザーは利用できません',
     targetSwitcher: {
+      allGroups: 'すべてのタブグループ',
+      managedOn: ({ machine }: { machine: string }) => `${machine} のクリーンプロファイル · 保存済みログインなし`,
+      noGroupYet: 'グループはまだありません · このセッション用に開きます',
+      cleanProfile: 'クリーンプロファイル',
       userBrowserTitle: '自分の Chrome タブグループ（ログイン済み）',
       userBrowserConsequence:
         '色付きの happier タブグループ内でログイン済みのタブを使用します。',

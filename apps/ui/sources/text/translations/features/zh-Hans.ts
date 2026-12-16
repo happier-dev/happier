@@ -3320,6 +3320,7 @@ const actionFamilyTranslations = { 'zh-Hans': translated({
             project_workers: "项目工作节点",
             operation_output: "操作输出",
             workflow_event_catalog: "工作流事件",
+            automation_schedule: "自动化计划",
             filesystem: "文件",
             diagnostics: "诊断",
             usage_sources: "用量来源",

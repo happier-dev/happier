@@ -13696,6 +13696,10 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     openHint: 'Abre o navegador.',
     openDisabledA11y: 'Navegador indisponível',
     targetSwitcher: {
+      allGroups: 'Todos os grupos de separadores',
+      managedOn: ({ machine }: { machine: string }) => `Perfil limpo em ${machine} · sem sessões guardadas`,
+      noGroupYet: 'Ainda sem grupo · abre um para esta sessão',
+      cleanProfile: 'Perfil limpo',
       userBrowserTitle: 'O seu grupo de separadores do Chrome (Sessão iniciada)',
       userBrowserConsequence:
         'Usa os seus separadores com sessão iniciada dentro de um grupo de separadores colorido do happier.',

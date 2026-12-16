@@ -3375,6 +3375,7 @@ const actionFamilyTranslations = { ja: translated({
             project_workers: "プロジェクトワーカー",
             operation_output: "操作の出力",
             workflow_event_catalog: "ワークフローイベント",
+            automation_schedule: "自動化のスケジュール",
             filesystem: "ファイル",
             diagnostics: "診断",
             usage_sources: "使用状況の取得元",

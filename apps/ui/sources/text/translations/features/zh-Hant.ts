@@ -3341,6 +3341,7 @@ const actionFamilyTranslations = { 'zh-Hant': translated({
             project_workers: "專案工作節點",
             operation_output: "操作輸出",
             workflow_event_catalog: "工作流程事件",
+            automation_schedule: "自動化排程",
             filesystem: "檔案",
             diagnostics: "診斷",
             usage_sources: "用量來源",

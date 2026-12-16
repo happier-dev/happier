@@ -3428,6 +3428,7 @@ const actionFamilyTranslations = { ru: translated({
             project_workers: "Рабочие машины проекта",
             operation_output: "Вывод операции",
             workflow_event_catalog: "События рабочего процесса",
+            automation_schedule: "Расписания автоматизаций",
             filesystem: "Файлы",
             diagnostics: "Диагностика",
             usage_sources: "Источники использования",

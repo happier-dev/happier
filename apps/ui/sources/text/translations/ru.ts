@@ -13435,6 +13435,10 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
     openHint: 'Открывает браузер.',
     openDisabledA11y: 'Браузер недоступен',
     targetSwitcher: {
+      allGroups: 'Все группы вкладок',
+      managedOn: ({ machine }: { machine: string }) => `Чистый профиль на ${machine} · без сохранённых входов`,
+      noGroupYet: 'Группы пока нет · откроет её для этой сессии',
+      cleanProfile: 'Чистый профиль',
       userBrowserTitle: 'Ваша группа вкладок Chrome (вход выполнен)',
       userBrowserConsequence:
         'Использует ваши вкладки с выполненным входом внутри цветной группы вкладок happier.',

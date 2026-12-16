@@ -13463,6 +13463,10 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         openHint: 'Öffnet den Browser.',
         openDisabledA11y: 'Browser nicht verfügbar',
         targetSwitcher: {
+            allGroups: 'Alle Tabgruppen',
+            managedOn: ({ machine }: { machine: string }) => `Sauberes Profil auf ${machine} · keine gespeicherten Anmeldungen`,
+            noGroupYet: 'Noch keine Gruppe · öffnet eine für diese Sitzung',
+            cleanProfile: 'Sauberes Profil',
             userBrowserTitle: 'Deine Chrome-Tabgruppe (Angemeldet)',
             userBrowserConsequence:
                 'Nutzt deine angemeldeten Tabs in einer farbigen happier-Tabgruppe.',

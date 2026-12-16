@@ -3312,6 +3312,7 @@ const actionFamilyTranslations = { es: translated({
             project_workers: "Trabajadores del proyecto",
             operation_output: "Salida de la operación",
             workflow_event_catalog: "Eventos del flujo de trabajo",
+            automation_schedule: "Horarios de automatización",
             filesystem: "Archivos",
             diagnostics: "Diagnóstico",
             usage_sources: "Fuentes de uso",

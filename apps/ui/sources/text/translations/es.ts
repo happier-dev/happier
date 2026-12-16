@@ -13579,6 +13579,10 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     openHint: 'Abre el navegador.',
     openDisabledA11y: 'Navegador no disponible',
     targetSwitcher: {
+      allGroups: 'Todos los grupos de pestañas',
+      managedOn: ({ machine }: { machine: string }) => `Perfil limpio en ${machine} · sin sesiones guardadas`,
+      noGroupYet: 'Aún sin grupo · abre uno para esta sesión',
+      cleanProfile: 'Perfil limpio',
       userBrowserTitle: 'Tu grupo de pestañas de Chrome (Con sesión iniciada)',
       userBrowserConsequence:
         'Usa tus pestañas con sesión iniciada dentro de un grupo de pestañas de color de happier.',

@@ -13804,6 +13804,10 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     openHint: 'Apre il browser.',
     openDisabledA11y: 'Browser non disponibile',
     targetSwitcher: {
+      allGroups: 'Tutti i gruppi di schede',
+      managedOn: ({ machine }: { machine: string }) => `Profilo pulito su ${machine} · nessun accesso salvato`,
+      noGroupYet: 'Ancora nessun gruppo · ne apre uno per questa sessione',
+      cleanProfile: 'Profilo pulito',
       userBrowserTitle: 'Il tuo gruppo di schede Chrome (Con accesso)',
       userBrowserConsequence:
         'Usa le tue schede con accesso effettuato in un gruppo di schede happier colorato.',
