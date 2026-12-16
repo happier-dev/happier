@@ -82,7 +82,7 @@ describe('Cloud environment fields', () => {
             requiredKey: 'required',
             fields: [{ key: 'id', labelKey: 'environment', kind: 'text' as const, testId: 'third-agent-environment-id' }],
             selection: { kind: 'savedId' as const },
-            options: { actionId, fieldPath },
+            options: { actionId, fieldPath } as const,
         };
         const discovery = { serverId: 'home', accountId: 'requester', machineId: 'machine' };
         const onSelection = vi.fn();
