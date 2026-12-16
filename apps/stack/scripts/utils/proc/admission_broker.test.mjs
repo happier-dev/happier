@@ -2247,13 +2247,23 @@ test('a head outside achievable host memory still reports its host threshold and
 });
 
 test('completed slots retain sampled RSS peaks by class without extra process walks or status disclosure', linux, async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
   let rssKiB = 17;
   let reads = 0;
-  const { root, broker } = await fixture(t, { readSlotMemoryPeakBytes: pid => pid === process.pid ? 67 * 1024 : null, readProcesses: () => {
-    reads += 1;
-    return new Map([[process.pid, { pid: process.pid, parentPid: 1, rssKiB, pssKiB: 3 }]]);
-  } });
-  const first = await acquire(root, 20, t, { className: 'source-bundle' });
+  const completionObserved = Promise.withResolvers();
+  const { root, broker } = await fixture(t, {
+    readSlotMemoryPeakBytes: pid => {
+      if (pid !== process.pid) return null;
+      completionObserved.resolve();
+      return 67 * 1024;
+    },
+    readProcesses: () => {
+      reads += 1;
+      return new Map([[process.pid, { pid: process.pid, parentPid: 1, rssKiB, pssKiB: 3 }]]);
+    },
+  });
+  const first = await acquire(root, 20, t, { className: 'source-bundle', component: '.', entry: 'node sampled-completion.mjs' });
   const held = await first.admit();
   const second = await acquire(root, 1, t, { pid: 999999 });
   await second.admit();
@@ -2268,7 +2278,12 @@ test('completed slots retain sampled RSS peaks by class without extra process wa
     });
     t.after(() => watcher.close());
   });
+  now += 1_000;
+  const terminalObservedAt = now;
   await held.report({ kind: 'slot-completed', status: 137 });
+  await completionObserved.promise;
+  now += 500;
+  await held.report({ kind: 'slot-completed', status: 0, cpuMilliCores: 1000 });
   await held.release();
   await recorded;
   const rows = (await readFile(join(root, 'completed-slot-memory.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
@@ -2280,7 +2295,15 @@ test('completed slots retain sampled RSS peaks by class without extra process wa
   assert.equal(rows[0].method, 'broker-event-sampled-tree-rss');
   assert.ok(rows[0].maxGapMs >= 0);
   assert.ok(reads <= before + 1, 'completion reuses samples; only the existing release observation may walk processes');
-  assert.deepEqual(Object.keys(rows[0]).sort(), ['cgroupMemoryPeakBytes', 'className', 'completedAt', 'floorKiB', 'maxGapMs', 'method', 'peakRssKiB', 'samples'].sort());
+  assert.equal(rows[0].executionId, held.admitted.slotId);
+  assert.equal(rows[0].admittedAt, held.admitted.admittedAt);
+  assert.equal(rows[0].exitCode, 137);
+  assert.equal(rows[0].terminalObservedAt, terminalObservedAt);
+  assert.equal(Date.parse(rows[0].completedAt), now);
+  assert.deepEqual(Object.keys(rows[0]).sort(), ['admittedAt', 'cgroupMemoryPeakBytes', 'className', 'completedAt',
+    'executionId', 'exitCode', 'floorKiB', 'maxGapMs', 'method', 'peakRssKiB', 'samples', 'terminalObservedAt'].sort());
+  await assert.rejects(lstat(join(root, 'identity-durations.json')), { code: 'ENOENT' });
+  await assert.rejects(lstat(join(root, 'identity-kernel-peaks.json')), { code: 'ENOENT' });
 });
 
 test('identity keys on component and entry, never the argument list; unrecorded identities use typical related history', linux, async t => {
@@ -2660,6 +2683,7 @@ for (const status of [0, 1]) {
       const key = JSON.stringify([identity.className, identity.component, identity.entry, identity.projects]);
       const history = join(root, 'identity-durations.json');
       await writeFile(history, '{}');
+      const admittedAt = now;
       const started = Promise.withResolvers();
       const finish = Promise.withResolvers();
       const task = runAdmittedTask({ root, repoDir: root, env: {}, floorKiB: 60, ...identity }, () => {
@@ -2682,8 +2706,31 @@ for (const status of [0, 1]) {
       while ((await requestAdmissionSample(root)).activeCount !== 0) await new Promise(setImmediate);
       const saved = JSON.parse(await readFile(history, 'utf8'));
       assert.deepEqual(saved[key], status === 0 ? [3_000] : undefined);
+      const record = JSON.parse((await readFile(join(root, 'completed-slot-memory.jsonl'), 'utf8')).trim());
+      assert.match(record.executionId, /^[a-f0-9-]{36}$/);
+      assert.equal(record.admittedAt, admittedAt);
+      assert.equal(record.exitCode, status);
+      assert.equal(record.terminalObservedAt, now);
     });
 }
+
+test('a retained legacy holder reports an exit without inventing its admission time', linux, async t => {
+  const { root, broker, sampleResources } = await fixture(t);
+  const held = await (await acquire(root, 20, t)).admit();
+  await broker.close();
+  const replacement = createAdmissionBroker({ root, sampleResources });
+  t.after(() => replacement.close());
+  await replacement.start();
+  await held.report({ kind: 'slot-identity', className: 'validation' });
+  await held.report({ kind: 'slot-completed', status: 0 });
+  await held.release();
+  while ((await requestAdmissionSample(root)).activeCount !== 0) await new Promise(setImmediate);
+  const record = JSON.parse((await readFile(join(root, 'completed-slot-memory.jsonl'), 'utf8')).trim());
+  assert.equal(record.exitCode, 0);
+  assert.ok(Number.isSafeInteger(record.terminalObservedAt));
+  assert.ok(!Object.hasOwn(record, 'admittedAt'));
+  assert.ok(!Object.hasOwn(record, 'executionId'));
+});
 
 test('working-set reads use anon, shmem and kernel and ignore the file cache and lifetime peak', linux, () => {
   const scope = `/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/happier.slice/happier-jobs.slice/happier-jobs-123-fixture.scope`;
@@ -3762,7 +3809,9 @@ test('broker restart recovers live kernel slots and closes release them without 
 });
 
 test('a killed holder releases its slot and leaves no slot socket file behind', linux, async t => {
-  const { root, broker } = await fixture(t);
+  const { root, broker } = await fixture(t, {
+    readProcesses: () => new Map([[process.pid, { pid: process.pid, parentPid: 1, rssKiB: 41 }]]),
+  });
   const client = await acquire(root, 60, t);
   const reserved = await client.next();
   assert.equal(reserved.kind, 'reserved');
@@ -3773,13 +3822,23 @@ test('a killed holder releases its slot and leaves no slot socket file behind', 
   t.after(() => holder.kill('SIGKILL'));
   await once(holder.stdout, 'data');
   client.socket.write(JSON.stringify({ kind: 'ready' }) + '\n');
-  assert.equal((await client.next()).kind, 'admitted');
+  const admitted = await client.next();
+  assert.equal(admitted.kind, 'admitted');
+  const observer = await acquire(root, 1, t, { pid: 999999 });
+  assert.equal((await observer.next()).kind, 'reserved');
+  observer.socket.destroy();
   holder.kill('SIGKILL');
   await once(holder, 'exit');
   while (broker.status().activeCount !== 0) await new Promise(resolve => setImmediate(resolve));
   assert.equal(broker.status().reservedMemoryKiB, 0);
   await assert.rejects(lstat(reserved.slotAddress), { code: 'ENOENT' },
     'a released slot leaves no socket file that a filesystem census could count as held');
+  const record = JSON.parse((await readFile(join(root, 'completed-slot-memory.jsonl'), 'utf8')).trim());
+  assert.equal(record.peakRssKiB, 41);
+  assert.equal(record.executionId, admitted.slotId);
+  assert.equal(record.admittedAt, admitted.admittedAt);
+  assert.ok(!Object.hasOwn(record, 'exitCode'));
+  assert.ok(!Object.hasOwn(record, 'terminalObservedAt'));
 });
 
 test('status projects a new arrival\'s start by simulating the queue against achievable capacity', linux, async t => {

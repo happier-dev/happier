@@ -583,7 +583,7 @@ export function createAdmissionBroker({ root,
   }
   function recordIdentityResources(slot) {
     const memoryKey = slot.workingSetIdentity && identityKey(slot.workingSetIdentity);
-    const cpuKey = slot.succeeded && slot.cpuMilliCores && cpuHistoryKey(slot.identityKey);
+    const cpuKey = slot.exitCode === 0 && slot.cpuMilliCores && cpuHistoryKey(slot.identityKey);
     if (!memoryKey && !cpuKey) return;
     const peaks = recordedIdentityPeaks();
     const append = (key, sample) => peaks.set(key, [...(peaks.get(key) ?? []), sample].slice(-IDENTITY_PEAK_WINDOW));
@@ -1373,6 +1373,8 @@ export function createAdmissionBroker({ root,
       try {
         appendFileSync(join(root, 'completed-slot-memory.jsonl'), JSON.stringify({
           className: slot.className, resourceClass: slot.resourceClass, projects: identityProjects(slot),
+          executionId: slot.slotId, admittedAt: slot.admittedAt,
+          exitCode: slot.exitCode, terminalObservedAt: slot.terminalObservedAt,
           floorKiB: slot.floorKiB, peakRssKiB: slot.peakRssKiB ?? null,
           cgroupMemoryPeakBytes,
           ...(isCoherence(slot) ? { coherenceScope: isScopedCoherence(slot) ? 'scoped' : 'full' } : {}),
@@ -1388,7 +1390,7 @@ export function createAdmissionBroker({ root,
     if (slot.admitted && !slot.recovered) {
       try { recordIdentityResources(slot); } catch (error) { recordFailure(error); }
     }
-    if (slot.succeeded && slot.identityKey && (slot.admitted || slot.recovered) && Number.isFinite(slot.admittedAt)) {
+    if (slot.exitCode === 0 && slot.identityKey && (slot.admitted || slot.recovered) && Number.isFinite(slot.admittedAt)) {
       try { recordIdentityDuration(slot.identityKey, Math.max(1, Date.now() - slot.admittedAt)); } catch (error) { recordFailure(error); }
     }
     await releaseDecision();
@@ -1858,19 +1860,17 @@ export function createAdmissionBroker({ root,
       }
       if (metadata.kind === 'slot-completed') {
         if (Number.isSafeInteger(metadata.status)) enqueue(() => {
-          if (!slot.judgmentFinished) {
-            slot.cgroupMemoryPeakBytes = readSlotMemoryPeakBytes(slot.pid);
-            const finishedAt = Date.now();
-            pruneFinished(finishedAt);
-            recentlyFinished.push({ ...(slot.judgment ?? queueJudgment()), finishedAt });
-            slot.judgmentFinished = true;
-            refreshStallObservation();
-          }
-          if (metadata.status === 0) {
-            slot.succeeded = true;
-            if (Number.isSafeInteger(metadata.cpuMilliCores) && metadata.cpuMilliCores > 0) {
-              slot.cpuMilliCores = metadata.cpuMilliCores;
-            }
+          if (slot.judgmentFinished) return;
+          slot.cgroupMemoryPeakBytes = readSlotMemoryPeakBytes(slot.pid);
+          const finishedAt = Date.now();
+          pruneFinished(finishedAt);
+          recentlyFinished.push({ ...(slot.judgment ?? queueJudgment()), finishedAt });
+          slot.exitCode = metadata.status;
+          slot.terminalObservedAt = finishedAt;
+          slot.judgmentFinished = true;
+          refreshStallObservation();
+          if (slot.exitCode === 0 && Number.isSafeInteger(metadata.cpuMilliCores) && metadata.cpuMilliCores > 0) {
+            slot.cpuMilliCores = metadata.cpuMilliCores;
           }
         });
         return;

@@ -806,6 +806,16 @@ the job cgroup's lifetime `memory.peak` as `cgroupMemoryPeakBytes`, including
 on failed completion when the scope is still readable. An unavailable peak
 is `null`. Existing sampled RSS and working-set fields keep their own units
 and sampling semantics.
+
+In 0.3 development, `completedAt` records when the slot was released. Join
+memory rows to grant provenance by host and `executionId`. When `admittedAt`
+and `terminalObservedAt` are both known and in order, their difference in
+milliseconds measures grant to broker-observed completion, including launch
+setup and any delay delivering the completion frame. `exitCode` comes from
+that frame. A missing frame or missing recovery metadata leaves the
+corresponding values unknown. Use grant provenance to count grants even when
+a slot has no memory row.
+
 Shared source bundle workers release their own slots after all requested graphs
 are emitted and probed. Payload sharing and publication continue under the
 producer and fingerprint leases. An inherited slot stays with its admitting job.
