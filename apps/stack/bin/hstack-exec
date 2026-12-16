@@ -550,6 +550,10 @@ run_local() {
     export HAPPIER_RUNTIME_BUILD_WORKER_NAME
   fi
   resolve_command_policy "$@"
+  if [ "$yarn_predecessor" = 1 ] && sibling_basis_needs_bootstrap; then
+    printf '%s\n' '[preferred-execution] HSTACK_WORKER_REQUIRED: Yarn sibling preparation requires a worker. Omit --local and check hstack dev-targets status. No controller install was attempted.' >&2
+    exit 75
+  fi
   refuse_controller_local_tests "${controller_local_test_context-local execution}" "$@"
   if [ "${controller_local_test_context-}" = --local ] && [ "${HAPPIER_DEV_TARGET_EXECUTION-}" != 1 ] \
     && [ "${local_test_override_recorded-0}" != 1 ]; then
@@ -1034,6 +1038,16 @@ validate_launcher_payload() {
   esac
 }
 
+yarn_predecessor=0
+if [ -n "$command_repo_root" ]; then
+  yarn_predecessor=$(run_dependency_free_node --input-type=module -e '
+    import { readFile } from "node:fs/promises";
+    import { pathToFileURL } from "node:url";
+    const { isYarnWorkspace } = await import(pathToFileURL(process.argv[1]));
+    console.log(Number(isYarnWorkspace(JSON.parse(await readFile(process.argv[2], "utf8")))));
+  ' "$script_dir/../scripts/utils/proc/workspace_package_manifests.mjs" "$command_repo_root/package.json") || exit $?
+fi
+
 if [ "${1-}" = --local ]; then
   if [ -n "$explicit_target" ]; then
     printf '%s\n' '[preferred-execution] --target and --local cannot be combined' >&2
@@ -1293,6 +1307,10 @@ if [ -n "$command_repo_root" ]; then
   repo_root=$command_repo_root
   unset configured_target_names
   . "$projection_path" || exit 1
+  if [ "$yarn_predecessor" = 1 ]; then
+    include_local=0
+    fallback_mode=error
+  fi
 fi
 
 if [ "$list_execution_workers" = 1 ]; then
@@ -2881,7 +2899,10 @@ remote_setup_script=
 if [ "$requires_remote_dependencies" -eq 1 ]; then
   remote_script="$remote_script export npm_config_prefix=$(quote_remote "$remote_home/cache/pnpm-toolchain");"
   remote_dependency_setup=" node $(quote_remote "$remote_executor_repo/apps/stack/scripts/utils/dev_targets/worker_disk_budget.mjs") --admit --cold-dependencies --class=dependency-install $(quote_remote "--repo=$remote_repo") $(quote_remote "--cache=$remote_home/cache") >/dev/null;"
-  remote_dependency_setup="$remote_dependency_setup cd -- $(quote_remote "$remote_repo"); export HAPPIER_STACK_PM_CACHE_BASE_DIR=$(quote_remote "$remote_home/cache"); node \"\$(if [ -f $(quote_remote "$remote_repo/apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs") ]; then printf '%s' $(quote_remote "$remote_repo/apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs"); else printf '%s' $(quote_remote "$remote_executor_repo/apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs"); fi)\" --execution-placement=remote $(quote_remote "--validation-kind=$remote_validation_kind") $(quote_remote "--component-relative-dir=$preparation_component_relative_dir") $(quote_remote "--repo-dir=$remote_repo") $(quote_remote "--default-build-mode=$remote_preparation_build_mode");"
+  bootstrap_repo=$remote_repo
+  # The executor resolves pre-install workspace imports for Yarn predecessors.
+  if [ "$yarn_predecessor" = 1 ]; then bootstrap_repo=$remote_executor_repo; fi
+  remote_dependency_setup="$remote_dependency_setup cd -- $(quote_remote "$remote_repo"); export HAPPIER_STACK_PM_CACHE_BASE_DIR=$(quote_remote "$remote_home/cache"); node \"\$(if [ -f $(quote_remote "$bootstrap_repo/apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs") ]; then printf '%s' $(quote_remote "$bootstrap_repo/apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs"); else printf '%s' $(quote_remote "$remote_executor_repo/apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs"); fi)\" --execution-placement=remote $(quote_remote "--validation-kind=$remote_validation_kind") $(quote_remote "--component-relative-dir=$preparation_component_relative_dir") $(quote_remote "--repo-dir=$remote_repo") $(quote_remote "--default-build-mode=$remote_preparation_build_mode");"
   if [ -n "$command_repo_root" ]; then remote_dependency_setup="${remote_dependency_setup%;} --tools-only;"; fi
   if [ "$explicit_tty" != 1 ]; then
     remote_dependency_setup="${remote_dependency_setup%;} $(quote_remote "--pre-dispatch-failure-id=$execution_id");"

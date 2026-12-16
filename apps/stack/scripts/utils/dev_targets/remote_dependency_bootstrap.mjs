@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { mkdir, readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
+import { createRequire, registerHooks } from 'node:module';
 import { join, posix, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -270,15 +270,20 @@ if (entryPath && pathToFileURL(resolve(entryPath)).href === import.meta.url) {
       if (sourceBootstrap === fileURLToPath(import.meta.url)) {
         throw new Error('Yarn predecessor bootstrap requires its source-owned entrypoint');
       }
-      try {
-        execFileSync(process.execPath, [sourceBootstrap, ...process.argv.slice(2)], {
-          cwd: repoDir, env: process.env, stdio: 'inherit',
-        });
-      } catch (error) {
-        if (typeof error.status === 'number') process.exit(error.status);
-        throw error;
-      }
-      process.exit(0);
+      // 0.2 can retain cli-common dist after losing node_modules. Its installer
+      // imports process custody before Yarn has linked the workspace. Resolve
+      // those self-references through the predecessor's own package exports.
+      const parentURL = pathToFileURL(join(repoDir, 'packages/cli-common/package.json')).href;
+      registerHooks({
+        resolve(specifier, context, nextResolve) {
+          return nextResolve(specifier, specifier.startsWith('@happier-dev/cli-common/')
+            ? { ...context, parentURL } : context);
+        },
+      });
+      process.chdir(repoDir);
+      process.argv[1] = sourceBootstrap;
+      await import(pathToFileURL(sourceBootstrap).href);
+      process.exit(process.exitCode ?? 0);
     }
     // Cold bootstrap must load only dependency-free process boundaries. The
     // containing SSH process group owns cancellation of this synchronous child.

@@ -1522,13 +1522,23 @@ test('remote Yarn predecessor bootstrap executes the source-owned bootstrap entr
   await writeFile(fixture.path('package.json'), JSON.stringify({ packageManager: 'yarn@1.22.22' }));
   // This executable is the other checkout's process boundary. Its sentinel
   // proves which owner ran; the executor's real dispatch logic stays intact.
-  await writeFile(sourceBootstrap, 'console.log(JSON.stringify({cwd:process.cwd(),args:process.argv.slice(2)})); process.exit(17);\n');
+  await mkdir(fixture.path('packages/cli-common'), { recursive: true });
+  await writeFile(fixture.path('packages/cli-common/package.json'), JSON.stringify({
+    name: '@happier-dev/cli-common', exports: { './processInstance': './processInstance.mjs' },
+  }));
+  await writeFile(fixture.path('packages/cli-common/processInstance.mjs'), 'export const instance = "predecessor";');
+  await writeFile(sourceBootstrap, `
+    import { instance } from '@happier-dev/cli-common/processInstance';
+    console.log(JSON.stringify({cwd:process.cwd(),args:process.argv.slice(2),instance}));
+    process.exit(17);
+  `);
   assert.throws(() => execFileSync(process.execPath, [
     fileURLToPath(new URL('./remote_dependency_bootstrap.mjs', import.meta.url)),
     `--repo-dir=${fixture.root}`, '--execution-placement=remote', '--validation-kind=source-test',
   ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }), error => {
     assert.equal(error.status, 17);
     const output = JSON.parse(error.stdout);
+    assert.equal(output.instance, 'predecessor');
     assert.equal(output.cwd, fixture.root);
     assert.ok(output.args.includes('--execution-placement=remote'));
     assert.ok(output.args.includes('--validation-kind=source-test'));

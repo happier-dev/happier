@@ -172,6 +172,26 @@ test('a local payload keeps the dependency generation it starts on until it exit
   assert.deepEqual(records, [{ pid: Number(pid), generation }], 'the payload process registered the generation it started on');
 });
 
+test('a predecessor checkout refuses controller fallback before a shell probe can install dependencies', { skip: process.platform === 'win32' }, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-predecessor-', parentDir: dirname(repoRoot) });
+  const owners = fixture.path('apps/stack/scripts/utils/dev_targets');
+  await mkdir(owners, { recursive: true });
+  await writeFile(fixture.path('package.json'), JSON.stringify({ packageManager: 'yarn@1.22.22' }));
+  // The predecessor installer is an external executable. Any invocation here is a controller write.
+  await writeFile(join(owners, 'remote_dependency_bootstrap.mjs'),
+    'import { mkdirSync } from "node:fs"; mkdirSync("node_modules");');
+  const env = { ...executionNeutralEnv, CI: '1', HAPPIER_STACK_HOME_DIR: fixture.root,
+    HAPPIER_STACK_STORAGE_DIR: fixture.path('empty-stacks') };
+  for (const flags of [[], ['--local', '--local-reason=probe']]) {
+    const result = spawnSync('/bin/sh', [launcher, `--repo=${fixture.root}`, '--cwd=.', ...flags, '--', 'sh', '-c', 'echo payload'],
+      { cwd: repoRoot, env, encoding: 'utf8' });
+    await assert.rejects(access(fixture.path('node_modules')), { code: 'ENOENT' });
+    assert.equal(result.status, 75, result.stderr);
+    assert.match(result.stderr, /HSTACK_WORKER_REQUIRED/);
+    assert.doesNotMatch(result.stdout, /payload/);
+  }
+});
+
 test('controller tooling tests in a cold sibling bootstrap only when the selected source needs dependencies', { skip: process.platform === 'win32' }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-sibling-native-', parentDir: dirname(repoRoot) });
   const owners = fixture.path('apps/stack/scripts/utils/dev_targets');
