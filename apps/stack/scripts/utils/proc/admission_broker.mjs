@@ -1748,8 +1748,11 @@ export function createAdmissionBroker({ root,
       head = item;
       reserveHead(head);
       const reservation = headReservation(head, availableMemoryKiB);
-      const protectedHead = protectedTurn(head, now) && head.headPriority < PRODUCER_RANK;
-      if (waitingForHostFloor || protectedHead) {
+      const protectedOrder = protectedTurn(head, now);
+      const protectedHead = protectedOrder && head.headPriority < PRODUCER_RANK;
+      // Duration estimates cannot free slice memory pledged to a protected turn.
+      const missingSlice = protectedOrder && minimumFloor(head) > availableMemoryKiB;
+      if (!missingSlice && (waitingForHostFloor || protectedHead)) {
         headStartAt = projectedHeadStartAt(head, now);
         // Leave the physical budget available to jobs that can finish before
         // the head. It is still tried first whenever a grant can fit.

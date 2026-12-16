@@ -886,13 +886,14 @@ In current 0.3 development, the Linux broker protects a waiter's turn once it
 has waited 22m24s. That bound is the nearest-rank p95 of 63,482 successful
 targeted-validation wrapper durations measured on 2026-11-13, including both
 preparation and admission. Overdue waiters are served in arrival order across
-classes, after named queue-first submissions. When a head waits for its
-physical host memory floor, or a protected non-producer head waits for a slot
-release, a later job can backfill if it fits current capacity and its recorded
-duration fits before the head's projected start. The broker projects that start
-using when running slots are expected to release CPU, slice reservations and
-resident pages. An unknown or elapsed release estimate contributes no backfill
-time.
+classes, after named queue-first submissions. While an achievable protected
+head lacks its minimum memory in the jobs slice, a younger job cannot borrow
+that memory based on a supplied or learned duration. The broker can still use
+surplus that fits alongside the head after a required compiler release.
+When the slice fits and the head waits for physical host memory or a protected
+non-producer waits for CPU, a later job can backfill if it fits current
+capacity and its recorded duration fits before the head's projected start.
+An unknown or elapsed release estimate contributes no backfill time.
 
 Every class above achievable capacity keeps its queue age and waits for
 capacity to recover. It pledges no capacity in that interval. While a head
@@ -1118,8 +1119,9 @@ the host. Queue time is excluded. A stall logs measured elapsed and CPU values a
 recorded duration and peak, releases the admitted job and returns typed
 incomplete to the report.
 Priority waiters keep arrival order within their rank. An eligible priority
-head pledges releases immediately. While a shared producer waits for its
-physical host floor, a fitting job can backfill within the projected wait.
+head pledges releases immediately. While a shared producer has enough slice
+memory and waits for its physical host floor, a fitting job can backfill
+within the projected wait.
 The Expo dev-startup web UI build also ranks as a shared producer because
 borrowed-UI lanes wait on its output. Waiting clients reconnect to a successor
 with their original arrival and first acknowledged order within that
@@ -1760,9 +1762,10 @@ Queue-first waiters lead, followed by waiters past the 22m24s bound. Each tier
 uses arrival order. Within the ordinary tier, source reloads precede class
 rank. Learned runtimes inform placement and backfill estimates. Preparation
 priority and head eligibility can change while a request waits. An eligible
-head receives the first grant it can use. While a running slot must release
-to meet the head's host floor, a fitting job whose recorded duration fits
-within that wait may backfill. A waiter above achievable capacity keeps its
+head receives the first grant it can use. A projected release cannot free
+protected jobs-slice memory. When the slice fits and a running slot must
+release to meet the head's host floor, a fitting job whose recorded duration
+fits within that wait may backfill. A waiter above achievable capacity keeps its
 arrival and becomes eligible when capacity recovers. If a fresh request and a
 reconnecting waiter carry the same arrival millisecond across a broker restart,
 the fresh request can run first. Both requests retain their queue entries.
