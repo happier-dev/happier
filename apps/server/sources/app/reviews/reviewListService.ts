@@ -56,7 +56,9 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & { act
         limit: _limit, spaceId: _space, spaceMembershipMode: _mode, reviewIds, updated, scope, workflowRunId, ...metadata } = parsed;
     const smart: Prisma.ArtifactWhereInput = { reviewMetadata: { is: {
         ...metadata,
-        ...(workflowRunId === undefined ? {} : { workflowRuns: { some: { runId: workflowRunId } } }),
+        ...(workflowRunId === undefined ? {} : { workflowRuns: { some: {
+            OR: [{ runId: workflowRunId }, { composedWorkflowRunId: workflowRunId }],
+        } } }),
     } },
         ...(updated === undefined ? {} : { updatedAt: updated.op === 'between'
             ? { gte: new Date(updated.fromMs), lte: new Date(updated.toMs) }
@@ -86,7 +88,7 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & { act
         before = { id: decoded.id, updatedAt: at };
     }
     const myWork = scope === 'myWork';
-    const selectionBindings = Object.keys(metadata).length + Number(workflowRunId !== undefined) + Number(myWork)
+    const selectionBindings = Object.keys(metadata).length + 2 * Number(workflowRunId !== undefined) + Number(myWork)
         + Number(myWork && parsed.sharedWithTeamId !== undefined)
         + REVIEW_COMMENT_TERMINAL_DECISION_STATES_V1.length + REVIEW_TRIAGE_NEEDS_DECISION_STATUSES_V1.length;
     const team = parsed.sharedWithTeamId === undefined ? null : await resolveTeamArtifactQueryInTx(tx, {

@@ -4523,9 +4523,11 @@ model ReviewWorkflowRun {
     review ReviewMetadata @relation(fields: [reviewId], references: [artifactId], onDelete: Cascade)
     roundOrdinal Int
     runId String
+    composedWorkflowRunId String?
 
     @@id([reviewId, roundOrdinal])
     @@index([runId])
+    @@index([composedWorkflowRunId])
 }
 
 model Artifact {

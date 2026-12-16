@@ -38,14 +38,23 @@ async function readSourceSessionPosition(tx: Tx, input: Readonly<{ metadata: Rev
     return { sourceSessionId: sessionId, sourceSessionSeq: session.seq };
 }
 
+type ReviewWorkflowRunLink = Readonly<ReviewRoundBindingV1 & { runId: string; composedWorkflowRunId?: string }>;
+
 /** The Artifact update holds its parent lock before attaching the acknowledged Workflow. */
-export async function linkReviewWorkflowRunInTx(tx: Tx, input: Readonly<ReviewRoundBindingV1 & { runId: string }>): Promise<boolean> {
+export async function linkReviewWorkflowRunInTx(tx: Tx, input: ReviewWorkflowRunLink): Promise<boolean> {
     await assertReviewRoundBindingInTx(tx, input);
     return writeReviewWorkflowRunLinkInTx(tx, input);
 }
 
-async function writeReviewWorkflowRunLinkInTx(tx: Tx, input: Readonly<ReviewRoundBindingV1 & { runId: string }>): Promise<boolean> {
-    const { reviewId, roundOrdinal, runId } = input;
+async function writeReviewWorkflowRunLinkInTx(tx: Tx, input: ReviewWorkflowRunLink): Promise<boolean> {
+    const { reviewId, roundOrdinal, runId, composedWorkflowRunId } = input;
+    if (composedWorkflowRunId !== undefined) {
+        const linked = await tx.reviewWorkflowRun.updateMany({
+            where: { reviewId, roundOrdinal, runId, composedWorkflowRunId: null },
+            data: { composedWorkflowRunId },
+        });
+        return linked.count > 0;
+    }
     const where = { reviewId_roundOrdinal: { reviewId, roundOrdinal } };
     if (await tx.reviewWorkflowRun.findUnique({ where, select: { runId: true } })) return false;
     await tx.reviewWorkflowRun.create({ data: { reviewId, roundOrdinal, runId } });
@@ -66,9 +75,13 @@ export async function writeReviewRoundState(tx: Tx, input: Readonly<{ isCreate?:
         const workflowRun = metadata.workflowRunId
             ? { roundOrdinal: metadata.currentRoundOrdinal, runId: metadata.workflowRunId }
             : null;
+        const { composedWorkflowRunId } = metadata;
+        if (composedWorkflowRunId !== undefined && (!workflowRun || current?.currentRoundOrdinal !== metadata.currentRoundOrdinal)) {
+            notAdmitted();
+        }
         if (current?.currentRoundOrdinal === metadata.currentRoundOrdinal) {
             // A directly started Review can link its Workflow after launch commits.
-            return workflowRun ? writeReviewWorkflowRunLinkInTx(tx, { reviewId, ...workflowRun }) : false;
+            return workflowRun ? writeReviewWorkflowRunLinkInTx(tx, { reviewId, ...workflowRun, composedWorkflowRunId }) : false;
         }
         if (metadata.currentRoundOrdinal !== (current?.currentRoundOrdinal ?? 0) + 1) notAdmitted();
         const data = { state: metadata.state, currentRoundOrdinal: metadata.currentRoundOrdinal,

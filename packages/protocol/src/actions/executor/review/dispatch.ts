@@ -556,15 +556,14 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             }
             return started;
           }
-          if (!creatingWorkflowRunId) {
-            try {
-              await records.linkWorkflowRun({ ...reviewStart, ...reviewRound,
-                workflowRunId: composedRunId, startedAt, signal: ctx.signal, updateHandle: updateHandle! });
-            } catch (error) {
-              const failure = normalizeActionExecutorThrownError(error, 'action.review.link_workflow_run', ctx.signal?.aborted ? 'cancelled' : 'action_failed');
-              // The Workflow has already committed. A failed link does not certify the start had no effect.
-              return { ok: false, ...failure, effectAttempted: true };
-            }
+          try {
+            await records.linkWorkflowRun({ ...reviewStart, ...reviewRound,
+              workflowRunId: composedRunId, callingWorkflowRunId: creatingWorkflowRunId,
+              startedAt, signal: ctx.signal, updateHandle: updateHandle! });
+          } catch (error) {
+            const failure = normalizeActionExecutorThrownError(error, 'action.review.link_workflow_run', ctx.signal?.aborted ? 'cancelled' : 'action_failed');
+            // The Workflow has already committed. A failed link does not certify the start had no effect.
+            return { ok: false, ...failure, effectAttempted: true };
           }
           return { ok: true, result: { ...readRecord(started.result), ...privateTarget, reviewRound } };
         }

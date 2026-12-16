@@ -1363,9 +1363,7 @@ export type UpdateArtifactResult =
         };
       };
 
-type ArtifactReviewWorkflowLink = Readonly<{
-    roundOrdinal: number;
-    runId: string;
+type ArtifactReviewWorkflowLink = Omit<Parameters<typeof linkReviewWorkflowRunInTx>[1], 'reviewId'> & Readonly<{
     revision: Readonly<{ headerVersion: number; bodyVersion: number }>;
 }>;
 
@@ -1866,8 +1864,8 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
     if (params.reviewWorkflowLink) {
         if (currentKind !== REVIEW_ARTIFACT_KIND_V1 || (publication.requiredStoredKind !== undefined
             && publication.requiredStoredKind !== current.kind)) return { ok: false, error: 'invalid-params' };
-        const { runId, roundOrdinal } = params.reviewWorkflowLink;
-        if (!await linkReviewWorkflowRunInTx(tx, { reviewId: current.id, roundOrdinal, runId })) {
+        const { runId, roundOrdinal, composedWorkflowRunId } = params.reviewWorkflowLink;
+        if (!await linkReviewWorkflowRunInTx(tx, { reviewId: current.id, roundOrdinal, runId, composedWorkflowRunId })) {
             return { ok: true, didWrite: false, legacySocketPublication: false, recipientUpdates: [] };
         }
     }

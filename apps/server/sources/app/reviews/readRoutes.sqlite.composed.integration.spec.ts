@@ -24,7 +24,7 @@ import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
 import { createReviewRecordPortV1, ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
-import { readReviewStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
+import { readReviewStartActionResultV1, readReviewWorkflowStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { createCredentialedAccountArtifactStore, createAcknowledgedAccountArtifactTransport } from '../../../../cli/src/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '../../../../cli/src/api/client/serverHttpBaseUrl';
 import { createReviewRunCommentService } from '../../../../cli/src/agent/executionRuns/profiles/review/reviewComments';
@@ -57,7 +57,12 @@ import { AutomationStoredWorkflowDefinitionRecipeV2Schema, AutomationTriggerIdSc
     encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { createPullRequestReviewWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/pullRequestReview';
 import { ActionDefinitionV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
-import { freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol';
+import { REPOSITORY_REVIEW_WORKFLOW_V1 } from '@happier-dev/protocol/workflows/builtins/repositoryReview';
+import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { createWorkflowMaterializationHostV1 } from '@happier-dev/protocol/actions/executor/workflowMaterializationHost';
@@ -880,6 +885,97 @@ describe('Review read Actions through authenticated HTTP', () => {
             expect(await transport.read(lateReviewId)).toMatchObject({ revision: settled?.revision, body: settled?.body });
             expect((await records.read(lateReviewId))?.rounds[0]).toMatchObject({ state: 'completed', summary });
             expect(await db.reviewWorkflowRun.count({ where: { reviewId: lateReviewId, runId: lateRunId } })).toBe(1);
+        });
+    });
+
+    it('reopens a round-one Review from both its calling Workflow and its admitted composed child', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const tokenFor = (accountId: string) => auth.createToken(accountId, undefined, {
+            signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+        });
+        const [token, outsiderToken] = await Promise.all([tokenFor(owner.id), tokenFor(outsider.id)]);
+        const machineId = randomUUID();
+        const installationId = randomUUID();
+        const keyPair = tweetnacl.sign.keyPair();
+        await createTrustedMachineInstallation({ accountId: owner.id, machineId, installationId, keyPair });
+        const storage = createWorkflowRunStorageClient({ token, machineId, serverHttpBaseUrl: origin,
+            createPublisherHeader: async ({ path, body }) => createSignedPluginInstallationPublisherHeader({
+                keyPair, machineId, installationId, path, body, nonce: randomUUID(),
+            }) });
+        const encryption = async () => {
+            const witness = await fetchAutomationAccountCurrentnessWitnessTx(db, owner.id);
+            if (!witness) throw new Error('Missing actual Account currentness');
+            return { kind: 'available' as const, witness };
+        };
+        const agents = ['codex', 'claude'].map(agentId => buildBackendTargetKeyV2({ kind: 'agent',
+            identity: { pluginId: `happier.agent.${agentId}`, localId: agentId } }));
+        const project = { machineId, directory: harness.baseDir };
+        const runs = createWorkflowAccountRunActionOwner({ resolveAccountId: async () => owner.id,
+            resolveEncryption: encryption, definitions: { get: async () => { throw new Error('Expected inline Workflow'); } },
+            normalizeAbsolutePath: path => path, randomBytes, storage,
+            prepareWorkspace: input => prepareWorkflowAcceptedWorkspaceTarget({ ...input, inspectLocation: async () => null }),
+            resolveMaterializationContext: async () => ({
+                roleSelection: { defaultEngine: { agentTargetKey: agents[0]! }, availableAgentTargetKeys: agents },
+                effects: {
+                    resolveTargetAvailability: async () => true,
+                    resolveSessionTarget: async () => { throw new Error('Expected detached Review'); },
+                    readActionContract: async actionId => {
+                        const parsed = ActionIdSchema.safeParse(actionId);
+                        return parsed.success ? freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(parsed.data))) : null;
+                    },
+                },
+            }),
+        });
+        const callerRunId = randomUUID();
+        const context = { surface: 'cli', authority: 'present_user', serverId: origin, bypassApprovals: true,
+            callerPermissionMode: 'read-only', externalActionTarget: { kind: 'machine', machineId, project } } as const;
+        const reviewers = agents.map(engineId => ({ kind: 'engine' as const, engineId }));
+        const inputs = { cwd: harness.baseDir, reviewers, instructions: 'Find repository issues.' };
+        await runWithServerHttpBaseUrl(origin, async () => {
+            // Both Run starts go through the Workflow owner and signed Home admission.
+            const caller = await runs.execute({ actionId: 'workflow.run.start', input: { runId: callerRunId,
+                source: { kind: 'inline', definition: REPOSITORY_REVIEW_WORKFLOW_V1 }, inputs }, context });
+            expect(caller).toMatchObject({ admission: 'created', run: { id: callerRunId } });
+            const storedCaller = await db.automationRun.findUniqueOrThrow({ where: { id: callerRunId },
+                select: { workflowAcceptedSnapshotEnvelope: true } });
+            const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+                binding: { v: 1, purpose: 'accepted_snapshot', accountId: owner.id, runId: callerRunId },
+                envelope: parseWorkflowStoredContentEnvelopeV1(storedCaller.workflowAcceptedSnapshotEnvelope!),
+            });
+            if (opened.kind !== 'available') throw new Error('Expected the admitted caller snapshot');
+            const recordsFor = () => createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(
+                createCredentialedAccountArtifactStore({ token, encryption: null })));
+            const executor = createActionExecutor({ workflowAction: args => runs.execute(args), reviewRecords: recordsFor });
+            const started = await executor.execute('review.start', { ...inputs, scope: 'repository', target: { kind: 'detached' } }, {
+                ...context, ...buildWorkflowActionContext({ ...opened.content, runId: callerRunId, workspace: project }),
+                sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+                agentStartContext: { caller: { kind: 'originless', runId: callerRunId, runDepth: 0 }, baseline: project,
+                    ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'read-only' },
+            });
+            if (!started.ok) throw new Error(`Review start refused: ${JSON.stringify(started)}`);
+            const receipt = readReviewWorkflowStartActionResultV1(started.result);
+            if (!receipt?.reviewRound) throw new Error('Expected a composed Review round');
+            const { reviewId } = receipt.reviewRound;
+            const childRunId = receipt.workflow.runId;
+            expect(childRunId).not.toBe(callerRunId);
+            expect(await db.automationRun.findUnique({ where: { id: childRunId }, select: { id: true } })).toEqual({ id: childRunId });
+            expect((await recordsFor().read(reviewId))?.rounds).toMatchObject([
+                { ordinal: 1, runs: [{ kind: 'workflow', runId: childRunId }] },
+            ]);
+            const reviewsFor = async (bearer: string, workflowRunId: string) => {
+                const response = await app.inject({ method: 'POST', url: '/v1/reviews/list',
+                    headers: { authorization: `Bearer ${bearer}` }, payload: { workflowRunId, limit: 1 } });
+                expect(response.statusCode, response.body).toBe(200);
+                return ReviewListResponseV1Schema.parse(response.json()).items;
+            };
+            expect(await reviewsFor(token, callerRunId)).toMatchObject([{ reviewId, workflowRunId: callerRunId }]);
+            expect(await reviewsFor(outsiderToken, callerRunId)).toEqual([]);
+            expect(await reviewsFor(outsiderToken, childRunId)).toEqual([]);
+            expect(await reviewsFor(token, childRunId)).toMatchObject([{ reviewId, workflowRunId: callerRunId }]);
+            // Home indexed the child without replacing the Review content.
+            expect(await db.artifact.findUniqueOrThrow({ where: { id: reviewId },
+                select: { headerVersion: true, bodyVersion: true } })).toEqual({ headerVersion: 1, bodyVersion: 1 });
         });
     });
 

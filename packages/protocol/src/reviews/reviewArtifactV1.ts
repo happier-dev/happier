@@ -65,7 +65,9 @@ const { workflowRunId: _workflowRunId, sourceSessionId: _sourceSessionId, source
   ...reviewRoundStartIdentityShape } = ReviewMetadataV1Schema.shape;
 /** The writer names the run and source Session; only the server reads the Session's position. */
 const reviewRoundStartShape = { ...reviewRoundStartIdentityShape,
-  workflowRunId: z.optional(z.string().check(z.minLength(1))), sourceSessionId: z.optional(z.string().check(z.minLength(1))) };
+  workflowRunId: z.optional(z.string().check(z.minLength(1))),
+  composedWorkflowRunId: z.optional(z.string().check(z.minLength(1))),
+  sourceSessionId: z.optional(z.string().check(z.minLength(1))) };
 export const ReviewRoundStartMetadataV1Schema = z.union([
   z.strictObject({ ...reviewRoundStartShape, state: z.literal('running'), finishedAt: z.null() }),
   z.strictObject({ ...reviewRoundStartShape, state: z.literal('completed'), finishedAt: z.number() }),
@@ -370,12 +372,16 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
     },
     /** The composed Workflow exists before its identity becomes visible in the Review. */
     async linkWorkflowRun(input: Omit<ReviewRoundStartV1, 'title'> & ReviewRoundBindingV1
-      & Readonly<{ workflowRunId: string; updateHandle: ReviewRecordStartResultV1['updateHandle'] }>): Promise<void> {
+      & Readonly<{ workflowRunId: string; callingWorkflowRunId?: string;
+        updateHandle: ReviewRecordStartResultV1['updateHandle'] }>): Promise<void> {
       function refuseLink(result: Readonly<{ ok: false; errorCode: string; error?: string }>): never {
         throw createActionExecuteFailureError({ ...result, error: result.error ?? result.errorCode });
       }
       const row = input.updateHandle;
-      const reviewMetadata = { ...reviewRoundStartMetadata(input, input.roundOrdinal), workflowRunId: input.workflowRunId };
+      const { callingWorkflowRunId, workflowRunId } = input;
+      const reviewMetadata = { ...reviewRoundStartMetadata(input, input.roundOrdinal),
+        workflowRunId: callingWorkflowRunId ?? workflowRunId,
+        ...(callingWorkflowRunId && callingWorkflowRunId !== workflowRunId ? { composedWorkflowRunId: workflowRunId } : {}) };
       const link = async (basis: Opened, body: string, update: ReviewArtifactTransportV1['update']) => {
         const request = { artifactId: input.reviewId, expectedRevision: basis.revision, reviewMetadata, signal: input.signal };
         const projected = await transport.linkWorkflowRun?.(request);

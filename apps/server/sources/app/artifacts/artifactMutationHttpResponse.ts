@@ -185,6 +185,7 @@ export async function updateArtifactHttpMutation(userId: string, artifactId: str
             const workflowRunId = link?.success ? link.data.reviewMetadata.workflowRunId : undefined;
             const reviewWorkflowLink = link?.success && workflowRunId !== undefined ? {
                 roundOrdinal: link.data.reviewMetadata.currentRoundOrdinal, runId: workflowRunId,
+                composedWorkflowRunId: link.data.reviewMetadata.composedWorkflowRunId,
                 revision: { headerVersion: link.data.expectedHeaderVersion, bodyVersion: link.data.expectedBodyVersion },
             } : undefined;
             if (!reviewWorkflowLink && !headerParam && !bodyParam && ((input.kind === undefined && input.approvalState === undefined && input.approvalSessionId === undefined) || expectedHeaderVersion === undefined)) {

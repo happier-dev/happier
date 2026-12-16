@@ -451,6 +451,12 @@ without the field refuses the whole Review and can't start its next round, so
 matching 0.3 readers load together. Rounds saved without the field still open.
 The encrypted envelope and revision checks are unchanged.
 
+A Review started by a Workflow can add its admitted composed child's Run ID to
+the same Home round association. The existing `workflowRunId` reverse lookup
+matches either Run under normal Review access. The additive column remains
+empty for older rows. Matching unpublished 0.3 writers and Home are required to
+record a new child link. The sealed Review body stays in its existing format.
+
 A scheduled Run that fails Action input validation before it has an accepted
 snapshot can return `invalid_input` to the Run owner on an exact read. The
 existing private failure envelope carries an optional Workflow validation
