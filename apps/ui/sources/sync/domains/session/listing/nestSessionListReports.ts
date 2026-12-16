@@ -278,6 +278,7 @@ export function nestSessionListReports(
             ...(movedGroup ? {
                 groupKey: groupOwner.groupKey, groupKind: groupOwner.groupKind,
                 section: groupOwner.section, folderDepth: groupOwner.folderDepth,
+                folderProjectGroupKey: groupOwner.type === 'session' ? groupOwner.folderProjectGroupKey : undefined,
             } : {}),
         });
         const reports = children.get(item) ?? [];

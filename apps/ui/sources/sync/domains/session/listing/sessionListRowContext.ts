@@ -1,5 +1,6 @@
 import type { QualifiedProjectKeyV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { SessionListIdentityDisplay } from '@happier-dev/protocol/account/settings/accountSettings';
+import { projectGroupIdentityKey } from '@/sync/domains/workspaces/projectGroupDisplay';
 
 export type SessionListRowContextFacts = Readonly<{
     /** The canonical Home identity already admitted by the list projection. */
@@ -31,7 +32,9 @@ export function areSessionListRowParentContextsEqual(
 }
 
 function sameProject(left: QualifiedProjectKeyV1 | null | undefined, right: QualifiedProjectKeyV1 | null | undefined): boolean {
-    return Boolean(left && right && left.serverId === right.serverId && left.projectKey === right.projectKey);
+    // Two names of one Home name one Project; the alias read runs only when the names differ.
+    return Boolean(left && right && left.projectKey === right.projectKey
+        && (left.serverId === right.serverId || projectGroupIdentityKey(left) === projectGroupIdentityKey(right)));
 }
 
 function home(facts: SessionListRowParentContextFacts): string | null {
@@ -53,7 +56,7 @@ export function resolveSessionListRowContext(input: Readonly<{
     parent?: SessionListRowParentContextFacts | null;
     enabled?: boolean;
     identityDisplay?: SessionListIdentityDisplay;
-}>): Readonly<{ facts: SessionListRowContextFacts; showProject: boolean; showCheckout: boolean;
+}>): Readonly<{ facts: SessionListRowContextFacts; inOwnProject: boolean; showProject: boolean; showCheckout: boolean;
     identity: Readonly<{ leadingMark: 'agent' | 'project' | 'projectWithAgent' | 'avatar' | 'none';
         leadingMarkShowsProject: boolean;
         projectPlacement: 'none' | 'context' | 'trailing'; showProjectName: boolean }> }> {
@@ -103,7 +106,7 @@ export function resolveSessionListRowContext(input: Readonly<{
             leadingMark = projectOutside ? 'projectWithAgent' : 'agent';
     }
     const leadingMarkShowsProject = leadingMark === 'project' || leadingMark === 'projectWithAgent';
-    return { facts,
+    return { facts, inOwnProject,
         showProject: enabled && projectOutside,
         showCheckout: enabled && !baselineCheckout && !parentCheckout,
         identity: { leadingMark, leadingMarkShowsProject, projectPlacement, showProjectName } };

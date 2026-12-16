@@ -237,7 +237,8 @@ function selectSessionListRowContextInputWithResolver(
     context: SessionListRowContextInput,
     resolveProjectKey: ProjectGroupIdentityKeyResolver,
 ): SessionListSelectedRowContextInput {
-    const groupKey = String(item.groupKey ?? '').trim();
+    // A Folder tree re-keys a Project group's rows; they still stand in that Project group.
+    const groupKey = String((item.groupKind === 'folder' ? item.folderProjectGroupKey : item.groupKey) ?? '').trim();
     const groupProject = context.groupProjectByGroupKey.get(groupKey) ?? null;
     const projectDisplay = item.projectKey
         ? context.projectDisplayByKey.get(resolveProjectKey(item.projectKey))
@@ -248,7 +249,7 @@ function selectSessionListRowContextInputWithResolver(
         rowContextIdentityDisplay: context.identityDisplay,
         rowContextGroupServerId: groupProject?.serverId ?? null,
         rowContextGroupProjectKey: groupProject?.projectKey ?? null,
-        rowContextGroupFallbackKey: item.groupKind === 'project' ? groupKey : null,
+        rowContextGroupFallbackKey: item.groupKind === 'project' || item.groupKind === 'folder' ? groupKey : null,
         rowContextBaseline: groupProject ? context.projectDisplayByKey.get(resolveProjectKey(groupProject))?.baseline ?? null : null,
         rowContextProjectTitle: projectDisplay?.title ?? null,
         rowContextProjectFaviconServerId: projectBaseline?.serverId ?? null,
@@ -381,24 +382,18 @@ function buildRowContextPresentation(input: Readonly<{
         enabled: input.context.rowDetailProject || input.context.rowDetailBranch });
     const projectTitle = input.context.rowContextProjectTitle;
     const branch = input.facts.branch;
-    const inOwnGroup = (groupProject !== null && input.facts.project !== null
-        && groupProject.projectKey === input.facts.project.projectKey
-        && (groupProject.serverId === input.facts.project.serverId
-            || projectGroupIdentityKey(groupProject) === projectGroupIdentityKey(input.facts.project)))
-        || Boolean(!input.facts.project && input.facts.fallbackGroupKey
-            && input.facts.fallbackGroupKey === input.context.rowContextGroupFallbackKey);
     // A known branch names the checkout. An unknown one keeps an honest folder suffix only where the
     // group's admitted baseline proves this row sits in another checkout; detached (null) says nothing.
     const checkout = typeof branch === 'string' && branch
         ? { kind: 'branch' as const, label: branch }
-        : branch === undefined && inOwnGroup && baseline && input.facts.workspaceId && input.facts.path
+        : branch === undefined && resolved.inOwnProject && baseline && input.facts.workspaceId && input.facts.path
             && basenameOf(input.facts.path) !== basenameOf(baseline.rootPath)
             ? { kind: 'path' as const, label: basenameOf(input.facts.path) }
             : null;
     const machine = input.context.rowDetailMachine && input.reachableDisplay?.machineId !== baseline?.machineId
         ? input.reachableDisplay?.machineLabel || null : null;
     const accessibleLabel = [
-        (input.facts.project || input.facts.fallbackGroupKey) && !inOwnGroup ? projectTitle : null,
+        (input.facts.project || input.facts.fallbackGroupKey) && !resolved.inOwnProject ? projectTitle : null,
         checkout?.label ?? null,
         machine,
     ].filter((part): part is string => Boolean(part)).join(', ');

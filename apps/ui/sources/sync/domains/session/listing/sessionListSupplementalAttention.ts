@@ -84,6 +84,7 @@ export function reconcileSupplementalSessionListAttention(params: Readonly<{
             const group = getGroup(previous.groupKey);
             if (group.headers.length === 0) group.headers = previousHeaders.get(previous.groupKey) ?? [];
             append(key, { ...current, groupKey: previous.groupKey, groupKind: previous.groupKind,
+                folderProjectGroupKey: previous.folderProjectGroupKey,
                 folderDepth: previous.folderDepth, reportsDepth: previous.reportsDepth });
         } else append(key, current);
     }

@@ -137,11 +137,13 @@ function cloneSessionWithFolder(
     folderDepth: number,
     groupKey: string,
     workspace: SessionFolderWorkspaceRefV1 | null,
+    projectGroupKey: string | undefined,
 ): Extract<SessionListIndexItem, { type: 'session' }> {
     return {
         ...session,
         groupKey,
         groupKind: 'folder',
+        folderProjectGroupKey: projectGroupKey,
         folderId,
         folderDepth,
         ...(workspace ? { workspace: session.workspace ?? workspace, variant: 'no-path' as const } : {}),
@@ -168,6 +170,8 @@ type PushFolderNodeContext = Readonly<{
     serverId: string | null | undefined;
     workspaceScopeHint?: Readonly<{ serverId: string; machineId: string; rootPath: string }> | null;
     projectKey?: Extract<SessionListIndexItem, { type: 'header' }>['projectKey'];
+    /** The Project group this tree stands in; a Section's tree stands in none. */
+    projectGroupKey?: string;
     seedSessionId?: string | null;
     hasCollapsedGroups: boolean;
     collapsedGroupKeys: Readonly<Record<string, boolean>>;
@@ -210,7 +214,7 @@ function pushFolderNode(node: SessionFolderTreeNode, ctx: PushFolderNodeContext)
     if (folderSessions) {
         const sessionDepth = node.depth + 1;
         for (let i = 0; i < folderSessions.length; i += 1) {
-            ctx.out.push(cloneSessionWithFolder(folderSessions[i]!, node.id, sessionDepth, groupKey, ctx.workspace));
+            ctx.out.push(cloneSessionWithFolder(folderSessions[i]!, node.id, sessionDepth, groupKey, ctx.workspace, ctx.projectGroupKey));
         }
     }
 }
@@ -397,6 +401,7 @@ export function applySessionFolderTreeToSessionListIndex(params: Readonly<{
                 serverId: headerServerId,
                 workspaceScopeHint: group.header.workspaceScopeHint,
                 projectKey: group.header.projectKey,
+                projectGroupKey: group.header.groupKey,
                 seedSessionId: group.header.seedSessionId,
                 hasCollapsedGroups,
                 collapsedGroupKeys: params.collapsedGroupKeys,
@@ -407,7 +412,7 @@ export function applySessionFolderTreeToSessionListIndex(params: Readonly<{
             }
         }
         for (const item of rootRows) {
-            out.push(item.type === 'session' ? cloneSessionWithFolder(item, item.folderId ?? null, 0, rootGroupKey, groupWorkspace) : item);
+            out.push(item.type === 'session' ? cloneSessionWithFolder(item, item.folderId ?? null, 0, rootGroupKey, groupWorkspace, group.header.groupKey) : item);
         }
     }
 

@@ -6,6 +6,7 @@ import { t } from '@/text';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { buildSessionListIndexWithServerScope } from '@/sync/store/sessionListIndex/buildSessionListIndexWithServerScope';
+import { resolveDurableWorkspaceRefForSessionListHeader } from '@/sync/domains/session/folders/workspaceRefs';
 import { buildSessionFolderAssignmentKey } from '@/sync/domains/session/folders/assignmentKeys';
 import { projectGroupIdentityKey, readSessionListProjectDisplay } from '@/sync/domains/workspaces/projectGroupDisplay';
 import { buildSessionSectionMoveMenuItems, readSessionSectionMoveMenuChoice } from '@/components/sessions/organization/sessionSectionMoveMenu';
@@ -349,6 +350,80 @@ describe('project header state identity', () => {
 });
 
 describe('accepted Project title ownership', () => {
+    // Real producers end to end: the Home index, the Folder tree, report nesting, the header state and the row models.
+    const buildTreeRows = (input: Readonly<{ serverId: string; projectKey: string | null; filedIn: 'projectFolder' | 'section';
+        checkouts?: Partial<Record<'direct' | 'filed', Readonly<{ machineId?: string; workspaceId: string; path?: string; branch: string }>>> }>) => {
+        const { serverId } = input;
+        const metadata = { host: 'test.local', machineId: 'tree-machine', path: '/work/repo', homeDir: '/home/person' };
+        const sessions = Object.fromEntries((['direct', 'filed'] as const).map(id => [id, createSessionListRenderableSessionFixture({
+            id, projectKey: input.projectKey, encryptionMode: 'plain', metadata: { ...metadata, ...input.checkouts?.[id] } })]));
+        const base = buildSessionListIndexWithServerScope({ sessions, machines: {}, serverScope: { serverId }, layoutV1: 'projects' });
+        const header = base.find((item): item is Extract<SessionListIndexItem, { type: 'header' }> => item.type === 'header' && item.headerKind === 'project')!;
+        const workspace = resolveDurableWorkspaceRefForSessionListHeader(header);
+        // Only a Project group with a durable workspace gets a Folder tree; the two real rows below rest on it.
+        expect(workspace).not.toBeNull();
+        const container = { address: { serverId, sectionId: 'container' }, ...(input.filedIn === 'projectFolder' ? { project: workspace! } : {}),
+            display: { status: 'available' as const, value: { name: 'Container', icon: null } }, sortKey: null };
+        const listItems = renderSessionFolderTreeFixture({ source: base, sections: [container],
+            assignmentsBySessionKey: { [buildSessionFolderAssignmentKey(serverId, 'filed')]: container.address.sectionId } }).items;
+        const workspaceRefs = input.projectKey ? [{ id: 'tree-ref', serverId, projectKey: input.projectKey, machineId: 'tree-machine',
+            rootPath: '/work/repo', label: 'repo', createdAtMs: 1 }] : [];
+        const display = buildSessionListProjectHeaderViewModels({ listItems, workspaceRefs });
+        const models = buildSessionListRowViewModels({ listItems,
+            rowRenderableByKey: new Map(Object.values(sessions).map(session => [sessionTagKey(serverId, session.id), session])),
+            reachableSessionDisplayById: new Map((input.checkouts ? Object.values(sessions) : []).map(session => [session.id, {
+                machineId: session.metadata!.machineId!, machineLabel: session.metadata!.machineId!, workspaceSubtitle: '',
+                workspaceSubtitleEllipsizeMode: 'head' as const }])), relativeNowMs: 1_000, runtimeNowMs: 1_000,
+            pinnedSessionKeys: new Set(), sessionTags: {}, selectedSessionId: null, showServerBadge: false, showPinnedServerBadge: false,
+            rowContext: { enabled: true, identityDisplay: 'auto', projectDisplayByKey: display.projectDisplayByKey,
+                groupProjectByGroupKey: display.groupProjectByGroupKey },
+        });
+        const read = (sessionId: string) => {
+            const index = listItems.findIndex(item => item.type === 'session' && item.sessionId === sessionId);
+            const context = models[index]?.rowContext;
+            return { item: listItems[index], leadingMark: context?.leadingMark, named: context?.accessibleLabel,
+                checkout: context?.checkout?.label ?? null, machine: context?.machine ?? null };
+        };
+        return { direct: read('direct'), filed: read('filed') };
+    };
+
+    it.each([
+        { name: 'an accepted Project', projectKey: 'tree-project' },
+        { name: 'a folder with no accepted Project', projectKey: null },
+    ])('leads with the Agent under the Project group a Folder tree draws, for $name', ({ name, projectKey }) => {
+        const inside = buildTreeRows({ serverId: `tree-home-${name}`, projectKey, filedIn: 'projectFolder' });
+        // The tree re-keys both rows, yet the Project heading still stands above them and already names it.
+        expect(inside.direct.item).toMatchObject({ groupKind: 'folder' });
+        expect(inside.filed.item).toMatchObject({ groupKind: 'folder', folderId: 'container' });
+        expect(inside.direct).toMatchObject({ leadingMark: 'agent', named: '' });
+        expect(inside.filed).toMatchObject({ leadingMark: 'agent', named: '' });
+
+        // A Section heads no Project, so a row filed there still says which one it belongs to.
+        const section = buildTreeRows({ serverId: `section-home-${name}`, projectKey, filedIn: 'section' });
+        expect(section.filed.leadingMark).toBe('projectWithAgent');
+        expect(section.filed.named).not.toBe('');
+        expect(section.direct.leadingMark).toBe('agent');
+    });
+
+    it('leaves out only the checkout and Machine the Project heading implies, inside its Folders too', () => {
+        const project = { projectKey: 'checkout-project', filedIn: 'projectFolder' as const };
+        const baseline = { workspaceId: 'tree-ref', branch: 'main' };
+        const worktree = { workspaceId: 'worktree-ref', path: '/work/repo-fix', branch: 'fix-remount' };
+        const elsewhere = { workspaceId: 'devbox-ref', machineId: 'devbox', branch: 'main' };
+
+        const implied = buildTreeRows({ ...project, serverId: 'implied-home', checkouts: { direct: baseline, filed: baseline } });
+        expect(implied.direct).toMatchObject({ leadingMark: 'agent', checkout: null, machine: null });
+        expect(implied.filed).toMatchObject({ leadingMark: 'agent', checkout: null, machine: null });
+
+        const branch = buildTreeRows({ ...project, serverId: 'branch-home', checkouts: { direct: worktree, filed: worktree } });
+        expect(branch.direct).toMatchObject({ leadingMark: 'agent', checkout: 'fix-remount', machine: null });
+        expect(branch.filed).toMatchObject({ leadingMark: 'agent', checkout: 'fix-remount', machine: null });
+
+        const machine = buildTreeRows({ ...project, serverId: 'machine-home', checkouts: { direct: elsewhere, filed: elsewhere } });
+        expect(machine.direct).toMatchObject({ leadingMark: 'agent', checkout: 'main', machine: 'devbox' });
+        expect(machine.filed).toMatchObject({ leadingMark: 'agent', checkout: 'main', machine: 'devbox' });
+    });
+
     it('keeps the admitted keyless Home folder display after its only row is filed', () => {
         const serverId = 'headerless-keyless-home';
         const session = createSessionListRenderableSessionFixture({ id: 'filed-keyless-member', projectKey: null,

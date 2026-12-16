@@ -48,12 +48,14 @@ describe('nestSessionListReports', () => {
     });
     it('preserves a filed child membership and execution workspace when its lead owns display placement', () => {
         const lead = { ...session('lead', 'lead-project'), type: 'session' as const, sessionId: 'lead',
+            groupKind: 'folder' as const, folderProjectGroupKey: 'lead-group',
             folderId: null, workspace: { t: 'workspaceScope' as const, serverId: 'home', machineId: 'lead-machine', rootPath: '/lead' } };
         const child = { ...session('child', 'filed-section'), type: 'session' as const, sessionId: 'child', folderId: 'launch',
+            groupKind: 'folder' as const, folderProjectGroupKey: 'child-group',
             workspace: { t: 'workspaceScope' as const, serverId: 'home', machineId: 'child-machine', rootPath: '/child' } };
         const nested = nestSessionListReports([header('lead-project'), lead, header('filed-section'), child],
             rows({ lead: null, child: 'lead' }));
-        expect(nested[2]).toMatchObject({ sessionId: 'child', reportsDepth: 1, groupKey: 'lead-project',
+        expect(nested[2]).toMatchObject({ sessionId: 'child', reportsDepth: 1, groupKey: 'lead-project', folderProjectGroupKey: 'lead-group',
             reportsParentNodeId: buildSessionListIndexNodeId(lead), folderId: 'launch', workspace: child.workspace });
     });
 

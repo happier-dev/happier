@@ -72,6 +72,8 @@ export type SessionListIndexItem =
         section?: 'active' | 'inactive';
         groupKey?: string;
         groupKind?: 'active' | 'date' | 'project' | 'pinned' | 'loading' | 'folder' | 'attention' | 'working';
+        /** The Project group a Folder tree drew this row in; read only while `groupKind` is `folder`. */
+        folderProjectGroupKey?: string;
         pinned?: boolean;
         variant?: 'default' | 'no-path';
         archivedAt?: number | null;
@@ -244,6 +246,7 @@ export function areSessionListIndexItemsEqual(
             && previous.section === next.section
             && previous.groupKey === next.groupKey
             && previous.groupKind === next.groupKind
+            && previous.folderProjectGroupKey === next.folderProjectGroupKey
             && (previous.pinned === true) === (next.pinned === true)
             && previous.variant === next.variant
             && (previous.archivedAt ?? null) === (next.archivedAt ?? null)
