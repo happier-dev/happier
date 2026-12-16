@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import type { HomeEconomicsOverviewV1, HomeEconomicsPeriodV1 } from '@happier-dev/protocol/home/economics';
 
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
@@ -6,21 +7,32 @@ import { storageSql } from '@/storage/storageSql';
 import { dayBounds, isErasedEconomicsAccountId, measuredVoice, normalizeCostMeasurementMask, readOperatorCostRateVersions } from './operatorCosts';
 import { readVoiceDayCorrections } from './operatorEconomicsVoice';
 import { PENDING_POLAR_REFUND_REVERSAL } from '@/app/billing/revenueLedger';
-import { recognizedRevenuePeriod } from './revenueRecognitionPeriod';
 
 export type OperatorEconomicsPeriod = Readonly<HomeEconomicsPeriodV1>;
 
 type RevenueTotal = OperatorEconomicsPeriod['revenue'][number];
 type CostTotal = OperatorEconomicsPeriod['costs'][number];
 type FixedCost = OperatorEconomicsPeriod['fixedCosts'][number];
+type SqlNumericValue = number | bigint | string | null;
+type RevenueGroupRow = {
+    accountId?: string | null;
+    currency: string;
+    feeEstimated: SqlNumericValue;
+    grossCents: SqlNumericValue;
+    feeCents: SqlNumericValue;
+    netCents: SqlNumericValue;
+};
 
-const revenueAmounts = { grossCents: true, feeCents: true, netCents: true } as const;
 const costAmounts = { voiceCents: true, analyticsCents: true, growthCents: true,
     alwaysOnCents: true, sandboxCents: true, storageCents: true,
     relayCents: true, resetsEstimatedCents: true, totalCents: true } as const;
 
 function visibleAccountId(accountId: string | null): string | null {
     return accountId !== null && isErasedEconomicsAccountId(accountId) ? null : accountId;
+}
+
+function sqlNumber(value: SqlNumericValue): number {
+    return Number(value ?? 0) || 0;
 }
 
 /** Complete indexed period projection for an Account, ranking or export. */
@@ -59,47 +71,34 @@ export async function readOperatorEconomicsPeriodInTx(
     const accountWhere = accountId ? { accountId } : {};
     const overview = accountId === null;
     const lastMonth = new Date(end.getTime() - 1).toISOString().slice(0, 7);
-    const revenueWhere = { recognitionEndsAt: null, occurredAt: { gte: start, lt: end },
-        kind: { not: PENDING_POLAR_REFUND_REVERSAL }, ...accountWhere };
     const costWhere = { dayKey: { gte: fromDay, lt: toDay }, ...accountWhere };
-    const [revenueGroups, annualEntries, rollupGroups, fixedCosts, rateVersions] = await Promise.all([
-        overview ? tx.billingRevenueEntry.groupBy({ by: ['currency', 'feeEstimated'], where: revenueWhere, _sum: revenueAmounts })
-            .then(groups => groups.map(group => ({ ...group, accountId: null })))
-            : tx.billingRevenueEntry.groupBy({ by: ['accountId', 'currency', 'feeEstimated'], where: revenueWhere, _sum: revenueAmounts }),
-        tx.billingRevenueEntry.findMany({
-            where: { recognitionEndsAt: { gt: start }, recognitionStartsAt: { lt: end },
-                kind: { not: PENDING_POLAR_REFUND_REVERSAL }, ...accountWhere },
-            select: { accountId: !overview, currency: true, feeEstimated: true,
-                ...revenueAmounts, recognitionStartsAt: true, recognitionEndsAt: true },
-        }),
-        overview ? tx.accountDailyCostRollup.groupBy({ by: ['measuredMask'], where: costWhere, _sum: costAmounts })
-            .then(groups => groups.map(group => ({ ...group, accountId: '', _count: { _all: 0 } })))
-            : tx.accountDailyCostRollup.groupBy({ by: ['accountId', 'measuredMask'], where: costWhere, _count: { _all: true }, _sum: costAmounts }),
-        accountId ? Promise.resolve([] as FixedCost[]) : tx.operatorFixedCostEntry.findMany({
+
+    // Interactive transactions share one connection; run each query sequentially.
+    const revenueGroups = await readRevenueGroupsInTx(tx, start, end, accountId);
+    const rollupGroups = overview
+        ? (await tx.accountDailyCostRollup.groupBy({ by: ['measuredMask'], where: costWhere, _sum: costAmounts }))
+            .map(group => ({ ...group, accountId: '', _count: { _all: 0 } }))
+        : await tx.accountDailyCostRollup.groupBy({ by: ['accountId', 'measuredMask'], where: costWhere, _count: { _all: true }, _sum: costAmounts });
+    const fixedCosts: FixedCost[] = accountId
+        ? []
+        : await tx.operatorFixedCostEntry.findMany({
             where: { monthKey: { gte: fromDay.slice(0, 7), lte: lastMonth } },
             select: { monthKey: true, category: true, amountCents: true, currency: true },
-        }),
-        readOperatorCostRateVersions(tx),
-    ]);
+        });
+    const rateVersions = await readOperatorCostRateVersions(tx);
+
     const revenue = new Map<string, RevenueTotal>();
-    const addRevenue = (accountId: string | null, currency: string, feeEstimated: boolean,
-        amounts: { grossCents: number | null; feeCents: number | null; netCents: number | null }) => {
-        const visibleId = visibleAccountId(accountId);
-        const key = `${visibleId ?? ''}\0${currency}`;
+    for (const group of revenueGroups) {
+        const visibleId = visibleAccountId(overview ? null : (group.accountId ?? null));
+        const key = `${visibleId ?? ''}\0${group.currency}`;
         const previous = revenue.get(key);
         revenue.set(key, {
-            accountId: visibleId, currency,
-            grossCents: (previous?.grossCents ?? 0) + (amounts.grossCents ?? 0),
-            feeCents: (previous?.feeCents ?? 0) + (amounts.feeCents ?? 0),
-            netCents: (previous?.netCents ?? 0) + (amounts.netCents ?? 0),
-            feeEstimated: (previous?.feeEstimated ?? false) || feeEstimated,
-        });
-    };
-    for (const group of revenueGroups) addRevenue(group.accountId, group.currency, group.feeEstimated, group._sum);
-    for (const entry of annualEntries) {
-        const recognize = recognizedRevenuePeriod(entry, start, end);
-        addRevenue(overview ? null : entry.accountId, entry.currency, entry.feeEstimated, {
-            grossCents: recognize(entry.grossCents), feeCents: recognize(entry.feeCents), netCents: recognize(entry.netCents),
+            accountId: visibleId,
+            currency: group.currency,
+            grossCents: (previous?.grossCents ?? 0) + sqlNumber(group.grossCents),
+            feeCents: (previous?.feeCents ?? 0) + sqlNumber(group.feeCents),
+            netCents: (previous?.netCents ?? 0) + sqlNumber(group.netCents),
+            feeEstimated: (previous?.feeEstimated ?? false) || sqlNumber(group.feeEstimated) !== 0,
         });
     }
     const costs = new Map<string, CostTotal>();
@@ -162,6 +161,325 @@ export async function readOperatorEconomicsPeriodInTx(
         if (id && !snapshotDaysByAccount.has(id)) cost.measuredMask = 0;
     }
     return { revenue: [...revenue.values()], costs: [...costs.values()], fixedCosts };
+}
+
+/**
+ * Aggregate both non-amortized (`recognitionEndsAt IS NULL`) and service-month-recognized
+ * annual revenue in one index-sargable SQL query with cent-exact parity to
+ * `recognizedRevenuePeriod` across SQLite, PostgreSQL, and MySQL.
+ *
+ * Enforces CTE materialization (`NO_MERGE` on MySQL 8.0, `AS MATERIALIZED` on
+ * SQLite/PostgreSQL) so query optimizers do not inline chained CTE expressions
+ * into an exponential AST.
+ */
+async function readRevenueGroupsInTx(
+    tx: Tx,
+    start: Date,
+    end: Date,
+    accountId: string | null | undefined,
+): Promise<RevenueGroupRow[]> {
+    const { sql, identifier: id, dialect } = storageSql();
+    const overview = accountId === null;
+    const startYm = start.getUTCFullYear() * 12 + (start.getUTCMonth() + 1);
+    const endYm = end.getUTCFullYear() * 12 + (end.getUTCMonth() + 1);
+    const accountFilter = accountId ? sql.sql`AND ${id('accountId')} = ${accountId}` : sql.empty;
+    const accountCol = overview ? sql.empty : sql.sql`${id('accountId')},`;
+    const groupBy = overview ? sql.sql`${id('currency')}` : sql.sql`${id('accountId')}, ${id('currency')}`;
+
+    const startVal = dialect === 'sqlite'
+        ? sql.sql`${start.getTime()}`
+        : dialect === 'mysql'
+            ? sql.sql`${start}`
+            : sql.sql`CAST(${start.toISOString()} AS TIMESTAMP)`;
+    const endVal = dialect === 'sqlite'
+        ? sql.sql`${end.getTime()}`
+        : dialect === 'mysql'
+            ? sql.sql`${end}`
+            : sql.sql`CAST(${end.toISOString()} AS TIMESTAMP)`;
+
+    const toFloat = (expr: Prisma.Sql) => dialect === 'sqlite'
+        ? sql.sql`CAST(${expr} AS REAL)`
+        : dialect === 'mysql'
+            ? sql.sql`((${expr}) + 0.0e0)`
+            : sql.sql`CAST(${expr} AS DOUBLE PRECISION)`;
+    const zeroFloat = dialect === 'sqlite'
+        ? sql.raw('0.0')
+        : dialect === 'mysql'
+            ? sql.raw('0.0e0')
+            : sql.raw('CAST(0 AS DOUBLE PRECISION)');
+    const oneFloat = dialect === 'sqlite'
+        ? sql.raw('1.0')
+        : dialect === 'mysql'
+            ? sql.raw('1.0e0')
+            : sql.raw('CAST(1 AS DOUBLE PRECISION)');
+    const halfFloat = dialect === 'sqlite'
+        ? sql.raw('0.5')
+        : dialect === 'mysql'
+            ? sql.raw('0.5e0')
+            : sql.raw('CAST(0.5 AS DOUBLE PRECISION)');
+    const clampOne = (expr: Prisma.Sql) => dialect === 'sqlite'
+        ? sql.sql`MIN(${oneFloat}, ${expr})`
+        : sql.sql`LEAST(${oneFloat}, ${expr})`;
+
+    const materialized = dialect === 'mysql' ? sql.empty : sql.raw('MATERIALIZED ');
+    const noMerge = (cteName: string) => dialect === 'mysql' ? sql.raw(`/*+ NO_MERGE(${cteName}) */ `) : sql.empty;
+
+    // Match JS Math.sign(amount) * Math.round(Math.abs(amount) * fraction) exactly (half-away-from-zero).
+    const roundAccumulated = (amountCol: Prisma.Sql, fracCol: Prisma.Sql) => {
+        const scaled = sql.sql`(ABS(${toFloat(amountCol)}) * ${fracCol})`;
+        const sign = sql.sql`(CASE WHEN ${amountCol} < 0 THEN -1 WHEN ${amountCol} > 0 THEN 1 ELSE 0 END)`;
+        if (dialect === 'sqlite') {
+            return sql.sql`(${sign} * (CAST(${scaled} AS INTEGER) + CASE WHEN (${scaled} - CAST(${scaled} AS INTEGER)) >= ${halfFloat} THEN 1 ELSE 0 END))`;
+        }
+        const intType = sql.raw(dialect === 'mysql' ? 'SIGNED' : 'BIGINT');
+        return sql.sql`(${sign} * (CAST(FLOOR(${scaled}) AS ${intType}) + CASE WHEN (${scaled} - FLOOR(${scaled})) >= ${halfFloat} THEN 1 ELSE 0 END))`;
+    };
+
+    const progressCtes = (() => {
+        if (dialect === 'sqlite') {
+            // Reuse each month boundary at most once (`b0` -> `b1`) and avoid `strftime` format parsing.
+            const sqliteBoundary = (monthsExpr: Prisma.Sql) => sql.sql`(
+                CASE WHEN pf_day <= 28
+                    THEN (unixepoch(pf_first, '+' || (${monthsExpr}) || ' months') + (pf_day - 1) * 86400) * 1000 + pf_tod_ms
+                    ELSE MIN(
+                        unixepoch(pf_first, '+' || (${monthsExpr}) || ' months') + (pf_day - 1) * 86400,
+                        unixepoch(pf_first, '+' || ((${monthsExpr}) + 1) || ' months') - 86400
+                    ) * 1000 + pf_tod_ms END
+            )`;
+            return sql.sql`
+                base_d AS MATERIALIZED (
+                    SELECT
+                        ${accountCol}
+                        ${id('currency')},
+                        ${id('feeEstimated')},
+                        ${id('grossCents')},
+                        ${id('feeCents')},
+                        ${id('netCents')},
+                        CASE WHEN typeof(${id('recognitionStartsAt')}) = 'text'
+                            THEN CAST(round(unixepoch(${id('recognitionStartsAt')}, 'subsec') * 1000) AS INTEGER)
+                            ELSE CAST(${id('recognitionStartsAt')} AS INTEGER) END AS paid_from,
+                        CASE WHEN typeof(${id('recognitionEndsAt')}) = 'text'
+                            THEN CAST(round(unixepoch(${id('recognitionEndsAt')}, 'subsec') * 1000) AS INTEGER)
+                            ELSE CAST(${id('recognitionEndsAt')} AS INTEGER) END AS paid_until,
+                        date(CASE WHEN typeof(${id('recognitionStartsAt')}) = 'text'
+                            THEN unixepoch(${id('recognitionStartsAt')})
+                            ELSE ${id('recognitionStartsAt')} / 1000 END, 'unixepoch') AS pf_d,
+                        date(CASE WHEN typeof(${id('recognitionEndsAt')}) = 'text'
+                            THEN unixepoch(${id('recognitionEndsAt')})
+                            ELSE ${id('recognitionEndsAt')} / 1000 END, 'unixepoch') AS pu_d
+                    FROM ${id('BillingRevenueEntry')}
+                    WHERE ${id('recognitionEndsAt')} > ${startVal}
+                      AND ${id('recognitionStartsAt')} < ${endVal}
+                      AND ${id('recognitionEndsAt')} > ${id('recognitionStartsAt')}
+                      AND ${id('kind')} <> ${PENDING_POLAR_REFUND_REVERSAL}
+                      ${accountFilter}
+                ),
+                base AS MATERIALIZED (
+                    SELECT
+                        ${accountCol}
+                        ${id('currency')},
+                        ${id('feeEstimated')},
+                        ${id('grossCents')},
+                        ${id('feeCents')},
+                        ${id('netCents')},
+                        paid_from,
+                        paid_until,
+                        ((paid_from % 86400000) + 86400000) % 86400000 AS pf_tod_ms,
+                        substr(pf_d, 1, 7) || '-01' AS pf_first,
+                        CAST(substr(pf_d, 9, 2) AS INTEGER) AS pf_day,
+                        (CAST(substr(pu_d, 1, 4) AS INTEGER) * 12 + CAST(substr(pu_d, 6, 2) AS INTEGER))
+                            - (CAST(substr(pf_d, 1, 4) AS INTEGER) * 12 + CAST(substr(pf_d, 6, 2) AS INTEGER)) AS mt0,
+                        CASE WHEN ${startVal} > paid_from
+                            THEN ${startYm} - (CAST(substr(pf_d, 1, 4) AS INTEGER) * 12 + CAST(substr(pf_d, 6, 2) AS INTEGER))
+                            ELSE 0 END AS ms0,
+                        CASE WHEN ${endVal} < paid_until
+                            THEN ${endYm} - (CAST(substr(pf_d, 1, 4) AS INTEGER) * 12 + CAST(substr(pf_d, 6, 2) AS INTEGER))
+                            ELSE 0 END AS me0
+                    FROM base_d
+                ),
+                b0 AS MATERIALIZED (
+                    SELECT
+                        ${accountCol}
+                        ${id('currency')},
+                        ${id('feeEstimated')},
+                        ${id('grossCents')},
+                        ${id('feeCents')},
+                        ${id('netCents')},
+                        paid_from,
+                        paid_until,
+                        pf_first,
+                        pf_day,
+                        pf_tod_ms,
+                        mt0,
+                        ${sqliteBoundary(sql.raw('mt0'))} AS bt0,
+                        ms0,
+                        CASE WHEN ${startVal} <= paid_from THEN paid_from ELSE ${sqliteBoundary(sql.raw('ms0'))} END AS bs0,
+                        me0,
+                        CASE WHEN ${endVal} >= paid_until THEN paid_from ELSE ${sqliteBoundary(sql.raw('me0'))} END AS be0
+                    FROM base
+                ),
+                b1 AS MATERIALIZED (
+                    SELECT
+                        ${accountCol}
+                        ${id('currency')},
+                        ${id('feeEstimated')},
+                        ${id('grossCents')},
+                        ${id('feeCents')},
+                        ${id('netCents')},
+                        paid_from,
+                        paid_until,
+                        mt0, bt0, ms0, bs0, me0, be0,
+                        CASE WHEN paid_until = bt0 THEN bt0
+                             WHEN paid_until < bt0 THEN ${sqliteBoundary(sql.raw('mt0 - 1'))}
+                             ELSE ${sqliteBoundary(sql.raw('mt0 + 1'))} END AS bt1,
+                        CASE WHEN ${startVal} <= paid_from OR ${startVal} = bs0 THEN bs0
+                             WHEN ${startVal} < bs0 THEN ${sqliteBoundary(sql.raw('ms0 - 1'))}
+                             ELSE ${sqliteBoundary(sql.raw('ms0 + 1'))} END AS bs1,
+                        CASE WHEN ${endVal} >= paid_until OR ${endVal} = be0 THEN be0
+                             WHEN ${endVal} < be0 THEN ${sqliteBoundary(sql.raw('me0 - 1'))}
+                             ELSE ${sqliteBoundary(sql.raw('me0 + 1'))} END AS be1
+                    FROM b0
+                ),
+                progress AS MATERIALIZED (
+                    SELECT
+                        ${accountCol}
+                        ${id('currency')},
+                        ${id('feeEstimated')},
+                        ${id('grossCents')},
+                        ${id('feeCents')},
+                        ${id('netCents')},
+                        MIN(1.0,
+                            (CASE WHEN ${startVal} <= paid_from THEN 0.0
+                                  WHEN ${startVal} = bs0 THEN CAST(ms0 AS REAL)
+                                  WHEN ${startVal} < bs0 THEN CAST(ms0 - 1 AS REAL) + CAST(${startVal} - bs1 AS REAL) / CAST(bs0 - bs1 AS REAL)
+                                  ELSE CAST(ms0 AS REAL) + CAST(${startVal} - bs0 AS REAL) / CAST(bs1 - bs0 AS REAL) END)
+                            /
+                            (CASE WHEN paid_until = bt0 THEN CAST(mt0 AS REAL)
+                                  WHEN paid_until < bt0 THEN CAST(mt0 - 1 AS REAL) + CAST(paid_until - bt1 AS REAL) / CAST(bt0 - bt1 AS REAL)
+                                  ELSE CAST(mt0 AS REAL) + CAST(paid_until - bt0 AS REAL) / CAST(bt1 - bt0 AS REAL) END)
+                        ) AS from_frac,
+                        CASE WHEN ${endVal} >= paid_until THEN 1.0
+                             ELSE MIN(1.0,
+                                 (CASE WHEN ${endVal} = be0 THEN CAST(me0 AS REAL)
+                                       WHEN ${endVal} < be0 THEN CAST(me0 - 1 AS REAL) + CAST(${endVal} - be1 AS REAL) / CAST(be0 - be1 AS REAL)
+                                       ELSE CAST(me0 AS REAL) + CAST(${endVal} - be0 AS REAL) / CAST(be1 - be0 AS REAL) END)
+                                 /
+                                 (CASE WHEN paid_until = bt0 THEN CAST(mt0 AS REAL)
+                                       WHEN paid_until < bt0 THEN CAST(mt0 - 1 AS REAL) + CAST(paid_until - bt1 AS REAL) / CAST(bt0 - bt1 AS REAL)
+                                       ELSE CAST(mt0 AS REAL) + CAST(paid_until - bt0 AS REAL) / CAST(bt1 - bt0 AS REAL) END)
+                             ) END AS to_frac
+                    FROM b1
+                )`;
+        }
+
+        const boundaryOf = (baseExpr: Prisma.Sql, monthsExpr: Prisma.Sql) => dialect === 'mysql'
+            ? sql.sql`DATE_ADD(${baseExpr}, INTERVAL (${monthsExpr}) MONTH)`
+            : sql.sql`(${baseExpr} + make_interval(months => (${monthsExpr})))`;
+        const boundary = (monthsExpr: Prisma.Sql) => boundaryOf(sql.raw('paid_from'), monthsExpr);
+        const diffMsFloat = (later: Prisma.Sql, earlier: Prisma.Sql) => dialect === 'mysql'
+            ? sql.sql`(TIMESTAMPDIFF(MICROSECOND, ${earlier}, ${later}) / 1000.0e0)`
+            : sql.sql`CAST(EXTRACT(EPOCH FROM ((${later}) - (${earlier}))) * 1000 AS DOUBLE PRECISION)`;
+        const ym = (col: Prisma.Sql) => dialect === 'mysql'
+            ? sql.sql`(YEAR(${col}) * 12 + MONTH(${col}))`
+            : sql.sql`(CAST(EXTRACT(YEAR FROM ${col}) AS INTEGER) * 12 + CAST(EXTRACT(MONTH FROM ${col}) AS INTEGER))`;
+        const startYmSql = dialect === 'postgres' ? sql.sql`CAST(${startYm} AS INTEGER)` : sql.sql`${startYm}`;
+        const endYmSql = dialect === 'postgres' ? sql.sql`CAST(${endYm} AS INTEGER)` : sql.sql`${endYm}`;
+        const mTotal0 = sql.sql`(${ym(id('recognitionEndsAt'))} - ${ym(id('recognitionStartsAt'))})`;
+        const mStart0 = sql.sql`(${startYmSql} - ${ym(id('recognitionStartsAt'))})`;
+        const mEnd0 = sql.sql`(${endYmSql} - ${ym(id('recognitionStartsAt'))})`;
+
+        // WHERE recognitionEndsAt > recognitionStartsAt guarantees total_months > 0 strictly.
+        const totalMonthsExpr = sql.sql`(${toFloat(sql.raw('m_total'))} + CASE WHEN paid_until = ${boundary(sql.raw('m_total'))} THEN ${zeroFloat}
+            ELSE ${diffMsFloat(sql.raw('paid_until'), boundary(sql.raw('m_total')))}
+               / ${diffMsFloat(boundary(sql.raw('m_total + 1')), boundary(sql.raw('m_total')))} END)`;
+        const fromMonthsExpr = sql.sql`(CASE WHEN ${startVal} <= paid_from THEN ${zeroFloat}
+            WHEN ${startVal} = ${boundary(sql.raw('m_start'))} THEN ${toFloat(sql.raw('m_start'))}
+            ELSE ${toFloat(sql.raw('m_start'))}
+               + ${diffMsFloat(startVal, boundary(sql.raw('m_start')))}
+               / ${diffMsFloat(boundary(sql.raw('m_start + 1')), boundary(sql.raw('m_start')))} END)`;
+        const toMonthsExpr = sql.sql`(CASE WHEN ${endVal} = ${boundary(sql.raw('m_end'))} THEN ${toFloat(sql.raw('m_end'))}
+            ELSE ${toFloat(sql.raw('m_end'))}
+               + ${diffMsFloat(endVal, boundary(sql.raw('m_end')))}
+               / ${diffMsFloat(boundary(sql.raw('m_end + 1')), boundary(sql.raw('m_end')))} END)`;
+
+        return sql.sql`
+            adjusted AS ${materialized}(
+                SELECT
+                    ${accountCol}
+                    ${id('currency')},
+                    ${id('feeEstimated')},
+                    ${id('grossCents')},
+                    ${id('feeCents')},
+                    ${id('netCents')},
+                    ${id('recognitionStartsAt')} AS paid_from,
+                    ${id('recognitionEndsAt')} AS paid_until,
+                    CASE WHEN ${id('recognitionEndsAt')} < ${boundaryOf(id('recognitionStartsAt'), mTotal0)}
+                         THEN ${mTotal0} - 1 ELSE ${mTotal0} END AS m_total,
+                    CASE WHEN ${startVal} <= ${id('recognitionStartsAt')} THEN 0
+                         WHEN ${startVal} < ${boundaryOf(id('recognitionStartsAt'), mStart0)}
+                         THEN ${mStart0} - 1 ELSE ${mStart0} END AS m_start,
+                    CASE WHEN ${endVal} >= ${id('recognitionEndsAt')} THEN 0
+                         WHEN ${endVal} < ${boundaryOf(id('recognitionStartsAt'), mEnd0)}
+                         THEN ${mEnd0} - 1 ELSE ${mEnd0} END AS m_end
+                FROM ${id('BillingRevenueEntry')}
+                WHERE ${id('recognitionEndsAt')} > ${startVal}
+                  AND ${id('recognitionStartsAt')} < ${endVal}
+                  AND ${id('recognitionEndsAt')} > ${id('recognitionStartsAt')}
+                  AND ${id('kind')} <> ${PENDING_POLAR_REFUND_REVERSAL}
+                  ${accountFilter}
+            ),
+            progress AS ${materialized}(
+                SELECT ${noMerge('adjusted')}
+                    ${accountCol}
+                    ${id('currency')},
+                    ${id('feeEstimated')},
+                    ${id('grossCents')},
+                    ${id('feeCents')},
+                    ${id('netCents')},
+                    ${clampOne(sql.sql`${fromMonthsExpr} / ${totalMonthsExpr}`)} AS from_frac,
+                    CASE WHEN ${endVal} >= paid_until THEN ${oneFloat}
+                         ELSE ${clampOne(sql.sql`${toMonthsExpr} / ${totalMonthsExpr}`)} END AS to_frac
+                FROM adjusted
+            )`;
+    })();
+
+    return await tx.$queryRaw<RevenueGroupRow[]>(sql.sql`
+        WITH ${progressCtes},
+        revenue_arms AS (
+            SELECT
+                ${accountCol}
+                ${id('currency')},
+                MAX(CASE WHEN ${id('feeEstimated')} THEN 1 ELSE 0 END) AS ${id('feeEstimated')},
+                SUM(${id('grossCents')}) AS ${id('grossCents')},
+                SUM(${id('feeCents')}) AS ${id('feeCents')},
+                SUM(${id('netCents')}) AS ${id('netCents')}
+            FROM ${id('BillingRevenueEntry')}
+            WHERE ${id('recognitionEndsAt')} IS NULL
+              AND ${id('occurredAt')} >= ${startVal}
+              AND ${id('occurredAt')} < ${endVal}
+              AND ${id('kind')} <> ${PENDING_POLAR_REFUND_REVERSAL}
+              ${accountFilter}
+            GROUP BY ${groupBy}
+            UNION ALL
+            SELECT ${noMerge('progress')}
+                ${accountCol}
+                ${id('currency')},
+                MAX(CASE WHEN ${id('feeEstimated')} THEN 1 ELSE 0 END) AS ${id('feeEstimated')},
+                SUM(${roundAccumulated(id('grossCents'), sql.raw('to_frac'))} - ${roundAccumulated(id('grossCents'), sql.raw('from_frac'))}) AS ${id('grossCents')},
+                SUM(${roundAccumulated(id('feeCents'), sql.raw('to_frac'))} - ${roundAccumulated(id('feeCents'), sql.raw('from_frac'))}) AS ${id('feeCents')},
+                SUM(${roundAccumulated(id('netCents'), sql.raw('to_frac'))} - ${roundAccumulated(id('netCents'), sql.raw('from_frac'))}) AS ${id('netCents')}
+            FROM progress
+            GROUP BY ${groupBy}
+        )
+        SELECT
+            ${accountCol}
+            ${id('currency')},
+            MAX(${id('feeEstimated')}) AS ${id('feeEstimated')},
+            SUM(${id('grossCents')}) AS ${id('grossCents')},
+            SUM(${id('feeCents')}) AS ${id('feeCents')},
+            SUM(${id('netCents')}) AS ${id('netCents')}
+        FROM revenue_arms
+        GROUP BY ${groupBy}`);
 }
 
 /** The database answers whether any Account's daily snapshots are incomplete. */
