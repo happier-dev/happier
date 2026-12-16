@@ -33,6 +33,7 @@ import { projectPromptBundleActionEntriesV1, PromptBundleArtifactHeaderV1Schema,
   validatePromptBundleBodyV1AgainstSchemaId } from '../prompts/library/promptBundleShapeV1.js';
 import { REVIEW_ARTIFACT_KIND_V1, ReviewArtifactHeaderV1Schema, ReviewArtifactBodyV1Schema } from '../reviews/reviewArtifactV1.js';
 import type { RegistryKindV1, Wave2CommunityArtifactKindV1 } from '../registries/registrySourcesV1.js';
+import { hashRegistryCopyContentV1 } from '../registries/registryCopyLineageV1.js';
 import { listSavedSecretReferenceCarrierPathsV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { resolveProjectDefinitionV1 } from '../workspaces/projectSetup/projectDefinitionCompositionV1.js';
 import { hasResourceAccessLevelV1 } from '../teams/resourceGrantAccessV1.js';
@@ -393,6 +394,13 @@ export function freezeWave2StoreArtifactContentV1(kind: Wave2CommunityArtifactKi
       }
     }
   } catch { return null; }
+}
+
+/** Hash the kind owner's portable content after recipient identity has been materialized. */
+export function hashWave2StoreCopyContentV1(kind: Wave2CommunityArtifactKindV1,
+  input: Parameters<typeof freezeWave2StoreArtifactContentV1>[1]): string | null {
+  const content = freezeWave2StoreArtifactContentV1(kind, input);
+  return content ? hashRegistryCopyContentV1({ header: content.header, body: content.body }) : null;
 }
 
 /** Coverage checks use the declared rows without granting the ordinary fallback. */

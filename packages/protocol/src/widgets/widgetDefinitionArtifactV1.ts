@@ -148,7 +148,7 @@ export function createWidgetDefinitionArtifactPortV1(transport: WidgetDefinition
             const next = applyWidgetDefinitionPatchV1(readWidgetDefinitionArtifactV1(artifact), patch);
             check(signal);
             const result = await transport.update({ artifactId, expectedRevision: artifact.revision,
-                header: buildWidgetDefinitionArtifactHeaderV1(next), body: JSON.stringify(next), signal });
+                header: { ...artifact.header, ...buildWidgetDefinitionArtifactHeaderV1(next) }, body: JSON.stringify(next), signal });
             check(signal);
             if (result.ok) return next;
             if (result.errorCode !== 'version_mismatch') throw new WidgetDefinitionErrorV1(result.errorCode);

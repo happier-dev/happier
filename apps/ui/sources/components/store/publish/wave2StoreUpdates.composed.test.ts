@@ -1,0 +1,142 @@
+import { randomUUID } from 'node:crypto';
+import { afterEach, expect, it, vi } from 'vitest';
+import { buildWorkBoardArtifactHeaderV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
+import { WorkBoardV1Schema } from '@happier-dev/protocol/boards/workBoardV1';
+import { buildWidgetDefinitionArtifactHeaderV1 } from '@happier-dev/protocol/widgets/widgetDefinitionArtifactV1';
+import { WidgetDefinitionV1Schema } from '@happier-dev/protocol/widgets/widgetDefinitionV1';
+import { RegistryCopyLineageV1Schema, CommunityIndexPublishInputV1Schema,
+    COMMUNITY_INDEX_HTTP_PATH_V1, HAPPIER_COMMUNITY_CATALOG_URL, HAPPIER_COMMUNITY_SOURCE_ID,
+    communityIndexListingUrlV1, evaluateStoreCopyUpdateV1,
+    type CommunityIndexPublishInputV1, type Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
+import { hashWave2StoreCopyContentV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { standardCleanup } from '@/dev/testkit';
+import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+
+installDisconnectedServerSocketBoundary();
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+
+const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
+const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+const { publishCommunityListingToDestination } = await import('@/sync/api/communityIndex/apiCommunityIndexPublisher');
+const { adoptStoreWave2Artifact } = await import('../community/adoptStoreItem');
+const { freezeArtifactForStore } = await import('./freezeArtifactForStore');
+const { buildStorePublishInput } = await import('./storePublication');
+
+const publisher = 'publisher';
+const recipient = 'recipient';
+const disposals: Array<() => void | Promise<void>> = [];
+afterEach(async () => {
+    try { for (const dispose of disposals.splice(0).reverse()) await dispose(); }
+    finally { await standardCleanup(); }
+});
+
+async function roundTrip(kind: Wave2CommunityArtifactKindV1, document: Readonly<{
+    artifactId?: string; header: Readonly<Record<string, unknown>>; body: string;
+}>) {
+    disposals.push(await installRealActionExecutorModuleLoader());
+    const artifacts = new Map([publisher, recipient].map(accountId =>
+        [accountId, createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' })]));
+    const catalog = createPromptLibraryCatalogBoundary();
+    let publication: CommunityIndexPublishInputV1 | undefined;
+    const served = await serveActionHomes({
+        homes: [{ key: 'home', serverUrl: 'https://wave2-publication.example.test', accountId: publisher, currentAccount: true }],
+        async route(request) {
+            if (request.method === 'POST' && request.path === `${COMMUNITY_INDEX_HTTP_PATH_V1}/listings`) {
+                publication = CommunityIndexPublishInputV1Schema.parse(request.body);
+                return Response.json({ slug: publication.slug, version: publication.version }, { status: 201 });
+            }
+            const init = { method: request.method, headers: request.headers,
+                ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) };
+            return await catalog.handle(request.path, init)
+                ?? await artifacts.get(request.accountId ?? '')?.handle(request.path + request.url.search, init)
+                ?? undefined;
+        },
+    });
+    disposals.push(served.dispose);
+    setRuntimeFetch(async (input, init) => {
+        const url = typeof input === 'string' || input instanceof URL ? String(input) : input.url;
+        if (publication && url === communityIndexListingUrlV1(HAPPIER_COMMUNITY_CATALOG_URL, publication.slug, publication.version)) {
+            return Response.json({ fetchedAt: 1,
+                summary: { sourceId: HAPPIER_COMMUNITY_SOURCE_ID, kind, itemId: publication.slug,
+                    version: publication.version, title: publication.title }, payload: publication.payload });
+        }
+        return served.fetch(input, init);
+    });
+    const scope = { serverId: served.homes.home!.id, accountId: publisher };
+    const account = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
+    const sourceId = document.artifactId ?? randomUUID();
+    await account.createArtifactDocument({ ...document, artifactId: sourceId }).finally(() => account.dispose());
+    const signal = new AbortController().signal;
+    const frozen = await freezeArtifactForStore(scope, sourceId, signal);
+    if (!frozen) throw new Error('The kind owner did not freeze the source Artifact');
+    const publishInput = buildStorePublishInput({ title: frozen.name, summary: 'Reusable release preparation', description: '',
+        byline: 'Public publisher', tags: 'release', licence: 'cc0', customLicence: '' }, frozen.publication);
+    if (!publishInput) throw new Error('The publication could not be built');
+    expect(await publishCommunityListingToDestination({ kind: 'home', id: scope.serverId, label: 'Home', scope }, publishInput, signal))
+        .toMatchObject({ ok: true, value: { slug: publishInput.slug, version: publishInput.version } });
+    await served.switchAccount('home', recipient);
+    const recipientScope = { ...scope, accountId: recipient };
+    const recipientAccount = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, recipientScope);
+    disposals.push(() => recipientAccount.dispose());
+    const source = { sourceId: HAPPIER_COMMUNITY_SOURCE_ID, itemId: publishInput.slug, version: publishInput.version };
+    const copyId = await adoptStoreWave2Artifact(kind, source, recipientAccount.accountLifetime);
+    const reopen = async () => {
+        const copy = await recipientAccount.readArtifact(copyId, { fresh: true });
+        if (!copy || typeof copy.body !== 'string') throw new Error('The copied Artifact did not reopen');
+        const storeCopy = copy.rawHeader?.storeCopy;
+        const parsedLineage = RegistryCopyLineageV1Schema.safeParse(storeCopy && typeof storeCopy === 'object' && 'lineage' in storeCopy
+            ? storeCopy.lineage : undefined);
+        expect(parsedLineage.success).toBe(true);
+        if (!parsedLineage.success) throw new Error('The saved Store lineage was lost');
+        const lineage = parsedLineage.data;
+        const { publishedAs: _publishedAs, storeCopy: _storeCopy, ...header } = copy.rawHeader ?? {};
+        const currentContentHash = hashWave2StoreCopyContentV1(kind, { artifactId: copyId, header, body: copy.body });
+        if (!currentContentHash) throw new Error('The kind owner did not reopen the copied content');
+        return { copy, lineage, status: evaluateStoreCopyUpdateV1({ lineage,
+            currentContentHash,
+            upstream: { kind: 'available', latestVersion: '2' } }) };
+    };
+    const execute = scopedHomeActionExecutor(recipientScope);
+    return { copyId, source, scope: recipientScope, reopen, execute };
+}
+
+it('keeps a remapped Board pristine after publishing, using and reopening it in another Account', async () => {
+    const board = WorkBoardV1Schema.parse({ id: 'release-board', name: 'Release Board', source: { picked: [], sections: ['running'] } });
+    const round = await roundTrip('board', { artifactId: board.id, header: buildWorkBoardArtifactHeaderV1(board), body: JSON.stringify(board) });
+    const reopened = await round.reopen();
+    expect(round.copyId).not.toBe(board.id);
+    expect(JSON.parse(String(reopened.copy.body))).toMatchObject({ id: round.copyId });
+    expect(reopened.status).toMatchObject({ state: 'update_available', locallyModified: false, currentVersion: round.source.version, latestVersion: '2' });
+});
+
+it('retains a remapped Widget base and its lineage through a real Widget update and reopen', async () => {
+    const widget = WidgetDefinitionV1Schema.parse({ v: 1, id: 'status-widget', name: 'Release status', inputs: { fields: [] },
+        inputSchema: { type: 'object', additionalProperties: false }, sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' },
+        provenance: { source: { kind: 'authored' } }, body: { kind: 'installed', surface: { pluginId: 'acme.widgets', localId: 'status' } } });
+    const round = await roundTrip('widget', { artifactId: widget.id, header: buildWidgetDefinitionArtifactHeaderV1(widget), body: JSON.stringify(widget) });
+    const pristine = await round.reopen();
+    expect(round.copyId).not.toBe(widget.id);
+    expect(pristine.status).toMatchObject({ state: 'update_available', locallyModified: false });
+    expect(await round.execute.confirmed('widgets.definition.update', { account: round.scope, artifactId: round.copyId,
+        patch: { name: 'My release status' } }, { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
+    const edited = await round.reopen();
+    expect(edited.lineage).toEqual(pristine.lineage);
+    expect(edited.status).toMatchObject({ state: 'needs_choice', locallyModified: true });
+});
+
+it('keeps Prompt lineage after editing the copied Prompt through its Action and reopening it', async () => {
+    const round = await roundTrip('prompt', { header: { kind: 'prompt_doc.v2', v: 1, title: 'Release review' },
+        body: JSON.stringify({ v: 1, markdown: 'Review the release.', createdAtMs: 1, updatedAtMs: 1 }) });
+    const pristine = await round.reopen();
+    expect(pristine.status).toMatchObject({ state: 'update_available', locallyModified: false });
+    expect(await round.execute.confirmed('prompt_doc.update', { artifactId: round.copyId, title: 'Release review',
+        markdown: 'Review my local release notes.', expectedRevision: { headerVersion: pristine.copy.headerVersion, bodyVersion: pristine.copy.bodyVersion } },
+    { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
+    const edited = await round.reopen();
+    expect(edited.lineage).toEqual(pristine.lineage);
+    expect(edited.status).toMatchObject({ state: 'needs_choice', locallyModified: true });
+});

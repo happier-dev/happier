@@ -2,6 +2,7 @@ import { WORKFLOW_STORE_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/acti
 import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { COMMUNITY_INDEX_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ASSET_PACK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { hashWave2StoreCopyContentV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/registries/registryActionIdsV1';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, hashRegistryCopyContentV1, isWave2CommunityArtifactKindV1,
   type RegistryItemPointerV1, type Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
@@ -65,16 +66,9 @@ export async function adoptStoreWave2Artifact(
   }
   const { publishedAs: _publishedAs, storeCopy: _storeCopy, ...cleanHeader } = publication.header;
   const artifactId = randomUUID();
-  const storeCopy = {
-    lineage: {
-      source,
-      baseContentHash: hashRegistryCopyContentV1({ header: cleanHeader, body: publication.body }),
-    },
-  };
   let nextHeader: Record<string, unknown> = {
     ...cleanHeader,
     kind: publication.artifactKind,
-    storeCopy,
   };
   let nextBody = publication.body;
   if (kind === 'widget') {
@@ -85,7 +79,6 @@ export async function adoptStoreWave2Artifact(
     const remapped = { ...parsedWidget.data, id: artifactId };
     nextHeader = {
       ...buildWidgetDefinitionArtifactHeaderV1(remapped),
-      storeCopy,
     };
     nextBody = JSON.stringify(remapped);
   } else if (kind === 'botTemplate') {
@@ -99,9 +92,16 @@ export async function adoptStoreWave2Artifact(
     const board = readWorkBoardArtifactV1({ artifactId: body.id, header: cleanHeader, body: nextBody });
     if (!board) throw new Error('invalid_payload');
     const copy = materializeWorkBoardArtifactV1(board, { ...recipient.scope, artifactId });
-    nextHeader = { ...copy.header, storeCopy };
+    nextHeader = { ...copy.header };
     nextBody = copy.body;
   }
+  const baseContentHash = hashWave2StoreCopyContentV1(kind, { artifactId, header: nextHeader, body: nextBody });
+  if (!baseContentHash) throw new Error('invalid_payload');
+  // The baseline belongs to the recipient copy after its kind owner remaps identity.
+  // It uses the same portable projection as later checks of the saved content.
+  nextHeader = { ...nextHeader, storeCopy: { lineage: { source,
+    baseContentHash,
+  } } };
   return await createAdoptedArtifact(recipient, artifactId, nextHeader, nextBody);
 }
 

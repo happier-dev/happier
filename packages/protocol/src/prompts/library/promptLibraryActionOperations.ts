@@ -687,7 +687,7 @@ export async function updatePromptDocInLibrary(params: Readonly<{
   const receipt = await params.store.update({
     artifactId: params.request.artifactId,
     expectedRevision: artifact.revision,
-    header: nextHeader,
+    header: { ...artifact.header, ...nextHeader },
     body: JSON.stringify(PromptDocBodyV1Schema.parse(nextBody)),
     ...(params.savedBy ? { savedBy: params.savedBy } : {}),
     ...(params.signal ? { signal: params.signal } : {}),
