@@ -1,10 +1,9 @@
 import { expect, it } from 'vitest';
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import { createSurfaceContextFixture } from '../../../../plugin-sdk/src/ui/surfaceContext.fixture.js';
+import { AlignedStatementList, AlignedStatementRow } from './AlignedStatement.js';
 
-it('reads a statement down one amount column: shares, estimates, a placeholder while read, and the total', async () => {
-  const { AlignedStatementList, AlignedStatementRow } =
-    await import('./AlignedStatement.js');
+it('reads a statement down one amount column: shares, estimates, a placeholder while read, and the total', () => {
   const theme = createSurfaceContextFixture().theme;
   const mount = mountThroughReactNativeWeb(
     <AlignedStatementList
@@ -66,6 +65,18 @@ it('reads a statement down one amount column: shares, estimates, a placeholder w
     expect(q('profit').textContent).toContain('−$12.00');
     // Every row keeps the aux column, so a row without a share still lines its amount up with the rest.
     expect(q('voice').children).toHaveLength(q('revenue').children.length);
+    // A subtotal or total weighs its amount, never its share: the share stays the quiet column (lab aeEcon-O).
+    for (const id of ['revenue', 'profit']) {
+      const [, share, amount] = Array.from(q(id).children) as HTMLElement[];
+      const amountText = amount!.querySelector('div,span') as HTMLElement;
+      expect(parseFloat(getComputedStyle(share!).fontSize)).toBeLessThan(
+        parseFloat(getComputedStyle(amountText).fontSize),
+      );
+    }
+    // A row's divider runs across the text column only, so it never overhangs the head and section lines.
+    expect(getComputedStyle(q('fees')).borderTopWidth).not.toBe('0px');
+    expect(getComputedStyle(q('fees')).paddingLeft).toBe('0px');
+    expect(getComputedStyle(q('fees')).paddingRight).toBe('0px');
   } finally {
     mount.unmount();
   }

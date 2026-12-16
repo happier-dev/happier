@@ -194,7 +194,8 @@ export const AlignedStatementRow = React.memo(function AlignedStatementRow(
           tabularNumbers
           style={[
             styles.aux,
-            emphasis,
+            // The share stays the quiet column; only a total carries its weight there (lab aeEcon-O).
+            props.weight === 'total' ? styles.auxTotal : null,
             amountInk === styles.negative ? amountInk : null,
             {
               width: layout.narrow
@@ -312,12 +313,13 @@ function createStyles(
   const meta = resolveHappierTypeRoleStyle('meta', theme, typography);
   const micro = resolveHappierTypeRoleStyle('micro', theme, typography);
   return StyleSheet.create({
+    // Inset by margin, not padding: a row's divider runs across the text column only (DESIGN.md row dividers).
     row: {
       flexDirection: 'row',
       alignItems: 'flex-start',
       columnGap: S.s12,
       paddingVertical: S.s10,
-      paddingHorizontal: S.s16,
+      marginHorizontal: S.s16,
     },
     head: { paddingVertical: S.s8 },
     labelColumn: { flex: 1, minWidth: 0, gap: S.s2 },
@@ -330,6 +332,9 @@ function createStyles(
       color: theme.colors.secondaryText,
       textAlign: 'right',
       lineHeight: label.lineHeight,
+    },
+    auxTotal: {
+      fontWeight: resolveHappierTypeRoleStyle('meta', theme, typography, 'semiBold').fontWeight,
     },
     amountColumn: { alignItems: 'flex-end', gap: S.s2 },
     amount: { ...label, color: theme.colors.text },
