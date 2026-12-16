@@ -6,7 +6,7 @@ import type { SessionArchiveActionResultV1 } from "@happier-dev/protocol/session
 import { isSessionSectionActionIdV1 } from "@happier-dev/protocol/actions/sessionFolders";
 import { getActionSpec } from "@happier-dev/protocol/actions/actionSpecs";
 import { ReviewHumanErrorCodeV1Schema, ReviewHumanStateV1Schema } from "@happier-dev/protocol/reviews/reviewHumanV1";
-import { openReviewHumanStateV1 } from "@happier-dev/protocol/reviews/reviewHumanTransportV1";
+import { openReviewHumanStateV1, reviewVerdictKeyUnavailableError } from "@happier-dev/protocol/reviews/reviewHumanTransportV1";
 import {
     bindHomeDomainActionHttpRequestV1,
     isHomeDomainActionIdV1,
@@ -105,11 +105,12 @@ export async function executeAdmittedHomeDomainAction(
             mode: "plain",
             seal: async value => ({ t: "plain", v: value }),
             open: async content => {
-                if (content.t === "plain" && execution?.encryptionMode === "plain") return content.v;
-                const code = "review_verdict_content_unavailable";
-                throw Object.assign(new Error(code), { code });
+                // Submission already matched this envelope to the Review's own mode, which can
+                // differ from the caller's Account. This Home never holds an encrypted Review's key.
+                if (content.t === "plain") return content.v;
+                throw reviewVerdictKeyUnavailableError();
             },
-        })) };
+        }), { saved: actionId === REVIEW_HUMAN_ACTION_IDS_V1.setReviewers }) };
     } catch (error) {
         const code = ReviewHumanErrorCodeV1Schema.safeParse(error && typeof error === "object" && "code" in error ? error.code : undefined);
         const errorCode = code.success ? code.data : "outcome_unknown";

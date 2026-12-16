@@ -254,6 +254,8 @@ export type ReviewCommentOpenResultV1 =
       envelope: StoredJsonContentEnvelope;
     }>;
 
+export type ReviewCommentLockedReasonV1 = Extract<ReviewCommentOpenResultV1, { status: 'locked' }>['reason'];
+
 export const StoredReviewCommentV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   structural: ReviewCommentStructuralV1Schema,

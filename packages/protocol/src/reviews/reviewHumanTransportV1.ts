@@ -2,11 +2,12 @@ import { getActionSpec } from '../actions/actionSpecs.js';
 import { REVIEW_HUMAN_ACTION_IDS_V1, type ReviewHumanActionIdV1 } from '../actions/actionIdsReviewHumanV1.js';
 import { bindHomeDomainHttpRequestV1 } from '../actions/homeDomainHttpBinding.js';
 import type { StoredJsonContentEnvelope } from '../storage/storedJsonContentEnvelope.js';
+import { readActionErrorCodeV1 } from '../actions/actionErrorClassV1.js';
 import {
   ReviewHumanGetInputV1Schema, ReviewHumanStateV1Schema, ReviewReviewersSetInputV1Schema,
   ReviewVerdictActionInputV1Schema, ReviewVerdictSubmitInputV1Schema,
   openReviewVerdictContentV1, prepareReviewVerdictTransportInputV1,
-  type ReviewHumanActionStateV1, type ReviewHumanStateV1,
+  type ReviewHumanActionStateV1, type ReviewHumanStateV1, type ReviewVerdictLockedBodyV1,
 } from './reviewHumanV1.js';
 
 export type ReviewHumanResourceV1 = Readonly<{
@@ -15,18 +16,49 @@ export type ReviewHumanResourceV1 = Readonly<{
   open: (content: StoredJsonContentEnvelope) => Promise<unknown>;
 }>;
 
-/** Open retained prose through the admitted Artifact codec, preserving every verdict's identity binding. */
+const VERDICT_KEY_UNAVAILABLE = 'encryption_material_unavailable';
+
+/** For a host that holds no key for the Review. An opener that has one throws its own error. */
+export function reviewVerdictKeyUnavailableError(): Error {
+  return Object.assign(new Error(VERDICT_KEY_UNAVAILABLE), { code: VERDICT_KEY_UNAVAILABLE });
+}
+
+/** The cause shown beside a saved change. Without `resource`, the Review Artifact itself was not read. */
+function readLockedBody(error: unknown, content: StoredJsonContentEnvelope,
+  resource: ReviewHumanResourceV1 | undefined): ReviewVerdictLockedBodyV1 {
+  const errorCode = readActionErrorCodeV1(error);
+  if (errorCode === VERDICT_KEY_UNAVAILABLE || (!resource && errorCode === 'artifact_encryption_material_unavailable')) {
+    return { status: 'locked', reason: VERDICT_KEY_UNAVAILABLE };
+  }
+  if (errorCode === 'review_verdict_content_mismatch') return { status: 'locked', reason: 'content_binding_mismatch' };
+  if (resource && (content.t === 'encrypted' ? 'e2ee' : 'plain') !== resource.mode) {
+    return { status: 'locked', reason: 'encryption_mode_mismatch' };
+  }
+  return { status: 'locked', reason: 'content_unreadable', ...(errorCode ? { errorCode } : {}) };
+}
+
+/**
+ * Open retained prose through the admitted Artifact codec, preserving every verdict's identity binding.
+ * After a saved change (`saved`), no read problem may replace the result: it stays beside its verdict.
+ */
 export async function openReviewHumanStateV1(state: ReviewHumanStateV1,
-  resolveResource: (reviewId: string) => Promise<ReviewHumanResourceV1>): Promise<ReviewHumanActionStateV1> {
+  resolveResource: (reviewId: string) => Promise<ReviewHumanResourceV1>,
+  options: Readonly<{ saved?: boolean }> = {}): Promise<ReviewHumanActionStateV1> {
   let resource: Promise<ReviewHumanResourceV1> | undefined;
   const readResource = () => resource ??= resolveResource(state.reviewId);
   const verdicts = await Promise.all(state.verdicts.map(async row => {
     const { content, ...verdict } = row;
     if (!content) return verdict;
-    const opened = await openReviewVerdictContentV1({ content,
-      expected: { reviewId: state.reviewId, roundOrdinal: row.roundOrdinal, accountId: row.accountId, revision: row.revision },
-      open: async value => (await readResource()).open(value) });
-    return { ...verdict, body: opened.body };
+    let opener: ReviewHumanResourceV1 | undefined;
+    try {
+      const opened = await openReviewVerdictContentV1({ content,
+        expected: { reviewId: state.reviewId, roundOrdinal: row.roundOrdinal, accountId: row.accountId, revision: row.revision },
+        open: async value => (opener = await readResource()).open(value) });
+      return { ...verdict, body: opened.body };
+    } catch (error) {
+      if (!options.saved && readActionErrorCodeV1(error) !== VERDICT_KEY_UNAVAILABLE) throw error;
+      return { ...verdict, bodyState: readLockedBody(error, content, opener) };
+    }
   }));
   return { ...state, verdicts };
 }
@@ -63,6 +95,6 @@ export function createReviewHumanActionExecutorV1(context: Readonly<{
       state = await send(actionId, actionId === REVIEW_HUMAN_ACTION_IDS_V1.setReviewers
         ? ReviewReviewersSetInputV1Schema.parse(input) : { reviewId });
     }
-    return openReviewHumanStateV1(state, readResource);
+    return openReviewHumanStateV1(state, readResource, { saved: actionId !== REVIEW_HUMAN_ACTION_IDS_V1.get });
   };
 }

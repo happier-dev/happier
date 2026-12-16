@@ -3458,6 +3458,19 @@ The existing Plain-conversion approval summary explicitly includes Review
 content authored by collaborators, including people whose access was removed.
 Their retained content becomes readable by Home along with the owned Artifact.
 
+When Home answers a Review Action itself, for example through Remote MCP, it
+opens Plain verdict prose and never opens encrypted prose. An encrypted verdict
+comes back with its reviewer, round and state, and
+`bodyState: { status: 'locked', reason: 'encryption_material_unavailable' }`
+in place of `body`. A verdict with neither field was sent without a comment.
+Home can't detect an envelope whose mode differs from the Review's on a read;
+it relies on the check made when the verdict is written. The CLI and app do
+check it when they open a verdict, and a read there fails with its typed error,
+as it does for a corrupt or misbound envelope. After a saved write, none of
+these problems replaces the result. `bodyState.reason` reports it beside the
+verdict, with the opener's own `errorCode` when the reason alone doesn't say
+why, for example after a lost connection.
+
 Anchors, snapshots, bodies, edit history, evidence, reasons, sensitive finding fingerprints, links,
 fixes and metadata remain inside the sensitive envelope. New structural records
 retain the anchor kind, not raw path or message-hash indexes. Typed finding

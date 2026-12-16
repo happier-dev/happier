@@ -1,6 +1,6 @@
 import Fastify from "fastify";
 import { once } from "node:events";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { Server } from "socket.io";
 import { io as connectSocket } from "socket.io-client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -22,6 +22,14 @@ import {
     MCP_SERVER_INFO_META_KEY,
 } from "@happier-dev/protocol/mcp/protocol2026V1";
 
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol/storage/artifactStoredContent";
+import { prepareReviewVerdictTransportInputV1, ReviewHumanActionStateV1Schema, ReviewHumanStateV1Schema } from "@happier-dev/protocol/reviews/reviewHumanV1";
+
+import { encodeBase64 as encodeCliBase64, encryptWithDataKey } from "../../../../../../cli/src/api/encryption";
+import { setArtifactAccessGrantInTx } from "@/app/artifacts/artifactAccessService";
+import { registerReviewHumanRoutes } from "@/app/reviews/reviewHumanRoutes";
+import { inTx } from "@/storage/inTx";
+import { makeShareEligibleForTest } from "@/testkit/shareEligibility.testkit";
 import { registerWorkflowRunStorageRoutes } from "@/app/api/routes/automations/registerWorkflowRunStorageRoutes";
 import { registerExternalActionRoutes } from "@/app/api/routes/actions/registerExternalActionRoutes";
 import { registerSessionArchiveRoutes } from "@/app/api/routes/session/registerSessionArchiveRoutes";
@@ -649,6 +657,116 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             await new Promise<void>(resolve => io.close(() => resolve()));
             await app.close();
         }
+    });
+
+    it("saves and reads an encrypted Review's reviewers without its sealed verdict comments", async () => {
+        const { accountId: ownerId } = await createRotatedE2eeAccount({ seed: 41 });
+        const alice = await db.account.create({ data: { encryptionMode: "e2ee" } });
+        const bob = await db.account.create({ data: { encryptionMode: "e2ee" } });
+        const outsider = await db.account.create({ data: { encryptionMode: "plain" } });
+        await makeShareEligibleForTest(ownerId, [alice.id, bob.id]);
+        const reviewId = crypto.randomUUID();
+        const resourceKey = randomBytes(32);
+        const seal = (value: unknown) => encryptWithDataKey(value, resourceKey);
+        await db.artifact.create({ data: { id: reviewId, accountId: ownerId,
+            header: Buffer.from(seal({ kind: "review.v1", reviewId, title: "Review" })), body: Buffer.from(seal({ body: "{}" })),
+            dataEncryptionKey: randomBytes(80),
+            reviewMetadata: { create: { subjectKind: "comparison", sourceKind: "direct", state: "completed",
+                currentRoundOrdinal: 1, startedAt: new Date(1), finishedAt: new Date(2) } } } });
+        for (const { id } of [alice, bob]) {
+            expect(await inTx(tx => setArtifactAccessGrantInTx(tx, { actorAccountId: ownerId, artifactId: reviewId,
+                principal: { kind: "account", accountId: id }, accessLevel: "view" }))).toMatchObject({ ok: true });
+        }
+        const homeUrl = "https://home.happier.example";
+        harness.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: homeUrl });
+        const oauthGrant = { ...API_TOKEN_FULL_GRANT_V1, oauth: { resource: `${homeUrl}/mcp`, scope: "mcp:tools" } };
+        const app = createTestApp();
+        registerReviewHumanRoutes(app);
+        const person = (accountId: string) => ({ principal: { kind: "account" as const, accountId }, required: true });
+        const asPerson = async (accountId: string, path: string, payload: object, id = reviewId) => {
+            const token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+            const response = await app.inject({ method: "POST", url: `/v1/reviews/${id}/${path}`,
+                headers: { authorization: `Bearer ${token}` }, payload });
+            expect(response.statusCode, response.body).toBe(200);
+            return ReviewHumanStateV1Schema.parse(response.json());
+        };
+        const call = async (token: string, actionId: string, input: object) => {
+            const response = await app.inject(remoteMcpTestRequest({ method: "POST", url: "/mcp",
+                headers: { authorization: `Bearer ${token}` },
+                payload: { jsonrpc: "2.0", id: 1, method: "tools/call",
+                    params: { name: findMcpToolNameForActionId(actionId), arguments: input } } }));
+            expect(response.statusCode, response.body).toBe(200);
+            const { result } = response.json();
+            return { body: response.body, isError: result.isError, value: JSON.parse(result.content[0].text) };
+        };
+        try {
+            let state = await asPerson(ownerId, "reviewers", { roundOrdinal: 1, reviewers: [ownerId, alice.id, bob.id].map(person) });
+            const sealed: string[] = [];
+            const answers = [
+                { accountId: alice.id, verdict: "request_changes" as const, body: "private-alice-comment" },
+                { accountId: bob.id, verdict: "approve" as const, body: "private-bob-comment" },
+                { accountId: ownerId, verdict: "comment" as const },
+            ];
+            for (const { accountId, ...answer } of answers) {
+                const { reviewId: _reviewId, ...payload } = await prepareReviewVerdictTransportInputV1({ reviewId, roundOrdinal: 1, ...answer },
+                    { accountId, state, seal: async value => {
+                        const c = encodeCliBase64(seal(value));
+                        sealed.push(c);
+                        return { t: "encrypted", c };
+                    } });
+                state = await asPerson(accountId, "verdicts", payload);
+            }
+            expect(sealed).toHaveLength(2);
+            const tokenId = crypto.randomUUID();
+            const mcpToken = await auth.createApiToken({ accountId: ownerId, tokenId, grant: oauthGrant,
+                label: await prepareCurrentE2eeAccountApiTokenLabel(ownerId, tokenId, "Review reviewers") });
+
+            const saved = await call(mcpToken.token, "review.reviewers.set", { reviewId, roundOrdinal: 1, reviewers: [alice.id, bob.id].map(person) });
+            // The requested change is durable, so the person must never read it as a failure.
+            expect((await db.reviewRequestedReviewer.findMany({ where: { reviewId } })).map(row => row.principalKey).sort(),
+                saved.isError ? saved.value.errorCode : undefined)
+                .toEqual([alice.id, bob.id].map(id => `account:${id}`).sort());
+            const read = await call(mcpToken.token, "review.human.get", { reviewId });
+            for (const result of [saved, read]) {
+                expect(result.isError, result.body).toBeUndefined();
+                const opened = ReviewHumanActionStateV1Schema.parse(result.value);
+                expect(opened.requests.map(request => request.principal)).toEqual(
+                    expect.arrayContaining([alice.id, bob.id].map(accountId => ({ kind: "account", accountId }))));
+                const byPerson = new Map(opened.verdicts.map(verdict => [verdict.accountId, verdict]));
+                const locked = { status: "locked", reason: "encryption_material_unavailable" };
+                expect(byPerson.get(alice.id)).toMatchObject({ verdict: "request_changes", bodyState: locked });
+                expect(byPerson.get(bob.id)).toMatchObject({ verdict: "approve", bodyState: locked });
+                // No comment was written here, which must stay distinct from one this Home can't open.
+                expect(byPerson.get(ownerId)).toMatchObject({ verdict: "comment" });
+                expect(byPerson.get(ownerId)).not.toHaveProperty("bodyState");
+                for (const secret of [...sealed, "private-alice-comment", "private-bob-comment"]) expect(result.body).not.toContain(secret);
+            }
+
+            // The Review's own mode decides: this encrypted Account still reads a plain Review shared with it.
+            const plainReviewId = crypto.randomUUID();
+            await makeShareEligibleForTest(outsider.id, ownerId);
+            await db.artifact.create({ data: { id: plainReviewId, accountId: outsider.id,
+                header: Buffer.from("{}"), body: Buffer.from("{}"), dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER, "base64"),
+                reviewMetadata: { create: { subjectKind: "comparison", sourceKind: "direct", state: "completed",
+                    currentRoundOrdinal: 1, startedAt: new Date(1), finishedAt: new Date(2) } } } });
+            expect(await inTx(tx => setArtifactAccessGrantInTx(tx, { actorAccountId: outsider.id, artifactId: plainReviewId,
+                principal: { kind: "account", accountId: ownerId }, accessLevel: "view" }))).toMatchObject({ ok: true });
+            await asPerson(outsider.id, "reviewers", { roundOrdinal: 1, reviewers: [person(outsider.id)] }, plainReviewId);
+            await asPerson(outsider.id, "verdicts", { roundOrdinal: 1, verdict: "approve", content: { t: "plain", v: {
+                reviewId: plainReviewId, roundOrdinal: 1, accountId: outsider.id, revision: 1, body: "Shared plain comment" } } }, plainReviewId);
+            const plainRead = await call(mcpToken.token, "review.human.get", { reviewId: plainReviewId });
+            expect(plainRead.value, plainRead.body).toMatchObject({ verdicts: [{ verdict: "approve", body: "Shared plain comment" }] });
+
+            const outsiderMcpToken = await auth.createApiToken({ accountId: outsider.id, tokenId: crypto.randomUUID(), grant: oauthGrant,
+                label: await preparePlainAccountApiTokenLabel(outsider.id, "Outsider") });
+            for (const [actionId, input] of [
+                ["review.human.get", { reviewId }],
+                ["review.reviewers.set", { reviewId, roundOrdinal: 1, reviewers: [] }],
+            ] as const) {
+                expect(await call(outsiderMcpToken.token, actionId, input)).toMatchObject({ isError: true, value: { errorCode: "review_not_found" } });
+            }
+            expect(await db.reviewRequestedReviewer.count({ where: { reviewId } })).toBe(2);
+        } finally { await app.close(); }
     });
 
     it.each(["named MCP", "generic MCP"] as const)("executes the Folder lifecycle without a Machine via %s", async (surface) => {

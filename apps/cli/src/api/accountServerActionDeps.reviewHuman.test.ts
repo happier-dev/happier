@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import axios, { AxiosError } from 'axios';
 import fastify from 'fastify';
 import { x25519 } from '@noble/curves/ed25519';
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -73,6 +74,7 @@ describe('Review human CLI transport', () => {
         });
         let retained = [history, secondHistory];
         app.get('/v1/reviews/review/human', async () => ({ ...state, verdicts: retained }));
+        app.post('/v1/reviews/review/reviewers', async () => ({ ...state, verdicts: retained }));
         app.post('/v1/reviews/review/verdicts', async request => {
             const wire = ReviewVerdictSubmitInputV1Schema.parse({ ...request.body as object, reviewId: 'review' });
             expect(wire).toMatchObject({ roundOrdinal: 2, expectedRevision: 0, content: { t: mode === 'plain' ? 'plain' : 'encrypted' } });
@@ -105,6 +107,37 @@ describe('Review human CLI transport', () => {
             : { t: 'plain', v: { body: 'Must not reinterpret plain prose' } } }];
         expect(await executor(credentials).execute(REVIEW_HUMAN_ACTION_IDS_V1.get, { reviewId: 'review' }, context))
             .toMatchObject({ ok: false, errorCode: ARTIFACT_ENCRYPTION_MATERIAL_UNAVAILABLE });
+        // A read problem stays a typed refusal on a read, but never hides a change Home already saved.
+        const misbound = { ...history, content: seal({ reviewId: 'review', roundOrdinal: 1,
+            accountId: 'someone-else', revision: 1, body: 'Mismatched author prose' }) };
+        const corrupt = { ...history, accountId: 'carol', content: mode === 'plain' ? { t: 'plain' as const, v: 'not a verdict' }
+            : { t: 'encrypted' as const, c: encodeBase64(encryptWithDataKey({ body: 'Other key' }, new Uint8Array(32).fill(9))) } };
+        retained = [misbound, { ...retained[0]!, accountId: 'bob' }, corrupt, secondHistory];
+        const setReviewers = (caller: StoredCredentials) => executor(caller).execute(REVIEW_HUMAN_ACTION_IDS_V1.setReviewers,
+            { reviewId: 'review', roundOrdinal: 2, reviewers: [] }, context);
+        const saved = await setReviewers(credentials);
+        expect(saved, JSON.stringify(saved)).toMatchObject({ ok: true, result: { verdicts: [
+            { accountId: 'alice', roundOrdinal: 1, bodyState: { status: 'locked', reason: 'content_binding_mismatch' } },
+            { accountId: 'bob', roundOrdinal: 1, bodyState: { status: 'locked', reason: 'encryption_mode_mismatch' } },
+            { accountId: 'carol', roundOrdinal: 1, bodyState: { status: 'locked', reason: 'content_unreadable',
+                ...(mode === 'e2ee' ? { errorCode: ARTIFACT_ENCRYPTION_MATERIAL_UNAVAILABLE } : {}) } },
+            { accountId: 'alice', roundOrdinal: 2, body: 'Later retained verdict' },
+        ] } });
+        expect(JSON.stringify(saved)).not.toContain('Mismatched author prose');
+        retained = [secondHistory];
+        if (mode === 'e2ee') expect(await setReviewers({ token, encryption: null })).toMatchObject({ ok: true, result: { verdicts: [
+            { accountId: 'alice', bodyState: { status: 'locked', reason: 'encryption_material_unavailable' } },
+        ] } });
+        // The connection drops between the saved change and the Review Artifact read.
+        const interceptor = axios.interceptors.request.use(config => {
+            if (config.url?.includes('/v1/artifacts/')) throw new AxiosError('Connection refused', 'ECONNREFUSED', config);
+            return config;
+        });
+        try {
+            expect(await setReviewers(credentials)).toMatchObject({ ok: true, result: { verdicts: [
+                { accountId: 'alice', bodyState: { status: 'locked', reason: 'content_unreadable', errorCode: 'ECONNREFUSED' } },
+            ] } });
+        } finally { axios.interceptors.request.eject(interceptor); }
     });
 
     it.each([

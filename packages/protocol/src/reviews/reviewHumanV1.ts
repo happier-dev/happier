@@ -3,6 +3,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { PrincipalRefV1Schema } from '../teams/principal.js';
 import { StoredJsonContentEnvelopeSchema, type StoredJsonContentEnvelope } from '../storage/storedJsonContentEnvelope.js';
 import { ReviewRoundBindingV1Schema } from './reviewArtifactV1.js';
+import type { ReviewCommentLockedReasonV1 } from './comments/content.js';
 
 export const ReviewVerdictKindV1Schema = lazyZodSchema(() => z.enum(['approve', 'request_changes', 'comment']));
 export type ReviewVerdictKindV1 = z.infer<typeof ReviewVerdictKindV1Schema>;
@@ -160,8 +161,19 @@ export const ReviewHumanErrorCodeV1Schema = lazyZodSchema(() => z.enum([
 ]));
 export type ReviewHumanErrorCodeV1 = z.infer<typeof ReviewHumanErrorCodeV1Schema>;
 export const ReviewHumanErrorV1Schema = lazyZodSchema(() => z.strictObject({ error: ReviewHumanErrorCodeV1Schema }));
+/** Prose that was written but not opened for this reader, in the Review comment opener's locked form. */
+export const ReviewVerdictLockedBodyV1Schema = lazyZodSchema(() => z.strictObject({
+  status: z.literal('locked'),
+  reason: z.enum(['encryption_material_unavailable', 'content_unreadable', 'content_binding_mismatch',
+    'encryption_mode_mismatch'] satisfies ReviewCommentLockedReasonV1[]),
+  /** The opener's own typed cause when `reason` alone does not say why, such as a failed Artifact read. */
+  errorCode: z.optional(z.string().check(z.minLength(1))),
+}));
+export type ReviewVerdictLockedBodyV1 = z.infer<typeof ReviewVerdictLockedBodyV1Schema>;
+/** Neither `body` nor `bodyState` means the person wrote no comment. */
 export const ReviewOpenedVerdictV1Schema = lazyZodSchema(() => z.extend(
-  z.omit(ReviewVerdictV1Schema, { content: true }), { body: z.optional(z.string()) },
+  z.omit(ReviewVerdictV1Schema, { content: true }),
+  { body: z.optional(z.string()), bodyState: z.optional(ReviewVerdictLockedBodyV1Schema) },
 ));
 export const ReviewHumanActionStateV1Schema = lazyZodSchema(() => z.extend(ReviewHumanStateV1Schema, {
   verdicts: z.array(ReviewOpenedVerdictV1Schema),
