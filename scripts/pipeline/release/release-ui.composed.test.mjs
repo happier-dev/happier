@@ -265,11 +265,11 @@ test('production only advances after App Store accepts the detached publication 
   assert.equal(publication.identity.hostedRun.id, 21);
 });
 
-test('production APK uses its own build profile and sends the admitted GitHub notes to publication', async (t) => {
+test('local production APK builds with Expo credentials and publishes with the admitted GitHub notes', async (t) => {
   const operationDir = await directory(t);
   const control = join(operationDir, 'control');
   const log = join(operationDir, 'apk.json');
-  const admitted = { ...request, environment: 'production', uiExpoAction: 'native', desktopMode: 'none',
+  const admitted = { ...request, entry: 'local', environment: 'production', uiExpoAction: 'native', desktopMode: 'none',
     releaseMessage: 'GitHub notes for the exact APK', expoReleaseMessage: 'Short OTA notes',
   };
   const scriptDir = join(control, 'scripts/pipeline/expo');
@@ -280,11 +280,19 @@ test('production APK uses its own build profile and sends the admitted GitHub no
     const args = process.argv.slice(2);
     assert.equal(args[args.indexOf('--platform') + 1], 'android');
     assert.equal(args[args.indexOf('--profile') + 1], 'production-apk');
+    assert.equal(process.env.EXPO_TOKEN, 'fixture-expo');
+    assert.equal(process.env.SENTRY_AUTH_TOKEN, 'fixture-sentry');
+    assert.equal(process.env.GH_REPO, 'happier-dev/happier');
+    assert.equal(process.env.RELEASE_BOT_PRIVATE_KEY, undefined);
+    assert.equal(process.env.MINISIGN_SECRET_KEY, undefined);
+    assert.equal(process.env.GH_TOKEN, undefined);
     writeFileSync(args[args.indexOf('--out') + 1], JSON.stringify({ platform: 'android', mode: 'local' }));
     writeFileSync(args[args.indexOf('--artifact-out') + 1], 'the built APK');
   `);
   await writeFile(join(scriptDir, 'publish-apk-release.mjs'), `
+    import assert from 'node:assert/strict';
     import { readFileSync, writeFileSync } from 'node:fs';
+    assert.equal(process.env.GH_TOKEN, 'fixture-release-token');
     const args = process.argv.slice(2);
     const artifact = args[args.indexOf('--apk-path') + 1];
     writeFileSync(${JSON.stringify(log)}, JSON.stringify({ args, apk: readFileSync(artifact, 'utf8') }));
@@ -292,7 +300,12 @@ test('production APK uses its own build profile and sends the admitted GitHub no
   const artifactDir = (id) => join(operationDir, id.replace(':', '-'));
   const { execute } = createReleaseNodeExecutor({
     controlRoot: control, candidateRoot: async () => control, trustedRoot: async () => control,
-    env: {}, secrets: async () => ({ env: productionAppKeys, secretValues: [] }), artifactDir,
+    env: {}, secrets: async () => ({
+      env: { ...productionAppKeys, EXPO_TOKEN: 'fixture-expo', SENTRY_AUTH_TOKEN: 'fixture-sentry',
+        RELEASE_BOT_PRIVATE_KEY: 'fixture-app-key', MINISIGN_SECRET_KEY: 'fixture-signing-key',
+        GH_REPO: admitted.repository, GH_TOKEN: 'fixture-release-token' },
+      secretValues: [],
+    }), artifactDir,
   });
   const graph = planGraph(admitted);
   const build = await execute(graph.find(({ id }) => id === 'mobile:build-apk'), { admitted });

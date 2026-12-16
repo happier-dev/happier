@@ -545,6 +545,14 @@ run:
 node scripts/pipeline/run.mjs release --run local --channel dev --source-sha <sha> --ci-run-id <id>
 ```
 
+To build the Android APK on the release Mac, export `JAVA_HOME` for JDK 17
+and `ANDROID_HOME` or `ANDROID_SDK_ROOT` for the installed Android SDK and NDK
+in the release process environment. The build uses the release Keychain
+bundle's `EXPO_TOKEN`, the existing EAS signing credentials, and the operator's
+`gh` login for fingerprint reads. If either
+toolchain setting is missing, the runner dispatches the APK build to GitHub.
+An APK build already dispatched before a resume stays on its original runner.
+
 Local production and hotfix execution takes a hmaint-approved intent.
 A release started on the Mac can publish Docker images and the
 configured Homebrew formula through GitHub nodes. Server and UI web deployments

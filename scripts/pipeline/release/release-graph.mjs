@@ -28,7 +28,8 @@ const ota = [
     withholdSharedSigningSecrets: true, deps: ['mobile:prepare-ota'] },
 ];
 const apk = [
-  { id: 'mobile:build-apk', placement: 'mobile-android', trusted: true, deps: [] },
+  { id: 'mobile:build-apk', placement: 'mobile-android', trusted: true, deps: [],
+    canRunOnMac: (env) => Boolean(env.JAVA_HOME && (env.ANDROID_HOME || env.ANDROID_SDK_ROOT)) },
   { id: 'mobile:publish-apk', placement: 'linux-release-shared', trusted: true, needsReleaseNotes: true, deps: ['mobile:build-apk'] },
 ];
 const native = ['android', 'ios'].map((platform) => ({
@@ -179,6 +180,14 @@ function deploymentRequested(admitted, component) {
 export const RELEASE_NODES = Object.freeze([
   windows, armPty, ...builds, sign, publish, verify, validate, promote, ...componentNodes, ...uiReleaseNodes, uiAssetBuild, uiAssetPublish, ...deploymentNodes, npm, snapshot, verifyRolling, main, latest, issues, syncDev,
 ].map((node) => Object.freeze({ ...node, deps: Object.freeze(node.deps) })));
+
+export function canRunReleaseNodeInPlace(node, { mode, platform, env }) {
+  if (node.placement === 'coordinator') return true;
+  if (mode !== 'local' || platform !== 'darwin' || node.hosted) return false;
+  if (node.canRunOnMac) return node.canRunOnMac(env);
+  return node.target !== 'linux-x64'
+    && ['linux-untrusted', 'linux-release-shared', 'darwin', 'desktop-darwin-build'].includes(node.placement);
+}
 
 // Hosted jobs for these placements have read-only tokens and no release secrets.
 const unsignedBuildPlacements = new Set([

@@ -1,6 +1,7 @@
 import { releaseNodeVersion } from './release-graph.mjs';
 import { normalizePipelineEnvAliases } from '../env/normalize-pipeline-env.mjs';
 import { requireProductionAppKeys } from '../env/require-production-app-keys.mjs';
+import { allowlistReleaseBuildEnv } from '../secrets/load-secrets.mjs';
 import { readBoundStoreNotes } from './release-notes/project-release-notes.mjs';
 import { requireGooglePlayCredential } from '../expo/google-play-publish.mjs';
 import { readFile } from 'node:fs/promises';
@@ -41,11 +42,18 @@ export async function executeMobileNode(node, {
   if (id.startsWith('mobile:build-')) {
     const credentials = await trusted();
     const { values, source } = await readAppKeys();
-    const env = normalizePipelineEnvAliases({ ...credentials.env, ...values });
+    const apk = id === 'mobile:build-apk';
+    const { EXPO_TOKEN, SENTRY_AUTH_TOKEN } = credentials.env;
+    // The local Keychain also holds publication keys. Native build scripts only
+    // need Expo signing and Sentry upload credentials. gh uses the operator login for reads.
+    const nativeEnv = apk && admitted.entry === 'local'
+      ? { ...allowlistReleaseBuildEnv(credentials.env), EXPO_TOKEN, SENTRY_AUTH_TOKEN, GH_REPO: admitted.repository }
+      : credentials.env;
+    const env = normalizePipelineEnvAliases({ ...nativeEnv, ...values });
     requireProductionAppKeys({ environment, env, release: true, source });
     const cwd = await candidate();
     const os = platform ?? 'android';
-    const profile = normalizeMobileReleaseProfile(id === 'mobile:build-apk' ? `${environment}-apk` : environment);
+    const profile = normalizeMobileReleaseProfile(apk ? `${environment}-apk` : environment);
     const artifact = resolveMobileNativeArtifactRelativePath({
       environment: normalizeMobileReleaseEnvironment(environment), platform: os, appVersion: version, outDir: '', profile,
     });

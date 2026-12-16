@@ -1,17 +1,11 @@
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { canBuildBeforeSourceValidation, npmCandidateNodes, npmProductsForNode, planGraph, releaseNodeVersion } from './release-graph.mjs';
+import { canBuildBeforeSourceValidation, canRunReleaseNodeInPlace, npmCandidateNodes, npmProductsForNode, planGraph, releaseNodeVersion } from './release-graph.mjs';
 import { RELEASE_VERIFICATION_RISK_IDS } from '../release-validation/release-risk.mjs';
 import { SOURCE_CI_ADMISSION_SURFACE, summarizeReleaseStatus } from './summarize-release-status.mjs';
 
 import { HostedRunFailedError } from '../deploy/dispatch-and-await-run.mjs';
 import { allowlistReleaseBuildEnv } from '../secrets/load-secrets.mjs';
-
-function runsInPlace(node, mode, platform) {
-  if (node.placement === 'coordinator') return true;
-  return mode === 'local' && platform === 'darwin' && node.target !== 'linux-x64' && !node.hosted
-    && ['linux-untrusted', 'linux-release-shared', 'darwin', 'desktop-darwin-build'].includes(node.placement);
-}
 
 export async function runRelease({
   admit, prepare = (request) => request, execute, dispatch, reattach, operationDir, mode, platform = process.platform,
@@ -22,8 +16,10 @@ export async function runRelease({
   const pending = new Map(nodes.filter((node) => node.selectedForResume !== false).map((node) => [node.id, node]));
   const completed = new Map(Object.entries(resume?.completed ?? {}));
   const verifySource = request.verifySource;
+  const localNodeIds = new Set([...pending.values()]
+    .filter((node) => canRunReleaseNodeInPlace(node, { mode, platform, env })).map(({ id }) => id));
   const hasHostedBuild = verifySource && [...pending.values()].some((node) =>
-    canBuildBeforeSourceValidation(node) && !completed.has(node.id) && !runsInPlace(node, mode, platform));
+    canBuildBeforeSourceValidation(node) && !completed.has(node.id) && !localNodeIds.has(node.id));
   let admitted = nodes.length ? await prepare(request, nodes, { hasHostedBuild }) : request;
   const active = new Map();
   let sourceVerified = !verifySource;
@@ -121,7 +117,7 @@ export async function runRelease({
 
   const schedule = (group, hostedRun) => {
     const key = group[0].id;
-    const local = !hostedRun && runsInPlace(group[0], mode, platform);
+    const local = !hostedRun && localNodeIds.has(key);
     const context = {
       admitted, operationDir, out: (id) => completed.get(id),
       onRun(run) {
@@ -194,7 +190,7 @@ export async function runRelease({
     for (const node of pending.values()) {
       if (sourceFailure || (!sourceVerified && !canBuildBeforeSourceValidation(node)) || hasFailedInput(node)) continue;
       const run = resume?.hostedRuns?.[node.id];
-      const local = !run && runsInPlace(node, mode, platform);
+      const local = !run && localNodeIds.has(node.id);
       // A placement run fails as a unit. Batch phases for one product so a failed
       // sibling cannot discard independently ready products' artifacts.
       // Docker and protected deploys run as their own hosted runs. Keep mobile

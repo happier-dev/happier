@@ -89,6 +89,45 @@ test('dev finishes with a durable pending npm URL while CLI is already usable', 
   assert.equal(JSON.parse(await readFile(join(f.operationDir, 'release-status.json'))).operationId, operationId);
 });
 
+test('a configured Mac builds the APK locally and feeds it to publication', async (t) => {
+  const operationDir = await mkdtemp(join(tmpdir(), 'release-apk-placement-'));
+  t.after(() => rm(operationDir, { recursive: true, force: true }));
+  const { runRelease } = await import('./release-runner.mjs');
+  const env = { JAVA_HOME: '/jdk17', ANDROID_HOME: '/android-sdk' };
+  const cases = [
+    { mode: 'local', env, expected: ['local build', 'local publish'] },
+    { mode: 'local', env: { ANDROID_HOME: env.ANDROID_HOME }, expected: ['mobile-android remote build', 'local publish'] },
+    { mode: 'hosted', env, expected: ['mobile-android remote build', 'linux-release-shared remote publish'] },
+  ];
+  for (const [index, scenario] of cases.entries()) {
+    const steps = [];
+    const artifact = { sourceSha, version: '1.2.3', artifact: 'happier.apk' };
+    const status = await runRelease({
+      mode: scenario.mode, env: scenario.env, platform: 'darwin', operationDir: join(operationDir, String(index)),
+      admittedNodeIds: ['mobile:build-apk', 'mobile:publish-apk'],
+      admit: () => ({ environment: 'dev', profile: 'dev', sourceSha, controlSha, operationId, ciRunId: '23',
+        versions: { mobile: artifact.version } }),
+      execute: async ({ id }, { out }) => {
+        if (id === 'mobile:build-apk') {
+          steps.push('local build');
+          return artifact;
+        }
+        steps.push('local publish');
+        assert.deepEqual(out('mobile:build-apk'), artifact);
+        return { sourceSha, version: artifact.version };
+      },
+      dispatch: async ([node], { out }) => {
+        const build = node.id === 'mobile:build-apk';
+        steps.push(`${node.placement} remote ${build ? 'build' : 'publish'}`);
+        if (!build) assert.deepEqual(out('mobile:build-apk'), artifact);
+        return { [node.id]: artifact };
+      },
+    });
+    assert.deepEqual(steps, scenario.expected);
+    assert.equal(status.terminal, 'complete');
+  }
+});
+
 for (const profile of ['stable', 'hotfix']) {
   test(`O1 hosted ${profile} verifies rolling references but holds all terminal writes for npm`, async (t) => {
     const f = await fixture(t, 'production', undefined, { mode: 'hosted', profile });
