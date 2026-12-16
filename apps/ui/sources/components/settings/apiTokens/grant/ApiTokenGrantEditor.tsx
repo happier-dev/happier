@@ -26,7 +26,7 @@ import { Typography } from '@/constants/Typography';
 import { useAllSessions, useAutomations, useActiveMachineFacts, useSessionRowFacts } from '@/sync/store/hooks';
 import { formatAutomationTriggerLabel } from '@/components/automations/list/automationListFormatting';
 import { useAutomationDefinitionPagination } from '@/components/automations/list/useAutomationDefinitionPagination';
-import { t } from '@/text';
+import { t, usePreferredLanguage } from '@/text';
 import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import { describeMachinePresenceLine } from '@/utils/sessions/machinePresenceLine';
 import { useActiveServerAccountScope, useSetting } from '@/sync/domains/state/storage';
@@ -543,6 +543,7 @@ function ScopeChoice(props: Readonly<{
 const ApiTokenGrantActionsPicker = React.memo(function ApiTokenGrantActionsPicker(props: GrantPartProps) {
     const { value, onChange } = props;
     const { actions } = value;
+    usePreferredLanguage(actions !== null);
     const setActions = useEventCallback((next: ActionPickerSelection) => {
         onChange({ ...value, actions: { families: [...next.families], ids: [...next.ids] } });
     });

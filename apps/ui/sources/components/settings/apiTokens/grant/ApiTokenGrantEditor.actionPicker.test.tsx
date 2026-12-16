@@ -6,6 +6,8 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 
 import { resolveActionSettingsPlacement } from '@/components/settings/actions/actionSettingsFamily';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { getPreferredLanguage, preloadTranslations, t } from '@/text';
+import { commitPreferredLanguage } from '@/text/preferredLanguage';
 
 // One count per drawn row: every row of either list is the shared `Item`.
 const drawn = vi.hoisted(() => ({ rows: 0 }));
@@ -14,7 +16,6 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedModuleMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
-vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 vi.mock('@legendapp/list/react-native', async () =>
     (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true, memoizeItems: true }));
 vi.mock('@/components/ui/lists/Item', async (importOriginal) => {
@@ -52,6 +53,28 @@ async function mountPicker(actions: NonNullable<ApiTokenGrantV1['actions']>) {
 }
 
 describe('choosing a token’s Actions', () => {
+    it('follows a committed language change in the open token Action picker', async () => {
+        await Promise.all([preloadTranslations('en'), preloadTranslations('de')]);
+        const original = getPreferredLanguage();
+        await act(async () => { commitPreferredLanguage('en'); });
+        const picker = await mountPicker({ families: [], ids: [] });
+        try {
+            await picker.search('session.fork');
+            const english = t('actionPresentation.descriptions.session_fork');
+            expect(picker.screen.getTextContent()).toContain(english);
+
+            await act(async () => { commitPreferredLanguage('de'); });
+            const german = t('actionPresentation.descriptions.session_fork');
+            expect(german).not.toBe(english);
+            expect(picker.screen.getTextContent()).toContain(german);
+            expect(picker.screen.getTextContent()).not.toContain(english);
+            expect(picker.changes).toHaveLength(0);
+        } finally {
+            await picker.screen.unmount();
+            commitPreferredLanguage(original);
+        }
+    });
+
     it('finds an Action by its id and grants exactly that one', async () => {
         const picker = await mountPicker({ families: [], ids: [] });
         await picker.search('session.list');

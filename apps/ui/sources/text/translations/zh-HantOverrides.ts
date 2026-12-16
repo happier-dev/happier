@@ -13,7 +13,7 @@ import { deploymentMonitoringTranslations } from './deploymentMonitoringTranslat
 import { deploymentOverviewTranslations } from './deploymentOverviewTranslations';
 import { deploymentEditorsTranslations } from './deploymentEditorsTranslations';
 import { deploymentPreparationTranslations } from './deploymentPreparationTranslations';
-import { zhHant as actionTitlesZhHant } from './actionTitles/zh-Hant';
+import { zhHant as actionTitlesZhHant, zhHantDescriptions as actionDescriptionsZhHant } from './actionTitles/zh-Hant';
 import { newAppTranslations } from './newAppTranslations.shared';
 
 import { workspaceTabKeyboardTranslations } from './workspaceTabTranslations.shared';
@@ -1955,7 +1955,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
   panes: { mainColumn: paneMainColumnTranslations['zh-Hant'], emptyEditor: paneEmptyEditorTranslations['zh-Hant'], shortcutsSheet: paneShortcutsSheetTranslations['zh-Hant'] },
   capabilities: capabilityKitTranslations.zhHant,
     resourceProposal: resourceProposalTranslations.zhHant,
-    actionPresentation: { ...actionPresentationTranslations.zhHant, titles: actionTitlesZhHant },
+    actionPresentation: { ...actionPresentationTranslations.zhHant, titles: actionTitlesZhHant, descriptions: actionDescriptionsZhHant },
     conversationSearch: {
         noneFound: ({ machine, query }: { machine: string; query: string }) => `${machine} 上沒有對話提到「${query}」。`,
         noneFoundAllMachines: ({ query }: { query: string }) => `沒有對話提到「${query}」。`,

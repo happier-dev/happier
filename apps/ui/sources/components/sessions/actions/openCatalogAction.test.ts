@@ -1,8 +1,9 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { getActionSpec, listUiActionSpecsForPlacement } from '@happier-dev/protocol/actions/actionSpecs';
 import { executeCatalogActionTargets, openCatalogAction } from './openCatalogAction';
 import { Modal } from '@/modal';
-import { t } from '@/text';
+import { getTranslationValue, preloadTranslations, t } from '@/text';
+import { SUPPORTED_LANGUAGE_CODES } from '@/text/_all';
 
 // Resolve the real presentation graph during collection, outside the interaction's timeout.
 await Promise.all([
@@ -107,4 +108,22 @@ it('asks for the Machine a Machine-placed form cannot route without, and refuses
     expect(refusal?.path).toBe('engineId');
     expect(refusal).not.toHaveProperty('message');
     expect(shown.props.validateInput({ engineId: 'codex', document: '{}' })).toBeUndefined();
+});
+
+it('introduces a palette form in words for a person and leaves the text agents read alone', async () => {
+    const spec = getActionSpec('ui.voice_global.say.start');
+    await openCatalogAction({ spec, context: {}, execute: async () => ({ ok: true, result: {} }) });
+    const shown = vi.mocked(Modal.show).mock.calls.at(-1)?.[0];
+    const form = (shown as unknown as { props: { form: import('@/components/plugins/actions/actionInputForm').ActionInputForm } }).props.form;
+    expect(form.presentation.inputHints.description).toBe(t('actionPresentation.descriptions.ui_voice_global_say_start'));
+    expect(shown?.chrome).toMatchObject({ subtitle: t('actionPresentation.descriptions.ui_voice_global_say_start') });
+    expect(form.presentation.inputHints.description).not.toBe(spec.description);
+});
+
+it('has a line for every Action the command palette can open, in every language', async () => {
+    await Promise.all(SUPPORTED_LANGUAGE_CODES.map(language => preloadTranslations(language)));
+    const missing = listUiActionSpecsForPlacement('command_palette').flatMap(spec => SUPPORTED_LANGUAGE_CODES
+        .filter(language => typeof getTranslationValue(`actionPresentation.descriptions.${spec.id.replaceAll('.', '_')}`, language) !== 'string')
+        .map(language => `${language} ${spec.id}`));
+    expect(missing).toEqual([]);
 });

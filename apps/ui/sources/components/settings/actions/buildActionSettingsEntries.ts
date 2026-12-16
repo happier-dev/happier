@@ -2,7 +2,6 @@ import { ActionSurfaceSchema, type ActionSurfaces } from '@happier-dev/protocol/
 import { ActionUiPlacementSchema, type ActionUiPlacement } from '@happier-dev/protocol/actions/actionUiPlacements';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId, type QualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { findActionSpec, listActionSpecs, type ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { memoizeActionSpecValue } from '@happier-dev/protocol/actions/lazyActionSpecValue';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { formatQualifiedPluginResourcePolicyId, parseQualifiedPluginResourcePolicyId,
     type QualifiedPluginResourcePolicyId, type ActionSettingsActionId, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -21,6 +20,7 @@ import {
 } from './actionSettingsTargets';
 import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import type { TranslationKey } from '@/text';
+import { memoizeForLanguage } from '@/text/memoizeForLanguage';
 import { isExecutionRunsFeatureAction } from '@/sync/domains/actions/isExecutionRunsFeatureAction';
 import { isInventoryPrivacyAction } from '@/sync/domains/settings/actionSettingsPolicy';
 import { describeActionForSettings } from './describeActionForSettings';
@@ -341,7 +341,7 @@ type HostActionSettingsDescriptor = ActionSettingsDescriptor & Readonly<{
     targetDefinitions: readonly ActionSettingsTargetDefinition[];
 }>;
 
-const readHostDescriptors = memoizeActionSpecValue((): readonly HostActionSettingsDescriptor[] => {
+const readHostDescriptors = memoizeForLanguage((): readonly HostActionSettingsDescriptor[] => {
     const descriptors: HostActionSettingsDescriptor[] = [];
     for (const spec of listActionSpecs()) {
         const targetDefinitions = listActionSettingsTargetDefinitions(spec);

@@ -18,7 +18,7 @@ import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machine
 import { machineAdministrationTargetsEqual } from '@/sync/domains/machines/administration/targetSelection';
 import { useMachineAdministrationTargetSelection } from '@/sync/domains/machines/administration/useTargetSelection';
 import { useSetting } from '@/sync/domains/state/storage';
-import { t } from '@/text';
+import { t, usePreferredLanguage } from '@/text';
 
 import {
     buildActionSettingsEntries,
@@ -388,13 +388,14 @@ export const ActionsSettingsView = React.memo(function ActionsSettingsView(props
     const { settings, account } = targetSettings;
     const availability = useActionSettingsAvailability();
 
+    const language = usePreferredLanguage();
     const entries = React.useMemo(() => buildActionSettingsEntries({
         query: searchQuery,
         settings,
         availability,
         contributedActions,
         translate: t,
-    }), [availability, contributedActions, searchQuery, settings]);
+    }), [availability, contributedActions, language, searchQuery, settings]);
 
     // Group actions into runtime FAMILY sections (FINALIZATION-PLAN §3.3) so the user can scan and
     // configure each family (browser, simulator, plugins, local services, …) together. The per-row

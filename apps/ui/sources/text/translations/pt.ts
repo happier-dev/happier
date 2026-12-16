@@ -17,7 +17,7 @@ import { deploymentEditorsTranslations } from './deploymentEditorsTranslations';
 import { deploymentPreparationTranslations } from './deploymentPreparationTranslations';
 import { deploymentReceiptTranslations } from './deploymentReceiptTranslations';
 import { workflowPreviewTranslations } from './workflowPreviewTranslations';
-import { pt as actionTitlesPt } from './actionTitles/pt';
+import { pt as actionTitlesPt, ptDescriptions as actionDescriptionsPt } from './actionTitles/pt';
 import { newAppTranslations } from './newAppTranslations.shared';
 
 import { workspaceTabKeyboardTranslations } from './workspaceTabTranslations.shared';
@@ -2254,7 +2254,7 @@ export const pt: TranslationStructure = {
   },
   capabilities: capabilityKitTranslations.pt,
     resourceProposal: resourceProposalTranslations.pt,
-    actionPresentation: { ...actionPresentationTranslations.pt, titles: actionTitlesPt },
+    actionPresentation: { ...actionPresentationTranslations.pt, titles: actionTitlesPt, descriptions: actionDescriptionsPt },
     conversationSearch: {
         noneFound: ({ machine, query }: { machine: string; query: string }) => `Nenhuma conversa em ${machine} menciona “${query}”.`,
         noneFoundAllMachines: ({ query }: { query: string }) => `Nenhuma conversa menciona “${query}”.`,

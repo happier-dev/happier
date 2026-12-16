@@ -1321,6 +1321,12 @@ export function resolveActionSummary(actionId: string, source: string): string {
     return source === getTranslationValue(key, 'en') ? t(key) : source;
 }
 
+/** The line a person reads under an Action's title. The spec's own text is the fallback; agents keep reading that one. */
+export function resolveActionDescription(spec: Pick<ActionSpec, 'id' | 'description' | 'inputHints'>): string | null {
+    const line = getTranslationValue(`actionPresentation.descriptions.${spec.id.replaceAll('.', '_')}`);
+    return typeof line === 'string' ? line : spec.inputHints?.description ?? spec.description ?? null;
+}
+
 /** Uses the existing host translation tree for a declared key, retaining authored literal copy. */
 export function resolveActionConfirmVerb(value: ActionSpec['confirmVerb']): string {
     if (value === undefined) return t('approvals.approve');

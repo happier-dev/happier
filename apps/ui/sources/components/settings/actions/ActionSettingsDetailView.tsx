@@ -36,7 +36,7 @@ import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machine
 import { machineAdministrationTargetsEqual } from '@/sync/domains/machines/administration/targetSelection';
 import { useMachineAdministrationTargetSelection } from '@/sync/domains/machines/administration/useTargetSelection';
 import { useSetting } from '@/sync/domains/state/storage';
-import { t } from '@/text';
+import { t, usePreferredLanguage } from '@/text';
 
 import { ActionApprovalLooseningNotice } from './ActionApprovalLooseningNotice';
 import { ActionMachineApprovalSection } from './ActionMachineApprovalSection';
@@ -284,13 +284,14 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
         voiceEnabled,
         voiceShareDeviceInventory,
     ]);
+    const language = usePreferredLanguage();
     const entry = React.useMemo<ActionSettingsEntry | null>(() => buildActionSettingsEntry({
         actionId: props.actionId,
         settings,
         availability,
         contributedActions,
         translate: t,
-    }), [availability, contributedActions, props.actionId, settings]);
+    }), [availability, contributedActions, language, props.actionId, settings]);
     const filteredTargets = React.useMemo(() => (
         entry?.targets.filter((row) => targetMatchesSearch(row, searchQuery) && (!inProfile || isProfileTargetRow(row))) ?? []
     ), [entry?.targets, inProfile, searchQuery]);

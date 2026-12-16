@@ -1,3 +1,6 @@
+import { getPreferredLanguage, preloadTranslations, t } from '@/text';
+import { resolveActionDescription } from '@/text/actionTitles';
+import { commitPreferredLanguage } from '@/text/preferredLanguage';
 import { describe, expect, it } from 'vitest';
 
 import { ActionsSettingsV1Schema} from '@happier-dev/protocol/actions/actionSettings';
@@ -10,6 +13,29 @@ import { PLUGIN_MANIFEST as githubManifest } from '../../../../../../packages/pl
 import { buildActionSettingsContributedActions, buildActionSettingsEntries } from './buildActionSettingsEntries';
 
 describe('buildActionSettingsEntries', () => {
+    it('follows a committed language change in the Settings Action rows', async () => {
+        await Promise.all([preloadTranslations('en'), preloadTranslations('de')]);
+        const original = getPreferredLanguage();
+        const readDescription = () => buildActionSettingsEntries({
+            query: '',
+            settings: DEFAULT_ACTIONS_SETTINGS_V1,
+            availability: { executionRunsEnabled: true, memorySearchEnabled: true, voiceEnabled: true,
+                sessionHandoffEnabled: true, voiceShareDeviceInventory: true },
+        }).find((entry) => entry.actionId === 'session.fork')?.description;
+        try {
+            commitPreferredLanguage('en');
+            const english = t('actionPresentation.descriptions.session_fork');
+            expect(readDescription()).toBe(english);
+
+            commitPreferredLanguage('de');
+            const german = t('actionPresentation.descriptions.session_fork');
+            expect(german).not.toBe(english);
+            expect(readDescription()).toBe(german);
+        } finally {
+            commitPreferredLanguage(original);
+        }
+    });
+
     it('preserves declared confirmation defaults from daemon projection through settings, including explicit Ask', async () => {
         const { adaptDaemonContributionRegistryProjectionToMergedProjectionInputs } = await import('@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters');
         const { getActionTargetApprovalPolicy } = await import('./actionSettingsTargetApproval');
@@ -229,7 +255,7 @@ describe('buildActionSettingsEntries', () => {
         expect(createSession?.description).toBeTruthy();
         expect(createSession?.description).not.toContain('{kind:');
         for (const spec of listActionSpecs()) {
-            const personFacing = spec.inputHints?.description;
+            const personFacing = resolveActionDescription(spec);
             if (personFacing && byId.has(spec.id)) expect(byId.get(spec.id)?.description).toBe(personFacing);
         }
     });

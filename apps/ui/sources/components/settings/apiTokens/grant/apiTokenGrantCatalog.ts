@@ -1,7 +1,6 @@
 import { ACTION_ID_FAMILIES_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DECISION_ACTION_IDS, TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS } from '@happier-dev/protocol/actions/decisionAuthority';
 import { listActionSpecsForSurface, type ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { memoizeActionSpecValue } from '@happier-dev/protocol/actions/lazyActionSpecValue';
 import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
 import { isNativeAutomaticModelSelectionInputV1 } from '@happier-dev/protocol/providers/model-selection';
 import type {
@@ -11,6 +10,7 @@ import type {
 
 import { buildActionPickerCatalog, type ActionPickerCatalog } from '@/components/settings/actions/picker/actionPickerCatalog';
 import { providerModelConnectionTitle } from '@/providers/models/providerModelConnectionTitle';
+import { memoizeForLanguage } from '@/text/memoizeForLanguage';
 
 import { apiTokenGrantModelKey } from './apiTokenGrantDraft';
 
@@ -30,9 +30,9 @@ function isGrantableSpec(spec: ActionSpec): boolean {
 
 /**
  * The Actions a token can be granted, for the shared picker: what the External API & SDK surface exposes (the spec's
- * own `surfaces.api`) that automation may run. Static for a build, so every reader shares one catalog.
+ * own `surfaces.api`) that automation may run. Readers share one catalog for the active language.
  */
-export const readApiTokenGrantActionCatalog = memoizeActionSpecValue(
+export const readApiTokenGrantActionCatalog = memoizeForLanguage(
     (): ActionPickerCatalog => buildActionPickerCatalog(listActionSpecsForSurface('api').filter(isGrantableSpec)),
 );
 

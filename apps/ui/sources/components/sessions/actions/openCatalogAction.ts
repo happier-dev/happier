@@ -4,6 +4,7 @@ import { bindContextualActionToolInput, type SessionBoundActionToolContext } fro
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import type { InputTypePickerHostContext } from './InputTypePickerHostProvider';
 import { buildActionDraftInput } from '@/sync/domains/actions/buildActionDraftInput';
+import { resolveActionDescription } from '@/text/actionTitles';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 
 /** Already-bound selected effects share one per-row outcome presenter, including preparation failures. */
@@ -80,11 +81,12 @@ export async function openCatalogAction(params: Readonly<{
     ]);
     const contextualFields = params.targets && params.targetMode !== 'ask'
         ? new Set(Object.keys(getActionContextualDefaults(params.spec.id, input) ?? {})) : null;
+    const description = resolveActionDescription(params.spec);
     const form = createActionInputForm({
-        presentation: { title: params.spec.title, description: params.spec.description ?? null,
-            inputHints: requireMachineChoice(params.spec, params.spec.inputHints && contextualFields
+        presentation: { title: params.spec.title, description,
+            inputHints: { ...requireMachineChoice(params.spec, params.spec.inputHints && contextualFields
                 ? { ...params.spec.inputHints, fields: params.spec.inputHints.fields.filter(field => !contextualFields.has(field.path)) }
-                : params.spec.inputHints ?? { fields: [] }) },
+                : params.spec.inputHints ?? { fields: [] }), description: description ?? undefined } },
         initialInput: input,
         accountLifetime,
         submit: async candidate => {
