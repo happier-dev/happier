@@ -2,7 +2,7 @@ import { bundledUsageModelPriceCatalog, canonicalUsageModelPriceId, readUsageMod
     type ResolvedUsageModelPrice, type UsageModelPriceCatalog, type UsageModelPriceOverridesV1 } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import { UsageModelPriceOverridesMutationSchema } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
 import { estimateUsageModelCost } from '@happier-dev/protocol/usage/usageCost';
-import { resolveUsageTokenCategories } from '@happier-dev/protocol/usage/usageTokenCategories';
+import { readUsagePricingTokenCategories } from '@happier-dev/protocol/usage/usageTokenCategories';
 import { addUsageMeasurements, resolveUsageMeasuredTokens } from '@happier-dev/protocol/usage/usageAggregation';
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 
@@ -50,7 +50,7 @@ export function buildUsagePriceEditorModel(slice: UsageQueryResultSlice, overrid
     const contributions = slice.accounting?.contributions;
     if (contributions) {
         for (const row of contributions) {
-            if (!estimateUsageModelCost(row.modelId, row.tokenCategories ?? resolveUsageTokenCategories(row.tokens, null), catalog, overrides)) {
+            if (!estimateUsageModelCost(row.modelId, readUsagePricingTokenCategories(row), catalog, overrides)) {
                 accumulate(row.modelId, row.tokens);
             }
         }

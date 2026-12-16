@@ -11,7 +11,8 @@ import { readUsagePageCostProjectionBasis } from '../usageCostFacts.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { selectUsageWorkPermissions } from '../usageWorkIntervals.js';
 import { resolveUsageMeasuredTokens } from '../usageAggregation.js';
-import { hasMeasuredUsageTokenCategories, type MeasuredUsageTokenCategories } from '../usageTokenCategories.js';
+import { hasMeasuredUsageInputTokenCategories, hasMeasuredUsageTokenCategories, readUsagePricingTokenCategories,
+    type MeasuredUsageTokenCategories } from '../usageTokenCategories.js';
 import { UsageCoachPreferencesV1Schema, type UsageCoachPreferencesV1 } from '../../account/settings/usageCoachPreferencesV1.js';
 import { readEffectiveUsageCoachSnooze, USAGE_COACH_DETECTOR_IDS, USAGE_COACH_REQUIRED_EVIDENCE, type UsageCoachCapability, type UsageCoachEvaluation,
     type UsageCoachEvaluationInput, type UsageCoachConceptEvaluation, type UsageCoachDetectorId, type UsageCoachFinding,
@@ -359,7 +360,10 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput, fallbackCat
     const pricedRows = accountingRows?.map(row => {
         let price: ReturnType<typeof estimateCost> | undefined;
         return { row, get price() {
-            if (price === undefined) price = row.tokenCategories ? estimateCost(row.modelId, row.tokenCategories) : null;
+            if (price === undefined) {
+                const categories = readUsagePricingTokenCategories(row);
+                price = categories ? estimateCost(row.modelId, categories) : null;
+            }
             return price;
         } };
     });
@@ -638,21 +642,20 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput, fallbackCat
                 // Keep the preference id, replace its full-window rule. Never treat aggregate
                 // event buckets as individual requests or infer a universal "long" context.
                 if (!pricedRows) return insufficient(id, capability);
-                const sessions = new Map<string, typeof pricedRows>();
-                for (const entry of pricedRows) {
-                    if (!entry.row.sessionId || entry.row.eventCount !== 1 || !hasMeasuredUsageTokenCategories(entry.row.tokenCategories)) continue;
-                    const group = sessions.get(entry.row.sessionId) ?? [];
-                    group.push(entry); sessions.set(entry.row.sessionId, group);
+                type RequestWitness = { row: UsageAnalyticsContribution; size: number; cacheRead: number };
+                const sessions = new Map<string, RequestWitness[]>();
+                for (const { row } of pricedRows) {
+                    const tokens = row.tokenCategories;
+                    if (!row.sessionId || !row.turnId || row.eventCount !== 1 || !hasMeasuredUsageInputTokenCategories(tokens)) continue;
+                    const group = sessions.get(row.sessionId) ?? [];
+                    group.push({ row, size: tokens.input + tokens.cacheRead + tokens.cacheWrite, cacheRead: tokens.cacheRead });
+                    sessions.set(row.sessionId, group);
                 }
                 for (const group of sessions.values()) {
                     group.sort((a, b) => a.row.observedAtMs - b.row.observedAtMs || a.row.id.localeCompare(b.row.id));
-                    const size = (entry: typeof group[number]) => {
-                        const categories = entry.row.tokenCategories as MeasuredUsageTokenCategories;
-                        return categories.input + categories.cacheRead + categories.cacheWrite;
-                    };
-                    let growingRequest: typeof group[number] | undefined;
+                    let growingRequest: RequestWitness | undefined;
                     for (let index = group.length - 1; index > 0; index -= 1) {
-                        if (size(group[index]!) > size(group[index - 1]!)) {
+                        if (group[index]!.size > group[index - 1]!.size) {
                             growingRequest = group[index];
                             break;
                         }
@@ -660,20 +663,25 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput, fallbackCat
                     if (!growingRequest) continue;
                     // The measured request must witness the growth. A later compaction or
                     // output-only observation does not erase that observation or supply its size.
-                    const measurements: UsageCoachFinding['measurements'] = [{ metric: 'composed_tokens', value: size(growingRequest), unit: 'tokens' }];
-                    if (group.every(entry => entry.price !== null && (entry.row.tokenCategories!.cacheRead === 0
-                        || entry.price!.price.rates.cacheReadUsdPerMillion !== undefined))) measurements.push({
-                        metric: 'cached_history_cost', value: group.reduce((sum, entry) => sum + (entry.row.tokenCategories as MeasuredUsageTokenCategories).cacheRead
-                            * (entry.price!.price.rates.cacheReadUsdPerMillion ?? 0) / 1_000_000, 0),
+                    const measurements: UsageCoachFinding['measurements'] = [{ metric: 'composed_tokens', value: growingRequest.size, unit: 'tokens' }];
+                    let cachedHistoryCost: number | null = 0;
+                    for (const { row, cacheRead } of group) {
+                        if (cacheRead === 0) continue;
+                        const rate = estimateCost.readTariff(row.modelId)?.rates.cacheReadUsdPerMillion;
+                        if (rate === undefined) { cachedHistoryCost = null; break; }
+                        cachedHistoryCost += cacheRead * rate / 1_000_000;
+                    }
+                    if (cachedHistoryCost !== null) measurements.push({
+                        metric: 'cached_history_cost', value: cachedHistoryCost,
                         unit: 'currency', currency: 'USD', costKind: 'api_equivalent',
                     });
                     return finding(id, capability, 'context_growth_cost_observed', group.map(entry => ({ kind: 'accounting',
                         id: entry.row.id, observedAtMs: entry.row.observedAtMs })), measurements, 'partial', undefined, 'informational',
-                    { evidenceSeries: [series('composed_tokens', 'tokens', group.map(entry => ({ evidenceId: entry.row.id,
-                        observedAtMs: entry.row.observedAtMs, value: size(entry) })))] });
+                        { evidenceSeries: [series('composed_tokens', 'tokens', group.map(entry => ({ evidenceId: entry.row.id,
+                        observedAtMs: entry.row.observedAtMs, value: entry.size })))] });
                 }
                 return negative(id, capability, input.accounting?.coverage?.status === 'complete'
-                    && pricedRows.every(entry => entry.row.eventCount === 1 && hasMeasuredUsageTokenCategories(entry.row.tokenCategories)));
+                    && pricedRows.every(({ row }) => row.eventCount === 1 && !!row.turnId && hasMeasuredUsageInputTokenCategories(row.tokenCategories)));
             }
             case 'cache_economics': {
                 if (!accountingRows?.length || accountingRows.some(row => !hasMeasuredUsageTokenCategories(row.tokenCategories))) return insufficient(id, capability);

@@ -69,6 +69,24 @@ it('admits shared coverage once for all individual price facts', () => {
   expect(reasons).toHaveBeenCalledTimes(2);
 });
 
+it('preserves partial request categories while omitting them from tariff operands and classifying the missing evidence', () => {
+  const tokens = { input: 119, output: 7, reasoning: null, cacheRead: 45, cacheWrite: 3, total: 174 };
+  const cost = createEmptyUsageCost();
+  const input = UsageAnalyticsQueryResponseSchema.parse({ v: 1, totals: { eventCount: 1, tokens, cost },
+    contributions: [{ id: 'claude-request', observedAtMs: 100, eventCount: 1, tokens, tokenCategories: tokens, cost,
+      modelId: 'claude-sonnet-4-5', sessionId: 'session', turnId: 'turn', agentId: 'claude', machineId: null,
+      projectKey: null, workspaceId: null, source: 'claude-assistant-usage' }],
+  });
+  const priced = repriceUsageAnalyticsResponse(input, bundledUsageModelPriceCatalog);
+  expect(priced.contributions?.[0]?.tokenCategories).toEqual(tokens);
+  expect(priced.costFacts).toContainEqual(expect.objectContaining({ kind: 'unpriced', amountUsd: null,
+    source: 'token_categories_unknown', complete: false }));
+  expect(priced.totals.cost.apiEquivalentUsd).toBeUndefined();
+  expect(buildUsagePricingPopulation(priced.contributions ?? []).groups).toMatchObject([
+    { modelId: 'claude-sonnet-4-5', categories: null, tokens },
+  ]);
+});
+
 it('formats each occupied local day once across local midnight', () => {
   const earlier = Date.parse('2026-12-03T22:59:00Z');
   const later = Date.parse('2026-12-03T23:00:00Z');

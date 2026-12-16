@@ -1,6 +1,6 @@
 import type { UsageAnalyticsContribution, UsageAnalyticsQueryRequest, UsageAnalyticsQueryResponse, UsageObservationCost, UsageObservationTokens } from './usageAnalyticsContracts.js';
 import { resolveUsageModelPrice, type ResolvedUsageModelPrice, type UsageModelPriceCatalog, type UsageModelPriceOverridesV1 } from './usageModelPriceSchemas.js';
-import { hasMeasuredUsageTokenCategories, hasZeroUsageTokens, resolveUsageTokenCategories } from './usageTokenCategories.js';
+import { hasMeasuredUsageTokenCategories, hasZeroUsageTokens, readUsagePricingTokenCategories } from './usageTokenCategories.js';
 import { createUsageSourceCostFacts } from './usageCostFactTotals.js';
 import { reprojectUsageLeadersSteps, usageTimelinePartitionKey, type UsageAnalyticsPricingPartitions } from './usageLeaderProjection.js';
 import { usageCostAggregationBasis } from './usageAggregation.js';
@@ -66,7 +66,7 @@ export function createUsageModelCostEstimator(catalog: UsageModelPriceCatalog, o
     return resolved;
   };
   const estimates = new Map<string, UsageModelCostEstimate | null>();
-  return (modelId: string | null | undefined, categories: UsageObservationTokens | null): UsageModelCostEstimate | null => {
+  const estimate = (modelId: string | null | undefined, categories: UsageObservationTokens | null): UsageModelCostEstimate | null => {
     if (reuse) return reuse.estimate(modelId, categories, () => {
       const { price, operands } = resolveTariff(modelId);
       return estimateResolvedUsageModelCost(price, categories, operands);
@@ -78,6 +78,7 @@ export function createUsageModelCostEstimator(catalog: UsageModelPriceCatalog, o
     if (!estimates.has(key)) estimates.set(key, estimateResolvedUsageModelCost(price, categories, operands));
     return estimates.get(key)!;
   };
+  return Object.assign(estimate, { readTariff: (modelId: string | null | undefined) => resolveTariff(modelId).price });
 }
 
 type UsageModelCostOperands = Readonly<Record<'input' | 'output' | 'reasoning' | 'cacheRead' | 'cacheWrite' | 'cacheSavings', ExactUsageMoney>>;
@@ -204,7 +205,7 @@ export function* repriceUsageAnalyticsResponseSteps(value: UsageAnalyticsQueryRe
   // admitted sequence. Calendar insertion order and rank ties follow that sequence.
   const groups = groupRankedPrices ? new Map<UsageModelCostEstimate, UsagePriceGroup>() : undefined;
   for (const row of value.contributions) {
-    const categories = row.tokenCategories ?? resolveUsageTokenCategories(row.tokens, null);
+    const categories = readUsagePricingTokenCategories(row);
     const estimated = estimateCost(row.modelId, categories);
     const group = estimated ? groups?.get(estimated) : undefined;
     const projection = group && row.modelId === group.row.modelId && hasSameScalarUsageCost(row.cost, group)

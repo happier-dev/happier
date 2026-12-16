@@ -5,7 +5,7 @@ import type { UsagePricingReuse } from './usagePricingReuse.js';
 import { hasUnresolvedUsageReportedTotalScope, resolveUsageCostBasis, resolveUsageCostFacts, serializeUsageCostBasis, type UsageCostMode } from './usageCostFacts.js';
 import { createUsageSourceCostFacts } from './usageCostFactTotals.js';
 import type { UsageModelPriceCatalog, UsageModelPriceOverridesV1 } from './usageModelPriceCatalog.js';
-import { hasZeroUsageTokens, resolveUsageTokenCategories } from './usageTokenCategories.js';
+import { hasZeroUsageTokens, readUsagePricingTokenCategories } from './usageTokenCategories.js';
 import { addUsageMoney, createUsageMoneyAccumulator, subtractUsageMoney, readUsageMoney, usageMoneyFromNumber, usageMoneyToNumber, withUsageMoney, type ExactUsageMoney } from './usageMoney.js';
 
 type Group = UsagePricingPopulation['groups'][number];
@@ -103,7 +103,7 @@ function readUsagePricingSelection(cost: UsageObservationCost, resolved: Record<
 
 function prepareUsagePricingOperand(row: UsagePricingOperand, shared: UsagePricingPopulationStates,
     mode?: UsageCostMode) {
-    const categories = row.tokenCategories ?? resolveUsageTokenCategories(row.tokens, null);
+    const categories = readUsagePricingTokenCategories(row);
     const cost = row.cost;
     const { apiEquivalentUsd: _api, pricingSource: _price, effectiveUsd: _effective, selectedBasis: _selected,
         reportedTotalId: _total, reportedTotalContributionIds: _scope, ...raw } = cost;

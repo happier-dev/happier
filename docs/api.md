@@ -3825,9 +3825,11 @@ Optional `coverage`, `costFacts` and `contributions` extend the existing respons
 in place. Missing coverage means unknown, not a complete zero. Producer evidence
 supplies path status and history completeness; ranked projections disclose
 truncation. Original `tokens` preserve vendor counters and `tokens.total` remains
-the conservation basis. Optional `tokenCategories` supplies nonoverlapping chart
-categories only when overlap semantics are known. Cached input and reasoning
-subsets must not be added again to inclusive input/output counters.
+the conservation basis. A contribution's optional `tokenCategories` can carry
+measured, nonoverlapping input and cache categories while output or reasoning
+remains null. Response-level `tokenCategories` sums only rows with all categories
+measured. Count cached input and reasoning subsets once when using inclusive
+input or output counters.
 
 Cost facts keep reported, estimated, API-equivalent and invoice amounts separate
 by currency and source. Unpriced tokens carry null money, not a fabricated zero.

@@ -4,7 +4,7 @@ import { projectUsageContributionTokenCategories } from '@happier-dev/protocol/u
 import { readUsageRequestAttribution } from "@happier-dev/protocol/usage/usageAnalyticsContracts";
 import { isScopedUsageTurnDelta, readScopedUsageAccountingEvidence } from './scopedUsageEventRow';
 import { resolveUsageContributionDimensionKey } from "@happier-dev/protocol/usage/usageCost";
-import { resolveUsageTokenCategories } from "@happier-dev/protocol/usage/usageTokenCategories";
+import { hasMeasuredUsageTokenCategories, resolveObservedUsageTokenCategories } from "@happier-dev/protocol/usage/usageTokenCategories";
 import { ProviderConnectionIdSchema, ProviderContributionKeySchema } from "@happier-dev/protocol/providers/ids";
 
 import type { ScopedUsageContribution } from "./resolveScopedUsageContributions";
@@ -163,8 +163,8 @@ export function buildUsageResultProjection(input: UsageResultProjectionInput): {
 } {
     let unknownTokenCategories = false;
     const contributions = input.contributions.map(row => {
-        const categories = resolveUsageTokenCategories(row.tokens, readScopedUsageAccountingEvidence(row).accounting);
-        if (categories === null) unknownTokenCategories = true;
+        const categories = resolveObservedUsageTokenCategories(row.tokens, readScopedUsageAccountingEvidence(row).accounting);
+        if (!hasMeasuredUsageTokenCategories(categories)) unknownTokenCategories = true;
         return projectScopedUsageContributionWithCategories(row, categories);
     });
     let missingDimensions = input.missingDimensions;

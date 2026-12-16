@@ -1,6 +1,7 @@
 import type { UsageAnalyticsTokens, UsageAnalyticsContribution, UsageAnalyticsQueryRequest, UsageAnalyticsQueryResponse, UsageAnalyticsSummary, UsageObservationTokens } from './usageAnalyticsContracts.js';
 import { addUsageMeasuredTokens, addUsageTokens, createEmptyUsageTokens } from './usageAggregation.js';
 import { buildQualifiedPluginContributionKey } from '../plugins/contributionKey.js';
+import { hasMeasuredUsageTokenCategories } from './usageTokenCategories.js';
 
 type Totals = Pick<UsageAnalyticsQueryResponse['totals'], 'tokens' | 'eventCount' | 'context'>;
 type AccountRows = { ref: NonNullable<UsageAnalyticsContribution['connectedAccount']>; rows: UsageAnalyticsContribution[] };
@@ -66,7 +67,7 @@ export function projectUsageContributionTotals(rows: readonly (Pick<UsageAnalyti
 export function projectUsageContributionTokenCategories(rows: readonly Pick<UsageAnalyticsContribution, 'tokenCategories'>[]): UsageObservationTokens | undefined {
     let totals: UsageObservationTokens | undefined;
     for (const { tokenCategories } of rows) {
-        if (tokenCategories) totals = addUsageTokens(totals ?? createEmptyUsageTokens(), tokenCategories);
+        if (hasMeasuredUsageTokenCategories(tokenCategories)) totals = addUsageTokens(totals ?? createEmptyUsageTokens(), tokenCategories);
     }
     return totals;
 }

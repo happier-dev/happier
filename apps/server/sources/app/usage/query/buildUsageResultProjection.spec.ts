@@ -6,6 +6,8 @@ import { createEmptyUsageCost, createEmptyUsageTokens } from "../usageMetrics";
 import type { ScopedUsageContribution } from "./resolveScopedUsageContributions";
 import { buildUsageResultProjection, projectUsageResultDimensions, resolveUsageContributionProviderAttribution } from "./buildUsageResultProjection";
 import type { UsageAnalyticsQueryRequest } from "@happier-dev/protocol/usage/usageAnalyticsContracts";
+import { evaluateUsageCoach } from "@happier-dev/protocol/usage/coach/evaluateUsageCoach";
+import { bundledUsageModelPriceCatalog } from "@happier-dev/protocol/usage/usageModelPriceCatalog";
 
 function row(id: string, total: number): ScopedUsageContribution {
     return {
@@ -220,6 +222,46 @@ describe("canonical usage result projection", () => {
         const partial = buildUsageResultProjection({ contributions: [inclusive, unknown], evidenceRows: [inclusive, unknown], coverageReasons: [], request: { granularity: "day", timeZoneOffsetMinutes: 0, includeSeries: true, topLimit: 20 } });
         expect(partial.tokenCategories).toEqual(result.tokenCategories);
         expect(partial.coverage.reasons).toContain("unknown_token_categories");
+    });
+
+    it("proves request growth from measured input when the native provider omits reasoning tokens", () => {
+        const request = { granularity: "day", timeZoneOffsetMinutes: 0, includeSeries: true, topLimit: 20 } as const;
+        const first = { ...row("first", 34), observedAt: new Date(100), modelId: "claude-sonnet-4-5",
+            tokens: { input: 19, output: 7, reasoning: null, cacheRead: 5, cacheWrite: 3, total: 34 },
+            metadata: { usageAccounting: { inputIncludesCache: false, outputIncludesReasoning: false } } };
+        const next = { ...first, id: "second", turnId: "second", contributingEventIds: ["second"], observedAt: new Date(200),
+            tokens: { ...first.tokens, input: 119, cacheRead: 45, total: 174 } };
+        const sdkSessionTotal = { ...next, id: "sdk-session-total", contributingEventIds: ["sdk-session-total"],
+            observedAt: new Date(250), source: "claude-sdk-result", scope: "session_final" as const, turnId: null,
+            tokens: { input: 138, output: 14, reasoning: null, cacheRead: 50, cacheWrite: 6, total: 208 } };
+        const read = (rows: readonly ScopedUsageContribution[]) => {
+            const result = buildUsageResultProjection({ contributions: rows, evidenceRows: rows, coverageReasons: [], request });
+            const evaluation = evaluateUsageCoach({ queryKey: "context", period: { startMs: 0, endMs: 300 },
+                asOfMs: 300, currentness: "current", accounting: { v: 1, contributions: result.contributions,
+                    totals: { tokens: createEmptyUsageTokens(), cost: createEmptyUsageCost(), eventCount: rows.length },
+                    coverage: result.coverage } }, bundledUsageModelPriceCatalog);
+            return { result, context: evaluation.evaluations.find(candidate => candidate.detectorId === "context_bloat") };
+        };
+        const { result, context } = read([first, next, sdkSessionTotal]);
+        expect(context).toMatchObject({ status: "finding", finding: {
+            summaryCode: "context_growth_cost_observed", classification: "informational", measurements: [
+                { metric: "composed_tokens", value: 167, unit: "tokens" },
+                { metric: "cached_history_cost", value: expect.closeTo(0.000015, 12), unit: "currency", costKind: "api_equivalent" },
+            ], evidence: [
+                { kind: "accounting", id: "first", observedAtMs: 100 },
+                { kind: "accounting", id: "second", observedAtMs: 200 },
+            ], evidenceSeries: [{ metric: "composed_tokens", unit: "tokens", points: [
+                { evidenceId: "first", observedAtMs: 100, value: 27 },
+                { evidenceId: "second", observedAtMs: 200, value: 167 },
+            ] }],
+        } });
+        expect(result.contributions[1].tokenCategories?.reasoning).toBeNull();
+        expect(result.contributions[2].tokenCategories).toMatchObject({ input: 138, cacheRead: 50, reasoning: null });
+        expect(result.tokenCategories).toBeUndefined();
+        expect(result.coverage.reasons).toContain("unknown_token_categories");
+        expect(read([first, { ...next, metadata: { usageAccounting: {} } }, sdkSessionTotal]).context).toMatchObject({
+            status: "insufficient_evidence", missingEvidence: ["context_composition_capacity"],
+        });
     });
 
     it("projects selected contribution rows once while folding witnessed token categories", () => {
