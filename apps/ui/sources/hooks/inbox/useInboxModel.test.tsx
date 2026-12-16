@@ -5,6 +5,7 @@ import 'fake-indexeddb/auto';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPlainSessionByIdResponseFixture, createPlainSessionCurrentProjectionRecordFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { ResolveSessionAccessPrincipalsRequestV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { SessionReadBatchRequestV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { ExecutionRunPublicStateSchema, ExecutionRunListResponseSchema, ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ListAccountSessionFollowsResponseV1Schema } from '@happier-dev/protocol/sessions/follow/api';
@@ -2397,6 +2398,39 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             expect(model!.items.find(item => item.focus.id === artifact.id)).toMatchObject({ view: 'needs_you' });
             expect(model!.accountNotices).toBe(retained);
         } finally { await screen.unmount(); vi.useRealTimers(); }
+    });
+
+    it.each([false, true])('requests only displayed Review requester names (other requester: %s)', async includeOther => {
+        listRuns.mockResolvedValue(page([]));
+        const self = 'account-a';
+        const other = 'd71dfd69-e2d9-4f92-8453-d4fd74f8f2b1';
+        const notices = (includeOther ? [self, other] : [self]).map((accountId, index) =>
+            createAccountNoticeArtifactFixture({ id: `review-notice-${index}`, header: {
+                type: 'decision', reviewAttention: { requestedVerdict: true, subjectKind: 'comparison',
+                    requestedBy: { actorKind: 'person', accountId } },
+            } }));
+        const requests: (readonly { kind: string; accountId?: string }[])[] = [];
+        reviewReadBoundary.request.mockImplementation(async (path: string, init?: RequestInit) => {
+            if (path !== '/v1/session-access/principals/resolve') throw new Error(`Unexpected Review HTTP read ${path}`);
+            const body = ResolveSessionAccessPrincipalsRequestV1Schema.parse(JSON.parse(String(init?.body)));
+            requests.push(body.subjects.map(subject => subject.kind === 'account' ? subject : { kind: subject.kind }));
+            return Response.json({ v: 1, principals: body.subjects.some(subject =>
+                subject.kind === 'account' && subject.accountId === other) ? [{ kind: 'account', accountId: other,
+                name: 'Morgan Lee', firstName: null, lastName: null, username: null, avatarUrl: null }] : [] });
+        });
+        seedArtifacts(Object.fromEntries(notices.map(notice => [notice.id, notice])));
+        const screen = await renderModel(<MountedInboxContent />);
+        try {
+            const row = () => model!.items.find(item => item.focus.id === notices[0]!.id);
+            await vi.waitFor(() => expect(row()?.sourceLabel).toContain(t('reviewWalkthrough.detail.requestedFromYou')));
+            expect(row()?.sourceLabel).not.toContain(t('detailPages.approval.contextTitle'));
+            if (includeOther) {
+                await vi.waitFor(() => expect(model!.items.find(item => item.focus.id === notices[1]!.id)?.sourceLabel)
+                    .toContain('Requested by Morgan Lee'));
+            }
+            console.info('[review-inbox-principal-cost]', { includeOther, requests });
+            expect(requests).toEqual(includeOther ? [[{ kind: 'account', accountId: other }]] : []);
+        } finally { await screen.unmount(); }
     });
 
     it('snoozes Review attention through reload and wake while Session Later and recipient isolation survive a typed unavailable Review', async () => {

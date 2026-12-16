@@ -340,10 +340,10 @@ function useCreateInboxModel(
         const ids = new Set<string>();
         for (const entry of openAccountNotices) {
             const principal = reviewRequesterPrincipal(entry.header.reviewAttention?.requestedBy, profileScope?.serverId);
-            if (principal) ids.add(principal.accountId);
+            if (principal && principal.accountId !== profileScope?.accountId) ids.add(principal.accountId);
         }
         return [...ids].sort().map(accountId => ({ kind: 'account' as const, accountId }));
-    }, [openAccountNotices, profileScope?.serverId]);
+    }, [openAccountNotices, profileScope?.accountId, profileScope?.serverId]);
     const { names: reviewRequesterNames } = useSharePrincipalNames(reviewRequesterPrincipals, profileScope?.serverId ?? null);
     const profilesGeneration = useServerProfilesGeneration();
     const appPlugins = useAppShellPluginUiProjection(value => ({
