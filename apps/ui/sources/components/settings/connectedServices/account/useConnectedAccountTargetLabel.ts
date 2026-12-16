@@ -1,6 +1,5 @@
 import * as React from 'react';
 
-import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 
 import {
@@ -17,6 +16,7 @@ import { presentQualifiedConnectedAccountTarget } from '@/sync/domains/connected
 import { t } from '@/text';
 
 const NO_GROUPS = Object.freeze([]);
+const NO_ACCOUNTS: readonly QualifiedConnectedAccountProfileV4[] = Object.freeze([]);
 
 /**
  * One connected account's name as its purpose picker shows it (the person's own label, else the provider's name, under
@@ -26,30 +26,37 @@ const NO_GROUPS = Object.freeze([]);
 export function useConnectedAccountTargetLabel(
   account: QualifiedConnectedAccountProfileV4 | null,
 ): string | null {
+  const accounts = React.useMemo(() => (account ? [account] : NO_ACCOUNTS), [account]);
+  return useConnectedAccountTargetLabels(accounts)[0] ?? null;
+}
+
+/** Several connected accounts' names, each as its purpose picker names it (Deploy an app's Where rows). */
+export function useConnectedAccountTargetLabels(
+  accounts: readonly (QualifiedConnectedAccountProfileV4 | null)[],
+): readonly (string | null)[] {
   const registry = useProjectedConnectedServicesRegistry();
   const localizePluginText = useProjectedPluginLocalizedTextResolver();
   const labelsByKey = useConnectedMetadataCatalog(
     undefined,
     selectConnectedMetadataLabels,
-    { enabled: account !== null },
+    { enabled: accounts.some((account) => account !== null) },
   );
   const { present } = useConnectedAccountIdentityPrivacy();
-  const ref: QualifiedConnectedAccountRef | null = account?.ref ?? null;
-  return React.useMemo(() => {
-    if (!account || !ref) return null;
+  return React.useMemo(() => accounts.map((account) => {
+    if (!account) return null;
     const serviceTitle = resolveQualifiedConnectedServiceRegistryDisplayName(
       registry,
-      ref.service,
+      account.ref.service,
       t,
       localizePluginText,
     );
     return presentQualifiedConnectedAccountTarget({
-      target: { kind: 'account', account: ref },
+      target: { kind: 'account', account: account.ref },
       accounts: [account],
       groups: NO_GROUPS,
       labelsByKey,
       serviceTitle,
       presentIdentity: present,
     }).primaryLabel;
-  }, [account, ref, registry, localizePluginText, labelsByKey, present]);
+  }), [accounts, registry, localizePluginText, labelsByKey, present]);
 }

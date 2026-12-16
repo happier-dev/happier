@@ -6,7 +6,6 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  useSyncExternalStore,
   type ComponentRef,
   type ReactElement,
   type ReactNode,
@@ -20,6 +19,7 @@ import { HappierCompactSearchFieldContext } from '../presentation/form/FieldBox.
 import { HAPPIER_SHELL_TITLE_ROW_CONTROL_PX, HAPPIER_SHELL_TITLE_ROW_GLYPH_PX, HappierTitleRowControlContext } from '../presentation/layout/shellTitleRow.js';
 import { HAPPIER_SEGMENTED_METRICS } from '../presentation/form/SegmentedChoice.js';
 import { useHappierPageChromeInternal } from '../presentation/layout/pageChrome.js';
+import type { HappierNodeOutlet } from '../presentation/layout/nodeOutlet.js';
 import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
 import type { HappierPortableStyle } from '../presentation/portableTypes.js';
 import { HappierStatus } from '../presentation/status/Status.js';
@@ -78,43 +78,16 @@ export const CollectionToolbarOverflowContext = createContext<CollectionToolbarF
 /**
  * A phone main screen's large title takes the folded toolbar's page actions (⋯ and +) onto its own line, beside the
  * Machine and the magnifier, as core's `MainScreenHeader` draws them. The toolbar lends what it would have drawn on
- * its search line; the title line draws whatever was lent last. `collapsesSearch`: the search sits behind the title
- * line's magnifier, so its filters open from the field once it is open, never from a round button beside it.
+ * its search line; the title line draws whatever was lent last (`HappierNodeOutletView`). `collapsesSearch`: the
+ * search sits behind the title line's magnifier, so its filters open from the field once it is open, never from a
+ * round button beside it.
  *
  * @internal Provided only by `Collection`.
  */
-type CollectionToolbarOutlet = Readonly<{
-  set: (actions: ReactNode) => void;
-  subscribe: (listener: () => void) => () => void;
-  read: () => ReactNode;
-}>;
-export type CollectionTitleLineLend = CollectionToolbarOutlet & Readonly<{ collapsesSearch: boolean }>;
-export const CollectionToolbarStatusOutletContext = createContext<CollectionToolbarOutlet | null>(null);
+export type CollectionTitleLineLend = HappierNodeOutlet & Readonly<{ collapsesSearch: boolean }>;
+export const CollectionToolbarStatusOutletContext = createContext<HappierNodeOutlet | null>(null);
 
 export const CollectionTitleLineLendContext = createContext<CollectionTitleLineLend | null>(null);
-
-export function createCollectionToolbarOutlet(): CollectionToolbarOutlet {
-  let lent: ReactNode = null;
-  const listeners = new Set<() => void>();
-  return {
-    set: (actions) => {
-      if (actions === lent) return;
-      lent = actions;
-      for (const listener of listeners) listener();
-    },
-    subscribe: (listener) => {
-      listeners.add(listener);
-      return () => { listeners.delete(listener); };
-    },
-    read: () => lent,
-  };
-}
-
-/** The title line's place for what the toolbar lent it. */
-export function CollectionToolbarLent(props: Readonly<{ lend: CollectionToolbarOutlet; render?: (content: ReactNode) => ReactNode }>): ReactNode {
-  const content = useSyncExternalStore(props.lend.subscribe, props.lend.read, props.lend.read);
-  return props.render === undefined ? content : props.render(content);
-}
 
 /** The list's freshness, said in words. A `muted` tone is the healthy, quiet state. */
 export type CollectionToolbarFreshness = Readonly<{

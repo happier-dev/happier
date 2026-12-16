@@ -13,6 +13,9 @@ export { findFirstWebFocusableElement } from './interaction/webFocusableElements
 export { isHappierTextEntryTarget, readHappierTextEntryKind } from './interaction/textEntryTarget.js';
 // Host-only: whether the enclosing field is read-only, for host controls drawn inside a HappierField (R4-2).
 export { HAPPIER_READ_ONLY_WEB_CURSOR_STYLE, useHappierFieldReadOnly } from './form/fieldReadOnly.js';
+// Host-only: one node drawn by one owner and shown in another subtree (Collection's toolbar lends, Deploy an app's
+// Where row).
+export { createHappierNodeOutlet, HappierNodeOutletView, type HappierNodeOutlet } from './layout/nodeOutlet.js';
 export * from './index.public.js';
 export {
   WorkflowWaitCard, WorkflowWaitSummary, projectWorkflowWaitV1, type WorkflowWaitCardProps,

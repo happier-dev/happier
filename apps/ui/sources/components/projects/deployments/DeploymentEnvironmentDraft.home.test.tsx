@@ -49,13 +49,13 @@ const PLAN: AccountPlanResponseV1 = { plan: null, limits: LIMITS, usage: { pinne
       serverMonitors: { active: 0, included: 25, addOnPackSize: 25, addOnUnits: 0, packPriceCents: 500 } } } };
 const TOKEN = { resourceId: 'deploy-token', resourceRevision: 2 };
 
-async function openDraft(machines: readonly string[]) {
+async function openDraft(machines: readonly string[], options: Readonly<{ create?: boolean }> = {}) {
   const serverId = await homes.addHome({ name: 'Deploy from Home', serverUrl: `https://deploy-from-home-${machines.length}.test`,
     accountId: 'alice', serverIdentityId: `srv_${'7'.repeat(32)}`, currentAccount: true });
   const account = await captureLazyActionAccountContext(serverId);
   const previous = storage.getState();
   const pluginId = `com.example.home-draft-${machines.length}`;
-  const plugin = createDeploymentTargetsTestPlugin(pluginId);
+  const plugin = createDeploymentTargetsTestPlugin(pluginId, undefined, options.create ? { create: true } : {});
   const installed = await installPortableAccountPluginReleaseForTest({ manifest: plugin.manifest,
     activate: api => plugin.activateAccount(api, DEPLOYMENT_TARGETS_TEST_EXECUTION.account),
     accountLifetime: account.accountLifetime, publishProjection: true });
@@ -126,25 +126,26 @@ it('deploys a platform from the Home with no Machine: create, link and deploy al
   machineRpc.call.mockReset();
   const view = await openDraft([]);
   try {
-    await view.settle(() => expect(view.frame().primary.disabled).toBe(false));
-    await act(async () => view.frame().press());
-    await view.settle(() => expect(view.frame().step).toBe('configure'));
-    // No Machine is needed: the Home deploys, under its own name, and the editor checks there.
+    // No Machine is needed: the Home deploys, and the platform's row on Where asks for the Home's saved token and the
+    // resource (deploy-flow-final-1203 f-c7); the editor checks at the Home.
     await view.settle(() => expect(view.editor()?.props.environment.controllerMachineId).toBeNull());
-    expect(view.screen.getTextContent()).toContain('Fathom Cloud');
+    expect(view.frame().step).toBe('where');
     expect(view.screen.findHostByTestId('project-deployments.draft.platformNeedsMachine')).toBeNull();
     await view.settle(() => expect(view.screen.findAllByType(DeploymentHostedCredentialField)).toHaveLength(1));
-    const fields = () => view.editor()!.findAllByType(ActionInputFields)[0];
+    // The editor's place rows are drawn in the Where row (or Setup's re-ask), outside the editor element.
+    const fields = () => view.screen.findAllByType(ActionInputFields)[0];
     const patch = async (value: Record<string, unknown>) => act(async () => fields()!.props.onPatch(value));
     await view.settle(() => expect(fields()).toBeDefined());
     await patch({ beta: 'beta-west' });
     await patch({ providerAccountId: 'cloud' });
     await patch({ providerEnvironment: { kind: 'native', selection: { kind: 'production' } } });
-    // Setup's press runs the platform's Check first, at the Home.
-    await view.settle(() => expect(view.frame().primary.disabled, view.screen.getTextContent()).toBe(false));
-    await act(async () => { void view.frame().press(); });
+    // The answered place reads the chosen resource at the Home once, on Where, before Continue and before anything exists.
     await view.settle(() => expect(view.checks).toHaveLength(1));
     expect(view.checks[0]).toMatchObject({ controllerMachineId: null, hostedCredential: TOKEN });
+    await view.settle(() => expect(view.frame().primary.disabled, view.screen.getTextContent()).toBe(false));
+    await act(async () => view.frame().press());
+    await view.settle(() => expect(view.frame().step).toBe('configure'));
+    expect(view.screen.getTextContent()).toContain('Fathom Cloud');
     await view.settle(() => expect(view.frame().primary.disabled, view.screen.getTextContent()).toBe(false));
     await act(async () => { void view.frame().press(); });
     await view.settle(() => expect(view.created, view.screen.getTextContent()).toHaveLength(1));
@@ -164,20 +165,54 @@ it('deploys a platform from the Home with no Machine: create, link and deploy al
   }
 });
 
-it('keeps an answering Machine as the place a platform deploys from, with the Home one choice away', async () => {
-  const view = await openDraft(['runtime']);
+it('keeps an answering Machine as the place a platform deploys from, with the Home one choice away; choosing the Home asks for its token on Setup and keeps it there', async () => {
+  const view = await openDraft(['runtime'], { create: true });
   try {
-    await view.settle(() => expect(view.frame().primary.disabled).toBe(false));
+    // Where: the platform's row asks for the account and the new resource, deploying from the answering Machine.
+    await view.settle(() => expect(view.editor()?.props.environment.controllerMachineId).toBe('runtime'));
+    expect(view.frame().step).toBe('where');
+    const { AccountProfileSchema } = await import('@happier-dev/protocol/account/profile');
+    const { DEPLOYMENT_TARGETS_TEST_SERVICE } = await import('./deploymentPlatformTargetPlugin.testFixture');
+    const cloudRef = { service: DEPLOYMENT_TARGETS_TEST_SERVICE, accountId: 'cloud-account' };
+    await act(async () => storage.setState({ profile: AccountProfileSchema.parse({ id: 'alice', connectedAccountsV4: [{
+      ref: cloudRef, status: 'connected', authenticationModeId: 'token', revisionSemantics: 'revisioned',
+      credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', configurationReady: true, configurationRevision: null,
+      displayName: 'Beta connection', scopes: [] }] }) }));
+    const { SegmentedChoiceItem } = await import('@/components/ui/lists/SegmentedChoiceItem');
+    const { ConnectedAccountPurposeTargetChooser } = await import('@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser');
+    const mode = () => view.screen.findAllByType(SegmentedChoiceItem).find(node => node.props.testID === 'project-deployments.platform.mode');
+    await view.settle(() => expect(mode(), view.screen.getTextContent()).toBeDefined());
+    await act(async () => mode()!.props.onChange('create'));
+    await act(async () => view.screen.findAllByType(ConnectedAccountPurposeTargetChooser)[0]!.props.onChange({ kind: 'account', account: cloudRef }, null));
+    // The editor's place rows are drawn in the Where row (or Setup's re-ask), outside the editor element.
+    const fields = () => view.screen.findAllByType(ActionInputFields)[0];
+    const patch = async (value: Record<string, unknown>) => act(async () => fields()!.props.onPatch(value));
+    await patch({ providerAccountId: 'organization' });
+    await patch({ resourceName: 'storefront' });
+    await patch({ providerEnvironment: { kind: 'native', selection: { kind: 'production' } } });
+    await view.settle(() => expect(view.frame().primary.disabled, view.screen.getTextContent()).toBe(false));
     await act(async () => view.frame().press());
     await view.settle(() => expect(view.frame().step).toBe('configure'));
-    await view.settle(() => expect(view.editor()?.props.environment.controllerMachineId).toBe('runtime'));
+    // Setup asks for neither the account nor the resource.
+    expect(view.screen.findHostByTestId('project-deployments.platform.place')).toBeNull();
     expect(view.screen.findAllByType(DeploymentHostedCredentialField)).toHaveLength(0);
     const { LookedAfterByField } = await import('@happier-dev/plugin-ui/components');
     const field = () => view.screen.findAllByType(LookedAfterByField)[0]!;
     expect(lookedAfterByChoiceId(field().props.value)).toBe(lookedAfterByChoiceId({ kind: 'machine', machineId: 'runtime' }));
+    // Deploys from the Home: the platform now needs the Home's saved token, so Setup shows the place in place.
     await act(async () => field().props.onChange({ kind: 'home' }));
     await view.settle(() => expect(view.editor()?.props.environment.controllerMachineId).toBeNull());
     await view.settle(() => expect(view.screen.findAllByType(DeploymentHostedCredentialField)).toHaveLength(1));
+    expect(view.frame().step).toBe('configure');
+    await patch({ beta: 'beta-west' });
+    await patch({ providerAccountId: 'cloud' });
+    await patch({ providerEnvironment: { kind: 'native', selection: { kind: 'production' } } });
+    // Its Check runs at the Home; the answered rows stay on Setup through it and after it.
+    await view.settle(() => expect(view.checks).toHaveLength(1));
+    expect(view.screen.findAllByType(DeploymentHostedCredentialField)).toHaveLength(1);
+    await view.settle(() => expect(view.frame().primary.disabled, view.screen.getTextContent()).toBe(false));
+    expect(view.screen.findAllByType(DeploymentHostedCredentialField)).toHaveLength(1);
+    expect(view.screen.findHostByTestId('project-deployments.platform.place')).not.toBeNull();
   } finally {
     await view.dispose();
   }

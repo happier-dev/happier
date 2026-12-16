@@ -41,10 +41,10 @@ import {
 import { HappierPageLargeTitleDrawnContext, useHappierPageChromeInternal } from '../presentation/layout/pageChrome.js';
 import { HappierPageHeader } from '../presentation/layout/PageHeader.js';
 import {
-  CollectionTitleLineLendContext, CollectionToolbarLent, CollectionToolbarCompactContext, CollectionToolbarOverflowContext,
-  CollectionToolbarStatusOutletContext,
-  createCollectionToolbarOutlet, type CollectionToolbarFitReport,
+  CollectionTitleLineLendContext, CollectionToolbarCompactContext, CollectionToolbarOverflowContext,
+  CollectionToolbarStatusOutletContext, type CollectionToolbarFitReport,
 } from './CollectionToolbar.js';
+import { createHappierNodeOutlet, HappierNodeOutletView } from '../presentation/layout/nodeOutlet.js';
 import { HAPPIER_RADIUS_V1 } from '../environment/radius.js';
 import { HAPPIER_SPACE_STEPS } from '../environment/spacing.js';
 import { HappierStatusDot } from '../presentation/status/StatusDot.js';
@@ -3679,7 +3679,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusSearchOnOpen]);
   const lendsTitleLine = largeTitle !== null && typeof props.header === 'function';
-  const titleLineLend = useMemo(() => lendsTitleLine ? ({ ...createCollectionToolbarOutlet(), collapsesSearch }) : null,
+  const titleLineLend = useMemo(() => lendsTitleLine ? ({ ...createHappierNodeOutlet(), collapsesSearch }) : null,
     [collapsesSearch, lendsTitleLine]);
   const header = typeof props.header === 'function' ? props.header({
     title: props.title === undefined || (!sectionTitle && (pageChrome?.showsTitle === true || largeTitle !== null)) ? null : (
@@ -3928,7 +3928,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const continuations = continuationEntries ?? [];
   const statement = props.windowStatement ?? (model.window.kind === 'unavailable' ? model.window.reason : undefined);
   const windowLine = statement === undefined ? undefined : typeof statement === 'string' ? [statement] : statement;
-  const statusOutlet = useMemo(createCollectionToolbarOutlet, []);
+  const statusOutlet = useMemo(createHappierNodeOutlet, []);
   const hasFooterFacts = hints !== null || windowLine !== undefined || continuations.length > 0;
   // A collection that scrolls its own rows seats its footer under one rule, below the rows' clip edge, so a record cut
   // there reads as the list going on under it rather than lying on the footer (DESIGN-ACCEPT-DBW-1213 D-3c, D-5c: the
@@ -3995,7 +3995,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     </View>
   );
   const footerLine = props.header === undefined ? renderFooterLine(null)
-    : <CollectionToolbarLent lend={statusOutlet} render={renderFooterLine} />;
+    : <HappierNodeOutletView outlet={statusOutlet} render={renderFooterLine} />;
 
   const summaryRows = props.summaryRows === undefined || props.summaryRows.length === 0 || !hasRows ? null : (
     <CollectionSummaryRows
@@ -4125,7 +4125,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     controlRef: searchDisclosure.toggleRef,
   });
   const routeActions = largeTitle === null ? null
-    : pageChrome?.renderNavigationActions?.(titleLineLend === null ? null : <CollectionToolbarLent lend={titleLineLend} />, 'page') ?? null;
+    : pageChrome?.renderNavigationActions?.(titleLineLend === null ? null : <HappierNodeOutletView outlet={titleLineLend} />, 'page') ?? null;
   const hasHostSearchToggle = renderSearchToggle !== undefined;
   const searchLabel = props.search?.placeholder ?? props.search?.label;
   const searchTestId = props.search?.testID;

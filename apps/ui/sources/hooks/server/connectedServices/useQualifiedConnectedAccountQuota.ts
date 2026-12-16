@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
-import { useAuth } from '@/auth/context/AuthContext';
+import { useOptionalAuth } from '@/auth/context/AuthContext';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import type { ProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
 import {
@@ -37,8 +37,7 @@ export function useQualifiedConnectedAccountQuota(
     options: Readonly<{ refreshMachineId?: string | null; fetchPolicy?: ConnectedServiceQuotaSnapshotsFetchPolicy }> = {},
 ): UseQualifiedConnectedAccountQuotaResult {
     const presentation = useLayoutPresentationSignal();
-    const credentials = useAuth().credentials;
-    const activeServer = useActiveServerSnapshot();
+    const { credentials, credentialScope, activeServer } = useQuotaStoreBasis();
     const refreshMachineId = options.refreshMachineId;
     const fetchPolicy = options.fetchPolicy ?? 'poll';
     const servicePluginId = ref.service.pluginId;
@@ -52,10 +51,6 @@ export function useQualifiedConnectedAccountQuota(
         },
         accountId,
     }), [accountId, serviceLocalId, servicePluginId]);
-    const credentialScope =
-        credentials && activeServer.serverId
-            ? buildQualifiedQuotaCredentialScope(credentials, activeServer)
-            : '';
     const context =
         React.useMemo<QualifiedQuotaSnapshotStoreContext | null>(() => {
             if (!credentials || !activeServer.serverId) return null;
@@ -84,23 +79,7 @@ export function useQualifiedConnectedAccountQuota(
         [context],
     );
     const subscribe = React.useCallback(
-        (onChange: () => void) => {
-            if (!key) return () => {};
-            let changedWhileHidden = false;
-            const unsub = subscribeQualifiedQuotaSnapshotEntry(key, () => {
-                if (presentation.get()) onChange();
-                else changedWhileHidden = true;
-            });
-            const unfollow = followSignal(presentation, (presented) => {
-                if (!presented || !changedWhileHidden) return;
-                changedWhileHidden = false;
-                onChange();
-            });
-            return () => {
-                unfollow();
-                unsub();
-            };
-        },
+        (onChange: () => void) => subscribeEntriesWhilePresented(presentation, key ? [key] : [], onChange),
         [key, presentation],
     );
     const getEntry = React.useCallback(
@@ -146,5 +125,93 @@ export function useQualifiedConnectedAccountQuota(
         refreshing: entry.refreshing,
         error: key ? entry.error : null,
         refresh,
+    };
+}
+
+const NO_QUOTA_SNAPSHOTS: ReadonlyArray<QualifiedConnectedAccountQuotaSnapshotV4 | null> = Object.freeze([]);
+
+/**
+ * The quota snapshots of several connected accounts, each read once while shown (no polling), for a surface that names
+ * many accounts at rest, such as Deploy an app's Where rows ("fathom · Hobby"). Same store and keys as
+ * `useQualifiedConnectedAccountQuota`, so a row and an open account read one entry.
+ */
+export function useQualifiedConnectedAccountQuotaSnapshots(
+    refs: readonly QualifiedConnectedAccountRef[],
+): ReadonlyArray<QualifiedConnectedAccountQuotaSnapshotV4 | null> {
+    const presentation = useLayoutPresentationSignal();
+    const { credentials, credentialScope, activeServer } = useQuotaStoreBasis();
+    // Callers build their ref list each render; the accounts it names decide the reads.
+    const refsId = refs.map((ref) => `${ref.service.pluginId}/${ref.service.localId}#${ref.accountId}`).join('\n');
+    const contexts = React.useMemo<QualifiedQuotaSnapshotStoreContext[]>(() => {
+        if (!credentials || !activeServer.serverId) return [];
+        return refs.map((ref) => ({
+            credentials,
+            credentialScope,
+            ref: { service: { pluginId: ref.service.pluginId, localId: ref.service.localId }, accountId: ref.accountId },
+            serverBasis: { serverId: activeServer.serverId, generation: activeServer.generation },
+        }));
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- `refsId` names `refs`.
+    }, [refsId, credentials, credentialScope, activeServer.serverId, activeServer.generation]);
+    const keys = React.useMemo(() => contexts.map((context) => buildQualifiedQuotaSnapshotScopeKey(context)), [contexts]);
+    const subscribe = React.useCallback(
+        (onChange: () => void) => subscribeEntriesWhilePresented(presentation, keys, onChange),
+        [keys, presentation],
+    );
+    const last = React.useRef<Readonly<{ entries: readonly unknown[]; snapshots: ReadonlyArray<QualifiedConnectedAccountQuotaSnapshotV4 | null> }> | null>(null);
+    const read = React.useCallback(() => {
+        if (keys.length === 0) return NO_QUOTA_SNAPSHOTS;
+        const entries = keys.map((key) => getQualifiedQuotaSnapshotEntry(key));
+        const previous = last.current;
+        if (previous && previous.entries.length === entries.length && previous.entries.every((entry, index) => entry === entries[index])) {
+            return previous.snapshots;
+        }
+        const snapshots = entries.map((entry) => entry.snapshot);
+        last.current = { entries, snapshots };
+        return snapshots;
+    }, [keys]);
+    const snapshots = React.useSyncExternalStore(subscribe, read, read);
+    React.useEffect(() => {
+        if (contexts.length === 0) return;
+        return followSignal(presentation, (presented) => {
+            if (!presented) return;
+            const releases = contexts.map((context, index) => loadQualifiedQuotaSnapshotOnce(keys[index]!, context));
+            return () => { for (const release of releases) release(); };
+        });
+    }, [contexts, keys, presentation]);
+    return snapshots;
+}
+
+/**
+ * The signed-in credentials and active Home every quota store key and read is scoped by. Without an auth owner above
+ * (a surface mounted outside the signed-in app) there are no credentials, so nothing is read.
+ */
+function useQuotaStoreBasis() {
+    const credentials = useOptionalAuth()?.credentials ?? null;
+    const activeServer = useActiveServerSnapshot();
+    const credentialScope = credentials && activeServer.serverId
+        ? buildQualifiedQuotaCredentialScope(credentials, activeServer) : '';
+    return { credentials, credentialScope, activeServer };
+}
+
+/** Store changes reach the surface while it is shown; a change while hidden is delivered once it shows again. */
+function subscribeEntriesWhilePresented(
+    presentation: ReturnType<typeof useLayoutPresentationSignal>,
+    keys: readonly string[],
+    onChange: () => void,
+): () => void {
+    if (keys.length === 0) return () => {};
+    let changedWhileHidden = false;
+    const unsubscribes = keys.map((key) => subscribeQualifiedQuotaSnapshotEntry(key, () => {
+        if (presentation.get()) onChange();
+        else changedWhileHidden = true;
+    }));
+    const unfollow = followSignal(presentation, (presented) => {
+        if (!presented || !changedWhileHidden) return;
+        changedWhileHidden = false;
+        onChange();
+    });
+    return () => {
+        unfollow();
+        for (const unsubscribe of unsubscribes) unsubscribe();
     };
 }

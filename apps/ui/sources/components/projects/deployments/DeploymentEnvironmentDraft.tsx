@@ -36,7 +36,7 @@ import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreferenc
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/ui/text/Text';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
-import { HappierDecisionBlock, HappierField, HappierFieldRow, HappierInlineStateRow, HappierPressable, HappierRadioChoiceList, HappierSectionRule, HappierToggle, type HappierRadioChoiceOption } from '@happier-dev/plugin-ui/presentation';
+import { createHappierNodeOutlet, HappierDecisionBlock, HappierField, HappierFieldRow, HappierInlineStateRow, HappierNodeOutletView, HappierPressable, HappierRadioChoiceList, HappierSectionRule, HappierToggle, type HappierRadioChoiceOption } from '@happier-dev/plugin-ui/presentation';
 import { useConnectedAccountTargetLabel } from '@/components/settings/connectedServices/account/useConnectedAccountTargetLabel';
 import { useStorage } from '@/sync/domains/state/storage';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -45,13 +45,14 @@ import { FieldLayout, FieldValue } from '@/components/ui/lists/FieldRow';
 import { formatContentDigestPrefix } from '@/utils/formatContentDigestPrefix';
 import { ProjectRefSelect } from '@/components/projects/ProjectRefSelect';
 import { rememberDeployTargetLastUsed, useDeployTargetLastUsed } from '@/sync/domains/state/deployTargetUiState';
-import { DeployMachineGlyph, DeployPlatformAccountValue, DeployWherePlatformFooter } from './DeployWherePlaceFooter';
+import { DeployMachineGlyph, DeployPlatformAccountValue, DeployWherePlatformFooter, useDeployWhereAccountLines } from './DeployWherePlaceFooter';
 import { DeploymentSourceMethodChoice } from './DeploymentSourceMethodChoice';
 import { resolveDeploymentCreateSourceMethod } from '@happier-dev/deployment-protocol/v1';
 import { readProjectRepositoryIdentityV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 import { DeploymentFirstDeployCard, type DeploymentFirstDeployFramedHead, type DeploymentFirstDeployPhase } from './DeploymentFirstDeployCard';
 import { readDeployReviewNews, type DeployReviewFact } from './deploymentSetupDeployReview';
 import { useEnvironmentRecord } from './useEnvironmentName';
+import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 import { projectSourceRepositoryFacts } from '@/components/projects/sources/projectSourceRepositoryFacts';
 import { persistPastedRepositorySource } from '@/components/projects/sources/persistPastedRepositorySource';
@@ -583,6 +584,19 @@ export const DeploymentEnvironmentDraft = React.memo(
     const lastUsedTargetKey = useDeployTargetLastUsed(stepped ? props.lifetime?.scope ?? null : null);
     const [platformProvider, setPlatformProvider] = React.useState<PreparedPlatformTargetLink | null>(null);
     const [platformWaitingFor, setPlatformWaitingFor] = React.useState<string | null>(null);
+    // The platform's place waits on an answer only the person can give (not a read, not the Check a press runs).
+    const [platformPlaceAsks, setPlatformPlaceAsks] = React.useState(false);
+    const onPlatformWaiting = React.useCallback((waitingFor: string | null, asksPerson?: boolean) => {
+      setPlatformWaitingFor(waitingFor);
+      setPlatformPlaceAsks(asksPerson === true);
+    }, []);
+    // The platform editor's place rows, shown in the chosen Where row (and on Setup when they ask again) by an outlet, so
+    // the Draft's own Where list never sits inside the editor and keeps its rows, focus and state across choices.
+    const [platformPlaceSlot] = React.useState(createHappierNodeOutlet);
+    // The account the mounted platform editor deploys as (its own choice), so that row's line names the same account.
+    const [platformChosenAccount, setPlatformChosenAccount] = React.useState<QualifiedConnectedAccountRef | null>(null);
+    // Once Setup shows the place (it asked again), it stays for that Setup visit (F2: a Check never takes it away).
+    const [placeLatchedOnSetup, setPlaceLatchedOnSetup] = React.useState(false);
     // The sheet's own answer to "is the person making a new resource": Setup's press keeps that name while the new
     // resource's name is still being fixed (R6 D7), instead of falling back to Deploy.
     const [platformCreating, setPlatformCreating] = React.useState(false);
@@ -762,6 +776,9 @@ export const DeploymentEnvironmentDraft = React.memo(
     const platformTarget = props.platformAvailable === true ? platformTargets.find((target) => target.key === targetKey) ?? null : null;
     React.useEffect(() => setPlatformProvider(null), [platformTarget?.key, source?.revision]);
     const offeredPlatformTargets = platformTargets.filter(target => offeredTargetIds.includes(target.key));
+    // Each offered platform's row says who it would deploy as (lab f-c7–c9); a page draft has no such rows.
+    const whereAccountLines = useDeployWhereAccountLines(props.lifetime ?? null, stepped ? offeredPlatformTargets : NO_PLATFORM_TARGETS,
+      platformTarget ? { targetKey: platformTarget.key, account: platformChosenAccount } : null);
     const onPlatform = explicitPlatformTarget !== undefined || platformTarget !== null;
     const nativeData = !onPlatform && nativeCopySource?.environment.projectSourceId === sourceId
       ? nativeCopySource?.content.template?.data?.filter(row => row.engine === 'postgres' && row.logicalBackup?.adapter === 'postgres-v1') ?? []
@@ -819,6 +836,8 @@ export const DeploymentEnvironmentDraft = React.memo(
     const railpackDraft = readDeploymentRailpackDraft(railpackFields);
     const platformStatus = platforms.state.status;
     const platformDefinitionAccepted = targetKey !== null && (connectServerSelected || offeredTargetIds.includes(targetKey));
+    // The platform editor is mounted (stepped: from the moment a platform is chosen on Where) whenever it can work.
+    const platformEditorMounted = Boolean(platformTarget && platformDefinitionAccepted && platformEnvironment && props.lifetime && props.actions);
     const selectedPlatformUnavailable = onPlatform && targetKey !== null && !platformDefinitionAccepted
       && (props.platformAvailable !== true || platformStatus === 'ready');
     // The Configure preflight owner (DEPLOY-ACTIVITY-READ-1113) decides name and port syntax, as the server will.
@@ -1296,6 +1315,8 @@ export const DeploymentEnvironmentDraft = React.memo(
       }
     };
     const chooseExisting = useEventCallback((existing: Readonly<{ environment: DeploymentEnvironmentRefV1; targetLinkId: string }>) => {
+      // Use stands on Where's platform row; its ask is Setup's, as a press there would show it.
+      if (stepped) { setConfigureVisited(true); setFormStep('configure'); }
       void deployExisting({ environmentId: existing.environment.environmentId, projectSourceId: existing.environment.projectSourceId,
         targetLinkId: existing.targetLinkId });
     });
@@ -1377,9 +1398,15 @@ export const DeploymentEnvironmentDraft = React.memo(
     // Where continues only on a Machine that answers (whereErr): an away one says so in its tile instead.
     // Stepped, the Machine is chosen on Setup (its picker is on the platform's card, or is the Machine target's own field),
     // so Where continues once a place is chosen; Setup waits for an answering Machine instead.
+    // Stepped, a platform's account and resource are chosen in its own Where row (lab deploy-flow-final-1203 f-c7–c9):
+    // Where continues once that row has what the platform needs, and the footer says what is still missing.
+    const platformPlaceWaiting = stepped && onPlatform && platformProvider === null && platformPlaceAsks ? platformWaitingFor : null;
+    const placeOnSetup = draftStep === 'configure' && (platformPlaceAsks || placeLatchedOnSetup);
+    React.useEffect(() => { setPlaceLatchedOnSetup(placeOnSetup); }, [placeOnSetup]);
     const whereReady = connectServerSelected
       ? Boolean(props.lifetime)
-      : (homeDeploys || (chosen !== null && (stepped || answers(chosen)))) && platformDefinitionAccepted;
+      : (homeDeploys || (chosen !== null && (stepped || answers(chosen)))) && platformDefinitionAccepted
+        && platformPlaceWaiting === null;
     const setupWaitsForMachine = stepped && !homeDeploys && chosen !== null && !answers(chosen);
     // Every deploy, a platform's too, runs from an answering Machine; without one Where says so where Continue is.
     // A platform with no answering Machine at all says why and leads to adding one, in place of the footer's wait
@@ -1389,7 +1416,8 @@ export const DeploymentEnvironmentDraft = React.memo(
     const platformNeedsMachine = draftStep === 'where' && onPlatform && platformDefinitionAccepted && allMachines != null
       && !homeDeployOffered && !machines.some(answers);
     const whereWaitingFor = draftStep === 'where' && !connectServerSelected && platformDefinitionAccepted && !platformNeedsMachine
-      && !homeDeploys && (chosen === null || (!stepped && !answers(chosen))) ? t('newApp.deploy.waitMachine') : null;
+      && !homeDeploys && (chosen === null || (!stepped && !answers(chosen))) ? t('newApp.deploy.waitMachine')
+      : draftStep === 'where' ? platformPlaceWaiting : null;
     // Configure's Review waits for what the person still has to fill, first empty field first, in the footer where Where's
     // wait is said (DESIGN-ACCEPT-3): an image draft's image and port, then the new Project's name.
     const imageDraft = definitionKind === 'image' && (props.copyFrom === undefined || props.copyFrom === null) && props.catalogApp == null;
@@ -1988,12 +2016,16 @@ export const DeploymentEnvironmentDraft = React.memo(
             <SurfaceStateCard kind="unavailable" size="line" title={t('common.unavailable')} reason={repositoryOnlyReason} />
           </ItemGroup> : null}
     </>;
+    // The chosen platform's row holds the mounted editor's own rows (account, resource, their check), so Setup no longer
+    // asks for them (lab deploy-flow-final-1203 f-c7–c9).
     const stepWhereOptions: Array<HappierRadioChoiceOption<string>> = stepped ? [
       ...[...choiceTiles.filter(tile => tile.id !== OWN_SERVER_TARGET), ...choiceTiles.filter(tile => tile.id === OWN_SERVER_TARGET)]
         .map((tile): HappierRadioChoiceOption<string> => {
           const target = offeredPlatformTargets.find(entry => entry.key === tile.id);
           const isOwnServer = tile.id === OWN_SERVER_TARGET;
           const isSelected = targetKey === tile.id;
+          // A platform's line is the account it deploys as; a recommendation's reason still leads (P60 R3).
+          const accountLine = target && !reasonFor(target.key) ? whereAccountLines.get(target.key) : undefined;
           const ownServerNames = machines.slice(0, 3).map(entry => machineName(entry.id)).join(', ');
           const ownServerSummary = ownServerNames && tile.subtitle
             ? `${ownServerNames} · ${tile.subtitle}`
@@ -2010,6 +2042,7 @@ export const DeploymentEnvironmentDraft = React.memo(
                   : {}),
             ...(tile.id === lastUsedOffered ? { tag: t('newApp.deploy.lastUsed') } : {}),
             ...(isOwnServer && ownServerSummary ? { description: ownServerSummary }
+              : accountLine ? { description: accountLine }
               : tile.subtitle ? { description: tile.subtitle } : {}),
             ...(tile.disabled ? { disabled: true } : {}),
             ...(isSelected && !tile.disabled ? {
@@ -2017,8 +2050,12 @@ export const DeploymentEnvironmentDraft = React.memo(
                 ? <View testID={`project-deployments.draft.target:${tile.id}:footer`}>{whereMachineEmpty ?? controllerField}</View>
                 : target
                   ? <View testID={`project-deployments.draft.target:${tile.id}:footer`}>
-                      <DeployWherePlatformFooter lifetime={props.lifetime} target={target}
-                        testID={`project-deployments.draft.target:${target.key}`} />
+                      {platformEditorMounted ? <HappierNodeOutletView outlet={platformPlaceSlot}
+                        // With nothing to ask (a resource Setup already made), the row keeps its connect line fallback.
+                        render={rows => rows ?? <DeployWherePlatformFooter lifetime={props.lifetime} target={target}
+                          testID={`project-deployments.draft.target:${target.key}`} />} />
+                        : <DeployWherePlatformFooter lifetime={props.lifetime} target={target}
+                          testID={`project-deployments.draft.target:${target.key}`} />}
                     </View>
                   : undefined,
             } : {}),
@@ -2077,7 +2114,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     const delivery = deliveryMethods.length === 0 ? undefined
       : [pickedDelivery, defaultDelivery].find((method): method is DeploymentSourceMethodV1 => method != null && deliveryMethods.includes(method))
         ?? deliveryMethods[0];
-    const renderPlatformEditor = (renderSetup?: React.ComponentProps<typeof DeploymentPlatformTargetEditor>['renderSetup']) => platformTarget && platformDefinitionAccepted && platformEnvironment && props.lifetime && actions ? (
+    const renderPlatformEditor = (renderSetup?: React.ComponentProps<typeof DeploymentPlatformTargetEditor>['renderSetup']) => platformEditorMounted && platformTarget && platformEnvironment && props.lifetime && actions ? (
             <DeploymentPlatformTargetEditor key={`${platformTarget.key}:${source?.revision ?? ''}`}
               name={name} environment={platformEnvironment} ownerAccountId={props.lifetime.scope.accountId}
               lifetime={props.lifetime} actions={actions} platforms={platforms}
@@ -2086,7 +2123,8 @@ export const DeploymentEnvironmentDraft = React.memo(
               // The Home's Use opens that Environment, whose own Deploy knows its placement and token.
               {...(stepped ? { ...(homeDeploys ? {} : { onUseExistingEnvironment: chooseExisting }), onStopChange: setPlaceStop,
                 useAnswered: reviewingDeploy && deployAsk?.existing === true } : {})}
-              onWaitingForChange={stepped ? setPlatformWaitingFor : undefined} onCreatingChange={stepped ? setPlatformCreating : undefined} renderSetup={renderSetup}
+              {...(stepped ? { placeSlot: platformPlaceSlot, onAccountChange: setPlatformChosenAccount } : {})}
+              onWaitingForChange={stepped ? onPlatformWaiting : undefined} onCreatingChange={stepped ? setPlatformCreating : undefined} renderSetup={renderSetup}
               onApproval={onApprovalRequested} onClose={props.onDiscard} />
           ) : null;
     const hostNeedsReview = !onPlatform && chosen !== null
@@ -2766,6 +2804,11 @@ export const DeploymentEnvironmentDraft = React.memo(
         </View>
       </View>
     );
+    // Setup shows the platform's place only when one of its own choices (Deploys from, delivery) left that place asking
+    // the person something, and keeps it for the rest of that visit so a Check or a read never takes answered rows away.
+    const renderPlatformSetup = (platformEditor: React.ReactNode, moreSettings: React.ReactNode) => configureVisited
+      ? renderConfigure(placeOnSetup ? <><HappierNodeOutletView outlet={platformPlaceSlot} />{platformEditor}</> : platformEditor, moreSettings)
+      : null;
     if (stepped) {
       // Keep the visited Setup editor's resource and document when the person goes back to Where.
       return (
@@ -2786,7 +2829,9 @@ export const DeploymentEnvironmentDraft = React.memo(
             </View>
           ) : null}
           {draftStep === 'where' ? stepWhere : null}
-          {configureVisited ? renderPlatformEditor(renderConfigure) ?? renderConfigure(null, null) : null}
+          {/* One platform editor serves both steps: its place rows in Where's chosen row (through the outlet), its press
+              outcomes in Setup, so the account and resource chosen on Where are the ones Setup creates and deploys with. */}
+          {renderPlatformEditor(renderPlatformSetup) ?? renderPlatformSetup(null, null)}
         </View>
       );
     }

@@ -2151,9 +2151,8 @@ describe('Environment draft Machine Home', () => {
       await waitForTestEvent(screen.subscribe,
         () => screen.findHostByTestId(`project-deployments.draft.target:${pluginId}/beta`), node => node !== null);
       await screen.pressByTestIdAsync(`project-deployments.draft.target:${pluginId}/beta`);
-      await settle(() => expect(frame().primary.disabled).toBe(false));
-      await act(async () => frame().press());
-      await settle(() => expect(frame().step).toBe('configure'));
+      // The platform's account and resource are answered in its Where row (deploy-flow-final-1203 f-c7–c9).
+      await settle(() => expect(frame().step).toBe('where'));
       const { AccountProfileSchema } = await import('@happier-dev/protocol/account/profile');
       const { t } = await import('@/text');
       const selectedAccount = {
@@ -2177,11 +2176,6 @@ describe('Environment draft Machine Home', () => {
       const mode = () => screen.findAllByType(SegmentedChoiceItem).find(node => node.props.testID === 'project-deployments.platform.mode');
       await settle(() => expect(mode(), screen.getTextContent()).toBeDefined());
       if (continuation !== 'useExisting') await act(async () => mode()!.props.onChange('create'));
-      if (reviewNotice) {
-        const delivery = screen.findAllByType(SegmentedChoiceItem).find(node => node.props.testID === 'project-deployments.draft.delivery');
-        expect(delivery).toBeDefined();
-        await act(async () => delivery!.props.onChange('upload'));
-      }
       const { ConnectedAccountPurposeTargetChooser } = await import('@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser');
       const { ActionInputFields } = await import('@/components/sessions/actions/ActionInputFields');
       await act(async () => screen.findAllByType(ConnectedAccountPurposeTargetChooser)[0]!.props.onChange({ kind: 'account',
@@ -2191,6 +2185,16 @@ describe('Environment draft Machine Home', () => {
       await patch(continuation === 'useExisting' ? { beta: 'beta-west' } : { resourceName: 'taken-project' });
       await patch({ providerEnvironment: { kind: 'native', selection: { kind: 'production' } } });
       if (continuation !== 'useExisting') {
+        await settle(() => expect(frame().primary.disabled, screen.getTextContent()).toBe(false));
+        expect(frame().waitingFor).toBeNull();
+        await act(async () => frame().press());
+        await settle(() => expect(frame().step).toBe('configure'));
+        if (reviewNotice) {
+          // Delivery is Setup's ("Your code"); the platform's answers on Where stay.
+          const delivery = screen.findAllByType(SegmentedChoiceItem).find(node => node.props.testID === 'project-deployments.draft.delivery');
+          expect(delivery).toBeDefined();
+          await act(async () => delivery!.props.onChange('upload'));
+        }
         await settle(() => expect(frame().primary.disabled, screen.getTextContent()).toBe(false));
         expect(frame().waitingFor).toBeNull();
       }

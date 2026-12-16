@@ -66,7 +66,8 @@ import { deploymentEnvironmentRoute } from './deploymentNavigation';
 import { useEnvironmentName } from './useEnvironmentName';
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { ListPresentationProvider, useListPresentation, usePageListInsets } from '@/components/ui/lists/listPresentation';
+import { FieldCardRowsContext, ListPresentationProvider, useListPresentation, usePageListInsets } from '@/components/ui/lists/listPresentation';
+import type { HappierNodeOutlet } from '@happier-dev/plugin-ui/presentation';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { StatusPill } from '@/components/ui/status/StatusPill';
@@ -278,6 +279,14 @@ export function DeploymentPlatformTargetEditor(
     presentation?: 'section' | 'card';
     renderSetup?: (content: React.ReactNode, moreSettings: React.ReactNode) => React.ReactNode;
     /**
+     * Deploy an app draws the platform's own rows (status, connection, account, resource and their check) in its Where
+     * row: the editor publishes them to this outlet, which the host's list shows through `HappierNodeOutletView`, and keeps
+     * only what a press leaves (recovery, link outcome) for `renderSetup`.
+     */
+    placeSlot?: HappierNodeOutlet;
+    /** The connected account this editor deploys as (chosen, or preselected as the only one), for the host's Where line. */
+    onAccountChange?: (account: QualifiedConnectedAccountRef | null) => void;
+    /**
      * Host-held delivery (Git integration or Upload): Deploy an app's Setup draws the choice on its "Your code" card
      * (lab dt11/dt12), so the editor neither draws nor asks for it and every draft it builds carries this method.
      */
@@ -293,7 +302,7 @@ export function DeploymentPlatformTargetEditor(
     useAnswered?: boolean;
     /** Preloaded platform targets from the host draft, avoiding a duplicate declaration read. */
     platforms?: ReturnType<typeof useDeploymentPlatformTargets>;
-    onWaitingForChange?: (waitingFor: string | null) => void;
+    onWaitingForChange?: (waitingFor: string | null, asksPerson?: boolean) => void;
     /** Whether the person is making a new resource here, so the host names its press by that even before it is ready. */
     onCreatingChange?: (creating: boolean) => void;
   }>,
@@ -430,6 +439,9 @@ export function DeploymentPlatformTargetEditor(
   const [teamResource, setTeamResource] =
     React.useState<AgentConnectedAccountPurposeTeamResourceDefault | null>(null);
   const selectedCredentialRef = platformTargetCredentialRef(account, teamResource);
+  const { onAccountChange } = props;
+  React.useEffect(() => { onAccountChange?.(account); }, [onAccountChange, account]);
+  React.useEffect(() => () => onAccountChange?.(null), [onAccountChange]);
   const [hostedCredential, setHostedCredential] = React.useState<DeploymentHostedCredentialPin | null>(null);
   const hasCredential = hosted ? hostedCredential !== null : selectedCredentialRef !== null;
   const teamResourcesEnabled = useFeatureEnabled('teams.credentialResources', {
@@ -1073,9 +1085,11 @@ export function DeploymentPlatformTargetEditor(
   }, [noticeKey, readCreateNotice]);
   const currentNotice = createNotice?.key === noticeKey ? createNotice : null;
   const awaitingNotice = props.presentation === 'card' && noticeKey !== null && currentNotice === null;
+  const waitingOnRead = Boolean(connectionPending || firstConnection.awaitingPublication || awaitingNotice || (draft && reservedResource)
+    || (autoCheck && busy === 'check'));
   const waitingFor = !onWaitingForChange || !target || (create ? createIntentReady && !awaitingNotice : ready || recoveryReady) ? null
     : privateCustody ? null
-    : connectLabel ?? (connectionPending || firstConnection.awaitingPublication || awaitingNotice || (draft && reservedResource) || (autoCheck && busy === 'check') ? t('common.loading')
+    : connectLabel ?? (waitingOnRead ? t('common.loading')
       : recoveryMissing ? t('projects.deployments.platformLink.reviewMissing', { field: recoveryMissing.title ?? recoveryMissing.path })
       : firstConnection.unavailable ? t('errors.connectedAccountsUnavailable')
       : !hasCredential ? t(hosted ? 'projects.deployments.platformLink.onPlatformBodyHome' : 'projects.deployments.platformLink.onPlatformBody')
@@ -1084,7 +1098,9 @@ export function DeploymentPlatformTargetEditor(
         // The footer says the place's own cause in its words, never a vaguer second one beside it (R10 D12).
         : !create && outcome?.kind === 'needsGitAccess' ? t('projects.deployments.platformLink.needsGit', { platform: target.title })
         : !create && outcome ? t('projects.deployments.platformLink.refused') : null));
-  React.useEffect(() => { onWaitingForChange?.(waitingFor); }, [onWaitingForChange, waitingFor]);
+  // Not a read settling: an answer only the person can give, which a host drawing the place apart waits on there.
+  const asksPerson = waitingFor !== null && !waitingOnRead;
+  React.useEffect(() => { onWaitingForChange?.(waitingFor, asksPerson); }, [onWaitingForChange, waitingFor, asksPerson]);
   const parentName = newParent ? getValueAtPath(values, newParent.namePath) : null;
   const parentScope = newParent ? fields.find(field => field.path === newParent.existingPath) : undefined;
   const selectedParentScope = parentScope ? readActionInputOptionValue(getValueAtPath(values, parentScope.path)) : undefined;
@@ -1318,188 +1334,197 @@ export function DeploymentPlatformTargetEditor(
       onSelectSingleEligible={selectSoleConnection}
     />
   );
+  // Deploy an app (lab deploy-flow-final-1203 f-c7–c9): the host draws the place's rows (status, connection, account,
+  // resource and their check) in its Where row, and keeps what a press leaves (recovery, link outcome) in Setup.
+  const placeApart = Boolean(props.placeSlot);
+  const createRecoveryRows = <>
+    <SurfaceStateCard testID="project-deployments.platform.createRecovery" size="line" kind="unavailable"
+      title={readRefusalRemedy(outcome) ?? t('projects.deployments.platformLink.refused')} />
+    {recoveryDrawn.fields.map(field => (
+      <Item key={`recovery:${field.path}`} testID={`project-deployments.platform.row:${field.path}`}
+        title={field.title ?? field.path} showChevron={false} accessoryLayout="adaptive"
+        rightElement={<ActionInputFields fields={[field]} input={(recoveryValues ?? EMPTY_VALUES) as Record<string, unknown>}
+          editable={busy === null} busy={busy !== null} frame="none" resolveFieldOptions={resolveOptions}
+          presentMarkedOptions={props.presentation === 'card'}
+          resolveFieldTestID={entry => `project-deployments.platform.field:${entry.path}`} onPatch={patchRecovery} />} />
+    ))}
+    {recoveryDrawn.failure ? <SurfaceStateCard testID="project-deployments.platform.createRecoveryFailed" size="line" kind="error"
+      title={recoveryDrawn.failure.field.title ?? recoveryDrawn.failure.field.path}
+      reason={readDeploymentReadRefusalRecovery(recoveryDrawn.failure.code, recoveryDrawn.failure)?.remedy
+        ?? t('projects.deployments.platformLink.choicesFailedBody')}
+      diagnosticCode={recoveryDrawn.failure.diagnostic?.reason ?? recoveryDrawn.failure.code}
+      action={{ label: t('common.retry'), onPress: () => options.retry() }} /> : null}
+  </>;
+  const createdBranchState = createdBranchOutcome ? <SurfaceStateCard testID="project-deployments.platform.productionBranch" size="line"
+    kind={createdBranchOutcome.status === 'set' ? 'success' : 'warning'}
+    title={t('projects.deployments.platformLink.created')}
+    reason={createdBranchOutcome.status === 'set' ? t('projects.deployments.platformLink.branchSet', createdBranchOutcome)
+      : [createdBranchOutcome.status === 'defaultKept' ? t('projects.deployments.platformLink.branchDefaultKept', createdBranchOutcome)
+        : t('projects.deployments.platformLink.branchUnconfirmed', createdBranchOutcome),
+      readDeploymentConnectionPermissionRemedy(createdBranchOutcome.failureCause.errorCode ?? undefined, createdBranchOutcome.failureCause)]
+        .filter(Boolean).join(' ')}
+    {...(createdBranchOutcome.status === 'set' ? {} : { diagnosticCode: createdBranchOutcome.failureCause.errorCode ?? undefined })} /> : null;
+  const placeRows = (
+      sourceRefusal ? (
+      <SurfaceStateCard testID="project-deployments.platform.sourceRefused" size="line" kind="unavailable"
+        title={t('common.unavailable')}
+        reason={deploymentActionRefusalRemedy(sourceRefusal)} />
+    ) : reviewingCreate && !target ? null : platformsState.status === 'loading' ? (
+      <SurfaceStateCard
+        testID="project-deployments.platform.loading"
+        size="line"
+        kind="loading"
+        title={t('projects.deployments.platformLink.loading')}
+      />
+    ) : platformsState.status === 'failed' ? (
+      <SurfaceStateCard
+        testID="project-deployments.platform.failed"
+        size="line"
+        kind="error"
+        title={t('projects.deployments.platformLink.failed')}
+        diagnosticCode={platformsState.code}
+        action={{ label: t('common.retry'), onPress: retryPlatforms }}
+      />
+    ) : !target ? (
+      <SurfaceStateCard
+        testID="project-deployments.platform.empty"
+        size="line"
+        kind="empty"
+        title={t('projects.deployments.platformLink.empty')}
+        reason={t('projects.deployments.platformLink.emptyBody')}
+      />
+    ) : (
+      <>
+        <PlatformRowsSection card={embedded && props.presentation === 'card'} group={embedded ? {
+          title: t('projects.deployments.platformLink.onPlatformTitle', { platform: target.title }),
+          // Create new says its consequence once, as the section's sentence, not as a bold row among the account rows
+          // (PAGE-ACCEPT-176 R7-D2).
+          ...(!privateCustody ? { description: t(create ? 'projects.deployments.platformLink.createConsequences'
+            : hosted ? 'projects.deployments.platformLink.onPlatformBodyHome' : 'projects.deployments.platformLink.onPlatformBody') } : {}),
+          // The section's Check stands only once it can run (an account and its choices made); a disabled
+          // header action that cannot succeed yet is not drawn (DESIGN-ACCEPT C1 follow-up).
+          ...(primary && (!primary.disabled || primary.loading) ? { action: <SectionActionButton {...primary} /> } : {}),
+        } : { header: 'none' as const }}>
+          {connectionPending ? (
+            <SurfaceStateCard testID="project-deployments.platform.connectionPending" size="line" kind="loading"
+              title={t('common.loading')} />
+          ) : firstConnection.awaitingPublication ? (
+            <SurfaceStateCard testID="project-deployments.platform.connectionSaved" size="line" kind="success"
+              title={t('status.connected')}
+              action={{ label: t('common.refresh'), onPress: firstConnection.retry,
+                testID: 'project-deployments.platform.connectionRetry' }} />
+          ) : firstConnection.unavailable ? (
+            <SurfaceStateCard testID="project-deployments.platform.connectionUnavailable" size="line" kind="unavailable"
+              title={t('projects.deployments.platformLink.connection')} reason={t('errors.connectedAccountsUnavailable')}
+              action={{ label: t('common.retry'), onPress: firstConnection.retry,
+                testID: 'project-deployments.platform.connectionRetry' }} />
+          ) : connectLabel ? (
+            <SurfaceStateCard
+              testID="project-deployments.platform.connect"
+              size="line"
+              kind="unavailable"
+              title={t('projects.deployments.platformLink.connectTitle', { platform: target.title })}
+              reason={t('projects.deployments.platformLink.connectBody', { platform: target.title })}
+              action={{
+                label: connectLabel,
+                onPress: connect,
+                testID: 'project-deployments.platform.connect.add',
+              }}
+            />
+          ) : null}
+          {/* Deploy an app's Where row reads who it deploys as first, then the resource (lab f-c7). */}
+          {card ? accountChooser : null}
+          {target.create && createAvailable && !connectionNeeded && (!resourceField || optionRefusal) ? <SegmentedChoiceItem<'existing' | 'create'>
+            // The row names the choice; the project row below names the thing, so the two never share a title.
+            testID="project-deployments.platform.mode" title={t('projects.deployments.platformLink.modeTitle')}
+            value={mode === 'existing' ? 'existing' : 'create'} disabled={busy !== null || reviewingCreate}
+            options={[{ id: 'existing', label: t('projects.deployments.platformLink.modeExisting') },
+              { id: 'create', label: t('projects.deployments.platformLink.modeCreate') }]}
+            onChange={chooseMode}
+          /> : null}
+          {create && !reviewingCreate && !embedded ? <Item title={reviewNotice ?? t('projects.deployments.platformLink.createConsequences')} showChevron={false} /> : null}
+          {props.onPrepared ? null : <DropdownMenu
+            testID="project-deployments.platform.choice"
+            open={platformMenuOpen}
+            onOpenChange={setPlatformMenuOpen}
+            items={platformItems}
+            selectedId={target.key}
+            onSelect={choosePlatform}
+            itemTrigger={{
+              title: t('projects.deployments.platformLink.platform'),
+              showSelectedSubtitle: false,
+              itemProps: { disabled: busy !== null || reviewingCreate },
+            }}
+          />
+          }
+          {create && !outcomeUnknown && props.environment.controllerMachineId && !card ? <Item mode="info" testID="project-deployments.platform.controller"
+            title={t(provisioned ? 'projects.deployments.platformLink.finishLinkingOnMachine' : 'projects.deployments.platformLink.createOnMachine')} detail={controllerLabel ?? props.environment.controllerMachineId} /> : null}
+          {card ? null : accountChooser}
+          {!privateCustody && !create && !hostMethod && sourceMethod && !connectionNeeded ? <DeploymentSourceMethodChoice
+            methods={target.sourceMethods}
+            value={sourceMethod}
+            disabled={busy !== null || reviewingCreate}
+            testID="project-deployments.platform.sourceMethod"
+            onChange={(method) => { setSourceMethod(method); resetFrom(); }}
+          /> : null}
+          {!privateCustody && showFields ? primaryFields.map(renderField) : null}
+          {privateCustody ? null : waitingFields.map(renderField)}
+          {showFields && createRecovery && !placeApart ? createRecoveryRows : null}
+          {/* Already deployed by another Environment (R6 D9): the place's stop line under the choice it is about, in
+              the person's words; choosing another resource above clears it, and Use stays where the person is. */}
+          {duplicate && !props.useAnswered ? <AlreadyLinkedStop serverId={props.lifetime.scope.serverId} environmentId={duplicate.environment.environmentId}
+            onSaid={props.onStopChange}
+            onUse={() => {
+              if (props.onUseExistingEnvironment) {
+                props.onUseExistingEnvironment({ environment: duplicate.environment, targetLinkId: duplicate.targetLinkId });
+                return;
+              }
+              onClose(); router.push(deploymentEnvironmentRoute(duplicate.environment));
+            }} /> : null}
+          {draft && optionRefusal ? (
+            <SurfaceStateCard testID="project-deployments.platform.choicesFailed"
+              size="line" kind="error"
+              title={optionRefusal.field.title ?? optionRefusal.field.path}
+              reason={optionRecovery?.remedy ?? (missingOptionScope ? t('projects.deployments.platformLink.choicesMissingScope')
+                : t('projects.deployments.platformLink.choicesFailedBody'))}
+              diagnosticCode={optionRefusal.diagnostic?.reason ?? optionRefusal.code}
+              action={optionRecovery && (props.onOpenRecoveryDestination || optionRecovery.nextAction.destination === 'machines') ? {
+                label: optionRecovery.nextAction.label,
+                onPress: () => {
+                  if (props.onOpenRecoveryDestination) {
+                    onClose();
+                    props.onOpenRecoveryDestination(optionRecovery.nextAction.destination);
+                  } else router.pushRetainingCurrent(SETTINGS_ROUTES.machines);
+                },
+              } : missingOptionScope ? undefined : { label: t('common.retry'), onPress: () => options.retry() }}
+            />
+          ) : null}
+          {/* In a card the platform's Check closes its rows, as the section title's action would. */}
+          {embedded && props.presentation === 'card' && !autoCheck && primary && (!primary.disabled || primary.loading)
+            ? <View style={styles.cardAction}><SectionActionButton {...primary} /></View> : null}
+        </PlatformRowsSection>
+        {/* In Setup's card the footer already says what is still needed; one message per state. */}
+        {props.onPrepared && create && draft && !connectionNeeded && reviewMissing && !drawn.failure && !card ? (
+          <SurfaceStateCard testID="project-deployments.platform.reviewMissing" size="line" kind="unavailable"
+            title={reviewMissing} />
+        ) : null}
+        {/* One cause, one message: a failed choices read is the sheet's message, not a stale Check result too. */}
+        {drawn.failure || createRecovery || (autoCheck && outcome?.kind === 'ready') ? null : <DeploymentPlatformInspectState platform={target?.title ?? ''} outcome={outcome}
+          {...(props.onOpenRecoveryDestination ? { onOpenRecovery: (destination: DeploymentFailureRecoveryDestinationV1) => {
+            onClose();
+            props.onOpenRecoveryDestination?.(destination);
+          } } : {})} />}
+      </>
+    )
+  );
   const content = (
     <ListPresentationProvider value={embedded ? hostPresentation : 'page'} pageInsets={embedded ? hostInsets : 'contained'}>
       <View testID="project-deployments.platform" style={card ? styles.embeddedCard : embedded ? styles.embedded : deploymentSheetStyles.body}>
         {props.onPrepared || !target ? null : <Text testID="project-deployments.platform.lead" style={deploymentSheetStyles.lead}>
           {create ? t('projects.deployments.platformLink.leadCreate', { platform: target.title }) : t('projects.deployments.platformLink.lead')}
         </Text>}
-        {createdBranchOutcome ? <SurfaceStateCard testID="project-deployments.platform.productionBranch" size="line"
-          kind={createdBranchOutcome.status === 'set' ? 'success' : 'warning'}
-          title={t('projects.deployments.platformLink.created')}
-          reason={createdBranchOutcome.status === 'set' ? t('projects.deployments.platformLink.branchSet', createdBranchOutcome)
-            : [createdBranchOutcome.status === 'defaultKept' ? t('projects.deployments.platformLink.branchDefaultKept', createdBranchOutcome)
-              : t('projects.deployments.platformLink.branchUnconfirmed', createdBranchOutcome),
-            readDeploymentConnectionPermissionRemedy(createdBranchOutcome.failureCause.errorCode ?? undefined, createdBranchOutcome.failureCause)]
-              .filter(Boolean).join(' ')}
-          {...(createdBranchOutcome.status === 'set' ? {} : { diagnosticCode: createdBranchOutcome.failureCause.errorCode ?? undefined })} />
-          : sourceRefusal ? (
-          <SurfaceStateCard testID="project-deployments.platform.sourceRefused" size="line" kind="unavailable"
-            title={t('common.unavailable')}
-            reason={deploymentActionRefusalRemedy(sourceRefusal)} />
-        ) : reviewingCreate && !target ? null : platformsState.status === 'loading' ? (
-          <SurfaceStateCard
-            testID="project-deployments.platform.loading"
-            size="line"
-            kind="loading"
-            title={t('projects.deployments.platformLink.loading')}
-          />
-        ) : platformsState.status === 'failed' ? (
-          <SurfaceStateCard
-            testID="project-deployments.platform.failed"
-            size="line"
-            kind="error"
-            title={t('projects.deployments.platformLink.failed')}
-            diagnosticCode={platformsState.code}
-            action={{ label: t('common.retry'), onPress: retryPlatforms }}
-          />
-        ) : !target ? (
-          <SurfaceStateCard
-            testID="project-deployments.platform.empty"
-            size="line"
-            kind="empty"
-            title={t('projects.deployments.platformLink.empty')}
-            reason={t('projects.deployments.platformLink.emptyBody')}
-          />
-        ) : (
-          <>
-            <PlatformRowsSection card={embedded && props.presentation === 'card'} group={embedded ? {
-              title: t('projects.deployments.platformLink.onPlatformTitle', { platform: target.title }),
-              // Create new says its consequence once, as the section's sentence, not as a bold row among the account rows
-              // (PAGE-ACCEPT-176 R7-D2).
-              ...(!privateCustody ? { description: t(create ? 'projects.deployments.platformLink.createConsequences'
-                : hosted ? 'projects.deployments.platformLink.onPlatformBodyHome' : 'projects.deployments.platformLink.onPlatformBody') } : {}),
-              // The section's Check stands only once it can run (an account and its choices made); a disabled
-              // header action that cannot succeed yet is not drawn (DESIGN-ACCEPT C1 follow-up).
-              ...(primary && (!primary.disabled || primary.loading) ? { action: <SectionActionButton {...primary} /> } : {}),
-            } : { header: 'none' as const }}>
-              {connectionPending ? (
-                <SurfaceStateCard testID="project-deployments.platform.connectionPending" size="line" kind="loading"
-                  title={t('common.loading')} />
-              ) : firstConnection.awaitingPublication ? (
-                <SurfaceStateCard testID="project-deployments.platform.connectionSaved" size="line" kind="success"
-                  title={t('status.connected')}
-                  action={{ label: t('common.refresh'), onPress: firstConnection.retry,
-                    testID: 'project-deployments.platform.connectionRetry' }} />
-              ) : firstConnection.unavailable ? (
-                <SurfaceStateCard testID="project-deployments.platform.connectionUnavailable" size="line" kind="unavailable"
-                  title={t('projects.deployments.platformLink.connection')} reason={t('errors.connectedAccountsUnavailable')}
-                  action={{ label: t('common.retry'), onPress: firstConnection.retry,
-                    testID: 'project-deployments.platform.connectionRetry' }} />
-              ) : connectLabel ? (
-                <SurfaceStateCard
-                  testID="project-deployments.platform.connect"
-                  size="line"
-                  kind="unavailable"
-                  title={t('projects.deployments.platformLink.connectTitle', { platform: target.title })}
-                  reason={t('projects.deployments.platformLink.connectBody', { platform: target.title })}
-                  action={{
-                    label: connectLabel,
-                    onPress: connect,
-                    testID: 'project-deployments.platform.connect.add',
-                  }}
-                />
-              ) : null}
-              {target.create && createAvailable && !connectionNeeded && (!resourceField || optionRefusal) ? <SegmentedChoiceItem<'existing' | 'create'>
-                // The row names the choice; the project row below names the thing, so the two never share a title.
-                testID="project-deployments.platform.mode" title={t('projects.deployments.platformLink.modeTitle')}
-                value={mode === 'existing' ? 'existing' : 'create'} disabled={busy !== null || reviewingCreate}
-                options={[{ id: 'existing', label: t('projects.deployments.platformLink.modeExisting') },
-                  { id: 'create', label: t('projects.deployments.platformLink.modeCreate') }]}
-                onChange={chooseMode}
-              /> : null}
-              {create && !reviewingCreate && !embedded ? <Item title={reviewNotice ?? t('projects.deployments.platformLink.createConsequences')} showChevron={false} /> : null}
-              {props.onPrepared ? null : <DropdownMenu
-                testID="project-deployments.platform.choice"
-                open={platformMenuOpen}
-                onOpenChange={setPlatformMenuOpen}
-                items={platformItems}
-                selectedId={target.key}
-                onSelect={choosePlatform}
-                itemTrigger={{
-                  title: t('projects.deployments.platformLink.platform'),
-                  showSelectedSubtitle: false,
-                  itemProps: { disabled: busy !== null || reviewingCreate },
-                }}
-              />
-              }
-              {create && !outcomeUnknown && props.environment.controllerMachineId && !card ? <Item mode="info" testID="project-deployments.platform.controller"
-                title={t(provisioned ? 'projects.deployments.platformLink.finishLinkingOnMachine' : 'projects.deployments.platformLink.createOnMachine')} detail={controllerLabel ?? props.environment.controllerMachineId} /> : null}
-              {card ? null : accountChooser}
-              {!privateCustody && !create && !hostMethod && sourceMethod && !connectionNeeded ? <DeploymentSourceMethodChoice
-                methods={target.sourceMethods}
-                value={sourceMethod}
-                disabled={busy !== null || reviewingCreate}
-                testID="project-deployments.platform.sourceMethod"
-                onChange={(method) => { setSourceMethod(method); resetFrom(); }}
-              /> : null}
-              {!privateCustody && showFields ? primaryFields.map(renderField) : null}
-              {privateCustody ? null : waitingFields.map(renderField)}
-              {showFields && createRecovery ? <>
-                <SurfaceStateCard testID="project-deployments.platform.createRecovery" size="line" kind="unavailable"
-                  title={readRefusalRemedy(outcome) ?? t('projects.deployments.platformLink.refused')} />
-                {recoveryDrawn.fields.map(field => (
-                  <Item key={`recovery:${field.path}`} testID={`project-deployments.platform.row:${field.path}`}
-                    title={field.title ?? field.path} showChevron={false} accessoryLayout="adaptive"
-                    rightElement={<ActionInputFields fields={[field]} input={(recoveryValues ?? EMPTY_VALUES) as Record<string, unknown>}
-                      editable={busy === null} busy={busy !== null} frame="none" resolveFieldOptions={resolveOptions}
-                      presentMarkedOptions={props.presentation === 'card'}
-                      resolveFieldTestID={entry => `project-deployments.platform.field:${entry.path}`} onPatch={patchRecovery} />} />
-                ))}
-                {recoveryDrawn.failure ? <SurfaceStateCard testID="project-deployments.platform.createRecoveryFailed" size="line" kind="error"
-                  title={recoveryDrawn.failure.field.title ?? recoveryDrawn.failure.field.path}
-                  reason={readDeploymentReadRefusalRecovery(recoveryDrawn.failure.code, recoveryDrawn.failure)?.remedy
-                    ?? t('projects.deployments.platformLink.choicesFailedBody')}
-                  diagnosticCode={recoveryDrawn.failure.diagnostic?.reason ?? recoveryDrawn.failure.code}
-                  action={{ label: t('common.retry'), onPress: () => options.retry() }} /> : null}
-              </> : null}
-              {card ? accountChooser : null}
-              {/* Already deployed by another Environment (R6 D9): the place's stop line under the choice it is about, in
-                  the person's words; choosing another resource above clears it, and Use stays where the person is. */}
-              {duplicate && !props.useAnswered ? <AlreadyLinkedStop serverId={props.lifetime.scope.serverId} environmentId={duplicate.environment.environmentId}
-                onSaid={props.onStopChange}
-                onUse={() => {
-                  if (props.onUseExistingEnvironment) {
-                    props.onUseExistingEnvironment({ environment: duplicate.environment, targetLinkId: duplicate.targetLinkId });
-                    return;
-                  }
-                  onClose(); router.push(deploymentEnvironmentRoute(duplicate.environment));
-                }} /> : null}
-              {draft && optionRefusal ? (
-                <SurfaceStateCard testID="project-deployments.platform.choicesFailed"
-                  size="line" kind="error"
-                  title={optionRefusal.field.title ?? optionRefusal.field.path}
-                  reason={optionRecovery?.remedy ?? (missingOptionScope ? t('projects.deployments.platformLink.choicesMissingScope')
-                    : t('projects.deployments.platformLink.choicesFailedBody'))}
-                  diagnosticCode={optionRefusal.diagnostic?.reason ?? optionRefusal.code}
-                  action={optionRecovery && (props.onOpenRecoveryDestination || optionRecovery.nextAction.destination === 'machines') ? {
-                    label: optionRecovery.nextAction.label,
-                    onPress: () => {
-                      if (props.onOpenRecoveryDestination) {
-                        onClose();
-                        props.onOpenRecoveryDestination(optionRecovery.nextAction.destination);
-                      } else router.pushRetainingCurrent(SETTINGS_ROUTES.machines);
-                    },
-                  } : missingOptionScope ? undefined : { label: t('common.retry'), onPress: () => options.retry() }}
-                />
-              ) : null}
-              {/* In a card the platform's Check closes its rows, as the section title's action would. */}
-              {embedded && props.presentation === 'card' && !autoCheck && primary && (!primary.disabled || primary.loading)
-                ? <View style={styles.cardAction}><SectionActionButton {...primary} /></View> : null}
-            </PlatformRowsSection>
-            {/* In Setup's card the footer already says what is still needed; one message per state. */}
-            {props.onPrepared && create && draft && !connectionNeeded && reviewMissing && !drawn.failure && !card ? (
-              <SurfaceStateCard testID="project-deployments.platform.reviewMissing" size="line" kind="unavailable"
-                title={reviewMissing} />
-            ) : null}
-            {/* One cause, one message: a failed choices read is the sheet's message, not a stale Check result too. */}
-            {drawn.failure || createRecovery || (autoCheck && outcome?.kind === 'ready') ? null : <DeploymentPlatformInspectState platform={target?.title ?? ''} outcome={outcome}
-              {...(props.onOpenRecoveryDestination ? { onOpenRecovery: (destination: DeploymentFailureRecoveryDestinationV1) => {
-                onClose();
-                props.onOpenRecoveryDestination?.(destination);
-              } } : {})} />}
-          </>
-        )}
+        {createdBranchState ?? (placeApart ? null : placeRows)}
+        {placeApart && showFields && createRecovery ? createRecoveryRows : null}
         {/* Setup's place card names the connection in its Account field; the recorded provider ids are the linked
             Environment's to show (its platform access section), never a group at rest in the card (R4 N6). */}
         {!createdBranchOutcome && disclosedProvider && !card ? <DeploymentPlatformCredentialDisclosure principal={disclosedProvider.credentialPrincipal}
@@ -1547,7 +1572,23 @@ export function DeploymentPlatformTargetEditor(
       </View>
     </ListPresentationProvider>
   );
-  return props.renderSetup ? props.renderSetup(content, privateCustody ? null : moreSettings.map(renderField)) : content;
+  // The place's rows keep this editor's presentation and stand as field cards wherever the host draws them.
+  const place = placeApart && !createdBranchState ? (
+    <ListPresentationProvider value={hostPresentation} pageInsets={hostInsets}>
+      <FieldCardRowsContext.Provider value>
+        <View testID="project-deployments.platform.place" style={styles.embeddedCard}>{placeRows}</View>
+      </FieldCardRowsContext.Provider>
+    </ListPresentationProvider>
+  ) : null;
+  // With the place drawn apart, Setup gets this body only when a press left something to say there.
+  const pressOutcomeShown = Boolean(createdBranchState) || (showFields && Boolean(createRecovery)) || unresolvedLink || pendingLink
+    || provisioned !== null || Boolean(providerUrl) || outcomeUnknown || linkRefused !== null;
+  // Published after every commit, so the host's outlet shows this render's rows without re-rendering the host.
+  const placeSlot = props.placeSlot;
+  React.useLayoutEffect(() => { placeSlot?.set(place); });
+  React.useLayoutEffect(() => () => placeSlot?.set(null), [placeSlot]);
+  return props.renderSetup ? props.renderSetup(placeApart && !pressOutcomeShown ? null : content,
+    privateCustody ? null : moreSettings.map(renderField)) : content;
 }
 
 /**
