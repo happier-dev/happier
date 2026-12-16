@@ -936,6 +936,8 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             await screen.pressByTestIdAsync('machine-share-editor:list:header:leading:back-chip');
             expect(screen.findByTestId('machine-share-search')?.props.value).toBe('Bob');
             expect(screen.findByTestId('machine-share-remove:account:bob')).not.toBeNull();
+            // The open row says what Manage adds where the level is chosen.
+            expect(screen.getTextContent()).toContain(`${t('machines.sharing.manage')} — ${t('machines.sharing.manageHelp', { machine: 'Devbox' })}`);
             // Details holds the same facts: why to trust them, what Manage adds (label and meaning as two parts,
             // never one run-on sentence) and the plain machine's readability.
             await screen.pressByTestIdAsync('machine-share-help');

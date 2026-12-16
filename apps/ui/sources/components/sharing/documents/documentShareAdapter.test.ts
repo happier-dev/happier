@@ -2,6 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createDocumentShareAdapter } from './documentShareAdapter';
 import { t } from '@/text';
+import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, ASSET_PACK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { WIDGET_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets/widgetDefinitionArtifactV1';
 
 const base = { artifactId: 'document', grants: [], loading: false, readOnly: false, retryContent: () => {} };
 
@@ -53,5 +56,25 @@ describe('createDocumentShareAdapter', () => {
         expect(levels('prompt_doc.v2').view.label).toBe(workflow.view.label);
         // Every kind keeps the same edit and admin meaning.
         expect(levels('work-board.v1').edit).toEqual(workflow.edit);
+    });
+    it('gives no meaning to a level that does not do what it would say', () => {
+        const levels = (kind: string | null) => createDocumentShareAdapter({ ...base, kind }).levels;
+        // A saved widget opens only for its owner, whatever level someone holds on it.
+        expect(Object.values(levels(WIDGET_DEFINITION_ARTIFACT_KIND_V1)).map(level => level.help)).toEqual([undefined, undefined, undefined]);
+        // Only its owner drafts and releases a Bot template; anyone it is shared with can open and copy it.
+        const template = levels('bot_template.v1');
+        expect(template.view.help).toBe(levels(null).view.help);
+        expect([template.edit.help, template.admin.help]).toEqual([undefined, undefined]);
+    });
+    it('never lends a kind with its own owner the document’s meaning, while a document keeps its own', () => {
+        const helps = (kind: string | null) => Object.values(createDocumentShareAdapter({ ...base, kind }).levels).map(level => level.help);
+        const [, edit, admin] = helps(null);
+        expect(helps('published.v1')).toEqual(helps(null));
+        // A deployment guest can't change anything, and an asset pack has no sentence of its own.
+        expect(helps(DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1)).toEqual([undefined, undefined, undefined]);
+        expect(helps(ASSET_PACK_ARTIFACT_KIND_V1)).toEqual([undefined, undefined, undefined]);
+        // An approval profile is used in Sessions, and a dashboard's authored widgets show their own content: neither is "open and copy".
+        expect(helps(APPROVAL_PROFILE_ARTIFACT_KIND_V1)).toEqual([undefined, edit, admin]);
+        expect(helps('widget-area-layout.v1')).toEqual([undefined, edit, admin]);
     });
 });

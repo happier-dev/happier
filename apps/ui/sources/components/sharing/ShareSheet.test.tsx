@@ -6,12 +6,16 @@ import { flushHookEffects, renderScreen } from '@/dev/testkit';
 import { ShareSheet } from '@happier-dev/plugin-ui/components';
 import { t } from '@/text';
 import { createDocumentShareAdapter } from './documents/documentShareAdapter';
+import { createTaskShareAdapter } from './tasks/taskShareAdapter';
 import { buildShareSheetSelectionStep } from '@happier-dev/plugin-ui/components';
-import type { ShareSheetActions, ShareSheetModel } from './shareSheetTypes';
+import type { ShareSheetActions, ShareSheetAdapter, ShareSheetModel } from './shareSheetTypes';
 import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { ArtifactAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { presentSharePrincipal } from './sharePrincipalPresentation';
 import { SelectionList } from '@/components/ui/selectionList';
+import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { WIDGET_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets/widgetDefinitionArtifactV1';
 
 const routerPush = vi.hoisted(() => vi.fn());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: routerPush } }).module);
@@ -270,6 +274,68 @@ describe('ShareSheet full presentation', () => {
         expect(screen.findByTestId('machine-share-editor:document-share-level:account:bob:view')).not.toBeNull();
         expect(screen.findByTestId('machine-share-editor:document-share-level:account:bob:admin')).not.toBeNull();
         expect(screen.findByTestId('machine-share-editor:document-share-level:account:bob:edit')).toBeNull();
+    });
+    it('says what each offered level allows where a recipient’s level is chosen, with the meanings behind the head (a Review’s Edit decides findings)', async () => {
+        const review = createDocumentShareAdapter({ artifactId: 'review-1', kind: REVIEW_ARTIFACT_KIND_V1,
+            grants: [], loading: false, readOnly: false, retryContent: noop });
+        const roster: ShareSheetModel = { ...model, grants: [{
+            grant: { kind: 'team', teamId: 'qa' },
+            principal: { ref: { kind: 'team', teamId: 'qa' }, key: 'team:qa', displayName: 'Reviews QA', accessibilityLabel: 'Reviews QA' },
+            level: { kind: 'editable', value: 'view', options: ['view', 'edit', 'admin'] },
+            removal: { kind: 'allowed' }, operation: { kind: 'idle' },
+        }] };
+        // The Review sheet's presentation: the head hosts the meanings, so no Details row rests in the list.
+        const screen = await renderScreen(<ShareSheet host={SHARE_SHEET_HOST} model={roster} actions={actions}
+            adapter={review} presentation="full" testID="document-share-editor" publishHeaderActions={() => {}} />);
+        expect(screen.findByTestId('document-share-help')).toBeNull();
+        expect(screen.getTextContent()).not.toContain(t('shareSheet.documents.help.reviewEdit'));
+        await screen.pressByTestIdAsync('document-share-grant-team:qa');
+        const opened = screen.getTextContent();
+        for (const help of ['reviewView', 'reviewEdit', 'reviewAdmin'] as const) {
+            expect(opened).toContain(t(`shareSheet.documents.help.${help}`));
+        }
+    });
+    const documentShare = (kind: string | null) => createDocumentShareAdapter({ artifactId: 'shared-1', kind,
+        grants: [], loading: false, readOnly: false, retryContent: noop });
+    const openGrant = async (shareAdapter: ShareSheetAdapter, options: readonly ('view' | 'edit' | 'admin')[]) => {
+        const roster: ShareSheetModel = { ...model, grants: [{
+            grant: { kind: 'team', teamId: 'qa' },
+            principal: { ref: { kind: 'team', teamId: 'qa' }, key: 'team:qa', displayName: 'QA', accessibilityLabel: 'QA' },
+            level: { kind: 'editable', value: 'view', options: [...options] },
+            removal: { kind: 'allowed' }, operation: { kind: 'idle' },
+        }] };
+        const screen = await renderScreen(<ShareSheet host={SHARE_SHEET_HOST} model={roster} actions={actions}
+            adapter={shareAdapter} presentation="full" testID="kind-share" />);
+        await screen.pressByTestIdAsync(`kind-share:${shareAdapter.namespace}-grant-team:qa`);
+        return screen;
+    };
+    it.each([
+        ['document', () => documentShare(null), ['view', 'edit', 'admin'], () => [t('shareSheet.documents.help.documentUse'),
+            t('shareSheet.documents.help.editForEveryone'), t('shareSheet.documents.help.adminOwnerShares')]],
+        ['task', () => createTaskShareAdapter({ encrypted: false, readiness: new Map(), loading: false, readOnly: false, retryContent: noop }),
+            ['view', 'edit'], () => [t('shareSheet.tasks.help.view'), t('shareSheet.tasks.help.edit')]],
+    ] as const)('says what each level of a %s share allows in the open recipient row', async (_kind, createAdapter, options, meanings) => {
+        const shown = (await openGrant(createAdapter(), options)).getTextContent();
+        for (const meaning of meanings()) expect(shown).toContain(` — ${meaning}`);
+    });
+    it('says nothing for levels that do not do what they would say: a saved widget’s, and a Bot template’s edit and admin', async () => {
+        const widget = await openGrant(documentShare(WIDGET_DEFINITION_ARTIFACT_KIND_V1), ['view', 'edit', 'admin']);
+        expect(widget.findByTestId('kind-share:document-share-level:team:qa:edit')).not.toBeNull();
+        expect(widget.getTextContent()).not.toContain(' — ');
+        const template = await openGrant(documentShare('bot_template.v1'), ['view', 'edit', 'admin']);
+        expect(template.findByTestId('kind-share:document-share-level:team:qa:admin')).not.toBeNull();
+        const shown = template.getTextContent();
+        expect(shown).toContain(` — ${t('shareSheet.documents.help.documentUse')}`);
+        expect(shown).not.toContain(t('shareSheet.documents.help.editForEveryone'));
+        expect(shown).not.toContain(t('shareSheet.documents.help.adminOwnerShares'));
+    });
+    it('never tells a deployment guest’s manager that the guest could change the deployment or its sharing', async () => {
+        const link = await openGrant(documentShare(DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1), ['view', 'edit', 'admin']);
+        expect(link.findByTestId('kind-share:document-share-level:team:qa:admin')).not.toBeNull();
+        const shown = link.getTextContent();
+        expect(shown).not.toContain(t('shareSheet.documents.help.editForEveryone'));
+        expect(shown).not.toContain(t('shareSheet.documents.help.adminOwnerShares'));
+        expect(shown).not.toContain(' — ');
     });
     it('puts Remove on a recipient row when the sheet has only one level, without opening the row first', async () => {
         const requestRemove = vi.fn();

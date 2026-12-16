@@ -15949,7 +15949,7 @@ const sessionAccessTranslations = { "pl": {
         removedAnnouncement: ({ name }: { name: string }) => `${name} usunięty z dostępu do sesji`,
         browseMore: "Przeglądaj wszystko",
         allLoaded: "Wszystkie wyniki wczytane",
-        levelHelp: { view: "czytać sesję", edit: "wydawać Agentowi polecenia w ramach skonfigurowanych uprawnień jego narzędzi", admin: "zarządzać dostępem do sesji" },
+        levelHelp: { view: "czytać sesję", edit: "wydawać Agentowi polecenia w ramach skonfigurowanych uprawnień jego narzędzi", admin: "także zarządzać dostępem do sesji" },
         steeringScopeNotice: "Kierowanie nie jest izolowanym czatem: folder roboczy i nazwa autora nie ograniczają dostępu do powłoki, systemu plików ani sieci.",
         help: "„Może wyświetlać” pozwala czytać. „Może kierować” pozwala kierować Agentem w ramach uprawnień jego narzędzi. Zarządzanie obejmuje też dostęp. To nie jest izolowany czat: folder roboczy i nazwa autora nie ograniczają dostępu do powłoki, plików ani sieci."
     } } as const;
@@ -18427,11 +18427,10 @@ const shareSheetTranslations = { pl: {
                 documentUse: 'otwierać i kopiować na dowolnym swoim urządzeniu',
                 promptUse: "wstawiać prompt w swoich sesjach",
                 boardUse: 'widzieć tablicę; każda karta otwiera tylko to, do czego ma już dostęp',
-                dashboardUse: 'zobaczyć ten pulpit; każdy widżet pokazuje tylko to, co możesz już otworzyć.',
                 editForEveryone: 'zmieniać dla wszystkich, którym udostępniono',
                 adminOwnerShares: 'zmieniać i zarządzać udostępnianiem',
                 reviewView: 'czytać i komentować',
-                reviewEdit: 'także decydować o ustaleniach',
+                reviewEdit: 'także decydować o ustaleniach, publikować je i wybierać recenzentów',
                 reviewAdmin: 'także zarządzać udostępnianiem',
             },
             notes: {

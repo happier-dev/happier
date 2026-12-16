@@ -111,9 +111,27 @@ export type HappierShareGrantRemoval =
   | Readonly<{ kind: 'confirming'; consequences: readonly string[]; consequenceTestID?: string; confirm: HappierShareAction; cancel: HappierShareAction }>
   | Readonly<{ kind: 'blocked'; explain: HappierShareAction }>;
 
+/** One level and what it allows, in the caller's words ("Can edit" — "also decide its findings"). */
+export type HappierShareLevelMeaning = Readonly<{ label: string; text: string }>;
+
+/**
+ * What each level allows, one level per line, so a level and its meaning never run into the next one's
+ * label. The sheet's legend and an open grant's level choice draw the same lines.
+ */
+export function HappierShareLevelMeanings(props: Readonly<{ levels: readonly HappierShareLevelMeaning[]; host: HappierShareHost; variant?: 'meta' }>) {
+  const { Text } = props.host;
+  return <View style={{ flexDirection: 'column' }}>{props.levels.map(line => <View key={line.label} style={{ maxWidth: '100%', flexShrink: 1 }}>
+    {/* The dash keeps the level and what it allows as two readable parts ("Can view — read the session"). */}
+    <Text tone="secondary" variant={props.variant}><Text tone="strong" variant={props.variant}>{line.label}</Text>{` — ${line.text}`}</Text>
+  </View>)}</View>;
+}
+
 export type HappierShareGrantRowProps = Readonly<{
-  /** Caller order and supported choices are preserved; this presenter has no level policy. */
-  levels?: readonly (HappierShareAction & Readonly<{ id: string }>)[];
+  /**
+   * Caller order and supported choices are preserved; this presenter has no level policy. A level's `help`
+   * says what it allows, drawn under the choice so the meaning is read before a level is pressed.
+   */
+  levels?: readonly (HappierShareAction & Readonly<{ id: string; help?: string }>)[];
   /** The level group's accessible name ("Maya, access level"). */
   levelsAccessibilityLabel?: string;
   busy?: boolean;
@@ -135,6 +153,8 @@ export function HappierShareGrantRow(props: HappierShareGrantRowProps) {
     disabled={busy || value.disabled} host={host} startsRow={startsRow} />;
   // One choice is not a choice: the row's level control already states it.
   const levels = props.levels && props.levels.length > 1 ? props.levels : undefined;
+  // Choosing a level applies it at once, so what each offered level allows is said beside the choice, not behind Details.
+  const meanings = levels?.flatMap(level => level.help ? [{ label: level.label, text: level.help }] : []) ?? [];
   const request = removal?.kind === 'allowed' ? removal.request : undefined;
   return <View style={{ gap: 8 }}>
     {props.lockedReason ? <Text tone="secondary">{props.lockedReason}</Text> : null}
@@ -144,6 +164,7 @@ export function HappierShareGrantRow(props: HappierShareGrantRowProps) {
         choices={levels.map(level => ({ ...level, disabled: props.busy || level.disabled }))} /> : null}
       {request ? action({ tone: 'destructive', ...request }, props.busy, !levels) : null}
     </View> : null}
+    {meanings.length ? <HappierShareLevelMeanings host={host} levels={meanings} variant="meta" /> : null}
     {props.details}
     {props.error ? <Text accessibilityLiveRegion="polite" tone="secondary">{props.error}</Text> : null}
     {props.retry ? action(props.retry, false, true) : null}

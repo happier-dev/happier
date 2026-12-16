@@ -68,7 +68,8 @@ export function ShareGrantRow<TRow extends ShareGrantRowModel>(props: Readonly<{
     const id = (kind: string) => `${context.idPrefix}${adapter.namespace}-${kind}:${row.principal.key}`;
     const levels = editable && row.level.kind === 'editable' ? orderShareAccessLevels<TRow['level']['value']>(row.level.options).flatMap(level => {
         const presentation = adapter.levels[level];
-        return presentation ? [{ id: level, label: presentation.label, testID: `${id('level')}:${level}`,
+        return presentation ? [{ id: level, label: presentation.label, ...(presentation.help ? { help: presentation.help } : {}),
+            testID: `${id('level')}:${level}`,
             selected: row.level.value === level, accessibilityLabel: `${row.principal.accessibilityLabel}, ${presentation.label}`,
             onPress: () => actions.setAccessLevel(row.grant, level) }] : [];
     }) : undefined;

@@ -15926,7 +15926,7 @@ const sessionAccessTranslations = { "it": {
         removedAnnouncement: ({ name }: { name: string }) => `${name} rimosso dall’accesso alla sessione`,
         browseMore: "Sfoglia tutto",
         allLoaded: "Tutti i risultati caricati",
-        levelHelp: { view: "leggere la sessione", edit: "dare istruzioni all’Agente entro i permessi configurati dei suoi strumenti", admin: "gestire l’accesso alla sessione" },
+        levelHelp: { view: "leggere la sessione", edit: "dare istruzioni all’Agente entro i permessi configurati dei suoi strumenti", admin: "anche gestire l’accesso alla sessione" },
         steeringScopeNotice: "Guidare non è una chat isolata: la cartella di lavoro e il nome dell’autore non limitano l’accesso a shell, filesystem o rete.",
         help: "Può vedere consente di leggere. Può guidare consente di guidare l’Agente entro i permessi dei suoi strumenti. Amministra gestisce anche l’accesso. Non è una chat isolata: la cartella di lavoro e il nome dell’autore non limitano l’accesso a shell, file o rete."
     } } as const;
@@ -18399,11 +18399,10 @@ const shareSheetTranslations = { it: {
                 documentUse: 'aprirlo e copiarlo su qualsiasi suo dispositivo',
                 promptUse: "inserire il prompt nelle proprie sessioni",
                 boardUse: 'vedere la bacheca; ogni scheda apre solo ciò che può già aprire',
-                dashboardUse: 'vedere questa dashboard; ogni widget mostra solo ciò che puoi già aprire.',
                 editForEveryone: 'modificarlo per tutti quelli con cui è condiviso',
                 adminOwnerShares: 'modificarlo e gestire la condivisione',
                 reviewView: 'leggerla e commentare',
-                reviewEdit: 'anche decidere sui rilievi',
+                reviewEdit: 'anche decidere sui rilievi, pubblicarli e scegliere i revisori',
                 reviewAdmin: 'anche gestire la condivisione',
             },
             notes: {

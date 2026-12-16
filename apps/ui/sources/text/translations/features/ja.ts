@@ -15867,7 +15867,7 @@ const sessionAccessTranslations = { "ja": {
         removedAnnouncement: ({ name }: { name: string }) => `${name} をセッションのアクセスから削除しました`,
         browseMore: "すべて参照",
         allLoaded: "すべての結果を読み込みました",
-        levelHelp: { view: "セッションを閲覧できます", edit: "設定されたツールの権限内でエージェントにプロンプトを送れます", admin: "セッションへのアクセスを管理できます" },
+        levelHelp: { view: "セッションを閲覧できます", edit: "設定されたツールの権限内でエージェントにプロンプトを送れます", admin: "セッションへのアクセスの管理もできます" },
         steeringScopeNotice: "指示は隔離されたチャットではありません。作業フォルダや投稿者名はシェル、ファイルシステム、ネットワークへのアクセスを制限しません。",
         help: "閲覧可は読み取りを許可します。指示可はツールの権限内でエージェントへの指示を許可します。管理はアクセス権の管理も許可します。隔離されたチャットではありません。作業フォルダや投稿者名はシェル、ファイル、ネットワークへのアクセスを制限しません。"
     } } as const;
@@ -18335,11 +18335,10 @@ const shareSheetTranslations = { ja: {
                 documentUse: '自分のどのデバイスでも開いてコピーできます',
                 promptUse: "自分のセッションにプロンプトを挿入できます",
                 boardUse: 'ボードを表示できます。各カードはすでに開けるものだけを開きます',
-                dashboardUse: 'このダッシュボードを表示できます。各ウィジェットには、すでに開けるものだけが表示されます。',
                 editForEveryone: '共有先の全員に向けて変更',
                 adminOwnerShares: '変更と共有を管理',
                 reviewView: '閲覧してコメントできます',
-                reviewEdit: '指摘の判断もできます',
+                reviewEdit: '指摘の判断と公開、レビュアーの設定もできます',
                 reviewAdmin: '共有の管理もできます',
             },
             notes: {

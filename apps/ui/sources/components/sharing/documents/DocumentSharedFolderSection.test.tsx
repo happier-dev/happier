@@ -13,6 +13,7 @@ import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
 import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { t } from '@/text';
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
@@ -527,6 +528,10 @@ describe('DocumentSharedFolderSection', () => {
       expect(screen.findByTestId(`${roleControl}:lock`)).toBeNull();
       await screen.pressByTestIdAsync(roleControl);
       expect(screen.findByTestId(`${roleControl}:comment`)).not.toBeNull();
+      // Choosing a role applies it at once, so the open row says what each one allows.
+      for (const role of ['view', 'comment', 'edit', 'admin'] as const) {
+        expect(screen.getTextContent()).toContain(` — ${t(`shareSheet.folders.help.${role}`)}`);
+      }
       await screen.pressByTestIdAsync(`${roleControl}:edit`);
       await vi.waitFor(() => expect(writes).toHaveLength(1));
       expect(writes[0]!.body).toEqual({ principal: grant.principal, accessLevel: 'edit' });

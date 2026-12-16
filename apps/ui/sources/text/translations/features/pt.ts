@@ -15913,7 +15913,7 @@ const sessionAccessTranslations = { "pt": {
         removedAnnouncement: ({ name }: { name: string }) => `${name} removido do acesso à sessão`,
         browseMore: "Explorar tudo",
         allLoaded: "Todos os resultados carregados",
-        levelHelp: { view: "ler a sessão", edit: "dar instruções ao Agente dentro das permissões configuradas das suas ferramentas", admin: "gerenciar o acesso à sessão" },
+        levelHelp: { view: "ler a sessão", edit: "dar instruções ao Agente dentro das permissões configuradas das suas ferramentas", admin: "também gerenciar o acesso à sessão" },
         steeringScopeNotice: "Orientar não é uma conversa isolada: a pasta de trabalho e o nome do autor não restringem o acesso ao shell, ao sistema de arquivos ou à rede.",
         help: "Pode ver permite ler. Pode orientar permite orientar o Agente dentro das permissões das ferramentas. Administrar também gerencia o acesso. Não é uma conversa isolada: a pasta de trabalho e o nome do autor não restringem o acesso ao shell, arquivos ou rede."
     } } as const;
@@ -18385,11 +18385,10 @@ const shareSheetTranslations = { pt: {
                 documentUse: 'abri-lo e copiá-lo em qualquer um dos seus dispositivos',
                 promptUse: "inserir o prompt nas próprias sessões",
                 boardUse: 'ver o quadro; cada cartão abre só o que já pode abrir',
-                dashboardUse: 'ver este painel; cada widget mostra apenas o que você já pode abrir.',
                 editForEveryone: 'alterar para todos com quem é compartilhado',
                 adminOwnerShares: 'alterar e gerenciar o compartilhamento',
                 reviewView: 'ler e comentar',
-                reviewEdit: 'também decidir os achados',
+                reviewEdit: 'também decidir e publicar os achados e escolher os revisores',
                 reviewAdmin: 'também gerir a partilha',
             },
             notes: {

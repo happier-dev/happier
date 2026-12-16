@@ -6,6 +6,7 @@ import { createSessionAccessQuery } from './sessionAccessQuery';
 import type { SessionAccessCandidateRowModel, SessionAccessEditorActions, SessionAccessEditorModel, SessionAccessGrantRowModel } from './sessionAccessEditorTypes';
 import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { installBrowserClipboardBoundary } from '@/dev/testkit/harness/browserClipboardBoundary';
+import { t } from '@/text';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -121,6 +122,14 @@ describe('SessionAccessEditor', () => {
             && node.props.testID.startsWith('session-access-level:account:alice:')).map((node) => node.props.testID as string))];
         expect(rendered).toEqual(['session-access-level:account:alice:view', 'session-access-level:account:alice:edit',
             'session-access-level:account:alice:admin']);
+    });
+    it('says what each Session level allows in the open recipient row', async () => {
+        const offered = { ...alice, level: { kind: 'editable' as const, value: 'view' as const, options: ['view', 'edit', 'admin'] as const } };
+        const screen = await renderScreen(<SessionAccessEditor model={model({ grants: [offered] })} actions={actions()} presentation="full" />);
+        await screen.pressByTestIdAsync('session-access-grant-account:alice');
+        for (const level of ['view', 'edit', 'admin'] as const) {
+            expect(screen.getTextContent()).toContain(` — ${t(`session.access.levelHelp.${level}`)}`);
+        }
     });
     it('copies the Session link the host supplies and offers nothing to copy without one', async () => {
         installBrowserClipboardBoundary(async value => { clipboard.written.push(value); });

@@ -15807,7 +15807,7 @@ const sessionAccessTranslations = { "zh-Hans": {
         removedAnnouncement: ({ name }: { name: string }) => `已将 ${name} 从会话访问权限中移除`,
         browseMore: "浏览全部",
         allLoaded: "已加载全部结果",
-        levelHelp: { view: "阅读会话", edit: "在配置的工具权限范围内向智能体发送指令", admin: "管理会话访问" },
+        levelHelp: { view: "阅读会话", edit: "在配置的工具权限范围内向智能体发送指令", admin: "还可管理会话访问" },
         steeringScopeNotice: "指挥智能体不是隔离的聊天：工作目录和署名不会限制 shell、文件系统或网络访问。",
         help: "可查看允许阅读。可指挥允许在工具权限范围内指示智能体。管理还允许管理会话访问。这不是隔离的聊天：工作目录和署名不会限制 shell、文件系统或网络访问。"
     } } as const;
@@ -18275,11 +18275,10 @@ const shareSheetTranslations = { 'zh-Hans': {
                 documentUse: '在其任意设备上打开和复制',
                 promptUse: "在自己的会话中插入此提示",
                 boardUse: '查看看板；每张卡片只打开其已有权限的内容',
-                dashboardUse: '查看此仪表板；每个组件仅显示你已有权限打开的内容。',
                 editForEveryone: '为所有共享对象更改',
                 adminOwnerShares: '更改并管理共享',
                 reviewView: '阅读并评论',
-                reviewEdit: '还可决定发现项',
+                reviewEdit: '还可决定并发布发现项，以及指定审查者',
                 reviewAdmin: '还可管理共享',
             },
             notes: {

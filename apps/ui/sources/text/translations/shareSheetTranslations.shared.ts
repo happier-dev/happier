@@ -117,7 +117,6 @@ export type ShareSheetTranslations = Readonly<{
             documentUse: string;
             promptUse: string;
             boardUse: string;
-            dashboardUse: string;
             roleUse: string;
             profileUse: string;
             editForEveryone: string;
@@ -267,11 +266,10 @@ export const shareSheetTranslationsEnglish = { en: {
                 documentUse: 'open and copy it on any of their devices',
                 promptUse: "insert it in their sessions",
                 boardUse: 'see the board; each card opens only what they can already open',
-                dashboardUse: 'see this dashboard; each widget shows only what you can already open.',
                 editForEveryone: 'change it for everyone it’s shared with',
                 adminOwnerShares: 'change it and manage sharing',
                 reviewView: 'read it and comment',
-                reviewEdit: 'also decide its findings',
+                reviewEdit: 'also decide and publish its findings, and set its reviewers',
                 reviewAdmin: 'also manage sharing',
             },
             notes: {

@@ -15919,7 +15919,7 @@ const sessionAccessTranslations = { "ca": {
         removedAnnouncement: ({ name }: { name: string }) => `${name} retirat de l’accés a la sessió`,
         browseMore: "Explora-ho tot",
         allLoaded: "Tots els resultats carregats",
-        levelHelp: { view: "llegir la sessió", edit: "donar instruccions a l’Agent dins dels permisos configurats per a les seves eines", admin: "gestionar l’accés a la sessió" },
+        levelHelp: { view: "llegir la sessió", edit: "donar instruccions a l’Agent dins dels permisos configurats per a les seves eines", admin: "també gestionar l’accés a la sessió" },
         steeringScopeNotice: "Dirigir no és un xat aïllat: la carpeta de treball i el nom de l’autor no limiten l’accés a l’intèrpret d’ordres, al sistema de fitxers o a la xarxa.",
         help: "Pot veure permet llegir. Pot dirigir permet dirigir l’Agent segons els permisos de les eines. Administrar també gestiona l’accés. No és un xat aïllat: la carpeta de treball i el nom de l’autor no limiten l’accés a l’intèrpret d’ordres, als fitxers o a la xarxa."
     } } as const;
@@ -18413,11 +18413,10 @@ const shareSheetTranslations = { ca: {
                 documentUse: 'obrir-lo i copiar-lo a qualsevol dels seus dispositius',
                 promptUse: "inserir el prompt a les seves sessions",
                 boardUse: 'veure el tauler; cada targeta obre només el que ja pot obrir',
-                dashboardUse: 'veure aquest tauler; cada widget mostra només el que ja pots obrir.',
                 editForEveryone: 'canviar-lo per a tothom amb qui es comparteix',
                 adminOwnerShares: 'canviar-lo i gestionar la compartició',
                 reviewView: 'llegir-la i comentar',
-                reviewEdit: 'també decidir-ne les troballes',
+                reviewEdit: 'també decidir i publicar-ne les troballes i triar-ne els revisors',
                 reviewAdmin: 'també gestionar l’ús compartit',
             },
             notes: {

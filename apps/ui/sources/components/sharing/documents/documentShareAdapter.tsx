@@ -3,8 +3,11 @@ import type { ArtifactAccessGrantRowV1, ArtifactAccessLevelV1 } from '@happier-d
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { artifactKindIsTextDocumentV1, artifactKindRequiresTextBodyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { WIDGET_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets/widgetDefinitionArtifactV1';
+import { WIDGET_SURFACE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets/widgetSurfaceArtifactV1';
 import { classifyArtifactBrowserKind } from '@/components/artifacts/artifactBrowserModel';
 import { Text } from '@/components/ui/text/Text';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
@@ -39,19 +42,47 @@ export type DocumentPrivateChoice = Readonly<{
     issue?: ShareUiError;
 }>;
 
-function documentUseHelp(artifactId: string, kind: DocumentShareKind): string {
+/** Kinds whose reader has no true sentence yet, while Edit and Admin write and share through the ordinary Artifact owner. */
+const EDIT_AND_ADMIN_HELP_ONLY_KINDS: ReadonlySet<string> = new Set([
+    WIDGET_SURFACE_ARTIFACT_KIND_V1,
+    APPROVAL_PROFILE_ARTIFACT_KIND_V1,
+    DESIGN_WORK_ARTIFACT_KIND_V1,
+    DESIGN_SYSTEM_ARTIFACT_KIND_V1,
+]);
+
+function documentUseHelp(artifactId: string, kind: DocumentShareKind): string | undefined {
     switch (kind) {
         case REVIEW_ARTIFACT_KIND_V1: return t('shareSheet.documents.help.reviewView');
-        case 'widget-area-layout.v1': return t('shareSheet.documents.help.dashboardUse');
         case 'workflow-definition.v1': return t('shareSheet.documents.help.workflowUse');
         case 'role.v1': return t('shareSheet.documents.help.roleUse');
         case 'launch-profile.v1': return t('shareSheet.documents.help.profileUse');
+        case 'bot_template.v1': return t('shareSheet.documents.help.documentUse');
     }
     switch (classifyArtifactBrowserKind({ id: artifactId, header: kind === null ? null : { title: null, kind } })) {
         case 'prompt': return t('shareSheet.documents.help.promptUse');
         case 'board': return t('shareSheet.documents.help.boardUse');
-        default: return t('shareSheet.documents.help.documentUse');
+        case 'memory': return t('shareSheet.documents.help.documentUse');
     }
+    // Only an ordinary document reads as one: a kind with its own owner never borrows the document's sentence.
+    return artifactKindIsTextDocumentV1(kind) && !artifactKindRequiresTextBodyV1(kind)
+        ? t('shareSheet.documents.help.documentUse') : undefined;
+}
+
+/** What a level allows on this kind, or nothing where the kind has no sentence of its own. */
+function documentLevelHelp(artifactId: string, kind: DocumentShareKind, access: ArtifactAccessLevelV1): string | undefined {
+    const use = documentUseHelp(artifactId, kind);
+    if (access === 'view') return use;
+    // What each role allows on a Review (FINALISE B9): Edit decides findings, Admin manages sharing.
+    if (kind === REVIEW_ARTIFACT_KIND_V1) return access === 'edit' ? t('shareSheet.documents.help.reviewEdit') : t('shareSheet.documents.help.reviewAdmin');
+    // Only its owner drafts and releases a Bot template, so Edit and Admin add nothing there.
+    if (kind === 'bot_template.v1' || (use === undefined && !(kind !== null && EDIT_AND_ADMIN_HELP_ONLY_KINDS.has(kind)))) return undefined;
+    return access === 'edit' ? t('shareSheet.documents.help.editForEveryone') : t('shareSheet.documents.help.adminOwnerShares');
+}
+
+/** One level's name and, where it has one, its meaning. */
+function documentLevel(artifactId: string, kind: DocumentShareKind, access: ArtifactAccessLevelV1): ShareLevelPresentation {
+    const help = documentLevelHelp(artifactId, kind, access);
+    return { label: documentShareAccessLabel(artifactId, kind, access), ...(help ? { help } : {}) };
 }
 
 /** Document and saved widget definition grants give read access. */
@@ -136,12 +167,9 @@ export function createDocumentShareAdapter(input: Readonly<{
         title: t('shareSheet.documents.title'),
         description: input.description,
         levels: {
-            view: { label: documentShareAccessLabel(input.artifactId, input.kind, 'view'), help: documentUseHelp(input.artifactId, input.kind) },
-            // What each role allows on a Review (FINALISE B9): Edit decides findings, Admin manages sharing.
-            edit: { label: documentShareAccessLabel(input.artifactId, input.kind, 'edit'), help: input.kind === REVIEW_ARTIFACT_KIND_V1
-                ? t('shareSheet.documents.help.reviewEdit') : t('shareSheet.documents.help.editForEveryone') },
-            admin: { label: documentShareAccessLabel(input.artifactId, input.kind, 'admin'), help: input.kind === REVIEW_ARTIFACT_KIND_V1
-                ? t('shareSheet.documents.help.reviewAdmin') : t('shareSheet.documents.help.adminOwnerShares') },
+            view: documentLevel(input.artifactId, input.kind, 'view'),
+            edit: documentLevel(input.artifactId, input.kind, 'edit'),
+            admin: documentLevel(input.artifactId, input.kind, 'admin'),
         },
         notes: documentShareNotes(input.kind, input.grants),
         principalTags: (principal, row) => row ? [

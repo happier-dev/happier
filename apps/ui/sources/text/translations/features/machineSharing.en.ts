@@ -18,7 +18,7 @@ export const machineSharing = createMachineSharingTranslations({
     memberUsersPendingDetail: "Other people’s sessions can’t start here until they run again. Its Security settings show what to do.",
     trustedOsLead: "Trust everyone using the shared Agent user on {machine}.",
     trustedOsDetail: "Members and the owner's isolated Agent currently share one Linux user, so any of them can copy selected credentials, Direct-delivered keys and readable Session context. The Machine owner can inspect material delivered here even after members have separate users. Use a dedicated team machine.",
-    manageHelp: "share this machine and change how agents run on it.",
+    manageHelp: "also share this machine, use its desktop and browser sign-ins, restart it, and change how it is reached and how agents run on it.",
     loading: 'Loading access to {machine}.', readError: 'Could not load access to {machine}.',
     offline: '{machine} is offline. Access changes are saved here.', offlineRecipient: "{machine} is offline.", asleep: "{machine} is asleep. Access changes are saved and apply when it wakes.", asleepRecipient: "{machine} is asleep.", approvalPending: 'This access change is waiting for your approval.', denied: 'Only people who can manage {machine} can change sharing.',
     use: 'Can use', manage: 'Can manage', allMembers: 'All current members, including people who join later',

@@ -15922,7 +15922,7 @@ const sessionAccessTranslations = { "de": {
         removedAnnouncement: ({ name }: { name: string }) => `${name} aus dem Session-Zugriff entfernt`,
         browseMore: "Alle durchsuchen",
         allLoaded: "Alle Ergebnisse geladen",
-        levelHelp: { view: "die Sitzung lesen", edit: "dem Agenten innerhalb seiner konfigurierten Werkzeugberechtigungen Anweisungen geben", admin: "den Sitzungszugriff verwalten" },
+        levelHelp: { view: "die Sitzung lesen", edit: "dem Agenten innerhalb seiner konfigurierten Werkzeugberechtigungen Anweisungen geben", admin: "auch den Sitzungszugriff verwalten" },
         steeringScopeNotice: "Die Steuerung ist kein isolierter Chat: Arbeitsordner und Namensanzeige begrenzen keinen Shell-, Dateisystem- oder Netzwerkzugriff.",
         help: "Kann ansehen erlaubt das Lesen. Kann steuern erlaubt die Steuerung des Agenten innerhalb seiner Werkzeugberechtigungen. Verwalten erlaubt auch die Zugriffsverwaltung. Dies ist kein isolierter Chat: Arbeitsordner und Namensanzeige begrenzen keinen Shell-, Datei- oder Netzwerkzugriff."
     } } as const;
@@ -18209,11 +18209,10 @@ const shareSheetTranslations = { de: {
                 documentUse: 'es auf allen eigenen Geräten öffnen und kopieren',
                 promptUse: "den Prompt in eigenen Sitzungen einfügen",
                 boardUse: 'das Board sehen; jede Karte öffnet nur, was bereits zugänglich ist',
-                dashboardUse: 'dieses Dashboard ansehen; jedes Widget zeigt nur, was du bereits öffnen kannst.',
                 editForEveryone: 'für alle ändern, mit denen es geteilt ist',
                 adminOwnerShares: 'ändern und Freigaben verwalten',
                 reviewView: 'lesen und kommentieren',
-                reviewEdit: 'auch über Befunde entscheiden',
+                reviewEdit: 'auch über Befunde entscheiden, sie veröffentlichen und Prüfer festlegen',
                 reviewAdmin: 'auch die Freigabe verwalten',
             },
             notes: {

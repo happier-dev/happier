@@ -15827,7 +15827,7 @@ const sessionAccessTranslations = { "zh-Hant": {
         removedAnnouncement: ({ name }: { name: string }) => `已將 ${name} 從工作階段存取權限中移除`,
         browseMore: "瀏覽全部",
         allLoaded: "已載入全部結果",
-        levelHelp: { view: "閱讀工作階段", edit: "在設定的工具權限範圍內向代理發送指令", admin: "管理工作階段存取" },
+        levelHelp: { view: "閱讀工作階段", edit: "在設定的工具權限範圍內向代理發送指令", admin: "也可管理工作階段存取" },
         steeringScopeNotice: "指揮代理不是隔離的聊天：工作目錄和署名不會限制 shell、檔案系統或網路存取。",
         help: "可檢視允許閱讀。可指揮允許在工具權限範圍內指示智慧體。管理也允許管理工作階段存取。這不是隔離的聊天：工作目錄和署名不會限制 shell、檔案系統或網路存取。"
     } } as const;
@@ -18295,11 +18295,10 @@ const shareSheetTranslations = { 'zh-Hant': {
                 documentUse: '在其任何裝置上開啟和複製',
                 promptUse: "在自己的工作階段中插入此提示",
                 boardUse: '檢視看板；每張卡片只開啟其已有權限的內容',
-                dashboardUse: '檢視此儀表板；每個元件只顯示你已有權限開啟的內容。',
                 editForEveryone: '為所有共享對象變更',
                 adminOwnerShares: '變更並管理分享',
                 reviewView: '閱讀並留言',
-                reviewEdit: '也可決定發現項目',
+                reviewEdit: '也可決定並發布發現項目，以及指定審查者',
                 reviewAdmin: '也可管理共用',
             },
             notes: {

@@ -15957,7 +15957,7 @@ const sessionAccessTranslations = { "fr": {
         removedAnnouncement: ({ name }: { name: string }) => `${name} retiré de l’accès à la session`,
         browseMore: "Tout parcourir",
         allLoaded: "Tous les résultats sont chargés",
-        levelHelp: { view: "lire la session", edit: "donner des instructions à l’Agent selon les autorisations configurées de ses outils", admin: "gérer l’accès à la Session" },
+        levelHelp: { view: "lire la session", edit: "donner des instructions à l’Agent selon les autorisations configurées de ses outils", admin: "gérer aussi l’accès à la Session" },
         steeringScopeNotice: "Diriger n’est pas une discussion isolée : le dossier de travail et le nom affiché ne limitent pas l’accès au shell, au système de fichiers ou au réseau.",
         help: "Peut voir permet de lire. Peut diriger permet de diriger l’Agent selon ses autorisations d’outils. Administration permet aussi de gérer l’accès. Ce n’est pas une discussion isolée : le dossier de travail et le nom affiché ne limitent pas l’accès au shell, aux fichiers ou au réseau."
     } } as const;
@@ -18475,11 +18475,10 @@ const shareSheetTranslations = { fr: {
                 documentUse: 'l’ouvrir et le copier sur tous ses appareils',
                 promptUse: "insérer le prompt dans ses sessions",
                 boardUse: 'voir le tableau ; chaque carte n’ouvre que ce qu’il peut déjà ouvrir',
-                dashboardUse: 'voir ce tableau de bord ; chaque widget montre uniquement ce que tu peux déjà ouvrir.',
                 editForEveryone: 'le modifier pour toutes les personnes concernées',
                 adminOwnerShares: 'le modifier et gérer le partage',
                 reviewView: 'la lire et commenter',
-                reviewEdit: 'décider aussi de ses constats',
+                reviewEdit: 'décider aussi de ses constats, les publier et choisir ses relecteurs',
                 reviewAdmin: 'gérer aussi le partage',
             },
             notes: {
