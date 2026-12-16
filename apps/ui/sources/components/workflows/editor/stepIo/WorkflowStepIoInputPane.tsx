@@ -272,6 +272,7 @@ export function WorkflowStepIoInputPane(
           />
         }
       />
+      {triggerSetupNote === undefined ? null : <WorkflowStepIoPaneNote note={triggerSetupNote} />}
       <View style={styles.tools}>
         <CompactSearchField
           value={query}

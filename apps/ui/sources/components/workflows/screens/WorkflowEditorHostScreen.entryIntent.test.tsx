@@ -390,6 +390,34 @@ it.each([
     expectNoWorkflowWrites();
 });
 
+it.each([false, true])('keeps declared inputs visible when trigger values need setup (%s)', async (needsSetup) => {
+    const { prepareWorkflowSentenceEditorEntry } = await import('../authoring/workflowSentenceAuthoring');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { WorkflowBlockListEditor } = await import('../editor/WorkflowBlockListEditor');
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected the sentence Account');
+
+    const entry = prepareWorkflowSentenceEditorEntry({ name: 'Review a pull request',
+        project: { machineId: 'machine-1', directory: '/repo/project' },
+        definition: savedDefinition().definition,
+        ...(needsSetup ? { eventSeed: { eventRef: { pluginId: 'acme.reviews', localId: 'review-requested' }, setupInput: {} } } : {}),
+    }, lifetime);
+    if (!entry) throw new Error('Expected the ordinary editor entry');
+    const screen = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'new',
+        definitionDraftSeedId: entry.params.definitionDraftSeedId }} />, { wrapper: EditorPaneWrapper });
+    const steps = screen.findAllByType(WorkflowBlockListEditor)[0];
+    if (!steps) throw new Error('Expected the step the sentence shows');
+    await act(async () => steps.props.onCustomize('review', React.createRef()));
+    await screen.pressByTestIdAsync('workflow-editor-step-io-tabs:input');
+    const pane = screen.findByTestId('workflow-editor-step-io-input');
+    expect(pane).not.toBeNull();
+    const topic = JSON.stringify({ kind: 'input', name: 'topic' });
+    expect(screen.findByTestId(`workflow-editor-step-io-input-option-${topic}`)).not.toBeNull();
+    const note = pane?.findAll(node => node.props.children === 'workflows.condition.setUpTriggerForValues');
+    expect((note?.length ?? 0) > 0).toBe(needsSetup);
+    expectNoWorkflowWrites();
+});
+
 async function answerCaptureDiscussion(runId?: string, extraAnswer = false) {
     const { DiscussionSummaryV1Schema } = await import('@happier-dev/protocol/discussions/models');
     const discussionId = 'capture-discussion';

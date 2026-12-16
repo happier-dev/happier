@@ -6,7 +6,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import { DaemonContributionRegistryProjectionDescribeResponseSchema, PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { Artifact } from '@/sync/domains/artifacts/artifactTypes';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_START_ACTION_ID_V1, SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
@@ -356,6 +356,26 @@ describe('workflow editor declared bindings', () => {
         expect(card.findAll((node) => node.props.testID === 'editor-action-panel-card-title')).toHaveLength(0);
         expect(JSON.stringify(screen.findByTestId('editor-action-panel-label-source')?.props.children)).toContain('Happier');
         expect(screen.tree.findHostByTestId('editor-action-panel-label')?.props.accessibilityLabel).toContain('workflows.a11y.stepContext');
+    });
+
+    it('labels a selected Review Action’s background Run without editing its binding', async () => {
+        const block = { kind: 'action' as const, id: 'review', actionId: REVIEW_START_ACTION_ID_V1, input: {
+            target: { kind: 'literal' as const, value: { kind: 'detached' } },
+        } };
+        const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'review', name: 'Review the repository',
+            definition: createWorkflowDefinitionFixture({ blocks: [block] }) });
+        const onChangeBlock = vi.fn();
+        const screen = await renderScreen(<harness.WorkflowActionBlockEditor block={block} draft={draft}
+            editable selected ordinal={1} total={1} actions={[]} onSelect={() => {}}
+            onChangeBlock={onChangeBlock} testIDPrefix="editor" />);
+        const target = () => screen.findByTestId('editor-action-review-field-target-input-0-literal')!;
+        expect(target().props.value).toBe('workflows.page.sections.aBackgroundRun');
+
+        await act(async () => target().props.onFocus());
+        expect(target().props.value).toBe(JSON.stringify(block.input.target.value));
+        await act(async () => target().props.onBlur());
+        expect(target().props.value).toBe('workflows.page.sections.aBackgroundRun');
+        expect(onChangeBlock).not.toHaveBeenCalled();
     });
 
     it('edits workflow-local role pins through the same undo history without changing Settings', async () => {

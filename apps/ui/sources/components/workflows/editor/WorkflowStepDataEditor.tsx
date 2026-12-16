@@ -501,6 +501,28 @@ export function WorkflowFieldSelect(props: Readonly<{
     );
 }
 
+function WorkflowLiteralInput(props: Readonly<{
+    rowId: string;
+    value: JsonValue;
+    displayLabel?: string | null;
+    onChange: (value: JsonValue) => void;
+}>) {
+    const [focused, setFocused] = React.useState(false);
+    return (
+        <TextInput
+            testID={`${props.rowId}-literal`}
+            style={workflowEditorStyles.inlineValue}
+            value={(!focused ? props.displayLabel : null) ?? literalText(props.value)}
+            onFocus={() => setFocused(true)}
+            onBlur={() => setFocused(false)}
+            // An empty value well says what goes in it (DESIGN-7 N5), never a blank grey box.
+            placeholder={t('workflows.condition.literalPlaceholder')}
+            accessibilityLabel={t('workflows.condition.valuePlaceholder')}
+            onChangeText={(text) => props.onChange(parseLiteral(text))}
+        />
+    );
+}
+
 export function WorkflowValueReferenceEditor(props: Readonly<{
     reference: WorkflowValueReference;
     index: number;
@@ -521,6 +543,8 @@ export function WorkflowValueReferenceEditor(props: Readonly<{
      * owner's: the callback receives the literal and reports the next one.
      */
     renderLiteral?: (value: unknown, onChange: (next: unknown) => void) => React.ReactNode;
+    /** The presented label for a known literal. Editing still uses the serialized value. */
+    literalDisplayLabel?: string | null;
     testIDPrefix: string;
 }>): React.ReactElement {
     const rowId = `${props.testIDPrefix}-input-${props.index}`;
@@ -537,14 +561,11 @@ export function WorkflowValueReferenceEditor(props: Readonly<{
                 }))}</View>
                 : null}
             {reference.kind === 'literal' && props.renderLiteral === undefined ? (
-                <TextInput
-                    testID={`${rowId}-literal`}
-                    style={workflowEditorStyles.inlineValue}
-                    value={literalText(reference.value)}
-                    // An empty value well says what goes in it (DESIGN-7 N5), never a blank grey box.
-                    placeholder={t('workflows.condition.literalPlaceholder')}
-                    accessibilityLabel={t('workflows.condition.valuePlaceholder')}
-                    onChangeText={(value) => props.onChange({ kind: 'literal', value: parseLiteral(value) })}
+                <WorkflowLiteralInput
+                    rowId={rowId}
+                    value={reference.value}
+                    displayLabel={props.literalDisplayLabel ?? null}
+                    onChange={(value) => props.onChange({ kind: 'literal', value })}
                 />
             ) : null}
             {props.literalOnly === true && reference.kind === 'literal' ? null : <WorkflowValuePicker

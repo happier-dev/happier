@@ -374,6 +374,8 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                                 initialLiteral={initialLiteral}
                                 onChange={(next) => next.kind === 'literal' ? bindLiteral(next.value) : setBinding(row.key, next)}
                                 {...(chosenLiteral === undefined ? {} : { renderLiteral: chosenLiteral })}
+                                literalDisplayLabel={binding.kind === 'literal' && chosenLiteral === undefined
+                                    ? formatWorkflowExecutionLiteral(binding.value, row.key) : null}
                                 {...(row.required ? {} : { onRemove: () => setBinding(row.key, undefined), label: row.label })}
                                 testIDPrefix={fieldId}
                             />
