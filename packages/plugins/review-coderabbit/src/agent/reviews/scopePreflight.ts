@@ -1,8 +1,4 @@
-import {
-  ReviewScmScopeV1Schema,
-  type ReviewScmScopeV1,
-  type ReviewStartInput,
-} from '@happier-dev/plugin-sdk/reviews';
+import type { ReviewScmScopeV1, ReviewStartInput } from '@happier-dev/plugin-sdk/reviews';
 import { isPluginActionApprovalRequestCreated, type ActionsService,
   type ActionApprovalRequestCreatedResult, type PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 
@@ -13,37 +9,20 @@ export type CodeRabbitReviewScopePreflightResult =
       base: Readonly<{ kind: 'branch' | 'commit'; ref: string }> | null }>
   | Readonly<{ ok: false; error: string }>;
 
-export type CodeRabbitReviewScopeFacts = ReviewScmScopeV1;
-
-export function readCodeRabbitReviewScopeFacts(value: unknown): CodeRabbitReviewScopeFacts | null {
-  const parsed = ReviewScmScopeV1Schema.safeParse(value);
-  return parsed.success ? parsed.data : null;
-}
-
-function uniquePaths(paths: readonly string[]): readonly string[] {
-  return Array.from(new Set(paths.map((path) => path.trim()).filter(Boolean)));
-}
-
 function resolveCodeRabbitBaseRef(params: Readonly<{
   reviewInput: ReviewStartInput;
-  scope?: CodeRabbitReviewScopeFacts | null;
+  scope?: ReviewScmScopeV1;
 }>): string | null {
   if (params.reviewInput.changeType !== 'committed' && params.reviewInput.changeType !== 'all') return null;
   if (params.reviewInput.base.kind === 'branch') return params.reviewInput.base.baseBranch;
   if (params.reviewInput.base.kind === 'commit') return params.reviewInput.base.baseCommit;
-  return params.scope?.baseRef.ref?.trim() || null;
-}
-
-function selectedPathsForInput(params: Readonly<{
-  scope: CodeRabbitReviewScopeFacts;
-}>): readonly string[] {
-  return uniquePaths(params.scope.selectedPaths);
+  return params.scope?.baseRef.ref ?? null;
 }
 
 export async function preflightCodeRabbitReviewScope(params: Readonly<{
   cwd: string;
   reviewInput: ReviewStartInput;
-  scope?: CodeRabbitReviewScopeFacts | null;
+  scope?: ReviewScmScopeV1;
   actions?: Pick<ActionsService, 'execute'>;
   signal?: AbortSignal;
 }>): Promise<CodeRabbitReviewScopePreflightResult> {
@@ -68,7 +47,7 @@ export async function preflightCodeRabbitReviewScope(params: Readonly<{
     return { ok: false, error: 'CodeRabbit cannot review exact file paths; choose a worktree scope or another engine.' };
   }
 
-  const eligibleFileCount = selectedPathsForInput({ scope }).length;
+  const eligibleFileCount = scope.selectedPaths.length;
   if (eligibleFileCount <= 0) {
     return {
       ok: false,

@@ -44,4 +44,12 @@ describe('resolveReviewExecutionRunIntentInput', () => {
     expect(resolveReviewExecutionRunIntentInput({ reviewers: [] }, { engineId: 'coderabbit', instructions: 'Review.' }))
       .toEqual({ kind: 'invalid' });
   });
+
+  it('admits a prompt-only Review Start with the bound engine and canonical defaults', () => {
+    expect(resolveReviewExecutionRunIntentInput(undefined, { engineId: 'coderabbit', instructions: 'Review.' }))
+      .toMatchObject({ kind: 'review_start', input: {
+        reviewers: [{ kind: 'engine', engineId: 'coderabbit' }], instructions: 'Review.',
+        changeType: 'uncommitted', base: { kind: 'none' },
+      } });
+  });
 });

@@ -1,14 +1,16 @@
 import { describe, expect, it } from 'vitest';
 
-import { preflightCodeRabbitReviewScope, type CodeRabbitReviewScopeFacts } from './scopePreflight.js';
-import { normalizeCodeRabbitReviewStartInput } from './startInput.js';
+import { ReviewStartInputSchema, type ReviewScmScopeV1, type ReviewStartInput } from '@happier-dev/plugin-sdk/reviews';
 
-function reviewInput(intentInput: unknown) {
-  return normalizeCodeRabbitReviewStartInput({ intentInput, fallbackInstructions: 'Review.' });
+import { preflightCodeRabbitReviewScope } from './scopePreflight.js';
+
+function reviewInput(intentInput: Partial<ReviewStartInput>) {
+  return ReviewStartInputSchema.parse({ reviewers: [{ kind: 'engine', engineId: 'coderabbit' }],
+    instructions: 'Review.', ...intentInput });
 }
 
-function createSupportedScmReviewScope(paths: readonly string[] = ['a.txt']): CodeRabbitReviewScopeFacts {
-  const changedPaths: CodeRabbitReviewScopeFacts['changedPaths'] = paths.map((path) => ({
+function createSupportedScmReviewScope(paths: readonly string[] = ['a.txt']): ReviewScmScopeV1 {
+  const changedPaths: ReviewScmScopeV1['changedPaths'] = paths.map((path) => ({
     path,
     previousPath: null,
     kind: 'modified',

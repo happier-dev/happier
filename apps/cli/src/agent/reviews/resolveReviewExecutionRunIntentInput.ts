@@ -15,8 +15,9 @@ export function resolveReviewExecutionRunIntentInput(
   intentInput: unknown,
   defaults?: Readonly<{ engineId: string; instructions: string }>,
 ): ReviewExecutionRunIntentInputResolution {
-  if (typeof intentInput === 'undefined') {
-    return { kind: 'absent' };
+  if (intentInput === undefined) {
+    if (!defaults?.instructions.trim()) return { kind: 'absent' };
+    intentInput = {};
   }
 
   const followUp = ReviewFollowUpIntentInputSchema.safeParse(intentInput);

@@ -338,7 +338,7 @@ describe('Review captured comparison transport', () => {
     }
   })));
 
-  it.each(['committed', 'workingTree', 'movedHead', 'included'] as const)(
+  it.each(['committed', 'workingTree', 'verbatimConfig', 'movedHead', 'included'] as const)(
     'consumes the admitted %s comparison and typed options through the registered CodeRabbit adapter', async scenario =>
       runWithScmAccountScope('review-capture-coderabbit', () => runWithRealGitScmRuntime(async () => {
         const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-coderabbit-capture-' });
@@ -386,9 +386,10 @@ describe('Review captured comparison transport', () => {
               return { runId: 'coderabbit-captured-run', callId: 'call', sidechainId: 'sidechain' };
             },
           });
+          const configFiles = scenario === 'verbatimConfig' ? ['review.md', ' '] : ['review.md', 'team.md'];
           const reviewInput = { sessionId: 'capture-session', cwd: fixture.rootPath, source,
             instructions: 'Review the captured comparison.', reviewers: [{ kind: 'engine' as const, engineId: 'coderabbit',
-              options: { gate: 'major', configFiles: ['review.md', 'team.md'] } }] };
+              options: { gate: 'major', configFiles } }] };
           const started = await executor.execute('review.start', reviewInput, { surface: 'ui' });
           expect(started, JSON.stringify(started)).toMatchObject({ ok: true });
           const request = requests[0]!;
@@ -408,7 +409,7 @@ describe('Review captured comparison transport', () => {
           if (!isJsonObject(structuredInput)) throw new Error('Expected prepared review input');
           expect(structuredInput).toMatchObject({ comparisonId: comparison!.id,
             scmReviewScope: { status: 'supported', comparison: { endpoints: comparison!.endpoints } },
-            engines: { coderabbit: { gate: 'major', configFiles: ['review.md', 'team.md'] } } });
+            engines: { coderabbit: { gate: 'major', configFiles } } });
           if (scenario === 'movedHead') {
             await writeFile(join(fixture.rootPath, 'unrelated.txt'), 'later ambient defect\n');
             runScmExecutable(fixture.rootPath, 'git', ['add', '--', 'unrelated.txt']);
@@ -446,7 +447,7 @@ describe('Review captured comparison transport', () => {
               expect(spawn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ args: [
                 'review', '--agent', '--dir', fixture.rootPath,
                 ...(committed ? ['--committed', '--base-commit', fixture.headCommit] : ['--uncommitted']),
-                '--gate', 'major', '--config', 'review.md', 'team.md',
+                '--gate', 'major', '--config', ...configFiles,
               ] }), expect.anything());
             }
           } finally { await opened.dispose(); }
