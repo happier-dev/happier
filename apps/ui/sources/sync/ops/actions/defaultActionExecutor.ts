@@ -6698,7 +6698,8 @@ function createCapturedScopeFamilyPorts(account: LazyActionAccountContext,
         // The family leaf reports typed refusals by throwing; the executor's
         // port contract is the failure envelope.
         if (error instanceof SessionAccessApiError) {
-          return { ok: false as const, errorCode: error.code, error: error.code };
+          return { ok: false as const, errorCode: error.code, error: error.code,
+            ...(error.failureCause ? { failureCause: error.failureCause } : {}) };
         }
         throw error;
       }

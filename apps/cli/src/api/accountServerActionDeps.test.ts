@@ -2205,13 +2205,13 @@ describe('Session access HTTP adapter', () => {
     const expectedCause = { phase: 'dispatch', errorClass: 'HttpStatusError', errorCode: 'session_team_credential_binding_rejected',
       httpStatus: 409 };
     const rejected = await grant();
-    expect(rejected).toMatchObject({ ok: false, errorCode: 'action_failed',
+    expect(rejected).toMatchObject({ ok: false, errorCode: expectedCause.errorCode,
       failureCause: { ...expectedCause, nativeErrorReason: 'resource_changed' } });
     expect(JSON.stringify(rejected)).not.toContain('PRIVATE_');
 
     body = { error: 'session_team_credential_binding_rejected', reason: 'PRIVATE_NEW_REASON' };
     const newer = await grant();
-    expect(newer).toMatchObject({ ok: false, errorCode: 'action_failed', failureCause: expectedCause });
+    expect(newer).toMatchObject({ ok: false, errorCode: expectedCause.errorCode, failureCause: expectedCause });
     expect(JSON.stringify(newer)).not.toContain('PRIVATE_');
 
     body = { error: 'PRIVATE_UNRECOGNIZED_CONFLICT' };

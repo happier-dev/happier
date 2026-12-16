@@ -1126,7 +1126,12 @@ In 0.3 development, Session sharing discovery follows that rule through
 `session.access.accounts.search`. These safe reads reuse the server's candidate
 policy, principal-label/creation-decision and collaboration-search owners. An
 inspection is advisory: the grant writer still checks current authority and
-policy when access changes.
+policy when access changes. If the Home refuses a Team grant because its
+credential binding cannot be shared, the CLI and app carry
+`session_team_credential_binding_rejected` in the Action outcome. The HTTP
+projection retains the closed reason, when recognized, as
+`failureCause.nativeErrorReason`. The app treats that grant as refused and
+omits Retry on the failed row.
 
 The same development family exposes `session.access.encryption.prepare`,
 `session.access.encryption.reprepare` and `session.access.layout.update`.

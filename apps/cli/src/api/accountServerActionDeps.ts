@@ -50,7 +50,7 @@ import { USAGE_COACH_DISMISS_ACTION_ID, USAGE_PRICE_ACTION_IDS, USAGE_QUERY_ACTI
 import { bindPublicProfileActionPorts } from '@happier-dev/protocol/actions/executor/publicProfileActions';
 import { buildPublicProfileSnapshot } from '@happier-dev/protocol/account/publicProfileSnapshot';
 import { bindHomeDomainHttpRequestV1, classifyHomeDomainHttpMutationFailureV1, readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
-import { bindSessionAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions/sessionAccessActionFamily';
+import { bindSessionAccessActionHttpRequestV1, projectSessionAccessGrantCredentialRefusalV1 } from '@happier-dev/protocol/actions/sessionAccessActionFamily';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { openReviewGetHeaderV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { bindMachineAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions/machineAccessActionFamily';
@@ -71,7 +71,6 @@ import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/featu
 import { MachinePoolErrorV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 import { SessionPublicLinkCreateActionInputV1Schema, projectSessionPublicLinkActionResultV1, projectSessionPublicLinkCreateActionResultV1 } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
 import { SessionAccessErrorCodeV1Schema, SetSessionAccessContextRequestV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
-import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { z } from 'zod/mini';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
@@ -118,7 +117,7 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 import { createCliAccountKvJsonTransport, resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import type { UsageCoachSuppressionPort, UsageCoachSuppressionStateV1 } from '@happier-dev/protocol/usage/coach/coachActions';
 import { readAccountSettingsV2Raw } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
-import { createActionExecuteFailureError, ActionExecuteFailureSchema, parseActionExecuteFailure, readActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1, type AccountActionHttpFailureDetailsV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, ActionExecuteFailureSchema, parseActionExecuteFailure, readUnexpectedActionErrorDiagnosticV1, type AccountActionHttpFailureDetailsV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { readVerifiedDaemonReplayHome } from '@happier-dev/protocol/actions/actionExecutor';
 
@@ -2204,16 +2203,9 @@ export function createAccountServerActionDeps(input: Readonly<{
           }
           return { ok: false, errorCode: code, error: code };
         }
-        const bindingCode = actionId === 'session.access.grant.set' && response.status === 409
-          ? SessionTeamCredentialBindingMutationRejectionV1Schema.shape.code.safeParse(body?.error)
-          : undefined;
-        if (bindingCode?.success) {
-          const reason = SessionTeamCredentialBindingMutationRejectionV1Schema.shape.reason.safeParse(body?.reason);
-          return { ok: false, errorCode: 'action_failed', error: 'Session access Action request failed',
-            failureCause: readActionFailureCauseV1({
-              phase: 'dispatch', errorClass: 'HttpStatusError', errorCode: bindingCode.data, httpStatus: response.status,
-              ...(reason.success ? { nativeErrorReason: reason.data } : {}),
-            }) };
+        if (actionId === 'session.access.grant.set') {
+          const refusal = projectSessionAccessGrantCredentialRefusalV1(response.status, body);
+          if (refusal) return refusal;
         }
         if (actionId === 'session.public_link.remove' && response.status === 404 && body?.error === 'Share not found') {
           return spec.outputSchema?.parse({ changed: false }) ?? { changed: false };

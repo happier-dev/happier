@@ -52,6 +52,19 @@ describe('session access failure presentation', () => {
         },
     );
 
+    it('keeps the Home Team credential conflict and its reason after HTTP', () => {
+        const code = 'session_team_credential_binding_rejected';
+        const error = createSessionAccessApiErrorFromResponse({ error: code, reason: 'resource_changed' }, 409);
+
+        expect(error).toMatchObject({ code, failureCause: { errorCode: code, nativeErrorReason: 'resource_changed' } });
+        expect(presentSessionAccessFailure(error)).toEqual({
+            code, message: t('session.startFailure.teamCredentialBinding.resource_changed'), retryable: false,
+        });
+        expect(presentSessionAccessApprovalSettlement(code)).toEqual({
+            code, message: t('session.startFailure.cause.teamCredential'), retryable: false,
+        });
+    });
+
     it('omits Retry on bad HTTP input even when the Home cannot identify a field', () => {
         const failure = presentSessionAccessFailure(createSessionAccessApiErrorFromResponse({ error: 'Bad Request' }, 400));
         expect(failure.retryable).toBe(false);

@@ -4,6 +4,9 @@ import { isSessionAccessActionId, type SessionAccessActionId } from './actionIds
 import { getActionSpec } from './actionSpecs.js';
 import { bindHomeDomainHttpRequestV1, type HomeDomainHttpRequestV1 } from './homeDomainHttpBinding.js';
 import { SessionPublicLinkCreateActionInputV1Schema } from '../sessions/access/sessionAccessActionsV1.js';
+import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '../teams/credentials/sessionBindingRejectionV1.js';
+import { readActionFailureCauseV1, type ActionExecuteFailure } from './actionExecutionResult.js';
+import { readRecord } from '../inputs/inputRecords.js';
 
 /**
  * The Session-access family's transport and codec lookup.
@@ -68,4 +71,22 @@ export function bindSessionAccessActionHttpRequestV1(
     inputSchema: spec.inputSchema,
     input,
   });
+}
+
+/** The Session access grant route authorizes this code and only its closed reason. */
+export function projectSessionAccessGrantCredentialRefusalV1(status: number, payload: unknown): ActionExecuteFailure | null {
+  if (status !== 409) return null;
+  const body = readRecord(payload);
+  const code = SessionTeamCredentialBindingMutationRejectionV1Schema.shape.code.safeParse(body.error);
+  if (!code.success) return null;
+  const reason = SessionTeamCredentialBindingMutationRejectionV1Schema.shape.reason.safeParse(body.reason);
+  return {
+    ok: false,
+    errorCode: code.data,
+    error: code.data,
+    failureCause: readActionFailureCauseV1({
+      phase: 'dispatch', errorClass: 'HttpStatusError', errorCode: code.data, httpStatus: status,
+      ...(reason.success ? { nativeErrorReason: reason.data } : {}),
+    }),
+  };
 }

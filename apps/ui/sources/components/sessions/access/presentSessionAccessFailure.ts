@@ -2,6 +2,11 @@ import {
     SessionAccessErrorCodeV1Schema,
     type SessionAccessErrorCodeV1,
 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
+import {
+    SessionTeamCredentialBindingMutationRejectionV1Schema,
+    SessionTeamCredentialBindingRejectionV1Schema,
+} from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
+import { presentSessionTeamCredentialBindingRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { SessionAccessApiError } from '@/sync/api/session/sessionAccessHttpFailure';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
@@ -105,6 +110,16 @@ export function presentSessionAccessFailure(
         return { code: 'outcome_unknown', message: t('session.access.outcomeUnknown'), retryable: true };
     }
     if (error instanceof SessionAccessApiError) {
+        if (SessionTeamCredentialBindingMutationRejectionV1Schema.shape.code.safeParse(error.code).success) {
+            const reason = SessionTeamCredentialBindingRejectionV1Schema.safeParse(error.failureCause?.nativeErrorReason);
+            return {
+                code: error.code,
+                message: reason.success
+                    ? presentSessionTeamCredentialBindingRejection(reason.data)
+                    : t('session.startFailure.cause.teamCredential'),
+                retryable: false,
+            };
+        }
         const message = sessionAccessFailureMessage(error.code, error.status);
         // Deferred approval supplies the owner's code without its HTTP status.
         // The same closed grant and context refusals stay settled in both paths.
