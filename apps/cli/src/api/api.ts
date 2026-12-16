@@ -27,7 +27,7 @@ import { MachineKeyBasisV1Schema, MachinePublishedRowV1Schema, MachineContentKey
 import { decodeJwtPayload, readAccountIdFromToken, readAccountSignInIdFromToken, sameAccountSignIn, tokenExpiresSoon } from '@/cloud/decodeJwtPayload';
 import { renewStoredCredentialsForActiveHome } from '@/auth/refreshStoredCredentials';
 import { join } from 'node:path';
-import { createMachineContentCodec } from './machine/machineStoredContent';
+import { createMachineContentCodec, type MachineContentEncryptionContext } from './machine/machineStoredContent';
 import { parseMachinePublishedMetadataV1, parseMachinePublishedDaemonStateV1, StoredMachinePublishedMetadataV1Schema, StoredMachinePublishedDaemonStateV1Schema, projectMachinePublishedMetadataFromRowV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import axios from '@/api/client/credentialAxios';
 import { MachineEnrollmentCorrelationV1Schema, isDeploymentAppEnrollmentCorrelationV1, type MachineEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/enrollmentV1';
@@ -1257,7 +1257,7 @@ export class ApiClient {
       }
       const expectedAccountMode = access?.resourceMode ?? raw.storageMode ?? accountMode;
       if (authorization && !account?.resolveMachineContentEncryptionContext) throw new MachineContentKeyUnavailableError(machineId);
-      const encryptionContext = installationDataKey
+      const encryptionContext: MachineContentEncryptionContext = installationDataKey
         ? { encryptionMode: 'e2ee' as const, encryptionVariant: 'dataKey' as const, encryptionKey: installationDataKey }
         : await (account?.resolveMachineContentEncryptionContext?.(raw) ?? resolvePublishedMachineEncryptionContext({
         credentials: credentials!,

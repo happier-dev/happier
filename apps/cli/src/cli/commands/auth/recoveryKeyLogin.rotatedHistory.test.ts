@@ -240,15 +240,15 @@ describe('recovery-key sign-in after two recovery-key replacements', () => {
   }, caseTimeoutMs);
 
   it.each([
-    ['another writer commits first and leaves the key only the history opens', { transition: 'concurrent' as const }],
-    ['the served recipient is not this Account\'s current one', { transitionRecipient: 'other' as const }],
-  ])('keeps the re-paired Machine registered when %s', async (_case, served) => {
+    ['another writer commits first and leaves the key only the history opens', { transition: 'concurrent' as const }, 1],
+    ['the served recipient is not this Account\'s current one', { transitionRecipient: 'other' as const }, 0],
+  ])('keeps the re-paired Machine registered when %s', async (_case, served, transitionPosts) => {
     await withTempDir('rotated-kept-app-refusal-', async dir => {
       const f = await recoveryHome();
       Object.assign(f.home.state, served);
       const { machineId, before } = await f.keptMachineApprovedAgainFromApp(dir);
       // No seal to anyone else; with the conflict, the other writer's row stands.
-      expect(f.home.state.transitionPosts).toBe(served.transition === 'concurrent' ? 1 : 0);
+      expect(f.home.state.transitionPosts).toBe(transitionPosts);
       expect(f.home.state.machines.get(machineId)?.dataEncryptionKey).toBe(before);
       await expect(f.openSavedMachine(dir, machineId)).rejects.toMatchObject({ code: 'machine_content_key_unavailable' });
     });
