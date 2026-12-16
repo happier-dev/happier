@@ -102,7 +102,7 @@ export function serializeProviderBindingLaunchHandoffForEnv(
 }
 
 export function consumeProviderBindingLaunchHandoffFromEnvironments(
-    environments: readonly NodeJS.ProcessEnv[],
+    environments: readonly Record<string, string | undefined>[],
 ): ProviderBindingLaunchHandoffV1 | undefined {
     const encodedValues = environments.flatMap((environment) => {
         const encoded = environment[HAPPIER_PROVIDER_BINDING_LAUNCH_MATERIALIZATION_V1_ENV_KEY];
