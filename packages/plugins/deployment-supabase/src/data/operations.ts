@@ -188,6 +188,19 @@ async function readPoolers(context: Context, branchRef: string): Promise<Pooler[
 function poolerDatabases(available: readonly Pooler[]): string[] {
   return [...new Set(available.map(value => value.database))];
 }
+function sessionPooler(candidates: readonly Pooler[], branchRef: string): Pooler | undefined {
+  const session = candidates.filter(value => value.mode === 'session');
+  if (session.length > 0) return session.length === 1 ? session[0] : undefined;
+  const transaction = candidates.filter(value => value.mode === 'transaction');
+  if (transaction.length !== 1) return undefined;
+  const [shared] = transaction;
+  // Supabase documents the same provider-published Supavisor host and login
+  // on port 5432 for sessions and 6543 for transactions. Free project's pooler
+  // config can list only the transaction row. Keep the provider's exact host.
+  // https://supabase.com/docs/guides/database/connecting-to-postgres#endpoints-and-ip-versions
+  if (shared.port !== 6543 || !shared.host.endsWith('.pooler.supabase.com') || shared.user !== `postgres.${branchRef}`) return undefined;
+  return { ...shared, port: 5432, mode: 'session' };
+}
 function uri(endpoint: Pooler, password: string) {
   const url = new URL(`postgresql://${endpoint.host}:${endpoint.port}`);
   url.username = endpoint.user; url.password = password;
@@ -246,9 +259,9 @@ async function save(input: Scope & Operands<'connections-save'>, context: Contex
   if (!password) return { status: 'unavailable', code: 'database_password_required', resource: target, connections };
   const candidates = available.filter(value => value.database === target.database);
   const application = candidates.filter(value => value.mode === 'transaction');
-  const migration = candidates.filter(value => value.mode === 'session');
-  if (application.length !== 1 || migration.length !== 1) return { status: 'unavailable', code: 'connection_modes_unavailable', resource: target, connections };
-  const endpoints = { DATABASE_URL: application[0], DIRECT_URL: migration[0] };
+  const migration = sessionPooler(candidates, selected.branchRef);
+  if (application.length !== 1 || !migration) return { status: 'unavailable', code: 'connection_modes_unavailable', resource: target, connections };
+  const endpoints = { DATABASE_URL: application[0], DIRECT_URL: migration };
   const pendingNames = (['DATABASE_URL', 'DIRECT_URL'] as const).filter(name => !connections[name]);
   const audience = {
     ...(input.audience.accountGrants ? { accountGrants: [...input.audience.accountGrants] } : {}),

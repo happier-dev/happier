@@ -323,6 +323,19 @@ describe('activated Supabase managed data target', () => {
     } finally { await h.kit.dispose(); }
   });
 
+  it('saves the Free project session URL when Supabase lists only the shared transaction endpoint', async () => {
+    const h = await host(() => [{ db_host: 'aws-1-eu.pooler.supabase.com', db_port: 6543,
+      db_user: 'postgres.parent-ref', db_name: 'postgres', pool_mode: 'transaction' }]);
+    try {
+      const result = await h.kit.invokeAction('connections-save', { ...linked, ...pair });
+      expect(result).toMatchObject({ status: 'complete', connections: { DIRECT_URL: { ref: 'saved:Migration database' } } });
+      const saved = h.saved.find(item => new URL(item.value).port === '5432');
+      expect(saved && new URL(saved.value)).toMatchObject({
+        hostname: 'aws-1-eu.pooler.supabase.com', port: '5432', username: 'postgres.parent-ref', pathname: '/postgres',
+      });
+    } finally { await h.kit.dispose(); }
+  });
+
   it('creates projects with current region_selection and password custody', async () => {
     const h = await host(request => request.method === 'POST' ? { ...project, status: 'COMING_UP' }
       : request.url.includes('available-regions') ? availableRegions
