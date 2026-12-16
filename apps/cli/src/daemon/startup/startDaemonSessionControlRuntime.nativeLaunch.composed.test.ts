@@ -80,7 +80,7 @@ vi.mock('cross-spawn', async original => {
     if (!boundary.sudoAdapter) throw new Error('Unexpected native identity switch');
     if (boundary.nativeHome) expect(args?.slice(0, 4)).toEqual(['-n', '-u', 'happier-agent', '--']);
     boundary.sudoStarts++;
-    const child = native.spawn(process.execPath, ['--import', createRequire(import.meta.url).resolve('tsx'), boundary.sudoAdapter], options);
+    const child = native.spawn(process.execPath, ['--conditions=happier-source', '--import', createRequire(import.meta.url).resolve('tsx'), boundary.sudoAdapter], options);
     if (boundary.nativeHome) {
       child.stderr?.on('data', chunk => { boundary.nativeStderr += String(chunk); });
       child.stdout?.on('data', chunk => { boundary.nativeTrace.push({ stdout: String(chunk) }); });
@@ -104,7 +104,7 @@ vi.mock('node:child_process', async original => {
     if (!boundary.sudoAdapter) throw new Error('Unexpected native identity switch');
     expect(args?.slice(0, 4)).toEqual(['-n', '-u', 'happier-agent', '--']);
     boundary.sudoStarts++;
-    const child = actual.spawn(process.execPath, ['--import', createRequire(import.meta.url).resolve('tsx'), boundary.sudoAdapter], options);
+    const child = actual.spawn(process.execPath, ['--conditions=happier-source', '--import', createRequire(import.meta.url).resolve('tsx'), boundary.sudoAdapter], options);
     child.stderr?.on('data', chunk => { boundary.nativeStderr += String(chunk); });
     child.stdout?.on('data', chunk => { boundary.nativeTrace.push({ stdout: String(chunk) }); });
     child.on('exit', (code, signal) => { boundary.nativeTrace.push({ code, signal }); });
@@ -121,7 +121,7 @@ vi.mock('@happier-dev/cli-common/process', async original => {
       return { stdout: `happier-agent:x:${(process.getuid?.() ?? 1) + 1}:${process.getgid?.() ?? 1}::${boundary.nativeHome ?? '/var/lib/happier/agent'}:/usr/sbin/nologin\n`, stderr: '' };
     }
     if (args[0] === 'sudo' && boundary.sudoAdapter) return actual.execFileWithDeadline(process.execPath,
-      ['--import', createRequire(import.meta.url).resolve('tsx'), boundary.sudoAdapter], args[2]);
+      ['--conditions=happier-source', '--import', createRequire(import.meta.url).resolve('tsx'), boundary.sudoAdapter], args[2]);
     return actual.execFileWithDeadline(...args);
   } };
 });
@@ -550,7 +550,7 @@ it.runIf(process.platform === 'linux').each(['owner', 'member-use', 'member-mana
       process.exitCode = result.code ?? 1;
     ` });
     await writeExecutableShim({ dir: h.f.directory, fileName: 'sudo', contents: '#!/bin/sh\nexec '
-      + [process.execPath, '--import', createRequire(import.meta.url).resolve('tsx'), sudo].map(safeBashSingleQuote).join(' ')
+      + [process.execPath, '--conditions=happier-source', '--import', createRequire(import.meta.url).resolve('tsx'), sudo].map(safeBashSingleQuote).join(' ')
       + ' "$@"\n' });
     boundary.nativeSudoDirectory = h.f.directory;
     const runtime = await createPublicAcpSession({ kind: 'create', sessionId: h.sessionId, cwd: h.cwd }, {

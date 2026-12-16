@@ -40,6 +40,7 @@ import { DaemonTerminalEnsureResponseSchema } from '@happier-dev/protocol/daemon
 import { TerminalStreamReadResponseSchema, decodeTerminalStreamBytesFrame } from '@happier-dev/protocol/terminal/stream';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createInstalledMachineRpcDatabaseBoundary, createInstalledMachineRpcRelay } from '@/daemon/testkit/installedMachineRpcRelay.testkit';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { resolveCliRuntimeAssetPath } from '@/packagedRuntime/assets/resolveCliRuntimeAssetPath';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
@@ -842,8 +843,9 @@ describe('installed Machine filesystem requester custody', () => {
                                 .resolves.toMatchObject({ ok: true });
                             continue;
                         }
+                        // A Use grant without native member placement asks for Manage to open a Machine Shell (3a90be78a69).
                         expect(denied).toMatchObject(method === RPC_METHODS.DAEMON_TERMINAL_ENSURE
-                            ? { ok: false, errorCode: 'terminal_forbidden' }
+                            ? { ok: false, errorCode: 'machine_manage_required' }
                             : { ok: false, code: 'terminal_forbidden' });
                         expect(denied).not.toHaveProperty('terminalId');
                         expect(denied).not.toHaveProperty('events');
@@ -1440,7 +1442,8 @@ describe('ApiMachineClient RPC scope on the server registration harness', () => 
     });
 
     it.each([false, true])('registers without Forbidden errors with machine diagnostics=%s', async (includeDiagnostics) => {
-        installedDatabase.current = createInstalledMachineRpcDatabaseBoundary({ machineId: 'machine-1', ownerAccountId: 'account-1' });
+        const installation = await readOrCreateInstallationIdentity();
+        installedDatabase.current = createInstalledMachineRpcDatabaseBoundary({ machineId: 'machine-1', ownerAccountId: 'account-1', installation });
         onTestFinished(() => { installedDatabase.current = null; });
         const client = new ApiMachineClient('test-token', {
             id: 'machine-1', encryptionMode: 'plain', metadata: null, metadataVersion: 0,
@@ -1459,7 +1462,8 @@ describe('ApiMachineClient RPC scope on the server registration harness', () => 
             sockets.on('connection', (socket) => {
                 socket.data = socket.handshake.query.clientType === 'user'
                     ? { clientType: 'user-scoped' }
-                    : { clientType: 'machine-scoped', machineId: 'machine-1' };
+                    // Machine socket admission verified this installation before any registration.
+                    : { clientType: 'machine-scoped', machineId: 'machine-1', verifiedMachineInstallationId: installation.installationId };
                 // Model the trusted Account authentication stamp supplied before the real RPC owner.
                 socket.data.authAuthority = 'present_user';
                 socket.data.authTokenAuthenticationEvidence = [];

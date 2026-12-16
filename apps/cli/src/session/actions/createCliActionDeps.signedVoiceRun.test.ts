@@ -96,6 +96,9 @@ vi.mock('../../../../server/sources/storage/db', () => ({
     account: { findUnique: async () => ({ id: 'owner', status: 'active', encryptionMode: 'plain', tokenEpoch: 1 }) },
     simpleCache: { findUnique: async () => ({ value: 'srv_home' }) },
     $queryRawUnsafe: async () => [{ revision: null, values: null, encryptedSecrets: null, authenticationPolicy: null }],
+    // The Home reads the requester's Machine access class in a read snapshot over the same rows.
+    $transaction: (...args: Parameters<NonNullable<typeof homeDb.current>['db']['$transaction']>) =>
+      homeDb.current!.db.$transaction(...args),
   },
   getDbProviderFromEnv: () => 'postgres',
 }));
