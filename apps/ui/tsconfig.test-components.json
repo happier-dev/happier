@@ -1524,7 +1524,6 @@
     "sources/components/plans/offer/PlanUpgradeSheet.test.tsx",
     "sources/components/plans/offer/SupporterOfferBlock.webLayout.real.integration.test.tsx",
     "sources/components/plans/offer/SupporterThanks.test.tsx",
-    "sources/components/plans/offer/useSupporterOfferHint.test.ts",
     "sources/components/plans/pass/SupporterPass.test.tsx",
     "sources/components/plans/pass/SupporterPassStylePicker.test.tsx",
     "sources/components/plans/pass/passArt.test.ts",

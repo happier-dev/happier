@@ -1622,7 +1622,6 @@
     "sources/components/plans/offer/showSupporterOfferSheet.ts",
     "sources/components/plans/offer/supporterCodeApplyCopy.ts",
     "sources/components/plans/offer/supporterSheetRail.ts",
-    "sources/components/plans/offer/useSupporterOfferHint.ts",
     "sources/components/plans/pass/PassExportActions.tsx",
     "sources/components/plans/pass/SupporterPass.tsx",
     "sources/components/plans/pass/SupporterPassMoment.tsx",
