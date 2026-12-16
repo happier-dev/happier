@@ -292,4 +292,45 @@ describe('SDK Machine Pool private-label output opening', () => {
       await client.close();
     }
   }, 30_000);
+
+  it('sends Keep to Home untargeted under an encrypted API token while a Session section write stays sealed to a Machine', async () => {
+    const SESSION_ID = 'cmxleavingarchived0001';
+    const received: Array<Readonly<{ pathname: string; body: Record<string, unknown> }>> = [];
+    const server = await startLoopbackServer((pathname, body) => {
+      received.push({ pathname, body });
+      if (pathname === '/v1/account/encryption/currentness') return { status: 404 };
+      if (pathname === '/v1/actions/session.retention.leaving.keep') {
+        return {
+          status: 200,
+          body: {
+            v: 1,
+            actionId: 'session.retention.leaving.keep',
+            requestId: body.requestId,
+            execution: { ok: true, result: { pin: { sessionId: SESSION_ID, sortKey: null, pinnedAt: 1, listPinned: true, railPinned: false } } },
+          },
+        };
+      }
+      return { status: 404 };
+    });
+    cleanups.push(server.close);
+
+    const client = connect({ endpoint: server.endpoint, token: ENCRYPTED_TEST_PAT });
+    try {
+      // A leaving Session is often old and its Machine gone: Home keeps it, and its input is only the Session id.
+      await expect(client.actions.session.retention.leaving.keep({ sessionId: SESSION_ID },
+        { target: { kind: 'session', sessionId: SESSION_ID } }))
+        .resolves.toMatchObject({ pin: { sessionId: SESSION_ID, listPinned: true } });
+      const keep = received.filter(entry => entry.pathname === '/v1/actions/session.retention.leaving.keep');
+      expect(keep).toHaveLength(1);
+      expect(keep[0]?.body).toMatchObject({ v: 1, input: { sessionId: SESSION_ID } });
+      expect(keep[0]?.body).not.toHaveProperty('target');
+
+      // Home cannot open an E2EE Account's sections, so a section write is never sent to it in clear.
+      await expect(client.actions.session.folder.set({ sessionIds: [SESSION_ID], folderId: null }))
+        .rejects.toSatisfy((error: unknown) => error instanceof HappierTransportError && error.code === 'target_required');
+      expect(received.map(entry => entry.pathname)).not.toContain('/v1/actions/session.folder.set');
+    } finally {
+      await client.close();
+    }
+  }, 30_000);
 });

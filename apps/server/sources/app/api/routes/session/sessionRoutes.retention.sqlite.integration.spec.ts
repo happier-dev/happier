@@ -478,6 +478,36 @@ describe('session retention routes', () => {
             expect(tool.statusCode, tool.body).toBe(200);
             expect(tool.json().result.isError, tool.body).toBeUndefined();
             expect((await detail(first.id)).session.archivedAt ?? null).toBeNull();
+
+            // The SDK sends Keep as an untargeted clear envelope: the Session has no Machine, and Home executes it.
+            const keepAction = (token: string, sessionId: string) => app.inject({
+                method: 'POST', url: `/v1/actions/${SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1}`, headers: bearer(token),
+                payload: { v: 1, requestId: crypto.randomUUID(), input: { sessionId } },
+            });
+            await archive(first.id);
+            const executed = await keepAction(keepOnly.token, first.id);
+            expect(executed.statusCode, executed.body).toBe(200);
+            expect(executed.json(), executed.body).toMatchObject({
+                execution: { ok: true, result: { pin: { sessionId: first.id, listPinned: true } } },
+            });
+            expect((await detail(first.id)).session.archivedAt ?? null).toBeNull();
+
+            // A token limited to one Session keeps no other, though its Account owns both.
+            const outsideToken = await keepAction(keepOnly.token, second.id);
+            expect(outsideToken.statusCode, outsideToken.body).toBe(403);
+            expect((await detail(second.id)).session.archivedAt).toBe(secondArchivedAt);
+
+            // Another person's Keep-only token, even one naming this Session, keeps nothing of the owner's.
+            const lastArchivedAt = await archive(first.id);
+            const foreignKeepOnly = await auth.createApiToken({
+                accountId: outsider.id, tokenId: crypto.randomUUID(),
+                label: await preparePlainAccountApiTokenLabel(outsider.id, 'Keep a Session of another person'),
+                grant: { ...API_TOKEN_FULL_GRANT_V1, approve: false, actions: { families: [], ids: [SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1] },
+                    targets: { sessions: [first.id], machines: [] } },
+            });
+            const foreign = await keepAction(foreignKeepOnly.token, first.id);
+            expect([403, 404].includes(foreign.statusCode) || foreign.json().execution?.ok === false, foreign.body).toBe(true);
+            expect((await detail(first.id)).session.archivedAt).toBe(lastArchivedAt);
         }, { authentication: 'real' });
     });
 });

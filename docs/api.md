@@ -1100,7 +1100,11 @@ transport routing metadata, never Action input, caller provenance, approval
 state, or host execution context. Daemon-local omission selects that daemon's
 current machine. The server origin has no default target: provide an exact
 Session target, or use the PAT-enabled `GET /v1/machines` discovery route to
-choose an exact Machine target. Omitted targets return `target_required`. A session
+choose an exact Machine target. Omitted targets return `target_required`, except
+for an Action Home executes from its clear input (`isHomeClearInputActionSpecV1`:
+a safe Home-domain read, or a write whose input is identifiers only, such as
+`session.retention.leaving.keep`). The server serves those at Home without a
+Machine, and the SDK sends them untargeted and unsealed. A session
 target is valid only when canonical Session ownership derives one exact current
 machine; an unavailable session placement returns `target_unavailable`. The
 server validates the PAT and finite envelope, then relays over the target

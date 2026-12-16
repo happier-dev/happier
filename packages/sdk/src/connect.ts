@@ -940,7 +940,25 @@ function createClient(
       const supported = supportsSessionMessageInputJsonSchema(definition.inputSchema, parsed.data as Readonly<Record<string, unknown>>);
       if (!supported) throw new HappierActionError('unsupported', 'This endpoint does not support the requested Session message input.', undefined, requestId);
     }
-    const effectiveTarget = options.target ?? defaultTarget;
+    // Home executes a clear-input Home Action itself, for every Account: it goes untargeted and unsealed, since a
+    // Session target would send it to a Machine the Session may no longer have. A Machine-bound client keeps its Machine.
+    const executedAtHomeFromClearInput = async (): Promise<boolean> => {
+      const actionSpec = await ensureActionSpec();
+      if (actionSpec === undefined) return false;
+      const parsedInput = actionSpec.executionPlacementForInput && isPublicActionSpec(actionSpec)
+        ? getPublicActionInputSchema(actionSpec).safeParse(requestInput)
+        : undefined;
+      const executionPlacement = parsedInput?.success
+        ? actionSpec.executionPlacementForInput?.(parsedInput.data, undefined, 'api')
+        : actionSpec.executionPlacement;
+      return executionPlacement === 'account' && (
+        (await loadHomeDomainActionFamily()).isHomeClearInputActionSpecV1(actionSpec)
+        || (actionSpec.id === 'usage.prices.get' && actionSpec.surfaces.api === true && actionSpec.sideEffectClass === 'read')
+      );
+    };
+    const effectiveTarget = defaultTarget === undefined && options.target !== undefined && await executedAtHomeFromClearInput()
+      ? undefined
+      : options.target ?? defaultTarget;
     const transcriptAddress = actionId === EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID
       ? (await loadExternalActionApi()).projectExternalSessionReadAfterAddressV1(actionId, requestInput, effectiveTarget)
       : undefined;
@@ -968,20 +986,7 @@ function createClient(
           : (await loadExternalActionApi()).ExternalActionTargetV1Schema.safeParse(effectiveTarget))
         : undefined;
       if (encryption && target && !target.success) {
-        const actionSpec = await ensureActionSpec();
-        const parsedInput = actionSpec?.executionPlacementForInput && isPublicActionSpec(actionSpec)
-          ? getPublicActionInputSchema(actionSpec).safeParse(requestInput)
-          : undefined;
-        const executionPlacement = parsedInput?.success
-          ? actionSpec?.executionPlacementForInput?.(parsedInput.data, undefined, 'api')
-          : actionSpec?.executionPlacement;
-        const homeServedRead = executionPlacement === 'account'
-          && actionSpec !== undefined
-          && (
-            (await loadHomeDomainActionFamily()).isNativeHomeReadActionSpecV1(actionSpec)
-            || (actionSpec.id === 'usage.prices.get' && actionSpec.surfaces.api === true && actionSpec.sideEffectClass === 'read')
-          );
-        if (!homeServedRead) {
+        if (!await executedAtHomeFromClearInput()) {
           throw new HappierTransportError('An encrypted Action requires an explicit target.', {
             code: 'target_required', requestId,
           });

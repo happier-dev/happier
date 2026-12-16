@@ -65,7 +65,8 @@ import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protoco
 import { ActionIdSchema, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isManagedCreationContinuationRootV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { USAGE_PRICE_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
-import { isNativeHomeReadActionSpecV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import { isHomeClearInputActionSpecV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import { resolveExternalActionTargetFromInputV1 } from '@happier-dev/protocol/actions/externalActionTargetSelectors';
 import { getActionSpec, isPluginProvenanceOnlyActionId, PublicActionIdSchema, resolveActionExecutionPlacementForInput, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { SessionRequesterHandoffBootstrapRpcRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -1510,15 +1511,19 @@ export function registerExternalActionRoutes(
                 const publicAction = PublicActionIdSchema.safeParse(actionId.data);
                 const spec = publicAction.success ? getActionSpec(publicAction.data) : undefined;
                 const read = publicAction.success ? resolveHomeAccountRead(publicAction.data) : undefined;
-                const nativeHomeRead = spec && !read && isNativeHomeReadActionSpecV1(spec);
-                if (publicAction.success && spec && (read?.externalHttp || nativeHomeRead)) {
+                const homeClearInput = spec && !read && isHomeClearInputActionSpecV1(spec);
+                if (publicAction.success && spec && (read?.externalHttp || homeClearInput)) {
                     const input = spec.inputSchema.safeParse(envelope.input);
                     let execution: ActionExecuteResult | null = null;
                     if (!input.success) {
                         if (!read) return sendExternalActionHttpError(reply, 'invalid_envelope', envelope.requestId);
                         execution = actionInputValidationFailure(input.error);
                     } else if (resolveActionExecutionPlacementForInput(spec, input.data, undefined, 'api') === 'account') {
-                        if ('grant' in principal && !evaluateApiTokenGrantV1({ grant: principal.grant, actionId: publicAction.data }).ok) {
+                        // The envelope is untargeted, so a token limited to a Session or Machine is judged on the one the input names.
+                        const target = homeClearInput
+                            ? resolveExternalActionTargetFromInputV1(publicAction.data, input.data, { surface: 'api' }) : undefined;
+                        if ('grant' in principal && !evaluateApiTokenGrantV1({ grant: principal.grant, actionId: publicAction.data,
+                            ...(target ? { target } : {}) }).ok) {
                             return sendExternalActionCredentialScopeRefusal(reply, request, 'credential_action_admission', envelope.requestId);
                         }
                         const admission = await admitHeadlessAction({ actionId: publicAction.data,

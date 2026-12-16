@@ -195,8 +195,16 @@ export function isHomeDomainActionIdV1(value: string): value is HomeDomainAction
   return HOME_DOMAIN_ACTION_ID_SET.has(value);
 }
 
-/** True when an Action row is a safe Account-level read served directly by Home over external HTTP. */
-export function isNativeHomeReadActionSpecV1(spec: Readonly<{
+/** Home-domain writes whose input is identifiers only, so an E2EE Account's input carries no content. */
+const HOME_CLEAR_INPUT_WRITE_ACTION_IDS_V1: ReadonlySet<string> = new Set([SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1]);
+
+/**
+ * True when Home executes this Home-domain Action from its clear input for every Account: a safe read, or a write
+ * whose input is identifiers only. The SDK sends it untargeted and unsealed and the generic execute route serves it
+ * at Home, so it never depends on a Machine the Session may no longer have. Any other write may carry E2EE content
+ * (a Pool or Team name, a Session section) and goes sealed to a Machine.
+ */
+export function isHomeClearInputActionSpecV1(spec: Readonly<{
   id: string;
   surfaces: Readonly<{ api: boolean }>;
   safety: string;
@@ -205,7 +213,7 @@ export function isNativeHomeReadActionSpecV1(spec: Readonly<{
 }>): boolean {
   return spec.surfaces.api === true
     && spec.safety === 'safe'
-    && spec.sideEffectClass === 'read'
+    && (spec.sideEffectClass === 'read' || HOME_CLEAR_INPUT_WRITE_ACTION_IDS_V1.has(spec.id))
     && spec.serverTransport !== undefined
     && isHomeDomainActionIdV1(spec.id);
 }
