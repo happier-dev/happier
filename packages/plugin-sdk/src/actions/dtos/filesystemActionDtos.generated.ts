@@ -124,8 +124,8 @@ export type FilesystemActionInputById = {
         path: string | {
             workspace: {
                 kind: 'managed';
-                serverId: string;
                 v: 2;
+                serverId: string;
                 rootPath: string;
                 managedId: string;
                 controller: ActionDtoShape_76daaff9e5f83ee9;

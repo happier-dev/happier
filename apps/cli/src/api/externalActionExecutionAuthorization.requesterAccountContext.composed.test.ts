@@ -6,7 +6,8 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { prepareRecipientSealedExternalActionTransportV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import fastify from 'fastify';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
@@ -26,7 +27,7 @@ import { encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { projectSessionSpawnNewRefusalFailureV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { REVIEW_ARTIFACT_KIND_V1, ReviewArtifactBodyV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
-import { REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { encryptWithDataKey } from '@/api/encryption';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/plugin-sdk/events';
@@ -352,6 +353,53 @@ it('seals requester credentials for shared service logs with no consent step', a
       .toMatchObject({ credentials: { token: credentials.token }, invocation: { surface } });
     expect(events).toContain('dispatch');
   });
+it.each([
+  { enabled: false, errorCode: 'action_disabled' },
+  { enabled: true, errorCode: 'requester_account_material_unavailable' },
+])('checks the Agent Session requester policy before foreign Review delivery (enabled: $enabled)', async ({ enabled, errorCode }) => {
+  const { computeAccountEncryptionMigrateKeyFingerprintV1 } = await import('@happier-dev/protocol/account/encryptionKeyFingerprintV1');
+  const { default: nacl } = await import('tweetnacl');
+  const secret = new Uint8Array(32).fill(23);
+  const predecessorKey = deriveAccountMachineKeyFromRecoverySecret(secret);
+  const switchedRequesterFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(
+    nacl.box.keyPair.fromSecretKey(predecessorKey).publicKey,
+  );
+  const requesterSettingsCiphertext = sealAccountScopedBlobCiphertext({
+    kind: 'account_settings',
+    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+    material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
+    payload: { actionsSettingsV1: { v: 1, actions: {
+      [REVIEW_START_ACTION_ID_V1]: { enabled, disabledSurfaces: [], disabledPlacements: [] },
+    } } },
+    randomBytes: nacl.randomBytes,
+  });
+  const credentials: StoredCredentials = { token: token(), credentialProvenance: 'stored_session',
+    encryption: { type: 'legacy', secret } };
+  const events: string[] = [];
+  const paths: string[] = [];
+  const target = await home('e2ee', events, { originalOwnAction: REVIEW_START_ACTION_ID_V1,
+    switchedRequesterFingerprint, requesterSettingsCiphertext, onRequestPath: path => { if (path) paths.push(path); } });
+  const result = await dispatchOriginalAccountAction({
+    actionId: REVIEW_START_ACTION_ID_V1,
+    input: { target: { kind: 'detached' }, scope: 'repository', reviewers: [{ kind: 'engine', engineId: 'codex' }],
+      cwd: '/work/repository', permissionMode: 'read_only', instructions: 'Review the work without edits.' },
+    requestId: 'request-1', target: { kind: 'machine', machineId: 'alice-machine' },
+    credentials, serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId,
+    invocation: { caller: { kind: 'session', sessionId: 'bob-agent-session', starterDepth: 0, turnDepth: 1 },
+      surface: 'agent', authority: 'account_automation', callerPermissionMode: 'read_only' },
+  });
+  const phase = result.ok ? undefined : result.failureCause?.phase;
+  expect(result, JSON.stringify({ phase, events, paths })).toMatchObject({ ok: false, errorCode, effectAttempted: false });
+  expect(paths).toContain('/v2/account/settings');
+  if (enabled) {
+    expect(events).toContain('home-authorized');
+  } else {
+    expect(result).toMatchObject({ details: { reason: 'disabled_by_settings', surface: 'agent' } });
+    expect(events).not.toContain('home-authorized');
+  }
+  expect(target.readReceived()).toBeUndefined();
+});
+
 it('uses the foreign installation transport after the requester Account switches its writes', async () => {
   const { computeAccountEncryptionMigrateKeyFingerprintV1 } = await import('@happier-dev/protocol/account/encryptionKeyFingerprintV1');
   const { default: nacl } = await import('tweetnacl');
@@ -962,6 +1010,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
   /** The key the target daemon publishes in its own E2EE content; defaults to the key Home delivers. */
   machineContentInstallationPublicKey?: Uint8Array;
   switchedRequesterFingerprint?: string;
+  requesterSettingsCiphertext?: string;
   /** Serve the full published Machine row (versioned metadata and daemon state) an own-Account reader opens. */
   publishedMachineContent?: boolean;
 } = {}) {
@@ -1032,7 +1081,11 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
     if (request.url === '/v1/features' || request.url === '/v1/features/authenticated') {
       return respond(FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeIdentityId } } }));
     }
-    if (request.url === '/v2/account/settings') return respond({ content: null, version: 0 });
+    if (request.url === '/v2/account/settings') {
+      const content = options.requesterSettingsCiphertext && request.headers.authorization === `Bearer ${token()}`
+        ? { t: 'encrypted', c: options.requesterSettingsCiphertext } : null;
+      return respond({ content, version: 0 });
+    }
     if (request.url === '/v2/account/settings/history') return respond(AccountSettingsV2HistoryListResponseSchema.parse({ snapshots: [] }));
     if (request.url === '/v1/account/profile?projection=self') {
       return respond(AccountSelfProfileV1Schema.parse({ id: 'bob' }));

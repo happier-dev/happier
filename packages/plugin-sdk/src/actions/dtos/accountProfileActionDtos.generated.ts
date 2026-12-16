@@ -129,8 +129,8 @@ export type AccountProfileActionResultById = {
             urls: ActionDtoShape_13c7b9b8bf2d9386;
             appearance: ActionDtoShape_f1558da932f83d88;
             identity: ActionDtoShape_988a76107bee71c1;
-            state: 'published';
             v: 1;
+            state: 'published';
             layout: ActionDtoShape_479fde77ca70ac48;
             snapshot: ActionDtoShape_918c26fba6dacb90;
             metadata: ActionDtoShape_21c9a730baef9264;

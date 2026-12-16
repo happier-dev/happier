@@ -62,8 +62,8 @@ export type ProvidersActionInputById = {
     };
     readonly "providers.connections.create_contribution": {
         machineId?: string | undefined;
-        savedSecretId: null | string;
         displayName: null | string;
+        savedSecretId: null | string;
         enable: boolean;
         connectionId: string;
         action: 'createContribution';
@@ -102,8 +102,8 @@ export type ProvidersActionInputById = {
         connectionId?: string | undefined;
     };
     readonly "providers.connections.update": {
-        expectedRevision: number;
         displayName?: string | undefined;
+        expectedRevision: number;
         connectionId: string;
         action: 'update';
         roleModels?: Record<string, string> | null | undefined;
@@ -116,8 +116,8 @@ export type ProvidersActionInputById = {
     };
     readonly "providers.connections.endpoint.set": {
         scope: 'account' | 'machine';
-        expectedRevision: number;
         baseUrl?: null | string | undefined;
+        expectedRevision: number;
         endpointTemplateId: string;
         connectionId: string;
         action: 'setEndpointOverride';
@@ -159,8 +159,8 @@ export type ProvidersActionInputById = {
     readonly "providers.models.projection": {
         mode?: 'management' | 'picker' | undefined;
         application?: ActionDtoShape_fedb09e60fd0dcff;
-        agentTargetKey: string;
         connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
+        agentTargetKey: string;
         connectedServices?: ActionDtoShape_545fef31e0a5b41d;
         nativeSource?: ActionDtoShape_1e52173b2f5af9e7;
         providerConnection?: ActionDtoShape_fb2da1a22384e4c3;
@@ -208,9 +208,9 @@ export type ProvidersActionInputById = {
         machineId?: string | undefined;
     };
     readonly "providers.models.manual.remove": {
-        modelId: string;
         connectionId: string;
         action: 'manualRemove';
+        modelId: string;
         expectedConnectionRevision: number;
         machineId?: string | undefined;
     };
@@ -245,11 +245,11 @@ export type ProvidersActionInputById = {
         shown: boolean | null;
     };
     readonly "providers.models.experimental.confirm": {
-        agentTargetKey: string;
-        modelId: null | string;
         connectionId: string;
         connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
         action: 'confirmExperimental';
+        agentTargetKey: string;
+        modelId: null | string;
         compatibilityFingerprint: string;
         catalogSourceKey?: string | undefined;
         expectedConnectionRevision: number;

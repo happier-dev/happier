@@ -157,8 +157,8 @@ export type IntentStartActionInputById = {
         reviewRunIds?: string[] | undefined;
     };
     readonly "review.explain_findings": {
-        expectedRevision: number;
         cwd: string;
+        expectedRevision: number;
         resultId: string;
         findingIds: ActionDtoShape_864722e2392066e5[];
         runId: string;

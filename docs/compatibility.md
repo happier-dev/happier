@@ -12702,6 +12702,15 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, the closed private requester invocation can carry the
+existing Agent Session caller identity, with Account automation authority.
+The CLI preserves that caller through requester Settings admission and child
+invocation projection. The existing foreign Account automation refusal also
+applies to this caller. Matching producers and consumers of the private box
+reload together because earlier strict development builds only accept Host
+and Plugin callers. Their shapes still parse. Portable Run responses, signed
+Session origin, stored records, and the 0.2 contract keep their formats.
+
 In unreleased 0.3, the closed plugin UI `deviceState` request accepts an
 `update` operation. It uses the mounted host's existing device-state
 admission and applies changes to the current object under the authored key.

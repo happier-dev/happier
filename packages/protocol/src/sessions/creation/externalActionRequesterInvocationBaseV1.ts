@@ -1,4 +1,5 @@
 import { z } from '../../zodRuntimePolicy.js';
+import { AgentStartSessionCallerV1Schema } from '../../account/settings/admitAgentStartV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { PluginIdSchema } from '../../plugins/pluginId.js';
 import { PluginContributionLocalIdSchema } from '../../plugins/contributionIdentity.js';
@@ -19,3 +20,9 @@ export const ExternalActionRequesterInvocationBaseV1Schema = lazyZodSchema(() =>
   authority: z.enum(['present_user', 'account_automation']),
 }));
 export type ExternalActionRequesterInvocationBaseV1 = z.infer<typeof ExternalActionRequesterInvocationBaseV1Schema>;
+
+/** Agent Session provenance travels in the private requester box. */
+export const ExternalActionPrivateRequesterCallerV1Schema = lazyZodSchema(() => z.union([
+  ...ExternalActionRequesterInvocationBaseV1Schema.shape.caller.def.options,
+  AgentStartSessionCallerV1Schema,
+]));

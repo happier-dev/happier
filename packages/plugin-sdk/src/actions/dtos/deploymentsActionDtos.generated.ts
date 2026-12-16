@@ -647,9 +647,9 @@ export type DeploymentsActionInputById = {
         title?: string | undefined;
     };
     readonly "deployments.targets.unlink": {
-        expectedRevision: number;
         serverId: string;
         targetLinkId: string;
+        expectedRevision: number;
         environmentId: string;
         requestKey: string;
         expectedTargetLinkRevision: number;
@@ -879,16 +879,6 @@ export type DeploymentsActionInputById = {
         expectedTargetLinkRevision: number;
     };
     readonly "deployments.teardown": {
-        expectedRevision: number;
-        serverId: string;
-        targetLinkId: string;
-        environmentId: string;
-        requestKey: string;
-        expectedTargetLinkRevision: number;
-        detachKeepRunning: true;
-        reason: 'decommission' | 'manual' | 'move' | 'previewClosed';
-        teardownDeploymentId?: string | undefined;
-    } | {
         reason: 'decommission' | 'manual' | 'move' | 'previewClosed';
         contentArtifactId: string;
         contentHeaderVersion: number;
@@ -904,9 +894,20 @@ export type DeploymentsActionInputById = {
         machines?: string[] | undefined;
     } | {
         reason: 'decommission' | 'manual' | 'move' | 'previewClosed';
-        expectedRevision: number;
+        nothingDeployed: true;
+        removeEnvironment: true;
         serverId: string;
         targetLinkId: string;
+        expectedRevision: number;
+        environmentId: string;
+        requestKey: string;
+        expectedTargetLinkRevision: number;
+        volumes?: ActionDtoShape_136d615f83ce78c7;
+    } | {
+        reason: 'decommission' | 'manual' | 'move' | 'previewClosed';
+        serverId: string;
+        targetLinkId: string;
+        expectedRevision: number;
         environmentId: string;
         requestKey: string;
         expectedTargetLinkRevision: number;
@@ -916,26 +917,15 @@ export type DeploymentsActionInputById = {
         removeEnvironment?: true | undefined;
     } | {
         reason: 'decommission' | 'manual' | 'move' | 'previewClosed';
-        expectedRevision: number;
         serverId: string;
         targetLinkId: string;
+        expectedRevision: number;
         environmentId: string;
         requestKey: string;
         expectedTargetLinkRevision: number;
         machines?: string[] | undefined;
         volumes?: ActionDtoShape_136d615f83ce78c7;
         removeEnvironment?: true | undefined;
-    } | {
-        reason: 'decommission' | 'manual' | 'move' | 'previewClosed';
-        nothingDeployed: true;
-        removeEnvironment: true;
-        expectedRevision: number;
-        serverId: string;
-        targetLinkId: string;
-        environmentId: string;
-        requestKey: string;
-        expectedTargetLinkRevision: number;
-        volumes?: ActionDtoShape_136d615f83ce78c7;
     } | {
         serverId: string;
         environmentId: string;
@@ -947,6 +937,16 @@ export type DeploymentsActionInputById = {
         volumes?: ActionDtoShape_136d615f83ce78c7;
         machines?: string[] | undefined;
         mode?: 'preview' | undefined;
+    } | {
+        serverId: string;
+        targetLinkId: string;
+        expectedRevision: number;
+        environmentId: string;
+        requestKey: string;
+        expectedTargetLinkRevision: number;
+        detachKeepRunning: true;
+        reason: 'decommission' | 'manual' | 'move' | 'previewClosed';
+        teardownDeploymentId?: string | undefined;
     };
     readonly "deployments.environments.get": {
         environmentId: string;

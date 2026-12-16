@@ -280,6 +280,17 @@ describe('requester bootstrap installation confidentiality', () => {
       .toEqual({ caller, surface: 'plugin', authority: 'account_automation' });
   });
 
+  it('retains the Agent Session and restricts it to Account automation in a private requester invocation', () => {
+    const caller = { kind: 'session', sessionId: 'requester-session', starterDepth: 2, turnDepth: 3 } as const;
+    const invocation = bootstrap.projectExternalActionRequesterInvocationContextV1({
+      actionCaller: caller, surface: 'agent', authority: 'account_automation', callerPermissionMode: 'read-only',
+    });
+    expect(invocation).toEqual({ caller, surface: 'agent', authority: 'account_automation', callerPermissionMode: 'read-only' });
+    expect(bootstrap.ExternalActionRequesterInvocationV1Schema.safeParse({
+      ...invocation, authority: 'present_user',
+    }).success).toBe(false);
+  });
+
   it('keeps the projected workspace write restriction on a requester invocation', () => {
     const invocation = bootstrap.ExternalActionRequesterInvocationV1Schema.parse({
       caller: { kind: 'host' }, surface: 'mcp', authority: 'account_automation', workspaceWrites: 'deny',

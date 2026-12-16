@@ -3531,7 +3531,6 @@ export function projectChildExternalActionRequesterInvocation(input: Readonly<{
   return readExternalActionRequesterInvocation({
     ...fallback,
     ...(sessionCaller ? {
-      actionCaller: { kind: 'host' as const },
       surface: fallback.surface ?? ('agent' as const),
       defaultSessionId: fallback.defaultSessionId ?? sessionCaller.sessionId,
     } : {}),

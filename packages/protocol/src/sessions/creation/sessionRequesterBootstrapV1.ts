@@ -35,7 +35,7 @@ import { ManagedWakeTargetV1Schema, type ManagedWakeTargetV1 } from '../../machi
 import type { AccessibleMachineAccessV1 } from '../../machines/machineAccessV1.js';
 import { SessionOwnerMetadataEnvelopeV1Schema } from '../metadata/sessionMetadataSchemasV1.js';
 import { SessionRequesterInstallationSealedBootstrapV1Schema } from './sessionRequesterBootstrapSchemasV1.js';
-import { ExternalActionRequesterInvocationBaseV1Schema } from './externalActionRequesterInvocationBaseV1.js';
+import { ExternalActionPrivateRequesterCallerV1Schema, ExternalActionRequesterInvocationBaseV1Schema } from './externalActionRequesterInvocationBaseV1.js';
 import { PrivateMountedSelectedActionInputV1Schema } from '../../plugins/ui/selectedActionInput.js';
 import { readRestrictedRequesterAccountRefusalV1 } from '../../auth/restrictedMachineCredentialScope.js';
 import { CallerInputConstraintsV1Schema } from '../../auth/callerInputConstraintsV1.js';
@@ -145,6 +145,7 @@ const RequesterAccountContextPurposeV1Schema = lazyZodSchema(() => z.union([
 import { MultiProviderPoolV1Schema } from '../../connect/multiProviderPoolV1.js';
 
 type ExternalActionRequesterInvocationV1Shape = {
+  caller: typeof ExternalActionPrivateRequesterCallerV1Schema;
   selectedActionInput: z.ZodMiniOptional<typeof PrivateMountedSelectedActionInputV1Schema>;
   presentUserSessionSend: z.ZodMiniOptional<z.ZodMiniString>;
   mountedHostedUiAction: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
@@ -196,6 +197,7 @@ export const ExternalActionRequesterInvocationV1Schema: ReturnType<typeof z.exte
   typeof ExternalActionRequesterInvocationBaseV1Schema,
   ExternalActionRequesterInvocationV1Shape
 >> = lazyZodSchema(() => z.extend(ExternalActionRequesterInvocationBaseV1Schema, {
+  caller: ExternalActionPrivateRequesterCallerV1Schema,
   /** Transient mounted selection. The receiver verifies its signed commitment before use. */
   selectedActionInput: z.optional(PrivateMountedSelectedActionInputV1Schema),
   mountedHostedUiAction: z.optional(z.literal(true)),
@@ -242,8 +244,8 @@ export const ExternalActionRequesterInvocationV1Schema: ReturnType<typeof z.exte
     serverId: z.string().check(z.minLength(1)),
     target: z.nullable(ExternalActionTargetV1Schema),
   })),
-}).check(z.refine(value => value.caller.kind !== 'plugin' || value.authority === 'account_automation', {
-  message: 'A Plugin invocation cannot carry present-user authority.',
+}).check(z.refine(value => value.caller.kind === 'host' || value.authority === 'account_automation', {
+  message: 'An Agent Session or Plugin invocation cannot carry present-user authority.',
 }), z.refine(value => value.presentUserSessionSend === undefined || value.caller.kind === 'plugin' && value.surface === 'plugin', {
   message: 'A relayed Session Send press belongs to a Plugin host dispatch.',
 }), z.refine(value => !value.mountedHostedUiAction || value.caller.kind === 'plugin' && value.surface === 'ui', {

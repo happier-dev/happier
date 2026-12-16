@@ -43,6 +43,8 @@ type ReviewRequest = Readonly<{
   installedAccountId?: string;
   /** An agent Session, not the person, asks for the Review. */
   agentSession?: boolean;
+  /** An ordinary Account request names a different person's Session in its private box. */
+  unsignedForeignCaller?: boolean;
   /** The Session's own facts as this requester's Home reports them. */
   session?: 'readable' | 'another person' | 'another Machine';
   /** The sender writes its own admitted Session into the authorization it sends. */
@@ -78,7 +80,10 @@ async function startReview(request: ReviewRequest = {}) {
     const installationPrivateKey = Buffer.from(installation.privateKey, 'base64url');
     const custodianAccountId = request.installedAccountId ?? requesterId;
     const token = tokenFor(requesterId);
-    const envelope = { v: 1 as const, requestId: 'review-request', target, input: reviewInput(sessionId) };
+    const { sessionId: reviewedSessionId, ...review } = reviewInput(sessionId);
+    const envelope = { v: 1 as const, requestId: 'review-request', target,
+      input: request.unsignedForeignCaller ? { ...review, target: { kind: 'detached' as const } }
+        : { ...review, sessionId: reviewedSessionId } };
     const sessionActionOrigin = { v: 1 as const, requestId: envelope.requestId, sourceTurnId: 'asking-turn',
       callerPermissionMode: 'default' as const,
       caller: { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 } };
@@ -90,7 +95,11 @@ async function startReview(request: ReviewRequest = {}) {
         sessionActionSource: { machineId, installationId: installation.installationId } } : {}),
     } }, credentials: { token }, purpose: { kind: 'external_action' }, installationPublicKey: installationKey, randomBytes,
       ...(request.agentSession ? {} : {
-        invocation: { caller: { kind: 'host' as const }, surface: 'ui' as const, authority: 'present_user' as const } }) });
+        invocation: request.unsignedForeignCaller ? {
+          caller: { kind: 'session' as const, sessionId: otherSessionId, starterDepth: 0, turnDepth: 0 },
+          surface: 'agent' as const, authority: 'account_automation' as const, callerPermissionMode: 'default' as const,
+          defaultSessionId: otherSessionId,
+        } : { caller: { kind: 'host' as const }, surface: 'ui' as const, authority: 'present_user' as const } }) });
 
     const artifacts = new Map<string, Record<string, unknown> & { bodyVersion: number }>();
     const sessionRow = (id: string) => ({ id, machineId: request.session === 'another Machine' ? 'another-machine' : machineId,
@@ -102,7 +111,8 @@ async function startReview(request: ReviewRequest = {}) {
         capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) } });
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ features: {},
       capabilities: { serverIdentity: { serverIdentityId: homeId } } }));
-    vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const openedSessionReads: string[] = [];
+    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/profile') return { status: 200, data: { id: requesterId } };
       if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: {
@@ -110,9 +120,16 @@ async function startReview(request: ReviewRequest = {}) {
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
         signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
-      if (path.startsWith('/v2/sessions/')) return request.session === 'another person'
-        ? { status: 403, data: { error: 'Forbidden' } }
-        : { status: 200, data: { session: sessionRow(path.split('/')[3]!) } };
+      if (path.startsWith('/v2/sessions/')) {
+        const requestedSessionId = path.split('/')[3]!;
+        if (request.unsignedForeignCaller && requestedSessionId === otherSessionId) {
+          expect(config?.headers?.Authorization).toBe(`Bearer ${token}`);
+          return { status: 404, data: { error: 'Not Found' } };
+        }
+        if (request.session === 'another person') return { status: 403, data: { error: 'Forbidden' } };
+        openedSessionReads.push(requestedSessionId);
+        return { status: 200, data: { session: sessionRow(requestedSessionId) } };
+      }
       if (path === `/v1/machines/${machineId}`) return { status: 200, data: { machine: { id: machineId,
         installationId: installation.installationId, installationPublicKey: installationKey.toString('base64'),
         dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, storageMode: 'plain' } } };
@@ -189,7 +206,7 @@ async function startReview(request: ReviewRequest = {}) {
           } };
         } }) });
     return { execution: result.kind === 'response' && result.response.v === 1 ? result.response.execution : result,
-      launched, artifacts };
+      launched, artifacts, openedSessionReads };
   }); } finally { await channel.close(); }
 }
 
@@ -220,6 +237,15 @@ describe('a Review with a model reviewer sent to the Machine that holds its Sess
   ] as const)('refuses %s before saving or starting anything', async (_case, request) => {
     const review = await startReview(request);
     expect(review.execution).toMatchObject({ ok: false });
+    expect(review.launched).toEqual([]);
+    expect(review.artifacts.size).toBe(0);
+  });
+
+  it('refuses a detached Review when an unsigned requester box names another person’s Session caller', async () => {
+    const review = await startReview({ unsignedForeignCaller: true });
+
+    expect(review.execution).toMatchObject({ ok: false, errorCode: 'approval_context_unavailable' });
+    expect(review.openedSessionReads).not.toContain(otherSessionId);
     expect(review.launched).toEqual([]);
     expect(review.artifacts.size).toBe(0);
   });
