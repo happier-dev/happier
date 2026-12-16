@@ -3360,6 +3360,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
           "kind": "primary"
         }
       ],
+      "nonInteractiveStatusProbe": true,
       "support": "login_terminal"
     },
     "displayName": "Kilo CLI",

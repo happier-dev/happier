@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { activate, PLUGIN_MANIFEST } from '@happier-dev/plugins-claude';
@@ -118,6 +118,65 @@ process.stdout.write(JSON.stringify({ loggedIn })); process.exitCode = loggedIn 
       writeFileSync(script, "process.stdout.write('incomplete status');");
       await expect(spec?.detectAuthStatus?.({ resolvedPath: tool, processEnv }))
         .resolves.toMatchObject({ state: 'unknown', reason: 'probe_failed' });
+    } finally {
+      await activation?.dispose();
+      removeTempDirSync(dir);
+    }
+  });
+
+  it('reads the Kilo Cloud payer through the shipped manifest and leaves Local auth untouched', async () => {
+    const { activate: activateKilo, PLUGIN_MANIFEST: kiloManifest } = await import('@happier-dev/plugins-kilo');
+    const dir = createTempDirSync('happier-kilo-cloud-payer-');
+    let activation: Awaited<ReturnType<typeof createPluginTestkit>> | undefined;
+    try {
+      activation = await createPluginTestkit({ manifest: kiloManifest, module: { activate: activateKilo } });
+      // Only the external binary is substituted. Any command other than the two
+      // read-only native Kilo status commands fails at the process boundary.
+      const script = join(dir, 'status.cjs');
+      const commandLog = join(dir, 'commands.jsonl');
+      writeFileSync(script, `
+        const fs = require('node:fs');
+        const args = process.argv.slice(2);
+        fs.appendFileSync(${JSON.stringify(commandLog)}, JSON.stringify(args) + '\\n');
+        switch (args.join(' ')) {
+          case '--pure profile --json':
+            process.stdout.write(JSON.stringify({ organizationId: null, email: 'private-fixture@example.test' }));
+            break;
+          case '--pure cloud start --help':
+            process.stdout.write('--repo --branch --prompt-stdin --stream');
+            break;
+          default:
+            process.exitCode = 9;
+        }
+      `);
+      const tool = writeExecutableShimSync({
+        dir, fileName: process.platform === 'win32' ? 'kilo-fixture.cmd' : 'kilo-fixture',
+        contents: process.platform === 'win32'
+          ? `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`
+          : `#!/bin/sh\nexec '${process.execPath.replace(/'/g, `'\\''`)}' '${script.replace(/'/g, `'\\''`)}' "$@"\n`,
+      });
+      const manifest = normalizePluginManifestV2(kiloManifest);
+      const cli = manifest.contributes.agents?.find(agent => agent.id === 'kilo')?.cli;
+      const cliAuth = activation.registration('agents', 'kilo')?.cliAuth;
+      if (!cli || !cliAuth) throw new Error('Expected the shipped Kilo CLI authorization hook');
+      const authSpec = await projectAgentCliAuthCatalogEntry({
+        agentId: 'kilo', pluginId: manifest.id, cli, cliAuth, isCurrent: () => true,
+        systemTools: [{ id: 'kilo-cli', title: 'Kilo fixture', executableNames: [tool] }],
+        hostAccess: manifest.hostAccess,
+      }).getCliAuthSpec?.();
+      const request = { agentId: 'kilo', resolvedPath: tool, authSpec, cwd: dir };
+      await detectNativeAgentCliAuthStatus(request);
+      expect(existsSync(commandLog)).toBe(false);
+
+      const status = await detectNativeAgentCliAuthStatus({ ...request, sessionSource: 'cloud' });
+      expect(status).toMatchObject({ state: 'logged_in', cloudSupport: 'supported', cloudPayerScope: 'personal' });
+      expect(JSON.stringify(status)).not.toContain('private-fixture@example.test');
+      const commands = readFileSync(commandLog, 'utf8').trim().split('\n').map(line => JSON.parse(line) as string[]);
+      expect(commands).toHaveLength(2);
+      expect(commands).toEqual(expect.arrayContaining([
+        ['--pure', 'profile', '--json'],
+        ['--pure', 'cloud', 'start', '--help'],
+      ]));
     } finally {
       await activation?.dispose();
       removeTempDirSync(dir);

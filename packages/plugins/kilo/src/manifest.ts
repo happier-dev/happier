@@ -79,6 +79,7 @@ export const KILO_PLUGIN = definePlugin({
           },
           auth: {
             support: 'login_terminal',
+            nonInteractiveStatusProbe: true,
             loginLaunches: [{ kind: 'primary', args: [], initialInput: '/connect\r' }],
           },
         },
