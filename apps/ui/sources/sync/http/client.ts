@@ -1087,8 +1087,9 @@ async function requestAtEndpoint<T>(
                     headers.set('Authorization', `Bearer ${freshToken}`);
                     continue;
                 }
-            } catch {
-                // ignore
+            } catch (error) {
+                if (error instanceof StaleServerGenerationError) throw error;
+                // A failed storage read leaves the original authentication response intact.
             }
 
             break;

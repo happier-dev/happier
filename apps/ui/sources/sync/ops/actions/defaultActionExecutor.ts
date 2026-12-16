@@ -993,12 +993,17 @@ function deferActionPort<T>(create: () => T): () => T {
   /** Host-page defaults remain outside Action input and personal persisted copies. */
   resolveWidgetAreaPresets?: Parameters<typeof createWidgetAreaActionDepsV1>[1];
   widgetAreaIsCurrent?: () => boolean;
-  }>, accountContext?: LazyActionAccountContext & { settings: Awaited<ReturnType<LazyActionAccountContext['readSettings']>> }, followReadInputs?: SessionFollowReadInputs): UiProtocolActionExecutor & Readonly<{
+  }>, captured?: Readonly<{ account: LazyActionAccountContext; settings: Awaited<ReturnType<LazyActionAccountContext['readSettings']>> }>,
+  followReadInputs?: SessionFollowReadInputs): UiProtocolActionExecutor & Readonly<{
     executeNativeManagedAction(actionId: ManagedMachineActionIdV1, input: unknown, context?: ActionExecutorContext, confirmInFlow?: boolean,
       retainedMachine?: ManagedMachineActionOutputV1<'machines.managed.get'>, observeApproval?: boolean): Promise<ActionExecuteResult>;
     readWidgetMovementAdmission(ref: WidgetInstanceRefV1, surface: WidgetSurfaceRefV1, context: ActionExecutorContext): ReturnType<typeof readWidgetEntityMovementAdmission>;
     readWidgetInputDescriptor(request: Parameters<NonNullable<ReturnType<typeof createWidgetInputActionDepsV1>['readWidgetInputDescriptor']>>[0]): ReturnType<NonNullable<ReturnType<typeof createWidgetInputActionDepsV1>['readWidgetInputDescriptor']>>;
   }> {
+  const accountContext = captured?.account;
+  const readAccountSettingsSnapshot = () => captured
+    ? (captured.account.readLiveSettings() ?? captured.settings)
+    : storage.getState().settings;
   const claimSessionArchive = (sessionId: string, serverId: string | null | undefined) => {
     const home = serverId ?? accountContext?.serverId;
     if (!home) return null;
@@ -1513,7 +1518,7 @@ function deferActionPort<T>(create: () => T): () => T {
       if (!projection) return null;
       const entry = getResolvedBackendCatalogEntries({
         ...projection, enabledAgentIds: [], acpCatalogSnapshot: catalog,
-        backendEnabledByTargetKey: (accountContext.readLiveSettings() ?? accountContext.settings).backendEnabledByTargetKey,
+        backendEnabledByTargetKey: readAccountSettingsSnapshot().backendEnabledByTargetKey,
       }).find(candidate => candidate.backendTargetKey === selected.selection.backendTargetKey);
       return entry ? { agentId: entry.catalogAgentId ?? entry.agentId, backendTargetParam: target } : null;
     }
@@ -1548,9 +1553,6 @@ function deferActionPort<T>(create: () => T): () => T {
     accountContext.assertCurrent();
     return catalog;
   };
-  const readAccountSettingsSnapshot = () => accountContext
-    ? (accountContext.readLiveSettings() ?? accountContext.settings)
-    : storage.getState().settings;
   const resumeAccountSession = async ({
     account, session, machineTarget, actionRequestId, approvedNewDirectoryCreation, resumeRequest, signal, context, heldOriginalQueuedAt,
   }: Pick<Parameters<NonNullable<ActionExecutorDeps['sessionOpen']>>[0],
@@ -1563,7 +1565,7 @@ function deferActionPort<T>(create: () => T): () => T {
   }>) => {
     const sessionId = session.id;
     const target = resolveSessionActionDefaultBackend({ session });
-    const settings = account.readLiveSettings() ?? account.settings;
+    const settings = readAccountSettingsSnapshot();
     const pluginSettings = await readAgentScopedPluginSettingsSnapshot({
       agentId: target?.defaultAgentId ?? null, machineId: machineTarget.machineId,
       serverId: account.serverId, accountLifetime: account.accountLifetime,
@@ -2938,9 +2940,7 @@ function deferActionPort<T>(create: () => T): () => T {
         const snapshot = await getServerFeaturesSnapshot({ serverId: accountContext?.serverId ?? args.context.serverId ?? undefined });
         accountContext?.assertCurrent();
         throwIfAborted(args.context.signal);
-        const settings = accountContext
-          ? (accountContext.readLiveSettings() ?? accountContext.settings)
-          : storage.getState().settings;
+        const settings = readAccountSettingsSnapshot();
         if (resolveRuntimeFeatureDecisionFromSnapshot({ featureId, settings, snapshot })?.state !== 'enabled') {
           return { ok: false, errorCode: 'runtime_action_disabled', error: 'runtime_action_disabled:browser:browser_automation_unavailable' };
         }
@@ -4600,7 +4600,7 @@ function deferActionPort<T>(create: () => T): () => T {
       if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       accountContext.assertCurrent();
       const snapshot = await getServerFeaturesSnapshot({ serverId: accountContext.serverId });
-      const settings = accountContext.readLiveSettings() ?? accountContext.settings;
+      const settings = readAccountSettingsSnapshot();
       if (resolveRuntimeFeatureDecisionFromSnapshot({ featureId: 'machines.pools', settings, snapshot })?.state !== 'enabled') {
         return { ok: false, errorCode: 'machine_pools_unavailable', error: 'machine_pools_unavailable' };
       }
@@ -5642,7 +5642,7 @@ function deferActionPort<T>(create: () => T): () => T {
       if (!accountContext) throw new Error('Exact Account context is unavailable');
       accountContext.assertCurrent();
       const snapshot = await getServerFeaturesSnapshot({ serverId: accountContext.serverId });
-      const settings = accountContext.readLiveSettings() ?? accountContext.settings;
+      const settings = readAccountSettingsSnapshot();
       const { resolveConversationSearchProviders } = await import('@/sync/domains/memory/useMemorySearchProvider');
       const providers = resolveConversationSearchProviders({
         homeSearchEnabled: resolveRuntimeFeatureDecisionFromSnapshot({ featureId: 'search', settings, snapshot })?.state === 'enabled',
@@ -6067,7 +6067,7 @@ function deferActionPort<T>(create: () => T): () => T {
       surface,
       authority,
       ...(actionCaller ? { actionCaller } : {}),
-      ...(accountContext ? { managedMachineCreationEnabled: accountContext.settings.managedMachineCreationEnabled } : {}),
+      ...(captured ? { managedMachineCreationEnabled: captured.settings.managedMachineCreationEnabled } : {}),
       ...((surface === 'ui' || surface === 'voice' || surface === 'plugin' || surface === 'agent') && (credential === 'account' || credential === 'terminal')
         ? { actionRequestId: context?.actionRequestId ?? (creationKey || randomUUID()) }
         : {}),
@@ -6777,7 +6777,7 @@ export async function withDefaultActionExecuteContext<TResult>(
           ? opts?.listedProjectSourceRequirements : undefined,
         ...(context.voiceSpeechSource ? { voiceSpeechSource: context.voiceSpeechSource } : {}),
         ...(listContributedActionDefinitions ? { listContributedActionDefinitions } : {}),
-        ...(context.openRoute ? { openRoute: context.openRoute } : {}) }, { ...account, settings }, followReadInputs), account, settings);
+        ...(context.openRoute ? { openRoute: context.openRoute } : {}) }, { account, settings }, followReadInputs), account, settings);
       const effectClass = executedActionId ? getActionSpec(executedActionId).sideEffectClass : undefined;
       // Return an effect's actual disposition to its captured invoker. Retirement
       // suppresses Account projection publication, but cannot rewrite an acknowledgement.
@@ -6924,7 +6924,7 @@ export async function executeDefaultActionInCapturedAccount(
     account.assertCurrent();
     throwIfAborted(signal);
     try {
-      const result = await buildDefaultActionExecutor({ archiveInvocation }, { ...account, settings }).execute(actionId, input, admittedContext);
+      const result = await buildDefaultActionExecutor({ archiveInvocation }, { account, settings }).execute(actionId, input, admittedContext);
       account.assertResultCurrent(getActionSpec(actionId).sideEffectClass);
       return result;
     } finally {
@@ -7183,7 +7183,7 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
         const executor = buildDefaultActionExecutor({ ...executorOpts, archiveInvocation,
           ...(voiceSpeechSource ? { voiceSpeechSource } : {}),
           ...(listContributedActionDefinitions ? { listContributedActionDefinitions } : {}),
-          ...(openRoute ? { openRoute } : {}) }, { ...account, settings });
+          ...(openRoute ? { openRoute } : {}) }, { account, settings });
         const native = await resolveNativeManagedAction(actionId, input, account, actionContext, opts, reviewedManagedMachine);
         if (native && 'ok' in native) {
           finishSessionArchiveInvocation(archiveInvocation);

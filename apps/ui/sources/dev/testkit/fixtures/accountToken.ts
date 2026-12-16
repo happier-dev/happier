@@ -29,6 +29,7 @@ export function createAccountTokenForTests(
   accountId: string,
   options?: Readonly<{
     currentAccount?: boolean;
+    signInId?: string;
     expiresAtSeconds?: number | null;
   }>,
 ): string {
@@ -47,6 +48,7 @@ export function createAccountTokenForTests(
               authority: 'present_user',
             }),
             tokenEpoch: 0,
+            ...(options.signInId ? { sid: options.signInId } : {}),
           }
         : {}),
       ...(exp === null ? {} : { exp }),

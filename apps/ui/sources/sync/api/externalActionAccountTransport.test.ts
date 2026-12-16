@@ -13,7 +13,8 @@ import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/hom
 import { bindCallerInput } from '@happier-dev/protocol/actions/executor/callerInput';
 import { answerExternalActionAccountForHome, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createHash } from 'node:crypto';
-import { projectExternalActionHttpError, projectExternalActionManagedAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { bindExternalActionExecutionAuthorizationHttpPathV1, projectExternalActionHttpError, projectExternalActionManagedAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema, ExternalActionRequestEnvelopeV2Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -30,9 +31,10 @@ import { deriveWorkspaceSyncRelationshipId, projectWorkspaceSyncAdmissionInputV1
 import { openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import type { ExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { readSpawnSessionRpcTimeoutMsFromEnv } from '@/sync/domains/session/spawn/spawnSessionRpcTimeout';
@@ -153,6 +155,98 @@ it.each([
     }));
     expect(homes.requestsFor(`/v1/actions/${actionId}/execution-authorization`)).toHaveLength(1);
 });
+
+it.each(['renewed', 'switched during mint', 'retired during renewal', 'captured Home effect'] as const)(
+    'binds a Session Send to its original requester through renewal (%s)', async scenario => {
+        const accountId = 'sender';
+        const expiringToken = createAccountTokenForTests(accountId, { signInId: 'signin', currentAccount: true,
+            ...(scenario === 'switched during mint' ? {} : { expiresAtSeconds: Math.floor(Date.now() / 1000) + 60 }) });
+        const renewedToken = createAccountTokenForTests(accountId, { signInId: 'signin', currentAccount: true });
+        const renewingHome = await homes.addHome({ name: 'Renewing Send', serverUrl: 'https://renewing-send.test',
+            serverIdentityId: 'srv_renewing_send', accountId, active: false,
+            credentials: { token: expiringToken, refreshCredential: 'hpr1.signin.secret' } });
+        let retiredDuringRenewal = false;
+        homes.answer(renewingHome, `POST ${ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1}`, {
+            select: async () => {
+                if (scenario === 'retired during renewal') {
+                    await TokenStorage.removeCredentialsForServerUrl('https://renewing-send.test', { serverId: renewingHome });
+                    await homes.switchAccount(renewingHome, accountId, { token: renewedToken, refreshCredential: 'hpr1.signin.next' });
+                    retiredDuringRenewal = true;
+                }
+                return { body: { token: renewedToken, refreshCredential: 'hpr1.signin.next' } };
+            },
+        });
+        const actionId = SESSION_MESSAGE_SEND_ACTION_ID_V1;
+        const machineId = 'send-machine';
+        const sessionId = 'send-session';
+        const daemonOpenedRenewedCredential: boolean[] = [];
+        await answerExternalActionAccountForHome(homes, renewingHome, {
+            actionId, machineId, sessionId, installationId: 'send-installation', tokenEpoch: 0,
+            execute(_input, { requesterAccountContext, requestId }) {
+                daemonOpenedRenewedCredential.push(requesterAccountContext.token === renewedToken);
+                return { status: 'accepted', localId: requestId };
+            },
+        });
+        const captured = await captureLazyActionAccountContext(renewingHome);
+        try {
+            expect(captured.credentials.token === expiringToken, 'Send starts with an expiring sign-in').toBe(true);
+            const assertRetainedHomeEffectUsesOriginalBearer = async () => {
+                const path = '/v1/teams/update';
+                const team = teamSummaryFixture({ id: 'send-team', name: 'Updated team' });
+                homes.answer(renewingHome, `POST ${path}`, { body: team });
+                if (!captured.requestHomeAction) throw new Error('Expected the Home effect transport');
+                const status = await captured.requestHomeAction(path, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ v: 1, teamId: team.id, name: team.name }),
+                }, { includeAuth: true, retry: 'none' }, async response => response.status);
+                expect(status).toBe(200);
+                expect(homes.requestsFor(path).map(request => request.token === expiringToken),
+                    'The retained Home effect uses the original bearer').toEqual([true]);
+            };
+            if (scenario === 'captured Home effect') {
+                await assertRetainedHomeEffectUsesOriginalBearer();
+                expect(homes.requestsFor(ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1)).toHaveLength(0);
+                return;
+            }
+            const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
+            if (scenario === 'switched during mint') {
+                homes.answer(renewingHome, `POST ${mintPath}`, { select: async () => {
+                    await homes.switchAccount(renewingHome, 'other-sender', { currentAccount: true });
+                    return { status: 401, body: {} };
+                } });
+            }
+            const send = (localId: string) => executeOriginalAccountMachineAction({
+                account: captured, actionId, requestId: localId, machineId, sessionTarget: { kind: 'session', sessionId },
+                input: { sessionId, message: 'Send after renewal', localId, reply: 'none' }, authority: 'present_user',
+                invocation: { caller: { kind: 'host' }, authority: 'present_user', surface: 'ui' },
+            });
+            const firstSendId = 'send-message';
+            if (scenario !== 'renewed') {
+                await expect(send(firstSendId)).rejects.toMatchObject({ code: 'action_account_scope_changed' });
+                expect(retiredDuringRenewal).toBe(scenario === 'retired during renewal');
+                expect(homes.requestsFor(mintPath).map(request => request.token === expiringToken))
+                    .toEqual(scenario === 'switched during mint' ? [true] : []);
+                expect(homes.requestsFor('/v1/actions/session.message.send')).toHaveLength(0);
+                expect(captured.credentials.token === expiringToken).toBe(true);
+                return;
+            }
+            await expect(send(firstSendId)).resolves.toEqual({ ok: true, result: { status: 'accepted', localId: firstSendId } });
+            expect(homes.requestsFor(mintPath).map(request => request.token === renewedToken),
+                'Home admits the Send under the renewed sign-in').toEqual([true]);
+            expect(daemonOpenedRenewedCredential, 'The daemon opens the same renewed sign-in for that Send').toEqual([true]);
+            expect(homes.requestsFor(ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1)).toHaveLength(1);
+
+            await assertRetainedHomeEffectUsesOriginalBearer();
+
+            const nextSendId = 'next-send-message';
+            await expect(send(nextSendId)).resolves.toEqual({ ok: true, result: { status: 'accepted', localId: nextSendId } });
+            expect(homes.requestsFor(mintPath).map(request => request.token === renewedToken),
+                'The next Send still mints with the renewed bearer').toEqual([true, true]);
+            expect(daemonOpenedRenewedCredential, 'Both Sends reach the daemon with the renewed bearer').toEqual([true, true]);
+            expect(homes.requestsFor(ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1)).toHaveLength(1);
+        } finally { captured.dispose(); }
+    },
+);
 
 async function answerRequesterOperationWithAsk(machineId: string, operationId: string) {
     const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');

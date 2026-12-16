@@ -32,6 +32,8 @@ import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } 
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createAccountSettingsHttpBoundary } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { ComposerAttachmentDraftV1Schema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
@@ -70,7 +72,7 @@ vi.mock('@/modal', async () => {
 import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
-import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 
@@ -536,6 +538,45 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(homes.requestsFor('/v1/actions/session.message.send')).toHaveLength(1);
     expect(homes.requestsFor('/v2/sessions/cold-session/pending')).toHaveLength(0);
   });
+  it('seals the bearer renewed on mint through the confirmed App Agent Send', async () => {
+    const sessionId = 'agent-prompt-session';
+    const localId = 'agent-prompt-after-expiry';
+    const actionId = 'session.message.send';
+    const message = 'SESSION_MCP_ACTION_JSON:{"requestId":"agent-list","actionId":"session.list","input":{}}';
+    const signIn = { currentAccount: true, signInId: 'app-sign-in' };
+    const expiredToken = createAccountTokenForTests('alice', { ...signIn, expiresAtSeconds: Math.floor(Date.now() / 1000) - 1 });
+    const renewedToken = createAccountTokenForTests('alice', signIn);
+    installSession(sessionId, { path: '/repo', machineId: 'machine-a', flavor: 'claude' });
+    let daemonOpenedRenewedSignIn: boolean | undefined;
+    const boundary = await answerExternalActionAccountForHome(homes, serverId, {
+      machineId: 'machine-a', actionId, sessionId, tokenEpoch: 0,
+      execute(input, { requesterAccountContext }) {
+        expect(input).toMatchObject({ sessionId, message, localId });
+        daemonOpenedRenewedSignIn = requesterAccountContext.token === renewedToken;
+        return { status: 'accepted', localId };
+      },
+    });
+    homes.answer(serverId, 'GET /v1/machines', { body: [boundary.machine] });
+    homes.answer(serverId, `POST ${ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1}`, {
+      body: { token: renewedToken, refreshCredential: 'hpr1.app-sign-in.next' },
+    });
+    expect(await TokenStorage.setCredentialsForServerUrl('https://mode-actions.test', { serverId },
+      { token: expiredToken, refreshCredential: 'hpr1.app-sign-in.secret' })).toBe(true);
+
+    const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionExecutor');
+    const press = createFrontDoorActionExecute(createDefaultActionExecutor({
+      presentUserActionConfirmation: async () => true,
+    })).confirmed;
+    const result = await press(actionId, { sessionId, message, localId, reply: 'none' }, {
+      ...context(), actionCaller: { kind: 'host' }, serverIdentityId: 'srv_mode_home', actionRequestId: localId,
+    });
+
+    expect(result).toMatchObject({ ok: true, result: { status: 'accepted', localId } });
+    const [mint] = homes.requestsFor(bindExternalActionExecutionAuthorizationHttpPathV1(actionId));
+    expect(mint?.token === renewedToken, 'Home admits the Send with the renewed bearer').toBe(true);
+    expect(daemonOpenedRenewedSignIn, 'the daemon opens the same bearer from the requester box').toBe(true);
+  });
+
   it('keeps attachment preflight guidance through the real wrapper and Action consumer', async () => {
     const sessionId = 'attachment-preflight';
     installSession(sessionId, { path: '/repo', machineId: 'machine-a', flavor: 'claude' });
