@@ -97,7 +97,7 @@ describe('WorkflowBlockOptions & StepIoOutputPane Plan D/D.1 parity (group, code
         );
         expect(screen.findByTestId('opts-only-when')).not.toBeNull();
         expect(screen.findByTestId('opts-on-failure:stop')).not.toBeNull();
-        expect(screen.findByTestId('opts-retry')).not.toBeNull();
+        expect(screen.findByTestId('opts-retry-allow')).not.toBeNull();
         expect(screen.findByTestId('opts-result')).not.toBeNull();
         expect(screen.findByTestId('opts-group-advanced')).not.toBeNull();
         await screen.unmount();
