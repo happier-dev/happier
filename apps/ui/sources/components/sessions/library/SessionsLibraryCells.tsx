@@ -16,6 +16,10 @@ import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
 import { describeWorkStatusBucket } from '@/components/work/status/workStatusBuckets';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useDiscussionParticipantProfiles } from '@/components/discussions/useDiscussionParticipantProfiles';
+import { resolveAccountActorName } from '@/sync/domains/account/accountActorPresentation';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { t } from '@/text';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { useSessionStatus } from '@/utils/sessions/sessionUtils';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
@@ -145,6 +149,37 @@ export function SessionsLibraryMachine({
   return name ? <CollectionCellText>{name}</CollectionCellText> : null;
 }
 const NO_IDS: readonly string[] = [];
+
+const NO_SCOPE = Object.freeze({ serverId: '', accountId: '' });
+
+/**
+ * Names the person who started a Session the viewer does not own, through the Account actor owner
+ * (named, unnamed or former). Each visible cell demands one id from its Home's People read; the read
+ * gathers the ids demanded together into one request per Home. "Someone else" stays only until an actor exists.
+ */
+export function SessionsLibraryStarterName({
+  lifetime,
+  accountId,
+}: Readonly<{
+  lifetime: ServerAccountScopeLifetime | null;
+  accountId: string;
+}>) {
+  const presented = useLayoutPresentationActive();
+  const accountIds = React.useMemo(() => [accountId], [accountId]);
+  const people = useDiscussionParticipantProfiles({
+    scope: lifetime?.scope ?? NO_SCOPE,
+    roster: null,
+    accountIds,
+    enabled: presented && lifetime?.isCurrent() === true,
+    accountLifetime: lifetime,
+  });
+  const actor = people.accounts.get(accountId);
+  return (
+    <CollectionCellText>
+      {actor ? resolveAccountActorName(actor, false) : t('sessionsList.library.starter.other_account')}
+    </CollectionCellText>
+  );
+}
 
 /** Updated: the row's age on the Session list clock ("now", "2m"), as the column says it. */
 export function SessionsLibraryAge({ at }: Readonly<{ at: number }>) {

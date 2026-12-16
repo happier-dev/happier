@@ -1,10 +1,13 @@
 import * as React from 'react';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 
 import { renderScreenWithHappierUi, standardCleanup } from '@/dev/testkit';
 import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { serveAccountHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { t } from '@/text';
 
-import { readSessionsLibraryEngine, SessionsLibraryLeadStatus } from './SessionsLibraryCells';
+import { readSessionsLibraryEngine, SessionsLibraryLeadStatus, SessionsLibraryStarterName } from './SessionsLibraryCells';
 
 afterEach(standardCleanup);
 
@@ -41,4 +44,41 @@ it('names the Engine by its Agent catalog title, not the raw agent id', () => {
     metadata: { path: '/Users/tester/project', host: 'dev', flavor: 'claude' },
   });
   expect(readSessionsLibraryEngine(session)).toBe('Claude');
+});
+
+function requestedPeople(request: ServedHomeRequest): string[] {
+  const body = request.body;
+  if (!body || typeof body !== 'object' || !('ids' in body) || !Array.isArray(body.ids)) throw new Error('invalid_people_batch');
+  return body.ids.map(String);
+}
+
+// The Home's credential binding is what the Sessions page hands each Started by cell.
+function StartersOnHome({ serverId, owners }: Readonly<{ serverId: string; owners: readonly string[] }>) {
+  const lifetime = useServerCredentialAccountScopeBindings([serverId]).get(serverId) ?? null;
+  return <>{owners.map(owner => <SessionsLibraryStarterName key={owner} lifetime={lifetime} accountId={owner} />)}</>;
+}
+
+it('names who started other people\'s Sessions through the Account actor owner, with one People read for the Home', async () => {
+  // The owners are the Session list's ownerAccountId values; the Home's People route names them. The server omits
+  // an id only when its Account no longer exists (a former member), and returns an empty name for an unnamed Account.
+  const home = await serveAccountHomes({
+    homes: [{ key: 'home', serverUrl: 'https://library-starters.test', accountId: 'viewer' }],
+    route: request => request.path === '/v1/user/profiles' ? Response.json({ users: requestedPeople(request)
+      .filter(id => id !== 'deleted').map(id => ({ id, name: id === 'ana' ? 'Ana Ruiz' : null, firstName: '', lastName: null,
+        username: '', avatar: null, bio: null, status: 'none', publicKey: null })) }) : undefined,
+  });
+  try {
+    const screen = await renderScreenWithHappierUi(
+      <StartersOnHome serverId={home.homes.home!.id} owners={['ana', 'nameless', 'deleted']} />,
+    );
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Ana Ruiz'));
+    expect(screen.getTextContent()).toContain(t('message.accountActorUnnamedMember'));
+    expect(screen.getTextContent()).toContain(t('message.accountActorFormerMember'));
+    expect(screen.getTextContent()).not.toContain(t('sessionsList.library.starter.other_account'));
+    const reads = home.requests.filter(request => request.path === '/v1/user/profiles');
+    expect(reads).toHaveLength(1);
+    expect(requestedPeople(reads[0]!).sort()).toEqual(['ana', 'deleted', 'nameless']);
+  } finally {
+    await home.dispose();
+  }
 });

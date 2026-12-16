@@ -1,11 +1,14 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import { Dimensions } from 'react-native';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
 import { encodeV2SessionListCursorV2 } from '@happier-dev/protocol/sessions/listing/cursor';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { addSessionPersonalAttentionReasonV1, QUIET_SESSION_PERSONAL_ATTENTION_V1 } from '@happier-dev/protocol/sessions/personal/attention';
+import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
+import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 
 import { createDeferred, measureMountedCollections, renderHook, standardCleanup } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -17,6 +20,7 @@ import { createSessionListSourceFixture } from '@/dev/testkit/harness/sessionRea
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
 import { serveSessionActionHome } from '@/dev/testkit/harness/sessionActionHome';
+import { t } from '@/text';
 
 installDisconnectedServerSocketBoundary(configureConnectedServerSocketBoundary);
 await initializeRealAppRuntimeForTests();
@@ -246,6 +250,121 @@ it('operates the real Sessions destination independently of My work, with qualif
         stopConcurrentCache?.();
         standardCleanup();
         await leaveHomeView?.();
+        await homes.dispose();
+    }
+});
+
+it('names who started each Session from its own Home, with one People read per Home', async () => {
+    // Session records carry the Home's canonical ownerAccountId; another person's Session reaches the viewer through a share.
+    const personOrigin = { kind: 'none' } as const;
+    const owned = (id: string, ownerAccountId: string) => ({ ...record(id, true), ownerAccountId, origin: personOrigin });
+    const shared = (id: string, ownerAccountId: string) => {
+        const { ownerMetadata: _ownerMetadata, viewer: _viewer, ...recipient } = record(id, true);
+        return { ...SessionCurrentProjectionRecordV1Schema.parse({ ...recipient, ownerAccountId, origin: personOrigin,
+            share: { accessLevel: 'view', canApprovePermissions: false },
+            effectiveAccess: { v: 1, level: 'view', sources: [{ kind: 'direct', shareId: id + '-share' }],
+                capabilities: projectSessionAccessCapabilitiesV1({ owner: false, grants: [{ accessLevel: 'view', canApprovePermissions: false }] }) },
+        }), viewer: createSessionViewerFixture() };
+    };
+    // The same owner id names a different person on each Home; 'nameless' is an Account with no name or username.
+    const people: Record<string, Record<string, string | null>> = { alpha: { ana: 'Ana on Alpha', nameless: null }, beta: { ana: 'Ana on Beta' } };
+    const homes = await serveSessionActionHome({
+        homes: [
+            { key: 'alpha', serverUrl: 'https://sessions-starters-alpha.test', accountId: 'alpha' },
+            { key: 'beta', serverUrl: 'https://sessions-starters-beta.test', accountId: 'beta', currentAccount: true,
+                settings: { sessionSpacesEnabled: false } },
+        ],
+        route(request) {
+            if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(features());
+            if (request.path === '/v1/user/profiles') {
+                const ids = (request.body as { ids: string[] }).ids;
+                const named = people[request.home] ?? {};
+                return Response.json({ users: ids.filter(id => id in named).map(id => ({ id, name: named[id], firstName: '', lastName: null,
+                    username: '', avatar: null, bio: null, status: 'none', publicKey: null })) });
+            }
+            if (request.path === WORKFLOW_RUN_STORAGE_HTTP_PATH && request.method === 'POST') {
+                expect(request.body).toMatchObject({ operation: 'list' });
+                return Response.json({ runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} });
+            }
+            if (request.path !== '/v2/sessions/query') return createEmptyAccountBootstrapHttpResponse(
+                request.url.pathname + request.url.search, { method: request.method, headers: request.headers },
+            ) ?? undefined;
+            const query = SessionListQueryV1Schema.parse(request.body);
+            const sessions = query.storage === 'archived' ? [] : request.home === 'alpha'
+                ? [owned('alpha-mine', 'alpha'), shared('alpha-by-ana', 'ana'), shared('alpha-by-nameless', 'nameless')]
+                : [shared('beta-by-ana', 'ana')];
+            return Response.json(createSessionListSourceFixture({
+                sessions, hasNext: false, nextCursor: null, attentionNextCursor: null, attentionHasNext: false,
+            }));
+        },
+    });
+    let leaveHomeView: (() => Promise<unknown>) | undefined;
+    let stopConcurrentCache: (() => void) | undefined;
+    const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1440, height: 900, scale: 1, fontScale: 1 });
+    try {
+        const { updateEffectiveHomeViewState, loadEffectiveHomeViewState } = await import('@/sync/domains/server/selection/homeViewSelectionState');
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { CorePluginUiPresentationScope } = await import('@/components/plugins/surfaces/CorePluginUiPresentationScope');
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { default: SessionsRoute } = await import('@/app/(app)/sessions');
+        const { buildSessionListIndexNodeId } = await import('@/sync/domains/sessionList/sessionListIndex');
+        const { alpha, beta } = homes.homes;
+        if (!alpha || !beta) throw new Error('Both starter fixture Homes must be available');
+        const previousHomeView = loadEffectiveHomeViewState();
+        leaveHomeView = () => updateEffectiveHomeViewState(current => previousHomeView ?? {
+            ...current, activeTargetKind: null, activeTargetId: null,
+            groups: current.groups.filter(group => group.id !== 'starter-homes'),
+        }, { scope: 'tab' });
+        await updateEffectiveHomeViewState(current => ({
+            ...current, activeTargetKind: 'group', activeTargetId: 'starter-homes',
+            groups: [{ id: 'starter-homes', name: 'Starter homes', serverIds: [alpha.profileId, beta.profileId], presentation: 'grouped' }],
+        }), { scope: 'tab' });
+        const { startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } = await import('@/sync/runtime/orchestration/concurrentSessionCache');
+        startConcurrentSessionCacheSync();
+        stopConcurrentCache = stopConcurrentSessionCacheSync;
+        const screen = await renderMountedCurrentUiContext(
+            <DestinationInstanceHost tabId="sessions-starters" ref={{ kind: 'sessionsLibrary', params: {} }}
+                pathname="/sessions" focused visible stackOwned>
+                <CorePluginUiPresentationScope><SessionsRoute /></CorePluginUiPresentationScope>
+            </DestinationInstanceHost>,
+        );
+        try {
+            await screen.pressByTestIdAsync('sessions-library:tab:all');
+            const queriedHomes = () => new Set(homes.httpRequests.filter(request => request.path === '/v2/sessions/query')
+                .map(request => request.home));
+            await expect.poll(queriedHomes).toEqual(new Set(['alpha', 'beta']));
+            const rowText = (serverId: string, sessionId: string) => {
+                const rowId = 'sessions-library-row:' + buildSessionListIndexNodeId({ type: 'session', serverId, sessionId });
+                const row = screen.findByTestId(`${rowId}:cell`);
+                return row ? row.findAll(node => typeof node.props.children === 'string')
+                    .map(node => node.props.children as string).join(' ') : null;
+            };
+            await waitForHomeGovernance(() => {
+                expect(screen.findByTestId('sessions-library:collection:stage')).toBeTruthy();
+            });
+            await measureMountedCollections(screen, { width: 1440, height: 900 });
+            await waitForHomeGovernance(() => {
+                expect(screen.getTextContent()).toContain(t('sessionsList.library.startedBy'));
+                expect(rowText(alpha.id, 'alpha-mine'), screen.getTextContent()).not.toBeNull();
+                expect(rowText(alpha.id, 'alpha-by-ana'), screen.getTextContent()).not.toBeNull();
+                expect(rowText(beta.id, 'beta-by-ana'), screen.getTextContent()).not.toBeNull();
+                expect(rowText(alpha.id, 'alpha-by-nameless'), screen.getTextContent()).not.toBeNull();
+                expect(rowText(alpha.id, 'alpha-by-ana')).toContain('Ana on Alpha');
+                expect(rowText(beta.id, 'beta-by-ana')).toContain('Ana on Beta');
+                expect(rowText(alpha.id, 'alpha-by-nameless')).toContain(t('message.accountActorUnnamedMember'));
+            });
+            expect(rowText(alpha.id, 'alpha-by-ana')).not.toContain('Ana on Beta');
+            expect(rowText(beta.id, 'beta-by-ana')).not.toContain('Ana on Alpha');
+            expect(rowText(alpha.id, 'alpha-mine')).toContain(t('sessionsList.library.starter.you'));
+            const profileReads = homes.httpRequests.filter(request => request.path === '/v1/user/profiles')
+                .map(request => [request.home, [...(request.body as { ids: string[] }).ids].sort()]);
+            expect(profileReads.sort()).toEqual([['alpha', ['ana', 'nameless']], ['beta', ['ana']]]);
+        } finally { await screen.unmount(); }
+    } finally {
+        await leaveHomeView?.();
+        stopConcurrentCache?.();
+        dimensions.mockRestore();
+        standardCleanup();
         await homes.dispose();
     }
 });

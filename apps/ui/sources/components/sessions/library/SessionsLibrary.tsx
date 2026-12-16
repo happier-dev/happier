@@ -42,6 +42,7 @@ import { resolveOrdinarySessionListContinuation } from '@/sync/engine/sessions/o
 import { useProjectAccountOrganizations } from '@/sync/domains/workspaces/projectAccountRows';
 import { useAccountInventoryDemand, useActiveServerAccountScopeLifetime, useSessionListRowsByServerId, useWorkspaceRefs } from '@/sync/store/hooks';
 import { useSessionProjectScmSummarySelection } from '@/sync/store/scmHooks';
+import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t, usePreferredLanguage } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
@@ -56,7 +57,7 @@ import { composeSessionsLibraryScene, readSessionsLibraryNarrowing, type Session
 import { SESSIONS_LIBRARY_VIEW, useSessionsLibraryCoverage } from './useSessionsLibraryCoverage';
 import { formatSessionPath } from '@/utils/sessions/formatPathRelativeToHome';
 import { SessionsLibraryUsage } from './SessionsLibraryUsage';
-import { SessionsLibraryAge, SessionsLibraryGlyph, SessionsLibraryLeadStatus, SessionsLibraryMachine, SessionsLibraryStatus, readSessionsLibraryEngine, SessionsLibraryFolderGlyph } from './SessionsLibraryCells';
+import { SessionsLibraryAge, SessionsLibraryGlyph, SessionsLibraryLeadStatus, SessionsLibraryMachine, SessionsLibraryStarterName, SessionsLibraryStatus, readSessionsLibraryEngine, SessionsLibraryFolderGlyph } from './SessionsLibraryCells';
 
 const COLLECTION_ID = 'happier.sessions';
 const EMPTY = Object.freeze([]);
@@ -99,6 +100,9 @@ export function SessionsLibrary() {
     const filtersForTab = (next: SessionsLibraryTab) => next === 'archived' ? archivedFilters : activeFilters;
     const filters = filtersForTab(tab);
     const display = useSessionsCollectionDisplayOptions();
+    const viewerHomeIds = React.useMemo(() => active && filters.viewerAccountIdByServerId
+        ? [...filters.viewerAccountIdByServerId.keys()] : EMPTY, [active, filters.viewerAccountIdByServerId]);
+    const homeLifetimes = useServerCredentialAccountScopeBindings(viewerHomeIds);
     const pane = useVisibleSessionListPaneState('all', {
         corpusStorage,
         layout: 'projects',
@@ -203,6 +207,10 @@ export function SessionsLibrary() {
                 if (!row.session || !row.item.serverId) return null;
                 const starter = readSessionListStartedByV1({ origin: row.session.origin ?? undefined, ownerAccountId: row.session.ownerAccountId ?? undefined,
                     viewerAccountId: filters.viewerAccountIdByServerId?.get(row.item.serverId) });
+                if (starter === 'other_account' && row.session.ownerAccountId) {
+                    return <SessionsLibraryStarterName lifetime={homeLifetimes.get(row.item.serverId) ?? null}
+                        accountId={row.session.ownerAccountId} />;
+                }
                 return starter ? t(`sessionsList.library.starter.${starter}`) : null;
             } },
             { key: 'updated', title: t('sessionsList.library.updated'), minWidth: 72, priority: 3, align: 'end', render: row => {
@@ -243,7 +251,7 @@ export function SessionsLibrary() {
             } },
         ],
         };
-    }, [filters.viewerAccountIdByServerId, grouped, language, pane.sessionTags, runOf, runTitle]);
+    }, [filters.viewerAccountIdByServerId, grouped, homeLifetimes, language, pane.sessionTags, runOf, runTitle]);
     const foldBranches = React.useMemo(() => {
         const tree = model.tree;
         if (!tree) return undefined;
@@ -360,7 +368,7 @@ export function SessionsLibrary() {
                 <CoreCollectionScope renderPageScroller={passThroughPageScroller}>
                     <SessionListSurfaceDataActiveProvider dataActive={active}>
                     {state}
-                    {(!state || showEmptyFolders) && <Collection model={model} anatomy={anatomy} accessibilityLabel={title} presentation={phone ? 'list' : 'table'} responsiveBranches
+                    {(!state || showEmptyFolders) && <Collection testID="sessions-library:collection" model={model} anatomy={anatomy} accessibilityLabel={title} presentation={phone ? 'list' : 'table'} responsiveBranches
                         detail="none" scroll="page-virtualized" columns={{ collectionId: COLLECTION_ID }}
                         onColumnsFit={columnsFit.onColumnsFit} minListWidth={320} minDetailWidth={320} preferredListRatio={1} />}
                     </SessionListSurfaceDataActiveProvider>
