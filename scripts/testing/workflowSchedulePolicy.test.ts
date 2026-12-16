@@ -29,7 +29,7 @@ test('the nightly dev release starts hours before the heavy nightly suites', () 
     return hour * 60 + minute;
   };
   const release = minuteOfDay('release.yml');
-  for (const file of ['extended-db-tests.yml', 'stress-tests.yml', 'nightly-alpha.yml']) {
+  for (const file of ['extended-db-tests.yml', 'stress-tests.yml']) {
     assert.ok(minuteOfDay(file) - release >= 180, `${file} must leave the release its runners`);
   }
 });

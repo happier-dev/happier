@@ -1006,8 +1006,11 @@ For the server, database migrations should be automated as part of the deploymen
 
 ### On-demand CI
 
-Use `tests-dispatch.yml` for full CI suites. The 0.3 journey and unit suites
-can be dispatched through `nightly-v0-3-journeys.yml`.
+Use `tests-dispatch.yml` for full CI suites. For the 0.3 journey and unit suites,
+dispatch it on `v0.3` with `profile=custom` and
+`custom_checks=e2e_core,e2e_core_slow,ui_e2e,daemon_e2e,ui,cli,server,stack,plugin_workspaces`.
+The scheduled 0.3 alpha dispatch (`nightly-alpha.yml` on `dev`) is paused until alpha runs
+through the release graph; dispatch `nightly-alpha.yml` on `v0.3` directly meanwhile.
 
 ### Manual non-publishing build validation
 

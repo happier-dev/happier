@@ -1,8 +1,9 @@
 name: Dispatch Alpha Nightly
 
+# Schedule paused 2026-12-16 (P03 ORCH ruling): alpha delivery failed 10 of 10 nightly runs.
+# Resume (restore `schedule: - cron: '0 4 * * *'`) once REL-U6-CORE makes alpha a transport for the one
+# release graph on v0.3. Until then dispatch alpha directly: `gh workflow run nightly-alpha.yml --ref v0.3`.
 on:
-  schedule:
-    - cron: '0 4 * * *'
   workflow_dispatch:
 
 permissions: {}
